@@ -1,6 +1,6 @@
 //! The password of a mailbox: the question before a new one is made, the work on the server, and what ended with it.
 //!
-//! The work itself is `azworkspace_core::access::mail`: open sessions, signed-in programs and the notices of new
+//! The server does the work after a signed order ([`azworkspace_core::server_orders::mail`]): open sessions, signed-in programs and the notices of new
 //! mail always end; app passwords, API keys and passkeys end unless the admin keeps them.
 
 use azul::prelude::*;
@@ -8,18 +8,10 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{
-    access::mail::{Ended, MailAccess, GONE},
-    checks::Level,
-    limits::Limits,
-    ssh::Target,
-    stalwart_plan::Secret,
-    stalwart_ssh,
-    words::Words,
-};
+use azworkspace_core::{access::mail::Ended, checks::Level, server_orders::mail::Others, words::Words};
 
 use crate::{
-    ws::{Services, Sheet, Ws},
+    ws::{Sheet, Ws},
     ws_actions::{self, Act, Effect},
     ws_look::{button, controls, dot, plain, primary, say},
     ws_runners_ui::switch,
@@ -57,22 +49,20 @@ pub(crate) fn reduce(ws: &mut Ws, act: PasswordAct, out: &mut Vec<Effect>) {
             let ask = ask.clone();
             ws.sheet = Sheet::None;
             if let Some((local, domain)) = ask.address.split_once('@').filter(|_| ws.workspace.person(&ask.address).is_some()) {
-                ws_actions::make_mailbox(ws, domain, local, Some(ask.all), out);
+                let others = if ask.all { Others::End } else { Others::Keep };
+                ws_actions::make_mailbox(ws, domain, local, Asked::NewPassword(others), out);
             }
         }
     }
 }
 
-/// Makes the mailbox `local@domain`, or gives it a new password. `again`: it is made already, and whether all its keys
-/// end. Without it the mailbox is to be made; one that the server has already gets a new password and nothing the old
-/// one opened goes on.
-pub(crate) fn run(services: &Services, target: &Target, domain: &str, local: &str, again: Option<bool>, limits: &Limits) -> (Result<Option<Secret>, Words>, Option<Box<Ended>>) {
-    let access = MailAccess { ssh: services.ssh.as_ref(), target, limits };
-    match access.new_password(&format!("{local}@{domain}"), again == Some(false)) {
-        Ok((secret, ended)) => (Ok(Some(secret)), Some(Box::new(ended))),
-        Err(off) if again.is_none() && off.why.key == GONE => (stalwart_ssh::create_mailbox(services.ssh.as_ref(), target, domain, local, None, limits), None),
-        Err(off) => (Err(off.why), None),
-    }
+/// What the mail server is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The mailbox is to be there. One that the server has already gets a new password, and nothing the old one opened goes on.
+    Mailbox,
+    /// A mailbox that is there gets a new password.
+    NewPassword(Others),
 }
 
 /// The question: what the new password ends.

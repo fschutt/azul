@@ -18,7 +18,7 @@ use azul::{
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     access::mail::{Ended, GONE, UNSURE},
-    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Went, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, TakesOrders, Went, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::{Endpoints, InTheWay},
@@ -32,7 +32,10 @@ use azworkspace_core::{
     limits::Limits,
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
-    server_orders::ports,
+    server_orders::{
+        mail::{Got, Made},
+        ports,
+    },
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, KeyRef},
     ssh_vault::Name,
@@ -50,6 +53,8 @@ use crate::{
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
     ws_onboard::Quick,
+    ws_orders::{self, Door, Place, Whose},
+    ws_password::Asked,
     ws_sign_out,
 };
 
@@ -111,9 +116,9 @@ pub(crate) enum WsJob {
     /// Do what a fix says on the server (start the service again, open the ports, ask for the
     /// certificate). The look at the server follows.
     ServerFix { server: String, fix: Fix, target: Target, domain: String, services: Services },
-    /// Make the mailbox `local@domain` on the server. The server makes the password; the answer
+    /// Make the mailbox `local@domain` on the server, or give it a new password. The server makes the password; the answer
     /// carries it once.
-    MakeMailbox { target: Target, domain: String, local: String, again: Option<bool>, services: Services },
+    MakeMailbox { of: Whose, at: Place, door: Arc<dyn Door>, domain: String, local: String, asked: Asked },
     /// Send one mail to a mailbox that was just made and read it back from there. The password is in
     /// this job and nowhere else.
     TestMail { target: Target, address: String, password: Secret, services: Services },
@@ -301,6 +306,8 @@ pub(crate) enum WsResult {
     Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
     /// A fix ran on the server.
     Fixed { server: String, fix: Fix, result: Result<(), Words>, at: u64 },
+    /// What servers that take orders said of themselves while a piece of work ran.
+    Heard(Vec<(Whose, TakesOrders)>),
     /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
     MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<Ended>> },
     /// What the test mail found: one line of the checks.
@@ -524,9 +531,10 @@ fn mail_at<'a>(ws: &'a mut Ws, local: &str, domain: &str) -> Option<&'a mut Pers
 }
 
 /// The job that makes the mailbox of `local@domain` on `server`.
-pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str, again: Option<bool>) -> Option<WsJob> {
+pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str, asked: Asked) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), again, services: ws.services_for(server) })
+    let (of, at) = ws_orders::place_of(ws, server)?;
+    Some(WsJob::MakeMailbox { of, at, door: ws.services.door.clone(), domain: domain.to_string(), local: local.to_string(), asked })
 }
 
 /// The job that sends a test mail to `address`, a mailbox of `domain` that was just made, with the
@@ -760,8 +768,16 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = server_fix(&services, &target, &domain, fix, limits);
             WsResult::Fixed { server, fix, result, at: now() }
         }
-        WsJob::MakeMailbox { target, domain, local, again, services } => {
-            let (result, ended) = crate::ws_password::run(&services, &target, &domain, &local, again, limits);
+        WsJob::MakeMailbox { of, at, door, domain, local, asked } => {
+            let came = door.password(&at, &format!("{local}@{domain}"), asked);
+            // the number of the order is used up also when the server refused it
+            emit(WsResult::Heard(vec![(of, came.orders)]));
+            let (result, ended) = match came.result {
+                Ok(Got::NewPassword { password, ended }) => (Ok(Some(password)), Some(ended)),
+                Ok(Got::Mailbox(Made::ByTheServer(password))) => (Ok(Some(password)), None),
+                Ok(Got::Mailbox(Made::AsTyped)) => (Ok(None), None),
+                Err(words) => (Err(words), None),
+            };
             WsResult::MailboxMade { domain, local, result, ended }
         }
         WsJob::TestMail { target, address, password, services } => {
@@ -1061,6 +1077,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 Next::save()
             }
         },
+        WsResult::Heard(heard) => {
+            ws_orders::keep_all(ws, heard);
+            Next::save()
+        }
         WsResult::MailboxMade { domain, local, result, ended } => {
             ws.password_runs = false;
             let address = format!("{local}@{domain}");

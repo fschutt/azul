@@ -29,6 +29,7 @@ use crate::{
     ws_look,
     ws_nav::Section,
     ws_orders,
+    ws_password::Asked,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
     ws_proof,
@@ -515,17 +516,21 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
 /// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
-pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option<bool>, out: &mut Vec<Effect>) {
+pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, asked: Asked, out: &mut Vec<Effect>) {
     if ws.password_runs {
         // its answer is a password that is shown once: a second one would take its place
         ws.notice = Some(Words::new("azworkspace-password-wait"));
         return;
     }
-    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local, again));
+    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local, asked));
     match job {
         Some(job) => {
             ws.password_runs = true;
-            work(ws, if again.is_some() { "azworkspace-busy-password" } else { "azworkspace-busy-mailbox" }, job, out);
+            let busy = match asked {
+                Asked::Mailbox => "azworkspace-busy-mailbox",
+                Asked::NewPassword(_) => "azworkspace-busy-password",
+            };
+            work(ws, busy, job, out);
         }
         None => ws.notice = Some(Words::new("azworkspace-mailbox-needs-server")),
     }
@@ -592,7 +597,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
-    make_mailbox(ws, &domain, &local, None, out);
+    make_mailbox(ws, &domain, &local, Asked::Mailbox, out);
 }
 
 /// Adds a person. Whoever is added is a member; only the one who made the workspace gets the entry of an owner, their own, and only when the form says
@@ -645,7 +650,7 @@ fn mailbox_if_ready(ws: &mut Ws, person: String, out: &mut Vec<Effect>) {
 fn mailbox_of(ws: &mut Ws, person: &str, out: &mut Vec<Effect>) {
     let mail = ws.workspace.people.iter().find(|one| one.is(person)).and_then(|one| one.mail.as_ref());
     if let Some((domain, local)) = mail.and_then(|mail| Some((mail.domain.name()?.to_string(), mail.local_part.clone()))) {
-        make_mailbox(ws, &domain, &local, None, out);
+        make_mailbox(ws, &domain, &local, Asked::Mailbox, out);
     }
 }
 

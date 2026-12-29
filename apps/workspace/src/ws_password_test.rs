@@ -1,7 +1,18 @@
-use azworkspace_core::admin_model::{self, Mailbox};
+use std::sync::Arc;
+
+use azworkspace_core::{
+    access::mail::GONE,
+    admin_model::{self, Mailbox, TakesOrders},
+    limits::Limits,
+};
 
 use super::*;
-use crate::{has_id, ws_jobs};
+use crate::{
+    has_id,
+    ws::Services,
+    ws_fakes::SampleDoor,
+    ws_jobs::{self, WsResult},
+};
 
 /// The sample window with the key of its server.
 fn window() -> Ws {
@@ -81,6 +92,33 @@ fn a_server_that_does_not_answer_leaves_the_mailbox_as_it_was() {
     ws_jobs::apply(&mut ws, ws_jobs::WsResult::MailboxMade { domain: "example.org".to_string(), local: "ben".to_string(), result, ended: None });
     assert_eq!(ben(&ws), Mailbox::Yes);
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ssh-timeout"));
+}
+
+/// The server counts the orders. The window keeps the number of the last one, or the next order would have to be sent twice.
+#[test]
+fn the_window_keeps_what_the_server_said_of_itself_also_when_no_password_was_made() {
+    for asked in [Asked::Mailbox, Asked::NewPassword(Others::End)] {
+        let mut ws = window();
+        let id = ws.workspace.servers[0].id.clone();
+        assert_eq!(ws.workspace.servers[0].orders, TakesOrders::NotYet);
+        let job = ws_jobs::mailbox_job(&ws, &id, "example.org", "bella", asked).expect("a server with its key");
+        let mut said = Vec::new();
+        let last = ws_jobs::run_with(job, &Limits::default(), &mut |one| said.push(one));
+        assert!(matches!((asked, &last), (Asked::Mailbox, WsResult::MailboxMade { result: Ok(_), .. }) | (Asked::NewPassword(_), WsResult::MailboxMade { result: Err(_), .. })), "{last:?}");
+        assert_eq!(said.len(), 1);
+        assert!(ws_jobs::apply(&mut ws, said.remove(0)).save);
+        assert!(matches!(ws.workspace.servers[0].orders, TakesOrders::Yes { .. }));
+    }
+}
+
+#[test]
+fn a_server_that_takes_no_orders_leaves_the_mailbox_as_it_was() {
+    let why = Words::new("azworkspace-orders-not-yet").arg("host", "h");
+    let mut ws = asked();
+    ws.services.door = Arc::new(SampleDoor::refusing(why.clone()));
+    crate::ws_e2e::press(&mut ws, Act::Password(PasswordAct::Go));
+    assert_eq!((ben(&ws), ws.notice.as_ref()), (Mailbox::Yes, Some(&why)));
+    assert_eq!(ws.sheet, Sheet::None, "no password was shown");
 }
 
 #[test]

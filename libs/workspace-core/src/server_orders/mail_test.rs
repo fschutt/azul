@@ -49,6 +49,18 @@ fn a_new_mailbox_tells_its_password_once() {
 }
 
 #[test]
+fn a_mailbox_that_is_there_already_gets_a_new_password() {
+    let make = |answers: Vec<Answer>| with(answers.into_iter().map(own).collect(), |owned, known| owned.make_mailbox(known, ANNA, &mut OsRng));
+    let made = || mail(Done::Added(Password::Made { password: SecretText::new("made".into()) }));
+    assert_eq!(make(vec![no(No::NoMailbox), made()]), Ok(Got::Mailbox(Made::ByTheServer(Secret::new("made")))));
+    let Ok(Got::NewPassword { password, ended }) = make(vec![mail(Done::Renewed(renewed()))]) else { panic!("it was there") };
+    assert_eq!((password, ended.app_passwords), (Secret::new("made"), 2));
+    // another reason is not followed by an order that makes one
+    assert_eq!(make(vec![no(No::NotAMailbox)]).unwrap_err().key, "azworkspace-password-not-a-mailbox");
+    assert_eq!(make(vec![Ended::NotKnown(Unsure::NotSeen)]).unwrap_err().key, UNSURE);
+}
+
+#[test]
 fn every_no_of_the_mail_server_has_a_sentence() {
     for (why, words) in [
         (No::NotUp, "azworkspace-mail-admin-nobody"),

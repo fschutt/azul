@@ -22,6 +22,7 @@ use azworkspace_core::{
     checks::Level,
     groups::GroupCtx,
     networks::NetworkKind,
+    server_orders::mail::Others,
     words::Words,
 };
 
@@ -34,6 +35,7 @@ use crate::{
     ws_jobs::{self, Next, WsJob},
     ws_lines::{self, Line},
     ws_orders::{keep_all, Heard, RealDoor, Served, Whose},
+    ws_password::Asked,
 };
 
 /// How many places are looked at at the same time.
@@ -699,7 +701,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 return;
             }
             // the job reads the server of the mailbox, not the person: the person is gone
-            match ws_jobs::mailbox_job(ws, &kept.server, domain, local, Some(true)) {
+            match ws_jobs::mailbox_job(ws, &kept.server, domain, local, Asked::NewPassword(Others::End)) {
                 Some(_) if ws.password_runs => ws.notice = Some(Words::new("azworkspace-password-wait")),
                 Some(job) => {
                     ws.password_runs = true;

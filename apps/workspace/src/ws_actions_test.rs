@@ -622,7 +622,7 @@ fn without_a_server_that_is_ready_the_mailbox_waits_and_the_notice_says_why() {
 #[test]
 fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be_tried_again() {
     let mut ws = with_confirmed_server();
-    ws.services.ssh = std::sync::Arc::new(crate::ws_fakes::UnreachableSsh);
+    ws.services.door = std::sync::Arc::new(crate::ws_fakes::SampleDoor::refusing(Words::new("azworkspace-ssh-unreachable").arg("host", "h")));
     ws.onboarding_open = true;
     ws.workspace.onboarding.page = Page::FirstAddress;
     ws.drafts.first_address = "carla".to_string();

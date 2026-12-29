@@ -5,6 +5,8 @@
 //!
 //! After a lock down every port but those of the ticks is closed. A program that is installed later gets its ports from [`open_for`].
 //!
+//! The access page and the passwords of the mailboxes use the same way ([`RealDoor::give`]).
+//!
 //! ```text
 //! Ask    the program is there:  how does the server stand? -> the person ticks what stays open -> Down -> it is locked down
 //!        it is not there:       "the program goes to the server" -> Bring -> as above
@@ -23,6 +25,7 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::{Id, Lock, TakesOrders, Went},
     server_orders::{
+        mail::Got,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
         Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
     },
@@ -38,6 +41,7 @@ use crate::{
     ws_jobs::{health_job, target_of, Next, WsJob},
     ws_key_work::{KeyJob, KeySheet},
     ws_keystore::KeyringKeys,
+    ws_password::Asked,
     ws_sshkeys::{SshJob, SshSheet},
 };
 
@@ -67,7 +71,7 @@ pub(crate) struct Came<T> {
 
 impl<T> Came<Outcome<T>> {
     /// An order that failed counts like a way that was closed.
-    fn flat(self) -> Came<T> {
+    pub(crate) fn flat(self) -> Came<T> {
         Came { orders: self.orders, result: self.result.and_then(|result| result) }
     }
 }
@@ -98,6 +102,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// Lets these ports in, for programs that listen there.
     fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened>;
+
+    /// Makes the mailbox `address`, or gives it a new password that the server makes.
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got>;
 }
 
 /// Orders over ssh, signed with the key from the keyring.
@@ -206,6 +213,14 @@ impl Door for RealDoor {
             Ok(Opened::NotLockedDown) => Came { orders: with_lock(came.orders, |_| Lock::Open), ..came },
             Ok(Opened::Tried(_)) | Err(_) => came,
         }
+    }
+
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got> {
+        let passed = |server: &OwnedServer<'_>, known: &mut Known| match asked {
+            Asked::Mailbox => server.make_mailbox(known, address, &mut OsRng),
+            Asked::NewPassword(others) => server.new_password(known, address, others, &mut OsRng).map(|(password, ended)| Got::NewPassword { password, ended: Box::new(ended) }),
+        };
+        self.give(at, passed).flat()
     }
 }
 
@@ -324,7 +339,7 @@ fn job_of(job: LockJob) -> WsJob {
 }
 
 /// The way to `server`, when the app has a key for it.
-fn place_of(ws: &Ws, server: &str) -> Option<(Whose, Place)> {
+pub(crate) fn place_of(ws: &Ws, server: &str) -> Option<(Whose, Place)> {
     let orders = ws.workspace.server(server)?.orders;
     let target = target_of(ws, server)?;
     let of = Whose { server: server.to_string(), host: target.host.clone(), port: target.port };

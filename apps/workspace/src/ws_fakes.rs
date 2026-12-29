@@ -32,14 +32,18 @@ use azworkspace_core::{
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
-    server_orders::{Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
+    server_orders::{mail::Got, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
 };
 
-use crate::ws_orders::{Came, Door, Down, Place, Stands};
+use crate::{
+    ws_orders::{Came, Door, Down, Place, Stands},
+    ws_password::Asked,
+    ws_password_fakes::SampleMailboxes,
+};
 
 /// The domain whose provider takes our template.
 pub(crate) const CASE_CONNECT: &str = "example.org";
@@ -409,10 +413,9 @@ fn sample_sync(now: u64, held: &[String]) -> String {
 }
 
 /// A server that shows one host key and answers the few scripts a sample run needs: the versions,
-/// the look at the running server, the list of its domains, a mailbox with a password the server
-/// makes, and the plan that has it ask for its certificate. Any other script is not answered (a
-/// sample run installs nothing). The certificate of the sample server is a temporary one until the
-/// plan was run on it, and a real one after.
+/// the look at the running server, the list of its domains, and the plan that has it ask for its
+/// certificate. Any other script is not answered (a sample run installs nothing). The certificate of
+/// the sample server is a temporary one until the plan was run on it, and a real one after.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
     certified: Arc<AtomicBool>,
@@ -426,8 +429,6 @@ pub(crate) struct SampleSsh {
     relay: crate::ws_mail_fakes::RelaySample,
     /// The program and the data the upgrade changes, and the marker it leaves.
     upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
-    /// What signs in at the mailboxes that are there.
-    keys: crate::ws_password_fakes::SampleKeys,
 }
 
 impl SampleSsh {
@@ -485,10 +486,6 @@ impl SshTransport for SampleSsh {
         if let Some(answer) = self.upgrade.answer(&target.host, script) {
             return answer;
         }
-        if script.contains("AZ-JMAP=") {
-            // the questions and changes of the accounts
-            return self.keys.answer(script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
-        }
         if script.contains("AZ-TEST-SENT=") {
             // the test mail of a new mailbox: the server took it and the mailbox holds it
             let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
@@ -517,7 +514,8 @@ impl SshTransport for SampleSsh {
             return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("make_secret") {
-            return said(format!("AZ-SECRET={SAMPLE_PASSWORD}\nAZ-STATE=changed\n"));
+            // the step of the install that starts the mail program
+            return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-P25=") {
             return crate::ws_mail_fakes::port25_answer(self.port25, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
@@ -664,6 +662,7 @@ impl UrlSigner for SampleSigner {
 pub(crate) struct SampleDoor {
     /// What is open on the servers that are locked down, by their hosts.
     open: Mutex<BTreeMap<String, BTreeSet<Port>>>,
+    mailboxes: SampleMailboxes,
     /// What every server answers instead.
     refuses: Option<Words>,
 }
@@ -727,6 +726,17 @@ impl Door for SampleDoor {
             None => (Lock::Open, Opened::NotLockedDown),
         };
         self.came(at, lock, answer)
+    }
+
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got> {
+        let lock = match self.held().get(&at.target.host) {
+            Some(_) => Lock::Down { at: 1_800_000_000 },
+            None => Lock::Open,
+        };
+        match &self.refuses {
+            Some(words) => Came { orders: at.orders, result: Err(words.clone()) },
+            None => self.came(at, lock, self.mailboxes.give(address, asked)).flat(),
+        }
     }
 }
 
