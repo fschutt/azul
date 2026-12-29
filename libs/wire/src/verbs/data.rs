@@ -3,7 +3,7 @@
 use azlin_content::{pack::pack_id, PackId, PackName};
 use azlin_contract::native::Verb;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
-use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 use crate::{
     bad::Bad,
@@ -156,8 +156,8 @@ choice! {
         2 Repository { name: RepositoryName },
         3 Drop { request: RequestId, drop: DropId },
         /// The signed record of the restore with this number, and what it says about this space, with the proofs that it does. A device that reads a higher
-        /// number of restores in the answer to `head_get` asks for it, and believes the number only when all of this verifies. For a number that the
-        /// cluster never announced the answer is `not_found`. The body is a [`SignedRestore`].
+        /// `restores` in the answer to `head_get` than it remembers asks for it, and believes the number only when all of this verifies. For a number
+        /// that the cluster never announced the answer is `not_found`. The body is a [`SignedRestore`].
         4 Restore { number: RestoreEpoch },
     }
 }
@@ -263,7 +263,8 @@ header! {
 header! {
     /// Who signed a restore, and the signature.
     RestoreSigned {
-        1 must key: KeyId,
+        /// The name of the key, `azlin_cluster_map::MapKeyId`: a SHA-384 hash.
+        1 must key: Hash48,
         2 must signatures: Signatures,
     }
 }
