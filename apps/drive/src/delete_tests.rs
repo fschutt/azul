@@ -66,7 +66,7 @@ fn az_u12_the_words_of_a_delete_from_a_drive_with_history_promise_the_way_back_o
     );
     assert!(one.starts_with("Deleted one item."), "{one}");
     assert!(
-        one.contains(&format!("brings it back for {days} days")),
+        one.contains(&format!("For {days} days")) && one.contains("can bring it back"),
         "{one}"
     );
     assert!(!one.contains("for good"), "{one}");
@@ -77,7 +77,7 @@ fn az_u12_the_words_of_a_delete_from_a_drive_with_history_promise_the_way_back_o
     );
     assert!(three.starts_with("Deleted 3 items."), "{three}");
     assert!(
-        three.contains(&format!("brings them back for {days} days")),
+        three.contains(&format!("For {days} days")) && three.contains("can bring them back"),
         "{three}"
     );
 
