@@ -14,7 +14,7 @@
 
 use std::future::Future;
 
-use super::tests::with_db;
+use super::tests::{with_db, with_db_vars};
 use super::{found, Found, SCHEMA_SQL};
 use crate::ctl::control::Ctl;
 use crate::ctl::out;
@@ -88,7 +88,11 @@ fn x_ar3_n6_generations_of_a_database_without_their_table_refuse_and_are_never_e
 /// Turso-writer attack the guard exists against, one `drop table` away.
 #[test]
 fn x_ar3_n6_the_sealing_key_guard_is_not_off_on_a_database_without_generations() {
-    whole(|ctl| async move {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
         let key = azlin_proto::keys::BoxKey::generate();
         run(
             &ctl,

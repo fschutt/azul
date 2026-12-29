@@ -1,4 +1,4 @@
-//! No azul types here: the tables' viewports, computed from the window.
+//! The tables' viewports, computed from the window, and the words a page shows.
 
 use super::*;
 
@@ -113,4 +113,42 @@ fn a1_7_the_head_names_the_fetch_time_and_no_age_and_a_check_its_own_time() {
         fetched_words(&s, Some(main.as_str())),
         Some(format!("fetched {} UTC; fetching again…", format::utc_time(morning + 6 * 3_600)))
     );
+}
+
+/// The words that the section `section` of the Keys page shows for azctl's answer `status`.
+fn keys_words(section: usize, status: &serde_json::Value) -> Vec<String> {
+    let mut s = crate::tests::windowless();
+    s.page = Page::Keys;
+    s.filters.set_section(Page::Keys, section);
+    crate::tests::show_doc(&mut s, "secrets-status", &status.to_string());
+    crate::tests::texts_of(&keys(&s, &RefAny::new(())))
+}
+
+/// S0756: on a computer without the token master azctl can check no row of a server or a cluster. It
+/// answers with empty lists and the reason (`rows_error`). The page showed "none ending within 7 days"
+/// in green then, although no server was looked at. A new environment without servers has the same
+/// empty lists and no reason: there the badge is true.
+#[test]
+fn the_keys_page_says_why_no_server_is_listed_and_nothing_green_about_their_tokens() {
+    let _words = crate::l10n::in_english();
+    let mut status: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/secrets-status.json")).expect("the fixture");
+    for list in ["node_admin_tokens", "node_trust", "block_secrets", "node_tokens"] {
+        status[list] = serde_json::json!([]);
+    }
+    let green = t("azctl-keys-none-ending");
+    let no_servers = keys_words(place::KEYS_TOKENS, &status);
+    assert!(no_servers.contains(&green), "no servers, so no token ends: {no_servers:?}");
+
+    let why = "this computer's keychain holds no token master to check the signatures of the servers with";
+    status["rows_error"] = serde_json::json!(why);
+    let tokens = keys_words(place::KEYS_TOKENS, &status);
+    assert!(!tokens.contains(&green), "green although no server was checked: {tokens:?}");
+    assert!(!tokens.contains(&t("azctl-word-none")), "an empty list says there are none: {tokens:?}");
+    for (section, shown) in [
+        ("tokens", tokens),
+        ("keys", keys_words(place::KEYS_KEYS, &status)),
+    ] {
+        assert_eq!(shown.iter().filter(|w| *w == why).count(), 1, "{section}: the reason, once: {shown:?}");
+    }
 }

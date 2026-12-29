@@ -185,7 +185,10 @@ fn a_second_computer_takes_the_list_by_its_fingerprint() {
     let key = second.does(|| {
         let key = repo.init();
         assert!(repo.token().is_err(), "it was given nothing yet");
-        refused(repo.set("its own token"));
+        // it cannot open the file, so it cannot change it either
+        assert!(repo.set("its own token").is_err());
+        // and it seals no new file for a list that it did not accept
+        refused(secrets::set(&repo.cfg(), "trial/another.token", "its own"));
         key
     });
     let list = first.does(|| {
@@ -245,7 +248,9 @@ fn a_kept_list_that_does_not_read_is_not_no_list() {
     let (operator, repo) = (Computer::new(), Repo::new());
     operator.does(|| {
         repo.init();
-        std::fs::write(kept_path(), b"{").expect("the file");
+        let kept = kept_path();
+        std::fs::create_dir_all(kept.parent().expect("a folder")).expect("the folder");
+        std::fs::write(kept, b"{").expect("the file");
         assert!(repo.set("a token").is_err());
     });
 }

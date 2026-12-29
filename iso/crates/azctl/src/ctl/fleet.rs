@@ -5222,13 +5222,11 @@ mod move_tests {
         }
 
         // the fence reads and checks before it removes anything
-        let read = source
-            .find("pub async fn read(ctl: &Ctl, node: &Signed<Node>")
-            .expect("Fence::read");
-        let run = source
-            .find("pub async fn run(&self, ctl: &Ctl, p: &mut Progress)")
-            .expect("Fence::run");
-        let read_body = &source[read..run];
+        let fence = source.find("\nimpl Fence {").expect("the fence");
+        let fence = &source[fence..];
+        let read = fence.find("pub async fn read(").expect("Fence::read");
+        let run = fence.find("pub async fn run(").expect("Fence::run");
+        let read_body = &fence[read..run];
         for check in [
             "held_cluster_blocks(node)",
             "ctl.token_master()?",

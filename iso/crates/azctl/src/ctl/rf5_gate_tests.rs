@@ -741,7 +741,6 @@ const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azlin-token/src/tax.rs", EXECUTE_MANY, 1, "independent on purpose: tax::record_checkout (its evidence insert is or ignore, the checkout update follows)"),
     Allow::exactly("iso/crates/azlin-token/src/tiers.rs", EXECUTE_MANY, 2, "independent on purpose: the tick's counters (capacity refusals, capacity_status): each row stands alone and the next tick repeats it"),
     Allow::exactly("iso/crates/azlin-token/src/upkeep.rs", EXECUTE_MANY, 2, "independent on purpose: seal_epochs (each epoch row is its own, a re-run adds the missing ones); safe: the export_tokens ensure-table and the idempotent pass after it"),
-    Allow::exactly("iso/crates/azctl/src/ctl/providers/adapters/suite.rs", DROPPED, 3, "the provider adapters' suite deletes its fixture rows best-effort"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/chaos.rs", DROPPED, 1, "the harness cleans up after itself best-effort"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/cli.rs", DROPPED, 2, "the harness cleans up after itself best-effort"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/image_store.rs", DROPPED, 1, "the harness cleans up after itself best-effort"),

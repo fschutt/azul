@@ -76,9 +76,15 @@ async fn price_rows(
 
 /// The signed ladders and price changes as the token server sees them, verified with the
 /// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
+///
+/// The map key is asked for only when there is a row to check: in a new environment nobody has
+/// signed a price and nobody has made the key yet (the first `prices apply` of the dev environment
+/// makes it).
+///
+/// # Errors
+/// The database did not answer or lacks a table, or there are rows and this computer has no key to
+/// check them with (`not_configured`).
 pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
-    let keys = map::key_rows(ctl).await?;
-    let trust = map::own_trust(env, &keys)?;
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = price_rows(
         ctl,
@@ -94,6 +100,10 @@ pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>
     .await?;
     let ladders: Vec<SignedRow> = ladders.iter().map(|r| signed_row(&r, "version")).collect();
     let changes: Vec<SignedRow> = changes.iter().map(|r| signed_row(&r, "id")).collect();
+    if ladders.is_empty() && changes.is_empty() {
+        return Ok((Book::default(), Vec::new()));
+    }
+    let trust = map::own_trust(env, &map::key_rows(ctl).await?)?;
     Ok(Book::from_rows(&trust, &ladders, &changes, now()))
 }
 
@@ -147,13 +157,12 @@ pub async fn ladder_tier_ids(ctl: &Ctl, env: &str) -> anyhow::Result<Vec<String>
     Ok(by_size(ids))
 }
 
-/// The signed competitor tables, newest first, verified with the operator's key chain.
+/// The signed competitor tables, newest first, verified with the operator's key chain. As in
+/// [`book`], a table without a row asks for no key.
 pub async fn competitor_tables(
     ctl: &Ctl,
     env: &str,
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
-    let keys = map::key_rows(ctl).await?;
-    let trust = map::own_trust(env, &keys)?;
     let rows = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",
@@ -161,6 +170,10 @@ pub async fn competitor_tables(
     )
     .await?;
     let (mut good, mut refused) = (Vec::new(), Vec::new());
+    if rows.is_empty() {
+        return Ok((good, refused));
+    }
+    let trust = map::own_trust(env, &map::key_rows(ctl).await?)?;
     for r in rows.iter().map(|r| signed_row(&r, "version")) {
         match prices::verify_competitors(&trust, &r, now()) {
             Ok(c) => good.push(c),
@@ -2074,6 +2087,9 @@ pub fn show_text(d: &ShowDoc) -> String {
                     ));
                 }
             }
+        }
+        None if d.versions.is_empty() && d.refused.is_empty() => {
+            out.push_str("no price is set: nothing is sold (`azctl prices apply <draft>`)\n")
         }
         None => out.push_str(
             "no signed ladder is active: nothing is sold (`azctl prices apply <draft>`)\n",
