@@ -272,22 +272,35 @@ fn a_preset_takes_no_nodes_layout_or_disks_beside_it() {
 }
 
 #[test]
-fn without_a_preset_the_flags_and_their_defaults_hold_as_before() {
-    let c = up_choice(None, None, None, None).unwrap();
-    assert_eq!(
-        (c.nodes, c.layout.as_str(), c.disks_per_node),
-        (0, "2+1", 2)
-    );
-    assert_eq!(
-        c.sizing,
-        Sizing::default(),
-        "nothing sized, nothing hot-plugged"
-    );
-    let c = up_choice(None, Some(1), Some("4+2"), Some(12)).unwrap();
-    assert_eq!(
-        (c.nodes, c.layout.as_str(), c.disks_per_node),
-        (1, "4+2", 12)
-    );
+fn without_a_preset_a_start_is_servers_of_the_cluster_map() {
+    let start = |nodes, layout, disks| {
+        let c = up_choice(None, nodes, layout, disks).unwrap();
+        assert_eq!(
+            c.sizing,
+            Sizing::default(),
+            "nothing sized, nothing hot-plugged"
+        );
+        (c.nodes, c.layout, c.disks_per_node, c.store)
+    };
+    let map = |nodes, disks| (nodes, "4+2".to_string(), disks, StoreKind::V1);
+    assert_eq!(start(None, None, None), map(3, 2), "one of three may fail");
+    assert_eq!(start(None, Some("4+2"), None), map(3, 2));
+    assert_eq!(start(Some(1), Some("4+2"), Some(12)), map(1, 12));
+    // a layout that the map does not have is asked for by its name, and then it is a block
+    let block = |nodes, layout: &str| (nodes, layout.to_string(), 2, StoreKind::Block);
+    assert_eq!(start(None, Some("2+1"), None), block(0, "2+1"));
+    assert_eq!(start(Some(3), Some("2+1"), None), block(3, "2+1"));
+    assert!(up_choice(None, None, Some("two"), None).is_err());
+}
+
+/// The number of servers alone is enough: with the disks that `dev up` chooses for it, `dev up` takes it.
+#[test]
+fn every_number_of_servers_gets_the_disks_that_the_map_needs() {
+    for servers in 1..=crate::localcfg::MAX_SERVERS {
+        let c = up_choice(None, Some(servers), None, None).unwrap();
+        let started = block_layout(&up_opts(&c, true, None)).unwrap();
+        assert_eq!(started, (servers, 0, servers, true), "{servers} servers");
+    }
 }
 
 #[test]
