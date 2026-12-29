@@ -745,9 +745,13 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
     format!("{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie")
 }
 
+/// The variable with the version of an image: CI gives it to `azctl build`, and `azctl build` to the
+/// compiler and to `image/build.sh`.
+const IMAGE_VERSION: &str = "AZLIN_IMAGE_VERSION";
+
 /// The version of the image for the compiler ([`azlin_proto::version`]) and for `image/build.sh`.
 fn version_env(version: &str) -> (String, String) {
-    ("AZLIN_IMAGE_VERSION".into(), version.into())
+    (IMAGE_VERSION.into(), version.into())
 }
 
 /// Whether the program `elf` calls itself `version`, the one that the manifest of its image will name. A
@@ -1034,7 +1038,7 @@ pub fn manifest_inputs() -> std::collections::BTreeMap<String, String> {
 /// tag), else the tag on the commit, else a dev label `v-dev-<commit>` that no release build
 /// takes.
 pub fn image_version(iso: &Path) -> String {
-    if let Ok(v) = crate::ctx::var("AZLIN_IMAGE_VERSION") {
+    if let Ok(v) = crate::ctx::var(IMAGE_VERSION) {
         if !v.is_empty() {
             return v;
         }
