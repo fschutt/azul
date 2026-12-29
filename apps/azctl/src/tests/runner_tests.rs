@@ -463,7 +463,9 @@ fn pages_unlock_only_to_sign(turso: &str, tag: &str) {
     let keys = Arc::new(azctl::api::Keyring::new(store.clone()));
     keys.set("trial/turso-token", "a token").unwrap();
     keys.set("trial/token-master", "g1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=").unwrap();
-    keys.set("trial/map-key", "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
+    // the third part names the root key of the cluster; without it this is no map key, and nothing would be locked
+    let map_key = format!("g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=:{}", "07".repeat(48));
+    keys.set("trial/map-key", &map_key).unwrap();
     keys.set("trial/jwt-seed", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     keys.lock();
     let run = |args: Vec<String>| {
