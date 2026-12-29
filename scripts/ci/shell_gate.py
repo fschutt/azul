@@ -73,7 +73,7 @@ def workflow(text):
         while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > column): body.append(lines[i]); i += 1
         # GitHub starts bash with pipefail when a step says `shell: bash`, and without it when the step says no shell
         strict = everywhere or bool(re.search(r"^\s*(?:- )?shell:\s*bash\s*$", step(lines, first, column), re.M)) or bool(PIPEFAIL.search("\n".join(body)))
-        found += [(rule, first + n) for rule, n in shell("\n".join(body), strict)]
+        found += [(rule, first + n) for rule, n in shell("\n".join(body), strict) if rule != "ssh-key-outside-ci"]   # a workflow runs on a runner only
     return found + endless_jobs(lines)
 
 
