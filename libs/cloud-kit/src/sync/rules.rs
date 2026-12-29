@@ -24,7 +24,13 @@
 //! them). A rule never deletes anything: an excluded key is neither uploaded,
 //! downloaded nor deleted on either side.
 
-use std::{borrow::Cow, str::Chars};
+use std::{
+    borrow::Cow,
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+    str::Chars,
+};
 
 /// Why a key is skipped, for the report.
 pub const TEMP: &str = "a temporary file";
@@ -42,6 +48,20 @@ pub const IGNORED: &str = "the folder's .azcloudignore";
 
 /// The file a folder lists its own exclusions in.
 pub const IGNORE_FILE: &str = ".azcloudignore";
+
+/// The largest [`IGNORE_FILE`] that is read.
+pub const IGNORE_FILE_MAX: u64 = 1024 * 1024;
+
+/// What is known of a folder's [`IGNORE_FILE`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum IgnoreFile {
+    /// Its lines are among the rules, or the folder has none.
+    #[default]
+    Known,
+    /// The folder has one that cannot be read, and why: what it leaves out is not known, so a pass sends
+    /// nothing that it did not send before.
+    Unreadable(String),
+}
 
 /// The rules of every sync.
 pub const BASE_RULES: &[(&str, &str)] = &[
@@ -282,10 +302,52 @@ fn match_path(pattern: &[impl AsRef<str>], parts: &[impl AsRef<str>]) -> bool {
     }
 }
 
+/// The text of the ignore file at `path`, empty when there is none; else why it cannot be read.
+fn ignore_file_text(path: &Path) -> Result<String, String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => {}
+    }
+    // Asked before it is opened: opening a named pipe waits until somebody writes to it.
+    if !fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err(String::from("it is not a file"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(IGNORE_FILE_MAX + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > IGNORE_FILE_MAX {
+        return Err(String::from("it is larger than 1 MB"));
+    }
+    ignore_file_words(&bytes).map_err(|why| format!("it is not text: {why}"))
+}
+
+/// The bytes of an ignore file as text: UTF-8, or UTF-16 with its mark at the start, as `echo build/ >
+/// .azcloudignore` writes it in the PowerShell of Windows. The mark is no part of the first line.
+fn ignore_file_words(bytes: &[u8]) -> Result<String, String> {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let pairs = rest.chunks_exact(2);
+        if !pairs.remainder().is_empty() {
+            return Err(String::from("half a character at its end"));
+        }
+        let units: Vec<u16> = pairs.map(|pair| unit([pair[0], pair[1]])).collect();
+        String::from_utf16(&units).map_err(|e| e.to_string())
+    };
+    let plain = |rest: &[u8]| std::str::from_utf8(rest).map(String::from).map_err(|e| e.to_string());
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => plain(rest),
+        _ => plain(bytes),
+    }
+}
+
 /// The rules of one sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rules {
     rules: Vec<Rule>,
+    ignore_file: IgnoreFile,
 }
 
 impl Rules {
@@ -341,6 +403,21 @@ impl Rules {
         for line in text.lines() {
             self.add(line, IGNORED);
         }
+    }
+
+    /// Adds the lines of the [`IGNORE_FILE`] in `folder`, if it has one. One that is there and cannot be read
+    /// is not the same as none ([`Rules::ignore_file`]).
+    pub fn read_ignore_file(&mut self, folder: &Path) {
+        match ignore_file_text(&folder.join(IGNORE_FILE)) {
+            Ok(text) => self.add_ignore_file(&text),
+            Err(why) => self.ignore_file = IgnoreFile::Unreadable(why),
+        }
+    }
+
+    /// Whether the folder's [`IGNORE_FILE`] is known.
+    #[must_use]
+    pub fn ignore_file(&self) -> &IgnoreFile {
+        &self.ignore_file
     }
 
     /// The rule that excludes the entry `parts` (`is_dir`: a folder) itself,

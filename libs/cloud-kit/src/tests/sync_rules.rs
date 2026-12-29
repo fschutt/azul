@@ -1,8 +1,13 @@
 //! What a sync takes and what it never takes: name and path globs, the base rules, the Azlin
 //! tree's, a folder's `.azcloudignore`.
 
+use std::fs;
+
+use azul_storage::testing::TempDir;
+
 use crate::sync::rules::{
-    match_name, Rules, BOOKKEEPING, CACHE, IGNORED, INSTALL, LOG, OS, STATE, TEMP, VCS,
+    match_name, IgnoreFile, Rules, BOOKKEEPING, CACHE, IGNORED, IGNORE_FILE, IGNORE_FILE_MAX, INSTALL, LOG, OS,
+    STATE, TEMP, VCS,
 };
 
 #[test]
@@ -300,4 +305,63 @@ fn x_delta_azdrive_files_32_the_engines_own_folders_are_left_out_in_any_case() {
     // An ordinary rule is as exact as before.
     assert_eq!(base.excluded("a.TMP"), None);
     assert_eq!(base.excluded("a.tmp"), Some(TEMP));
+}
+
+/// The rules of a folder whose ignore file has these bytes.
+fn read_from(bytes: &[u8]) -> Rules {
+    let folder = TempDir::new("azcloud-ignore-file");
+    fs::write(folder.path().join(IGNORE_FILE), bytes).unwrap();
+    let mut rules = Rules::base();
+    rules.read_ignore_file(folder.path());
+    rules
+}
+
+/// `echo private/ > .azcloudignore` in the PowerShell of Windows writes UTF-16, the Editor may put a mark
+/// before UTF-8: both were read as no ignore file or as another first line, and the folder went up.
+#[test]
+fn an_ignore_file_as_windows_writes_it_leaves_out_what_it_names() {
+    let text = "private/\r\n*.log\r\n";
+    let units = |mark: &[u8], bytes: fn(u16) -> [u8; 2]| {
+        let mut all = mark.to_vec();
+        all.extend(text.encode_utf16().flat_map(bytes));
+        all
+    };
+    for bytes in [
+        text.as_bytes().to_vec(),
+        [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat(),
+        units(b"\xFF\xFE", u16::to_le_bytes),
+        units(b"\xFE\xFF", u16::to_be_bytes),
+    ] {
+        let rules = read_from(&bytes);
+        assert_eq!(*rules.ignore_file(), IgnoreFile::Known, "{bytes:?}");
+        assert_eq!(rules.excluded("private/diary.txt"), Some(IGNORED), "{bytes:?}");
+        assert_eq!(rules.excluded("a.log"), Some(IGNORED), "{bytes:?}");
+        assert_eq!(rules.excluded("a.txt"), None, "{bytes:?}");
+    }
+}
+
+#[test]
+fn an_ignore_file_that_cannot_be_read_is_not_a_folder_without_one() {
+    let unreadable = |rules: &Rules| matches!(rules.ignore_file(), IgnoreFile::Unreadable(_));
+    assert!(unreadable(&read_from(b"B\xFCcher/\n")), "neither UTF-8 nor UTF-16");
+    assert!(unreadable(&read_from(b"\xFF\xFEa")), "half a character");
+    let large = usize::try_from(IGNORE_FILE_MAX).unwrap() + 1;
+    assert!(unreadable(&read_from(&vec![b'#'; large])), "over the limit");
+
+    let folder = TempDir::new("azcloud-ignore-none");
+    let read = || {
+        let mut rules = Rules::base();
+        rules.read_ignore_file(folder.path());
+        rules
+    };
+    assert_eq!(read(), Rules::base(), "no file: the base rules, and known");
+    #[cfg(unix)]
+    {
+        let at = folder.path().join(IGNORE_FILE);
+        std::os::unix::fs::symlink(folder.path().join("gone"), &at).unwrap();
+        assert!(unreadable(&read()), "a link to nothing");
+        fs::remove_file(&at).unwrap();
+    }
+    fs::create_dir(folder.path().join(IGNORE_FILE)).unwrap();
+    assert!(unreadable(&read()), "a folder of that name");
 }
