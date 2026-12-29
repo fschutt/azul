@@ -1,7 +1,7 @@
 //! The head register: compare-and-swap (check 1), history and retention (check 2), the lost reply
 //! (check 3) and the server half of a restore (check 4) of lane W1-S16a (brief section 6).
 //!
-//! Implements planning/architecture.md section 5.13 (`head_get`, `head_cas`, `head_history`,
+//! Implements planning/architecture.md section 5.13 (`head_get`, `head_set`, `head_list`,
 //! `restore_as_of`), section 5.8 (retention and locks), section 2.5 (the client first reads whether
 //! the write landed) and section 6.10 A7 and V3.
 

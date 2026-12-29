@@ -14,7 +14,7 @@ use azlin_wire::{
     ids::MapEpoch,
     question::{Answered, Ask},
     refuse::{BadRequest, Leader, Refusal, WhyBad},
-    verbs::{Map, MapBody},
+    verbs::{MapBody, MapGet},
 };
 use azul_crypto::rng::OsRng;
 use bytes::Bytes;
@@ -408,7 +408,7 @@ impl Client {
         // A node that sends a map that is no good is passed over, and its reason is kept.
         let mut last = None;
         for _ in 0..self.limits.attempts {
-            let question = Map {
+            let question = MapGet {
                 has: self.chart.has(),
             };
             let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;

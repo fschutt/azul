@@ -67,7 +67,7 @@ fn without_majority(r: ReplicaState) -> ReplicaState {
 }
 
 /// "Object rows and their stripe lists never change after their commit [...], so any voter or learner that has applied
-/// the commit answers `object_get` and `locate`" and `head_get` "may come from any replica too": a row the node has is
+/// the commit answers `object_get` and `object_locate`" and `head_get` "may come from any replica too": a row the node has is
 /// served, however far behind it is, whoever it is, whatever index the client names.
 #[test]
 fn s34a_11_reads_that_may_come_from_a_replica() {
@@ -78,7 +78,11 @@ fn s34a_11_reads_that_may_come_from_a_replica() {
         is_leader: false,
         has_majority: true,
     };
-    for kind in [ReadKind::ObjectGet, ReadKind::Locate, ReadKind::HeadGet] {
+    for kind in [
+        ReadKind::ObjectGet,
+        ReadKind::ObjectLocate,
+        ReadKind::HeadGet,
+    ] {
         for hint in [None, Some(0), Some(500), Some(1_000_000), Some(u64::MAX)] {
             for r in [
                 &far_behind,
@@ -104,7 +108,11 @@ fn s34a_11_reads_that_may_come_from_a_replica() {
 /// current may say so; one that never heard the leader may not.
 #[test]
 fn s34a_12_an_absent_row_is_lagging_unless_absence_is_proved() {
-    for kind in [ReadKind::ObjectGet, ReadKind::Locate, ReadKind::HeadGet] {
+    for kind in [
+        ReadKind::ObjectGet,
+        ReadKind::ObjectLocate,
+        ReadKind::HeadGet,
+    ] {
         // with the client's index (the replica has applied 500)
         for r in [replica(0, 0), deaf_replica(), replica(3_600_000, 50_000)] {
             assert_eq!(
@@ -211,7 +219,7 @@ fn s34a_12_the_lag_bound_has_two_exact_edges() {
     );
 }
 
-/// "Only writes go to the leader: sessions, commits, `head_cas`, refresh, appends, team-log entries", and "a revoked
+/// "Only writes go to the leader: sessions, commits, `head_set`, refresh, appends, team-log entries", and "a revoked
 /// device gets no answer once the lag bound has passed" (12 E7): a replica that is not provably current forwards the
 /// access check to the leader instead of answering.
 #[test]
@@ -287,21 +295,21 @@ fn s34a_13_writes_and_security_reads_go_to_the_leader() {
         );
     }
 
-    // `verify` is durability evidence: only the leader gives it
+    // `object_verify` is durability evidence: only the leader gives it
     assert_eq!(
-        decide(ReadKind::Verify, Found::Row, None, &leader()),
+        decide(ReadKind::ObjectVerify, Found::Row, None, &leader()),
         ReadDecision::Serve
     );
     assert_eq!(
-        decide(ReadKind::Verify, Found::Row, None, &replica(0, 0)),
+        decide(ReadKind::ObjectVerify, Found::Row, None, &replica(0, 0)),
         ReadDecision::Leader
     );
     assert_eq!(
-        decide(ReadKind::Verify, Found::Absent, None, &replica(0, 0)),
+        decide(ReadKind::ObjectVerify, Found::Absent, None, &replica(0, 0)),
         ReadDecision::Leader
     );
     assert_eq!(
-        decide(ReadKind::Verify, Found::Absent, None, &leader()),
+        decide(ReadKind::ObjectVerify, Found::Absent, None, &leader()),
         ReadDecision::NotFound
     );
 }
@@ -321,10 +329,10 @@ fn s34a_14_without_a_majority_reads_continue_marked_stale() {
         // rows that never change, and heads: served
         for kind in [
             ReadKind::ObjectGet,
-            ReadKind::Locate,
+            ReadKind::ObjectLocate,
             ReadKind::HeadGet,
-            ReadKind::HeadHistory,
-            ReadKind::LogRead,
+            ReadKind::HeadList,
+            ReadKind::LogGet,
         ] {
             assert_eq!(
                 decide(kind, Found::Row, None, &r),
@@ -349,14 +357,14 @@ fn s34a_14_without_a_majority_reads_continue_marked_stale() {
                 "{kind:?} {r:?}"
             );
         }
-        // `verify` needs the leader and there is none: served marked possibly stale
+        // `object_verify` needs the leader and there is none: served marked possibly stale
         for found in [Found::Row, Found::Absent] {
             assert_eq!(
-                decide(ReadKind::Verify, found, None, &r),
+                decide(ReadKind::ObjectVerify, found, None, &r),
                 ReadDecision::ServePossiblyStale
             );
             assert_eq!(
-                decide(ReadKind::Verify, found, Some(501), &r),
+                decide(ReadKind::ObjectVerify, found, Some(501), &r),
                 ReadDecision::ServePossiblyStale
             );
             // writes and access checks

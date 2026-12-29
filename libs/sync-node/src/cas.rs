@@ -1,6 +1,6 @@
 //! The head register: one space's compare-and-swap register and its history (planning/
 //! architecture.md section 5.13 "A head never goes backwards", section 2.16 "`heads`: each space's CAS
-//! register and its history", section 6.10 A7 "the head by `head_cas` with the expected version";
+//! register and its history", section 6.10 A7 "the head by `head_set` with the expected version";
 //! build unit S16, lane W1-S16a).
 //!
 //! THE STATE MACHINE. A [`HeadRegister`] is deterministic: every voter of the metadata group applies
@@ -25,9 +25,9 @@ use crate::head::{
 };
 use crate::version::Version;
 
-/// What a `head_cas` came to. Every refusal changes nothing.
+/// What a `head_set` came to. Every refusal changes nothing.
 ///
-/// Implements planning/architecture.md section 5.13 (`head_cas`), section 2.5 (the statuses and their
+/// Implements planning/architecture.md section 5.13 (`head_set`), section 2.5 (the statuses and their
 /// classes: `conflict` is retry, `bad_request` fatal, `retry_after` after) and section 6.10 A7 (a
 /// lost race reads the head again, merges again and retries).
 ///
@@ -101,7 +101,7 @@ pub enum ResumeRefusal {
 /// One space's head register: the CAS register and its history, oldest first, the last record being
 /// the current head. The state machine of the `heads` table.
 ///
-/// Implements planning/architecture.md section 5.13 (`head_get`, `head_cas`, `head_history`,
+/// Implements planning/architecture.md section 5.13 (`head_get`, `head_set`, `head_list`,
 /// `restore_as_of`) and section 2.16 (`heads`).
 ///
 /// Caller: SYNC-APPLY (inside the Raft apply path of the node); S33 (events from `CasOutcome::Ok`);
@@ -243,7 +243,7 @@ impl HeadRegister {
         self.legal_hold
     }
 
-    /// Sets or lifts the legal hold of the space (the `legal_hold` verb applies it: it is part of the
+    /// Sets or lifts the legal hold of the space (the `hold_set` verb applies it: it is part of the
     /// replicated state, so it is part of the state hash).
     pub fn set_legal_hold(&mut self, held: bool) {
         self.legal_hold = held;

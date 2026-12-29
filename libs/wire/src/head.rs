@@ -138,7 +138,7 @@ impl<'a> Parts<'a> {
 /// ```text
 /// header! {
 ///     /// Ends an upload.
-///     Cancel {
+///     PackCancel {
 ///         /// Which one.
 ///         1 must upload: UploadId,
 ///     }

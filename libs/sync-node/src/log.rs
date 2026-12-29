@@ -1,5 +1,5 @@
-//! The server-sequenced append logs: `log_append` and `log_read` (planning/architecture.md section
-//! 5.13 "Append logs (`log_append`, `log_read`): server-sequenced small sealed records kept in the
+//! The server-sequenced append logs: `log_append` and `log_get` (planning/architecture.md section
+//! 5.13 "Append logs (`log_append`, `log_get`): server-sequenced small sealed records kept in the
 //! metadata group, compacted by clients into packs. They serve chat, audit segments and mail state
 //! markers. One CAS head per busy channel would make every append race ... Every record carries
 //! `author_device` and a signature", section 2.5 limits "`log_append` record | 64 KiB | `bad_request`",
@@ -77,18 +77,18 @@ pub fn sig_max() -> ByteCount {
 /// Caller: `Record::size`.
 pub const RECORD_OVERHEAD: ByteCount = ByteCount::new(32);
 
-/// The most records of one `log_read` page.
+/// The most records of one `log_get` page.
 ///
-/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (`log_read`); an estimate
+/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (`log_get`); an estimate
 /// (DRIFT X-DELTA-W1S16A-5).
 ///
 /// Caller: `AppendLog::read`.
 pub const READ_PAGE_MAX: u16 = 256;
 
-/// The most bytes of one `log_read` page (the records' sizes, `Record::size`), whatever the reader
+/// The most bytes of one `log_get` page (the records' sizes, `Record::size`), whatever the reader
 /// asked for.
 ///
-/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (`log_read`); an estimate
+/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (`log_get`); an estimate
 /// (DRIFT X-DELTA-W1S16A-5).
 ///
 /// Caller: `AppendLog::read`.
@@ -152,7 +152,7 @@ impl fmt::Debug for Seq {
 /// Implements planning/architecture.md section 5.13 (append logs) and section 5.12 (a link's comment
 /// log), section 5.14 (the `system_audit` space).
 ///
-/// Caller: `AppendLog`, `record_preimage`, `PackCovers`; the `log_append` and `log_read` verbs.
+/// Caller: `AppendLog`, `record_preimage`, `PackCovers`; the `log_append` and `log_get` verbs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LogId {
     /// The space the log belongs to.
@@ -215,7 +215,7 @@ pub fn record_preimage(log: &LogId, author: DeviceId, body: &[u8]) -> Vec<u8> {
     signing_input(&LOG_RECORD_V1, &signed)
 }
 
-/// A record as the log keeps and `log_read` returns it: the record, the sequence number the server gave
+/// A record as the log keeps and `log_get` returns it: the record, the sequence number the server gave
 /// it and the leader's stamp.
 ///
 /// Implements planning/architecture.md section 5.13 (server-sequenced records) and section 2.16
@@ -279,9 +279,9 @@ pub enum AppendRefusal {
     SeqExhausted,
 }
 
-/// What `log_read` answers.
+/// What `log_get` answers.
 ///
-/// Implements planning/architecture.md section 5.13 (`log_read`; records are compacted by clients into
+/// Implements planning/architecture.md section 5.13 (`log_get`; records are compacted by clients into
 /// packs).
 ///
 /// Caller: `AppendLog::read`; SYNC-CLIENT reads a log with it.
@@ -329,7 +329,7 @@ pub enum LogResumeRefusal {
 
 /// One append log: its uncompacted records, the sequence numbers and the compacted prefix.
 ///
-/// Implements planning/architecture.md section 5.13 (`log_append`, `log_read`) and section 2.16
+/// Implements planning/architecture.md section 5.13 (`log_append`, `log_get`) and section 2.16
 /// (`logs`).
 ///
 /// Caller: SYNC-APPLY (inside the Raft apply path of the node); S33 (events); the chat, audit and

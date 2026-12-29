@@ -1,9 +1,9 @@
-//! After a lost reply: did my `head_cas` land? (planning/architecture.md section 2.5 "A lost connection
-//! or a timeout counts as elsewhere for verbs flagged idempotent; for the others (`head_cas`,
+//! After a lost reply: did my `head_set` land? (planning/architecture.md section 2.5 "A lost connection
+//! or a timeout counts as elsewhere for verbs flagged idempotent; for the others (`head_set`,
 //! `log_append`, `team_log_append`) the client first reads whether the write landed", section 6.10 A7
 //! "A lost race reads the head again, merges again and retries"; build unit S16, lane W1-S16a).
 //!
-//! A `head_cas` that expected version `E` can only ever have created version `E + 1` (version 1 when it
+//! A `head_set` that expected version `E` can only ever have created version `E + 1` (version 1 when it
 //! expected `None`): the register hands out versions one at a time, so exactly one write takes each
 //! one. So the question has an exact answer, and only that one version needs looking at: if the head
 //! has not reached it, the write did not land; if the register shows it and it is this device's own
@@ -22,7 +22,7 @@ use crate::head::{HeadRecord, HeadValue, Writer};
 use crate::history::HistoryPage;
 use crate::version::Version;
 
-/// What a device learns about a `head_cas` whose reply it lost.
+/// What a device learns about a `head_set` whose reply it lost.
 ///
 /// Implements planning/architecture.md section 2.5 (the client first reads whether the write landed)
 /// and section 6.10 A7.
@@ -40,7 +40,7 @@ pub enum LostCas {
     Unknown,
 }
 
-/// Decides whether a `head_cas` landed, from the head and a page of history read after the reply was
+/// Decides whether a `head_set` landed, from the head and a page of history read after the reply was
 /// lost. `expected` is the version the write expected (`None` for a create), `mine` the value it
 /// wrote, `me` the writing device, `current` the head read now, `history` a page read from the
 /// version the write would have created (`HeadRegister::history`).
@@ -49,7 +49,7 @@ pub enum LostCas {
 /// and section 6.10 A7.
 ///
 /// Caller: SYNC-CLIENT (azlin-cloud-kit's sync engine, after a lost connection or a timeout on
-/// `head_cas`); S47c's restore stories.
+/// `head_set`); S47c's restore stories.
 pub fn resolve_lost_cas(
     expected: Option<Version>,
     mine: &HeadValue,

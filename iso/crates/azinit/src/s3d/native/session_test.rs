@@ -51,8 +51,8 @@ fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, 
             vec![],
         ),
         (
-            Delete { space }.into(),
-            DeleteBody { names }.encode().unwrap(),
+            ObjectDelete { space }.into(),
+            ObjectDeleteBody { names }.encode().unwrap(),
         ),
         (
             ObjectList {
@@ -66,7 +66,7 @@ fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, 
         ),
         (head(space).into(), vec![]),
         (
-            HeadCas {
+            HeadSet {
                 space,
                 expected: Expected::Never,
                 key_epoch,
@@ -98,8 +98,8 @@ async fn a_space_of_another_account_is_forbidden() {
     let wrong = bed.authority.app(ALICE, &[(HIS, ALL)]);
     let wrong = bed.guest(&wrong).await;
     let names = List::new(vec![name]).unwrap();
-    let body = DeleteBody { names }.encode().unwrap();
-    let got = bed.ask(&wrong, Delete { space: HIS }, &body).await;
+    let body = ObjectDeleteBody { names }.encode().unwrap();
+    let got = bed.ask(&wrong, ObjectDelete { space: HIS }, &body).await;
     let gone = Deletions::decode(&got.body).unwrap();
     assert_eq!(gone.outcomes.as_slice(), [Deleted::NotThere]);
 }
@@ -133,7 +133,7 @@ async fn a_stranger_gets_the_seeds_and_no_more() {
         let got = bed.ask(&guest, question, &body).await;
         assert_eq!(got.refused(), forbidden(WhyForbidden::Stranger));
     }
-    let cancel = Cancel {
+    let cancel = PackCancel {
         upload: UploadId::from_bytes([1; 16]),
     };
     let got = bed.ask(&guest, cancel, b"").await;
@@ -144,17 +144,17 @@ async fn a_stranger_gets_the_seeds_and_no_more() {
         .await;
     assert_eq!(then, Then::Same, "he is still a stranger");
     assert_eq!(got.done::<HelloAnswer>().challenge, guest.challenge);
-    let got = bed.ask(&guest, Map { has: HasMap::Never }, b"").await;
-    let map = got.done::<MapAnswer>();
+    let got = bed.ask(&guest, MapGet { has: HasMap::Never }, b"").await;
+    let map = got.done::<MapGetAnswer>();
     assert_eq!(map.body, MapBody::Seeds);
     assert_eq!(got.body, b"the signed seeds");
 
     let has = HasMap::Epoch { epoch: map.epoch };
     let alice = bed.alice().await;
-    let got = bed.ask(&alice, Map { has: HasMap::Never }, b"").await;
-    assert_eq!(got.done::<MapAnswer>().body, MapBody::Map);
-    let got = bed.ask(&alice, Map { has }, b"").await;
-    assert_eq!(got.done::<MapAnswer>().body, MapBody::Same);
+    let got = bed.ask(&alice, MapGet { has: HasMap::Never }, b"").await;
+    assert_eq!(got.done::<MapGetAnswer>().body, MapBody::Map);
+    let got = bed.ask(&alice, MapGet { has }, b"").await;
+    assert_eq!(got.done::<MapGetAnswer>().body, MapBody::Same);
 }
 
 /// Somebody copied a credential and has no key. RED when `hello` hands the credential on without the proof.
@@ -421,7 +421,7 @@ async fn a_node_without_a_map_says_so() {
     let (guest, _) = bed.stranger();
     let got = bed.ask(&guest, hello(Caller::Stranger), b"").await;
     assert_eq!(got.status(), Status::NotReady);
-    let got = bed.ask(&guest, Map { has: HasMap::Never }, b"").await;
+    let got = bed.ask(&guest, MapGet { has: HasMap::Never }, b"").await;
     assert_eq!(got.status(), Status::NotReady);
 }
 

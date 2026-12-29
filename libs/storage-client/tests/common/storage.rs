@@ -153,7 +153,7 @@ impl State {
         self.restores.get(&space).copied().unwrap_or(never)
     }
 
-    /// Puts a head there as no honest server would: without a `head_cas`.
+    /// Puts a head there as no honest server would: without a `head_set`.
     pub fn show(&mut self, space: SpaceId, number: u64, value: HeadValue, restores: u64) {
         let head = Head {
             number: HeadNumber::new(number).expect("a number of a head"),
@@ -491,7 +491,7 @@ impl Node {
                 },
                 &[],
             ),
-            Question::Map(map) => {
+            Question::MapGet(map) => {
                 let Some((epoch, bytes)) = &state.map else {
                     return refused(
                         NotFound {
@@ -502,14 +502,14 @@ impl Node {
                 };
                 match map.has {
                     HasMap::Epoch { epoch: has } if has == *epoch => done(
-                        MapAnswer {
+                        MapGetAnswer {
                             epoch: *epoch,
                             body: MapBody::Same,
                         },
                         &[],
                     ),
                     _ => done(
-                        MapAnswer {
+                        MapGetAnswer {
                             epoch: *epoch,
                             body: MapBody::Map,
                         },
@@ -517,12 +517,12 @@ impl Node {
                     ),
                 }
             }
-            Question::Refresh(_) => self.person.refresh(body),
+            Question::SessionRefresh(_) => self.person.refresh(body),
             Question::PackPut(put) => pack_put(state, &put, body),
             Question::PackCommit(commit) => pack_commit(state, &commit),
             Question::ObjectGet(get) => self.object_get(state, &get),
-            Question::Delete(delete) => {
-                let names = DeleteBody::decode(body)
+            Question::ObjectDelete(delete) => {
+                let names = ObjectDeleteBody::decode(body)
                     .expect("the names")
                     .names
                     .into_vec();
@@ -533,20 +533,23 @@ impl Node {
                     }
                 });
                 let outcomes = List::new(outcomes.collect()).unwrap();
-                done(DeleteAnswer {}, &Deletions { outcomes }.encode().unwrap())
+                done(
+                    ObjectDeleteAnswer {},
+                    &Deletions { outcomes }.encode().unwrap(),
+                )
             }
-            Question::Cancel(cancel) => {
+            Question::PackCancel(cancel) => {
                 let key = u128::from_be_bytes(*cancel.upload.as_bytes());
                 let outcome = match state.uploads.remove(&key) {
                     Some(Upload { done: None, .. }) => Cancelled::Now,
                     Some(Upload { done: Some(_), .. }) => Cancelled::Committed,
                     None => Cancelled::NotThere,
                 };
-                done(CancelAnswer { outcome }, &[])
+                done(PackCancelAnswer { outcome }, &[])
             }
             Question::ObjectList(list) => object_list(state, &list),
             Question::HeadGet(get) => self.head_get(state, &get),
-            Question::HeadCas(cas) => head_cas(state, &cas, body),
+            Question::HeadSet(cas) => head_set(state, &cas, body),
             other => panic!("this client does not ask that: {other:?}"),
         }
     }
@@ -806,7 +809,7 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
     done(ObjectListAnswer { rest }, &objects.encode().unwrap())
 }
 
-fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
+fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
     if cas.key_epoch != state.key {
         let with = refuse::Lost::KeyEpoch { epoch: state.key };
         return refused(Conflict { with }, &[]);
@@ -844,7 +847,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     );
     state.moves += 1;
     done(
-        HeadCasAnswer {
+        HeadSetAnswer {
             number,
             hash,
             restores,

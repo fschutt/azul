@@ -66,11 +66,11 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 |---|---|---|
 | `0x0001` | `hello` | `0x00` session |
 | `0x0002` | `ping` | `0x00` session |
-| `0x0003` | `map` | `0x00` session |
-| `0x0004` | `prices` | `0x00` session |
-| `0x0005` | `refresh` | `0x00` session |
+| `0x0003` | `map_get` | `0x00` session |
+| `0x0004` | `price_list` | `0x00` session |
+| `0x0005` | `session_refresh` | `0x00` session |
 | `0x0006` | `watch` | `0x00` session |
-| `0x0007` | `lockdown` | `0x00` session |
+| `0x0007` | `account_lockdown` | `0x00` session |
 | `0x0008` | `device_enroll_begin` | `0x00` session |
 | `0x0009` | `device_enroll_finish` | `0x00` session |
 | `0x000a` | `device_remove` | `0x00` session |
@@ -81,30 +81,30 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0103` | `shard_forward` | `0x01` data |
 | `0x0104` | `pack_commit` | `0x01` data |
 | `0x0105` | `object_get` | `0x01` data |
-| `0x0106` | `locate` | `0x01` data |
-| `0x0107` | `delete` | `0x01` data |
-| `0x0108` | `cancel` | `0x01` data |
+| `0x0106` | `object_locate` | `0x01` data |
+| `0x0107` | `object_delete` | `0x01` data |
+| `0x0108` | `pack_cancel` | `0x01` data |
 | `0x0109` | `object_list` | `0x01` data |
 | `0x0201` | `head_get` | `0x02` space |
-| `0x0202` | `head_cas` | `0x02` space |
-| `0x0203` | `head_history` | `0x02` space |
+| `0x0202` | `head_set` | `0x02` space |
+| `0x0203` | `head_list` | `0x02` space |
 | `0x0204` | `restore_as_of` | `0x02` space |
-| `0x0205` | `space_keys_get` | `0x02` space |
+| `0x0205` | `space_key_get` | `0x02` space |
 | `0x0206` | `space_create` | `0x02` space |
-| `0x0207` | `space_rekey` | `0x02` space |
+| `0x0207` | `space_key_rotate` | `0x02` space |
 | `0x0208` | `log_append` | `0x02` space |
-| `0x0209` | `log_read` | `0x02` space |
+| `0x0209` | `log_get` | `0x02` space |
 | `0x020a` | `retention_set` | `0x02` space |
 | `0x020b` | `space_chain_get` | `0x02` space |
-| `0x020c` | `space_history` | `0x02` space |
+| `0x020c` | `space_history_set` | `0x02` space |
 | `0x0301` | `link_create` | `0x03` sharing |
 | `0x0302` | `link_update` | `0x03` sharing |
 | `0x0303` | `link_revoke` | `0x03` sharing |
 | `0x0304` | `link_list` | `0x03` sharing |
 | `0x0305` | `link_resolve` | `0x03` sharing |
 | `0x0306` | `link_login` | `0x03` sharing |
-| `0x0307` | `grant_add` | `0x03` sharing |
-| `0x0308` | `grant_remove` | `0x03` sharing |
+| `0x0307` | `grant_set` | `0x03` sharing |
+| `0x0308` | `grant_revoke` | `0x03` sharing |
 | `0x0309` | `request_create` | `0x03` sharing |
 | `0x030a` | `request_upload` | `0x03` sharing |
 | `0x030b` | `request_revoke` | `0x03` sharing |
@@ -112,12 +112,12 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0401` | `team_log_append` | `0x04` team |
 | `0x0402` | `team_log_get` | `0x04` team |
 | `0x0403` | `entitlement_put` | `0x04` team |
-| `0x0404` | `audit_config` | `0x04` team |
-| `0x0405` | `is_member` | `0x04` team |
-| `0x0501` | `verify` | `0x05` durability |
+| `0x0404` | `audit_get` | `0x04` team |
+| `0x0405` | `member_get` | `0x04` team |
+| `0x0501` | `object_verify` | `0x05` durability |
 | `0x0502` | `lock_set` | `0x05` durability |
 | `0x0503` | `lock_get` | `0x05` durability |
-| `0x0504` | `legal_hold` | `0x05` durability |
+| `0x0504` | `hold_set` | `0x05` durability |
 | `0x0701` | `replicate_stream` | `0x07` region |
 | `0x0702` | `replica_status` | `0x07` region |
 | `0x0703` | `space_promote` | `0x07` region |
@@ -152,7 +152,7 @@ counted from 0 (X-DELTA-W1S5-2).
 
 Retries are bounded: 5 attempts (**est.**), with jittered backoff; then the error surfaces. A lost
 connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs
-`head_cas`, `log_append`, `team_log_append`, `device_remove`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
+`head_set`, `log_append`, `team_log_append`, `device_remove`, `space_create`, `space_key_rotate`, `space_history_set`, `grant_set`, `grant_revoke`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
 
 ## Limits
 

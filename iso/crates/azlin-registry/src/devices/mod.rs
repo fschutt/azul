@@ -2,7 +2,7 @@
 //! "Enrollment and recovery that an attacker cannot use", section 7.4, section 5.3 `reg_device` and
 //! `reg_revocation`, section 5.9 `device_add` and `device_remove`, section 5.10 `device_approval`,
 //! `max_devices_per_member` and `enroll_hold_s`, section 5.13 events `log_appended`, `revoked` and
-//! `wipe_requested`, section 2.5 verbs `lockdown`, `device_enroll_begin`, `device_enroll_finish`,
+//! `wipe_requested`, section 2.5 verbs `account_lockdown`, `device_enroll_begin`, `device_enroll_finish`,
 //! `device_remove` and `push_register`; build unit S9, lane W1-S9c).
 //!
 //! The registry's side of enrollment and revocation, as pure functions over `RegistryRead`: every
@@ -69,7 +69,7 @@ const OP_DEVICE_REMOVE: &str = "device_remove";
 /// `caller` is the device the dispatcher took from the VERIFIED credential (S9g); the facts come
 /// from the team log's verifier through the TEAMLOG-APPLY glue.
 ///
-/// Implements planning/architecture.md section 2.5 (verbs `lockdown`, `device_enroll_begin`,
+/// Implements planning/architecture.md section 2.5 (verbs `account_lockdown`, `device_enroll_begin`,
 /// `device_enroll_finish`, `device_remove`, `push_register`) and section 7.5.
 ///
 /// Caller: `apply_device`; S9i's `Command::Device` wraps it.
