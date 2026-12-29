@@ -278,3 +278,18 @@ fn copies_that_run_at_the_same_time_do_not_take_the_name_of_each_other() {
     });
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1600);
 }
+
+/// `--json-to report.json` in a checkout that holds the link `report.json -> ~/.zshrc`.
+#[cfg(unix)]
+#[test]
+fn a_text_for_a_file_that_the_person_named_takes_the_place_of_a_link() {
+    let base = folder("text");
+    let (theirs, to) = (base.join("theirs.txt"), base.join("report.json"));
+    fs::write(&theirs, "theirs").unwrap();
+    std::os::unix::fs::symlink(&theirs, &to).unwrap();
+    write_to(&to, "{}\n").unwrap();
+    assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    assert_eq!(fs::read(&to).unwrap(), b"{}\n");
+    assert!(!fs::symlink_metadata(&to).unwrap().file_type().is_symlink());
+    assert!(write_to(Path::new("/"), "x").is_err());
+}

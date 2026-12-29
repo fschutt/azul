@@ -794,7 +794,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
     if let Some(out) = &run.out {
-        step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, out).map_err(|why| format!("--out {why}"))?;
+        step_place::named_results(out).map_err(|why| format!("--out {why}"))?;
     }
     if node.is_none() && run.arch != plan::this_arch() {
         return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));

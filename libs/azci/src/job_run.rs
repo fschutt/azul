@@ -2839,7 +2839,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 // a folder of the job store is fine too: `ci run` gives each job one there
                 if !(Path::new(dir).is_absolute() && Path::new(dir).starts_with(&store.root)) {
                     export::below(dir).map_err(|e| e.replace("--dir", "--collect"))?;
-                    step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, Path::new(dir)).map_err(|why| format!("--collect {why}"))?;
+                    step_place::named_results(Path::new(dir)).map_err(|why| format!("--collect {why}"))?;
                 }
                 options.collect = Some(PathBuf::from(dir));
             }
@@ -3134,7 +3134,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
-        fs::write(file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
+        step_place::write_to(file, &(text + "\n"))?;
     }
     if as_json {
         crate::say(&serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?);
