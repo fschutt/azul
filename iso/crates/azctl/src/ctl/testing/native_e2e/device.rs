@@ -260,8 +260,14 @@ impl Process {
         match moved.await {
             Ok(Moved::Yes(now)) => self.head_moved(work.made, &now),
             Ok(Moved::Under(theirs)) => self.head_moved(work.made, theirs.base()),
-            Ok(Moved::No(HeadStep::NotKnown(why))) => unsure(&why),
+            Ok(Moved::No(HeadStep::NotKnown(why)) | Moved::NotKnown(HeadStep::NotKnown(why))) => {
+                unsure(&why)
+            }
             Ok(Moved::No(step)) => Try::Again(ours(format!("another head stands there: {step:?}"))),
+            // the work stays written down as not sent, and the look of the next try says what became of it
+            Ok(Moved::NotKnown(step)) => Try::Again(ours(format!(
+                "nobody knows whether the head was moved: {step:?}"
+            ))),
             // nobody removes a member here, and the entry was made for this base
             Ok(not @ (Moved::OldKey { .. } | Moved::NotSent(_))) => {
                 Try::Never(ours(format!("the head was not moved: {not:?}")))
