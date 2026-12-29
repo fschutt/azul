@@ -1583,7 +1583,7 @@ The exit code is the same on every command. A script can act on it. With `--json
 | 0 | `ok` | done |
 | 1 | `failed` | failed while running |
 | 2 | `refused` | a local file is missing or refused, and the command leaves everything as it is |
-| 3 | `incomplete` | the folder backup is stored, or restored, and some files of the folder were unreadable when it was made, or the disk of the restore takes no links: their names are printed |
+| 3 | `incomplete` | the folder backup is stored, or restored, and some files of the folder were unreadable when it was made, or its links are missing because the disk of the restore takes files and folders only: their names are printed |
 | 10 | `tool-failed` | a dump or restore tool exited with an error, and the upload is dropped |
 | 11 | `storage-full` | the drive is full or the object is too large |
 | 12 | `exists` | the object is there already and the command was told to create only |
