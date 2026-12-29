@@ -379,7 +379,10 @@ fn a_cargo_command_whose_lock_file_names_a_git_repository_goes_to_a_native_node(
     std::fs::write(root.join("Cargo.lock"), package("git+https://example.org/team/office?rev=0a1b#0a1b2c3d")).unwrap();
     std::fs::write(root.join("alone/Cargo.lock"), package("registry+https://github.com/rust-lang/crates.io-index")).unwrap();
     let step = |name: &str, run: &str| format!("  {name}:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: {run}\n");
-    let text = ["jobs:\n".to_string(), step("whole", "cargo test -p own"), step("alone", "cd alone && cargo test"), step("style", "cargo fmt --check")].concat();
+    std::fs::create_dir_all(root.join("broken")).unwrap();
+    std::fs::write(root.join("broken/Cargo.lock"), "not a lock file [").unwrap();
+    let steps = [step("whole", "cargo test -p own"), step("alone", "cd alone && cargo test"), step("style", "cargo fmt --check"), step("broken", "cd broken && cargo test")];
+    let text = format!("jobs:\n{}", steps.concat());
     let options = Options { root: Some(root.to_path_buf()), ..Options::default() };
     let workflow = workflow::read(&text, "t.yml", &options).unwrap();
     let catalogue = sample();
@@ -388,4 +391,7 @@ fn a_cargo_command_whose_lock_file_names_a_git_repository_goes_to_a_native_node(
     let of_git = Cause::GitPackage { package: "sheets".to_string(), repository: "https://example.org/team/office".to_string() };
     let named = |key: &str| job(&verdicts, key).blockers.iter().any(|one| one.cause == of_git && one.lane == Lane::Native);
     assert_eq!((named("whole"), named("alone"), named("style")), (true, false, false), "{:?}", report.findings);
+    // a lock file that cannot be read is no lock file without git
+    let unsure: Vec<(&str, crate::check::Verdict)> = report.findings.iter().filter(|one| one.note.contains("broken/Cargo.lock: it cannot be read")).map(|one| (one.job.as_str(), one.verdict)).collect();
+    assert_eq!(unsure, [("broken", crate::check::Verdict::Unsure)], "{:?}", report.findings);
 }
