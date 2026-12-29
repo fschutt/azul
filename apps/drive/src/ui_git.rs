@@ -44,13 +44,14 @@ use azul::{
 };
 use azlin_foreign_folder::{
     changes::{Apart, Limits, NotKnown},
+    start::IN_A_TERMINAL,
     Head,
 };
 use azul_appkit::l10n::{label, t, t_args, Arg, Text};
 use azul_forge::{
     cli::ProcessSpawner,
     error::ForgeError,
-    local::{checkout_change, Checkout, Local},
+    local::{before_git, checkout_change, Checkout, Local},
     model::ForgeKind,
 };
 
@@ -384,11 +385,8 @@ pub(crate) fn checkout_pull(dir: &Path, forge: ForgeKind, number: u64) -> Result
         return Err(ForgeError::Limit(String::from("this repository has no remote")));
     };
     let spawner = ProcessSpawner::default();
-    let local = Local {
-        spawner: &spawner,
-        dir,
-        program: "git",
-    };
+    let before = before_git(dir)?;
+    let local = Local { spawner: &spawner, dir, program: "git", before: &before };
     checkout_change(&local, &remote, forge, number)
 }
 
@@ -936,11 +934,12 @@ fn planned(
     }
 }
 
-/// The command line of a switch: `git switch <branch>`, the name quoted for the shell (a
-/// branch name may hold `$`, `;` or quotes).
+/// The command line of a switch: `git ... switch --quiet <branch>`, the name quoted for the shell (a
+/// branch name may hold `$`, `;` or quotes). It runs after [`git_repo::plan_switch`] had no objection to the
+/// settings of the repository. Submodules stay as they are: a git that goes into one obeys the settings there.
 fn switch_line(branch: &str) -> String {
     format!(
-        "git switch {}",
+        "{IN_A_TERMINAL} switch --quiet --no-recurse-submodules {}",
         crate::command_line::shell_quote(branch, crate::command_line::Platform::this())
     )
 }
@@ -1153,7 +1152,7 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
             close_from_inside(info, s);
         }
         Answer::ShowChanges => {
-            s.git.switcher.after_close = Some(String::from("git status"));
+            s.git.switcher.after_close = Some(format!("{IN_A_TERMINAL} status --ignore-submodules=all"));
             close_from_inside(info, s);
         }
         Answer::Back => {

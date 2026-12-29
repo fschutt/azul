@@ -265,9 +265,10 @@ const BLOCKED_SHOWN: usize = 8;
 /// equals the branch's version), this says Blocked - it never promises a switch git refuses.
 ///
 /// # Errors
-/// No repository holds `dir`, or it is not read.
+/// No repository holds `dir`, or it is not read. Or its settings can start a program: the switch runs git, which obeys them.
 pub fn plan_switch(dir: &Path, target: &str, limits: &Limits) -> Result<SwitchPlan, String> {
     let repository = Repository::around(dir).map_err(|e| e.to_string())?;
+    repository.before_git().map_err(|e| e.to_string())?;
     if repository.head.branch() == Some(target) {
         return Ok(SwitchPlan::Current);
     }
