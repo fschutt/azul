@@ -1314,6 +1314,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
@@ -1376,6 +1377,18 @@ dependencies = [
  "sha2 0.10.9",
  "turso-azul",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-cluster-map"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -2726,6 +2739,7 @@ dependencies = [
  "azlin-keys",
  "azlin-policy",
  "azlin-seams",
+ "azlin-space-log",
  "subtle",
  "thiserror 2.0.21",
 ]

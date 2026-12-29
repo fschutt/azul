@@ -19,8 +19,11 @@
 //! | the same restore epoch, a LOWER version | none that applies | [`Standing::Rollback`] |
 //! | the same restore epoch, the same version, ANOTHER value | none that applies | [`Standing::Equivocation`] |
 //! | a LOWER restore epoch (the lost timeline, whatever the version) | none that applies | [`Standing::Rollback`] |
-//! | a HIGHER restore epoch | none that applies | [`Standing::UnannouncedEpoch`] |
-//! | a first look (no version remembered): only the epoch decides | none that applies | [`Standing::Behind`], or `Rollback` below the announced epoch |
+//! | a HIGHER restore epoch, also at the first look | none that applies | [`Standing::UnannouncedEpoch`] |
+//! | a first look (no version remembered): only the epoch decides | none that applies | [`Standing::Behind`] at the device's epoch, `Rollback` below it |
+//!
+//! That the space serves no head at all is a question of its own, [`judge_none`]: for a device that
+//! has seen a head it is an alarm, and never an empty space.
 //!
 //! THE FIVE ROWS OF THE SPECIFICATION, for heads (DRIFT X-DELTA-W1S16A-2): restored, same, higher,
 //! lower, and the row for a counter that says nothing about the drive. A head's version is always the
@@ -33,7 +36,9 @@
 //! accepted. A head of a LOWER epoch than that is the lost timeline of a restore, whatever its version
 //! (E4: "one older than a device's newest head"): it can be a version far above the device's, and only
 //! the epoch shows that it is the old history coming back. A head of a HIGHER epoch is a restore the
-//! device has not been told of: it waits for the announcement and does not follow the head.
+//! device has not been told of: it waits for the announcement and does not follow the head. The number
+//! in a `head_get` answer is only the word of that server, so the epoch a device remembers rises with
+//! an announcement and with nothing else, at its first look too.
 //!
 //! WHAT THE CALLER DOES with each standing: `InSync` nothing; `Behind` the ordinary merge; `Rollback`
 //! refuses (changes nothing anywhere, and asks the leader once when the answer came from a replica: a
@@ -161,9 +166,9 @@ impl Seen {
     }
 
     /// The memory after `standing` was decided for `served`: `InSync` and `Behind` take the head (the
-    /// version never goes below what is remembered), `Restored` takes the head and the announced epoch
-    /// (the one way the version goes down, and only when the epoch is above the remembered one), and a
-    /// refusal changes nothing. The epoch never goes down.
+    /// version never goes below what is remembered) and leave the epoch as it is, `Restored` takes the
+    /// head and the announced epoch (the one way the version goes down, and only when the epoch is
+    /// above the remembered one), and a refusal changes nothing. The epoch never goes down.
     pub fn after(&self, standing: &Standing, served: &Served) -> Seen {
         match *standing {
             Standing::InSync | Standing::Behind => {
@@ -171,14 +176,9 @@ impl Seen {
                     Some(held) if held > served.version && !mutant!("sync_seen_regresses") => held,
                     Some(_) | None => served.version,
                 };
-                let restore_epoch = if served.restore_epoch > self.restore_epoch {
-                    served.restore_epoch
-                } else {
-                    self.restore_epoch
-                };
                 Seen {
                     version: Some(version),
-                    restore_epoch,
+                    restore_epoch: self.restore_epoch,
                 }
             }
             Standing::Restored { epoch } if epoch > self.restore_epoch => Seen {
@@ -241,13 +241,11 @@ pub fn judge(
         }
     }
     // 2. The restore epochs: the head of a lower one is the lost timeline, of a higher one a restore
-    //    nobody announced. A first look (no version remembered) has nothing to heal, so it takes a
-    //    higher epoch as it is (DRIFT X-DELTA-W1S16A-15).
+    //    nobody announced. That holds at the first look too: a server that says "there were 7
+    //    restores" and has no announcement for them could otherwise raise the epoch of a new device,
+    //    and every true head would be a rollback for it from then on.
     match served.restore_epoch.cmp(&seen.restore_epoch) {
         Ordering::Greater => {
-            if seen.version.is_none() {
-                return Standing::Behind;
-            }
             if !mutant!("sync_judge_unannounced_epoch_accepted") {
                 return Standing::UnannouncedEpoch;
             }
@@ -285,5 +283,59 @@ pub fn judge(
             // has, so it reads the head again (an ordinary merge) rather than call it in sync.
             None => Standing::Behind,
         },
+    }
+}
+
+/// What it means that a space has no head, for a device that remembers [`Seen`].
+///
+/// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
+/// V3 (a restore announced is healed from).
+///
+/// Caller: `judge_none`; the storage client gives each case to its caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoHead {
+    /// The device never saw one either: a new space.
+    NeverSeen,
+    /// The device has seen a head and nothing explains why it is gone. Refused and alarmed. A device
+    /// that took this for an empty space would delete its files.
+    Vanished,
+    /// The space was restored to a moment before its first head, and the metadata group announced
+    /// it. What the device holds is sent again, never deleted.
+    Restored {
+        /// The restore epoch of the announcement.
+        epoch: RestoreEpoch,
+    },
+}
+
+/// Like [`judge`], for a space of which the server says that it has no head. `notice` and `space` as
+/// there: only a verified announcement that covers the space and is above the device's epoch explains
+/// a head that is gone.
+///
+/// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
+/// V3.
+///
+/// Caller: the storage client, for the answer "never" to `head_get` and for a `head_cas` that
+/// expected a head and found none.
+pub fn judge_none(seen: &Seen, notice: Option<&VerifiedRestore>, space: SpaceId) -> NoHead {
+    if seen.version.is_none() {
+        return NoHead::NeverSeen;
+    }
+    match notice {
+        Some(notice)
+            if (notice.covers(&ChainId::space(space))
+                || mutant!("sync_judge_none_coverage_ignored"))
+                && notice.epoch() > seen.restore_epoch =>
+        {
+            NoHead::Restored {
+                epoch: notice.epoch(),
+            }
+        }
+        Some(_) | None => {
+            if mutant!("sync_judge_none_vanished_is_new") {
+                NoHead::NeverSeen
+            } else {
+                NoHead::Vanished
+            }
+        }
     }
 }
