@@ -10,10 +10,10 @@ use azlin_proto::contract4::native::{
 use azlin_proto::units::{ByteSize, Secs};
 use azlin_regbase::{ClientVersion, Features, SpaceId};
 use azlin_wire::bad::Bad;
-use azlin_wire::ids::{MapEpoch, ObjectName, UploadId};
+use azlin_wire::ids::{MapEpoch, UploadId};
 use azlin_wire::question::Question;
 use azlin_wire::refuse::{Refusal, UnsupportedVerb};
-use azlin_wire::values::{ObjectBytes, ObjectLength};
+use azlin_wire::values::{ObjectLength, ReadBytes};
 use azlin_wire::verbs::*;
 use bytes::Bytes;
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -50,10 +50,10 @@ fn put(body: &[u8]) -> PackPut {
 fn get() -> ObjectGet {
     ObjectGet {
         space: SPACE,
-        object: ObjectName::Pack {
+        object: Wanted::Pack {
             id: pack_id(&pack_name(b"an object")),
         },
-        from: ObjectBytes::new(0).unwrap(),
+        from: ReadBytes::new(0).unwrap(),
         much: HowMuch::ToTheEnd,
     }
 }
@@ -337,14 +337,12 @@ async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody() {
         },
         b"",
     );
-    let unknown = || Refusal::from(UnsupportedVerb {});
     let too_long = u32::try_from(REQUEST_HEADER_MAX_BYTES + 1).unwrap();
     for (bytes, why) in [
         (vec![], Bad::CutOff.into()),
         (vec![0, 2, 0], Bad::CutOff.into()),
-        // a number that is no verb, and a verb that this version has no fields for
-        (changed(0, &[0xff, 0xff]), unknown()),
-        (changed(0, &Verb::Locate.number().to_be_bytes()), unknown()),
+        // a number that is no verb
+        (changed(0, &[0xff, 0xff]), Refusal::from(UnsupportedVerb {})),
         // a bit that nobody defined, and data before the handshake was over
         (changed(2, &[0x80, ping[3]]), Bad::Flags.into()),
         (changed(2, &[0, ping[3] | 2]), Bad::Flags.into()),

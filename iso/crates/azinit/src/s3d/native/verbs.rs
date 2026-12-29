@@ -159,8 +159,6 @@ impl<S: Store> Behind for Verbs<S> {
             Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
             Question::Ping(_) => inner.ping(),
             Question::Map(ask) => inner.map(guest, ask),
-            // it is made out of the registry, which this node does not have yet
-            Question::Refresh(_) => Err(Refused::NotBuilt),
             Question::PackPut(ask) => inner.pack_put(guest, ask, body).await,
             Question::PackCommit(ask) => inner.pack_commit(guest, ask).await,
             Question::ObjectGet(ask) => inner.object_get(guest, ask).await,
@@ -169,6 +167,53 @@ impl<S: Store> Behind for Verbs<S> {
             Question::ObjectList(ask) => inner.object_list(guest, ask).await,
             Question::HeadGet(ask) => inner.head_get(guest, ask).await,
             Question::HeadCas(ask) => inner.head_cas(guest, ask, body).await,
+            // they need the registry of the accounts, the logs of the spaces, or the shards one by one
+            Question::Prices(_)
+            | Question::Refresh(_)
+            | Question::Watch(_)
+            | Question::Lockdown(_)
+            | Question::DeviceEnrollBegin(_)
+            | Question::DeviceEnrollFinish(_)
+            | Question::DeviceRemove(_)
+            | Question::MemberAssert(_)
+            | Question::PushRegister(_)
+            | Question::ShardPut(_)
+            | Question::ShardForward(_)
+            | Question::Locate(_)
+            | Question::HeadHistory(_)
+            | Question::RestoreAsOf(_)
+            | Question::SpaceKeysGet(_)
+            | Question::SpaceCreate(_)
+            | Question::SpaceRekey(_)
+            | Question::LogAppend(_)
+            | Question::LogRead(_)
+            | Question::RetentionSet(_)
+            | Question::SpaceChainGet(_)
+            | Question::SpaceHistory(_)
+            | Question::LinkCreate(_)
+            | Question::LinkUpdate(_)
+            | Question::LinkRevoke(_)
+            | Question::LinkList(_)
+            | Question::LinkResolve(_)
+            | Question::LinkLogin(_)
+            | Question::GrantAdd(_)
+            | Question::GrantRemove(_)
+            | Question::RequestCreate(_)
+            | Question::RequestUpload(_)
+            | Question::RequestRevoke(_)
+            | Question::InboxList(_)
+            | Question::TeamLogAppend(_)
+            | Question::TeamLogGet(_)
+            | Question::EntitlementPut(_)
+            | Question::AuditConfig(_)
+            | Question::IsMember(_)
+            | Question::Verify(_)
+            | Question::LockSet(_)
+            | Question::LockGet(_)
+            | Question::LegalHold(_)
+            | Question::ReplicateStream(_)
+            | Question::ReplicaStatus(_)
+            | Question::SpacePromote(_) => Err(Refused::NotBuilt),
         };
         // that the client left changes nothing for the others on this connection
         let _ = tell(&*inner.store, said, out).await;

@@ -40,7 +40,7 @@ impl<S: Store> Inner<S> {
             Wanted::Repository { name } => ObjectName::Repository { name },
             Wanted::Drop { request, drop } => ObjectName::Drop { request, drop },
             // nothing was brought back from a copy here yet, and `head_get` says so
-            Wanted::Restore { .. } => return Err(Refused::Missing(Missing::Object)),
+            Wanted::Restore { .. } => return Err(Refused::Missing(Missing::Restore)),
         };
         let place = Place::object(&entered.who.account, &ask.space, &name);
         let row = self.store.row(&place).await;

@@ -40,5 +40,8 @@ pub mod verbs;
 #[path = "gate_test.rs"]
 mod gate_tests;
 #[cfg(test)]
+#[path = "bed_test.rs"]
+pub(crate) mod test_bed;
+#[cfg(test)]
 #[path = "client_test.rs"]
 pub(crate) mod test_client;
