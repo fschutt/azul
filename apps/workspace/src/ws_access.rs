@@ -89,6 +89,8 @@ pub(crate) enum AccessAct {
     AskRelease(Option<String>),
     /// Lets a kept mailbox go.
     Release(String),
+    /// Starts the programs again that a server stopped when it ended the account.
+    StartAgain { server: String, account: String },
     /// Reads the log and shows it.
     ShowLog,
     /// "The date is right": the memberships that ended by it end.
@@ -206,6 +208,7 @@ pub(crate) enum Job {
     /// Looks at the places, each answer as it comes.
     Look { systems: Systems, places: Vec<Place> },
     Step { systems: Systems, start: Box<Start> },
+    StartAgain { systems: Systems, server: String, account: String },
     Log { dir: PathBuf, events: Vec<Event> },
     ReadLog { dir: PathBuf },
 }
@@ -225,6 +228,8 @@ pub(crate) enum Answer {
     /// The number of the last order of a server, and whether it is locked down.
     Heard(Vec<(Whose, TakesOrders)>),
     Stepped { job: String, step: u32, came: Came },
+    /// The names of what did not start.
+    StartedAgain { server: String, account: String, came: Result<Vec<String>, Off> },
     Logged(Result<u64, Words>),
     LogRead(Result<LogPage, Words>),
 }
@@ -262,6 +267,11 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
             };
             systems.tell(emit);
             Answer::Stepped { job: start.job, step: start.step, came }
+        }
+        Job::StartAgain { systems, server, account } => {
+            let came = systems.ask.start_again(&server, &account);
+            systems.tell(emit);
+            Answer::StartedAgain { server, account, came }
         }
         Job::Log { dir, events } => Answer::Logged(audit::append(&dir, &events)),
         Job::ReadLog { dir } => Answer::LogRead(audit::check(&dir).map(|log| {
@@ -466,6 +476,18 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 ws.access_ui.looks.insert(place.clone(), Ok(seen.clone()));
             }
             ws.workspace.finish_access(&job, step, came, now);
+            write(ws, &mut out);
+        }
+        Answer::StartedAgain { server, account, came } => {
+            match &came {
+                Ok(left) if left.is_empty() => {}
+                Ok(left) => ws.notice = Some(Words::new("azworkspace-access-start-left").arg("names", left.join(", "))),
+                Err(off) => ws.notice = Some(off.why.clone()),
+            }
+            let actor = ws.actor();
+            ws.workspace.access.started_again(&server, &account, came, &actor, now);
+            // one of the programs can write a key back that was taken away: the next tick looks at the servers, whenever the last look was
+            ws.access_ui.looked_at = 0;
             write(ws, &mut out);
         }
         Answer::Heard(heard) => {
@@ -715,6 +737,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             ws.workspace.access.release(&address, &actor, now);
             out.push(Effect::Save);
         }
+        AccessAct::StartAgain { server, account } => match ws.workspace.access.start_again(&server, &account) {
+            Ok(()) => {
+                let job = job(Job::StartAgain { systems: systems(ws), server, account });
+                work(ws, "azworkspace-busy-access-start", job, out);
+            }
+            Err(words) => ws.notice = Some(words),
+        },
         AccessAct::ShowLog => {
             ws.access_ui.log = None;
             ws.notice = None;

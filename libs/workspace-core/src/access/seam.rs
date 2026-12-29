@@ -86,4 +86,11 @@ pub trait AccessSystems: Send + Sync {
     ///
     /// As [`AccessSystems::take`].
     fn limit_hours(&self, place: &Place, hours: u64) -> Result<Vec<String>, Off>;
+
+    /// Starts the programs again that a server stopped when it ended the account. Returns the names of those that did not start.
+    ///
+    /// # Errors
+    ///
+    /// As [`AccessSystems::take`].
+    fn start_again(&self, server: &str, account: &str) -> Result<Vec<String>, Off>;
 }

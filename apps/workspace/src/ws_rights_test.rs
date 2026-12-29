@@ -81,6 +81,7 @@ fn tries() -> Vec<(Act, &'static str)> {
         (Act::MakeMailbox("ben@example.org".to_string()), GROUPS),
         (Act::Password(crate::ws_password::PasswordAct::Ask("anna@example.org".to_string())), GROUPS),
         (Act::Access(AccessAct::Remove("anna@example.org".to_string())), GROUPS),
+        (Act::Access(AccessAct::StartAgain { server: "server-1".to_string(), account: "deploy".to_string() }), ANY),
         (Act::AddDomain, ANY),
         (Act::AddServerSheet, ANY),
         (Act::RemoveServer("server-1".to_string()), ANY),

@@ -634,6 +634,7 @@ fn of_access(act: &AccessAct) -> Wants {
         | AccessAct::Lost { .. }
         | AccessAct::AskRelease(_)
         | AccessAct::Release(_)
+        | AccessAct::StartAgain { .. }
         | AccessAct::ShowLog
         | AccessAct::DayIsRight
         | AccessAct::Tick => Wants::Nothing,

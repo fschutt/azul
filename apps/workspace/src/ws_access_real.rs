@@ -368,6 +368,10 @@ impl AccessSystems for RealSystems {
             _ => Err(Off::refused(failed("session_hours"))),
         }
     }
+
+    fn start_again(&self, server: &str, account: &str) -> Result<Vec<String>, Off> {
+        self.give(server, |server, known, _| server.bring_back(known, account, &mut OsRng))
+    }
 }
 
 #[cfg(test)]

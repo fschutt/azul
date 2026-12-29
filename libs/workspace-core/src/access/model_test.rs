@@ -48,14 +48,23 @@ fn a_label_from_another_machine_is_plain_and_short() {
 }
 
 #[test]
-fn a_step_says_what_was_stopped() {
-    let step = |kept| Step { id: 1, work: Work::Look { place: Place::Mesh, items: Vec::new() }, state: StepState::Waiting, tries: 0, more: false, kept };
-    let words = |kept| step(kept).kept_words();
-    assert_eq!(words(Vec::new()), None);
-    let account = |stopped| Aside::Account { name: "clara".to_string(), stopped };
+fn what_was_stopped_is_named_for_its_server_and_person() {
+    let of = |server: &str, person: &str, programs| Stopped { server: server.into(), account: "clara".into(), programs, person: person.into(), state: StoppedState::Rests };
     let site = Names::Of(vec!["site.service".to_string(), "site.timer".to_string()]);
-    assert_eq!(words(vec![account(site)]), Some(Words::new("azworkspace-access-stopped").arg("names", "site.service, site.timer")));
-    assert_eq!(words(vec![account(Names::NotKnown)]), Some(Words::new("azworkspace-access-stopped").arg("names", "clara")));
-    let folder = words(vec![Aside::Folder("/var/lib/azlin-ended/clara".to_string())]).unwrap();
-    assert_eq!(folder.get("commands"), Some("sudo sh /var/lib/azlin-ended/clara/back.sh"));
+    let book = Book { stopped: vec![of("srv-1", "p-clara", site), of("srv-2", "p-clara", Names::NotKnown)], ..Book::default() };
+    let words = |place: Place, person: &str| book.stopped_words(Some(&place), person);
+    let at = |server: &str| Place::Shell { server: server.into() };
+    let names = |names: &str| Some(Words::new("azworkspace-access-stopped").arg("names", names));
+    assert_eq!(words(at("srv-1"), "p-clara"), names("site.service, site.timer"));
+    assert_eq!(words(at("srv-2"), "p-clara"), names("clara"), "the account, when the programs are not known");
+    assert_eq!((words(at("srv-1"), "p-ben"), words(Place::Mesh, "p-clara"), book.stopped_words(None, "p-clara")), (None, None, None));
+}
+
+/// A start that was under way when this program ended is offered again.
+#[test]
+fn a_start_does_not_outlive_the_window() {
+    let one = Stopped { server: "srv-1".into(), account: "clara".into(), programs: Names::NotKnown, person: "p-clara".into(), state: StoppedState::Starts };
+    let book = Book { stopped: vec![one.clone()], ..Book::default() };
+    let kept: Book = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
+    assert_eq!(kept.stopped, [Stopped { state: StoppedState::Rests, ..one }]);
 }

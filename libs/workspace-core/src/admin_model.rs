@@ -1076,6 +1076,7 @@ impl Workspace {
         }
         self.forget_server_in_pages(id);
         self.ssh.forget_server(id);
+        self.access.stopped.retain(|one| one.server != id);
         self.servers.len() != before
     }
 

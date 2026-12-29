@@ -80,6 +80,7 @@ impl Window {
                 WsJob::Access(job) => self.ran.push(match **job {
                     Job::Look { .. } => "look",
                     Job::Step { .. } => "step",
+                    Job::StartAgain { .. } => "start",
                     Job::Log { .. } => "log",
                     Job::ReadLog { .. } => "read",
                 }),
@@ -255,6 +256,38 @@ fn a_mailbox_that_is_still_open_is_not_handed_over() {
     reduce(&mut w.ws, AccessAct::NewPassword(mailbox), &mut out);
     assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-mailbox-open"));
     assert!(out.is_empty() && !w.ws.password_runs, "no new password is made: with one, Anna would read the mailbox");
+}
+
+/// Ben leaves, and with him everything ends that runs on the server for the account he signed in as.
+#[test]
+fn programs_that_stopped_with_an_account_start_again_with_a_button() {
+    let mut w = Window::new("access-start-again");
+    let (ben, anna) = (w.who("ben"), w.who("anna"));
+    w.world.program(&shell(), "deploy", "site.service");
+    w.press(Act::Access(AccessAct::Look));
+    w.press(Act::Access(AccessAct::Successor(anna.clone())));
+    let account = Ref::new(RefKind::ServerAccount, "deploy", "");
+    w.press(Act::Access(AccessAct::EndsAt { place: shell(), account, ends: Ends::EverythingOf("deploy".to_string()) }));
+    w.press(Act::Access(AccessAct::Remove(ben)));
+    assert_eq!((w.world.programs(&shell(), "deploy"), w.world.opens(&shell(), "ben key")), (Vec::new(), false), "{:?}", w.ws.notice);
+    let start = || Act::Access(AccessAct::StartAgain { server: "srv-x".to_string(), account: "deploy".to_string() });
+
+    // the server is off: they can be started later
+    w.world.switch(&shell(), false);
+    w.press(start());
+    assert_eq!(w.ws.notice.take().map(|n| n.key), Some("azworkspace-ssh-unreachable".to_string()));
+    assert_eq!(w.ws.workspace.access.may_start().len(), 1);
+
+    w.world.switch(&shell(), true);
+    w.ran.clear();
+    w.press(start());
+    assert_eq!(w.world.programs(&shell(), "deploy"), ["site.service"]);
+    assert_eq!((w.ran.as_slice(), w.ws.workspace.access.stopped.len()), (&["start", "write"][..], 0));
+    // one of them can write the key back: the next tick looks at the server, also a moment after the last look
+    assert_eq!(w.ws.access_ui.looked_at, 0);
+    let answer = Answer::StartedAgain { server: "srv-x".to_string(), account: "deploy".to_string(), came: Ok(vec!["site.service".to_string()]) };
+    let _next = apply(&mut w.ws, answer);
+    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-start-left"));
 }
 
 #[test]

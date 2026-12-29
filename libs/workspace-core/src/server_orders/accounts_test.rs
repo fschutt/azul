@@ -148,8 +148,8 @@ fn a_person_who_leaves_goes_with_the_key_and_the_account() {
     let answers = vec![done(Done::Accounts(all())), ended(&[], &[crontab]), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
     let taken = take(&items, answers).unwrap();
     assert_eq!((taken.gone, taken.left, taken.open, taken.back), (items.to_vec(), vec![], None, vec![]));
-    let stopped = Names::Of(vec!["/var/spool/cron/crontabs/clara".into()]);
-    assert_eq!(taken.kept, [Aside::Account { name: "clara".into(), stopped }]);
+    let programs = Names::Of(vec!["/var/spool/cron/crontabs/clara".into()]);
+    assert_eq!(taken.kept, [Aside { account: "clara".into(), programs }]);
     // only the key: no account is ended
     let answers = vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
     let taken = take(&items[..1], answers).unwrap();
@@ -176,7 +176,7 @@ fn what_stays_keeps_the_step_open() {
     assert_eq!(taken.kept, []);
     let taken = after(done(Done::Ended { stays: Read::NotKnown, stopped: Read::NotKnown }));
     assert_eq!(open(&taken), ("azworkspace-access-open-remains-unread", Some("clara")));
-    assert_eq!(taken.kept, [Aside::Account { name: "clara".into(), stopped: Names::NotKnown }]);
+    assert_eq!(taken.kept, [Aside { account: "clara".into(), programs: Names::NotKnown }]);
     assert_eq!(open(&after(no(No::Runs))), ("azworkspace-access-open-remains-unread", Some("clara")));
     assert_eq!(open(&after(no(No::NotRecorded))), ("azworkspace-access-open-remains", Some("clara")));
 }
