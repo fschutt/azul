@@ -182,15 +182,6 @@ enum Program {
     OfTheSite(PathBuf),
 }
 
-#[cfg(feature = "real-engine-tests")]
-impl Program {
-    fn file(&self) -> &Path {
-        match self {
-            Program::InPackage { file, .. } | Program::OfTheSite(file) => file,
-        }
-    }
-}
-
 /// What the process is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Task {
@@ -417,7 +408,7 @@ fn obey(control: UnixStream, doors: &Doors, own: &Memory) {
 fn try_the_walls(when: &str, args: &Args, socket: &Path, tree: &Path) {
     // The folder with the trees of the other sites and versions, and the one with their compiled programs.
     let beside = |path: &Path| path.parent().map_or(Ok(()), |above| fs::read_dir(above).map(drop));
-    let tries: [(&str, std::io::Result<()>); 10] = [
+    let mut tries: Vec<(&str, std::io::Result<()>)> = vec![
         ("trees-of-others", beside(tree)),
         ("programs-of-others", beside(&args.cache)),
         ("change-of-the-tree", fs::File::create(tree.join("tried")).map(drop)),
@@ -425,11 +416,15 @@ fn try_the_walls(when: &str, args: &Args, socket: &Path, tree: &Path) {
         ("tcp", std::net::TcpListener::bind("127.0.0.1:0").map(drop)),
         ("udp", std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
         ("file-of-the-system", fs::read("/etc/passwd").map(drop)),
-        ("package", fs::read(args.program.file()).map(drop)),
         // Without a byte in it: the limit for the size of a file is 0 here, and the system ends a process that goes over it (signal 25).
         ("new-file", fs::File::create(args.cache.join("tried")).map(drop)),
         ("program", std::process::Command::new("/bin/true").status().map(drop)),
     ];
+    match &args.program {
+        Program::InPackage { file, .. } => tries.push(("package", fs::read(file).map(drop))),
+        // It lies in the tree of its site, which the sandbox reads.
+        Program::OfTheSite(_) => {}
+    }
     for (what, done) in tries {
         eprintln!("tried {when} {what}: {}", done.map_or_else(|error| error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("error {code}")), |()| "OPEN".to_string()));
     }
