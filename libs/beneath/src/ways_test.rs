@@ -1,6 +1,6 @@
 use std::fs;
 
-use azlin_testroom::Room;
+use azul_testroom::Room;
 
 use super::*;
 use crate::root::stat_path;
