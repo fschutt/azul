@@ -1208,6 +1208,8 @@ fn mass_delete(
     opts: &SyncOptions,
 ) -> Option<MassDelete> {
     let moved_here: BTreeSet<&str> = local_moves(actions, scan, remote).into_values().collect();
+    // The settings of a repository go with it and were never on both sides ([`repositories`]).
+    let was_synced = |action: &Action| base.contains_key(action.key());
     let own: Vec<trust::MemberId> = opts
         .own_devices
         .iter()
@@ -1221,14 +1223,14 @@ fn mass_delete(
                 trust::trust_tombstone(t, trust::verified_writer(t), &own) == trust::Trust::Ask
             })
         })
-        .filter(|a| !moved_here.contains(a.key()))
+        .filter(|a| !moved_here.contains(a.key()) && was_synced(a))
         .map(|a| a.key().to_string())
         .collect();
     let moved = moves(actions, scan, base);
     let there: Vec<String> = actions
         .iter()
         .filter(|a| matches!(a, Action::DeleteRemote { .. }))
-        .filter(|a| !moved.contains(a.key()))
+        .filter(|a| !moved.contains(a.key()) && was_synced(a))
         .map(|a| a.key().to_string())
         .collect();
     let count = here.len() + there.len();
