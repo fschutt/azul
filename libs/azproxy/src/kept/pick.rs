@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use super::rules::name_in_letters;
+use crate::numbers::people;
 
 /// The most links that are read from one page, and the most bytes of an address.
 const MOST_LINKS: usize = 2_000;
@@ -16,10 +17,31 @@ static FILES: [&str; 46] = [
 /// Parts of an address that do something, or lead behind a login, in the words that most sites have. The ones of one app stand in its template (`bypass`).
 static NOT_FOR_A_LOOK: [&str; 9] = ["/logout", "/login", "/signin", "/signout", "/admin", "/cart", "/checkout", "/_azl/", "/cgi-bin"];
 /// Whole parts of a path that name a deed: a link to `/item/5/delete` or `/like/17` is followed by nobody but a person.
-static DEEDS: [&str; 24] = [
+static DEEDS: [&str; 32] = [
     "add", "remove", "delete", "edit", "like", "unlike", "vote", "upvote", "downvote", "follow", "unfollow", "subscribe", "unsubscribe", "confirm", "activate", "approve", "cancel", "flag", "toggle", "mark", "reset",
-    "verify", "invite", "join",
+    "verify", "invite", "join", "optin", "opt-in", "optout", "opt-out", "abmelden", "abbestellen", "bestaetigen", "loeschen",
 ];
+
+/// What a path says about itself, before anybody asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Looks {
+    Page,
+    /// A part of it is a key, a long number or the address of a mail: what it answers may be for one person, and may work once.
+    OfOne,
+    /// It names a deed and what the deed is done to: `/like/17`, `/item/5/delete`, `/newsletter/confirm/KEY`.
+    Deed,
+}
+
+/// What `path` looks like. A deed alone (`/join`) is the page with the form for it.
+#[must_use]
+pub fn looks(path: &str) -> Looks {
+    let parts = || path.split('/').filter(|part| !part.is_empty());
+    if parts().nth(1).is_some() && parts().any(|part| DEEDS.iter().any(|deed| part.eq_ignore_ascii_case(deed))) {
+        return Looks::Deed;
+    }
+    // Every page that is asked for comes by here, and nothing shorter is a key or a number of a person.
+    if parts().any(|part| (part.len() >= 9 || part.contains('@')) && people::is_personal(part)) { Looks::OfOne } else { Looks::Page }
+}
 
 /// Where a page was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

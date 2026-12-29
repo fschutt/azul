@@ -79,6 +79,8 @@ const NO_ROOM_SECONDS: u64 = 60;
 /// The most paths that are remembered so, and the most names of queries.
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
+/// The most paths that do not look like pages and are some all the same; the ones over it go to the app.
+const MOST_NAMED: usize = 4_096;
 const MOST_LINKED_NAMES: usize = 16;
 /// The most names of queries that are remembered from links that crawlers are told to leave alone.
 const MOST_LEFT_ALONE: usize = 512;
@@ -187,6 +189,8 @@ struct Set {
     states: HashMap<(Arc<str>, Class), State>,
     /// The names of queries that pages of the site link to, by path.
     linked: HashMap<String, Vec<String>>,
+    /// The paths that do not look like pages ([`pick::looks`]) and that the site itself names as some.
+    named: HashSet<String>,
     /// The names of queries in links that crawlers are told to leave alone, on whatever page.
     left_alone: HashSet<String>,
     /// The addresses that several visitors asked for when there was no page of them.
@@ -674,7 +678,7 @@ impl Kept {
         }
         let rules = site.meta.as_deref().and_then(Rules::of).map(Arc::new);
         let keeps = rules.is_some();
-        inner.sets.push(Set { site: Arc::clone(site), rules, pages: Pages::default(), files: Arc::default(), states: HashMap::new(), linked: HashMap::new(), left_alone: HashSet::new(), asked: HashMap::new(), links: Links::default(), refused: HashMap::new(), differs: Varies::default(), listed: HashSet::new(), loads: BTreeSet::new(), loads_more: true, ready: false, stage: Stage::Waits });
+        inner.sets.push(Set { site: Arc::clone(site), rules, pages: Pages::default(), files: Arc::default(), states: HashMap::new(), linked: HashMap::new(), named: HashSet::new(), left_alone: HashSet::new(), asked: HashMap::new(), links: Links::default(), refused: HashMap::new(), differs: Varies::default(), listed: HashSet::new(), loads: BTreeSet::new(), loads_more: true, ready: false, stage: Stage::Waits });
         keeps
     }
 
@@ -787,7 +791,7 @@ impl Kept {
         let is_alone = |name: &str| set.left_alone.contains(name) || set.left_alone.len() >= MOST_LEFT_ALONE;
         let left_alone = |name: &str| is_alone(name) && !set.linked.values().any(|names| names.iter().any(|known| known == name));
         let shared = !query.is_empty() && set.asked.get(format!("{path}?{query}").as_str()).is_some_and(|asked| asked.is_a_page(now));
-        set.rules.as_ref().ok_or(Why::Settings)?.keeps(path, query, &Known { linked: &linked, left_alone: &left_alone, shared })
+        set.rules.as_ref().ok_or(Why::Settings)?.keeps(path, query, &Known { linked: &linked, left_alone: &left_alone, shared, named: query.is_empty() && set.named.contains(path) })
     }
 
     /// Why the path of `text` goes straight to the app, when it does.
@@ -797,11 +801,27 @@ impl Kept {
         inner.set(&id.root)?.refusal(&id.text, &self.marks, now).map(|refusal| refusal.why.clone())
     }
 
-    /// The names of queries that a page of the site links to: from now on they make pages of these paths.
+    /// The names of queries that a page of the site links to: from now on they make pages of these paths. A path without a query is noted when it does
+    /// not look like a page: a link on a page for everybody is not made for one person, and only a list of pages (the owner's, the sitemap) says that a
+    /// deed is a page as well, because the button of a deed is a link too.
     pub fn learn_links(&self, root: &[u8; 32], pages: &[(pick::By, String)]) {
         let mut inner = self.lock();
         let Some(set) = inner.set_mut(root) else { return };
         let Some(rules) = set.rules.clone() else { return };
+        for (by, path) in pages.iter().filter(|(_, address)| !address.contains('?')) {
+            let is_list = match by {
+                pick::By::Listed | pick::By::Sitemap => true,
+                pick::By::Front | pick::By::Menu | pick::By::Link | pick::By::Feed | pick::By::Visitors => false,
+            };
+            let is_named = match pick::looks(path) {
+                pick::Looks::Page => false,
+                pick::Looks::OfOne => true,
+                pick::Looks::Deed => is_list,
+            };
+            if is_named && set.named.len() < MOST_NAMED {
+                set.named.insert(path.clone());
+            }
+        }
         for (path, query) in pages.iter().filter_map(|(_, address)| address.split_once('?')) {
             if !set.linked.contains_key(path) && set.linked.len() >= MOST_LINKED_PATHS {
                 continue;
