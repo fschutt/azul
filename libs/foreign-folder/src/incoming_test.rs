@@ -86,6 +86,7 @@ fn a_head_counts_when_git_finds_something_beside_it() {
     let ways = ["HEAD", "a/HEAD", "a/objects/pack/x", "b/Head", "b/hook\u{17f}/update", "c/HEAD", "c/x/config", "d/HEAD/x", "d/config", "objects.txt"];
     assert_eq!(heads(ways), ["a/HEAD", "b/Head"].into());
     assert_eq!(heads(["HEAD", "packed-refs", "info/exclude"]), ["HEAD"].into());
+    assert_eq!(heads([".git/HEAD", ".git/config", ".git/logs/HEAD", ".git/logs/refs/heads/main"]), [".git/HEAD"].into());
 }
 
 /// A copy that was stopped has written it, right before `HEAD`.

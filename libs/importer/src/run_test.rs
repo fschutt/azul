@@ -135,7 +135,7 @@ fn a_repository_in_an_export_starts_no_program() {
     let mut files: Vec<(String, &[u8])> = vec![(String::from("Takeout/Drive/notes/HEAD"), b"a file of that name")];
     // the branches of the second one are all in one file, as after `git gc`
     for (folder, branches) in [("proj/.git", "refs/heads/main"), ("plans.git", "packed-refs")] {
-        for name in ["HEAD", "hooks/post-update", "objects/01/x", branches] {
+        for name in ["HEAD", "hooks/post-update", "logs/HEAD", "logs/refs/heads/main", "objects/01/x", branches] {
             files.push((format!("Takeout/Drive/{folder}/{name}"), b"of somebody else"));
         }
         files.push((format!("Takeout/Drive/{folder}/config"), config));

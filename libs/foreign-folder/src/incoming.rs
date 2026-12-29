@@ -405,8 +405,9 @@ fn could_be(name: &str, part: &str) -> bool {
 }
 
 /// The files among these that git reads as the `HEAD` of a repository, now or when one more file comes: beside each lies something that git looks for there, for
-/// example `objects` or `config`. For a copy that keeps every file: without its `HEAD` such a folder is one with files. After `git gc` all branches are in the
-/// file `packed-refs`. Then `refs` has no file, and a list of files does not name it.
+/// example `objects` or `config`. For a copy that keeps every file: without its `HEAD` such a folder is one with files. `refs` alone does not count: git needs
+/// `objects` too, and each repository has a `logs/HEAD` beside `logs/refs`, which is the list of what was checked out. After `git gc` all branches are in the
+/// file `packed-refs`, and a list of files does not name `refs` at all.
 ///
 /// ```
 /// use azlin_foreign_folder::incoming::heads;
@@ -421,7 +422,7 @@ pub fn heads<'w>(ways: impl IntoIterator<Item = &'w str>) -> BTreeSet<&'w str> {
             start += name.len() + 1;
             if start > way.len() && could_be(name, "HEAD") {
                 heads.push((folder, way));
-            } else if PARTS.iter().any(|part| *part != "HEAD" && could_be(name, part)) {
+            } else if PARTS.iter().any(|part| !matches!(*part, "HEAD" | "refs") && could_be(name, part)) {
                 read.insert(folder);
             }
         }

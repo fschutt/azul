@@ -1175,7 +1175,7 @@ fn git_finds_no_repository_in_a_rescue_copy() {
     let tmp = TempDir::new("rescue-by-content");
     let mut files: Vec<(String, &[u8])> = vec![(String::from("notes/HEAD"), b"a file of that name")];
     for folder in ["proj/.git", "design"] {
-        for name in ["HEAD", "config", "objects/x", "refs/heads/main"] {
+        for name in ["HEAD", "config", "objects/x", "refs/heads/main", "logs/HEAD", "logs/refs/heads/main"] {
             files.push((format!("{folder}/{name}"), b"x"));
         }
     }
@@ -1186,7 +1186,7 @@ fn git_finds_no_repository_in_a_rescue_copy() {
     let there = |key: &str| folder.join(key).exists();
     assert!(there("design/_HEAD") && !there("design/HEAD"));
     assert!(there("proj/_.git/_HEAD") && !there("proj/_.git/HEAD"));
-    assert!(there("design/config") && there("notes/HEAD"));
+    assert!(there("design/config") && there("design/logs/HEAD") && there("notes/HEAD"));
 }
 
 /// After `git clone --bare` or `git gc` all branches are in one file, and the folder `refs` has none. A file that is missing would start the copy again and again.
