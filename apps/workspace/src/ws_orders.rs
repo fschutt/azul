@@ -3,6 +3,8 @@
 //! An order is signed with the signing key of the workspace, and the program `azlin-root` on the server carries it out
 //! ([`azworkspace_core::server_orders`]). A server that never had this program gets it only after a person said yes ([`LockAct::Bring`]).
 //!
+//! After a lock down every port but those of the ticks is closed. A program that is installed later gets its ports from [`open_for`].
+//!
 //! ```text
 //! Ask    the program is there:  how does the server stand? -> the person ticks what stays open -> Down -> it is locked down
 //!        it is not there:       "the program goes to the server" -> Bring -> as above
@@ -16,8 +18,8 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::{Id, Lock, TakesOrders, Went},
     server_orders::{
-        ports::{rows, text, ticked, Row},
-        Around, Firewall, Known, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
+        ports::{firewall_name, note_open, rows, text, ticked, Row},
+        Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
     ssh::{SshTransport, Target},
@@ -28,7 +30,7 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, Effect},
     ws_install_real::server_source,
-    ws_jobs::{target_of, Next, WsJob},
+    ws_jobs::{health_job, target_of, Next, WsJob},
     ws_key_work::{KeyJob, KeySheet},
     ws_keystore::KeyringKeys,
     ws_sshkeys::{SshJob, SshSheet},
@@ -81,6 +83,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// Locks the server down. `open` is what stays open beside SSH.
     fn lock(&self, at: &Place, open: BTreeSet<Port>) -> Came<Down>;
+
+    /// Lets these ports in, for programs that listen there.
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened>;
 }
 
 /// Orders over ssh, signed with the key from the keyring.
@@ -173,6 +178,14 @@ impl Door for RealDoor {
             Err(_) => came,
         }
     }
+
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened> {
+        let came = self.with(at, |server, known, _| Ok(server.open_ports(known, ports, &mut OsRng)));
+        match &came.result {
+            Ok(Opened::NotLockedDown) => Came { orders: with_lock(came.orders, |_| Lock::Open), ..came },
+            Ok(Opened::Tried(_)) | Err(_) => came,
+        }
+    }
 }
 
 // ---- the sheet ----
@@ -221,6 +234,7 @@ pub(crate) struct Whose {
 pub(crate) enum LockJob {
     Look { of: Whose, at: Place, door: Arc<dyn Door> },
     Down { of: Whose, at: Place, door: Arc<dyn Door>, open: BTreeSet<Port> },
+    Open { of: Whose, at: Place, door: Arc<dyn Door>, ports: BTreeSet<Port> },
 }
 
 /// What the work came to.
@@ -228,6 +242,7 @@ pub(crate) enum LockJob {
 pub(crate) enum LockAnswer {
     Looked { of: Whose, came: Came<Stands> },
     Down { of: Whose, came: Came<Down> },
+    Opened { of: Whose, ports: BTreeSet<Port>, came: Came<Opened> },
 }
 
 /// Runs the work.
@@ -235,6 +250,10 @@ pub(crate) fn run(job: LockJob) -> LockAnswer {
     match job {
         LockJob::Look { of, at, door } => LockAnswer::Looked { of, came: door.look(&at) },
         LockJob::Down { of, at, door, open } => LockAnswer::Down { of, came: door.lock(&at, open) },
+        LockJob::Open { of, at, door, ports } => {
+            let came = door.open(&at, &ports);
+            LockAnswer::Opened { of, ports, came }
+        }
     }
 }
 
@@ -248,6 +267,24 @@ fn place_of(ws: &Ws, server: &str) -> Option<(Whose, Place)> {
     let target = target_of(ws, server)?;
     let of = Whose { server: server.to_string(), host: target.host.clone(), port: target.port };
     Some((of, Place { ssh: ws.services_for(server).ssh, target, orders }))
+}
+
+/// The work that opens `ports` on `server`, for a program that listens there now. Another administrator could have locked the server down, so a server
+/// that takes orders is asked also when this computer knows of no lock down. `None`: it takes none, or the app has no key for it.
+pub(crate) fn open_for(ws: &Ws, server: &str, ports: BTreeSet<Port>) -> Option<WsJob> {
+    let (of, at) = place_of(ws, server)?;
+    match at.orders {
+        TakesOrders::Yes { .. } => Some(job_of(LockJob::Open { of, at, door: ws.services.door.clone(), ports })),
+        TakesOrders::NotYet => None,
+    }
+}
+
+/// How `server` was locked the last time that this computer heard of it.
+pub(crate) fn lock_noted(ws: &Ws, server: &str) -> Lock {
+    match ws.workspace.server(server).map(|server| server.orders) {
+        Some(TakesOrders::Yes { lock, .. }) => lock,
+        Some(TakesOrders::NotYet) | None => Lock::Open,
+    }
 }
 
 fn is_open(ws: &Ws, id: &str) -> bool {
@@ -374,6 +411,64 @@ fn no_longer(of: &Whose) -> Words {
     Words::new("azworkspace-lock-other-server").arg("host", of.host.as_str())
 }
 
+/// What the person reads about ports that were to open, the most important line first. `was` is the lock that was noted before.
+fn opened_lines(name: &str, wanted: &BTreeSet<Port>, was: Lock, result: Outcome<Opened>) -> Vec<(Went, Words)> {
+    let line = |key: &str, ports: &BTreeSet<Port>| Words::new(key).arg("server", name).arg("ports", text(ports));
+    let tried = match (result, was) {
+        (Ok(Opened::Tried(tried)), _) => tried,
+        (Ok(Opened::NotLockedDown), Lock::Down { .. }) => return vec![(Went::Wrong, Words::new("azworkspace-lock-gone").arg("server", name))],
+        (Ok(Opened::NotLockedDown), Lock::Open) => return Vec::new(),
+        (Err(words), Lock::Down { .. }) => return vec![(Went::Wrong, line("azworkspace-lock-still-shut", wanted)), (Went::Wrong, words)],
+        // nobody knows of anything that keeps the ports closed
+        (Err(words), Lock::Open) => return vec![(Went::Wrong, words)],
+    };
+    let mut lines = Vec::new();
+    if let Err(words) = tried.rest {
+        let left = wanted.iter().copied().filter(|port| !tried.open.contains(port) && !tried.silent.contains(port)).collect();
+        lines.extend([(Went::Wrong, line("azworkspace-lock-still-shut", &left)), (Went::Wrong, words)]);
+    }
+    if !tried.silent.is_empty() {
+        lines.push((Went::Wrong, line("azworkspace-lock-silent", &tried.silent)));
+    }
+    if !tried.open.is_empty() {
+        let words = match &tried.others {
+            Seen::Known(others) if others.is_empty() => line("azworkspace-lock-opened", &tried.open),
+            Seen::Known(others) => line("azworkspace-lock-opened-other", &tried.open).arg("name", others.iter().map(|other| firewall_name(*other)).collect::<Vec<&str>>().join(", ")),
+            Seen::NotKnown => line("azworkspace-lock-opened-not-known", &tried.open),
+        };
+        lines.push((Went::Well, words));
+    }
+    lines
+}
+
+/// Ports were to open.
+fn opened(ws: &mut Ws, of: &Whose, ports: &BTreeSet<Port>, came: Came<Opened>) -> Next {
+    let was = lock_noted(ws, &of.server);
+    let Some(name) = keep(ws, of, came.orders) else {
+        ws.notice = Some(no_longer(of));
+        return Next::nothing();
+    };
+    if let (Ok(Opened::Tried(tried)), Some(LockUi { server, step: Step::Choose { rows, .. } })) = (&came.result, &mut ws.ssh_ui.lock) {
+        if *server == of.server {
+            note_open(rows, &tried.open);
+        }
+    }
+    let (lines, now) = (opened_lines(&name, ports, was, came.result), azul_appkit::update::unix_now());
+    if let Some((_, words)) = lines.first() {
+        ws.notice = Some(words.clone());
+    }
+    // the history shows the last line at the top
+    for (went, words) in lines.into_iter().rev() {
+        ws.workspace.note_done(&of.server, now, went, words);
+    }
+    let mut next = Next::save();
+    // the lines of a mail server say which ports are closed
+    if ws.workspace.server(&of.server).is_some_and(|server| server.install.next_to_run().is_none()) {
+        next.jobs.extend(health_job(ws, &of.server));
+    }
+    next
+}
+
 /// An answer.
 pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
     match answer {
@@ -414,10 +509,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
                 }
             }
         }
+        LockAnswer::Opened { of, ports, came } => return opened(ws, &of, &ports, came),
     }
     Next::save()
 }
 
 #[cfg(test)]
 #[path = "ws_orders_test.rs"]
-mod ws_orders_test;
+pub(crate) mod ws_orders_test;

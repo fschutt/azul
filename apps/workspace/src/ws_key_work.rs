@@ -41,6 +41,7 @@ use crate::{
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
     ws_orders::{LockAct, LockAnswer, LockJob},
+    ws_sign_out::Left,
     ws_sshkeys::{listed_key, look_job, note_key, OpenKey, OpenedFrom, SshJob, SshSheet},
 };
 
@@ -269,6 +270,23 @@ pub(crate) enum KeyJob {
     TakeOldOff { lines: Box<OldLines>, stays: Vec<Login>, ways: Box<Ways> },
     FirstLogin { server: String, target: Target, key: KeyRef, password: Secret, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     Lock(Box<LockJob>),
+}
+
+impl KeyJob {
+    /// What is told when a sign-out drops it.
+    pub(crate) fn left(&self) -> Left {
+        match self {
+            KeyJob::Lock(_) => Left::Servers,
+            KeyJob::Make { .. }
+            | KeyJob::Put { .. }
+            | KeyJob::Delete { .. }
+            | KeyJob::Protect { .. }
+            | KeyJob::WriteBack { .. }
+            | KeyJob::Replace { .. }
+            | KeyJob::TakeOldOff { .. }
+            | KeyJob::FirstLogin { .. } => Left::Keys,
+        }
+    }
 }
 
 /// What the work came to.

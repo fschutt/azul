@@ -5,7 +5,7 @@ use azworkspace_core::{
     domain_facts::Verdict,
     ssh::HostKey,
     ssh_keys::KeyRef,
-    stalwart_plan::StepId,
+    stalwart_plan::{HealthReport, HostReport, StepId},
     zone_net::CheckSource,
 };
 
@@ -538,6 +538,22 @@ fn an_install_that_stopped_keeps_what_the_steps_came_to_and_says_why() {
     let kept = &ws.workspace.server(&id).expect("the server").install;
     assert!(matches!(kept.status(StepId::Service), StepStatus::Failed(_)));
     assert!(matches!(kept.status(StepId::Download), StepStatus::Done(_)));
+}
+
+#[test]
+fn a_mail_server_that_comes_after_the_lock_down_gets_its_ports() {
+    let done = |server: &str| {
+        let installed = stalwart_ssh::Installed { health: HealthReport::default(), checks: Vec::new(), domain_id: "b".to_string(), keys: Vec::new(), version: "stalwart 1".to_string() };
+        let found = (HostCheck { report: HostReport::default(), checks: Vec::new() }, Resumed { installed, drift: Vec::new() });
+        WsResult::Installed { server: server.to_string(), domain: CASE_CONNECT.to_string(), install: Box::new(Install::default()), result: Ok(Box::new(found)) }
+    };
+    let (mut ws, id) = server_with_key();
+    let next = apply(&mut ws, done(&id));
+    assert!(next.save && next.jobs.is_empty(), "no firewall of ours is there");
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+    let next = apply(&mut ws, done(&id));
+    assert!(next.save);
+    assert_eq!(next.jobs.iter().map(WsJob::name).collect::<Vec<_>>(), ["ssh-keys"]);
 }
 
 #[test]

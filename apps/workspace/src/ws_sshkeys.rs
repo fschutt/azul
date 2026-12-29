@@ -31,7 +31,7 @@ use crate::{
     ws_key_work::{logins_without, Login},
     ws_keystore::KeyringKeys,
     ws_nav::{self, Section, View},
-    ws_sign_out::Kind,
+    ws_sign_out::{Kind, Left},
 };
 
 /// What the window holds of the SSH keys.
@@ -196,6 +196,14 @@ impl SshJob {
         match self {
             SshJob::Audit { .. } => Kind::Looks,
             SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } | SshJob::Key(_) => Kind::Changes,
+        }
+    }
+
+    /// What is told when a sign-out drops it.
+    pub(crate) fn left(&self) -> Left {
+        match self {
+            SshJob::Key(job) => job.left(),
+            SshJob::Audit { .. } | SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } => Left::Keys,
         }
     }
 }

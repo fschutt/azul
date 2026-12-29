@@ -12,7 +12,7 @@
 //! (`--name web1`) is made from the name of the server when the plan is made, and kept in the server's
 //! [`ProgramRecord`] once the install is done, so that renaming the server later never renames the program.
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,7 @@ use crate::{
     cli_line::Line,
     networks::{valid_name, NetworkKind, NETWORK_NAME_MAX},
     pages::PagesCtx,
+    server_orders::{Port, Protocol},
     words::{Outcome, Words},
 };
 
@@ -167,6 +168,25 @@ impl InstallStage {
     }
 }
 
+/// Who reaches the program from outside, and where. A server that is locked down opens these ports after the install.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReachedBy {
+    /// Browsers, on this port. The program sends them there from port 80.
+    Browsers { https: u16 },
+    /// The other machines of its network, on this UDP port.
+    Machines { port: u16 },
+}
+
+impl ReachedBy {
+    #[must_use]
+    pub fn ports(self) -> BTreeSet<Port> {
+        match self {
+            ReachedBy::Browsers { https } => [80, https].into_iter().map(|number| Port { protocol: Protocol::Tcp, number }).collect(),
+            ReachedBy::Machines { port } => BTreeSet::from([Port { protocol: Protocol::Udp, number: port }]),
+        }
+    }
+}
+
 /// What a finished install says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installed {
@@ -174,8 +194,7 @@ pub struct Installed {
     pub version: String,
     /// It changed something; false when everything was as wanted.
     pub changed: bool,
-    /// The port the service answers on.
-    pub answers_on: Option<u16>,
+    pub reached_by: ReachedBy,
     /// The command the program says to type next.
     pub next: Option<String>,
     /// What keeps visitors away from the program, in its own words: the firewall of the server does not list the web ports.

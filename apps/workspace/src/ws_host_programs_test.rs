@@ -5,10 +5,12 @@ use azworkspace_core::{
     groups::day_of,
     installs::{InstallError, Program},
     installs_fake::FakeInstall,
+    key_store::MemoryKeyStore,
     limits::Limits,
     networks::NetworkKind,
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_sample::sample_with_pages,
+    ssh_keys::generate_in_store,
 };
 
 use super::*;
@@ -16,6 +18,7 @@ use crate::{
     ws::Services,
     ws_actions::Act,
     ws_e2e::press,
+    ws_orders::ws_orders_test::locked,
     ws_programs::{offered, ProgramSheet, StepsIn},
 };
 
@@ -64,6 +67,20 @@ fn a_program_is_put_on_a_server_and_the_server_joins_the_first_network_of_its_ki
     assert_eq!(nets.len(), 1);
     assert_eq!(nets[0].name, "main");
     assert!(!ws.workspace.networks_shown(NetworkKind::Pages), "one network is not shown");
+}
+
+#[test]
+fn a_program_on_a_server_that_is_locked_down_gets_its_ports() {
+    for (program, ports) in [(Program::Azproxy, "80, 443"), (Program::Azci, "7477/udp")] {
+        let mut ws = window();
+        let server = mail_server(&mut ws);
+        ws.workspace.server_mut(&server).expect("the server").key = Some(generate_in_store(&MemoryKeyStore::new(), "k").expect("a key"));
+        locked(&mut ws, &server);
+        press(&mut ws, install(&server, program));
+        assert!(ws.workspace.has_program(&server, program));
+        let said = ws.notice.as_ref().expect("a sentence");
+        assert_eq!((said.key.as_str(), said.get("ports")), ("azworkspace-lock-opened", Some(ports)));
+    }
 }
 
 #[test]

@@ -1,8 +1,10 @@
 //! The window as the host of the screen of the programs on a server (`ws_programs`, `ws_programs_ui`): what it hands the screen,
 //! and what it does with what the screen asks. An install goes to a worker; its answers come back through [`apply`].
 
+use std::collections::BTreeSet;
+
 use azul::prelude::*;
-use azworkspace_core::admin_model::Server;
+use azworkspace_core::{admin_model::Server, server_orders::Port};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -10,6 +12,7 @@ use crate::{
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
+    ws_orders::open_for,
     ws_programs::{self, Answer, Out, ProgramsAct},
     ws_programs_ui,
 };
@@ -63,9 +66,18 @@ pub(crate) fn reduce(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
     carry(ws, cmds, Sheet::Programs, carry_pressed, out);
 }
 
+/// The server and the ports of a program that was just installed.
+fn to_open(answer: &Answer) -> Option<(String, BTreeSet<Port>)> {
+    match answer {
+        Answer::Ended { plan, result: Ok(installed), .. } => Some((plan.server.clone(), installed.reached_by.ports())),
+        Answer::Ended { result: Err(_), .. } | Answer::Step { .. } => None,
+    }
+}
+
 /// Puts an answer into the window.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     ws.look_keys();
+    let ports = to_open(&answer);
     let pre = Pre::of(ws);
     let cmds = {
         let f = facts!(ws, pre, ws.view() == View::Servers);
@@ -73,7 +85,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Programs, carry_answered, &mut out);
-    next_of(out)
+    let mut next = next_of(out);
+    // a server that was locked down before keeps the visitors of the new program out until then
+    next.jobs.extend(ports.and_then(|(server, ports)| open_for(ws, &server, ports)));
+    next
 }
 
 /// The card of the programs on the open server.

@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Goal, Lock, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     cloudflare::InTheWay,
@@ -13,6 +13,7 @@ use azworkspace_core::{
     dns_records::{self, Expected, MailSpec},
     half::{self, Stand, Thing},
     presets,
+    server_orders::ports,
     stalwart_plan::{Secret, StepId},
     wants::{Want, Wants},
     words::{Outcome, Words},
@@ -27,6 +28,7 @@ use crate::{
     ws_lock::Why,
     ws_look,
     ws_nav::Section,
+    ws_orders,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
     ws_proof,
@@ -543,6 +545,13 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     }
     let (job, busy) = match fix {
         Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
+        Fix::OpenPorts => {
+            let job = match ws_orders::lock_noted(ws, server) {
+                Lock::Down { .. } => ws_orders::open_for(ws, server, ports::mail()),
+                Lock::Open => ws_jobs::fix_job(ws, server, fix),
+            };
+            (job, "azworkspace-busy-fix")
+        }
         _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
     };
     start_or_say(ws, busy, server, job, out);

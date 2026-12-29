@@ -32,6 +32,7 @@ use azworkspace_core::{
     limits::Limits,
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
+    server_orders::ports,
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, KeyRef},
     ssh_vault::Name,
@@ -1265,6 +1266,7 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
         return Next::nothing();
     };
     entry.install = install;
+    let mut next = Next::save();
     match result {
         Ok(done) => {
             let (host, resumed) = *done;
@@ -1288,13 +1290,15 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
             if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Install {
                 ws.workspace.onboarding.next();
             }
+            // a server that was locked down before lets in no mail yet
+            next.jobs.extend(crate::ws_orders::open_for(ws, server, ports::mail()));
         }
         Err(words) => {
             entry.note(now(), Went::Wrong, words.clone());
             ws.notice = Some(words);
         }
     }
-    Next::save()
+    next
 }
 
 /// Keeps what a look at the install found, as the rows of the drift view.

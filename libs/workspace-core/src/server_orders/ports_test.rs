@@ -21,6 +21,20 @@ fn known(around: &Around) -> Vec<Row> {
     }
 }
 
+#[test]
+fn a_port_that_opened_since_is_ticked_too() {
+    let mut rows = known(&around(vec![listener(tcp(443), "azproxy")], Firewall::On { open: BTreeSet::new() }));
+    note_open(&mut rows, &BTreeSet::from([tcp(80), tcp(443)]));
+    let said: Vec<(Port, &str, Stays)> = rows.iter().map(|row| (row.port, row.program.as_str(), row.stays)).collect();
+    assert_eq!(said, [(tcp(80), "", Stays::Open), (tcp(443), "azproxy", Stays::Open)]);
+}
+
+#[test]
+fn each_port_of_the_mail_server_is_a_usual_one() {
+    assert_eq!(text(&mail()), "25, 80, 443, 465, 587, 993");
+    assert!(mail().into_iter().all(|port| Usual::of(port) != Usual::Other));
+}
+
 /// A database that the whole internet can reach is closed unless somebody wants it open.
 #[test]
 fn websites_and_mail_are_ticked_and_the_rest_is_not() {

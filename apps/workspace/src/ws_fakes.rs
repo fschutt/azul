@@ -32,7 +32,7 @@ use azworkspace_core::{
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
-    server_orders::{Around, Firewall, Known, Listener, Number, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Updates},
+    server_orders::{Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
@@ -674,7 +674,7 @@ impl SampleDoor {
         SampleDoor { refuses: Some(words), ..SampleDoor::default() }
     }
 
-    fn open(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<Port>>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<Port>>> {
         self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -694,7 +694,7 @@ impl SampleDoor {
 impl Door for SampleDoor {
     fn look(&self, at: &Place) -> Came<Stands> {
         let tcp = |number: u16, program: &str| Listener { port: Port { protocol: Protocol::Tcp, number }, program: Seen::Known(program.to_string()) };
-        let open = self.open().get(&at.target.host).cloned();
+        let open = self.held().get(&at.target.host).cloned();
         let (firewall, sign_in, updates, lock) = match open {
             Some(open) => (Firewall::On { open }, SignIn::KeyOnly, Updates::On, Lock::Down { at: 1_800_000_000 }),
             None => (Firewall::None, SignIn::Password, Updates::Off, Lock::Open),
@@ -713,9 +713,20 @@ impl Door for SampleDoor {
     fn lock(&self, at: &Place, mut open: BTreeSet<Port>) -> Came<Down> {
         open.insert(Port { protocol: Protocol::Tcp, number: at.target.port });
         if self.refuses.is_none() {
-            self.open().insert(at.target.host.clone(), open.clone());
+            self.held().insert(at.target.host.clone(), open.clone());
         }
         self.came(at, Lock::Down { at: 1_800_000_000 }, Down { open, updates: Ok(()) })
+    }
+
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened> {
+        let (lock, answer) = match self.held().get_mut(&at.target.host) {
+            Some(open) => {
+                open.extend(ports);
+                (Lock::Down { at: 1_800_000_000 }, Opened::Tried(Tried { open: ports.clone(), silent: BTreeSet::new(), others: Seen::Known(BTreeSet::new()), rest: Ok(()) }))
+            }
+            None => (Lock::Open, Opened::NotLockedDown),
+        };
+        self.came(at, lock, answer)
     }
 }
 

@@ -21,7 +21,7 @@ use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
 use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
+    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, ReachedBy, INSTALL_STAGES},
     key_store::load,
     ssh::{SshTransport, Target},
     ssh_russh::RusshSsh,
@@ -291,8 +291,8 @@ impl InstallBackend for AzproxyInstall {
                     let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, &azci::install::box_script(AZCI_USER, &installed.sha384)).err());
                     let with_box = |why: String| in_the_way.iter().fold(why, |all, more| format!("{all}; {more}"));
                     match installed.joined {
-                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(_), .. }) => {
-                            Ok(Installed { version: installed.version, changed: installed.changed, answers_on: None, next: Some(installed.next), in_the_way })
+                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(port), .. }) => {
+                            Ok(Installed { version: installed.version, changed: installed.changed, reached_by: ReachedBy::Machines { port }, next: Some(installed.next), in_the_way })
                         }
                         Ok(over_ssh::Brought { listens: over_ssh::Listens::Not(why), .. }) | Err(over_ssh::NotJoined::Listed(why)) => Err(InstallError::NoJobs(with_box(why))),
                         Err(why) => Err(InstallError::NotJoined(with_box(why.to_string()))),
@@ -330,7 +330,7 @@ impl InstallBackend for AzproxyInstall {
                 Ok(Installed {
                     version: installed.version,
                     changed: installed.changed,
-                    answers_on: Some(HTTPS_PORT),
+                    reached_by: ReachedBy::Browsers { https: HTTPS_PORT },
                     next: Some(format!("azproxy status --proxy {}", installed.name)),
                     in_the_way: installed.firewall.into_iter().chain(runner).reduce(|all, more| format!("{all}; {more}")),
                 })

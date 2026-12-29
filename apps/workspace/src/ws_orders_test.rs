@@ -7,7 +7,7 @@ use azworkspace_core::{
     key_store::MemoryKeyStore,
     limits::Limits,
     secret_stores::Zeroizing,
-    server_orders::{ports::Stays, Number, Protocol, ServerId},
+    server_orders::{ports::Stays, Number, Protocol, ServerId, Tried},
     signed_doc::SIGNING_KEY_NAME,
     ssh::{Command, HostKey, Output, Reached},
     ssh_keys::generate_in_store,
@@ -50,6 +50,19 @@ fn press(ws: &mut Ws, act: LockAct) {
     let job = job(&mut out).expect("work starts");
     let next = apply(ws, run(job));
     assert!(next.save, "what the server is known by now is written down");
+}
+
+/// Locks a sample server down. Mail, HTTPS and SSH stay open.
+pub(crate) fn locked(ws: &mut Ws, id: &str) {
+    press(ws, LockAct::Bring(id.to_string()));
+    press(ws, LockAct::Down(id.to_string()));
+    ws.notice = None;
+}
+
+/// Opens these ports, as after an install.
+fn open(ws: &mut Ws, id: &str, ports: &BTreeSet<Port>) -> Next {
+    let mut out = vec![Effect::Job(Box::new(open_for(ws, id, ports.clone()).expect("the server takes orders")))];
+    apply(ws, run(job(&mut out).expect("work for the lock")))
 }
 
 fn step(ws: &Ws) -> &Step {
@@ -111,6 +124,63 @@ fn a_server_that_refuses_says_why_on_the_sheet_or_at_the_foot() {
     let _next = apply(&mut ws, answer);
     assert!(ws.sheet == Sheet::None && ws.ssh_ui.lock.is_none());
     assert_eq!(ws.notice, Some(words));
+}
+
+#[test]
+fn a_program_that_comes_after_the_lock_down_gets_its_ports() {
+    let web = BTreeSet::from([tcp(80), tcp(443)]);
+    let (mut ws, id) = window(Services::sample());
+    assert!(open_for(&ws, &id, web.clone()).is_none(), "a server without the program has no firewall of ours");
+    locked(&mut ws, &id);
+    // the lines of the next lock down were on the screen before the port opened
+    press(&mut ws, LockAct::Ask(id.clone()));
+    let next = open(&mut ws, &id, &web);
+    assert!(next.save);
+    assert_eq!(next.jobs.iter().map(WsJob::name).collect::<Vec<_>>(), ["health"], "the lines of the mail server say which ports are closed");
+    let said = ws.notice.clone().expect("a sentence");
+    assert_eq!((said.key.as_str(), said.get("ports")), ("azworkspace-lock-opened", Some("80, 443")));
+    let line = &ws.workspace.servers[0].history[0];
+    assert_eq!((line.went, &line.words), (Went::Well, &said));
+    let Step::Choose { rows, .. } = step(&ws) else { panic!("{:?}", step(&ws)) };
+    assert_eq!(ticked(rows), BTreeSet::from([tcp(25), tcp(80), tcp(443), tcp(465), tcp(993)]));
+}
+
+#[test]
+fn a_lock_down_that_somebody_took_back_is_told() {
+    let (mut ws, id) = window(Services::sample());
+    let known = Known { server: ServerId([7; 32]), last: Number::new(3) };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1 } };
+    let ports = BTreeSet::from([tcp(443)]);
+    let _next = open(&mut ws, &id, &ports);
+    assert!(matches!(ws.workspace.servers[0].orders, TakesOrders::Yes { lock: Lock::Open, .. }));
+    assert_eq!(ws.notice.take().map(|words| words.key), Some("azworkspace-lock-gone".to_string()));
+    // now it is known, and the next install says nothing about it
+    let _next = open(&mut ws, &id, &ports);
+    assert_eq!(ws.notice, None);
+}
+
+#[test]
+fn what_is_said_about_ports_begins_with_the_worst() {
+    let wanted = BTreeSet::from([tcp(25), tcp(80), tcp(443)]);
+    let said = |was, result| -> Vec<String> {
+        let lines = opened_lines("mx", &wanted, was, result);
+        lines.iter().map(|(went, words)| format!("{went:?} {} {}", words.key.trim_start_matches("azworkspace-"), words.get("ports").unwrap_or("-"))).collect()
+    };
+    let down = Lock::Down { at: 1 };
+    let busy = || Words::new("azworkspace-orders-busy");
+    let none = || Seen::Known(BTreeSet::new());
+    let tried = |open: &[u16], silent: &[u16], others, rest| {
+        let ports = |numbers: &[u16]| numbers.iter().copied().map(tcp).collect();
+        Ok(Opened::Tried(Tried { open: ports(open), silent: ports(silent), others, rest }))
+    };
+    let all = [25, 80, 443];
+    assert_eq!(said(down, tried(&all, &[], none(), Ok(()))), ["Well lock-opened 25, 80, 443"]);
+    assert_eq!(said(down, tried(&all, &[], Seen::Known(BTreeSet::from([OtherFirewall::Ufw])), Ok(()))), ["Well lock-opened-other 25, 80, 443"]);
+    assert_eq!(said(down, tried(&all, &[], Seen::NotKnown, Ok(()))), ["Well lock-opened-not-known 25, 80, 443"]);
+    assert_eq!(said(down, tried(&[25], &[80], none(), Err(busy()))), ["Wrong lock-still-shut 443", "Wrong orders-busy -", "Wrong lock-silent 80", "Well lock-opened 25"]);
+    assert_eq!(said(down, Err(busy())), ["Wrong lock-still-shut 25, 80, 443", "Wrong orders-busy -"]);
+    // nobody knows of anything that keeps the ports closed
+    assert_eq!(said(Lock::Open, Err(busy())), ["Wrong orders-busy -"]);
 }
 
 /// Without this the new machine at the new address would count as locked down.

@@ -5,7 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_root::{Around, Firewall, Port, Protocol, Seen};
+use azlin_root::{Around, Firewall, OtherFirewall, Port, Protocol, Seen};
+
+use crate::stalwart_plan::MAIL_PORTS;
 
 /// How much of the name of a program is shown.
 const NAME_MAX: usize = 40;
@@ -89,6 +91,32 @@ pub fn rows(around: &Around, ssh: u16) -> Seen<Vec<Row>> {
 #[must_use]
 pub fn ticked(rows: &[Row]) -> BTreeSet<Port> {
     rows.iter().filter(|row| row.stays == Stays::Open).map(|row| row.port).collect()
+}
+
+/// Ticks ports that opened after the lines were made. Without that, a lock down with the old ticks would shut them again.
+pub fn note_open(rows: &mut Vec<Row>, open: &BTreeSet<Port>) {
+    for &port in open {
+        match rows.iter_mut().find(|row| row.port == port) {
+            Some(row) => row.stays = Stays::Open,
+            None => rows.push(Row { port, program: String::new(), usual: Usual::of(port), stays: Stays::Open }),
+        }
+    }
+    rows.sort_by_key(|row| row.port);
+}
+
+/// The ports of a mail server.
+#[must_use]
+pub fn mail() -> BTreeSet<Port> {
+    MAIL_PORTS.iter().map(|&(number, _)| Port { protocol: Protocol::Tcp, number }).collect()
+}
+
+/// The name of another firewall, as its own command calls it.
+#[must_use]
+pub fn firewall_name(other: OtherFirewall) -> &'static str {
+    match other {
+        OtherFirewall::Ufw => "ufw",
+        OtherFirewall::Firewalld => "firewalld",
+    }
 }
 
 /// The ports as the person reads them: `80, 443, 53/udp`.

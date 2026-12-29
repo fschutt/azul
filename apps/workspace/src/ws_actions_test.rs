@@ -673,6 +673,21 @@ fn a_fix_on_a_server_runs_there_and_a_look_follows_that_shows_what_it_changed() 
 }
 
 #[test]
+fn the_ports_of_a_server_that_is_locked_down_open_with_an_order() {
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+    let effects = reduce(&mut ws, Act::ServerFix(id, Fix::OpenPorts));
+    assert_eq!(work_through(&mut ws, effects), vec!["ssh-keys", "health"]);
+    assert_eq!(ws.notice.as_ref().and_then(|words| words.get("ports")), Some("25, 80, 443, 465, 587, 993"));
+
+    // any other server has the firewall that it came with
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    assert_eq!(jobs(&reduce(&mut ws, Act::ServerFix(id, Fix::OpenPorts))), vec!["server-fix"]);
+}
+
+#[test]
 fn a_fix_needs_the_key_of_the_server_and_says_so() {
     let mut ws = finished();
     let id = ws.workspace.servers[0].id.clone();

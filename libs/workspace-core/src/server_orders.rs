@@ -8,6 +8,7 @@
 //! let Taken { mut known, program } = server.take_orders(kept, &mut OsRng)?;   // the caller keeps `known` with the server, and shows an old program
 //! let around = server.look_around(&mut known, &mut OsRng)?;        // what listens, for the person to choose from
 //! let locked = server.lock_down(&mut known, open, &mut OsRng, &mut std::thread::sleep)?;
+//! let opened = server.open_ports(&mut known, &installed.reached_by.ports(), &mut OsRng);   // after a program was installed
 //! ```
 
 pub mod access;
@@ -77,6 +78,27 @@ pub struct Locked {
     pub shut_out: Vec<Listener>,
 }
 
+/// What came of ports that were to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The server was not locked down, or somebody took that back: no firewall of ours keeps anything shut.
+    NotLockedDown,
+    Tried(Tried),
+}
+
+/// Ports that were to open, by what became of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tried {
+    /// They can be reached from outside now.
+    pub open: BTreeSet<Port>,
+    /// No program listens there, so they stay shut.
+    pub silent: BTreeSet<Port>,
+    /// Other firewalls on the server. They can still keep the open ones shut.
+    pub others: Seen<BTreeSet<OtherFirewall>>,
+    /// An error says why it stopped before the last port. The ports in neither set are as they were, or the answer about them was lost.
+    pub rest: Outcome<()>,
+}
+
 impl OwnedServer<'_> {
     fn with<T>(&self, work: impl FnOnce(&Sender<'_, ToServer<'_>>) -> T) -> T {
         let way = ToServer { ssh: self.ssh, target: self.target, limit: self.limit };
@@ -126,13 +148,14 @@ impl OwnedServer<'_> {
             No::Sshd(SshdNo::NoKeys) => self.words("azworkspace-lock-no-keys"),
             No::Firewall(FirewallNo::NoNft) => self.words("azworkspace-lock-no-nft"),
             No::Firewall(FirewallNo::ChangedByHand) => self.words("azworkspace-lock-by-hand"),
-            No::NobodyListens => self.words("azworkspace-lock-nobody-listens"),
             No::ListenersNotKnown => self.words("azworkspace-lock-ports-not-known"),
+            // `open_ports` reads `NobodyListens` and `NotLockedDown` itself, and nobody sends an order that `IsSsh` answers
             No::OwnPort
             | No::Sshd(SshdNo::NotThere | SshdNo::NotWritten | SshdNo::Accounts)
             | No::Firewall(FirewallNo::TooManyPorts | FirewallNo::NotWritten | FirewallNo::Refused | FirewallNo::NotAtStart)
             | No::Undo(_)
             | No::IsSsh
+            | No::NobodyListens
             | No::NotLockedDown
             | No::Updates(_)
             | No::Mail(_)
@@ -232,16 +255,34 @@ impl OwnedServer<'_> {
         })
     }
 
-    /// Lets one more port in, for a program that listens there already. Answers which other firewalls run on the server: they can still keep it shut.
-    ///
-    /// # Errors
-    ///
-    /// The words of the connection, `azworkspace-orders-<reason>`, or `azworkspace-lock-nobody-listens`.
-    pub fn open_port(&self, known: &mut Known, port: Port, rng: &mut dyn Rng) -> Outcome<BTreeSet<OtherFirewall>> {
-        match self.done(self.with(|sender| sender.own(known, Order::OpenPort { port }, &[], rng)), |no| self.of_no(no))? {
-            Done::PortOpen { others } => Ok(others),
-            Done::Around(_) | Done::LockedDown { .. } | Done::PortClosed | Done::UpdatesOn | Done::Mail(_) | Done::Accounts(_) => Err(self.no_answer()),
+    /// Lets these ports in, for programs that listen there already. On a server without the firewall of a lock down nothing is shut, so nothing happens.
+    pub fn open_ports(&self, known: &mut Known, ports: &BTreeSet<Port>, rng: &mut dyn Rng) -> Opened {
+        let mut tried = Tried { open: BTreeSet::new(), silent: BTreeSet::new(), others: Seen::Known(BTreeSet::new()), rest: Ok(()) };
+        for &port in ports {
+            let done = match self.with(|sender| sender.own(known, Order::OpenPort { port }, &[], rng)) {
+                Sent::Ended(Ended::No(No::NotLockedDown)) => return Opened::NotLockedDown,
+                Sent::Ended(Ended::No(No::NobodyListens)) => {
+                    tried.silent.insert(port);
+                    continue;
+                }
+                sent => self.done(sent, |no| self.of_no(no)),
+            };
+            match done {
+                Ok(Done::PortOpen { others }) => {
+                    tried.open.insert(port);
+                    tried.others = others;
+                }
+                Ok(Done::Around(_) | Done::LockedDown { .. } | Done::PortClosed | Done::UpdatesOn | Done::Mail(_) | Done::Accounts(_)) => {
+                    tried.rest = Err(self.no_answer());
+                    break;
+                }
+                Err(words) => {
+                    tried.rest = Err(words);
+                    break;
+                }
+            }
         }
+        Opened::Tried(tried)
     }
 
     /// The server installs its security updates by itself from now on.

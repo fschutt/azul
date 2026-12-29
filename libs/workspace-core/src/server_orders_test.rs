@@ -168,11 +168,26 @@ fn an_answer_to_another_question_is_no_answer() {
 
 #[test]
 fn a_port_opens_for_a_program_that_listens() {
-    let web = Port { protocol: Protocol::Tcp, number: 443 };
-    let open = |answer| with(vec![own(answer)], |owned, known| owned.open_port(known, web, &mut OsRng));
-    let others = BTreeSet::from([OtherFirewall::Ufw]);
-    assert_eq!(open(Ended::Done(Done::PortOpen { others: others.clone() })), Ok(others));
-    assert_eq!(key(open(Ended::No(No::NobodyListens))), "azworkspace-lock-nobody-listens");
-    assert_eq!(key(open(Ended::No(No::ListenersNotKnown))), "azworkspace-lock-ports-not-known");
-    assert_eq!(key(open(Ended::Done(Done::PortClosed))), "azworkspace-orders-no-answer");
+    let tcp = |number| Port { protocol: Protocol::Tcp, number };
+    let wanted = BTreeSet::from([tcp(25), tcp(80), tcp(443)]);
+    let open = |answers: Vec<Answer>| with(answers.into_iter().map(own).collect(), |owned, known| owned.open_ports(known, &wanted, &mut OsRng));
+    let yes = |others: Seen<BTreeSet<OtherFirewall>>| Ended::Done(Done::PortOpen { others });
+    let (none, ufw) = (Seen::Known(BTreeSet::new()), Seen::Known(BTreeSet::from([OtherFirewall::Ufw])));
+
+    // nothing listens on 80, and the two others open all the same
+    let tried = Tried { open: BTreeSet::from([tcp(25), tcp(443)]), silent: BTreeSet::from([tcp(80)]), others: ufw.clone(), rest: Ok(()) };
+    assert_eq!(open(vec![yes(none.clone()), Ended::No(No::NobodyListens), yes(ufw)]), Opened::Tried(tried));
+    assert_eq!(open(vec![Ended::No(No::NotLockedDown)]), Opened::NotLockedDown);
+
+    // what is wrong with the server itself ends it, and the ports before stay open
+    for (answer, words) in [
+        (Ended::No(No::ListenersNotKnown), "azworkspace-lock-ports-not-known"),
+        (Ended::No(No::Firewall(FirewallNo::ChangedByHand)), "azworkspace-lock-by-hand"),
+        (Ended::Done(Done::PortClosed), "azworkspace-orders-no-answer"),
+        (Ended::NotKnown(Unsure::NotSeen), "azworkspace-orders-no-answer"),
+    ] {
+        let Opened::Tried(tried) = open(vec![yes(none.clone()), answer]) else { panic!() };
+        assert_eq!((tried.open, tried.silent), (BTreeSet::from([tcp(25)]), BTreeSet::new()));
+        assert_eq!(key(tried.rest), words);
+    }
 }

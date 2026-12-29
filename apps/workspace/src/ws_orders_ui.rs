@@ -8,7 +8,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Lock, Server, TakesOrders},
     server_orders::{
-        ports::{Row, Stays, Usual},
+        ports::{firewall_name, Row, Stays, Usual},
         OtherFirewall, ProgramThere, Protocol,
     },
 };
@@ -70,11 +70,7 @@ fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, o
         ProgramThere::Old { says, why } => lines.push(muted(&format!("{} {}", say(says), say(why))).with_id("workspace-lock-old-program")),
     }
     for other in others {
-        let name = match other {
-            OtherFirewall::Ufw => "ufw",
-            OtherFirewall::Firewalld => "firewalld",
-        };
-        lines.push(muted(&t_args("azworkspace-lock-other-firewall", &[("name", Arg::from(name))])).with_id("workspace-lock-other-firewall"));
+        lines.push(muted(&t_args("azworkspace-lock-other-firewall", &[("name", Arg::from(firewall_name(*other)))])).with_id("workspace-lock-other-firewall"));
     }
     lines.push(controls(vec![cancel(app), danger(app, "azworkspace-lock-yes", "workspace-lock-down-yes", act(LockAct::Down(server.id.clone())))]));
     lines
