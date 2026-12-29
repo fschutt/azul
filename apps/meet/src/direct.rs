@@ -21,6 +21,8 @@
 use azul_appkit::l10n::Text;
 use serde::{Deserialize, Serialize};
 
+use crate::reachable::Reachable;
+
 /// Kind byte of a direct-call message (1 is the audio state, 2 to 5 video, 6 the sync, 7 the
 /// relay envelope, 8 is kept for chat records).
 pub const KIND_DIRECT: u8 = 9;
@@ -41,7 +43,8 @@ pub const RECENTS: usize = 10;
 /// How long an outgoing call rings before it is given up, ms.
 pub const RING_MS: u64 = 45_000;
 
-/// One person of a direct call as the roster names them.
+/// One person of a direct call as a message names them. The three are what the sender says: a [`Person`] is made of them when id and
+/// ticket fit each other ([`Reachable::claimed`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterPeer {
     /// The endpoint id: how a connection is recognised.
@@ -50,6 +53,21 @@ pub struct RosterPeer {
     pub name: String,
     /// Their ticket: how a newcomer dials them.
     pub ticket: String,
+}
+
+/// Somebody in a direct call, or on the way into one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    /// Their endpoint and the address that leads to it.
+    pub who: Reachable,
+    /// Their name.
+    pub name: String,
+}
+
+impl From<&Person> for RosterPeer {
+    fn from(person: &Person) -> Self {
+        RosterPeer { id: person.who.id().to_string(), name: person.name.clone(), ticket: person.who.address().to_string() }
+    }
 }
 
 /// How many safety words a call shows: 16 words of 8 bits, 128 bits of the digest of both ids.
@@ -192,14 +210,6 @@ pub fn address(form: AddressForm, ticket: &str, relay_ticket: &str, id: &str) ->
     OwnAddress { text: text.to_string(), reach }
 }
 
-/// Whether `text` is a bare endpoint id (64 hex digits), which names the endpoint a connection
-/// will come from.
-#[must_use]
-pub fn is_bare_id(text: &str) -> bool {
-    let text = text.trim();
-    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// A direct call kept in the list of recent calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recent {
@@ -239,13 +249,11 @@ pub const HELLO_MS: u64 = 10_000;
 /// A call this side is making: dialed, not taken yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
-    /// What was dialed: a ticket, or a bare endpoint id.
-    pub address: String,
+    /// Whom the address leads to that was dialed. Only a connection that comes from there is this call: somebody else who connects
+    /// while it is being dialed is not the one called.
+    pub who: Reachable,
     /// The connection it came up on, once it did.
     pub handle: Option<u64>,
-    /// The callee's endpoint id, which the address names. Only a connection that comes from there is this call: somebody else who
-    /// connects while it is being dialed is not the one called.
-    pub id: String,
     /// The safety words, once connected; empty before.
     pub words: String,
     /// When it was dialed (the window's clock, ms): it rings [`RING_MS`] at most.
@@ -284,12 +292,10 @@ impl Outgoing {
 pub struct Incoming {
     /// The connection it came on.
     pub handle: u64,
-    /// The caller's endpoint id.
-    pub id: String,
+    /// The caller. A newcomer to the call dials them at this address, and so does the recent call.
+    pub who: Reachable,
     /// The name the caller gave.
     pub name: String,
-    /// The caller's address, which names nobody else: how a newcomer to the call dials them, and the recent call's address.
-    pub ticket: String,
     /// The safety words of both ids.
     pub words: String,
 }
@@ -299,7 +305,7 @@ pub struct Incoming {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Newcomer {
     /// Who it is, as the one who brings them says.
-    pub person: RosterPeer,
+    pub person: Person,
     /// The name of the one in the call who brings them.
     pub by: String,
     /// Who dials.
@@ -339,7 +345,7 @@ pub enum Named {
     Known,
     /// The call is full, or the others asked about too many.
     TooMany,
-    /// No endpoint id, or a ticket that is no address of one computer.
+    /// The address to dial is a list of more addresses than one computer has.
     NoAddress,
 }
 
@@ -382,7 +388,7 @@ pub struct DirectState {
     /// In a direct call (the call screen shows it).
     pub in_call: bool,
     /// The others in the call: their connection and who they are.
-    pub people: Vec<(u64, RosterPeer)>,
+    pub people: Vec<(u64, Person)>,
     /// Whom the others in the call want to bring in, and what this side's person said to it.
     pub newcomers: Vec<Newcomer>,
     /// The safety words of the call with the first person in it, for the header.
@@ -423,7 +429,7 @@ impl DirectState {
             .iter()
             .map(|(_, p)| p)
             .chain(self.newcomers.iter().map(|n| &n.person))
-            .find(|p| p.id.eq_ignore_ascii_case(id))
+            .find(|p| p.who.is(id))
             .map(|p| p.name.clone())
     }
 
@@ -435,15 +441,15 @@ impl DirectState {
 
     /// Somebody in the call, `by`, names `person` as one more: the person at this computer is
     /// asked, once for each newcomer.
-    pub fn brings(&mut self, by: &str, person: RosterPeer, way: Way) -> Named {
+    pub fn brings(&mut self, by: &str, person: Person, way: Way) -> Named {
         let dialable = match way {
             Way::TheyDial => true,
-            Way::WeDial => !person.ticket.is_empty() && person.ticket.len() <= MOST_TICKET_CHARS,
+            Way::WeDial => person.who.address().len() <= MOST_TICKET_CHARS,
         };
-        if !is_bare_id(&person.id) || !dialable {
+        if !dialable {
             return Named::NoAddress;
         }
-        if self.name_of(&person.id).is_some() {
+        if self.name_of(person.who.id()).is_some() {
             return Named::Known;
         }
         if self.is_full() || self.newcomers.len() >= MOST_NEWCOMERS {
@@ -456,7 +462,7 @@ impl DirectState {
 
     /// The newcomer with endpoint id `id`.
     pub fn newcomer_mut(&mut self, id: &str) -> Option<&mut Newcomer> {
-        self.newcomers.iter_mut().find(|n| n.person.id.eq_ignore_ascii_case(id))
+        self.newcomers.iter_mut().find(|n| n.person.who.is(id))
     }
 
     /// The newcomer the dialog asks about: the first without an answer.
@@ -487,9 +493,8 @@ mod direct_safety_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reachable::reachable_test::{at, ADA, BEN};
 
-    const ADA: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
-    const BEN: &str = "a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7";
 
     #[test]
     fn the_safety_words_are_256_different_plain_words() {
@@ -510,15 +515,14 @@ mod tests {
         assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", "endpointrelay"), ("endpointrelay".into(), Reach::ThroughRelay));
         assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", ""), (ADA.into(), Reach::SameNetwork));
         assert_eq!(shown(AddressForm::WithAddresses, "", ""), (ADA.into(), Reach::Direct), "no ticket yet: the id");
-        assert!(is_bare_id(ADA) && !is_bare_id("endpointxyz"));
     }
 
     #[test]
     fn a_direct_call_knows_its_people_by_id_and_forgets_them_when_it_ends() {
         let mut state = DirectState::new(Vec::new());
         state.in_call = true;
-        state.people.push((7, RosterPeer { id: BEN.into(), name: "Ben".into(), ticket: "b".into() }));
-        let ada = RosterPeer { id: ADA.into(), name: "Ada".into(), ticket: "a".into() };
+        state.people.push((7, Person { who: at(BEN), name: "Ben".into() }));
+        let ada = Person { who: at(ADA), name: "Ada".into() };
         assert_eq!(state.brings("Ben", ada, Way::TheyDial), Named::Asked);
         assert_eq!(state.name_of(&BEN.to_uppercase()).as_deref(), Some("Ben"));
         assert_eq!(state.name_of(ADA).as_deref(), Some("Ada"), "a newcomer's name is known");

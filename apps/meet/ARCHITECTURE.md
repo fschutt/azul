@@ -196,7 +196,9 @@ window).
   same about each person of the roster. Nothing is dialed before the yes, and a connection that
   comes earlier waits without hearing anything. A call has at most eight others, and the people
   in it can ask about eight newcomers at most, so no program in a call can have this computer
-  dial address after address.
+  dial address after address. The id and the address of a person come from somebody else, so
+  nobody is asked about, called or kept in the list before the address was read and names that id
+  (`reachable.rs`; the same for hello and accept).
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
   sent anywhere.

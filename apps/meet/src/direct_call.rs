@@ -15,7 +15,8 @@
 //! `AZMEET_DIRECT_BUSY <name>`, `AZMEET_DIRECT_JOINED <name>`, `AZMEET_DIRECT_LEFT <name>`.
 
 use super::*;
-use crate::direct::{self, Answer, DirectMsg, Incoming, Knock, Named, Outgoing, Question, Recent, RosterPeer, Way};
+use crate::direct::{self, Answer, DirectMsg, Incoming, Knock, Named, Outgoing, Person, Question, Recent, RosterPeer, Way};
+use crate::reachable::{Claim, Reachable};
 
 /// This endpoint's id, empty while it is not bound.
 fn own_id(s: &MeetState) -> String {
@@ -62,21 +63,6 @@ pub(crate) fn on_own_ticket(s: &mut MeetState, ticket: OwnTicket) -> bool {
             s.direct.copied = false;
             s.direct.open
         }
-    }
-}
-
-/// The address of the person with endpoint id `id`: the `ticket` that they say is theirs, when it names them, else `known`, an
-/// address that does. "Call" in the list of recent calls dials it, and so do the others in a call.
-fn address_of(s: &MeetState, id: &str, ticket: String, known: &str) -> String {
-    let named = s
-        .endpoint
-        .as_ref()
-        .map(|endpoint| endpoint.id_in_ticket(ticket.as_str()).as_str().to_string())
-        .unwrap_or_default();
-    if !named.is_empty() && named.eq_ignore_ascii_case(id) {
-        ticket
-    } else {
-        known.to_string()
     }
 }
 
@@ -129,7 +115,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     let me = own_id(s);
     let (name, ticket) = (s.name.clone(), own_ticket(s));
     if let Some(out) = s.direct.outgoing.as_mut() {
-        let ours = out.handle.is_none() && out.id.eq_ignore_ascii_case(node_id);
+        let ours = out.handle.is_none() && out.who.is(node_id);
         if ours && out.crosses(node_id) {
             // They called too and are in the call already: nothing rings over there.
             s.direct.outgoing = None;
@@ -189,7 +175,7 @@ fn join(s: &mut MeetState, handle: u64, node_id: &str) -> bool {
         disconnect(s, handle);
         return false;
     }
-    let Some(pos) = s.direct.newcomers.iter().position(|n| n.person.id.eq_ignore_ascii_case(node_id)) else {
+    let Some(pos) = s.direct.newcomers.iter().position(|n| n.person.who.is(node_id)) else {
         return false;
     };
     let person = s.direct.newcomers.remove(pos).person;
@@ -211,7 +197,7 @@ fn let_in(s: &mut MeetState, node_id: &str) {
         return;
     };
     newcomer.answer = Answer::LetIn;
-    let (waits_on, way, ticket) = (newcomer.waits_on.take(), newcomer.way, newcomer.person.ticket.clone());
+    let (waits_on, way, who) = (newcomer.waits_on.take(), newcomer.way, newcomer.person.who.clone());
     if let Some(handle) = waits_on {
         join(s, handle, node_id);
         return;
@@ -221,7 +207,7 @@ fn let_in(s: &mut MeetState, node_id: &str) {
         Way::WeDial => {
             if let Some(endpoint) = s.endpoint.as_ref() {
                 // An address that cannot be dialed is nobody: the newcomer never connects.
-                let _dialing = endpoint.connect(ticket.as_str());
+                let _dialing = endpoint.connect(who.address());
             }
         }
     }
@@ -251,7 +237,7 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
     }
     if let Some(out) = s.direct.outgoing.take_if(|o| o.handle == Some(handle)) {
         // (who called too, and was accepted here, has not refused this one)
-        if !out.crosses(&out.id) {
+        if !out.crosses(out.who.id()) {
             s.direct.note = Text::key("azmeet-direct-no-answer");
         }
         changed = true;
@@ -283,8 +269,8 @@ pub(crate) fn end_if_alone(s: &mut MeetState) -> bool {
 /// A direct-call message on connection `handle`. True when the window changes.
 pub(crate) fn on_message(s: &mut MeetState, handle: u64, msg: DirectMsg) -> bool {
     match msg {
-        DirectMsg::Hello { name, ticket } => on_hello(s, handle, &name, ticket),
-        DirectMsg::Accept { name, ticket } => on_accepted(s, handle, &name, ticket),
+        DirectMsg::Hello { name, ticket } => on_hello(s, handle, &name, &ticket),
+        DirectMsg::Accept { name, ticket } => on_accepted(s, handle, &name, &ticket),
         DirectMsg::Decline { busy } => on_declined(s, handle, busy),
         DirectMsg::Roster { peers } => on_roster(s, handle, peers),
         DirectMsg::Expect { peer } => on_expect(s, handle, peer),
@@ -314,7 +300,7 @@ pub(crate) fn on_other_version(s: &mut MeetState, handle: u64) -> bool {
 }
 
 /// A caller said hello: the prompt, unless this side is busy.
-fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool {
+fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
     let name = chatroom::clean_name(name);
     let id = match s.direct.knocks.iter().position(|k| k.handle == handle) {
         Some(pos) => s.direct.knocks.remove(pos).id,
@@ -327,31 +313,30 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool 
     // It is a call and no chat of a room.
     s.chat_conns.retain(|c| c.handle != handle);
     s.chat_pending.retain(|(h, _)| *h != handle);
+    // Their address is the one they say when it leads to them. Else it is their id: the connection proved that one.
+    let who = s.endpoint.as_ref().and_then(|endpoint| {
+        let known = Reachable::in_address(endpoint, &id)?;
+        Some(Reachable::claimed(endpoint, &id, ticket).or(known))
+    });
     let in_meeting = accepts_peers(s) && !s.direct.in_call;
-    if in_meeting || s.direct.incoming.is_some() || s.direct.is_full() || id.is_empty() {
+    let taken = if in_meeting || s.direct.incoming.is_some() || s.direct.is_full() { None } else { who };
+    let Some(who) = taken else {
         println!("AZMEET_DIRECT_BUSY {name}");
         send(s, handle, &DirectMsg::Decline { busy: true });
         // A meeting took it as a peer waiting for its announcement: it never comes.
         s.pending.retain(|p| p.handle != handle);
         disconnect(s, handle);
         return false;
-    }
-    let words = direct::safety_words(&own_id(s), &id);
+    };
+    let words = direct::safety_words(&own_id(s), who.id());
     println!("AZMEET_DIRECT_INCOMING {words} {name}");
-    eprintln!("[azmeet] {}: {name} calls directly ({})", s.name, short_id(&id));
-    let ticket = address_of(s, &id, ticket, &id);
-    s.direct.incoming = Some(Incoming {
-        handle,
-        id,
-        name,
-        ticket,
-        words,
-    });
+    eprintln!("[azmeet] {}: {name} calls directly ({})", s.name, short_id(who.id()));
+    s.direct.incoming = Some(Incoming { handle, who, name, words });
     true
 }
 
 /// The call this side made was taken.
-fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool {
+fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
     if s.direct.outgoing.as_ref().map(|o| o.handle) != Some(Some(handle)) {
         return false;
     }
@@ -360,25 +345,25 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
     };
     let name = chatroom::clean_name(name);
     let words = out.words.clone();
-    let address = address_of(s, &out.id, ticket, &out.address);
+    // Their address is the one they say when it leads to them, else the one that was dialed.
+    let who = match s.endpoint.as_ref() {
+        Some(endpoint) => Reachable::claimed(endpoint, out.who.id(), ticket).or(out.who.clone()),
+        None => out.who.clone(),
+    };
     remember_call(
         s,
         Recent {
             name: name.clone(),
-            address: address.clone(),
+            address: who.address().to_string(),
             at: now_secs(),
             outgoing: true,
         },
     );
-    let crossed = out.crosses(&out.id) && s.direct.people.iter().any(|(_, p)| p.id.eq_ignore_ascii_case(&out.id));
-    let person = RosterPeer {
-        id: out.id,
-        name,
-        ticket: address,
-    };
+    let crossed = out.crosses(who.id()) && s.direct.people.iter().any(|(_, p)| p.who.is(who.id()));
+    let person = Person { who, name };
     if crossed {
         // Two who called each other are in the call on both connections: both sides keep the same one.
-        match direct::Stays::of(&own_id(s), &person.id) {
+        match direct::Stays::of(&own_id(s), person.who.id()) {
             direct::Stays::Mine => {}
             direct::Stays::Theirs => {
                 disconnect(s, handle);
@@ -405,45 +390,53 @@ fn on_declined(s: &mut MeetState, handle: u64, busy: bool) -> bool {
 /// dials those who may come.
 fn on_roster(s: &mut MeetState, handle: u64, peers: Vec<RosterPeer>) -> bool {
     let mut asks = false;
-    for peer in peers {
-        asks |= bring(s, handle, peer, Way::WeDial);
+    // (more people are in no call: the rest is not even read)
+    for peer in peers.into_iter().take(direct::MOST_PEOPLE) {
+        asks |= bring(s, handle, &peer, Way::WeDial).is_some();
     }
     asks
 }
 
 /// From someone in the call: a newcomer who will dial this side.
 fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
-    let id = peer.id.clone();
-    if !bring(s, handle, peer, Way::TheyDial) {
+    let Some(who) = bring(s, handle, &peer, Way::TheyDial) else {
         return false;
-    }
+    };
     // Their connection was faster than the word about them.
-    if let Some(pos) = s.direct.knocks.iter().position(|k| k.id.eq_ignore_ascii_case(&id)) {
+    if let Some(pos) = s.direct.knocks.iter().position(|k| who.is(&k.id)) {
         let knock = s.direct.knocks.remove(pos);
         hold(s, knock.handle, &knock.id);
     }
     true
 }
 
-/// The person on connection `handle` wants `person` in the call too. True when the dialog has
-/// one more to ask about.
-fn bring(s: &mut MeetState, handle: u64, mut person: RosterPeer, way: Way) -> bool {
-    if !s.direct.in_call || person.id.eq_ignore_ascii_case(&own_id(s)) {
-        return false;
+/// The person on connection `handle` wants `peer` in the call too. Whom the dialog has to ask about now; `None` for nobody new.
+fn bring(s: &mut MeetState, handle: u64, peer: &RosterPeer, way: Way) -> Option<Reachable> {
+    if !s.direct.in_call {
+        return None;
     }
-    let Some(by) = s.direct.people.iter().find(|(h, _)| *h == handle).map(|(_, p)| p.name.clone()) else {
-        return false;
+    let by = s.direct.people.iter().find(|(h, _)| *h == handle).map(|(_, p)| p.name.clone())?;
+    let who = match Reachable::claimed(s.endpoint.as_ref()?, &peer.id, &peer.ticket) {
+        Claim::Fits(who) => who,
+        // Carl's id with Dora's address: a yes to Carl would dial Dora.
+        Claim::NamesAnother | Claim::NamesNobody => {
+            eprintln!("[azmeet] {}: connection {handle} brings in somebody with an address that is not theirs: nobody is asked", s.name);
+            return None;
+        }
     };
-    person.name = chatroom::clean_name(&person.name);
+    if who.is(&own_id(s)) {
+        return None;
+    }
+    let person = Person { who: who.clone(), name: chatroom::clean_name(&peer.name) };
     match s.direct.brings(&by, person, way) {
-        Named::Asked => true,
-        Named::Known | Named::TooMany | Named::NoAddress => false,
+        Named::Asked => Some(who),
+        Named::Known | Named::TooMany | Named::NoAddress => None,
     }
 }
 
 /// Into the call with `person` on connection `handle` (`words`: their safety words): the call
 /// screen, without a meetings service.
-fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String) -> bool {
+fn start_call(s: &mut MeetState, handle: u64, person: Person, words: String) -> bool {
     if !s.direct.in_call {
         closing::call_begins(s);
         s.direct.in_call = true;
@@ -464,7 +457,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         s.link_status = String::from("in a direct call");
     }
     // They called too, and nobody answered that here: they are in the call now, so nothing asks any more.
-    if let Some(asked) = s.direct.incoming.take_if(|call| call.id.eq_ignore_ascii_case(&person.id)) {
+    if let Some(asked) = s.direct.incoming.take_if(|call| person.who.is(call.who.id())) {
         // (it can have asked on the connection of this very call: `DirectState::accepted_here`)
         if asked.handle != handle {
             disconnect(s, asked.handle);
@@ -472,7 +465,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);
     eprintln!("[azmeet] {}: in a direct call with {}", s.name, person.name);
-    let id = person.id.clone();
+    let id = person.who.id().to_string();
     s.direct.people.push((handle, person));
     accept_peer(s, handle, id)
 }
@@ -562,9 +555,9 @@ pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
     }
     s.direct.asks_about().map(|newcomer| ui::IncomingView {
         name: ui::person_name(&newcomer.person.name),
-        words: code_blocks::words_text(&direct::safety_words(&own_id(s), &newcomer.person.id)),
+        words: code_blocks::words_text(&direct::safety_words(&own_id(s), newcomer.person.who.id())),
         comes: ui::Comes::BroughtBy(ui::person_name(&newcomer.by)),
-        question: Question::Newcomer(newcomer.person.id.clone()),
+        question: Question::Newcomer(newcomer.person.who.id().to_string()),
     })
 }
 
@@ -691,21 +684,20 @@ fn dial(s: &mut MeetState) -> Update {
         s.direct.note = Text::key("azmeet-direct-no-network");
         return Update::RefreshDom;
     };
-    let id = endpoint.id_in_ticket(address.as_str()).as_str().to_string();
-    if !id.is_empty() && id == own_id(s) {
+    let who = Reachable::in_address(&endpoint, &address);
+    if who.as_ref().is_some_and(|who| who.is(&own_id(s))) {
         s.direct.note = Text::key("azmeet-direct-yourself");
         return Update::RefreshDom;
     }
-    if id.is_empty() || !endpoint.connect(address.as_str()) {
+    let Some(who) = who.filter(|who| endpoint.connect(who.address())) else {
         s.direct.note = Text::key("azmeet-direct-cannot-dial");
         return Update::RefreshDom;
-    }
+    };
     println!("AZMEET_DIRECT_DIALING");
     s.direct.note = Text::default();
     s.direct.outgoing = Some(Outgoing {
-        address,
+        who,
         handle: None,
-        id,
         words: String::new(),
         since_ms: now_ms(s),
         accepted_meanwhile: Vec::new(),
@@ -756,7 +748,7 @@ fn take_call(mut data: RefAny, mut info: CallbackInfo, handle: u64) -> Update {
     let Some(call) = s.direct.incoming.take_if(|call| call.handle == handle) else {
         return Update::DoNothing;
     };
-    s.direct.accepted_here(call.handle, &call.id);
+    s.direct.accepted_here(call.handle, call.who.id());
     // A meeting entered while it rang is left first: this side is in one call.
     let left = if accepts_peers(s) && !s.direct.in_call { leave_meeting(s) } else { None };
     send(
@@ -767,24 +759,20 @@ fn take_call(mut data: RefAny, mut info: CallbackInfo, handle: u64) -> Update {
             ticket: own_ticket(s),
         },
     );
-    let newcomer = RosterPeer {
-        id: call.id.clone(),
-        name: call.name.clone(),
-        ticket: call.ticket.clone(),
-    };
-    let others: Vec<RosterPeer> = s.direct.people.iter().map(|(_, p)| p.clone()).collect();
+    let newcomer = Person { who: call.who, name: call.name };
+    let others: Vec<RosterPeer> = s.direct.people.iter().map(|(_, p)| p.into()).collect();
     if !others.is_empty() {
         send(s, call.handle, &DirectMsg::Roster { peers: others });
         let handles: Vec<u64> = s.direct.people.iter().map(|(h, _)| *h).collect();
         for handle in handles {
-            send(s, handle, &DirectMsg::Expect { peer: newcomer.clone() });
+            send(s, handle, &DirectMsg::Expect { peer: (&newcomer).into() });
         }
     }
     remember_call(
         s,
         Recent {
-            name: call.name.clone(),
-            address: call.ticket.clone(),
+            name: newcomer.name.clone(),
+            address: newcomer.who.address().to_string(),
             at: now_secs(),
             outgoing: false,
         },

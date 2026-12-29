@@ -2,6 +2,7 @@
 //! endpoint ids, whatever the other side says. And who may be asked about in a call.
 
 use super::*;
+use crate::reachable::reachable_test::no_network;
 
 const ADA: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
 const BEN: &str = "a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7";
@@ -80,28 +81,27 @@ fn person(n: usize) -> RosterPeer {
     RosterPeer { id: format!("{n:064x}"), name: format!("Person {n}"), ticket: format!("endpoint{n}") }
 }
 
+/// People with endpoint ids that exist (about half of all numbers are none).
+fn people(count: usize) -> Vec<Person> {
+    let reader = no_network();
+    (0..)
+        .filter_map(|n: usize| Some(Person { who: Reachable::in_address(&reader, &format!("{n:064x}"))?, name: format!("Person {n}") }))
+        .take(count)
+        .collect()
+}
+
 #[test]
 fn a_call_asks_about_a_few_people_and_about_each_once() {
     let mut call = DirectState { in_call: true, ..DirectState::default() };
-    let asked = (0..1000).filter(|n| call.brings("Ben", person(*n), Way::WeDial) == Named::Asked).count();
+    let people = people(1001);
+    let asked = people[..1000].iter().filter(|person| call.brings("Ben", (*person).clone(), Way::WeDial) == Named::Asked).count();
     assert_eq!(asked, MOST_NEWCOMERS);
     // Who was turned down is not asked about again, and leaves no place for the next one.
     for newcomer in &mut call.newcomers {
         newcomer.answer = Answer::TurnedDown;
     }
-    assert_eq!(call.brings("Ben", person(0), Way::TheyDial), Named::Known);
-    assert_eq!(call.brings("Ben", person(2000), Way::TheyDial), Named::TooMany);
+    assert_eq!(call.brings("Ben", people[0].clone(), Way::TheyDial), Named::Known);
+    assert_eq!(call.brings("Ben", people[1000].clone(), Way::TheyDial), Named::TooMany);
     assert!(call.asks_about().is_none());
 }
 
-#[test]
-fn a_name_without_an_address_of_one_computer_is_nobody() {
-    let mut call = DirectState { in_call: true, ..DirectState::default() };
-    let list = RosterPeer { ticket: "a".repeat(MOST_TICKET_CHARS + 1), ..person(1) };
-    let none = RosterPeer { ticket: String::new(), ..person(1) };
-    let no_id = RosterPeer { id: "192.168.1.1".into(), ..person(1) };
-    for nobody in [list, none, no_id] {
-        assert_eq!(call.brings("Ben", nobody, Way::WeDial), Named::NoAddress);
-    }
-    assert!(call.newcomers.is_empty());
-}

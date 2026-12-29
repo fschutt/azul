@@ -231,6 +231,7 @@ mod device_state;
 mod nav;
 mod notes;
 mod rate;
+mod reachable;
 mod rooms;
 mod routes;
 mod sample_de;
