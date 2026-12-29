@@ -6,6 +6,7 @@ mod content;
 mod disks;
 mod fat;
 mod image;
+mod look;
 mod settings;
 pub mod system;
 mod table;
@@ -30,19 +31,29 @@ use azlin_proto::node_toml::labels::{DataLabel, DATA_START_SECTOR, META};
 use serde::{Deserialize, Serialize};
 
 use self::{
-    disks::{Found, Machine},
+    disks::{Found, Item, Machine},
     image::Image,
     settings::Settings,
     system::System,
     table::{Data, NoTable, SECTOR},
 };
 use crate::{
-    Array, Console, Content, DiskId, Done, Holds, Identity, Kind, No, NodeJson, OldNode, Order,
-    Rest, RestNo, RestartNo, Seen, SignedImage, Unusable, Use,
+    Content, DiskId, Done, Holds, Identity, Kind, Listed, No, NodeJson, OldNode, Order, Problem,
+    Rest, RestNo, RestartNo, Seen, SignedImage, Unusable, Use, Weight, DATA_LEAST, MEMORY_LEAST,
 };
 
 /// Which image is on which disk, whole and compared. It lies beside the record of the orders, and is gone with the rescue system.
 const NOTE: &str = "/var/lib/azlin-node-setup/written";
+/// How often something is tried that a service of the rescue system can hold for a moment. [`System::wait`] is between, so this is ten seconds.
+const TRIES: usize = 40;
+
+/// What a server has to have, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Least {
+    pub memory: u64,
+    /// Room for data behind the image.
+    pub data: u64,
+}
 
 /// The program. A test gives it another system, folders of its own and its own key.
 pub struct Setup {
@@ -51,6 +62,7 @@ pub struct Setup {
     pub top: PathBuf,
     /// The keys that sign a release.
     pub keys: Vec<String>,
+    pub least: Least,
 }
 
 impl Setup {
@@ -68,10 +80,23 @@ impl Setup {
         } else {
             azlin_proto::relkey::release_only(keys)
         };
+        let least = if cfg!(feature = "trial") {
+            // a virtual machine for a trial has neither much memory nor long disks
+            Least {
+                memory: 512 << 20,
+                data: 64 << 20,
+            }
+        } else {
+            Least {
+                memory: MEMORY_LEAST,
+                data: DATA_LEAST,
+            }
+        };
         Setup {
             system: Box::new(system::Real),
             top: PathBuf::from("/"),
             keys,
+            least,
         }
     }
 }
@@ -171,16 +196,16 @@ fn was_read(disk: &DiskId) -> Result<(), No> {
     let content = contents(&disk.holds)
         .iter()
         .all(|content| **content != Content::NotRead);
-    match (&disk.identity, &disk.table) {
-        (Identity::Serial(_) | Identity::WorldWide(_) | Identity::Place(_), Seen::Known(_))
-            if content =>
-        {
-            Ok(())
-        }
-        (
-            Identity::Serial(_) | Identity::WorldWide(_) | Identity::Place(_) | Identity::NotRead,
-            Seen::Known(_) | Seen::NotKnown,
-        ) => Err(No::NotRead),
+    let identity = match &disk.identity {
+        Identity::Serial(_)
+        | Identity::WorldWide(_)
+        | Identity::Place(_)
+        | Identity::Shared { .. } => true,
+        Identity::NotRead => false,
+    };
+    match &disk.table {
+        Seen::Known(_) if identity && content => Ok(()),
+        Seen::Known(_) | Seen::NotKnown => Err(No::NotRead),
     }
 }
 
@@ -219,12 +244,24 @@ impl Setup {
         Machine {
             system: &*self.system,
             top: &self.top,
+            least: self.least,
         }
+    }
+
+    /// Does something again for some seconds when it fails. The services of a rescue system look at each new partition, and hold it while they do.
+    fn patiently<T, E>(&self, mut what: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+        for _ in 1..TRIES {
+            if let Ok(done) = what() {
+                return Ok(done);
+            }
+            self.system.wait();
+        }
+        what()
     }
 
     /// The one disk with this identity.
     fn find(&self, identity: &Identity) -> Result<Found, No> {
-        if let Identity::Place(place) = identity {
+        if let Identity::Place(place) | Identity::Shared { place, .. } = identity {
             match self.machine().start() {
                 Read::Known(start) if start == place.start => {}
                 Read::Known(_) => return Err(No::OtherStart),
@@ -232,9 +269,10 @@ impl Setup {
             }
         }
         let mut same = match self.machine().list() {
-            Read::Known(disks) => disks
-                .into_iter()
-                .filter(|found| found.disk.id.identity == *identity),
+            Read::Known(items) => items.into_iter().filter_map(|item| match item {
+                Item::Found(found) if found.disk.id.identity == *identity => Some(*found),
+                Item::Found(_) | Item::NotRead(_) => None,
+            }),
             Read::NotThere | Read::NotKnown(_) => return Err(No::NotListed),
         };
         match (same.next(), same.next()) {
@@ -272,32 +310,32 @@ impl Setup {
             return Err(No::Changed { now: found.disk.id });
         }
         is_free(&found)?;
-        match found.sectors {
-            Read::Known(SECTOR) => Ok((file, found)),
-            Read::Known(_) => Err(No::LongSectors),
-            Read::NotThere | Read::NotKnown(_) => Err(No::NotOpened),
+        if found.disk.unfit.is_empty() {
+            Ok((file, found))
+        } else {
+            Err(No::Unfit(found.disk.unfit))
         }
     }
 
-    /// Ends the arrays that run on the disk. They have to be exactly the ones that the order names, and nothing else may use the disk.
-    fn end_arrays(&self, found: &Found, stop: &[Array]) -> Result<(), Ends> {
+    /// Ends what uses the disk. The order has to name exactly that, and nothing that no order can end may be among it.
+    fn end_uses(&self, found: &Found, stop: &[Use]) -> Result<(), Ends> {
         let used = match &found.disk.used {
             Seen::Known(used) => used,
             Seen::NotKnown => return Err(No::UseNotKnown.into()),
         };
-        if used.iter().any(|by| !matches!(by, Use::Array(_))) {
+        let ends = |by: &Use| match by {
+            Use::Swap { .. } | Use::Array(_) | Use::Volume(_) => true,
+            Use::System | Use::Mounted { .. } | Use::PartOf { .. } => false,
+        };
+        if !used.iter().all(ends) {
             return Err(No::InUse(used.clone()).into());
         }
-        let (run, named) = (
-            found.arrays.values().collect::<BTreeSet<_>>(),
-            stop.iter().collect::<BTreeSet<_>>(),
-        );
-        if run != named {
-            return Err(No::OtherArrays(found.arrays.values().cloned().collect()).into());
+        if used.iter().collect::<BTreeSet<_>>() != stop.iter().collect::<BTreeSet<_>>() {
+            return Err(No::OtherUses(used.clone()).into());
         }
-        for (ended, (name, array)) in found.arrays.iter().enumerate() {
-            if self.machine().end_array(name).is_err() {
-                let why = No::ArrayRuns(array.clone());
+        for (ended, (how, by)) in found.ends.iter().enumerate() {
+            if self.machine().end(how).is_err() {
+                let why = No::StillUsed(by.clone());
                 return Err(if ended == 0 {
                     Ends::No(why)
                 } else {
@@ -313,13 +351,13 @@ impl Setup {
         place: &Place,
         disk: &DiskId,
         old_node: OldNode,
-        stop: &[Array],
+        stop: &[Use],
     ) -> Result<Done, Ends> {
         let found = self.pick(disk)?;
-        self.end_arrays(&found, stop)?;
-        // an array that has ended does not come back when the disk is refused now
+        self.end_uses(&found, stop)?;
+        // what has ended does not come back when the disk is refused now
         let refused = |no| {
-            if found.arrays.is_empty() {
+            if found.ends.is_empty() {
                 Ends::No(no)
             } else {
                 Ends::Stopped(no)
@@ -336,7 +374,7 @@ impl Setup {
             (true, OldNode::None, _) => return Err(refused(No::HasOldNode)),
             (true, OldNode::MayGo, _) | (false, OldNode::None | OldNode::MayGo, _) => {}
         }
-        forget(place).map_err(refused)?;
+        forget(place, &disk.identity).map_err(refused)?;
         let mut places = match &disk.holds {
             Holds::Whole(_) => Vec::new(),
             Holds::Partitions(partitions) => partitions
@@ -353,8 +391,7 @@ impl Setup {
         // the table goes last: a run that was cut can be done again with what the list shows then
         write::zeros(&*self.system, &file, &places)?;
         write::zeros(&*self.system, &file, &[(0, disk.bytes)])?;
-        self.system
-            .new_partitions(&file)
+        self.patiently(|| self.system.new_partitions(&file))
             .map_err(|_| Ends::NotSeen)?;
         drop(file);
         let now = DiskId {
@@ -362,7 +399,8 @@ impl Setup {
             holds: Holds::Whole(Content::Blank),
             ..disk.clone()
         };
-        self.pick(&now).map_err(|_| Ends::NotSeen)?;
+        self.patiently(|| self.pick(&now))
+            .map_err(|_| Ends::NotSeen)?;
         Ok(Done::Cleared(now))
     }
 
@@ -375,9 +413,34 @@ impl Setup {
         sha384: Digest,
         rest: &Rest,
     ) -> Result<Done, Ends> {
-        let image = Image::check(file, signed, &self.keys, id.bytes).map_err(No::Image)?;
+        let list = image::list(signed, &self.keys).map_err(No::Image)?;
+        let problems = self.machine().look(Ok(&list)).problems;
+        // the disk that the order names says itself what keeps the image away
+        let stops: Vec<Problem> = problems
+            .iter()
+            .filter(|why| why.weight() == Weight::Stops && **why != Problem::NoDisk)
+            .cloned()
+            .collect();
+        if !stops.is_empty() {
+            return Err(No::Server(stops).into());
+        }
+        let others = problems
+            .into_iter()
+            .filter_map(|why| {
+                if let Problem::OtherSystem { disk } = why {
+                    Some(disk)
+                } else {
+                    None
+                }
+            })
+            .filter(|disk| *disk != id.identity)
+            .collect();
         let found = self.pick(id)?;
         is_free(&found)?;
+        if let Some(why) = self.machine().no_driver(&found.name, &list) {
+            return Err(No::Unfit(BTreeSet::from([why])).into());
+        }
+        let image = Image::check(file, &list, id.bytes).map_err(No::Image)?;
         let (disk, _) = self.open(id, &found.name)?;
         let data = at_the_data(&disk, id);
         if data == Content::NotRead {
@@ -395,7 +458,9 @@ impl Setup {
                 return Err(No::HasOldNode.into())
             }
             (Rest::Unused, _) => Data::None,
-            (Rest::Fresh, _) => Data::ToTheEnd,
+            (Rest::Fresh, _) => Data::Fresh {
+                least: self.least.data,
+            },
             (Rest::Keep { .. }, _) if elsewhere => return Err(No::HasOldNode.into()),
             (
                 Rest::Keep { id },
@@ -404,7 +469,7 @@ impl Setup {
                     label,
                     id: found,
                 },
-            ) if found == id && DataLabel::parse(label).is_some() => Data::ToTheEnd,
+            ) if found == id && DataLabel::parse(label).is_some() => Data::Kept,
             (Rest::Keep { .. }, _) => return Err(No::Rest(RestNo::NotThere).into()),
         };
         let made = image.table.for_disk(id.bytes, to, &mut OsRng)?;
@@ -412,7 +477,7 @@ impl Setup {
         if made.data.is_some_and(|(start, _)| image.bytes > start) || image.bytes > made.last_at {
             return Err(No::Image(crate::ImageNo::LongerThanDisk).into());
         }
-        forget(place)?;
+        forget(place, &id.identity)?;
 
         write::image(&*self.system, &disk, &image)?;
         let blank = match rest {
@@ -428,17 +493,14 @@ impl Setup {
         };
         note.put(place).map_err(|_| Unusable::NotNoted)?;
         // drop: the disk is as it should be. Without this, the list shows the partitions of before until the restart
-        let _ = self.system.new_partitions(&disk);
-        Ok(Done::Written { bytes: image.bytes })
+        let _ = self.patiently(|| self.system.new_partitions(&disk));
+        Ok(Done::Written {
+            bytes: image.bytes,
+            others,
+        })
     }
 
-    fn settings(
-        &self,
-        place: &Place,
-        image: Digest,
-        node: &NodeJson,
-        consoles: &[Console],
-    ) -> Result<Done, Ends> {
+    fn settings(&self, place: &Place, image: Digest, node: &NodeJson) -> Result<Done, Ends> {
         let mut note = Note::of(place, image)?;
         let found = self.find(&note.disk)?;
         if found.disk.id.bytes != note.bytes {
@@ -446,7 +508,7 @@ impl Setup {
         }
         is_free(&found)?;
         let (disk, _) = self.open(&found.disk.id, &found.name)?;
-        let settings = Settings::find(&disk, node, consoles).map_err(No::Settings)?;
+        let settings = Settings::find(&disk, node).map_err(No::Settings)?;
         // no restart while only a part of them is on the disk
         note.settings = Given::NotYet;
         note.put(place)?;
@@ -471,12 +533,7 @@ impl Setup {
 impl Note {
     /// The note about this image.
     fn of(place: &Place, image: Digest) -> Result<Note, No> {
-        let note = match place.read(Path::new(NOTE), 4096) {
-            Read::Known(note) => {
-                serde_json::from_slice::<Note>(&note.bytes).map_err(|_| No::NothingWritten)?
-            }
-            Read::NotThere | Read::NotKnown(_) => return Err(No::NothingWritten),
-        };
+        let note = read_note(place).ok_or(No::NothingWritten)?;
         if note.image == image {
             Ok(note)
         } else {
@@ -494,9 +551,40 @@ impl Note {
     }
 }
 
-/// From here on, no restart: the disk is about to change.
-fn forget(place: &Place) -> Result<(), No> {
-    place.remove(Path::new(NOTE)).map_err(|_| No::NoNote)
+/// From here on, no restart: this disk is about to change. A note about an image on another disk stays, because an old system on a second disk can be
+/// cleared away after the image was written.
+fn forget(place: &Place, disk: &Identity) -> Result<(), No> {
+    match read_note(place) {
+        Some(note) if is_other(&note.disk, disk) => Ok(()),
+        Some(_) | None => place.remove(Path::new(NOTE)).map_err(|_| No::NoNote),
+    }
+}
+
+/// Whether both are surely two disks. A number and a place can be two names of one.
+fn is_other(one: &Identity, two: &Identity) -> bool {
+    match (one, two) {
+        (Identity::Serial(one), Identity::Serial(two))
+        | (Identity::WorldWide(one), Identity::WorldWide(two)) => one != two,
+        (Identity::Place(one), Identity::Place(two))
+        | (Identity::Shared { place: one, .. }, Identity::Shared { place: two, .. }) => {
+            one.start == two.start && one.bus != two.bus
+        }
+        (
+            Identity::Serial(_)
+            | Identity::WorldWide(_)
+            | Identity::Place(_)
+            | Identity::Shared { .. }
+            | Identity::NotRead,
+            _,
+        ) => false,
+    }
+}
+
+fn read_note(place: &Place) -> Option<Note> {
+    match place.read(Path::new(NOTE), 4096) {
+        Read::Known(note) => serde_json::from_slice(&note.bytes).ok(),
+        Read::NotThere | Read::NotKnown(_) => None,
+    }
 }
 
 impl Work for Setup {
@@ -507,7 +595,7 @@ impl Work for Setup {
 
     fn rights(order: &Order) -> &'static [Right] {
         match order {
-            Order::ListDisks => &[],
+            Order::LookAtServer { .. } | Order::ListDisks => &[],
             Order::ClearDisk { .. } | Order::WriteImage { .. } | Order::FirstSettings { .. } => {
                 &[Right::Disks]
             }
@@ -518,9 +606,20 @@ impl Work for Setup {
     fn carry_out(&mut self, order: Order, desk: &mut Desk<'_, Setup>) -> CarriedBy<Setup> {
         let place = desk.place();
         carried(match order {
+            Order::LookAtServer { image } => {
+                let list = image::list(&image, &self.keys);
+                let list = list.as_ref().map_err(|why| *why);
+                Ok(Done::Server(self.machine().look(list)))
+            }
             Order::ListDisks => match self.machine().list() {
-                Read::Known(disks) => Ok(Done::Disks(
-                    disks.into_iter().map(|found| found.disk).collect(),
+                Read::Known(items) => Ok(Done::Disks(
+                    items
+                        .into_iter()
+                        .map(|item| match item {
+                            Item::Found(found) => Listed::Disk(found.disk),
+                            Item::NotRead(name) => Listed::NotRead { name },
+                        })
+                        .collect(),
                 )),
                 Read::NotThere | Read::NotKnown(_) => Err(No::NotListed.into()),
             },
@@ -539,11 +638,7 @@ impl Work for Setup {
                 FileOf::Here(file) => self.write(place, &disk, file, &image, sha384, &rest),
                 FileOf::Nothing => Err(No::Image(crate::ImageNo::OtherFile).into()),
             },
-            Order::FirstSettings {
-                image,
-                node,
-                consoles,
-            } => self.settings(place, image, &node, &consoles),
+            Order::FirstSettings { image, node } => self.settings(place, image, &node),
             Order::Restart { image } => self.restart(place, image),
         })
     }

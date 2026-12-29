@@ -12,27 +12,44 @@ use std::{
     rc::Rc,
 };
 
+use azlin_known::Read;
 use azlin_orders::{testing::Owned, Act, Digest, Ended};
 use azlin_proto::{
     image::{sign_image, Artifact, Channel, ImageManifest, FORMAT},
-    profile::Arch,
+    profile::{Arch, CpuLevel},
     relkey::{fixture, Purpose, ReleaseKey},
 };
 
 use self::esp::Esp;
 use super::{
-    system::{Source, System},
-    Setup,
+    system::{Asked, Source, System},
+    Least, Setup,
 };
 use crate::{
-    Console, DiskId, Done, Identity, No, NodeJson, Order, Port, Rest, RestartNo, Seen, SignedImage,
-    Speed, Use,
+    Disk, DiskId, Done, Identity, Listed, No, NodeJson, Order, Rest, RestartNo, Seen, Server,
+    SignedImage, Use,
 };
 
 pub const MIB: u64 = 1 << 20;
 /// Long enough for a data partition behind the first GiB. The files have holes, so they take no room.
 pub const LONG: u64 = 1100 * MIB;
 pub const NODE: &str = "0a0b0c0d-0000-0000-0000-000000000001";
+/// What the server of a test needs at least.
+pub const LEAST: Least = Least {
+    memory: 1 << 30,
+    data: 64 * MIB,
+};
+/// What `ip` prints on a rented server: one address from the network, one from a file, and the ones that no person has to know.
+pub const ADDRESSES: &str = "\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: eth0    inet 203.0.113.7/32 brd 203.0.113.7 scope global dynamic eth0\\       valid_lft 86391sec preferred_lft 86391sec
+2: eth0    inet6 2001:db8:7::9/64 scope global temporary dynamic \\       valid_lft 600sec preferred_lft 600sec
+2: eth0    inet6 2001:db8:7::1/64 scope global \\       valid_lft forever preferred_lft forever
+2: eth0    inet6 fe80::1/64 scope link \\       valid_lft forever preferred_lft forever
+";
+pub const ROUTES: &str = "default via 172.31.1.1 dev eth0 proto dhcp src 203.0.113.7 metric 100 \n";
+pub const ROUTES6: &str =
+    "default via fe80::1 dev eth0 proto static metric 1024 onlink pref medium\n";
 /// The file with the id of this start of the system.
 pub const START: &str = "proc/sys/kernel/random/boot_id";
 
@@ -48,8 +65,12 @@ pub struct Kernel {
     pub is_read_only: Cell<bool>,
     /// After writing, the disk has another byte at this place.
     pub loses: Cell<Option<u64>>,
-    /// What it answers when a RAID is to end.
-    pub array_stays: Cell<bool>,
+    /// The names of what does not end.
+    pub stays: RefCell<BTreeSet<String>>,
+    /// So many times a partition is still in use when the kernel is to read the table again.
+    pub held: Cell<usize>,
+    /// What `ip` prints: the addresses, the routers for IPv4 and those for IPv6. `None`: the server does not have the program.
+    pub ip: RefCell<Option<[String; 3]>>,
     pub no_restart: Cell<bool>,
     pub calls: RefCell<Vec<String>>,
 }
@@ -58,12 +79,45 @@ impl Kernel {
     fn at(&self, path: &str) -> PathBuf {
         self.top.borrow().join(path)
     }
+
+    /// Notes that this is to end. The kernel refuses it when the test says so.
+    fn end(&self, name: &str) -> io::Result<()> {
+        self.calls.borrow_mut().push(format!("end {name}"));
+        if self.stays.borrow().contains(name) {
+            Err(io::ErrorKind::ResourceBusy.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Takes a device away that lies on others.
+    fn remove(&self, name: &str) -> io::Result<()> {
+        let device = self.at("sys/block").join(name);
+        for part in fs::read_dir(device.join("slaves"))?.map(Result::unwrap) {
+            let part = self.at("sys/class/block").join(part.file_name());
+            fs::remove_file(part.join("holders").join(name))?;
+        }
+        fs::remove_file(self.at("sys/class/block").join(name))?;
+        fs::remove_dir_all(device)
+    }
 }
 
 /// The program and the test share one.
 pub struct Shared(pub Rc<Kernel>);
 
 impl System for Shared {
+    fn network(&self, what: Asked) -> Read<String> {
+        let [addresses, routes, routes6] = match &*self.0.ip.borrow() {
+            Some(printed) => printed.clone(),
+            None => return Read::NotThere,
+        };
+        Read::Known(match what {
+            Asked::Addresses => addresses,
+            Asked::Routes => routes,
+            Asked::Routes6 => routes6,
+        })
+    }
+
     fn open(&self, disk: &Path) -> io::Result<File> {
         File::open(disk)
     }
@@ -107,6 +161,10 @@ impl System for Shared {
 
     /// As the kernel: the folders of the partitions follow the table on the disk.
     fn new_partitions(&self, mut disk: &File) -> io::Result<()> {
+        if let Some(left) = self.0.held.get().checked_sub(1) {
+            self.0.held.set(left);
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
         let device = self.device(disk)?;
         let names: Vec<_> = fs::read_dir(self.0.at("sys/block"))?
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -156,21 +214,34 @@ impl System for Shared {
     fn end_array(&self, state: &Path) -> io::Result<()> {
         let array = state.parent().and_then(Path::parent).unwrap();
         let name = array.file_name().unwrap().to_str().unwrap().to_string();
-        self.0.calls.borrow_mut().push(format!("end {name}"));
-        if self.0.array_stays.get() {
-            return Err(io::ErrorKind::ResourceBusy.into());
-        }
-        for part in fs::read_dir(array.join("slaves"))?.map(Result::unwrap) {
-            fs::remove_file(
-                self.0
-                    .at("sys/class/block")
-                    .join(part.file_name())
-                    .join("holders")
-                    .join(&name),
-            )?;
-        }
-        fs::remove_dir_all(array)
+        self.0.end(&name)?;
+        self.0.remove(&name)
     }
+
+    fn end_volume(&self, name: &str) -> io::Result<()> {
+        self.0.end(name)?;
+        for entry in fs::read_dir(self.0.at("sys/block"))?.map(Result::unwrap) {
+            let its = fs::read_to_string(entry.path().join("dm/name")).unwrap_or_default();
+            if its.trim() == name {
+                return self.0.remove(entry.file_name().to_str().unwrap());
+            }
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    fn end_swap(&self, device: &Path) -> io::Result<()> {
+        let name = device.file_name().unwrap().to_str().unwrap();
+        self.0.end(name)?;
+        let swaps = self.0.at("proc/swaps");
+        let left: Vec<String> = fs::read_to_string(&swaps)?
+            .lines()
+            .filter(|line| !line.starts_with(&format!("/dev/{name} ")))
+            .map(str::to_string)
+            .collect();
+        fs::write(swaps, left.join("\n") + "\n")
+    }
+
+    fn wait(&self) {}
 
     fn restart(&self) -> Result<(), RestartNo> {
         self.0.calls.borrow_mut().push("restart".into());
@@ -228,6 +299,7 @@ impl Bed {
                 system: Box::new(Shared(Rc::clone(&kernel))),
                 top: PathBuf::new(),
                 keys: vec![public],
+                least: LEAST,
             },
         );
         let top = owned.bed.at("/");
@@ -236,7 +308,16 @@ impl Bed {
         for folder in ["dev", "sys/block", "sys/class/block"] {
             fs::create_dir_all(top.join(folder)).unwrap();
         }
+        *kernel.ip.borrow_mut() = Some([ADDRESSES, ROUTES, ROUTES6].map(str::to_string));
         let bed = Bed { owned, kernel, key };
+        bed.write("proc/meminfo", "MemTotal:        3915748 kB\nMemFree: 1 kB");
+        bed.write("proc/cpuinfo", "flags\t\t: fpu sse2\nFeatures\t: fp asimd");
+        bed.switch(0);
+        bed.write(
+            "etc/resolv.conf",
+            "nameserver 127.0.0.53\nnameserver 9.9.9.9",
+        );
+        bed.card("eth0", 3, "96:00:03:a1:b2:c3", "virtio-pci");
         bed.mounts(&[]);
         bed.write(START, "691535fe-b8e1-4267-a3d3-4f5b1e62461e");
         bed.write("proc/swaps", "Filename Type Size Used Priority");
@@ -262,14 +343,64 @@ impl Bed {
         self.write("proc/self/mountinfo", &lines.join("\n"));
     }
 
+    /// The firmware is of the newer kind, and its switch for signed systems stands at this value.
+    pub fn switch(&self, value: u8) {
+        self.write(&format!("{SWITCHES}/BootOrder"), "");
+        fs::write(self.at(SWITCHES).join(SWITCH), [6, 0, 0, 0, value]).unwrap();
+    }
+
+    /// A place on the PCI bus with something in it. `class` is 01 for disks and 02 for a network.
+    fn slot(&self, number: u32, class: &str, driver: &str) -> PathBuf {
+        let slot = self.at("sys/devices").join(format!("slot-{number}"));
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("class"), format!("0x{class}0000\n")).unwrap();
+        symlink("../../bus/pci", slot.join("subsystem")).unwrap();
+        symlink(
+            format!("../../bus/pci/drivers/{driver}"),
+            slot.join("driver"),
+        )
+        .unwrap();
+        slot
+    }
+
+    /// Another driver for the device in this place.
+    pub fn driver(&self, number: u32, driver: &str) {
+        let link = self.at("sys/devices").join(format!("slot-{number}/driver"));
+        fs::remove_file(&link).unwrap();
+        symlink(format!("../../bus/pci/drivers/{driver}"), link).unwrap();
+    }
+
+    pub fn card(&self, name: &str, number: u32, mac: &str, driver: &str) {
+        let slot = self.slot(number, "02", driver);
+        // as a virtual card has it: another device lies between
+        fs::create_dir_all(slot.join("virtio0")).unwrap();
+        symlink("../../bus/virtio", slot.join("virtio0/subsystem")).unwrap();
+        symlink(
+            "../../bus/virtio/drivers/virtio_net",
+            slot.join("virtio0/driver"),
+        )
+        .unwrap();
+        let folder = format!("sys/class/net/{name}");
+        for (path, text) in [("type", "1"), ("address", mac), ("carrier", "1")] {
+            self.write(&format!("{folder}/{path}"), text);
+        }
+        symlink(slot.join("virtio0"), self.at(&folder).join("device")).unwrap();
+    }
+
+    pub fn look(&self, image: SignedImage) -> Server {
+        match self.owned.own(Order::LookAtServer { image }) {
+            Ended::Done(Done::Server(server)) => server,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// A blank disk. `number` is the first one of its device. With an empty `serial` it has none, as a disk of a rented server.
     pub fn disk(&self, name: &str, number: u32, serial: &str, bytes: u64) {
         File::create(self.at("dev").join(name))
             .unwrap()
             .set_len(bytes)
             .unwrap();
-        let slot = self.at("sys/devices").join(format!("slot-{number}"));
-        fs::create_dir_all(&slot).unwrap();
+        let slot = self.slot(number, "01", "ahci");
         fs::create_dir_all(self.at("sys/block").join(name)).unwrap();
         symlink(slot, self.at("sys/block").join(name).join("device")).unwrap();
         for (path, text) in [
@@ -280,6 +411,7 @@ impl Bed {
             ("device/model", "QEMU HARDDISK".to_string()),
             ("device/type", "0".to_string()),
             ("queue/logical_block_size", "512".to_string()),
+            ("ro", "0".to_string()),
         ] {
             self.write(&format!("sys/block/{name}/{path}"), &text);
         }
@@ -297,8 +429,23 @@ impl Bed {
 
     /// A RAID over these partitions or disks.
     pub fn array(&self, name: &str, parts: &[&str]) {
-        self.write(&format!("sys/block/{name}/dev"), "9:127");
         self.write(&format!("sys/block/{name}/md/array_state"), "clean");
+        self.above(name, "9:127", parts);
+    }
+
+    /// A volume over these partitions, disks or arrays. `device` is the name that the kernel gives it, `dm-0`.
+    pub fn volume(&self, device: &str, name: &str, parts: &[&str]) {
+        self.write(&format!("sys/block/{device}/dm/name"), name);
+        self.write(
+            &format!("sys/block/{device}/dm/uuid"),
+            &format!("LVM-{name}"),
+        );
+        self.above(device, &device.replace("dm-", "253:"), parts);
+    }
+
+    fn above(&self, name: &str, numbers: &str, parts: &[&str]) {
+        self.write(&format!("sys/block/{name}/dev"), numbers);
+        fs::create_dir_all(self.at("sys/block").join(name).join("holders")).unwrap();
         symlink(
             self.at("sys/block").join(name),
             self.at("sys/class/block").join(name),
@@ -337,27 +484,35 @@ impl Bed {
         file.write_all(bytes).unwrap();
     }
 
-    pub fn list(&self) -> Vec<crate::Disk> {
+    pub fn listed(&self) -> Vec<Listed> {
         match self.owned.own(Order::ListDisks) {
             Ended::Done(Done::Disks(disks)) => disks,
             other => panic!("{other:?}"),
         }
     }
 
+    pub fn list(&self) -> Vec<Disk> {
+        let disk = |listed| match listed {
+            Listed::Disk(disk) => disk,
+            Listed::NotRead { name } => panic!("{name} was not read"),
+        };
+        self.listed().into_iter().map(disk).collect()
+    }
+
     /// The disk with this serial number, as the person was shown it.
     pub fn id(&self, serial: &str) -> DiskId {
-        let is = |disk: &crate::Disk| disk.id.identity == Identity::Serial(serial.into());
+        let is = |disk: &Disk| disk.id.identity == Identity::Serial(serial.into());
         self.list().into_iter().find(is).unwrap().id
     }
 
     /// The only disk that has no serial number, as the person was shown it.
     pub fn id_without_serial(&self) -> DiskId {
-        let is = |disk: &crate::Disk| matches!(disk.id.identity, Identity::Place(_));
+        let is = |disk: &Disk| matches!(disk.id.identity, Identity::Place(_));
         self.list().into_iter().find(is).unwrap().id
     }
 
     pub fn used(&self, serial: &str) -> Seen<Vec<Use>> {
-        let is = |disk: &crate::Disk| disk.id.identity == Identity::Serial(serial.into());
+        let is = |disk: &Disk| disk.id.identity == Identity::Serial(serial.into());
         self.list().into_iter().find(is).unwrap().used
     }
 
@@ -393,16 +548,11 @@ impl Bed {
         self.send(order, packed)
     }
 
-    /// The order for the settings, for a server with a screen and a second port.
+    /// The order for the settings.
     pub fn settings_for(&self, image: Digest) -> Order {
-        let port = Console::Serial {
-            port: Port::Pc(1),
-            speed: Speed::Baud115200,
-        };
         Order::FirstSettings {
             image,
             node: settings(),
-            consoles: vec![Console::Screen, port],
         }
     }
 
@@ -423,14 +573,30 @@ impl Bed {
     }
 }
 
+/// The drivers that the image has.
+pub const DRIVERS: [&str; 2] = ["ahci", "virtio-pci"];
+const SWITCHES: &str = "sys/firmware/efi/efivars";
+const SWITCH: &str = "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
 /// The list of files of a release with this disk image, signed.
 pub fn signed(key: &ReleaseKey, channel: Channel, arch: Arch, packed: &[u8]) -> SignedImage {
+    signed_as(key, channel, arch, arch.baseline(), packed)
+}
+
+/// The same for processors of this level.
+pub fn signed_as(
+    key: &ReleaseKey,
+    channel: Channel,
+    arch: Arch,
+    level: CpuLevel,
+    packed: &[u8],
+) -> SignedImage {
     let list = ImageManifest {
         format: FORMAT.into(),
-        image_slug: format!("generic-{}-{}", arch.as_str(), arch.baseline().as_str()),
+        image_slug: format!("generic-{}-{}", arch.as_str(), level.as_str()),
         version: "v1.2.0".into(),
         arch: arch.as_str().into(),
-        cpu_baseline: arch.baseline().as_str().into(),
+        cpu_baseline: level.as_str().into(),
         commit: "c0ffee".into(),
         source_date_epoch: 1,
         inputs: Default::default(),
@@ -439,7 +605,7 @@ pub fn signed(key: &ReleaseKey, channel: Channel, arch: Arch, packed: &[u8]) -> 
         trust: None,
         floor: None,
         min_from: None,
-        drivers: vec![],
+        drivers: DRIVERS.map(str::to_string).to_vec(),
         firmware: vec![],
         profiles: vec![],
         artifacts: vec![Artifact::of("disk", packed)],
@@ -460,7 +626,7 @@ pub const CODE: &str = "azlin-join-v1:a-secret-of-this-server";
 
 pub fn settings() -> NodeJson {
     let text = format!(
-        r#"{{"v":1,"join_code":"{CODE}","net":[{{"iface":"eth0","addr":"203.0.113.7/24","gw":"203.0.113.1"}}]}}"#
+        r#"{{"v":1,"join_code":"{CODE}","net":[{{"card":"96:00:03:a1:b2:c3","fixed":[{{"addr":"203.0.113.7/24","gw":"203.0.113.1"}}]}}]}}"#
     );
     serde_json::from_str(&text).unwrap()
 }

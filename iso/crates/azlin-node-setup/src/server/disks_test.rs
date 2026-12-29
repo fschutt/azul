@@ -1,5 +1,8 @@
 use super::*;
-use crate::server::bed::{raid, xfs, Bed, LONG, MIB, NODE, START};
+use crate::{
+    server::bed::{esp::Esp, raid, xfs, Bed, LONG, MIB, NODE, START},
+    Listed,
+};
 
 fn system(kind: Kind, label: &str, id: &str) -> Content {
     Content::FileSystem {
@@ -157,7 +160,9 @@ fn the_list_says_what_uses_a_disk() {
             mounted("/"),
             mounted("/home"),
             mounted("/old"),
-            Use::Swap
+            Use::Swap {
+                device: "sda2".into()
+            }
         ])
     );
     assert_eq!(bed.used("S2"), known(&[]));
@@ -214,4 +219,88 @@ fn a_disk_that_does_not_answer_is_in_the_list_and_not_blank() {
     assert_eq!(bed.id("S1").holds, Holds::Whole(Content::NotRead));
     fs::remove_file(bed.at("dev/sda")).unwrap();
     assert_eq!(bed.id("S1").holds, Holds::Whole(Content::NotRead));
+}
+
+/// Some adapters give every disk behind them the same number.
+#[test]
+fn two_disks_with_one_number_are_told_apart_by_their_places() {
+    let bed = Bed::new("disks-twins");
+    bed.disk("sda", 8, "S1", 10 * MIB);
+    bed.disk("sdb", 9, "S1", 10 * MIB);
+    bed.disk("sdc", 10, "S3", 10 * MIB);
+    let place = |slot: u64| Place {
+        bus: format!("devices/slot-{slot}"),
+        start: "691535fe-b8e1-4267-a3d3-4f5b1e62461e".into(),
+        count: Seen::Known(slot),
+    };
+    let shared = |slot| Identity::Shared {
+        number: "S1".into(),
+        place: place(slot),
+    };
+    let identities: Vec<_> = bed
+        .list()
+        .into_iter()
+        .map(|disk| disk.id.identity)
+        .collect();
+    assert_eq!(
+        identities,
+        [shared(8), shared(9), Identity::Serial("S3".into())]
+    );
+}
+
+#[test]
+fn one_bad_disk_does_not_hide_the_others() {
+    let bed = Bed::new("disks-one-bad");
+    bed.disk("sda", 8, "S1", 10 * MIB);
+    bed.disk("sdb", 9, "S2", 10 * MIB);
+    bed.write("sys/block/sda/size", "many");
+    let [Listed::NotRead { name }, Listed::Disk(good)] = &bed.listed()[..] else {
+        panic!("{:?}", bed.listed())
+    };
+    assert_eq!(
+        (name.as_str(), &good.id.identity),
+        ("sda", &Identity::Serial("S2".into()))
+    );
+}
+
+#[test]
+fn the_list_says_what_keeps_an_image_away() {
+    let bed = Bed::new("disks-unfit");
+    bed.disk("sda", 8, "S1", LONG);
+    let disk = || bed.list().remove(0);
+    assert_eq!((disk().unfit, disk().room), ([].into(), Room::ImageAndData));
+    bed.write("sys/block/sda/ro", "1");
+    assert_eq!(disk().unfit, [Unfit::ReadOnly].into());
+    bed.write("sys/block/sda/queue/logical_block_size", "4096");
+    let both = [Unfit::LongSectors { bytes: 4096 }, Unfit::ReadOnly];
+    assert_eq!(disk().unfit, both.into());
+    fs::remove_file(bed.at("sys/block/sda/ro")).unwrap();
+    bed.write("sys/block/sda/queue/logical_block_size", "512");
+    assert_eq!(
+        disk().unfit,
+        [Unfit::NotKnown].into(),
+        "the kernel is silent"
+    );
+    bed.disk("sdb", 9, "S2", 1050 * MIB);
+    assert_eq!(bed.list()[1].room, Room::ImageOnly);
+}
+
+#[test]
+fn a_disk_that_a_server_could_start_from_is_named() {
+    let bed = Bed::new("disks-starts");
+    bed.disk("sda", 8, "S1", 10 * MIB);
+    let starts = || bed.list()[0].starts.clone();
+    assert_eq!(starts(), Seen::Known(Starts::Nothing));
+    // a table without a program in front of it, as on a disk with data only
+    bed.put("sda", 510, &[0x55, 0xaa]);
+    assert_eq!(starts(), Seen::Known(Starts::Nothing));
+    bed.put("sda", 0, &[0xeb]);
+    assert_eq!(starts(), Seen::Known(Starts::Perhaps));
+    // the newer firmware looks for a file system of its own kind
+    bed.put("sda", 0, &[0]);
+    bed.partition("sda", 1, 2048, 6111, "EFI");
+    bed.put("sda", MIB, &Esp::new().0);
+    assert_eq!(starts(), Seen::Known(Starts::Perhaps));
+    fs::remove_file(bed.at("dev/sda")).unwrap();
+    assert_eq!(starts(), Seen::NotKnown);
 }

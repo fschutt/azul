@@ -1,12 +1,15 @@
 //! What an image has to be. The order itself is in `server_test.rs`; here each case is one thing that is wrong.
 
 use azlin_orders::Ended;
-use azlin_proto::relkey::{fixture, Purpose};
+use azlin_proto::{
+    profile::CpuLevel,
+    relkey::{fixture, Purpose},
+};
 
 use super::*;
 use crate::{
-    server::bed::{image, pack, signed, Bed, LONG, MIB},
-    Done, No, Rest,
+    server::bed::{image, pack, signed, signed_as, Bed, LONG, MIB},
+    Done, No, Problem, Rest,
 };
 
 fn here() -> Arch {
@@ -151,5 +154,63 @@ fn what_does_not_unpack_to_a_disk_is_refused() {
             refused(&bed, bed.signed(&packed), &packed),
             no(ImageNo::NoTable)
         );
+    }
+}
+
+/// Found out now, and not when the old content of the disk is gone.
+#[test]
+fn an_image_without_a_place_for_the_settings_is_refused() {
+    let bed = bed("image-no-place");
+    let boot = 2 * MIB as usize;
+    // the file system is another one, and a cluster of the settings leads nowhere
+    let changes: [(usize, u8); 2] = [(boot + 82, b'X'), (boot + 32 * 512 + 13 * 4, 0)];
+    for (at, byte) in changes {
+        let mut image = image();
+        image[at] = byte;
+        let packed = pack(&image);
+        assert_eq!(
+            refused(&bed, bed.signed(&packed), &packed),
+            no(ImageNo::NoPlaceForSettings),
+            "{at}"
+        );
+    }
+}
+
+#[test]
+fn an_image_for_newer_processors_is_refused() {
+    let (bed, packed) = (bed("image-level"), pack(&image()));
+    let level = match here() {
+        Arch::X86 => CpuLevel::V4,
+        Arch::Arm64 => CpuLevel::V90,
+    };
+    let list = signed_as(&bed.key, Channel::Dev, here(), level, &packed);
+    assert_eq!(
+        refused(&bed, list, &packed),
+        Ended::No(No::Server(vec![Problem::Image(ImageNo::OlderProcessor)]))
+    );
+}
+
+/// The set-up program looks for files in an image that it cannot jump around in.
+#[test]
+fn a_packed_image_gives_the_same_bytes_as_an_open_disk() {
+    let bed = Bed::new("image-packed");
+    let image = image();
+    let file = bed.owned.attachment(&pack(&image));
+    let packed = Packed::new(&file);
+    let places = [
+        (4 * MIB + 5, 7),
+        (0, 512),
+        (MIB - 3, MIB + 9),
+        (5 * MIB - 1, 1),
+    ];
+    for (at, length) in places {
+        let (from, to) = (at as usize, (at + length) as usize);
+        assert!(
+            packed.bytes_at(at, length).unwrap() == image[from..to],
+            "{at}"
+        );
+    }
+    for (at, length) in [(5 * MIB - 1, 2), (5 * MIB, 1), (u64::MAX - 1, 1)] {
+        assert!(packed.bytes_at(at, length).is_err(), "{at}");
     }
 }
