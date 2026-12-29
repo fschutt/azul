@@ -1714,8 +1714,8 @@ async fn one_node_that_lies_does_not_hide_itself() {
     }
 }
 
-/// The leading node shows an old head, and the other one does not let this device in. That it says no is
-/// no answer about the head, so the alarm stays.
+/// The leading node shows an old head, and the other one says that this device may not ask. That is no
+/// answer about the head, so the alarm stays.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_no_of_another_node_does_not_replace_an_alarm() {
     let (storage, shared) = (Storage::start(2), Shared::default());
@@ -1726,11 +1726,13 @@ async fn the_no_of_another_node_does_not_replace_an_alarm() {
         state.heads.insert(SPACE, heads[0].clone());
         state.fate(Verb::HeadGet, Fate::AsAlways);
         let no = Forbidden {
-            why: WhyForbidden::NotProven,
+            why: WhyForbidden::Role,
         };
         state.fate(Verb::HeadGet, Fate::Refused(no.into()));
     }
+    let before = storage.state().count(Verb::HeadGet);
     assert_eq!(anna.look(None).await, refused(BadHead::Rollback));
+    assert_eq!(storage.state().count(Verb::HeadGet) - before, 2);
 }
 
 /// The member list of the space names entry 2, and the storage shows entry 1. Bob hears that, and not
