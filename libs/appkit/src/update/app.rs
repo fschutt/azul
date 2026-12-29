@@ -410,7 +410,7 @@ extern "C" fn on_update_now(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Run::new(Program::File(program), ["--apply", u.key], env, RunTime::NoLimit { because: "it waits until this app has ended" }).leave(|_| {})
     });
     match started {
-        Some(Ok(())) => {
+        Some(Ok(_)) => {
             drop(k);
             // The app's own close guard still asks to save; the manager waits for the process.
             info.close_window();

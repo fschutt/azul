@@ -42,7 +42,7 @@ use azul_chat_core::{
     people::Contact,
     record::Record,
     sample::{self, Sample},
-    space::{read_chat_link, Index, Space, SpaceKind, SpaceState, Team},
+    space::{read_chat_link, Index, Mark, Space, SpaceKind, SpaceState, Team},
     store::Store,
 };
 use azul_directory::{Directory, EmptyDirectory};
@@ -757,11 +757,12 @@ impl ChatApp {
     /// The line of the new messages stays where it is.
     pub(crate) fn keep_read(&mut self) {
         let Some(id) = self.current.clone() else { return };
-        let Some(end) = self.logs.get(&id).map(Log::marker_at_end) else { return };
+        let now = self.now_ms();
+        let Some(end) = self.logs.get(&id).map(|log| log.marker_at_end(now)) else { return };
         let Some(sp) = self.index.find_mut(&id) else { return };
-        if (end.ts, end.id.as_str()) > (sp.read.ts, sp.read.id.as_str()) {
-            sp.read = end;
-            actions::save_index(self);
+        match sp.read_to(end, now) {
+            Mark::Moved => actions::save_index(self),
+            Mark::Stays => {}
         }
     }
 

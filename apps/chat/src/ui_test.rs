@@ -392,7 +392,7 @@ fn only_a_request_is_thrown_away_by_the_bar_of_a_request() {
 fn what_came_below_while_the_person_read_further_up_stays_new_when_they_leave() {
     let mut app = sample_app();
     let (left, other) = (app.current.clone().expect("open"), another(&app));
-    let ts = app.current_log().map_or(0, |l| l.marker_at_end().ts) + 1;
+    let ts = app.current_log().map_or(0, |l| l.marker_at_end(app.now_ms()).ts) + 1;
     let record = Record { id: String::from("late"), sender: String::from("dev-anna"), entry: Entry::message("Down here", None, ts) };
     let unread = |app: &ChatApp| app.logs[&left].unread(&app.index.find(&left).expect("listed").read, &app.me).count;
     let before = unread(&app);

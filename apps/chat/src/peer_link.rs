@@ -123,7 +123,7 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
                 return false;
             }
             let Some(me) = s.identity.as_ref() else { return false };
-            let incoming = s.net.peer_message(me, event.peer, event.data.as_slice());
+            let incoming = s.net.peer_message(me, event.peer, event.data.as_slice(), now);
             if incoming.took > 0 {
                 // The record is taken in; it shows once its key is there, which can be a moment later.
                 println!("AZCHAT_PEER_TOOK {}", incoming.took);
