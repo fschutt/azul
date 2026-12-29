@@ -689,7 +689,7 @@ The folder is made beside the target under another name. Every file is compared 
 
 A target that is there is refused with exit 73. With --force the old folder is renamed to <name>.before-<time> and stays beside the new one until you remove it.
 
-Links, modes and times come back. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which belongs on the owner's computer.
+Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which belongs on the owner's computer.
 
 Flags:
 

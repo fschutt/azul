@@ -21,7 +21,6 @@ use crate::{
         local::path_of,
         names,
         problems::Code,
-        quarantine::OwnDevices,
         remote::{index_key, RemoteIndex},
         session::{Resolution, SyncSession, SyncSetup},
         sync_to, LocalRoot, RunHooks, SyncOptions, SyncReport, Target,
@@ -51,11 +50,7 @@ impl Node {
     }
 
     fn engine(&self) -> Engine {
-        Engine::new(
-            self.state.path(),
-            self.folder.path(),
-            Box::new(OwnDevices(vec![self.name.to_string()])),
-        )
+        Engine::new(self.state.path(), self.folder.path())
     }
 
     /// One pass; what it did and what the engine published.

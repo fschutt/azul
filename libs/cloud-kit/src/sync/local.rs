@@ -20,14 +20,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use azul_appkit_config::azlin_config::is_synced;
 use azul_crypto::hash::{blake3_256, Blake3Hasher};
-use azul_storage::beneath::{self, BeneathError, FileId, Fingerprint, Kind, Stat};
+use azul_storage::beneath::{self, BeneathError, FileId, Fingerprint, InnerLink, Kind, Rel, Stat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -49,6 +49,8 @@ pub const LOCAL_FORMAT: &str = "azcloud.sync-local";
 /// The newest format version of it this version reads (and the one it writes). Format 2 keeps
 /// the folders both sides had next to the files; format 1 kept files only.
 pub const LOCAL_VERSION: u32 = 2;
+/// The most links on the way of one link: as many as Linux follows.
+const MOST_LINKS: u32 = 40;
 /// A file whose time lies this close to the scan that recorded it is read
 /// again by the next scan.
 pub const RACY_NS: u64 = 2_000_000_000;
@@ -1787,18 +1789,18 @@ pub(crate) fn same_entry(found: &Stat, other: &Stat) -> bool {
     }
 }
 
-/// Whether a link at `key` holding `target` may sync as a link: its target is relative and,
-/// read from the link's folder, stays inside the synced folder and out of its bookkeeping, so
-/// the same link made on another device never points out of that device's folder. The names it
-/// reaches are checked as a key's ([`azul_storage::key::check_path_key`]): none that this
-/// system reads as a stream, a drive or a device.
+/// Whether a link at `key` holding `target` may sync as a link: it stays inside the synced folder by the
+/// one rule for links ([`InnerLink`]), whatever other links the drive holds, and out of the folder's
+/// bookkeeping, so the same link made on another device never points out of that device's folder. The names
+/// it reaches are checked as a key's ([`azul_storage::key::check_path_key`]): none that this system
+/// reads as a stream, a drive or a device.
+///
+/// A link of the user's own that leads out of the folder is not synced and no member of the drive knows it. The
+/// one who makes a link here looks whether the way goes through such a one ([`way_leads_out`]).
 #[must_use]
 pub fn link_stays_inside(key: &str, target: &str) -> bool {
-    if target.is_empty()
-        || target.starts_with('/')
-        || target.contains('\\')
-        || target.contains('\0')
-    {
+    // Windows reads a backslash as a slash, and the drive holds the link for every system.
+    if target.contains('\\') || !Rel::parse(key).is_ok_and(|at| InnerLink::read(&at, target).is_ok()) {
         return false;
     }
     let mut chars = target.chars();
@@ -1827,6 +1829,48 @@ pub fn link_stays_inside(key: &str, target: &str) -> bool {
         return false;
     }
     parts.is_empty() || azul_storage::key::check_path_key(&reached).is_ok()
+}
+
+/// Whether the way of a link at `key` with the text `target` ends outside of the folder `root` on this disk, because it goes through
+/// a link that the user made to another place. What is not there yet is taken by its name. `root` and the folder of `key`
+/// are reached without a link.
+#[must_use]
+pub fn way_leads_out(root: &Path, key: &str, target: &str) -> bool {
+    let Ok(top) = root.canonicalize() else {
+        return true;
+    };
+    let steps = |text: &Path| -> Vec<PathBuf> { text.components().rev().map(|part| PathBuf::from(part.as_os_str())).collect() };
+    let mut at = path_of(&top, beneath::split_key(key).0);
+    let mut todo = steps(Path::new(target));
+    let mut links_left = MOST_LINKS;
+    while let Some(step) = todo.pop() {
+        match step.components().next() {
+            Some(Component::ParentDir) => {
+                at.pop();
+                continue;
+            }
+            Some(Component::CurDir) | None => continue,
+            Some(Component::Normal(_) | Component::RootDir | Component::Prefix(_)) => at.push(&step),
+        }
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let Ok(text) = fs::read_link(&at) else {
+                    return true;
+                };
+                if links_left == 0 {
+                    return true;
+                }
+                links_left -= 1;
+                at.pop();
+                todo.extend(steps(&text));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            // Nobody knows where it leads.
+            Err(_) => return true,
+        }
+    }
+    !at.starts_with(&top)
 }
 
 /// Takes the links out of `scan`'s files, for a drive that keeps no links: each is skipped and

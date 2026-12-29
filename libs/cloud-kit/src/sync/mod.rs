@@ -73,6 +73,7 @@ pub mod guard;
 pub mod journal;
 pub mod local;
 pub mod loops;
+pub mod made_here;
 pub mod merge;
 // How much memory the process took at most (tests bound a pass by it).
 pub mod memory;
@@ -136,6 +137,7 @@ pub use self::{
     rules::Rules,
 };
 pub use crate::store::{Conditional, RemoteObject, RemoteStore};
+use self::made_here::{MadeHere, Origin};
 use crate::{
     error::{fail, CloudError, CloudResult, Context},
     period::hex,
@@ -192,10 +194,10 @@ pub struct SyncOptions {
     /// was given for ([`consent::Consent`]): a plan that deletes another set, or a pause that is
     /// another, asks again.
     pub consents: Vec<consent::Consent>,
-    /// The account's other devices by name (this one always counts): files they wrote need no
-    /// quarantine mark ([`quarantine::Writers`]). A name only spares a warning; it is never
-    /// proof of who wrote a tombstone - the breaker counts a tombstone's delete whatever the
-    /// tombstone says ([`trust::trust_tombstone`], SYNC-1).
+    /// The account's other devices by name (this one always counts). A name is never proof of who
+    /// wrote something: the breaker counts a tombstone's delete whatever the tombstone says
+    /// ([`trust::trust_tombstone`], SYNC-1), and a file gets the mark "from the internet" whatever name
+    /// stands beside it ([`made_here`]).
     pub own_devices: Vec<String>,
     /// Plan only: nothing is uploaded, written or deleted.
     pub dry_run: bool,
@@ -2389,8 +2391,6 @@ struct Download {
     hash: String,
     size: u64,
     expect: Option<LocalFile>,
-    /// The device that wrote the drive's version (quarantine marks on other people's files).
-    writer: String,
     /// The drive's executable bit and modification time (nanoseconds; 0: none) for the new
     /// file.
     exec: bool,
@@ -2545,6 +2545,46 @@ fn replace_from_spool(
     durable::publish_staged(dir, name, blob, publish_of(expect, exec, mtime_ns))
         .map(|landed| landed.len)
         .map_err(Replace::from)
+}
+
+/// The contents this pass sends that the drive does not have yet: this device made them ([`made_here`]). Left out are a
+/// file that carries the mark "from the internet" (a browser or this sync brought it here), one that changed since the scan, and a
+/// content the drive names already, under whatever name: somebody else's file that was renamed or copied here.
+fn new_contents(root: &LocalRoot, actions: &[Action], scan: &Scan, remote: &RemoteIndex) -> BTreeSet<String> {
+    let sent: Vec<(&str, &LocalFile)> = actions
+        .iter()
+        .filter(|action| match action {
+            Action::Upload { .. } | Action::Conflict { .. } => true,
+            // A merged file holds what others wrote, too.
+            Action::MergeJson { .. }
+            | Action::Agree { .. }
+            | Action::Download { .. }
+            | Action::DeleteLocal { .. }
+            | Action::DeleteRemote { .. }
+            | Action::Forget { .. }
+            | Action::CloudOnly { .. } => false,
+        })
+        .filter_map(|action| Some((action.key(), scan.files.get(action.key())?)))
+        .collect();
+    if sent.is_empty() {
+        return BTreeSet::new();
+    }
+    let there: BTreeSet<&str> = remote
+        .files
+        .values()
+        .map(|file| file.hash.as_str())
+        .chain(remote.deleted.values().map(|gone| gone.hash.as_str()))
+        .collect();
+    sent.into_iter()
+        .filter(|(key, file)| {
+            let here = scan.here(key);
+            // The mark first: setting one changes the file's change time, which the second look sees.
+            !there.contains(file.hash.as_str())
+                && !quarantine::is_marked(&local::path_of(&root.path, here))
+                && matches!(local::stat_now(&root.path, here), Ok(Some(now)) if file.matches(&now))
+        })
+        .map(|(_, file)| file.hash.clone())
+        .collect()
 }
 
 /// The files the drive moved, as this plan sees them: a delete here whose content the plan
@@ -2716,6 +2756,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
     scan: &Scan,
     merged: &BTreeMap<String, Merged>,
     volume: &names::Volume,
+    made_here: &MadeHere,
     opts: &SyncOptions,
     hooks: &RunHooks<'_>,
     base: &mut BTreeMap<String, BaseEntry>,
@@ -2943,7 +2984,6 @@ fn apply_local<R: SyncRemote + ?Sized>(
                         hash: f.hash.clone(),
                         size: f.size,
                         expect,
-                        writer: f.device.clone(),
                         exec: f.exec,
                         mtime_ns: f.modified_ns(),
                     });
@@ -3036,7 +3076,6 @@ fn apply_local<R: SyncRemote + ?Sized>(
                                     hash: f.hash.clone(),
                                     size: f.size,
                                     expect: None,
-                                    writer: f.device.clone(),
                                     exec: f.exec,
                                     mtime_ns: f.modified_ns(),
                                 });
@@ -3118,7 +3157,8 @@ fn apply_local<R: SyncRemote + ?Sized>(
             for (i, blob) in fetched {
                 let blob = blob.map(Blob::Bytes);
                 write_download(
-                    &tree, &drive, root, scan, &policy, &small[i], blob, hooks, base, report,
+                    &tree, &drive, root, scan, &policy, made_here, &small[i], blob, hooks, base,
+                    report,
                 );
             }
         });
@@ -3146,7 +3186,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
             })
         };
         write_download(
-            &tree, &drive, root, scan, &policy, d, blob, hooks, base, report,
+            &tree, &drive, root, scan, &policy, made_here, d, blob, hooks, base, report,
         );
     }
 }
@@ -3161,6 +3201,7 @@ fn write_download(
     root: &LocalRoot,
     scan: &Scan,
     policy: &names::Policy,
+    made_here: &MadeHere,
     d: &Download,
     blob: CloudResult<Blob>,
     hooks: &RunHooks<'_>,
@@ -3216,7 +3257,7 @@ fn write_download(
         hash: &hash,
         exec: d.exec,
         replaces: d.expect.is_some(),
-        writer: &d.writer,
+        origin: made_here.origin(&hash),
     };
     let ticket = match hooks.begin(&step) {
         Ok(ticket) => ticket,
@@ -3312,7 +3353,8 @@ struct Made<'a> {
 
 /// Makes the link `key` here holding `target`, in place of what the scan found there (`expect`;
 /// `None`: nothing): never through another link, never over a folder, never over a file that
-/// changed since the scan, and only when its target stays inside the folder and is the content
+/// changed since the scan, and only when its target stays inside the folder by its text
+/// ([`local::link_stays_inside`]) and on this disk ([`local::way_leads_out`]) and is the content
 /// (`hash`) the entry names.
 #[allow(clippy::too_many_arguments)]
 fn write_link(
@@ -3342,6 +3384,16 @@ fn write_link(
         }
     };
     let name = name.as_str();
+    // The links of the drive cannot lead out together. One that the user made to another place is no link of the
+    // drive, and a member who guesses its name would lead the user's own programs through it.
+    if local::way_leads_out(&made.root.path, here, target) {
+        report.tell(
+            problems::Code::LinkRefused,
+            key,
+            format!("a link to {target:?} would lead out of the folder through a link that is here; it is not made"),
+        );
+        return;
+    }
     if !still_there(&dir, name, expect) {
         report
             .changed_during_sync
@@ -4780,6 +4832,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     let told = report.problems.len();
     let told_counts = report.told.clone();
     let date = today(opts.clock_offset);
+    let mut made_here = MadeHere::beside(index_path);
     let mut cached = load_cache(index_path, &index);
     let mut pause = None;
     // The clock the expiries of this pass are judged by, looked at once the drive has answered.
@@ -5053,8 +5106,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // copies stay where they are.
         // It is behind only when it was edited here since and somebody else wrote the ignore file: a file
         // that is as it was is on the drive, and one the user left out himself is where he wants it.
-        let writer = remote.files.get(rules::IGNORE_FILE).map_or("", |file| file.device.as_str());
-        let own = writer == opts.device || opts.own_devices.iter().any(|device| device == writer);
+        let own = remote.files.get(rules::IGNORE_FILE).is_some_and(|file| made_here.origin(&file.hash) == Origin::ThisDevice);
         for (key, entry) in base {
             if root.rules.excluded(key) != Some(rules::IGNORED) {
                 continue;
@@ -5317,11 +5369,19 @@ fn run_pass<R: SyncRemote + ?Sized>(
             report.cancelled = true;
             return Ok(report);
         }
+        let new_there = new_contents(root, &actions, &scan, &remote);
         let written = remote_side.commit(&remote, &next, etag.as_deref(), &mut report);
         match written.map_err(|e| tell_unsent(e, hooks, &actions, &scan, &merged))? {
             Some(new_etag) => {
                 report.index_written = true;
                 hooks.point("after-commit");
+                if let Err(e) = made_here.add(&new_there) {
+                    report.tell(
+                        Code::IoError,
+                        "",
+                        format!("this device could not write down what it sent ({e}); when it comes down again, it is marked as downloaded"),
+                    );
+                }
                 let base_after = base.clone();
                 break (
                     next,
@@ -5358,6 +5418,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         &scan,
         &merged,
         &volume,
+        &made_here,
         opts,
         hooks,
         &mut base,
@@ -5588,14 +5649,12 @@ pub fn fetch_file(
             &BlobIndex::new(store, &opts.prefix),
             root,
             index_path,
-            opts,
             key,
         ),
         Target::Named(drive) => fetch_one(
             &named::NamedFiles::new(drive, &opts.prefix, index_path),
             root,
             index_path,
-            opts,
             key,
         ),
     }
@@ -5615,7 +5674,6 @@ fn fetch_one<R: SyncRemote + ?Sized>(
     remote_side: &R,
     root: &LocalRoot,
     index_path: &Path,
-    opts: &SyncOptions,
     key: &str,
 ) -> CloudResult<PathBuf> {
     let index = synced_index(root, index_path)?;
@@ -5694,12 +5752,13 @@ fn fetch_one<R: SyncRemote + ?Sized>(
             Err(Replace::Failed(e)) => return Err(e.into()),
         }
     };
-    // The file came down from the drive: as in a pass, another person's file carries the system's
-    // "downloaded from elsewhere" mark, so the system looks at an `.exe`, a script or a shortcut
-    // before it runs it, and the user's own devices' files do not (AZ-W20; X-DELTA-AZDRIVE-FILES-
-    // 19). Before the base entry is taken: setting the mark changes the file's change time.
-    if !quarantine::Writers::is_own(opts, &file.device) {
-        quarantine::mark_downloaded(&path);
+    // The file came down from the drive: as in a pass, it carries the system's "downloaded from
+    // elsewhere" mark, so the system looks at an `.exe`, a script or a shortcut before it runs it,
+    // unless this device made the content itself (AZ-W20; X-DELTA-AZDRIVE-FILES-19). Before the base
+    // entry is taken: setting the mark changes the file's change time.
+    match MadeHere::beside(index_path).origin(&hash) {
+        Origin::ThisDevice => {}
+        Origin::Elsewhere => quarantine::mark_downloaded(&path),
     }
     root.drive().note_written(key);
     // Into the base as it is NOW, never the one read before the download: "Free up space" made

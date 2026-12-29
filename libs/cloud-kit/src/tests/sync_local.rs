@@ -702,6 +702,10 @@ fn x_delta_azdrive_files_32_a_link_into_a_protected_name_is_not_made_in_any_spel
         assert!(link_stays_inside("links/l", target), "{target:?}");
     }
     assert!(link_stays_inside("l", "x/.azlin/y"));
+    // A `..` behind a name: the name can be a link itself.
+    for target in ["sub/../a.txt", "sub/..", "../links/../a.txt"] {
+        assert!(!link_stays_inside("links/l", target), "{target:?}");
+    }
 }
 
 /// Lowers this process's soft limit of open files to `soft` (the hard limit stays): the scan of a

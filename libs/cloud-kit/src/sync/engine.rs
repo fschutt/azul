@@ -25,9 +25,10 @@ use super::{
     journal::{Intent, Journal, Recovery, Ticket},
     local::BaseEntry,
     loops::LoopDetector,
+    made_here::Origin,
     oplog::{Op, OpKind, OpLog},
     problems::{self, Code, Problem, ProblemList},
-    quarantine::{self, Writers},
+    quarantine,
     remote::RemoteIndex,
     retry::{random_jitter, PassBackoff},
     Action, RunHooks, SyncReport,
@@ -37,14 +38,14 @@ use crate::error::{CloudError, CloudResult};
 /// One local step of a pass.
 #[derive(Clone, Copy, Debug)]
 pub enum Step<'a> {
-    /// The drive's version of `key` (BLAKE3 `hash` and its executable bit, written by `writer`) comes
-    /// down; `replaces`: a file of that name is here and is overwritten.
+    /// The drive's version of `key` (BLAKE3 `hash` and its executable bit, its content made at
+    /// `origin`) comes down; `replaces`: a file of that name is here and is overwritten.
     Download {
         key: &'a str,
         hash: &'a str,
         exec: bool,
         replaces: bool,
-        writer: &'a str,
+        origin: Origin,
     },
     /// `key` (with content `hash`) is deleted here: into the trash at `trash` (relative to the
     /// root), or for good when there is none.
@@ -287,8 +288,6 @@ pub struct Engine {
     journal: Journal,
     oplog: OpLog,
     loops: Mutex<LoopDetector>,
-    /// The user's own devices: a download written by any other device gets a quarantine mark.
-    writers: Box<dyn Writers>,
     /// Problems the engine's own parts found during the pass (a log or a mark that could not
     /// be written).
     found: Mutex<Vec<Problem>>,
@@ -315,10 +314,9 @@ pub struct PassSummary {
 }
 
 impl Engine {
-    /// The engine of the folder `root`, whose state is in `state_dir`; `writers` says which
-    /// devices are the user's own.
+    /// The engine of the folder `root`, whose state is in `state_dir`.
     #[must_use]
-    pub fn new(state_dir: &Path, root: &Path, writers: Box<dyn Writers>) -> Engine {
+    pub fn new(state_dir: &Path, root: &Path) -> Engine {
         Engine {
             state_dir: state_dir.to_path_buf(),
             root: root.to_path_buf(),
@@ -326,7 +324,6 @@ impl Engine {
             journal: Journal::new(state_dir),
             oplog: OpLog::new(state_dir),
             loops: Mutex::new(LoopDetector::load(state_dir)),
-            writers,
             found: Mutex::new(Vec::new()),
             base: Mutex::new(None),
             points: None,
@@ -642,15 +639,21 @@ impl Observer for Engine {
                 .unwrap_or_else(PoisonError::into_inner)
                 .copied(key, now);
         }
-        if let (Step::Download { key, writer, .. }, Some(path)) = (step, path) {
-            if quarantine::supported() && !self.writers.is_own(writer) {
-                if let Err(e) = quarantine::mark(path, now as i64) {
-                    self.note(Problem::new(
-                        Code::IoError,
-                        key,
-                        format!("it came from {writer} and could not be marked as downloaded: {e}"),
-                    ));
-                }
+        if let (
+            Step::Download {
+                key,
+                origin: Origin::Elsewhere,
+                ..
+            },
+            Some(path),
+        ) = (step, path)
+        {
+            if let Err(e) = quarantine::mark(path, now as i64) {
+                self.note(Problem::new(
+                    Code::IoError,
+                    key,
+                    format!("it came down and could not be marked as downloaded: {e}"),
+                ));
             }
         }
     }
