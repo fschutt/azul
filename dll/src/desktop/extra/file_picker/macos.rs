@@ -227,7 +227,8 @@ fn show(request: &PickRequest, mtm: MainThreadMarker, reply: DialogReply<Vec<Str
     // The panel is taken down with its window; that is a cancel.
     let watch = parent.as_ref().map(|window| {
         let panel = Rc::clone(&panel);
-        WhenClosed::new(window, move || panel.common().cancel(None))
+        // SAFETY: `cancel:` takes any sender, also none. It runs where the window closes, on the thread of the windows.
+        WhenClosed::new(window, move || unsafe { panel.common().cancel(None) })
     });
     let answered = Rc::clone(&panel);
     let open = RefCell::new(Some((reply, watch)));
