@@ -501,7 +501,12 @@ fn a_false_entry_beside_the_named_one_takes_no_good_one_with_it() {
     let ours = ours.unwrap();
     world.bob_is_out_and_the_new_key_names(&named);
     let part = world.part(&ours, &world.taken(&named)).unwrap();
-    assert!(counts_up_to(&part, &good), "{:?}", part.ours);
+    // The reason is that of the oldest false one. His 2 has the number of the named entry and is another.
+    let up_to_hers = Ours::CountUpTo {
+        last: good.point,
+        why: Refusal::OtherHistory { number: number(2) },
+    };
+    assert_eq!(part.ours, up_to_hers, "and his 3 is {on_top:?}");
     assert_eq!(part.common.unwrap().entry(), &named);
 }
 
