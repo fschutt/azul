@@ -21,7 +21,7 @@ call() {
   local method="$1" url="$2"; shift 2
   local auth=()
   [ -n "$TOKEN" ] && auth=(-H "Authorization: Bearer $TOKEN")
-  STATUS="$(curl -sS -X "$method" -D "$WORK/head" -o "$WORK/body" -w '%{http_code}' \
+  STATUS="$(curl -sS --connect-timeout 30 --speed-limit 1000 --speed-time 60 -X "$method" -D "$WORK/head" -o "$WORK/body" -w '%{http_code}' \
     -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -A azci-gh \
     ${auth[@]+"${auth[@]}"} "$@" "$url")" || die "the request to $url failed"
 }

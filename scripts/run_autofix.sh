@@ -1,7 +1,7 @@
 #!/bin/bash
 # api.json changes go through autofix (never by hand): run `azul-doc autofix`,
 # apply its patches, repeat until it generates none, then regenerate the code.
-cd "$(git rev-parse --show-toplevel)" || exit 1
+top="$(git rev-parse --show-toplevel)" && cd "$top" || exit 1
 while true; do
   echo "Running azul-doc autofix..."
   output=$(cargo run --release -p azul-doc -- autofix 2>&1)

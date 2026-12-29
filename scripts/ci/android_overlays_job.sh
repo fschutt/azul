@@ -68,7 +68,7 @@ mkdir -p demo-out/qa-tabs/keyboard-up
   n=0
   last=""
   while [ "$n" -lt 24 ]; do
-    if adb shell dumpsys input_method 2>/dev/null | grep -q "mInputShown=true"; then
+    if grep -q "mInputShown=true" <<< "$(adb shell dumpsys input_method 2>/dev/null)"; then
       adb exec-out screencap -p > demo-out/qa-tabs/keyboard-up/current.png 2>/dev/null
       sum="$(md5sum demo-out/qa-tabs/keyboard-up/current.png 2>/dev/null | cut -d' ' -f1)"
       if [ -s demo-out/qa-tabs/keyboard-up/current.png ] && [ "$sum" != "$last" ]; then

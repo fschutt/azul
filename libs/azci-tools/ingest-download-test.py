@@ -14,12 +14,20 @@ work.mkdir(parents=True, exist_ok=True)
 assert not any(work.iterdir()), "the work folder is not empty"
 tools_dir = work / "repo" / "libs" / "azci-tools"
 tools_dir.mkdir(parents=True)
-for name in ("ingest.sh", "pins.sh"):
+for name in ("ingest.sh", "pins.sh", "fetch.sh", "engine_pin.py"):
     shutil.copy(HERE / name, tools_dir / name)
 fake = work / "fake" / "wasmer"
 fake.parent.mkdir()
 fake.write_text('#!/bin/bash\nif [ "${1:-}" = "--version" ]; then echo "wasmer 7.6.0"; exit 0; fi\necho "FILE OK"\n')
 fake.chmod(0o755)
+
+
+def pinned_engine(path):
+    """The row "wasmer" of tools.json that pins this stand-in as the engine of every machine (engine_pin.py checks it)."""
+    data = path.read_bytes()
+    pin = {"size": len(data), "sha384": hashlib.sha384(data).hexdigest(), "store_version": "7.6.0-test"}
+    return {"name": "wasmer", "version": "7.6.0", "get": "no", "engines": {k: pin for k in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")}}
+
 
 flaky_bytes, good_bytes = b"a package that a mirror sends at the third try " * 50, b"a package that is always there " * 50
 served = {"/flaky.webc": flaky_bytes, "/good.webc": good_bytes, "/wrong.webc": b"other bytes than tools.json says " * 50}
@@ -55,6 +63,7 @@ smoke = {"entrypoint": "x", "args": ["--version"], "expect": "FILE OK"}
 row = lambda name, path, data: {"name": name, "version": "1.0.0", "needed_by": "this test", "get": "package", "package": f"azci/{name}", "url": base + path,
                                 "sha256": hashlib.sha256(data).hexdigest(), "smoke": smoke}
 spec = {"wasmer": {"version": "7.6.0"}, "tools": [
+    pinned_engine(fake),
     row("flaky", "/flaky.webc", flaky_bytes),
     row("gone", "/gone.webc", b"a file that is not served"),
     row("wrong", "/wrong.webc", b"the bytes that tools.json expects"),

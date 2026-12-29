@@ -70,6 +70,8 @@ tungstenite = "0.30"
 fluent-syntax = { version = "0.12", default-features = false }
 # The hash that shows when a translation is older than its page.
 azlin-crypto = { path = "../libs/crypto", default-features = false }
+# Starts Chrome and `claude`: with a time limit, and both outputs are read while they run.
+azlin-run-program = { path = "../libs/run-program" }
 
 [build-dependencies]
 # doc/build.rs reads api.json to write the dispatch table of the widget evaluator.

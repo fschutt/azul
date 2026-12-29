@@ -16,6 +16,7 @@
 #   llvm-project tag llvmorg-22.1.8 = commit ca7933e47d3a3451d81e72ac174dcb5aa28b59d1 (git); the recipe adds the YoWASP commit 97196c8eeb1d (a source patch)
 # Gates: 12 GiB free to start; the build is stopped (exit 11) when free disk falls under 3 GiB. Deleted: only this script's own *.partial folders of a cut run.
 set -u
+export GIT_TERMINAL_PROMPT=0
 E3="${E3_ROOT:-$HOME/tools-elf-vps/e3}"
 JOBS="${E3_JOBS:-8}"
 GATE="${E3_GATE_GIB:-12}"
@@ -58,7 +59,7 @@ fi
 echo "fork $FORK_TAG at $FORK_COMMIT"
 SDK="$WORK/downloads/wasi-sdk-33.0-x86_64-linux.tar.gz"
 if [ ! -s "$SDK" ] || [ "$(sha256sum "$SDK" | cut -c1-64)" != "$SDK_SHA" ]; then
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$WORK/downloads/sdk.partial" "$SDK_URL" || vd "red inputs: the wasi-sdk download failed" 5
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 --max-time 3600 --retry 5 --retry-delay 10 -o "$WORK/downloads/sdk.partial" "$SDK_URL" < /dev/null || vd "red inputs: the wasi-sdk download failed" 5
   [ "$(sha256sum "$WORK/downloads/sdk.partial" | cut -c1-64)" = "$SDK_SHA" ] || vd "red inputs: the wasi-sdk archive differs from sha256 $SDK_SHA" 5
   mv "$WORK/downloads/sdk.partial" "$SDK"
 fi

@@ -12,7 +12,7 @@ TOOLS_SHA="${TOOLS_SHA:-856ed4ecd3b6fed27ac26ff40b26d707600a4731}"
 # command only, so that the download of the release info has the rate limit of a token. It is never put on a command line and never printed.
 KEEP_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 
-wp_get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A wasmer-perf -o "$1" "$2"; }
+wp_get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -A wasmer-perf -o "$1" "$2"; }
 
 wp_machine() {
   local arch model part

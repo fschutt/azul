@@ -6,6 +6,7 @@
 #   ingest = all, as the row `php` of tools.json calls it: in a folder with the files of sources.tsv and composer.phar; writes php.webc there
 # Needs: wasixcc on PATH with its pinned toolchain (WASIXCC_*, the libc line azlin9), and of the computer cc, c++, make, cmake, perl, python3, pkg-config.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../fetch.sh"
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1797465600   # the day of PHP 8.3.38
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); [ "${1:-}" != ingest ] || export WORK=$PWD/work JOBS=${AZCI_JOBS:-4} COMPOSER=$PWD/composer.phar; : "${WORK:?set WORK to a folder of its own}"
 HOME_OF_FILES=$PWD; mkdir -p "$WORK"/{dl,src,obj,lib/lib,lib/include,bin,log,out}; WORK=$(cd "$WORK" && pwd); L=$WORK/lib; S=$WORK/src; J=${JOBS:-4}
@@ -25,9 +26,11 @@ conf() { WASIXCC_AUTOCONF_WORKAROUNDS=yes run "$@"; }
 rows() { grep -v '^#' "$HERE/sources.tsv"; }
 # The folder of a source by its name: a new version is one changed line in sources.tsv, and nothing here
 src() { local d; d=$(rows | cut -f4 | grep -E "^$1(-[0-9.-]+)?$") && [ "$(wc -l <<< "$d")" = 1 ] || { echo "not one source $1 in sources.tsv" >&2; return 1; }; echo "$S/$d"; }
+# into the folder of a source. `cd "$(src x)"` stays where it is when there is no x: cd takes the empty word
+in_src() { local d; d="$(src "$1")" || exit 4; cd "$d"; }
 folder() { mkdir -p "$WORK/obj/$1"; cd "$WORK/obj/$1"; }
 
-fetch() { local f sum url; while IFS=$'\t' read -r f sum url _; do [ -f "$WORK/dl/$f" ] || { curl -fsSL --max-time 1800 -o "$WORK/dl/$f.part" "$url"; mv "$WORK/dl/$f.part" "$WORK/dl/$f"; }; echo "$sum  $WORK/dl/$f" | sha256sum -c --quiet; done < <(rows); }
+fetch_all() { local f sum url; while IFS=$'\t' read -r f sum url _; do fetch "$url" "$sum" "$WORK/dl/$f"; done < <(rows); }
 unpack() {
   local f sum d; while IFS=$'\t' read -r f sum _ d _; do echo "$sum  $WORK/dl/$f" | sha256sum -c --quiet; [ -f "$S/.done-$d" ] || { tar -xf "$WORK/dl/$f" -C "$S" --no-same-owner; : > "$S/.done-$d"; }; done < <(rows)
   # libraries ask for -fPIC, which wasixcc has only with another sysroot; everything is linked into one program
@@ -40,9 +43,9 @@ ingest() {
   local f url; while IFS=$'\t' read -r f _ url _; do [ -f "$WORK/dl/$f" ] || ln "$HOME_OF_FILES/$f" "$WORK/dl/$f" 2> /dev/null || ln "$HOME_OF_FILES/${url##*/}" "$WORK/dl/$f"; done < <(rows)
   "$0" unpack native libs php opt pack; mv "$WORK/out/php.webc" "$HOME_OF_FILES/php.webc"
 }
-zlib() { cd "$(src zlib)"; CFLAGS="$F" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install; }
+zlib() { in_src zlib; CFLAGS="$F" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install; }
 openssl() {
-  cd "$(src openssl)"
+  in_src openssl
   run openssl env -u CC -u CXX -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC="$CC" AR=wasixar RANLIB=wasixranlib CFLAGS="$F"
   sed -i 's|util/mkbuildinf.pl "[^"]*"|util/mkbuildinf.pl "clang (WASIX) -O2"|' Makefile   # else the program names the folder of this build
@@ -57,7 +60,7 @@ sqlite() {
   # The locks of a database: SQLite's own choice for this target, a folder NAME.lock beside the file, holds between two programs too; it stays after a killed one, and then has to be deleted.
   # SQLITE_FILE_LOCKS=yes takes fcntl locks. Only for an engine whose file locks are those of the host: up to azci-engine-24 they hold inside one process only.
   local v=(); [ "${SQLITE_FILE_LOCKS:-no}" != yes ] || v=(-DSQLITE_DEFAULT_UNIX_VFS='"unix"')
-  mkdir -p "$L/include"; cd "$(src sqlite-autoconf)"; cp sqlite3.h sqlite3ext.h "$L/include/"
+  mkdir -p "$L/include"; in_src sqlite-autoconf; cp sqlite3.h sqlite3ext.h "$L/include/"
   run sqlite "$CC" $F -c sqlite3.c -o "$WORK/obj/sqlite3.o" -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_OMIT_LOAD_EXTENSION ${v[@]+"${v[@]}"}
   rm -f "$L/lib/libsqlite3.a"; wasixar rcsD "$L/lib/libsqlite3.a" "$WORK/obj/sqlite3.o"
 }
@@ -130,7 +133,7 @@ FE=(--enable-threads --enable-bulk-memory --enable-bulk-memory-opt --enable-exce
 opt() {
   nice -n 19 "$WASIXCC_BINARYEN_LOCATION/bin/wasm-opt" "${FE[@]}" ${WOPT:--O3} --emit-exnref --no-validation $([ "${NAMES:-yes}" = no ] || echo -g) "$WORK/obj/php${TAG:-}/sapi/cli/php" -o "$WORK/out/php${TAG:-}.wasm"
   # Nothing of the computer that built it stands in the program, so that every computer gets the same bytes
-  if grep -a -o -E "$WORK[ -~]{0,80}|$(hostname)" "$WORK/out/php${TAG:-}.wasm"; then echo "the program names the computer that built it" >&2; exit 5; fi
+  if grep -a -o -E "$WORK[ -~]{0,80}" "$WORK/out/php${TAG:-}.wasm" || grep -a -o -w -F -e "$(uname -n)" "$WORK/out/php${TAG:-}.wasm"; then echo "the program names the computer that built it" >&2; exit 5; fi
   ls -l "$WORK/out/php${TAG:-}.wasm"
 }
 pack() {
@@ -160,5 +163,6 @@ for s in "$@"; do T0=$SECONDS; case $s in
   all) "$0" fetch unpack native libs php opt pack ;;
   libs) "$0" zlib openssl curl sqlite xml icu onig png jpeg webp freetype zip sodium magick pq ;;
   curl) (curl_) ;;
-  fetch|unpack|native|ingest|icuhost|zlib|openssl|sqlite|xml|icu|onig|png|jpeg|webp|freetype|zip|sodium|magick|pq|php|opt|pack) ("$s") ;;
+  fetch) (fetch_all) ;;
+  unpack|native|ingest|icuhost|zlib|openssl|sqlite|xml|icu|onig|png|jpeg|webp|freetype|zip|sodium|magick|pq|php|opt|pack) ("$s") ;;
   *) echo "no stage $s" >&2; exit 2 ;; esac; echo "[$s] $((SECONDS - T0)) s"; done
