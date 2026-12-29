@@ -11,13 +11,14 @@ use std::{
 };
 
 use azlin_known::{text_of, Read, Why};
+use azlin_orders::Digest;
 use azlin_proto::scrub::visible;
 
 use super::{
     content::{content, Ends, END},
     system::System,
 };
-use crate::{Array, Content, Disk, DiskId, Holds, Kind, Partition, Seen, Serial, Use};
+use crate::{Array, Content, Disk, DiskId, Holds, Identity, Kind, Partition, Place, Seen, Use};
 
 /// No attribute of a device is longer.
 const ATTRIBUTE_MOST: u64 = 64 << 10;
@@ -136,8 +137,28 @@ fn page(path: &Path) -> Read<String> {
     })
 }
 
-/// The serial number of a disk. One that cannot be read counts as none, and no order can name a disk without one.
-fn serial(of: &Path) -> Serial {
+/// What the partition table and its copy lie in, at each end of a disk.
+const TABLE: u64 = 34 * SECTOR;
+
+/// The digest over both places of the partition table.
+fn table(file: &File, bytes: u64) -> Seen<Digest> {
+    let read = || -> io::Result<Vec<u8>> {
+        let last = bytes
+            .checked_sub(TABLE)
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        Ok([read_at(file, 0, TABLE)?, read_at(file, last, TABLE)?].concat())
+    };
+    read().map_or(Seen::NotKnown, |both| Seen::Known(Digest::of(&both)))
+}
+
+/// The same for a blank disk.
+pub fn blank_table() -> Seen<Digest> {
+    let both = usize::try_from(2 * TABLE).unwrap_or(0);
+    Seen::Known(Digest::of(&vec![0; both]))
+}
+
+/// The serial number of a disk, or what stands for it. `None` when it has none of its own, and only its place is left.
+fn own_identity(of: &Path) -> Option<Identity> {
     let numbers = [
         attribute(&of.join("serial")),
         attribute(&of.join("device/serial")),
@@ -145,19 +166,18 @@ fn serial(of: &Path) -> Serial {
     ];
     for number in numbers {
         match number {
-            Read::Known(number) => return Serial::Number(number),
+            Read::Known(number) => return Some(Identity::Serial(number)),
             Read::NotThere => {}
-            // the next question could have another answer than this one tomorrow
-            Read::NotKnown(_) => return Serial::None,
+            // the disk may have one, and then its place alone would tell the person less than there is to know
+            Read::NotKnown(_) => return Some(Identity::NotRead),
         }
     }
     let ids = [
         attribute(&of.join("wwid")),
         attribute(&of.join("device/wwid")),
     ];
-    ids.into_iter()
-        .find_map(known)
-        .map_or(Serial::None, Serial::WorldWide)
+    // the kernel answers with an error for a disk that has none
+    ids.into_iter().find_map(known).map(Identity::WorldWide)
 }
 
 /// The name of a partition stands in a list of `KEY=value` lines.
@@ -188,6 +208,28 @@ fn known<T>(read: Read<T>) -> Option<T> {
 impl Machine<'_> {
     fn at(&self, path: &str) -> PathBuf {
         self.top.join(path.trim_start_matches('/'))
+    }
+
+    /// The id that the kernel drew when this system started.
+    pub fn start(&self) -> Read<String> {
+        attribute(&self.at("proc/sys/kernel/random/boot_id"))
+    }
+
+    /// Where a disk is plugged in. `None` when the kernel does not say it.
+    fn place(&self, of: &Path) -> Option<Place> {
+        let top = fs::canonicalize(self.at("sys")).ok()?;
+        let bus = fs::canonicalize(of.join("device")).ok()?;
+        Some(Place {
+            bus: visible(bus.strip_prefix(top).ok()?.to_str()?),
+            start: known(self.start())?,
+            count: known(number(&of.join("diskseq"))).map_or(Seen::NotKnown, Seen::Known),
+        })
+    }
+
+    fn identity(&self, of: &Path) -> Identity {
+        own_identity(of)
+            .or_else(|| self.place(of).map(Identity::Place))
+            .unwrap_or(Identity::NotRead)
     }
 
     fn block(&self, name: &str) -> PathBuf {
@@ -280,10 +322,10 @@ impl Machine<'_> {
 
     /// The RAID with this name, for example `md127`. `id` stands on the part of it that lies on our disk.
     fn array(&self, name: &str, id: &str) -> Option<Array> {
-        let mut disks: Vec<Serial> = self
+        let mut disks: Vec<Identity> = self
             .disks_below(name)?
             .iter()
-            .map(|disk| serial(&self.block(disk)))
+            .map(|disk| self.identity(&self.block(disk)))
             .collect();
         disks.sort();
         Some(Array {
@@ -438,8 +480,11 @@ impl Machine<'_> {
         Some(Read::Known(Found {
             disk: Disk {
                 id: DiskId {
-                    serial: serial(&folder),
+                    identity: self.identity(&folder),
                     bytes,
+                    table: file
+                        .as_ref()
+                        .map_or(Seen::NotKnown, |file| table(file, bytes)),
                     holds,
                 },
                 model,

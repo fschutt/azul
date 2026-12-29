@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::bed::{raid, xfs, Bed, LONG, MIB, NODE};
+use crate::server::bed::{raid, xfs, Bed, LONG, MIB, NODE, START};
 
 fn system(kind: Kind, label: &str, id: &str) -> Content {
     Content::FileSystem {
@@ -37,8 +37,9 @@ fn a_disk_is_what_it_is_and_not_its_name() {
     assert_eq!(
         nvme.id,
         DiskId {
-            serial: Serial::WorldWide("eui.0025385b21404321".into()),
+            identity: Identity::WorldWide("eui.0025385b21404321".into()),
             bytes: 10 * MIB,
+            table: blank_table(),
             holds: Holds::Whole(Content::Blank)
         }
     );
@@ -61,8 +62,9 @@ fn a_disk_is_what_it_is_and_not_its_name() {
     assert_eq!(
         sda.id,
         DiskId {
-            serial: Serial::Number("S1".into()),
+            identity: Identity::Serial("S1".into()),
             bytes: LONG,
+            table: blank_table(),
             holds: Holds::Partitions(partitions)
         }
     );
@@ -76,13 +78,55 @@ fn a_disk_is_what_it_is_and_not_its_name() {
 fn a_serial_number_also_comes_from_the_page_of_a_sata_disk() {
     let bed = Bed::new("disks-page");
     bed.disk("sda", 8, "", MIB);
-    assert_eq!(bed.list()[0].id.serial, Serial::None);
+    assert!(matches!(bed.list()[0].id.identity, Identity::Place(_)));
     fs::write(
         bed.at("sys/block/sda/device/vpd_pg80"),
         b"\x00\x80\x00\x08  WD-42 \0\0",
     )
     .unwrap();
-    assert_eq!(bed.list()[0].id.serial, Serial::Number("WD-42".into()));
+    assert_eq!(bed.list()[0].id.identity, Identity::Serial("WD-42".into()));
+}
+
+/// "It has none" and "nobody could read it" are two answers.
+#[test]
+fn a_disk_without_a_serial_number_is_named_by_its_place() {
+    let bed = Bed::new("disks-place");
+    bed.disk("vda", 254, "", MIB);
+    let identity = || bed.list()[0].id.identity.clone();
+    let place = |count| {
+        Identity::Place(Place {
+            bus: "devices/slot-254".into(),
+            start: "691535fe-b8e1-4267-a3d3-4f5b1e62461e".into(),
+            count,
+        })
+    };
+    assert_eq!(identity(), place(Seen::Known(254)));
+    fs::remove_file(bed.at("sys/block/vda/diskseq")).unwrap();
+    assert_eq!(identity(), place(Seen::NotKnown), "an older kernel");
+    fs::remove_file(bed.at(START)).unwrap();
+    assert_eq!(identity(), Identity::NotRead);
+    bed.write(START, "another-start");
+    assert!(matches!(identity(), Identity::Place(_)));
+    // a file that is there and does not open: here it is a folder
+    fs::remove_file(bed.at("sys/block/vda/serial")).unwrap();
+    fs::create_dir(bed.at("sys/block/vda/serial")).unwrap();
+    assert_eq!(identity(), Identity::NotRead);
+}
+
+#[test]
+fn both_ends_of_the_disk_are_in_the_digest_of_its_table() {
+    let bed = Bed::new("disks-table");
+    bed.disk("sda", 8, "S1", 10 * MIB);
+    let table = || bed.id("S1").table;
+    assert_eq!(table(), blank_table());
+    let mut seen = vec![table()];
+    for at in [0, 33 * 512, 10 * MIB - 34 * 512, 10 * MIB - 1] {
+        bed.put("sda", at, &[1]);
+        assert!(!seen.contains(&table()), "{at}");
+        seen.push(table());
+    }
+    bed.put("sda", 34 * 512, &[1]);
+    assert_eq!(seen.last(), Some(&table()), "what lies behind it is not");
 }
 
 #[test]
@@ -137,7 +181,7 @@ fn what_lies_on_a_raid_uses_all_of_its_disks() {
     bed.array("md127", &["sda1", "sdb1"]);
     let array = Use::Array(Array {
         id: "11111111-1111-1111-1111-111111111111".into(),
-        disks: vec![Serial::Number("S1".into()), Serial::Number("S2".into())],
+        disks: vec![Identity::Serial("S1".into()), Identity::Serial("S2".into())],
     });
     assert_eq!(bed.used("S1"), known(&[array.clone()]));
     bed.mounts(&["9:127 / /mnt/old rw - ext4 /dev/md127 rw"]);

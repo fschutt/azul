@@ -13,6 +13,8 @@
 //! ```
 //!
 //! A disk that changed between the list and a later order is not touched: the order names all that the person was shown, and one difference is a refusal.
+//! Many rented servers have disks without a serial number. Such a disk is named by the place where it is plugged in, and that counts only until the
+//! next start of the rescue system.
 //!
 //! The disk that the running system stands on is always refused. That system goes on writing to its disk, so nobody could say after the comparison that
 //! the image is still whole.
@@ -157,20 +159,37 @@ pub struct Disk {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskId {
-    pub serial: Serial,
+    pub identity: Identity,
     pub bytes: u64,
+    /// Over the first and the last 34 sectors, where a partition table and its copy lie.
+    pub table: Seen<Digest>,
     pub holds: Holds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Serial {
-    /// The one that its maker gave it.
-    Number(String),
-    /// Some disks of virtual servers have no serial number. This is the id that the kernel knows them by (WWID).
+pub enum Identity {
+    /// The serial number that its maker gave it.
+    Serial(String),
+    /// It has no serial number, and this id that is the only one in the world (WWID).
     WorldWide(String),
-    /// It has neither, or they cannot be read. No order can name it then.
-    None,
+    /// It has neither, as most disks of rented virtual servers. The person has to be told so before saying yes.
+    Place(Place),
+    /// It may have a serial number, and the disk or the kernel did not give it. No order can name this disk.
+    NotRead,
+}
+
+/// Where a disk without a serial number is plugged in.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// The way to it as the kernel names it, for example `devices/pci0000:00/0000:00:10.0/virtio1`.
+    pub bus: String,
+    /// The id of this start of the rescue system. After another start the disk of another machine can be at the same place.
+    pub start: String,
+    /// The kernel counts every disk that appears, so a disk that was pulled out and one that was put in have different numbers. Kernels before 5.15 do
+    /// not count.
+    pub count: Seen<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,8 +253,8 @@ pub enum Kind {
 pub struct Array {
     /// The id that is written on each of its parts. It is the `id` of a [`Content::FileSystem`] of the kind [`Kind::Raid`].
     pub id: String,
-    /// The disks that it lies on, in the order of their serial numbers. All of them lose the array when it ends.
-    pub disks: Vec<Serial>,
+    /// The disks that it lies on, sorted. All of them lose the array when it ends.
+    pub disks: Vec<Identity>,
 }
 
 /// What uses a disk now.
@@ -261,13 +280,15 @@ pub enum Use {
 pub enum No {
     /// The disks of the server could not be read.
     NotListed,
-    /// The disk that the order names has no serial number, or a part of it could not be read.
-    NotNamed,
-    /// No disk of the server has this serial number and this size.
+    /// The order names a disk of which something could not be read: its serial number, its partition table or what is on it.
+    NotRead,
+    /// No disk of the server has this identity.
     NoSuchDisk,
-    /// More than one has them.
+    /// More than one has it.
     TwoDisks,
-    /// The disk holds something else than the person was shown.
+    /// The order names a disk by its place, and the rescue system was started again since the list was made.
+    OtherStart,
+    /// The disk has another size, or holds something else than the person was shown.
     Changed {
         now: DiskId,
     },

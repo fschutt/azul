@@ -9,8 +9,9 @@ fn serial(port: Port) -> Console {
     }
 }
 
+/// As the build of the image makes the file.
 fn padded(text: &str) -> String {
-    format!("{text:\n<4096}")
+    format!("{text}{}", "\n".repeat(4096 - text.len()))
 }
 
 #[test]
@@ -61,5 +62,5 @@ fn consoles_that_no_server_has_are_refused() {
 fn a_file_is_cut_as_it_lies_on_the_disk() {
     let cut = cut(&[(512, 3), (9, 2)], b"abcde");
     let cut: Vec<(u64, &[u8])> = cut.iter().map(|(at, bytes)| (*at, &bytes[..])).collect();
-    assert_eq!(cut, [(512, &b"abc"[..]), (9, b"de")]);
+    assert_eq!(cut, [(512, &b"abc"[..]), (9, &b"de"[..])]);
 }

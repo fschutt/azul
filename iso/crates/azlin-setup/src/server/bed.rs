@@ -25,14 +25,16 @@ use super::{
     Setup,
 };
 use crate::{
-    Console, DiskId, Done, No, NodeJson, Order, Port, Rest, RestartNo, Seen, SignedImage, Speed,
-    Use,
+    Console, DiskId, Done, Identity, No, NodeJson, Order, Port, Rest, RestartNo, Seen, SignedImage,
+    Speed, Use,
 };
 
 pub const MIB: u64 = 1 << 20;
 /// Long enough for a data partition behind the first GiB. The files have holes, so they take no room.
 pub const LONG: u64 = 1100 * MIB;
 pub const NODE: &str = "0a0b0c0d-0000-0000-0000-000000000001";
+/// The file with the id of this start of the system.
+pub const START: &str = "proc/sys/kernel/random/boot_id";
 
 /// What the test says about the kernel, and what it was asked.
 #[derive(Default)]
@@ -236,6 +238,7 @@ impl Bed {
         }
         let bed = Bed { owned, kernel, key };
         bed.mounts(&[]);
+        bed.write(START, "691535fe-b8e1-4267-a3d3-4f5b1e62461e");
         bed.write("proc/swaps", "Filename Type Size Used Priority");
         bed
     }
@@ -259,16 +262,21 @@ impl Bed {
         self.write("proc/self/mountinfo", &lines.join("\n"));
     }
 
-    /// A blank disk. `number` is the first one of its device.
+    /// A blank disk. `number` is the first one of its device. With an empty `serial` it has none, as a disk of a rented server.
     pub fn disk(&self, name: &str, number: u32, serial: &str, bytes: u64) {
         File::create(self.at("dev").join(name))
             .unwrap()
             .set_len(bytes)
             .unwrap();
+        let slot = self.at("sys/devices").join(format!("slot-{number}"));
+        fs::create_dir_all(&slot).unwrap();
+        fs::create_dir_all(self.at("sys/block").join(name)).unwrap();
+        symlink(slot, self.at("sys/block").join(name).join("device")).unwrap();
         for (path, text) in [
             ("dev", format!("{number}:0")),
             ("size", (bytes / 512).to_string()),
             ("serial", serial.to_string()),
+            ("diskseq", number.to_string()),
             ("device/model", "QEMU HARDDISK".to_string()),
             ("device/type", "0".to_string()),
             ("queue/logical_block_size", "512".to_string()),
@@ -338,12 +346,18 @@ impl Bed {
 
     /// The disk with this serial number, as the person was shown it.
     pub fn id(&self, serial: &str) -> DiskId {
-        let is = |disk: &crate::Disk| disk.id.serial == crate::Serial::Number(serial.into());
+        let is = |disk: &crate::Disk| disk.id.identity == Identity::Serial(serial.into());
+        self.list().into_iter().find(is).unwrap().id
+    }
+
+    /// The only disk that has no serial number, as the person was shown it.
+    pub fn id_without_serial(&self) -> DiskId {
+        let is = |disk: &crate::Disk| matches!(disk.id.identity, Identity::Place(_));
         self.list().into_iter().find(is).unwrap().id
     }
 
     pub fn used(&self, serial: &str) -> Seen<Vec<Use>> {
-        let is = |disk: &crate::Disk| disk.id.serial == crate::Serial::Number(serial.into());
+        let is = |disk: &crate::Disk| disk.id.identity == Identity::Serial(serial.into());
         self.list().into_iter().find(is).unwrap().used
     }
 

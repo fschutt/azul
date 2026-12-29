@@ -3,7 +3,7 @@
 use azlin_orders::{Ended, Part, Refusal};
 
 use super::{
-    bed::{esp, image, pack, raid, settings, xfs, Bed, CODE, LONG, MIB, NODE},
+    bed::{esp, image, pack, raid, settings, xfs, Bed, CODE, LONG, MIB, NODE, START},
     *,
 };
 use crate::SettingsNo;
@@ -108,25 +108,31 @@ fn a_disk_is_written_only_when_it_is_the_one_that_the_person_saw() {
         answers[0].clone()
     };
     assert_eq!(
-        with(&|disk| disk.serial = Serial::Number("S3".into())),
+        with(&|disk| disk.identity = Identity::Serial("S3".into())),
         Ended::No(No::NoSuchDisk)
     );
     assert_eq!(
-        with(&|disk| disk.serial = Serial::WorldWide("S1".into())),
+        with(&|disk| disk.identity = Identity::WorldWide("S1".into())),
         Ended::No(No::NoSuchDisk)
     );
-    assert_eq!(with(&|disk| disk.bytes += 512), Ended::No(No::NoSuchDisk));
     assert_eq!(
-        with(&|disk| disk.serial = Serial::None),
-        Ended::No(No::NotNamed)
+        with(&|disk| disk.identity = Identity::NotRead),
+        Ended::No(No::NotRead)
     );
     // the second disk has the same size. Its number with what the first one holds is no disk
     let now = bed.id("S2");
     assert_eq!(
-        with(&|disk| disk.serial = Serial::Number("S2".into())),
+        with(&|disk| disk.identity = Identity::Serial("S2".into())),
         Ended::No(No::Changed { now })
     );
     let changed = Ended::No(No::Changed { now: disk.clone() });
+    assert_eq!(with(&|disk| disk.bytes += 512), changed);
+    let other_table = Seen::Known(Digest::of(b"another table"));
+    assert_eq!(with(&|disk| disk.table = other_table.clone()), changed);
+    assert_eq!(
+        with(&|disk| disk.table = Seen::NotKnown),
+        Ended::No(No::NotRead)
+    );
     assert_eq!(
         with(&|disk| disk.holds = Holds::Whole(Content::Blank)),
         changed
@@ -146,7 +152,7 @@ fn a_disk_is_written_only_when_it_is_the_one_that_the_person_saw() {
     );
     assert_eq!(
         with(&|disk| part(disk, &|part| part.holds = Content::NotRead)),
-        Ended::No(No::NotNamed)
+        Ended::No(No::NotRead)
     );
     assert!(
         bed.kernel.calls.borrow().is_empty(),
@@ -167,6 +173,69 @@ fn two_disks_with_one_number_are_none() {
         clear(&bed, &disk, OldNode::None, &[]),
         Ended::No(No::TwoDisks)
     );
+}
+
+/// Most disks of rented virtual servers have no serial number.
+#[test]
+fn a_disk_without_a_serial_number_becomes_a_server_too() {
+    let bed = Bed::new("place-good");
+    bed.disk("vda", 254, "", LONG);
+    let disk = bed.id_without_serial();
+    assert!(matches!(
+        bed.write_image(&disk, Rest::Fresh),
+        Ended::Done(_)
+    ));
+    let disk = bed.id_without_serial();
+    assert!(matches!(
+        clear(&bed, &disk, OldNode::None, &[]),
+        Ended::Done(Done::Cleared(_))
+    ));
+    assert!(matches!(
+        bed.write_image(&bed.id_without_serial(), Rest::Fresh),
+        Ended::Done(_)
+    ));
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    assert_eq!(restart(&bed), Ended::Done(Done::Restarts));
+}
+
+#[test]
+fn a_place_counts_only_for_one_disk_and_one_start_of_the_system() {
+    let bed = Bed::new("place-refused");
+    bed.disk("vda", 254, "", LONG);
+    let disk = bed.id_without_serial();
+    let both = |why: No| {
+        assert_eq!(bed.write_image(&disk, Rest::Unused), Ended::No(why.clone()));
+        assert_eq!(clear(&bed, &disk, OldNode::MayGo, &[]), Ended::No(why));
+    };
+    let start = std::fs::read_to_string(bed.at(START)).unwrap();
+    bed.write(START, "another-start");
+    both(No::OtherStart);
+    std::fs::remove_file(bed.at(START)).unwrap();
+    both(No::NotRead);
+    bed.write(START, start.trim());
+    // another disk of the same size came to the same place
+    bed.write("sys/block/vda/diskseq", "255");
+    both(No::NoSuchDisk);
+    bed.write("sys/block/vda/diskseq", "254");
+    // the kernel shows two disks at one place
+    bed.disk("vdb", 253, "", 20 * MIB);
+    bed.write("sys/block/vdb/diskseq", "254");
+    std::fs::remove_file(bed.at("sys/block/vdb/device")).unwrap();
+    std::os::unix::fs::symlink(
+        bed.at("sys/devices/slot-254"),
+        bed.at("sys/block/vdb/device"),
+    )
+    .unwrap();
+    both(No::TwoDisks);
+    std::fs::remove_dir_all(bed.at("sys/block/vdb")).unwrap();
+    assert!(
+        bed.kernel.calls.borrow().is_empty(),
+        "no disk was opened for writing"
+    );
+    assert!(matches!(
+        bed.write_image(&disk, Rest::Unused),
+        Ended::Done(_)
+    ));
 }
 
 /// Between the look at the list and the opening, somebody pulls the disk out and puts another one in.
@@ -588,12 +657,9 @@ fn a_disk_that_cannot_be_read_is_not_blank() {
     let disk = bed.id("S2");
     assert_eq!(
         clear(&bed, &disk, OldNode::MayGo, &[]),
-        Ended::No(No::NotNamed)
+        Ended::No(No::NotRead)
     );
-    assert_eq!(
-        bed.write_image(&disk, Rest::Unused),
-        Ended::No(No::NotNamed)
-    );
+    assert_eq!(bed.write_image(&disk, Rest::Unused), Ended::No(No::NotRead));
 }
 
 /// Two disks of an old server whose system lies on a RAID, which the rescue system has started.
@@ -606,7 +672,7 @@ fn raided(name: &str) -> (Bed, Array) {
     }
     bed.array("md127", &["sda1", "sdb1"]);
     let disks = ["S1", "S2"]
-        .map(|serial| Serial::Number(serial.into()))
+        .map(|serial| Identity::Serial(serial.into()))
         .to_vec();
     (
         bed,
@@ -624,7 +690,7 @@ fn a_raid_ends_only_when_the_order_names_it() {
     let runs = || Ended::No(No::OtherArrays(vec![array.clone()]));
     assert_eq!(clear(&bed, &disk, OldNode::None, &[]), runs());
     let one_disk = Array {
-        disks: vec![Serial::Number("S1".into())],
+        disks: vec![Identity::Serial("S1".into())],
         ..array.clone()
     };
     let another = Array {

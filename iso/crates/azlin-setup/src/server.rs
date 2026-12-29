@@ -37,11 +37,11 @@ use self::{
     table::{Data, NoTable, SECTOR},
 };
 use crate::{
-    Array, Console, Content, DiskId, Done, Holds, Kind, No, NodeJson, OldNode, Order, Rest, RestNo,
-    RestartNo, Seen, Serial, SignedImage, Unusable, Use,
+    Array, Console, Content, DiskId, Done, Holds, Identity, Kind, No, NodeJson, OldNode, Order,
+    Rest, RestNo, RestartNo, Seen, SignedImage, Unusable, Use,
 };
 
-/// Which image is on the disk, whole and compared. It lies beside the record of the orders, and is gone with the rescue system.
+/// Which image is on which disk, whole and compared. It lies beside the record of the orders, and is gone with the rescue system.
 const NOTE: &str = "/var/lib/azlin-setup/written";
 
 /// The program. A test gives it another system, folders of its own and its own key.
@@ -98,7 +98,7 @@ impl Again for Setup {
 struct Note {
     image: Digest,
     /// The disk that has it.
-    serial: Serial,
+    disk: Identity,
     bytes: u64,
     settings: Given,
 }
@@ -166,14 +166,21 @@ fn contents(holds: &Holds) -> Vec<&Content> {
     }
 }
 
-/// An order names a disk only when it has a serial number, and when all of it could be read.
-fn is_named(disk: &DiskId) -> Result<(), No> {
-    let was_read = contents(&disk.holds)
+/// An order names a disk only when all of it could be read.
+fn was_read(disk: &DiskId) -> Result<(), No> {
+    let content = contents(&disk.holds)
         .iter()
         .all(|content| **content != Content::NotRead);
-    match &disk.serial {
-        Serial::Number(_) | Serial::WorldWide(_) if was_read => Ok(()),
-        Serial::Number(_) | Serial::WorldWide(_) | Serial::None => Err(No::NotNamed),
+    match (&disk.identity, &disk.table) {
+        (Identity::Serial(_) | Identity::WorldWide(_) | Identity::Place(_), Seen::Known(_))
+            if content =>
+        {
+            Ok(())
+        }
+        (
+            Identity::Serial(_) | Identity::WorldWide(_) | Identity::Place(_) | Identity::NotRead,
+            Seen::Known(_) | Seen::NotKnown,
+        ) => Err(No::NotRead),
     }
 }
 
@@ -215,12 +222,19 @@ impl Setup {
         }
     }
 
-    /// The one disk with this serial number and this size.
-    fn find(&self, serial: &Serial, bytes: u64) -> Result<Found, No> {
+    /// The one disk with this identity.
+    fn find(&self, identity: &Identity) -> Result<Found, No> {
+        if let Identity::Place(place) = identity {
+            match self.machine().start() {
+                Read::Known(start) if start == place.start => {}
+                Read::Known(_) => return Err(No::OtherStart),
+                Read::NotThere | Read::NotKnown(_) => return Err(No::NotRead),
+            }
+        }
         let mut same = match self.machine().list() {
             Read::Known(disks) => disks
                 .into_iter()
-                .filter(|found| (&found.disk.id.serial, found.disk.id.bytes) == (serial, bytes)),
+                .filter(|found| found.disk.id.identity == *identity),
             Read::NotThere | Read::NotKnown(_) => return Err(No::NotListed),
         };
         match (same.next(), same.next()) {
@@ -232,8 +246,8 @@ impl Setup {
 
     /// The disk that an order names, as it is now. All of it has to be as the person was shown.
     fn pick(&self, id: &DiskId) -> Result<Found, No> {
-        is_named(id)?;
-        let found = self.find(&id.serial, id.bytes)?;
+        was_read(id)?;
+        let found = self.find(&id.identity)?;
         if found.disk.id == *id {
             Ok(found)
         } else {
@@ -318,7 +332,7 @@ impl Setup {
             .chain([&at_the_data])
             .any(is_of_a_node);
         match (node_is_there, old_node, &at_the_data) {
-            (_, _, Content::NotRead) => return Err(refused(No::NotNamed)),
+            (_, _, Content::NotRead) => return Err(refused(No::NotRead)),
             (true, OldNode::None, _) => return Err(refused(No::HasOldNode)),
             (true, OldNode::MayGo, _) | (false, OldNode::None | OldNode::MayGo, _) => {}
         }
@@ -344,6 +358,7 @@ impl Setup {
             .map_err(|_| Ends::NotSeen)?;
         drop(file);
         let now = DiskId {
+            table: disks::blank_table(),
             holds: Holds::Whole(Content::Blank),
             ..disk.clone()
         };
@@ -366,7 +381,7 @@ impl Setup {
         let (disk, _) = self.open(id, &found.name)?;
         let data = at_the_data(&disk, id);
         if data == Content::NotRead {
-            return Err(No::NotNamed.into());
+            return Err(No::NotRead.into());
         }
         // the data partition of the node, which may stay when the order says so, lies at one place only
         let elsewhere = match &id.holds {
@@ -407,7 +422,7 @@ impl Setup {
         write::table(&*self.system, &disk, &made, blank)?;
         let note = Note {
             image: sha384,
-            serial: id.serial.clone(),
+            disk: id.identity.clone(),
             bytes: id.bytes,
             settings: Given::NotYet,
         };
@@ -425,7 +440,10 @@ impl Setup {
         consoles: &[Console],
     ) -> Result<Done, Ends> {
         let mut note = Note::of(place, image)?;
-        let found = self.find(&note.serial, note.bytes)?;
+        let found = self.find(&note.disk)?;
+        if found.disk.id.bytes != note.bytes {
+            return Err(No::Changed { now: found.disk.id }.into());
+        }
         is_free(&found)?;
         let (disk, _) = self.open(&found.disk.id, &found.name)?;
         let settings = Settings::find(&disk, node, consoles).map_err(No::Settings)?;

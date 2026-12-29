@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn an_order_with_more_in_it_than_this_version_knows_is_none() {
-    let clear = r#"{"clear-disk":{"disk":{"serial":{"number":"S1"},"bytes":1,"holds":{"whole":"blank"}},"old_node":"none","stop":[]}}"#;
+    let clear = r#"{"clear-disk":{"disk":{"identity":{"serial":"S1"},"bytes":1,"table":"not-known","holds":{"whole":"blank"}},"old_node":"none","stop":[]}}"#;
     assert!(serde_json::from_str::<Order>(clear).is_ok());
     for (from, to) in [
         (r#""stop":[]"#, r#""stop":[],"path":"/dev/sda""#),
@@ -26,8 +26,9 @@ fn a_file_follows_the_image_and_nothing_else() {
         ("restart", Attached::Nothing)
     );
     let disk = DiskId {
-        serial: Serial::None,
+        identity: Identity::NotRead,
         bytes: 0,
+        table: Seen::NotKnown,
         holds: Holds::Whole(Content::Blank),
     };
     let image = SignedImage {
