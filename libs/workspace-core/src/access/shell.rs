@@ -17,9 +17,10 @@
 //! Taking a key away writes a new file beside the old one with the same mode and swaps
 //! it in, so a cut connection never leaves half a file. The key this computer signs in with is
 //! never taken away: with it the server would be out of reach. Then the open ssh sessions of the key
-//! are ended: the server's log says which key opened which session. Sessions that signed in with a password or another
-//! key keep running. A session without an entry in the log keeps running too, and is reported by name (`deploy@pts/0 (4711)`): the step stays
-//! open until that session has ended or a person marks the step as done.
+//! are ended: the journal of the server says which key opened which session. Only entries that sshd wrote as root count, because every
+//! account can write a line that looks the same (`logger -t sshd`). Sessions that signed in with a password or another key keep running.
+//! A session without an entry in the journal keeps running too, and is reported by name (`deploy@pts/0 (4711)`): the step stays open until
+//! that session has ended or a person marks the step as done.
 //!
 //! A program of the account could restore the key. So each changed file is read again right after the change and once more about five
 //! seconds later. If the key is back, the step stays open and offers to end all programs of the account ([`Hand::WroteBack`]).
@@ -303,8 +304,9 @@ remains() {
 }
 "#;
 
-/// Shell functions that match ssh sessions to keys with the log of sshd. `list_sessions` prints one line `KIND PID USER KEY` per session:
-/// `end` for a key in `$TMP/prints`, `named` for another key or a password, `unknown` when the log has no entry. Example:
+/// Shell functions that match ssh sessions to keys with the entries of sshd in the journal. `list_sessions` prints one line
+/// `KIND PID USER KEY` per session: `end` for a key in `$TMP/prints`, `named` for another key or a password, `unknown` when the journal has no
+/// entry. Example:
 /// `end 4711 deploy@pts/0 SHA256:...`. The session of this script is left out. It fails when the processes cannot be read, and the sessions then count
 /// as not known.
 const SESSIONS: &str = r#"
@@ -313,16 +315,27 @@ mine() {
   LIST=$(table) || return 1
   printf '%s\n' "$LIST" | awk -v me="$$" '{ up[$1] = $2 } END { for (p = me; p + 0 > 1 && (p in up); p = up[p]) print p }'
 }
-logs() {
-  { limited journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session || true
-    for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
+# opened: prints one line per login: "4711 SHA256:..." for a key, "4711 by-password" for a password. A login with a key whose fingerprint is not
+# in the entry is left out, so its session counts as unknown.
+# Only entries of a process sshd that ran as root count. Every account can add a line that looks the same with "logger -t sshd", and such a line
+# also ends up in /var/log/auth.log, so that file is not read. Without a journal the sessions are not known
+opened() {
+  ENTRIES=$(limited journalctl -b --no-pager -o short-unix _COMM=sshd _UID=0 + _COMM=sshd-session _UID=0) || return 0
+  printf '%s\n' "$ENTRIES" | awk '$3 ~ /^sshd(-session)?\[[0-9]+\]:$/ && $4 == "Accepted" {
+    pid = $3; gsub(/[^0-9]/, "", pid)
+    way = "by-" $5; sub(/\/.*/, "", way)
+    if ($5 == "publickey") {
+      at = index($0, " ssh2: ")
+      if (!at || split(substr($0, at + 7), word, " ") < 2 || word[2] !~ /^SHA256:[A-Za-z0-9+\/]+$/) next
+      way = word[2]
+    }
+    print pid, way }'
 }
 # TRUST: 1 when the log contains the session of this script, which shows that the log is complete enough to use
 TRUST=0
 read_log() {
   mine > "$TMP/mine" || return 1
-  # one line per login: "4711 SHA256:..." for a key, "4711 by-password" for a password
-  logs | sed -n -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey .* \(SHA256:[A-Za-z0-9+\/]*\).*/\1 \2/p' -e 't' -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted \([a-z-]*\)[ \/].*/\1 by-\2/p' > "$TMP/opened"
+  opened > "$TMP/opened"
   while read -r P; do if grep -q "^$P " "$TMP/opened"; then TRUST=1; fi; done < "$TMP/mine"
   return 0
 }
