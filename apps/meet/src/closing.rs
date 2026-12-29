@@ -59,6 +59,8 @@ pub(crate) enum OnClose {
     Go,
     /// The call is left first: the window stays a moment longer, and the service is told with this request, if there is one to tell.
     Leave(Option<HttpJob>),
+    /// The recording gets its end first: the window goes then, or when its time is over ([`close_when_told`]).
+    FinishRecording,
     /// The files are on their way: the window goes once they landed (`data_tree::on_saved`).
     Save,
     /// What cannot be written is said; the next close goes without it.
@@ -66,7 +68,8 @@ pub(crate) enum OnClose {
 }
 
 /// The window is asked to close, at `now_ms` of the app's clock and `wall_ms` of the day: first the call is left and a recording gets
-/// its end, then the files are written (the caller has queued them). Asked a second time the call is not waited for, the files are.
+/// its end, then the files are written (the caller has queued them). Asked a second time the service is not waited for, the recording and
+/// the files are.
 pub(crate) fn ask(s: &mut MeetState, now_ms: u64, wall_ms: u64) -> OnClose {
     let in_a_call = accepts_peers(s);
     // (a recording can still be written when the call was left a moment ago)
@@ -76,6 +79,13 @@ pub(crate) fn ask(s: &mut MeetState, now_ms: u64, wall_ms: u64) -> OnClose {
         let goodbye = if in_a_call { GOODBYE_MS } else { 0 };
         s.closing = if job.is_some() { Closing::Telling { until_ms } } else { Closing::Told { from_ms: now_ms + goodbye, until_ms } };
         return OnClose::Leave(job);
+    }
+    match s.closing {
+        Closing::Telling { until_ms } | Closing::Told { until_ms, .. } if s.writing.is_some() && now_ms < until_ms => {
+            s.closing = Closing::Told { from_ms: now_ms, until_ms };
+            return OnClose::FinishRecording;
+        }
+        Closing::No | Closing::Telling { .. } | Closing::Told { .. } => {}
     }
     // The call is left. If the window stays, one that is joined now is left at the next close.
     s.closing = Closing::No;
@@ -127,7 +137,7 @@ pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: Callback
             println!("AZMEET_CLOSE_WAITS");
             data_tree::write_on(s, &mut info, &app);
         }
-        OnClose::Tell => {}
+        OnClose::FinishRecording | OnClose::Tell => {}
     }
     // Last: the veto rides on whatever this callback queued.
     info.prevent_window_close();
