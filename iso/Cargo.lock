@@ -464,6 +464,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-wire",
