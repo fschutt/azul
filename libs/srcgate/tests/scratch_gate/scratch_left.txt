@@ -47,7 +47,6 @@ temp-dir 1 apps/erp/src/ui/share_test.rs
 temp-dir 1 apps/mail/src/ui_compose.rs
 temp-dir 6 apps/maps/src/route.rs
 temp-dir 1 apps/meet/src/data_tree.rs
-temp-dir 2 apps/meet/src/record_run_test.rs
 temp-dir 1 apps/meet/src/record_tape_test.rs
 temp-dir 1 apps/meet/src/write_notes_local_test.rs
 temp-dir 1 apps/music/src/scan.rs
