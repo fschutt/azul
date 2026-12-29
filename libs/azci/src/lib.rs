@@ -149,6 +149,18 @@ mod login_keychain;
 mod location;
 mod loopback;
 mod lost;
+#[allow(dead_code)]
+pub mod lock_cases;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod lock_acts;
+mod lock_linux;
+mod lock_mac;
+#[allow(dead_code)]
+mod lock_tries;
+pub mod lock_told;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod lock_try;
+mod lock_windows;
 mod retention;
 pub mod refusal;
 pub mod rights;
@@ -396,6 +408,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
+        // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
+        Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -465,6 +479,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "stats" => return stats_cmd::command(&store, rest),
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
+        lock_try::WORD => return lock_try::command(&store.root),
         "__facts" => say(plan::facts_text().trim_end()),
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
         "__running" => say(&update::running_here(&store).to_string()),
