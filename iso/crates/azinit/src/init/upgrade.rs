@@ -1220,7 +1220,8 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
 /// pending promotion: a "promotion" that changed nothing would leave a later rollback booting the
 /// same crash-looping slot (TESTREVIEW27 upgrade.rs:788).
 fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), String> {
-    let new = default_entry_text(conf, slot)?;
+    // the release in that slot is not read here, so the menu names none
+    let new = menu_text(conf, slot, None)?;
     let hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
     let r = crate::util::durable::DurableFile::new(conf)
         .replace(new.as_bytes())
@@ -1230,7 +1231,7 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
 }
 
 /// The slot a limine.conf's `default_entry:` names: slot a is the first entry, b the second
-/// ([`default_entry_text`]); none for any other number, no such line or text that is no number.
+/// ([`menu_text`]); none for any other number, no such line or text that is no number.
 fn default_slot(conf: &str) -> Option<&'static str> {
     let value = conf
         .lines()
@@ -1242,9 +1243,20 @@ fn default_slot(conf: &str) -> Option<&'static str> {
     }
 }
 
-/// The text of the limine.conf at `conf` with `slot` as its default entry; an error when `slot` is
-/// neither a nor b, or the file has no `default_entry:` line to change.
-fn default_entry_text(conf: &Path, slot: &str) -> Result<String, String> {
+/// The sentence that the boot loader shows while it starts `version`: the first thing on the server's
+/// screen after its firmware. `image/menu.sh` writes it into a new image.
+fn starting(version: Option<&str>) -> String {
+    match version {
+        Some(v) => format!("interface_branding: Azlin Storage {v} is starting"),
+        None => "interface_branding: Azlin Storage is starting".to_string(),
+    }
+}
+
+/// The text of the limine.conf at `conf` with `slot` as its default entry and `version`, the release in
+/// that slot, in the sentence the boot loader shows ([`starting`]; an older image's menu has no such line
+/// and gets none). An error when `slot` is neither a nor b, or the file has no `default_entry:` line to
+/// change.
+fn menu_text(conf: &Path, slot: &str, version: Option<&str>) -> Result<String, String> {
     let text = std::fs::read_to_string(conf).map_err(|e| format!("{}: {e}", conf.display()))?;
     let entry = match slot {
         "a" => 1,
@@ -1265,6 +1277,8 @@ fn default_entry_text(conf: &Path, slot: &str) -> Result<String, String> {
         .map(|l| {
             if l.trim_start().starts_with("default_entry:") {
                 format!("default_entry: {entry}")
+            } else if l.trim_start().starts_with("interface_branding:") {
+                starting(version)
             } else {
                 l.to_string()
             }
@@ -1293,7 +1307,7 @@ fn promote_and_record_with(
     version: &str,
     rw: &EspRw,
 ) -> Result<(), String> {
-    let new = default_entry_text(conf, slot)?;
+    let new = menu_text(conf, slot, Some(version))?;
     let _hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
     crate::util::durable::DurableFile::new(conf)
         .replace(new.as_bytes())
@@ -3083,6 +3097,73 @@ mod tests {
             entry(&std::fs::read_to_string(&conf).unwrap()).as_deref(),
             Some("1")
         );
+    }
+
+    /// The first thing on a server's screen is the boot loader's sentence, with the release that starts:
+    /// after a promotion the new one, and none after a rollback, which does not read which release is in
+    /// the old slot. A menu without the line (an older image's) stays without it.
+    #[test]
+    fn the_boot_loader_says_which_release_starts() {
+        let d = tempfile::tempdir().unwrap();
+        let conf = d.path().join("limine.conf");
+        let image = include_str!("../../../../image/limine.conf");
+        let said = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|l| l.contains("interface_branding"))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(
+            said(image),
+            [starting(None)],
+            "image/menu.sh looks for this line"
+        );
+        std::fs::write(&conf, image).unwrap();
+        let new = menu_text(&conf, "b", Some("1.3.0")).unwrap();
+        assert_eq!(
+            said(&new),
+            ["interface_branding: Azlin Storage 1.3.0 is starting"]
+        );
+        std::fs::write(&conf, &new).unwrap();
+        assert_eq!(
+            said(&menu_text(&conf, "a", None).unwrap()),
+            [starting(None)]
+        );
+        std::fs::write(&conf, "default_entry: 1\n").unwrap();
+        assert_eq!(
+            menu_text(&conf, "b", Some("1.3.0")).unwrap(),
+            "default_entry: 2\n"
+        );
+    }
+
+    /// The owner stood in front of a server with a dark screen: its boot menu named a serial port as the
+    /// only console, and the boot loader had set a graphics mode that the kernel has no driver for. Both
+    /// slots name the screen, last, so that it is /dev/console, and every serial port that servers have,
+    /// and a server started by its BIOS keeps the text screen.
+    #[test]
+    fn both_slots_start_with_the_screen_and_every_serial_port() {
+        let image = include_str!("../../../../image/limine.conf");
+        let lines = |start: &str| -> Vec<&str> {
+            image
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with(start))
+                .collect()
+        };
+        let slots = lines("cmdline:");
+        assert_eq!(slots.len(), 2, "{slots:?}");
+        for line in slots {
+            let consoles: Vec<&str> = line
+                .split_whitespace()
+                .filter_map(|w| w.strip_prefix("console="))
+                .collect();
+            assert_eq!(consoles.last(), Some(&"tty0"), "{line}");
+            for port in ["ttyS0,115200", "ttyS1,115200", "ttyAMA0,115200"] {
+                assert!(consoles.contains(&port), "{port}: {line}");
+            }
+            assert!(line.contains(" consoleblank=0 "), "{line}");
+        }
+        assert_eq!(lines("textmode: yes").len(), 2, "one for each slot");
     }
 
     /// A promotion thread's world, scripted: the health readings in order (the last one repeats),

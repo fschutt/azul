@@ -34,6 +34,7 @@ pub mod beneath;
 pub mod census;
 pub mod config;
 pub mod config_source;
+pub mod consoles;
 pub mod disk_reconcile;
 pub mod disks;
 pub mod firewall;
@@ -46,12 +47,14 @@ pub mod logship;
 pub mod net;
 pub mod netx;
 pub mod nl;
+pub mod page;
 pub mod panic;
 pub mod parse;
 pub mod power;
 pub mod pstore;
 pub mod reconcile;
 pub mod ring;
+pub mod screen;
 pub use crate::util::scrub;
 pub mod smartd;
 pub mod sntp;
@@ -784,6 +787,8 @@ pub fn main(args: &[String]) {
     let boot = boot_key(run);
     panic::install(run);
     status::init(&boot, crate::s3d::upgrade::cmdline_value("azlin.slot"));
+    // what this server is and what it waits for, on its screen from here on
+    screen::start(run);
     // Start the log ring, and copy the kernel's lines into it, before anything else can go wrong.
     ring::start(boot.clone());
     log::start_kmsg_reader();
@@ -826,8 +831,9 @@ pub fn main(args: &[String]) {
         Err(power) => shutdown(power, None, None, &[], wd),
     };
     let node = cfg.node.as_ref();
-    if let Some(n) = node {
-        status::set_node(n.node_id);
+    match node {
+        Some(n) => status::set_node(n.node_id),
+        None => status::settings_unreadable(),
     }
     let (dns, ntp) = node
         .map(|n| (n.dns.clone(), n.ntp.clone()))
@@ -1082,6 +1088,7 @@ pub fn main(args: &[String]) {
                         sntp::FIRST_SYNC,
                     ) {
                         start::Gate::Wait(why) => {
+                            status::set_waits_for(&why);
                             if gate_said.fresh(&why, now) {
                                 initlog!("s3d waits for {why}");
                             }
