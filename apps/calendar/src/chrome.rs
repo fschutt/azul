@@ -28,6 +28,7 @@ use azul_appkit::{
     ribbon::callback_button,
     ui as kit, ModePref, Theme,
 };
+use azcal_core::opened::{opened, Opened};
 use chrono::NaiveDate;
 
 use crate::{
@@ -1076,7 +1077,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
         s.calendars.push(made);
         id
     };
-    let (mut added, mut updated) = (0usize, 0usize);
+    let (mut added, mut there, mut beside) = (0usize, 0usize, 0usize);
     let mut problems: Vec<String> = parsed.notes.iter().map(import_note).collect();
     // an import keeps up to a limit of events: the rest is said first, before the file's own notes
     let (keep, left_out) = crate::share::events_kept(parsed.events.len());
@@ -1086,21 +1087,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
     }
     let mut first: Option<NaiveDate> = None;
     for imported in parsed.events.iter().take(keep) {
-        let existing = if imported.uid.is_empty() {
-            None
-        } else {
-            s.events
-                .iter()
-                .find(|e| e.ical_uid() == imported.uid)
-                .map(|e| (e.id.clone(), e.calendar.clone()))
-        };
-        // An import moves nothing out of a server's calendar, or into one: what is there already is updated where it is.
-        let into = match &existing {
-            Some((_, own)) if s.from_server.has_calendar(own) || s.from_server.has_calendar(&calendar) => own.clone(),
-            _ => calendar.clone(),
-        };
-        let id = existing.as_ref().map_or_else(event::new_event_id, |(id, _)| id.clone());
-        let made = match imported.to_event(&id, &into) {
+        let made = match imported.to_event(&event::new_event_id(), &calendar) {
             Ok(made) => made,
             Err(e) => {
                 problems.push(t_args(
@@ -1114,17 +1101,30 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
             }
         };
         let date = made.date;
-        match s.store_event(made) {
-            Ok(_) if existing.is_some() => updated += 1,
-            Ok(_) => added += 1,
-            Err(message) => {
+        // the file can be anybody's: it adds events and changes none
+        let (event, is_beside) = match opened(made, &s.events) {
+            Opened::New(event) => (Some(event), false),
+            Opened::There => (None, false),
+            Opened::Beside(event) => (Some(event), true),
+        };
+        match event.map(|event| s.store_event(event)) {
+            None => there += 1,
+            Some(Ok(_)) => {
+                added += 1;
+                beside += usize::from(is_beside);
+            }
+            Some(Err(message)) => {
                 problems.push(message);
                 continue;
             }
         }
         first = Some(first.map_or(date, |f: NaiveDate| f.min(date)));
     }
-    println!("AZCAL_IMPORTED {} {}", added + updated, path.display());
+    if beside > 0 {
+        // first, so that the file's own notes cannot push it out of the message
+        problems.insert(0, t_args("azcalendar-import-beside", &[("count", Arg::from(beside))]));
+    }
+    println!("AZCAL_IMPORTED {added} {}", path.display());
     let file = path
         .file_name()
         .map_or(typed.clone(), |n| n.to_string_lossy().into_owned());
@@ -1132,7 +1132,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
         "azcalendar-imported",
         &[
             ("added", Arg::from(added)),
-            ("updated", Arg::from(updated)),
+            ("there", Arg::from(there)),
             ("file", Arg::from(file.as_str())),
         ],
     );
@@ -1140,7 +1140,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
         message.push(' ');
         message.push_str(problem);
     }
-    let failed = added + updated == 0;
+    let failed = added + there == 0;
     report(s, failed, message);
     if let Some(day) = first {
         s.notice = azul_appkit::l10n::Text::plain(s.io_message.clone());
