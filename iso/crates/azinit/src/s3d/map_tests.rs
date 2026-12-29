@@ -4,7 +4,7 @@ use super::*;
 use azlin_proto::placement::fixture::{
     dc, disk, first, map_key, map_key_of, root, root_of, server, vouched, vouched_by,
 };
-use azlin_proto::placement::map::{DiskState, Rule, ServerState};
+use azlin_proto::placement::map::{DiskState, GroupNumbers, Rule, ServerState};
 use azlin_proto::placement::open::{open, open_seeds, Anchors, Seen};
 use azlin_proto::placement::sign::{MapKey, Refusal, KEY_OVERLAP_SECS};
 
@@ -157,8 +157,8 @@ fn k10_only_a_dev_node_picks_its_root_itself() {
 
 /// TESTREVIEW27 map_tests.rs:125: every refusal's event kind, one row per variant (the match
 /// below has no wildcard, so a new variant does not compile until it has its row). Forks,
-/// forged signatures, older epochs, broken chains, burn-ins of a disk with data, and disks and servers that
-/// vanish, come back or change their keys page
+/// forged signatures, older epochs, broken chains, burn-ins of a disk with data, disks and servers that
+/// vanish, come back or change their keys, and numbers of the metadata groups' keys that go back page
 /// (`map_refused`, which the watcher pages on); a map signed by a retired key, one whose hash
 /// or row does not match, an unsigned row, no root yet, a key not trusted yet, a map newer than this program and a body that
 /// does not parse only warn (`map`) - the node keeps the map it has, and the next epoch from a
@@ -167,6 +167,7 @@ fn k10_only_a_dev_node_picks_its_root_itself() {
 fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
     use azlin_proto::events::{EventClass, EventKind};
     let (disk, server) = (3, 2);
+    let numbers = GroupNumbers::none_yet(0);
     let every = [
         Refusal::NoTrustedKey,
         Refusal::Unsigned,
@@ -198,6 +199,11 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
         Refusal::DroppedServer { server },
         Refusal::OtherKeys { server },
         Refusal::OlderFormats { held: 2, seen: 1 },
+        Refusal::LowerKeyNumbers {
+            held: numbers,
+            seen: numbers,
+        },
+        Refusal::DroppedKeyNumbers { group: 0 },
     ];
     for r in &every {
         let want = match r {
@@ -212,7 +218,9 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::ServerBack { .. }
             | Refusal::DroppedServer { .. }
             | Refusal::OtherKeys { .. }
-            | Refusal::OlderFormats { .. } => EventKind::MapRefused,
+            | Refusal::OlderFormats { .. }
+            | Refusal::LowerKeyNumbers { .. }
+            | Refusal::DroppedKeyNumbers { .. } => EventKind::MapRefused,
             Refusal::NoTrustedKey
             | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }

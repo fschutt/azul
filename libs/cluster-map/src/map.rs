@@ -94,6 +94,9 @@ pub struct ClusterMap {
     pub meta_eligible: Vec<ServerId>,
     /// The identity keys of the metadata groups: each certifies the keys that sign credentials.
     pub groups: Vec<GroupKey>,
+    /// How far the keys of each metadata group are counted, one entry for each group. Group 0 is always
+    /// there.
+    pub key_numbers: Vec<GroupNumbers>,
     /// The payments keys: they sign what a customer has paid for, and nothing else.
     pub payments: Vec<PaymentsKey>,
     /// The servers that an app is told first, before it holds the map.
@@ -170,6 +173,83 @@ pub struct GroupKey {
     pub from: i64,
     /// The first second it is no longer trusted; `null` until it is replaced.
     pub until: Option<i64>,
+}
+
+/// How far the keys of one metadata group are counted. No number is ever lower in a later map.
+///
+/// Every server that votes keeps these numbers outside the group's database, and one that joins takes
+/// them from here. An example: key 5 was stolen and key 6 replaced it, then the database is set back
+/// to last week, when key 5 was the good one. A server that knows "keys sign from 6 on" does not open
+/// key 5 again, whatever the database says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupNumbers {
+    /// The number of the metadata group; the first one is 0.
+    pub group: u16,
+    /// The identity key ([`GroupKey`]): it certifies the credential keys.
+    pub identity: KeyNumbers,
+    /// The key that signs credentials.
+    pub credential: KeyNumbers,
+}
+
+/// The numbers of one kind of key. The first key has number 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyNumbers {
+    /// The highest number that a key ever got; 0 while there was none.
+    pub given_out: u32,
+    /// The lowest number that may still sign; one above `given_out` when no key may.
+    pub signs_from: u32,
+}
+
+impl GroupNumbers {
+    /// The numbers of a group that has had no key yet.
+    #[must_use]
+    pub const fn none_yet(group: u16) -> GroupNumbers {
+        GroupNumbers {
+            group,
+            identity: KeyNumbers::NONE_YET,
+            credential: KeyNumbers::NONE_YET,
+        }
+    }
+
+    /// Whether one of the four numbers of `next` is lower than here.
+    #[must_use]
+    pub const fn falls_to(&self, next: &GroupNumbers) -> bool {
+        self.identity.falls_to(next.identity) || self.credential.falls_to(next.credential)
+    }
+}
+
+impl KeyNumbers {
+    /// There was no key of this kind yet.
+    pub const NONE_YET: KeyNumbers = KeyNumbers {
+        given_out: 0,
+        signs_from: 0,
+    };
+
+    const fn falls_to(self, next: KeyNumbers) -> bool {
+        next.given_out < self.given_out || next.signs_from < self.signs_from
+    }
+}
+
+impl std::fmt::Display for GroupNumbers {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "identity key {}, credential key {}",
+            self.identity, self.credential
+        )
+    }
+}
+
+impl std::fmt::Display for KeyNumbers {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "{} (signs from {} on)",
+            self.given_out, self.signs_from
+        )
+    }
 }
 
 /// A payments key, and when it is trusted. It never signs a map, so a stolen one adds no server.
@@ -700,6 +780,7 @@ impl ClusterMap {
             voters: VoterCount::One,
             meta_eligible: Vec::new(),
             groups: Vec::new(),
+            key_numbers: vec![GroupNumbers::none_yet(0)],
             payments: Vec::new(),
             seeds: Vec::new(),
         }
@@ -761,7 +842,8 @@ impl ClusterMap {
         self.servers_ok(&dcs)?;
         self.disks_ok()?;
         self.group_ok()?;
-        self.keys_ok()
+        self.keys_ok()?;
+        self.key_numbers_ok()
     }
 
     fn servers_ok(&self, dcs: &BTreeSet<DcId>) -> Result<(), MapError> {
@@ -916,6 +998,50 @@ impl ClusterMap {
                 return invalid(
                     "a payments key is listed twice, or is the key of a metadata group",
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// Each metadata group has its numbers, once, and they fit together. A missing entry is never read as
+    /// "no key yet": a server would begin with zeros and take every key that the group ever had.
+    fn key_numbers_ok(&self) -> Result<(), MapError> {
+        if self.key_numbers.len() > MAX_KEYS {
+            return invalid(format!("at most {MAX_KEYS} metadata groups"));
+        }
+        let mut counted = BTreeMap::new();
+        for n in &self.key_numbers {
+            let group = n.group;
+            for (what, kind) in [("identity", n.identity), ("credential", n.credential)] {
+                if kind.signs_from.saturating_sub(kind.given_out) > 1 {
+                    return invalid(format!(
+                        "metadata group {group}: {what} keys sign from number {} on, and {} were given out",
+                        kind.signs_from, kind.given_out
+                    ));
+                }
+            }
+            if counted.insert(group, n).is_some() {
+                return invalid(format!(
+                    "the numbers of the keys of metadata group {group} are listed twice"
+                ));
+            }
+        }
+        if !counted.contains_key(&0) {
+            return invalid("the numbers of the keys of metadata group 0 are missing");
+        }
+        for GroupKey { group, .. } in &self.groups {
+            match counted.get(group) {
+                None => {
+                    return invalid(format!(
+                        "the numbers of the keys of metadata group {group} are missing"
+                    ));
+                }
+                Some(n) if n.identity.given_out == 0 => {
+                    return invalid(format!(
+                        "metadata group {group} has an identity key, and by its numbers none was given out"
+                    ));
+                }
+                Some(_) => {}
             }
         }
         Ok(())

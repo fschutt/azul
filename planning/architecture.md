@@ -1234,6 +1234,11 @@ a tree **datacenter > server > disk**, plus:
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
 - the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
+- `key_numbers`: for each metadata group, for its identity key and for its credential key, the highest number that was given out and the
+  lowest that may still sign. A server that votes keeps them outside the group's database, and one that joins takes them from the map.
+  Without them a database that was set back to last week would make a key good again that was stolen and replaced since. There is one
+  entry for each group, always one for group 0, and in the first map all numbers are 0. No later map has a lower one, and a map
+  without the entry of a group, or with an identity key of a group that by its numbers has none, is refused;
 - servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
   for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
   other number;
@@ -1254,8 +1259,10 @@ servers × 12 disks is about 15 KB and always travels whole.
   add a server.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
   that fails is ignored. An app has no chain to compare, it checks the signature and the epoch. The generation of the map key does not
-  go back either: a reader that has seen a map by map key 2 takes none by map key 1, whatever its epoch and whatever the clock says. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
-  database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are two answers.
+  go back either: a reader that has seen a map by map key 2 takes none by map key 1, whatever its epoch and whatever the clock says.
+  A node keeps the highest epoch, its hash and the numbers of the groups' keys on its own disks, not in the database that delivers the
+  maps, so a database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are
+  two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
 - Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
