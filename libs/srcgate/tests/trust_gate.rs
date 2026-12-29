@@ -239,6 +239,13 @@ const ALLOWED: &[Allow] = &[
         "the roots alone: `agents_trusting` puts `Blocked::of_this_person` next to them",
     ),
     Allow::exactly(
+        "libs/fn/src/https.rs",
+        NOTHING_BLOCKED,
+        1,
+        "Https::new runs inside the sandbox of a site on a server; no person's shared config is there to read a blocked key from. \
+         A program that wants fewer authorities uses Https::believing",
+    ),
+    Allow::exactly(
         "libs/app-identity/src/lib.rs",
         MADE,
         1,
