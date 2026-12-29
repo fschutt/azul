@@ -64,6 +64,12 @@ impl Server {
         self.proc.write(&format!("{id}/stat"), format!("{id} ({name}) S {parent} 1"));
     }
 
+    /// A process of another account than the one of the tests.
+    fn process_of(&self, account: u32, id: u32, name: &str, parent: u32, words: &str) {
+        self.proc.write(&format!("{id}/account"), account.to_string());
+        self.process(id, name, parent, words);
+    }
+
     fn listen(&self, ports: &[u16]) {
         self.listen_as(ports.iter().map(|port| (*port, 0)));
     }
@@ -116,6 +122,24 @@ fn a_server_that_stays_as_it_is_says_nothing() {
     assert_eq!(alerts, vec![]);
     assert_eq!(looks(&mut watch, NOW, 120), vec![]);
     assert!(server.net.desk_one().state().unwrap().is_whole);
+}
+
+#[test]
+fn a_sign_in_is_told_once_whenever_its_process_gets_its_name() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    // somebody asks, and the watch looks before the key was checked
+    server.process_of(0, 801, "sshd-session", 800, "sshd-session: felix [priv]");
+    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix [priv]");
+    assert_eq!(looks(&mut watch, NOW + 2_000, 1), vec![]);
+    // in, but without a terminal: ssh -N
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 4_000, 1)), ["note sign-in"]);
+    // the terminal comes later on the same connection: that is no second sign-in
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix@pts/0");
+    assert_eq!(looks(&mut watch, NOW + 6_000, 120), vec![]);
 }
 
 #[test]

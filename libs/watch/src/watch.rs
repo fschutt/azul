@@ -32,7 +32,7 @@ use crate::{
     now_ms,
     numbers::How,
     packages::Packages,
-    proc::{self, Proc, Process},
+    proc::{Door, Proc, Process},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
     signed::{Beat, Comes, Signed},
@@ -293,6 +293,8 @@ pub struct Watch {
     is_whole: bool,
     processes: BTreeMap<u32, Process>,
     services: BTreeMap<u32, usize>,
+    /// The processes of the ssh service where nobody is in yet.
+    doors: BTreeSet<u32>,
     first: First,
     /// Changes that were explained by something the owner signed.
     known: Items,
@@ -389,6 +391,7 @@ impl Watch {
             is_whole: false,
             processes: BTreeMap::new(),
             services: BTreeMap::new(),
+            doors: BTreeSet::new(),
             first: first.unwrap_or_default(),
             known: read_json(&own.join("known.json")).unwrap_or_default(),
             changes: read_json(&own.join(CHANGES)).unwrap_or_default(),
@@ -789,11 +792,13 @@ impl Watch {
         self.services.retain(|id, _| ids.contains_key(id));
         // One that was just made still has the name of its parent until it starts its own program, so those of our services are read again.
         let of_ours: Vec<u32> = self.processes.keys().copied().filter(|id| self.service_above(*id).is_some()).collect();
-        let new: Vec<u32> = ids.into_keys().filter(|id| !self.processes.contains_key(id)).chain(of_ours).collect();
+        // So is one of the ssh service, until somebody is in.
+        let doors = std::mem::take(&mut self.doors);
+        let new: BTreeSet<u32> = ids.into_keys().filter(|id| !self.processes.contains_key(id) || doors.contains(id)).chain(of_ours).collect();
         let mut fresh = Vec::new();
         for id in new {
             let Some(process) = self.proc.process(id) else { continue };
-            if self.processes.get(&id) == Some(&process) {
+            if self.processes.get(&id) == Some(&process) && !doors.contains(&id) {
                 continue;
             }
             if let Some(at) = self.setup.services.iter().position(|service| service.is(&process.name, &process.words)) {
@@ -805,10 +810,17 @@ impl Watch {
         let mut news = Vec::new();
         for id in fresh {
             let Some(process) = self.processes.get(&id) else { continue };
-            if let Some(user) = proc::signed_in(process, self.processes.get(&process.parent)) {
-                let has_shell = self.has_shell(&user);
-                news.extend(self.quiet.tell(Group::SignIn { has_shell }, user.clone(), What::SignIn { user, has_shell }, now));
-                continue;
+            match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
+                Door::In { user } => {
+                    let has_shell = self.has_shell(&user);
+                    news.extend(self.quiet.tell(Group::SignIn { has_shell }, user.clone(), What::SignIn { user, has_shell }, now));
+                    continue;
+                }
+                Door::NotYet => {
+                    self.doors.insert(id);
+                    continue;
+                }
+                Door::Other => {}
             }
             if let Some((service, program)) = self.stranger(id) {
                 let service = service.program.to_string();
@@ -1156,7 +1168,8 @@ impl Watch {
             What::Connected { service, .. } => of_service(service),
             What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service } | Group::Connected { service }, .. }, .. } } => of_service(service),
             What::SignIn { user, .. } => {
-                let is_theirs = |process: &&Process| proc::signed_in(process, self.processes.get(&process.parent)).as_ref() == Some(user);
+                let theirs = Door::In { user: user.clone() };
+                let is_theirs = |process: &&Process| self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) == theirs;
                 self.processes.values().filter(is_theirs).map(|process| process.id).collect()
             }
             What::Added { item, is, .. } | What::Changed { item, is, .. } => self.holder(item, Some(is)).into_iter().collect(),

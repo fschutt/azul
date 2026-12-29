@@ -64,6 +64,15 @@ fn owner(_: &Path) -> Option<u32> {
     None
 }
 
+/// The account of a process. In the tests all folders belong to one account, so a file in the folder can name another one.
+fn account_of(folder: &Path) -> Option<u32> {
+    #[cfg(test)]
+    if let Some(number) = read(&folder.join("account"), 16).and_then(|text| text.trim().parse().ok()) {
+        return Some(number);
+    }
+    owner(folder)
+}
+
 /// Whether the rows after this one are wanted.
 enum Go {
     On,
@@ -120,7 +129,7 @@ impl Proc {
         let folder = self.0.join(id.to_string());
         let (name, parent) = parse_stat(&read(&folder.join("stat"), 4_096)?)?;
         let words = read(&folder.join("cmdline"), MOST_WORDS)?.replace('\0', " ").trim_end().to_string();
-        Some(Process { id, parent, account: owner(&folder)?, name, words })
+        Some(Process { id, parent, account: account_of(&folder)?, name, words })
     }
 
     /// The file that a process runs. Only for processes of the same account.
@@ -292,14 +301,65 @@ fn parse_address(text: &str) -> Option<String> {
     Some(format!("[{six}]"))
 }
 
-/// The account that a process of the ssh service signed in: `sshd-session: NAME@pts/0`, below a process of root. Any program can write these words, so the
-/// parent counts.
-#[must_use]
-pub fn signed_in(process: &Process, parent: Option<&Process>) -> Option<String> {
-    let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "))?;
-    let is_service = parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"));
-    let (user, _) = rest.rsplit_once('@')?;
-    (is_service && !user.is_empty()).then(|| user.to_string())
+/// What a process says about a sign-in over ssh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// Somebody is in.
+    In { user: String },
+    /// A process of the ssh service, and nobody is in yet. It gets another name and a session when somebody comes in, so it is asked again.
+    NotYet,
+    /// Another process tells this sign-in, or it is no process of the ssh service.
+    Other,
+}
+
+/// A session, as systemd wrote it down when somebody signed in.
+struct Session {
+    /// The process that opened it.
+    leader: u32,
+    account: u32,
+}
+
+impl Proc {
+    /// What a process of the ssh service says. Any program can write such words, so the parent counts: it is the ssh service of root.
+    ///
+    /// For each connection there is a process of root, `sshd-session: NAME [priv]`, already before the password or the key was checked. Behind the sign-in
+    /// it starts one with the rights of the account: `sshd-session: NAME`, and `sshd-session: NAME@pts/0` as soon as there is a terminal or a command. With
+    /// `ssh -N`, which only forwards ports, it stays `NAME`. For root itself there is only the first process.
+    #[must_use]
+    pub fn door(&self, root: &Path, process: &Process, parent: Option<&Process>) -> Door {
+        let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "));
+        let Some(rest) = rest.filter(|_| parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"))) else { return Door::Other };
+        let is_in = |user: &str| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string() } };
+        if let Some(user) = rest.strip_suffix(" [priv]").filter(|_| process.account == 0) {
+            return match self.session(root, process.id).filter(|session| session.leader == process.id) {
+                Some(Session { account: 0, .. }) => is_in(user),
+                Some(_) => Door::Other,
+                None => Door::NotYet,
+            };
+        }
+        // `[accepted]`, `NAME [net]`: somebody is only asking
+        if rest.ends_with(']') {
+            return Door::NotYet;
+        }
+        match rest.rsplit_once('@') {
+            Some((user, _)) => is_in(user),
+            None if process.account != 0 => is_in(rest),
+            None => Door::NotYet,
+        }
+    }
+
+    /// The session of a process: `/proc/ID/cgroup` has its number, `/run/systemd/sessions/NUMBER` the rest. Both can be read without rights, and only root
+    /// can write them.
+    fn session(&self, root: &Path, id: u32) -> Option<Session> {
+        let groups = read(&self.0.join(id.to_string()).join("cgroup"), 4_096)?;
+        let number = groups.lines().flat_map(|line| line.split('/')).find_map(|part| part.strip_prefix("session-")?.strip_suffix(".scope"))?;
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let text = read(&root.join("run/systemd/sessions").join(number), 4_096)?;
+        let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        Some(Session { leader: field("LEADER")?.parse().ok()?, account: field("UID")?.parse().ok()? })
+    }
 }
 
 #[cfg(test)]
