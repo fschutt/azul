@@ -199,7 +199,7 @@ fn sign_for_all(home: &Home, repository: &str, was: Option<&Approval>, new: Opti
 /// Takes the approvals of this machine alone away when they cannot be read any more. Nothing is approved in them then.
 pub fn start_anew(home: &Home, repository: &str) -> Result<(), String> {
     if is_of_the_network(home, repository)? {
-        return Err("the settings of the network cannot be read here: azci network defaults, on the machine with the owner key, signs new ones".to_string());
+        return Err("the settings of the network cannot be read here: azci network defaults, on the machine with the owner key, signs new ones and keeps what can be read of the machines".to_string());
     }
     let _alone = lock_file_for(&home.dir.join("approvals.lock"), LOCK_WAIT)?.ok_or("another azci writes the approvals now")?;
     match own(home) {

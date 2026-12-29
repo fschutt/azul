@@ -211,6 +211,12 @@ impl Record {
 
     /// Reads a record for the network of `view`: the signature first, then the rest.
     pub fn open(envelope: &Value, view: &View) -> Result<Record, Fault> {
+        let (machines, approvals) = Record::machines(envelope, view)?;
+        Ok(Record { repositories: approvals_in(&approvals)?, ..machines })
+    }
+
+    /// The signed record without its approvals, and these as they stand in it.
+    fn machines(envelope: &Value, view: &View) -> Result<(Record, Value), Fault> {
         let version = |value: &Value| match value["v"].as_u64() {
             Some(1) => Ok(()),
             Some(other) => Err(Fault::Later(format!("the form {other}"))),
@@ -232,9 +238,8 @@ impl Record {
         if runners.iter().map(|runner| &runner.id).collect::<BTreeSet<_>>().len() != runners.len() {
             return Err(damaged("they have one machine twice"));
         }
-        let repositories = approvals_in(&value["repositories"])?;
         let number = |key: &str| value[key].as_u64().ok_or_else(|| damaged(format!("they have no {key}")));
-        Ok(Record { network, epoch: number("epoch")?, issued: number("issued")?, runners, repositories })
+        Ok((Record { network, epoch: number("epoch")?, issued: number("issued")?, runners, repositories: Vec::new() }, value["repositories"].clone()))
     }
 }
 
@@ -306,13 +311,17 @@ fn there(path: &Path) -> Result<bool, Fault> {
     path.try_exists().map_err(|e| Fault::System(format!("{}: {e}", path.display())))
 }
 
-fn read(home: &Home, view: &View) -> Result<Option<Signed>, Fault> {
+fn held_envelope(home: &Home) -> Result<Option<Value>, Fault> {
     let path = home.rights_file();
     if !there(&path)? {
         return Ok(None);
     }
     let bytes = read_capped(&path, MAX_RECORD_BYTES * 3).map_err(Fault::System)?;
-    let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| damaged(format!("{}: {e}", path.display())))?;
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| damaged(format!("{}: {e}", path.display())))
+}
+
+fn read(home: &Home, view: &View) -> Result<Option<Signed>, Fault> {
+    let Some(envelope) = held_envelope(home)? else { return Ok(None) };
     let record = Record::open(&envelope, view)?;
     Ok(Some(Signed { record, envelope }))
 }
@@ -521,14 +530,54 @@ pub fn commit(home: &Home, owner: &Owner, part: Part, change: impl FnOnce(&mut R
     sign_next(home, owner, &view, record)
 }
 
-/// Signs the defaults for every machine, also when the settings here cannot be read any more. What was approved for the repositories stays when it can be
-/// read; when it cannot, nothing is approved any more.
-pub fn start_anew(home: &Home, owner: &Owner) -> Result<Signed, String> {
+/// What stands in the settings that [`start_anew`] signed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Anew {
+    /// The settings could be read. Every machine is at the defaults, and the approvals stay.
+    Defaults,
+    /// An approval could not be read. What the owner decided for the machines could, and it stays: the defaults give every secret to every machine.
+    MachinesStay,
+    /// Nothing could be read. Every machine is at the defaults, and nothing is approved.
+    NothingLeft,
+}
+
+impl Anew {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Anew::Defaults => "approvals",
+            Anew::MachinesStay => "machines",
+            Anew::NothingLeft => "nothing",
+        }
+    }
+}
+
+/// What the owner decided for the machines, from settings that cannot be read as a whole, with the approvals when it is not these that cannot be read.
+/// Settings that are older than what this machine has seen do not count here either.
+fn machines_left(home: &Home, view: &View) -> Result<Record, Fault> {
+    let envelope = held_envelope(home)?.ok_or(Fault::Gone { seen: view.settings })?;
+    let (machines, approvals) = Record::machines(&envelope, view)?;
+    // the list of the members is signed and has the number too: notes that are damaged take nothing away
+    let seen = State::load(home).map_or(0, |state| state.epoch).max(view.settings);
+    if machines.epoch < seen {
+        return Err(Fault::Older { version: machines.epoch, seen });
+    }
+    // drop: a person asks for this where the settings cannot be read; an approval that goes closes hosts and opens none
+    Ok(Record { repositories: approvals_in(&approvals).unwrap_or_default(), ..machines })
+}
+
+/// Signs the defaults for every machine. Where the settings here cannot be read any more, it signs what is left of them ([`Anew`]).
+pub fn start_anew(home: &Home, owner: &Owner) -> Result<(Signed, Anew), String> {
     let _alone = alone(home)?;
     let view = view_of(home)?;
-    // drop: a person asks for this where the settings cannot be read; the approvals go with them, and that closes hosts and opens none
-    let repositories = load(home).ok().flatten().map(|held| held.record.repositories).unwrap_or_default();
-    sign_next(home, owner, &view, Record { repositories, ..Record::empty(&view) })
+    let (record, anew) = match load(home) {
+        Ok(held) => (Record { repositories: held.map_or_else(Vec::new, |held| held.record.repositories), ..Record::empty(&view) }, Anew::Defaults),
+        Err(_) => match machines_left(home, &view) {
+            Ok(machines) => (machines, Anew::MachinesStay),
+            Err(_) => (Record::empty(&view), Anew::NothingLeft),
+        },
+    };
+    Ok((sign_next(home, owner, &view, record)?, anew))
 }
 
 /// Signs `record` with the next number and keeps it, and signs the list with that number: whoever has the list knows then that older

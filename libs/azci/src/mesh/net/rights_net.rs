@@ -145,7 +145,7 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
 }
 
 fn unread(fault: Fault) -> String {
-    format!("the settings of the machines cannot be read here: {fault}. On the machine that holds the owner key, azci network defaults sets every machine back to the defaults")
+    format!("the settings of the machines cannot be read here: {fault}. On the machine that holds the owner key, azci network defaults signs new ones: what can still be read of the machines stays, everything else starts at the defaults")
 }
 
 fn follows_of(answer: &Result<Value, String>) -> Follows {
@@ -200,11 +200,11 @@ pub fn save(store: &Store, home: &Home, id: &str, was: &Decided, now: Decided) -
     look(store, home)?.ok_or_else(|| client::no_network(home))
 }
 
-/// Sets every machine back to the defaults and hands that out, also when the settings here cannot be read any more.
-pub fn start_anew(store: &Store, home: &Home) -> Result<Overview, String> {
+/// Signs the defaults for every machine, or what is left of settings that cannot be read any more, and hands that out.
+pub fn start_anew(store: &Store, home: &Home) -> Result<(Overview, rights::Anew), String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
-    rights::start_anew(home, &owner)?;
-    look(store, home)?.ok_or_else(|| client::no_network(home))
+    let (_, anew) = rights::start_anew(home, &owner)?;
+    Ok((look(store, home)?.ok_or_else(|| client::no_network(home))?, anew))
 }
 
 /// Makes the machine `id` an agent of the network, or a member again.
