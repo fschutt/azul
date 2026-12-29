@@ -4,16 +4,13 @@ use std::fmt;
 
 use azlin_cbor::Value;
 use azlin_known::{Read, Why};
-use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText, FEATURES_MAX};
+use azlin_regbase::{ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
 
 use crate::{
     bad::Bad,
     head::{Parts, Worth},
     ids::number,
-    limits::{
-        CREDENTIAL_MOST, NAMES_MOST, OBJECT_MOST, PUBLIC_KEY_MOST, RESTORE_MOST, SIGNATURES_MOST,
-        TIME_MOST, WAIT_MOST_MS,
-    },
+    limits::*,
     shape::{Case, Kind, Part},
 };
 
@@ -30,22 +27,6 @@ impl Worth for LeaderTime {
 
     fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
         number(value, field).map(LeaderTime::from_secs)
-    }
-}
-
-/// The number of an entry in the log of a metadata group; 0 is "no entry yet".
-impl Worth for LogIndex {
-    const KIND: Kind = Kind::Number {
-        least: 0,
-        most: u64::MAX,
-    };
-
-    fn to_value(&self) -> Value {
-        Value::Uint(self.get())
-    }
-
-    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
-        number(value, field).map(LogIndex::new)
     }
 }
 
@@ -99,14 +80,42 @@ amount! {
     Wait = 1, WAIT_MOST_MS;
     /// The length of an object in bytes. There is no empty one: a pack has a header.
     ObjectLength = 1, OBJECT_MOST as u64;
-    /// The length of what `object_get` reads, or how much of it somebody wants. The record of a restore can be longer than a pack.
-    ReadLength = 1, RESTORE_MOST;
+    /// The length of what `object_get` reads, or how much of it somebody wants.
+    ReadLength = 1, OBJECT_MOST as u64;
     /// A place in what `object_get` reads, or the bytes of a part of it.
-    ReadBytes = 0, RESTORE_MOST;
+    ReadBytes = 0, OBJECT_MOST as u64;
     /// The entries that somebody wants in one answer.
     Count = 1, NAMES_MOST as u64;
     /// A limit that a node tells, or bytes that are counted.
     Amount = 0, u64::MAX;
+    /// How many documents follow behind a header.
+    Rows = 0, NAMES_MOST as u64;
+    /// The heads that somebody wants in one answer to `head_history`.
+    HeadCount = 1, HEADS_MOST as u64;
+    /// The records that somebody wants in one answer to `log_read`.
+    RecordCount = 1, RECORDS_MOST as u64;
+    /// The entries of a signed log that somebody wants in one answer.
+    EntryCount = 1, ENTRIES_MOST as u64;
+    /// Days, for a lock.
+    Days = 1, 36_500;
+    /// A time that an option names, in seconds, such as "a week after it was opened first".
+    Seconds = 1, SPAN_MOST;
+    /// A time that has passed, in seconds; 0 is "less than one".
+    Behind = 0, TIME_MOST;
+    /// A limit of bytes. There is no limit of 0: whoever wants to stop a link pauses it.
+    BytesLimit = 1, u64::MAX;
+    /// A limit of downloads or of files.
+    CountLimit = 1, u32::MAX as u64;
+    /// A limit of devices.
+    DevicesLimit = 1, u16::MAX as u64;
+    /// The place of a shard in its stripe: first the data, then the parity.
+    ShardPlace = 0, SHARDS_MOST as u64 - 1;
+    /// How many shards.
+    ShardCount = 0, SHARDS_MOST as u64;
+    /// The bytes of a stripe, or of one shard of it.
+    StripeLength = 1, STRIPE_MOST as u64;
+    /// The guesses that are left for the password of a link.
+    GuessesLeft = 0, 100;
 }
 
 impl Amount {
@@ -245,6 +254,40 @@ carried! {
     PublicKey = PUBLIC_KEY_MOST;
     /// A set of signatures as `azul_crypto::sig::SigSet::to_bytes` writes it.
     Signatures = SIGNATURES_MOST;
+    /// The public keys of a device, those with which it signs and those to which somebody seals: `azlin_regbase::StrongColumns::to_bytes`.
+    DeviceKeys = DEVICE_KEYS_MOST;
+    /// The name of a device, sealed to its owner.
+    SealedLabel = LABEL_MOST;
+    /// One piece of evidence for a new device. What it is says the [`crate::verbs::EvidenceKind`] beside it.
+    EvidenceBytes = EVIDENCE_MOST;
+    /// The token of an upload whose shards the client makes.
+    SessionToken = SESSION_TOKEN_MOST;
+    /// The value of a head.
+    HeadBytes = HEAD_MOST as u32;
+    /// A key wrapped to somebody, `azlin_keys::envelope`. The server keeps it and cannot open it.
+    Envelope = ENVELOPE_MOST;
+    /// One record of a log, sealed by its author.
+    RecordBytes = RECORD_MOST;
+    /// The signed bytes of an entry in the chain of a space, with their domain in front.
+    SpaceEntryBytes = SPACE_ENTRY_MOST;
+    /// The signed bytes of an entry in the team log, with their domain in front.
+    TeamEntryBytes = TEAM_ENTRY_MOST;
+    /// The names and mail addresses of an entry in the team log, sealed with a key that only the members have.
+    SealedNames = NAMES_SEALED_MOST;
+    /// `clientDataJSON` or `authenticatorData` of a passkey.
+    PasskeyDocument = PASSKEY_DOCUMENT_MOST;
+    /// The signature of a passkey, in the form that its algorithm has.
+    PasskeySignature = PASSKEY_SIGNATURE_MOST;
+    /// What the server keeps of the password of a link.
+    PasswordRecord = PASSWORD_RECORD_MOST;
+    /// The title of a link, sealed with its key.
+    SealedTitle = TITLE_MOST;
+    /// The message of a link, sealed with its key.
+    SealedMessage = MESSAGE_MOST;
+    /// The public key to which somebody seals, `azlin_regbase::SealPublic::to_bytes`.
+    SealKey = REQUEST_KEY_MOST;
+    /// A piece of the tables of an account, in the form in which an account moves.
+    Segment = SEGMENT_MOST;
 }
 
 /// A list of `LEAST` to `MOST` values.
@@ -273,6 +316,21 @@ impl<T, const LEAST: u32, const MOST: u32> List<T, LEAST, MOST> {
     }
 }
 
+impl<T: Ord, const LEAST: u32, const MOST: u32> List<T, LEAST, MOST> {
+    /// Whether it is a set: each value once and in order, so there is one way to write it.
+    ///
+    /// # Errors
+    ///
+    /// Two values that do not rise.
+    pub fn rises(&self, field: &'static str) -> Result<(), Bad> {
+        if self.0.is_sorted_by(|one, next| one < next) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field })
+        }
+    }
+}
+
 impl<T: Worth, const LEAST: u32, const MOST: u32> Worth for List<T, LEAST, MOST> {
     const KIND: Kind = Kind::List {
         least: LEAST,
@@ -291,6 +349,58 @@ impl<T: Worth, const LEAST: u32, const MOST: u32> Worth for List<T, LEAST, MOST>
             .map(|value| T::from_value(value, field))
             .collect::<Result<Vec<_>, _>>()?;
         List::new(values).ok_or(Bad::OverLimit { field })
+    }
+}
+
+words! {
+    /// A setting that is on or off.
+    Switch {
+        1 Off,
+        2 On,
+    }
+}
+
+/// A setting that need not have a value, such as the day on which a link ends. `Unset` is said and never left out: a client that forgets the field
+/// gets a refusal, and not a link that never ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting<T> {
+    Unset,
+    Is(T),
+}
+
+impl<T: Worth> Worth for Setting<T> {
+    const KIND: Kind = Kind::Choice(&[
+        Case {
+            number: 1,
+            name: "Unset",
+            parts: &[],
+        },
+        Case {
+            number: 2,
+            name: "Is",
+            parts: &[Part {
+                name: "value",
+                kind: T::KIND,
+            }],
+        },
+    ]);
+
+    fn to_value(&self) -> Value {
+        Value::Array(match self {
+            Setting::Unset => vec![Value::Uint(1)],
+            Setting::Is(value) => vec![Value::Uint(2), value.to_value()],
+        })
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let (number, mut parts) = Parts::of(value, field)?;
+        let setting = match number {
+            1 => Setting::Unset,
+            2 => Setting::Is(parts.take("value")?),
+            _ => return Err(Bad::UnknownWord { field }),
+        };
+        parts.end(field)?;
+        Ok(setting)
     }
 }
 

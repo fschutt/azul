@@ -186,6 +186,8 @@ pub fn propose(files: &BTreeMap<String, Vec<u8>>, known: &[ServerFunction], secr
         known.iter().any(|entry| match &entry.code {
             Code::Method { class, method } => function.class.as_ref().is_some_and(|have| have.eq_ignore_ascii_case(class)) && function.name.eq_ignore_ascii_case(method),
             Code::Function(name) => function.class.is_none() && function.name.eq_ignore_ascii_case(name),
+            // Its code is in no PHP file.
+            Code::Module { .. } => false,
         })
     };
     // Every function by its place, with what makes it stay: its own body first, then a call of one that stays.

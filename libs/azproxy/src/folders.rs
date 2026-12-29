@@ -125,18 +125,44 @@ pub fn forget(home: &Home, host: &str) -> Result<(), Failure> {
     }
 }
 
-/// Every remembered site, sorted by host, at most [`MOST`]. A file that cannot be read is left out (the person is not stopped from
-/// deploying by a file of another site).
-fn all(home: &Home) -> Result<Vec<Binding>, Failure> {
+/// What this computer remembers of its sites, and what it could not read of it.
+#[derive(Debug, Default)]
+pub struct Remembered {
+    /// Sorted by host, at most [`MOST`].
+    pub sites: Vec<Binding>,
+    /// A sentence for each site that is not among them because it cannot be read. Nobody knows its network, for that stands in the file.
+    pub unread: Vec<String>,
+    /// How many sites there are behind the first [`MOST`]. Their files are not read.
+    pub more: usize,
+}
+
+/// Every remembered site. A command that only looks for a folder takes [`Remembered::sites`]: the person is not stopped from deploying by a file of
+/// another site. One that lists what is left to do has to say the rest as well.
+///
+/// # Errors
+///
+/// An IO failure (74) when the folder of the files cannot be read.
+pub fn remembered(home: &Home) -> Result<Remembered, Failure> {
+    let mut found = Remembered::default();
     let dir = home.folder_file("x");
-    let Some(dir) = dir.parent() else { return Ok(Vec::new()) };
-    if !dir.is_dir() {
-        return Ok(Vec::new());
+    let Some(dir) = dir.parent().filter(|dir| dir.is_dir()) else { return Ok(found) };
+    let place = dir.display().to_string();
+    let mut hosts: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| Failure::io(&place, &error))? {
+        match entry {
+            Ok(entry) => hosts.extend(entry.file_name().to_str().and_then(|name| name.strip_suffix(".txt")).filter(|host| crate::store::valid_site_name(host)).map(str::to_string)),
+            Err(error) => found.unread.push(Failure::io(&place, &error).message),
+        }
     }
-    let mut hosts: Vec<String> = std::fs::read_dir(dir).map_err(|error| Failure::io(&dir.display().to_string(), &error))?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter_map(|name| name.strip_suffix(".txt").map(str::to_string)).filter(|host| crate::store::valid_site_name(host)).collect();
     hosts.sort();
-    hosts.truncate(MOST);
-    Ok(hosts.iter().filter_map(|host| read(home, host).ok().flatten()).collect())
+    found.more = hosts.len().saturating_sub(MOST);
+    for host in hosts.iter().take(MOST) {
+        match read(home, host) {
+            Ok(site) => found.sites.extend(site),
+            Err(failure) => found.unread.push(failure.message),
+        }
+    }
+    Ok(found)
 }
 
 /// The sites whose remembered folder is `folder`, sorted by host. A file that cannot be read is left out.
@@ -146,7 +172,7 @@ fn all(home: &Home) -> Result<Vec<Binding>, Failure> {
 /// An IO failure (74) when the folder of the files cannot be read.
 pub fn of_folder(home: &Home, folder: &Path) -> Result<Vec<Binding>, Failure> {
     let wanted = normal(folder);
-    Ok(all(home)?.into_iter().filter(|binding| normal(&binding.folder) == wanted).collect())
+    Ok(remembered(home)?.sites.into_iter().filter(|binding| normal(&binding.folder) == wanted).collect())
 }
 
 /// The sites that were deployed to the network `network`, sorted by host. A file that cannot be read is left out.
@@ -155,7 +181,7 @@ pub fn of_folder(home: &Home, folder: &Path) -> Result<Vec<Binding>, Failure> {
 ///
 /// An IO failure (74) when the folder of the files cannot be read.
 pub fn of_network(home: &Home, network: &str) -> Result<Vec<Binding>, Failure> {
-    Ok(all(home)?.into_iter().filter(|binding| binding.network == network).collect())
+    Ok(remembered(home)?.sites.into_iter().filter(|binding| binding.network == network).collect())
 }
 
 #[cfg(test)]

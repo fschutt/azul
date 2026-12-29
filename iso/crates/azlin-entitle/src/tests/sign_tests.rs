@@ -1,12 +1,12 @@
 //! N10 and N11: signing covers every field and the domain, and only a payments key the map key vouches for verifies.
 //! Every test enters through `sign` and `verify_signed` (keycert's `Directory::verify` underneath).
 
-use azlin_keycert::{KeyId, KeyRefusal, SignError as KeySignError};
+use azlin_keycert::{KeyRefusal, SignError as KeySignError, SignerId};
 
 use super::*;
 use crate::{
-    sign, verify_signed, Canon, CanonError, DraftError, EntState, EntitlementDraft,
-    ProvisionalCanon, SignError, ENTITLEMENT_DOMAIN, MAX_SIGNED,
+    sign, verify_signed, Canon, CanonError, DraftError, Enqueued, EntState, EntitlementDraft,
+    MemOutbox, Outbox, OutboxConfig, ProvisionalCanon, SignError, ENTITLEMENT_DOMAIN, MAX_SIGNED,
 };
 
 fn sample() -> EntitlementDraft {
@@ -158,7 +158,7 @@ fn n10_signing_covers_every_field() {
             Role::Payments,
             &signed.key,
             at(1000),
-            ENTITLEMENT_DOMAIN,
+            &ENTITLEMENT_DOMAIN,
             &other,
             &signed.sig,
         );
@@ -190,9 +190,9 @@ fn n10_the_domain_is_inside_the_signed_bytes() {
         vec![],
     );
     let signed = sign(&sample(), &ProvisionalCanon, &pay).unwrap();
-    assert_eq!(ENTITLEMENT_DOMAIN, "azlin-entitlement-v2");
+    assert_eq!(ENTITLEMENT_DOMAIN.as_str(), "azlin-entitlement-v2");
     // the signer framed domain || 0x00 || bytes: the same bytes under any other domain do not verify
-    let framed = signing_input(ENTITLEMENT_DOMAIN, &signed.bytes).unwrap();
+    let framed = signing_input(&ENTITLEMENT_DOMAIN, &signed.bytes);
     assert!(framed.starts_with(b"azlin-entitlement-v2\0"));
     assert_eq!(&framed[21..], signed.bytes.as_slice());
     for other in [
@@ -205,7 +205,7 @@ fn n10_the_domain_is_inside_the_signed_bytes() {
             Role::Payments,
             &signed.key,
             at(1000),
-            other,
+            &Domain::new(other),
             &signed.bytes,
             &signed.sig,
         );
@@ -220,7 +220,7 @@ fn n10_the_domain_is_inside_the_signed_bytes() {
         Role::Payments,
         &signed.key,
         at(1000),
-        "azlin-entitlement-v",
+        &Domain::new("azlin-entitlement-v"),
         &[b"2".as_slice(), &signed.bytes].concat(),
         &signed.sig,
     );
@@ -228,11 +228,26 @@ fn n10_the_domain_is_inside_the_signed_bytes() {
 }
 
 #[test]
-fn n10_signing_is_deterministic_and_the_bytes_have_one_spelling() {
+fn n10_the_bytes_of_a_draft_have_one_spelling_and_a_second_signing_is_a_repeat() {
+    let map = signer(9);
     let pay = signer(1);
+    let dir = directory(
+        &map,
+        vec![statement(Role::Payments, 1, &pay, 100, None, "payments-1")],
+        vec![],
+    );
     let a = sign(&sample(), &ProvisionalCanon, &pay).unwrap();
     let b = sign(&sample(), &ProvisionalCanon, &pay).unwrap();
-    assert_eq!(a, b, "the same draft signs to the same bytes and the same signature: a resubmission is identical");
+    assert_eq!((&a.bytes, a.key), (&b.bytes, b.key));
+    // the post-quantum signature takes random bytes: the second signature is another one, and both verify
+    assert_ne!(a.sig, b.sig);
+    verify_signed(&a, &dir, at(1000)).unwrap();
+    verify_signed(&b, &dir, at(1000)).unwrap();
+    // a draft that is handed over twice (the service stopped before its mark) is queued once
+    let mut queue = Outbox::new(MemOutbox::new(), OutboxConfig::default()).unwrap();
+    assert_eq!(queue.enqueue(secs(0), a.clone()), Ok(Enqueued::Queued));
+    assert_eq!(queue.enqueue(secs(1), b), Ok(Enqueued::AlreadyQueued));
+    assert_eq!(queue.due(secs(1), 10).unwrap(), vec![a]);
     // the features are a set: two spellings of it are one value
     let one = EntitlementDraft {
         features: Features::new(["team", "audit", "sso", "audit"]).unwrap(),
@@ -259,10 +274,10 @@ fn n10_a_draft_that_may_not_be_signed_or_a_signer_that_declines_makes_no_entitle
 
     struct Declining;
     impl azlin_keycert::KeySigner for Declining {
-        fn key_id(&self) -> KeyId {
-            KeyId::from_bytes([0; 8])
+        fn key_id(&self) -> SignerId {
+            SignerId::from_bytes([0; SignerId::LEN])
         }
-        fn sign(&self, _: &str, _: &[u8]) -> Result<Signature, KeySignError> {
+        fn sign(&self, _: &Domain, _: &[u8]) -> Result<SignatureSet, KeySignError> {
             Err(KeySignError::Declined)
         }
     }

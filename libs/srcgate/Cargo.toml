@@ -9,7 +9,7 @@ description = """
     items blanked, string literals resolved), the files a build compiles under a crate's roots,
     finders for calls, identifiers, macros and string literals, and a Budget of counted
     allowances. A gate is a test that reads the code and fails when a rule is broken where it
-    must not be; it never runs the code it reads. Dev only: nothing depends on it.
+    must not be; it never runs the code it reads. Dev only: only tests depend on it.
 """
 publish = false
 

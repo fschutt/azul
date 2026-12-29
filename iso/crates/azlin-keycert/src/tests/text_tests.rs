@@ -2,47 +2,54 @@
 
 use std::collections::HashSet;
 
-use azlin_proto::{hex, sha256};
+use azlin_proto::{b64, hex};
+use azlin_regbase::{BoundError, SetError};
 
-use super::{at, cert, map_id, revocation, signer, statement};
+use super::{at, cert, half_of, map_id, revocation, signer, statement};
 use crate::{
-    Cert, IdError, KeyId, KeySigner, MapKeyId, Name, NameError, PublicKey, Revocation, Role,
-    Signature, Statement, TextError, CERT_DOMAIN, MAX_MAP_KEY_ID, MAX_NAME, MAX_TEXT,
+    key_from_text, key_id_from_text, key_id_text, key_text, signature_from_text, signature_text,
+    Cert, IdError, KeySigner, MapKeyId, Name, NameError, Revocation, Role, SignatureSet, SignerId,
+    SignerPublic, Statement, TextError, CERT_DOMAIN, MAX_MAP_KEY_ID, MAX_NAME, MAX_TEXT,
     REVOKE_DOMAIN,
 };
 
 const MAP: u8 = 0x6d;
 const PAYMENTS: u8 = 0x70;
-const OPERATOR: u8 = 0x6f;
 
-/// The certificate of the K1 statement, vouched for by map key `g2` (seed byte 0x6d): every byte, including the
-/// signature, computed by an independent Ed25519 (RFC 8032) over `azlin-key-v1 || 0x00 || the text above sig=`.
-const GOLDEN_CERT: &str = concat!(
-    "azlin-key-v1\n",
-    "role=payments\n",
-    "generation=3\n",
-    "key=GSBMjDuoW6BZzRiskBe9AqGNpdEMaPt3mjS+Q+8Gd5E=\n",
-    "not_before=1798761600\n",
-    "not_after=1830297600\n",
-    "name=payments-2027\n",
-    "voucher=g2\n",
-    "sig=Dy1oJ2GSo77mH9HxMfewb65xAh7jSfyLVQIiNJF2Z+K4oFneO/xUJBalMIL3gqP5spcbh+nFdkdSCoQnnFmEAg==\n",
-);
-const GOLDEN_CERT_SIGNED_SHA256: &str =
-    "1605c7dd2830b29281cd925782d8150de85d3661c8b92a4d689d6202fd140e07";
-const GOLDEN_CERT_SHA256: &str = "58db54de4c9bdce596624324eb02934c3beb46e308ec8bc26235ab439585b06b";
+/// The certificate of the K1 statement and the revocation of its key, both signed by map key `g2`.
+struct Golden {
+    cert: Cert,
+    revocation: Revocation,
+}
 
-/// The revocation of that payments key from 1800000000, same map key, domain `azlin-key-revoke-v1`.
-const GOLDEN_REVOCATION: &str = concat!(
-    "azlin-key-revoke-v1\n",
-    "role=payments\n",
-    "key=81ebc23c5a9dd613\n",
-    "from=1800000000\n",
-    "voucher=g2\n",
-    "sig=WZ740jG1JjXhkU+B7NBVfMB2Cr+1B5uP6dPbscHoBlZMv+OfCv0UHVZwrUrJ5l52/dA9dfCLmeCRkw0oavkhDA==\n",
-);
-const GOLDEN_REVOCATION_SHA256: &str =
-    "82831cfcb2e0234bab71ca7cab75dbe639eef36beade59562714c19ce13026f4";
+impl Golden {
+    fn new() -> Golden {
+        let (map, pay) = (signer(MAP), signer(PAYMENTS));
+        Golden {
+            cert: cert(golden_statement(), "g2", &map),
+            revocation: revocation(Role::Payments, &pay.key_id(), 1_800_000_000, "g2", &map),
+        }
+    }
+
+    /// The text of the certificate, written by hand: only the base64 of the two binary values is computed.
+    fn cert_text(&self) -> String {
+        format!(
+            "azlin-key-v1\nrole=payments\ngeneration=3\nkey={}\nnot_before=1798761600\n\
+             not_after=1830297600\nname=payments-2027\nvoucher=g2\nsig={}\n",
+            b64(&self.cert.statement.key.to_bytes()),
+            b64(self.cert.sig.as_bytes()),
+        )
+    }
+
+    /// The text of the revocation, written by hand like that of the certificate.
+    fn revocation_text(&self) -> String {
+        format!(
+            "azlin-key-revoke-v1\nrole=payments\nkey={}\nfrom=1800000000\nvoucher=g2\nsig={}\n",
+            hex(self.revocation.key.as_bytes()),
+            b64(self.revocation.sig.as_bytes()),
+        )
+    }
+}
 
 fn golden_statement() -> Statement {
     statement(
@@ -55,70 +62,89 @@ fn golden_statement() -> Statement {
     )
 }
 
-/// The golden certificate text with `find` (which must stand in it exactly once) replaced.
-fn edited(find: &str, replace: &str) -> String {
-    assert_eq!(GOLDEN_CERT.matches(find).count(), 1, "{find:?} stands once");
-    GOLDEN_CERT.replacen(find, replace, 1)
+/// `text` with `find` (which must stand in it exactly once) replaced.
+fn replaced(text: &str, find: &str, replace: &str) -> String {
+    assert_eq!(text.matches(find).count(), 1, "{find:?} stands once");
+    text.replacen(find, replace, 1)
 }
 
-/// K1: one fixed statement encodes to pinned bytes, and decoding gives the statement back; the golden bytes,
-/// the keys and the signature were computed independently of this crate.
+/// A public key with other bytes, as the text of a `key=` line.
+fn odd_key(change: impl FnOnce(&mut Vec<u8>)) -> String {
+    let mut bytes = signer(PAYMENTS).public_key().to_bytes();
+    change(&mut bytes);
+    b64(&bytes)
+}
+
+/// K1: one fixed statement encodes to the text written by hand, and decoding gives the statement back. The
+/// classical half of the key is pinned to the public key an independent Ed25519 gives for the same seed.
 #[test]
 fn k1_statement_text_is_canonical_and_golden() {
-    let (map, pay, operator) = (signer(MAP), signer(PAYMENTS), signer(OPERATOR));
-    // the keys and their ids, from the independent reference
+    let pay = signer(PAYMENTS);
+    let bundle = pay.public_key().to_bytes();
     assert_eq!(
-        map.public_key().to_b64(),
-        "iyN9eI6Oqu9VDG0SWCP6RfH9X8KbLIi9+HERlHH8ExI="
+        bundle.len(),
+        2 + 32 + 2_592,
+        "the suite, the two public keys"
     );
     assert_eq!(
-        pay.public_key().to_b64(),
+        b64(&bundle[2..34]),
         "GSBMjDuoW6BZzRiskBe9AqGNpdEMaPt3mjS+Q+8Gd5E="
     );
-    assert_eq!(pay.key_id().to_hex(), "81ebc23c5a9dd613");
-    assert_eq!(operator.key_id().to_hex(), "e577275f191892ed");
     assert_eq!(pay.public_key().id(), pay.key_id());
 
-    let issued = cert(golden_statement(), "g2", &map);
+    let golden = Golden::new();
+    let written = golden.cert_text();
+    let issued = &golden.cert;
     let text = issued.to_text().unwrap();
-    assert_eq!(text, GOLDEN_CERT, "the whole text, signature included");
-    assert_eq!(hex(&sha256(text.as_bytes())), GOLDEN_CERT_SHA256);
+    assert_eq!(text, written, "the whole text, signatures included");
     let signed = issued.signed_text().unwrap();
-    assert_eq!(hex(&sha256(signed.as_bytes())), GOLDEN_CERT_SIGNED_SHA256);
     assert!(
-        GOLDEN_CERT.starts_with(&signed) && GOLDEN_CERT[signed.len()..].starts_with("sig="),
+        written.starts_with(&signed) && written[signed.len()..].starts_with("sig="),
         "the signed bytes are the text up to sig="
     );
 
     // parse(encode(x)) == x, and the one spelling
-    let parsed = Cert::parse(GOLDEN_CERT).unwrap();
-    assert_eq!(parsed, issued);
-    assert_eq!(parsed.to_text().unwrap(), GOLDEN_CERT);
+    let parsed = Cert::parse(&written).unwrap();
+    assert_eq!(parsed, *issued);
+    assert_eq!(parsed.to_text().unwrap(), written);
 
     // a window with no end is the word `none`, and round-trips too
     let open = Statement {
         not_after: None,
         ..golden_statement()
     };
-    let open = cert(open, "g2", &map);
+    let open = cert(open, "g2", &signer(MAP));
     let open_text = open.to_text().unwrap();
     assert!(open_text.contains("\nnot_after=none\n"), "{open_text}");
     assert_eq!(Cert::parse(&open_text).unwrap(), open);
 
     // the revocation
-    let revoked = revocation(Role::Payments, &pay.key_id(), 1_800_000_000, "g2", &map);
-    let revoked_text = revoked.to_text().unwrap();
-    assert_eq!(revoked_text, GOLDEN_REVOCATION);
-    assert_eq!(
-        hex(&sha256(revoked_text.as_bytes())),
-        GOLDEN_REVOCATION_SHA256
-    );
-    let parsed = Revocation::parse(GOLDEN_REVOCATION).unwrap();
-    assert_eq!(parsed, revoked);
-    assert_eq!(parsed.to_text().unwrap(), GOLDEN_REVOCATION);
+    let written = golden.revocation_text();
+    assert_eq!(golden.revocation.to_text().unwrap(), written);
+    let parsed = Revocation::parse(&written).unwrap();
+    assert_eq!(parsed, golden.revocation);
+    assert_eq!(parsed.to_text().unwrap(), written);
     assert_ne!(CERT_DOMAIN, REVOKE_DOMAIN);
-    assert!(GOLDEN_CERT.starts_with(&format!("{CERT_DOMAIN}\n")));
-    assert!(GOLDEN_REVOCATION.starts_with(&format!("{REVOKE_DOMAIN}\n")));
+    assert!(golden.cert_text().starts_with("azlin-key-v1\n"));
+    assert!(written.starts_with("azlin-key-revoke-v1\n"));
+}
+
+/// The largest certificate there is fits the limit of a text: the longest name, the longest voucher, the longest
+/// numbers.
+#[test]
+fn k1_the_largest_certificate_fits_the_limit() {
+    let widest = Statement {
+        role: Role::Operator,
+        generation: u32::MAX,
+        key: signer(PAYMENTS).public_key().clone(),
+        not_before: at(i64::MAX - 1),
+        not_after: Some(at(i64::MAX)),
+        name: super::name(&"n".repeat(MAX_NAME)),
+    };
+    let largest = cert(widest, &"g".repeat(MAX_MAP_KEY_ID), &signer(MAP));
+    let text = largest.to_text().unwrap();
+    assert!(text.len() <= MAX_TEXT.to_usize(), "{} bytes", text.len());
+    assert_eq!(Cert::parse(&text).unwrap(), largest);
 }
 
 /// A text that cannot exist: a statement whose window holds no second, or a negative time, has no text, and
@@ -127,6 +153,7 @@ fn k1_statement_text_is_canonical_and_golden() {
 fn k1_a_statement_with_no_valid_text_has_none() {
     let map = signer(MAP);
     let pay = signer(PAYMENTS);
+    let sig = map.sign(&CERT_DOMAIN, b"some text").unwrap();
     for (label, not_before, not_after, want) in [
         ("empty window", 1_000, Some(1_000), TextError::EmptyWindow),
         ("window backwards", 1_000, Some(999), TextError::EmptyWindow),
@@ -154,7 +181,7 @@ fn k1_a_statement_with_no_valid_text_has_none() {
         let unsigned = Cert {
             statement: bad,
             voucher: map_id("g1"),
-            sig: Signature::from_bytes([0; 64]),
+            sig: sig.clone(),
         };
         assert_eq!(unsigned.to_text(), Err(want), "{label}: no text");
     }
@@ -170,13 +197,31 @@ fn revocation_with_from(
     Revocation::issue(Role::Payments, key.key_id(), at(from), map_id("g1"), map)
 }
 
+/// The base64 text with one of the bits set that its last character has no byte for: 2,626 bytes end in one
+/// byte of their own, so the last character before `==` carries two bits of it and four that mean nothing.
+fn unused_bit_set(text: &str) -> String {
+    let body = text.strip_suffix("==").unwrap();
+    let (rest, last) = body.split_at(body.len() - 1);
+    let next = match last {
+        "A" => "B",
+        "Q" => "R",
+        "g" => "h",
+        "w" => "x",
+        other => panic!("{other} has unused bits set already"),
+    };
+    format!("{rest}{next}==")
+}
+
 /// K13: a table of malformed inputs, each refused with its own typed error. The first fourteen are the brief's
 /// list; the rest are the other ways a text can be wrong.
 #[test]
 fn k13_strict_text() {
+    let golden = Golden::new();
+    let cert_text = golden.cert_text();
+    let edited = |find: &str, replace: &str| replaced(&cert_text, find, replace);
+    let key = key_text(&golden.cert.statement.key);
+    let sig = signature_text(&golden.cert.sig);
     let sixty_five = "n".repeat(65);
-    let key31 = azlin_proto::b64(&[9u8; 31]);
-    let sig63 = azlin_proto::b64(&[9u8; 63]);
     let swapped = edited(
         "not_before=1798761600\nnot_after=1830297600\n",
         "not_after=1830297600\nnot_before=1798761600\n",
@@ -202,15 +247,15 @@ fn k13_strict_text() {
         ),
         (
             "missing sig",
-            GOLDEN_CERT[..GOLDEN_CERT.find("sig=").unwrap()].to_owned(),
+            cert_text[..cert_text.find("sig=").unwrap()].to_owned(),
             TextError::MissingSig,
         ),
         (
             "text after sig",
-            format!("{GOLDEN_CERT}extra=1\n"),
+            format!("{cert_text}extra=1\n"),
             TextError::TrailingText,
         ),
-        ("CRLF", GOLDEN_CERT.replace('\n', "\r\n"), TextError::Crlf),
+        ("CRLF", cert_text.replace('\n', "\r\n"), TextError::Crlf),
         (
             "NUL",
             edited("name=payments-2027", "name=payments\0-2027"),
@@ -241,13 +286,17 @@ fn k13_strict_text() {
         ),
         (
             "non-canonical base64 (no padding)",
-            edited("Q+8Gd5E=", "Q+8Gd5E"),
+            edited(&key, key.trim_end_matches('=')),
             TextError::BadBase64("key"),
         ),
         (
-            "a key of 31 bytes",
-            edited("GSBMjDuoW6BZzRiskBe9AqGNpdEMaPt3mjS+Q+8Gd5E=", &key31),
-            TextError::KeyLength { got: 31 },
+            "a key that lacks its last byte",
+            edited(&key, &odd_key(|bytes| bytes.truncate(2 + 2_623))),
+            TextError::Key(BoundError::WrongLength {
+                what: "SignerPublic",
+                len: 2_623,
+                want: 2_624,
+            }),
         ),
         ("empty input", String::new(), TextError::Empty),
     ];
@@ -264,7 +313,7 @@ fn k13_strict_text() {
     let more = [
         (
             "no final newline",
-            GOLDEN_CERT.trim_end_matches('\n').to_owned(),
+            cert_text.trim_end_matches('\n').to_owned(),
             TextError::NoFinalNewline,
         ),
         (
@@ -274,7 +323,7 @@ fn k13_strict_text() {
         ),
         (
             "a revocation is no certificate",
-            GOLDEN_REVOCATION.to_owned(),
+            golden.revocation_text(),
             TextError::WrongFormat,
         ),
         (
@@ -349,21 +398,43 @@ fn k13_strict_text() {
         ),
         (
             "url-safe base64",
-            edited("mjS+Q+8G", "mjS-Q-8G"),
+            edited(&key, &key.replace('+', "-")),
             TextError::BadBase64("key"),
         ),
         (
             "base64 with unused bits set",
-            edited("Q+8Gd5E=", "Q+8Gd5F="),
+            edited(&key, &unused_bit_set(&key)),
             TextError::BadBase64("key"),
         ),
         (
-            "a signature of 63 bytes",
+            "a key with one algorithm only",
             edited(
-                "Dy1oJ2GSo77mH9HxMfewb65xAh7jSfyLVQIiNJF2Z+K4oFneO/xUJBalMIL3gqP5spcbh+nFdkdSCoQnnFmEAg==",
-                &sig63,
+                &key,
+                &odd_key(|bytes| {
+                    // suite 1 signs with the classical algorithm alone
+                    bytes.truncate(2 + 32);
+                    bytes[..2].copy_from_slice(&1u16.to_be_bytes());
+                }),
             ),
-            TextError::SigLength { got: 63 },
+            TextError::Key(BoundError::UnknownSuite {
+                what: "SignerPublic",
+                suite: 1,
+            }),
+        ),
+        (
+            "the classical signature without the post-quantum one",
+            edited(&sig, &b64(&half_of(&golden.cert.sig, 0))),
+            TextError::Signature(SetError::Missing),
+        ),
+        (
+            "the post-quantum signature without the classical one",
+            edited(&sig, &b64(&half_of(&golden.cert.sig, 1))),
+            TextError::Signature(SetError::Missing),
+        ),
+        (
+            "a signature of 64 bytes, as before there were two",
+            edited(&sig, &b64(&[9; 64])),
+            TextError::Signature(SetError::Malformed),
         ),
         (
             "an empty name",
@@ -392,12 +463,15 @@ fn k13_strict_text() {
         ),
         (
             "two sig lines",
-            format!("{GOLDEN_CERT}{}", GOLDEN_CERT.lines().last().unwrap().to_owned() + "\n"),
+            format!(
+                "{cert_text}{}",
+                cert_text.lines().last().unwrap().to_owned() + "\n"
+            ),
             TextError::TrailingText,
         ),
         (
             "an empty line after sig",
-            format!("{GOLDEN_CERT}\n"),
+            format!("{cert_text}\n"),
             TextError::TrailingText,
         ),
     ];
@@ -406,32 +480,35 @@ fn k13_strict_text() {
     }
 
     // the same strictness for a revocation
+    let revocation_text = golden.revocation_text();
+    let id = key_id_text(&golden.revocation.key);
+    let edited = |find: &str, replace: &str| replaced(&revocation_text, find, replace);
     let revocation_cases = [
         (
             "key id in capitals",
-            GOLDEN_REVOCATION.replace("81ebc23c5a9dd613", "81EBC23C5A9DD613"),
+            edited(&id, &id.to_uppercase()),
             TextError::BadKeyId,
         ),
         (
-            "key id of 15 digits",
-            GOLDEN_REVOCATION.replace("81ebc23c5a9dd613", "81ebc23c5a9dd61"),
+            "key id of 95 digits",
+            edited(&id, &id[1..]),
             TextError::BadKeyId,
         ),
         (
             "a certificate is no revocation",
-            GOLDEN_CERT.to_owned(),
+            cert_text.clone(),
             TextError::WrongFormat,
         ),
         (
             "from negative",
-            GOLDEN_REVOCATION.replace("from=1800000000", "from=-1"),
+            edited("from=1800000000", "from=-1"),
             TextError::BadNumber("from"),
         ),
         (
             "keys out of order",
-            GOLDEN_REVOCATION.replace(
-                "key=81ebc23c5a9dd613\nfrom=1800000000\n",
-                "from=1800000000\nkey=81ebc23c5a9dd613\n",
+            edited(
+                &format!("key={id}\nfrom=1800000000\n"),
+                &format!("from=1800000000\nkey={id}\n"),
             ),
             TextError::OutOfOrder {
                 expected: "key",
@@ -440,12 +517,12 @@ fn k13_strict_text() {
         ),
         (
             "missing from",
-            GOLDEN_REVOCATION.replace("from=1800000000\n", ""),
+            edited("from=1800000000\n", ""),
             TextError::MissingKey("from"),
         ),
         (
             "a key the revocation does not have",
-            GOLDEN_REVOCATION.replace("voucher=g2\n", "voucher=g2\nname=x\n"),
+            edited("voucher=g2\n", "voucher=g2\nname=x\n"),
             TextError::UnknownKey,
         ),
     ];
@@ -459,13 +536,15 @@ fn k13_strict_text() {
 /// accepts a text, writing the value back gives that exact text.
 #[test]
 fn k13_every_accepted_text_is_its_own_canonical_spelling() {
+    let golden = Golden::new();
+    let (cert_text, revocation_text) = (golden.cert_text(), golden.revocation_text());
     let mut rng = super::Rng(0x4B31_3300_0000_0001);
     let mut accepted = 0;
     for case in 0..4_000u32 {
         let (source, is_cert) = if case % 2 == 0 {
-            (GOLDEN_CERT, true)
+            (&cert_text, true)
         } else {
-            (GOLDEN_REVOCATION, false)
+            (&revocation_text, false)
         };
         let mut bytes = source.as_bytes().to_vec();
         let pos = rng.below(bytes.len() as u64) as usize;
@@ -541,47 +620,57 @@ fn k14_names_are_printable_ascii_without_edge_spaces() {
 /// The value types have one spelling each: a text is accepted only when writing the value back gives it.
 #[test]
 fn k13_value_types_have_one_spelling() {
-    let key = signer(PAYMENTS).public_key();
-    assert_eq!(PublicKey::from_b64(&key.to_b64()), Ok(key));
-    assert_eq!(key.to_b64().len(), 44);
+    let payments = signer(PAYMENTS);
+    let key = payments.public_key();
+    let text = key_text(key);
+    assert_eq!(key_from_text(&text).as_ref(), Ok(key));
+    assert_eq!(text.len(), 3_504);
     assert_eq!(
-        PublicKey::from_b64(key.to_b64().trim_end_matches('=')),
+        key_from_text(text.trim_end_matches('=')),
         Err(IdError::Base64)
     );
-    assert_eq!(
-        PublicKey::from_b64(&format!(" {}", key.to_b64())),
-        Err(IdError::Base64)
-    );
-    assert_eq!(
-        PublicKey::from_b64(&azlin_proto::b64(&[1u8; 33])),
-        Err(IdError::Length { got: 33 })
-    );
-    assert_eq!(PublicKey::from_b64(""), Err(IdError::Length { got: 0 }));
+    assert_eq!(key_from_text(&format!(" {text}")), Err(IdError::Base64));
+    let no_key = BoundError::WrongLength {
+        what: "SignerPublic",
+        len: 0,
+        want: 2,
+    };
+    assert_eq!(key_from_text(""), Err(IdError::Key(no_key)));
 
-    let sig = signer(MAP).sign("d", b"m").unwrap();
-    assert_eq!(Signature::from_b64(&sig.to_b64()), Ok(sig));
-    assert_eq!(sig.to_b64().len(), 88);
+    let sig = signer(MAP).sign(&CERT_DOMAIN, b"m").unwrap();
+    let text = signature_text(&sig);
+    assert_eq!(signature_from_text(&text), Ok(sig.clone()));
+    assert_eq!(text.len(), 6_356);
     assert_eq!(
-        Signature::from_b64(&azlin_proto::b64(&[1u8; 32])),
-        Err(IdError::Length { got: 32 })
+        signature_from_text(&b64(&[1u8; 64])),
+        Err(IdError::Signature(SetError::Malformed))
     );
+    let longer = [sig.as_bytes(), &[0u8]].concat();
+    assert!(matches!(
+        signature_from_text(&b64(&longer)),
+        Err(IdError::Signature(_))
+    ));
+    assert_eq!(SignatureSet::from_bytes(sig.as_bytes()), Ok(sig));
 
     let id = key.id();
-    assert_eq!(KeyId::from_hex(&id.to_hex()), Ok(id));
-    assert_eq!(id.to_string(), id.to_hex());
+    let text = key_id_text(&id);
+    assert_eq!(text.len(), 96);
+    assert_eq!(key_id_from_text(&text), Ok(id));
     assert_eq!(
-        KeyId::from_hex(&id.to_hex().to_uppercase()),
+        key_id_from_text(&text.to_uppercase()),
         Err(IdError::KeyIdHex)
     );
-    assert_eq!(KeyId::from_hex("abc"), Err(IdError::KeyIdHex));
-    assert_eq!(KeyId::from_hex("zz00000000000000"), Err(IdError::KeyIdHex));
+    assert_eq!(key_id_from_text("abc"), Err(IdError::KeyIdHex));
     assert_eq!(
-        KeyId::from_hex(&format!("{}00", id.to_hex())),
+        key_id_from_text(&format!("zz{}", &text[2..])),
         Err(IdError::KeyIdHex)
     );
-    assert_eq!(KeyId::from_bytes(*id.as_bytes()), id);
-    // the id is the first 8 bytes of SHA-256 of the 32 key bytes (the independent reference says so too)
-    assert_eq!(id.as_bytes()[..], sha256(key.as_bytes())[..8]);
+    assert_eq!(
+        key_id_from_text(&format!("{text}00")),
+        Err(IdError::KeyIdHex)
+    );
+    assert_eq!(SignerId::from_bytes(*id.as_bytes()), id);
+    assert_eq!(SignerPublic::from_bytes(&key.to_bytes()).unwrap().id(), id);
 
     assert!(MapKeyId::new("g1").is_ok());
     assert_eq!(MapKeyId::new("g12").unwrap().as_str(), "g12");

@@ -10,8 +10,8 @@ use azlin_creds::{
 };
 use azlin_keys::Secret;
 use azlin_regbase::{
-    AccountId, Challenge, ClientVersion, DayStart, DeviceId, FamilyId, KeyProof, MemberId,
-    RefusalWord, Signature64, SmallText,
+    sign_key_proof, AccountId, Challenge, ClientVersion, DayStart, DeviceId, FamilyId,
+    HardwareSignature, KeyProof, MemberId, ProofPurpose, RefusalWord, SetError, SmallText,
 };
 
 use crate::support::*;
@@ -36,11 +36,36 @@ fn token() -> FamilyToken {
     )
 }
 
+/// The proof of the fixture's device over a fixed challenge.
 fn key_proof() -> KeyProof {
-    KeyProof {
-        challenge: Challenge::from_bytes([0x0c; 16]),
-        signature: Signature64::from_bytes([0x5a; 64]),
-    }
+    sign_key_proof(
+        ProofPurpose::Refresh,
+        &account(),
+        device().as_bytes(),
+        &Challenge::from_bytes([0x0c; 16]),
+        device_key(),
+        &mut ent(),
+    )
+    .expect("a proof")
+}
+
+/// The proof of the fixture's app principal.
+fn app_proof() -> KeyProof {
+    sign_key_proof(
+        ProofPurpose::AppRefresh,
+        &account(),
+        app().as_bytes(),
+        &Challenge::from_bytes([0x0c; 16]),
+        app_key(),
+        &mut ent(),
+    )
+    .expect("a proof")
+}
+
+/// 64 bytes in the place of a chip's signature. These tests read and write frames; whether it is one
+/// is asked where the row of the device is.
+fn chip_signature() -> HardwareSignature {
+    HardwareSignature::from_bytes([0x5b; 64])
 }
 
 fn request(subject: RefreshSubject, proof: RefreshProof) -> RefreshRequest {
@@ -86,8 +111,15 @@ fn valid_requests() -> Vec<(&'static str, RefreshRequest)> {
             ),
         ),
         (
+            "device_key_and_chip",
+            request(
+                RefreshSubject::Device(device()),
+                RefreshProof::Key(key_proof().with_hardware(chip_signature())),
+            ),
+        ),
+        (
             "app_key",
-            request(RefreshSubject::App(app()), RefreshProof::Key(key_proof())),
+            request(RefreshSubject::App(app()), RefreshProof::Key(app_proof())),
         ),
     ]
 }
@@ -144,18 +176,21 @@ fn s9e_refresh_the_writer_is_the_codecs_canonical_form() {
             "{version}"
         );
     }
-    let key = request(RefreshSubject::App(app()), RefreshProof::Key(key_proof()));
+    let proof = app_proof().with_hardware(chip_signature());
+    let set = proof.signature.as_bytes().to_vec();
+    let key = request(RefreshSubject::App(app()), RefreshProof::Key(proof));
     let map = IntMapBuilder::new()
         .put(1, Value::Bytes(account().as_bytes().to_vec()))
         .put(2, Value::Uint(2))
         .put(3, Value::Bytes(app().as_bytes().to_vec()))
         .put(4, Value::Uint(2))
         .put(7, Value::Bytes(vec![0x0c; 16]))
-        .put(8, Value::Bytes(vec![0x5a; 64]))
+        .put(8, Value::Bytes(set))
         .put(
             9,
             Value::Array(vec![Value::Uint(3), Value::Uint(14), Value::Uint(159)]),
         )
+        .put(10, Value::Bytes(vec![0x5b; 64]))
         .build()
         .expect("a map");
     assert_eq!(
@@ -174,6 +209,66 @@ fn s9e_refresh_an_app_principal_has_no_token() {
         RefreshRequest::decode(&map).err(),
         Some(WireError::Malformed)
     );
+}
+
+/// A request with one signature of two is refused when it is read: with the Ed25519 one alone, and with
+/// the ML-DSA one alone. No part of the node ever sees it.
+#[test]
+fn s9e_refresh_a_document_with_one_signature_of_two_is_refused() {
+    let whole = key_proof().signature;
+    for left in 0..2 {
+        let half = Some(half_of(&whole, left));
+        let bytes = request_map(1, 2, None, None, Some(vec![0x0c; 16]), half);
+        assert_eq!(
+            RefreshRequest::decode(&bytes).err(),
+            Some(WireError::Signature(SetError::Missing)),
+            "only signature {left}"
+        );
+    }
+}
+
+/// The signature of a chip stands beside a key proof. Beside a token there is nothing it could belong
+/// to, and one of another length is none.
+#[test]
+fn s9e_refresh_a_chips_signature_stands_beside_a_key_proof_only() {
+    let base = |proof_kind: u64| {
+        IntMapBuilder::new()
+            .put(1, Value::Bytes(account().as_bytes().to_vec()))
+            .put(2, Value::Uint(1))
+            .put(3, Value::Bytes(device().as_bytes().to_vec()))
+            .put(4, Value::Uint(proof_kind))
+            .put(
+                9,
+                Value::Array(vec![Value::Uint(1), Value::Uint(2), Value::Uint(3)]),
+            )
+    };
+    let decode = |map: IntMapBuilder| {
+        let bytes = encode(&map.build().expect("a map"), &BIG).expect("encodes");
+        RefreshRequest::decode(&bytes).map(|r| r.proof)
+    };
+    let by_key = || {
+        base(2)
+            .put(7, Value::Bytes(vec![0x0c; 16]))
+            .put(8, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
+    };
+    let chip = |len: usize| Value::Bytes(vec![0x5b; len]);
+    match decode(by_key().put(10, chip(64))) {
+        Ok(RefreshProof::Key(proof)) => assert_eq!(proof.hardware, Some(chip_signature())),
+        other => panic!("a key proof with a chip's signature: {other:?}"),
+    }
+    for len in [0, 63, 65] {
+        assert!(
+            decode(by_key().put(10, chip(len))).is_err(),
+            "{len} bytes of a chip"
+        );
+    }
+    let by_token = || {
+        base(1)
+            .put(5, Value::Bytes(vec![0x44; 16]))
+            .put(6, Value::Bytes(vec![0x07; 32]))
+    };
+    assert!(decode(by_token()).is_ok(), "the control");
+    assert!(decode(by_token().put(10, chip(64))).is_err());
 }
 
 /// A request map by hand: the subject kind, the proof kind and whichever of the proof's fields.
@@ -207,7 +302,8 @@ fn s9e_refresh_exactly_one_proof_with_all_its_fields() {
     let fam = || Some(vec![0x44; 16]);
     let sec = || Some(vec![0x07; 32]);
     let chal = || Some(vec![0x0c; 16]);
-    let sig = || Some(vec![0x5a; 64]);
+    let set = key_proof().signature;
+    let sig = || Some(set.as_bytes().to_vec());
     // The controls.
     assert!(RefreshRequest::decode(&request_map(1, 1, fam(), sec(), None, None)).is_ok());
     assert!(RefreshRequest::decode(&request_map(1, 2, None, None, chal(), sig())).is_ok());
@@ -252,6 +348,10 @@ fn s9e_refresh_exactly_one_proof_with_all_its_fields() {
         (
             "a long challenge",
             request_map(1, 2, None, None, Some(vec![0x0c; 17]), sig()),
+        ),
+        (
+            "64 bytes where a signature set belongs",
+            request_map(1, 2, None, None, chal(), Some(vec![0x5a; 64])),
         ),
     ] {
         assert!(
@@ -361,10 +461,13 @@ fn s9e_refresh_a_token_never_prints() {
         RefreshProof::Key(key_proof()),
     );
     let text = format!("{key:?}");
-    assert!(
-        !text.contains(&"5a".repeat(16)),
-        "a whole signature in {text}"
-    );
+    let set = key_proof().signature;
+    for start in [50, 138] {
+        assert!(
+            !text.contains(&to_hex(&set.as_bytes()[start..start + 16])),
+            "a piece of a signature in {text}"
+        );
+    }
     // The answer too.
     let answer = RefreshAnswerWire::granted(vec![1, 2, 3], Some(token()), None, Vec::new());
     let text = format!("{answer:?}");
@@ -470,9 +573,15 @@ fn s9e_refresh_the_credential_in_an_answer_verifies() {
     let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
     let inner = decoded.credential.expect("a credential");
     assert!(Credential::decode(&inner).is_ok());
-    assert!(
-        verify_credential_bytes(&inner, &f.anchors, &placement(), now(ISSUED), &f.rules).is_ok()
-    );
+    assert!(verify_credential_bytes(
+        &inner,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules
+    )
+    .is_ok());
 }
 
 #[test]
@@ -641,7 +750,7 @@ fn request_rows() -> Vec<Row> {
                 "refresh_request",
                 "",
                 &to_hex(&bytes),
-                "token secret 07 x32, family 44 x16, challenge 0c x16, signature 5a x64, client 3.14.159",
+                "token secret 07 x32, family 44 x16, challenge 0c x16, device key 31, app key 32, chip signature 5b x64, client 3.14.159",
                 "ok",
             )
         })

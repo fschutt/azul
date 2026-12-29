@@ -19,7 +19,7 @@ use std::{
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::{json, Value};
 
-use super::set::{Function, FunctionSet, DATABASE_PORT};
+use super::set::{Function, FunctionSet, Runtime, DATABASE_PORT};
 
 /// The name under which a program finds the database.
 pub const DATABASE_HOST: &str = "127.0.0.1";
@@ -90,22 +90,59 @@ pub fn ask(way: &UnixStream, host: &str, port: u16) -> io::Result<Result<UnixStr
     }
 }
 
+/// From when on a sandbox may go to the database of its site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatabaseFrom {
+    /// From its start: PHP connects while it loads, before a call comes.
+    TheStart,
+    /// From its call, when the function uses the database ([`Function::uses_database`]): the program is one that the site brought.
+    TheCall,
+}
+
+/// The function of the one call, and its places.
+struct Granted {
+    name: String,
+    reach: Vec<(String, u16)>,
+    database: bool,
+}
+
 /// Where one sandbox may go. A sandbox serves one call and is ended ([`super::pool`]), so it has the places of one function in its whole life: a
 /// connection that function A opened is never there for function B.
 pub struct Open {
     database: Option<PathBuf>,
+    from: DatabaseFrom,
     reach_socket: Option<PathBuf>,
     /// What the other side is told of who asks, without the place.
     site: String,
     version: u64,
-    /// The function of the one call, and its places. Empty until the call comes: a sandbox that stands by reaches the database only.
-    function: OnceLock<(String, Vec<(String, u16)>)>,
+    /// Empty until the call comes: a sandbox that stands by reaches the database at most.
+    function: OnceLock<Granted>,
 }
 
 impl Open {
     #[must_use]
     pub fn of(set: &FunctionSet) -> Arc<Open> {
-        Arc::new(Open { database: set.relay.as_ref().map(|relay| relay.socket.clone()), reach_socket: set.reach_socket.clone(), site: set.site.clone(), version: set.version, function: OnceLock::new() })
+        let from = match &set.runtime {
+            Runtime::FromTools { .. } => DatabaseFrom::TheStart,
+            Runtime::OfTheSite { .. } => DatabaseFrom::TheCall,
+        };
+        Arc::new(Open { database: set.relay.as_ref().map(|relay| relay.socket.clone()), from, reach_socket: set.reach_socket.clone(), site: set.site.clone(), version: set.version, function: OnceLock::new() })
+    }
+
+    /// The places that the sandbox is told of at its start.
+    #[must_use]
+    pub fn at_the_start(&self) -> Vec<(&'static str, u16)> {
+        match self.from {
+            DatabaseFrom::TheStart if self.database.is_some() => vec![(DATABASE_HOST, DATABASE_PORT)],
+            DatabaseFrom::TheStart | DatabaseFrom::TheCall => Vec::new(),
+        }
+    }
+
+    /// The places that the sandbox is told of with its call, beside the ones from its start.
+    #[must_use]
+    pub fn with_the_call<'a>(&self, function: &'a Function) -> Vec<(&'a str, u16)> {
+        let database = self.from == DatabaseFrom::TheCall && self.database.is_some() && function.uses_database();
+        function.reach.iter().map(|(host, port)| (host.as_str(), *port)).chain(database.then_some((DATABASE_HOST, DATABASE_PORT))).collect()
     }
 
     /// The call of this sandbox is one of `function`: from here on it may go to the places of that function.
@@ -114,20 +151,25 @@ impl Open {
     ///
     /// A sentence when the sandbox had its call already: its connections may still be open, so it gets no second function.
     pub fn for_function(&self, function: &Function) -> Result<(), String> {
-        self.function.set((function.name.clone(), function.reach.clone())).map_err(|_| "this sandbox had its one call already".to_string())
+        self.function.set(Granted { name: function.name.clone(), reach: function.reach.clone(), database: function.uses_database() }).map_err(|_| "this sandbox had its one call already".to_string())
     }
 
     /// Makes the connection, or says why there is none.
     fn connect(&self, host: &str, port: u16, said: &dyn Fn(&str)) -> Result<UnixStream, Word> {
+        let granted = self.function.get();
         if let Some(socket) = self.database.as_deref().filter(|_| host == DATABASE_HOST && port == DATABASE_PORT) {
-            return to(socket);
+            let may = match self.from {
+                DatabaseFrom::TheStart => true,
+                DatabaseFrom::TheCall => granted.is_some_and(|granted| granted.database),
+            };
+            return if may { to(socket) } else { Err(Word::Refused) };
         }
         let hello = {
-            let function = self.function.get().ok_or(Word::Refused)?;
-            if !function.1.iter().any(|(name, at)| name.eq_ignore_ascii_case(host) && *at == port) {
+            let granted = granted.ok_or(Word::Refused)?;
+            if !granted.reach.iter().any(|(name, at)| name.eq_ignore_ascii_case(host) && *at == port) {
                 return Err(Word::Refused);
             }
-            json!({ "site": self.site, "version": self.version, "function": function.0, "host": host.to_ascii_lowercase(), "port": port })
+            json!({ "site": self.site, "version": self.version, "function": granted.name, "host": host.to_ascii_lowercase(), "port": port })
         };
         let stream = to(self.reach_socket.as_deref().ok_or(Word::Refused)?)?;
         let word = |error: io::Error| if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) { Word::TimedOut } else { Word::Refused };

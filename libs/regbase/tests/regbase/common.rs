@@ -1,7 +1,31 @@
-//! Shared helpers of the tests: a seeded generator (xorshift64*, no dependency) and two entropy
-//! sources (a counting one and a failing one).
+//! Shared helpers of the tests: a seeded generator (xorshift64*, no dependency), two entropy
+//! sources (a counting one and a failing one) and the keys the tests sign with.
 
 use azlin_keys::{Entropy, EntropyError};
+use azlin_regbase::{bundle_lens, new_key_suite, DocumentKey, SignerPublic};
+use azul_crypto::sig::SigSet;
+use azul_crypto::Policy;
+
+/// A real signing key, the same one for the same `n`. Nobody else uses it.
+pub fn signing_key(n: u8) -> DocumentKey {
+    DocumentKey::generate(&mut Counting(n)).expect("the counting source never fails")
+}
+
+/// A public key of the right length that is no key: for tests that verify nothing.
+pub fn filler_signer(n: u8) -> SignerPublic {
+    let suite = new_key_suite();
+    let (_, len) = bundle_lens(suite).expect("the suite of new keys has bundles");
+    SignerPublic::new(suite, &vec![n; len]).expect("filler of the right length")
+}
+
+/// The records of a signature set, to take one out or to change one.
+pub fn records(set: &[u8]) -> SigSet {
+    SigSet::from_bytes(set, &Policy::strongest().limits).expect("a signature set")
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// A xorshift64* generator: the same seed gives the same sequence on every machine.
 pub struct Rng(u64);

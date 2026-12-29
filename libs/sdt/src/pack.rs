@@ -28,13 +28,14 @@ use crate::{
     limits::{bytes_text, Limits},
     pack_room::{Room, Taken},
     pack_checks::{check_addresses, check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
-    pack_walk::{check_old_declaration, walk, Excludes},
+    pack_walk::{check_old_declaration, walk, Excludes, Walked},
     partfile::PartFile,
     sdtfile::{self, Build, FileInput, OpenOptions},
     sitefile::{self, Site},
     sitemeta::{Kind, SiteMeta},
+    sitemeta_web::{CodeProgram, MODULE_MOST_BYTES},
     sent::{self, Bytes, Sent},
-    source::{read_plain_file, FileSource},
+    source::{read_plain_file, Content, FileSource},
     statements,
     suite::DIGEST_BYTES,
     templates,
@@ -94,6 +95,9 @@ impl Ledger for FixedLedger {
 
 /// The file of a version that loads the code of its server functions, as a path of the site.
 pub static FUNCTIONS_BOOT: &str = "/_azl/server/azl-boot.php";
+/// The program that a site brings for its server functions, as a path of the site. It lies there in every package, wherever the folder has it: the
+/// proxy gives nobody a file of this folder, and the files around the program may be for everybody.
+pub static FUNCTIONS_MODULE: &str = "/_azl/server/functions.wasm";
 
 /// What is packaged, and how.
 #[derive(Clone, Debug)]
@@ -790,7 +794,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
 ///
 /// # Errors
 ///
-/// As [`pack`], and `sdt-pack-functions` for a site with server functions and without the file that loads them ([`FUNCTIONS_BOOT`]).
+/// As [`pack`], and `sdt-pack-functions` for a site with server functions in PHP and without the file that loads them ([`FUNCTIONS_BOOT`]).
 pub fn pack_with(request: &Request<'_>, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     pack_smaller(request, own, None, ledger, owner, limits, rng)
 }
@@ -855,6 +859,31 @@ fn skipped(meta: &SiteMeta) -> &'static [&'static str] {
     if meta.package.root == "." { &BESIDE } else { &[] }
 }
 
+/// Takes the program of the server functions out of the files of the site: what is left may be given to everybody.
+///
+/// For example, a site with `"code": "files/server/pay.wasm::checkout_begin"` has `/server/pay.wasm` in its folder. In the package the program is
+/// [`FUNCTIONS_MODULE`], and nothing is at `/server/pay.wasm`.
+fn take_program(meta: &SiteMeta, files: &mut Vec<Walked>, limits: &Limits) -> Result<Option<(String, Vec<u8>)>> {
+    let file = match meta.web.program() {
+        None | Some(CodeProgram::Php) => return Ok(None),
+        Some(CodeProgram::Module(file)) => file,
+    };
+    let refuse = |why: String| Err(SdtError::input("sdt-pack-functions", format!("the program of the server functions, {file}, {why}")));
+    let path = file.strip_prefix("files").unwrap_or(file);
+    let Some(at) = files.iter().position(|walked| walked.path == path) else {
+        return refuse("is not in the folder: build it first (cargo build --release --target wasm32-wasip1) and copy it there, or change code".to_string());
+    };
+    if files[at].len > MODULE_MOST_BYTES {
+        return refuse(format!("has {} and the most is {}: build it with --release and strip = true", bytes_text(files[at].len), bytes_text(MODULE_MOST_BYTES)));
+    }
+    let bytes = files.remove(at).content(limits).read()?;
+    // The four letters and the version 1: a component of the newer kind has another number there.
+    if !bytes.starts_with(b"\0asm\x01\0\0\0") {
+        return refuse("is no WebAssembly program that the server can start: build it for the target wasm32-wasip1".to_string());
+    }
+    Ok(Some((FUNCTIONS_MODULE.to_string(), bytes)))
+}
+
 /// [`pack`] with the site file that was read.
 #[allow(clippy::too_many_arguments)]
 fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], optimizer: Option<&dyn Optimizer>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
@@ -864,7 +893,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     let excludes = Excludes::new(&meta.package.exclude)?;
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
-    let found = walk(&root_dir, &excludes, skipped(meta), limits)?;
+    let mut found = walk(&root_dir, &excludes, skipped(meta), limits)?;
     if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED) || meta.routes.address_of(&file.path).starts_with(statements::RESERVED)) {
         return Err(SdtError::input("sdt-pack-statements", format!("{}: the path {} of a site belongs to the proxy: give the folder another name", file.path, statements::RESERVED)));
     }
@@ -872,15 +901,17 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         return Err(SdtError::input("sdt-pack-statements", format!("{} holds the SQL of the statements and stays on this computer: keep it next to sdt.toml, outside of the folder that is packaged, or name it in [package] exclude", file.path)));
     }
     let listed = statements::read_folder(request.folder)?;
-    if let Some((path, _)) = own.iter().find(|(path, _)| !path.starts_with(statements::RESERVED) || *path == statements::ENTRY.trim_start_matches("files")) {
+    if let Some((path, _)) = own.iter().find(|(path, _)| !path.starts_with(statements::RESERVED) || path == FUNCTIONS_MODULE || *path == statements::ENTRY.trim_start_matches("files")) {
         return Err(SdtError::input("sdt-pack-functions", format!("{path} is no path that the packager may add")));
     }
     if let Some(function) = meta.web.functions.iter().find(|function| function.proposed.is_some()) {
         return Err(SdtError::input("sdt-pack-functions", format!("the server function {} is proposed and not confirmed: read its entry in {}, then remove the line \"proposed\", or the whole entry", function.name, sitefile::FILE)));
     }
-    if !meta.web.functions.is_empty() && !own.iter().any(|(path, _)| path == FUNCTIONS_BOOT) {
-        return Err(SdtError::input("sdt-pack-functions", "a site with server functions is packaged with azproxy package, which finds their code"));
+    if meta.web.program() == Some(CodeProgram::Php) && !own.iter().any(|(path, _)| path == FUNCTIONS_BOOT) {
+        return Err(SdtError::input("sdt-pack-functions", "a site with server functions in PHP is packaged with azproxy package, which finds their code"));
     }
+    let program = take_program(meta, &mut found.files, limits)?;
+    let own: Vec<&(String, Vec<u8>)> = own.iter().chain(&program).collect();
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
     let allow = normalized_allow(meta, request.allow);
@@ -976,7 +1007,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     if let Some((path, bytes)) = &changed.script {
         inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
     }
-    for (path, bytes) in own {
+    for (path, bytes) in &own {
         inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
     }
     if let Some(bytes) = &listed {

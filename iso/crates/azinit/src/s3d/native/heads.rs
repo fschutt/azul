@@ -1,0 +1,178 @@
+//! The head of a space: `head_get` and `head_cas`.
+//!
+//! The head says which files a space has. Each new one names the one it was built on, by its number and its hash,
+//! and it counts only when that one is still there. So when two devices change the same space at the same time, one
+//! of them hears `conflict` and builds its change once more on the head of the other.
+
+use azlin_proto::raft::ObjectMeta;
+use azlin_seams::RestoreEpoch;
+use azlin_sync_node::HeadValue;
+use azlin_wire::bad::Bad;
+use azlin_wire::ids::{HeadHash, HeadNumber};
+use azlin_wire::limits::HEAD_MOST;
+use azlin_wire::verbs::{
+    Expected, HeadCas, HeadCasAnswer, HeadGet, HeadGetAnswer, HeadNow, Newest, Seen,
+};
+use bytes::Bytes;
+
+use super::account::Writes;
+use super::answer::Refused;
+use super::between::Body;
+use super::commit::{Fate, Verdict, Version};
+use super::mark::Mark;
+use super::names::Place;
+use super::reply::{whole, Reply};
+use super::session::{Guest, Need};
+use super::store::{Moves, Store, Way};
+use super::uploads::OnlyIf;
+use super::verbs::Inner;
+use crate::s3d::NodeError;
+
+/// How often the metadata was brought back from a copy: never, as long as there is no verb for it.
+const RESTORES: RestoreEpoch = RestoreEpoch::ZERO;
+
+/// The head that is there.
+struct There {
+    number: HeadNumber,
+    hash: HeadHash,
+    /// Its mark, as the metadata group compares it.
+    mark: String,
+    value: Bytes,
+}
+
+fn now(there: &Option<There>) -> (HeadNow, Bytes) {
+    match there {
+        None => (HeadNow::Never, Bytes::new()),
+        Some(there) => {
+            let head = HeadNow::At {
+                number: there.number,
+                hash: there.hash,
+                restores: RESTORES,
+            };
+            (head, there.value.clone())
+        }
+    }
+}
+
+impl<S: Store> Inner<S> {
+    pub(super) async fn head_get(&self, guest: &Guest, ask: HeadGet) -> Result<Reply<S>, Refused> {
+        let entered = self.enter(guest, &ask.space, Need::Read, Moves::Little)?;
+        entered.account.may_read()?;
+        let place = Place::head(&entered.who.account, &ask.space);
+        let there = self.head(&place).await?;
+        let number = there.as_ref().map(|there| there.number);
+        match ask.newest {
+            Newest::Head { number: seen } if number.is_none_or(|number| number < seen) => {
+                // The leader has read it, so no other server has a newer one and `lagging` would be wrong. The
+                // device judges what it means that a head went back.
+                log::error!(target: "azlin::native", "azlin/1: a device has seen a newer head than the one that is here");
+            }
+            Newest::Head { .. } | Newest::Never => {}
+        }
+        let (head, value) = now(&there);
+        let seen = Seen::Leader;
+        Reply::bytes(HeadGetAnswer { head, seen }, value)
+    }
+
+    /// The head of a space, checked against the hash in its row.
+    async fn head(&self, place: &Place) -> Result<Option<There>, Refused> {
+        let row = self.store.row(place).await;
+        let row = row.map_err(|why| Refused::by_store(&why, "looking for a head"))?;
+        match row {
+            None => Ok(None),
+            Some(row) => self.head_of(place, row).await.map(Some),
+        }
+    }
+
+    async fn head_of(&self, place: &Place, row: ObjectMeta) -> Result<There, Refused> {
+        let mark = Mark::parse(&row.etag);
+        let (Some(Mark::Head { number, hash }), true) = (mark, row.size.get() <= HEAD_MOST) else {
+            log::error!(target: "azlin::native", "azlin/1: something is in the place of a head that is none");
+            return Err(Refused::NotReadable);
+        };
+        let value = HeadValue::new(self.small(place, &row).await?);
+        if value.hash() != hash {
+            log::error!(target: "azlin::native", "azlin/1: the bytes of a head do not have the hash of its row");
+            return Err(Refused::NotReadable);
+        }
+        Ok(There {
+            number,
+            hash,
+            mark: row.etag,
+            value: Bytes::copy_from_slice(value.as_bytes()),
+        })
+    }
+
+    pub(super) async fn head_cas(
+        &self,
+        guest: &Guest,
+        ask: HeadCas,
+        body: &mut impl Body,
+    ) -> Result<Reply<S>, Refused> {
+        let entered = self.enter(guest, &ask.space, Need::Write, Moves::Little)?;
+        let quota = entered.account.room(Writes::Index)?;
+        let bytes = whole(body, HEAD_MOST).await?;
+        if bytes.is_empty() {
+            // whoever read it could not tell it from a space without a head
+            return Err(Refused::Bad(Bad::Body));
+        }
+        let place = Place::head(&entered.who.account, &ask.space);
+        let there = self.head(&place).await?;
+        let (number, only_if) = match (ask.expected, &there) {
+            (Expected::Never, None) => (HeadNumber::FIRST, OnlyIf::Nothing),
+            (Expected::Head { number, hash }, Some(there))
+                if there.number == number && there.hash == hash =>
+            {
+                let next = number.next().ok_or(Refused::NotReadable)?;
+                (next, OnlyIf::Mark(there.mark.clone()))
+            }
+            (Expected::Never | Expected::Head { .. }, _) => return Err(other_head(&there)),
+        };
+        let length = bytes.len() as u64;
+        self.fits(&entered.bucket, quota, length).await?;
+        let turn = self.store.turn(&entered.bucket, Way::In).await;
+        let _turn = turn.ok_or(Refused::Busy)?;
+        let value = HeadValue::new(bytes);
+        let mark = Mark::Head {
+            number,
+            hash: value.hash(),
+        };
+        let bytes: Result<Bytes, NodeError> = Ok(Bytes::copy_from_slice(value.as_bytes()));
+        let body = futures::stream::iter([bytes]);
+        let written = self.store.write(&entered.bucket, quota, length, body).await;
+        let written = match written {
+            Ok(written) => written,
+            Err(NodeError::QuotaExceeded) => return Err(self.full(&entered.bucket, quota).await),
+            Err(why) => return Err(Refused::by_store(&why, "writing a head")),
+        };
+        self.store.charge(&entered.bucket, value.as_bytes().len());
+        let version = match self.commit(&written, &place, &mark, &only_if).await {
+            Ok(Verdict::Counts(version)) => version,
+            // another device was faster
+            Ok(Verdict::NotMet) => return Err(other_head(&self.head(&place).await?)),
+            Ok(Verdict::Full) => return Err(self.full(&entered.bucket, quota).await),
+            Ok(Verdict::NoUpload) => return Err(Refused::NotNow),
+            // Nobody knows whether it counted. The client could find out, and this node can do it sooner.
+            Err(_) => match self.settle(&written, &place, &mark).await? {
+                Fate::Counted(version) => version,
+                Fate::Never => return Err(Refused::NotNow),
+            },
+        };
+        let Version { time, .. } = version;
+        Reply::header(HeadCasAnswer {
+            number,
+            hash: value.hash(),
+            restores: RESTORES,
+            time,
+        })
+    }
+}
+
+fn other_head(there: &Option<There>) -> Refused {
+    let (now, value) = now(there);
+    Refused::OtherHead { now, value }
+}
+
+#[cfg(test)]
+#[path = "heads_test.rs"]
+mod tests;

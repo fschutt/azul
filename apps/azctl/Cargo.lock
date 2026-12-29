@@ -546,6 +546,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-run-program",
+ "azlin-space-log",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -730,6 +731,7 @@ name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
+ "azlin-merkle",
  "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
@@ -902,6 +904,13 @@ dependencies = [
  "azlin-storage",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "azlin-merkle"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
 ]
 
 [[package]]

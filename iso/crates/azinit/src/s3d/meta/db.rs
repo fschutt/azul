@@ -1390,6 +1390,8 @@ impl MetaDb {
         let end = prefix_end(prefix);
         let entry = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ListEntry> {
             Ok(ListEntry {
+                // the column that `current` reads for `ObjectMeta`, in the same way
+                version: r.get::<_, i64>(4)? as u64,
                 key: r.get(0)?,
                 size: azlin_proto::units::ByteSize::new(r.get::<_, i64>(1)? as u64),
                 etag: r.get(2)?,
@@ -1404,8 +1406,8 @@ impl MetaDb {
             let room = max - page.entries.len() - page.common_prefixes.len();
             let at = from.clone();
             let mut st = match &end {
-                Some(_) => self.conn.prepare_cached("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?,
-                None => self.conn.prepare_cached("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?,
+                Some(_) => self.conn.prepare_cached("select key, size, etag, created_at, version from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?,
+                None => self.conn.prepare_cached("select key, size, etag, created_at, version from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?,
             };
             let mut rows = match &end {
                 Some(end) => st.query(params![bucket, at, end, room as i64])?,

@@ -124,7 +124,7 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `package`: `root` (the folder inside this one that holds the site, `.` by default), `exclude` (patterns left out), `allow` (paths that look like a secret and stay in).
 - `pages`: `match`, `render` (a time from `1s`, `deploy` or `never`), `on_write`, `runs`, `query` (the names of the query that make a page of their own), and for a pattern the pages that a deploy renders: `paths` (a list) or `from` (`sitemap` or `links`).
 - `prerender` (`auto`, `listed` or `off`) and `prerender_max` (200): which pages a deploy renders before it goes live.
-- `server_functions`: PHP that a page in the browser calls and that runs on the server: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `hook`, `limits`. See [Server functions](#server-functions) below.
+- `server_functions`: functions that a page in the browser calls and that run on the server, in PHP or in a WebAssembly program of the site: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `hook`, `env`, `limits`. See [Server functions](#server-functions) and [Functions in a program of your own](#functions-in-a-program-of-your-own) below.
 - `line`: `tcp`, `udp` and `mail` that a page in the browser asks for. The keys are read, checked and shown for approval; the proxy opens none of them.
 - `access`: `mode` and `require`, the paths that only a signed-in visitor reaches, see [Who may visit](/pages/proxy/docs/access).
 - `routes`: `index` (default `["index.html"]`), `not_found`, `error_403`, `error_500`, `error_503`, `deny` (paths that answer 403), `preview_only`, `static`.
@@ -188,6 +188,71 @@ A price, a payment, a mail with a password: this PHP stays on the server while t
 - A page without PHP calls a function with `POST /_azl/fn/NAME` and a JSON body.
 - `azproxy package` stops when a file for the browser still asks for a secret of the site or uses the kit of a payment company, and names the file and the line.
 - A function in a file that also prints a page cannot be loaded alone: move it into a file of its own.
+
+## Functions in a program of your own
+
+A server function can also be in a WebAssembly program that lies among the files of the site. Every kind of site may have one, and a site of files only needs no `run` for it.
+
+```json
+{
+  "server_functions": [
+    {
+      "name": "checkout.begin",
+      "code": "files/server/pay.wasm::checkout_begin",
+      "who": ["user"],
+      "input": { "cart": "str(40)" },
+      "output": { "order": "str(80)" },
+      "env": { "PAY_KEY": "${secret:PAY_KEY}" }
+    }
+  ]
+}
+```
+
+In Rust the library `azlin-fn` takes the call and gives the answer back:
+
+```rust
+use azlin_fn::{serve, variable, Refused};
+use serde_json::json;
+
+fn main() {
+    serve(|call| match call.function.as_str() {
+        "checkout_begin" => {
+            let Some(cart) = call.input["cart"].as_str().filter(|cart| !cart.is_empty()) else {
+                return Err(Refused("The cart is empty.".to_string()));
+            };
+            let key = variable!(call, "PAY_KEY")?;
+            Ok(json!({ "order": pay::order_number(cart, key) }))
+        }
+        _ => Err(call.no_such_function()),
+    });
+}
+```
+
+```bash
+cargo add azlin-fn --git https://github.com/fschutt/azul
+cargo build --release --target wasm32-wasip1
+cp target/wasm32-wasip1/release/pay.wasm site/server/pay.wasm
+```
+
+With the feature `https` (`cargo add azlin-fn --features https --git https://github.com/fschutt/azul`) the program can ask an HTTPS service, here one with `"reach": ["https://api.pay.example"]`:
+
+```rust
+let (web, url) = (azlin_fn::Https::new(), "https://api.pay.example/v1/orders");
+let mut answer = web.agent(url).post(url).header("Authorization", format!("Bearer {key}")).send_json(&call.input).map_err(|error| web.why(url, &error))?;
+let order: serde_json::Value = answer.body_mut().read_json()?;
+```
+
+The program encrypts the connection itself, so azproxy sees the name of the host and not what is sent. The host needs a hybrid key exchange such as X25519MLKEM768. `Https::new().also_without_hybrid("old.example", "why it has to be")?` also talks to one that has none.
+
+- `code` is the path of the program, starting with `files/` for the folder of the site, then `::` and the name that the program gets as `call.function`. All functions of a site are in one program of at most 16 MiB.
+- `azproxy package` puts the program where no visitor can load it.
+- `env` names the variables and the secrets of this one function, so the function of a webhook does not get the key that pays. Set a secret with `azproxy set --site shop.example.org --secret PAY_KEY --proxy pages < key.txt`. `azproxy status` names each one that is not set, and the functions of the version start when they all are.
+- `azproxy package` names each variable that the program asks for and no function has. A call that needs one ends with an error that names it in the log.
+- `connect("db.example.org", 5432)` opens a connection to a host of `reach`, here `tcp://db.example.org:5432`. A function whose `env` has `DB_HOST`, or another usual name such as `DATABASE_URL`, reaches the database of the site at `127.0.0.1:3306`.
+- A webhook is `call.hook`, with `body` (the raw bytes) and `header("Stripe-Signature")`. It returns a status, a text, `{ "status", "type", "body" }` or `null`.
+- `Refused("The cart is empty.")` is a sentence for the visitor. Any other error is a line of the log, and so is what the program prints.
+- The program finds the files of its version under `/app` and has a `/tmp` of its own for the length of one call.
+- The program of each site has a process, a folder for its compiled code and a memory limit that no other site shares. Compiling it may take 60 seconds. Until it is ready, a call waits as long as its `time` allows.
 
 Coming from `sdt.toml`, the file of earlier versions: `azproxy package` writes an `azproxy.json` that says the same, once, and leaves `sdt.toml` where it is. Comments are not taken over. From then on only `azproxy.json` is read. These names changed; every other table is an object of the same name:
 

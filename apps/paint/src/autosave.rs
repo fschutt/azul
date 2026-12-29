@@ -282,7 +282,15 @@ impl PaintState {
                     }
                 }
             }
-            _ => Vec::new(),
+            // a picture that stays takes room and is not used any more
+            FileOutcome::Deleted { key: file, result } => {
+                if let Err(e) = result {
+                    eprintln!("[azpaint] {file}: {e}");
+                }
+                Vec::new()
+            }
+            // the autosave sends no job with these answers
+            FileOutcome::Changed { .. } | FileOutcome::GotAll { .. } => Vec::new(),
         }
     }
 

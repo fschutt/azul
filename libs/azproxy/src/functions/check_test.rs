@@ -21,6 +21,7 @@ pub(crate) fn function(name: &str, input: &[(&str, &str)], output: &[(&str, &str
         reach: Vec::new(),
         hook: None,
         proposed: None,
+        env: Vec::new(),
         limits: FunctionLimits::default(),
     }
 }

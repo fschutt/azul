@@ -12,7 +12,9 @@
 //! ([`verify_signed`] asks the keycert [`Directory`], N11). The same [`sign`] serves the payments service and AzCtl's
 //! `account invite` (the `invite` signup policy signs with the payments key from the Keychain, 2.4).
 
-use azlin_keycert::{Directory, KeyId, KeyRefusal, KeySigner, Role, Signature, Vouched};
+use azlin_keycert::{
+    Directory, Domain, KeyRefusal, KeySigner, Role, SignatureSet, SignerId, Vouched,
+};
 use azlin_proto::units::{AnyClock, ByteSize, UnixSecs};
 
 use crate::draft::{DraftError, EntitlementDraft};
@@ -21,7 +23,7 @@ use crate::ids::{AccountId, Day};
 /// The domain of an entitlement's signature (planning/architecture.md 2.5), registered in azlin-contract's `signed.rs`.
 ///
 /// Caller: [`sign`] and [`verify_signed`] in this crate.
-pub const ENTITLEMENT_DOMAIN: &str = "azlin-entitlement-v2";
+pub const ENTITLEMENT_DOMAIN: Domain = Domain::new("azlin-entitlement-v2");
 
 /// The most bytes of a signed entitlement's canonical bytes: the provisional layout is under 1.3 KiB at the bounds of
 /// [`Features`](crate::Features) and [`Regions`](crate::Regions).
@@ -173,9 +175,9 @@ pub struct SignedEntitlement {
     /// The canonical bytes that were signed (without the domain).
     pub bytes: Vec<u8>,
     /// The payments key that signed.
-    pub key: KeyId,
-    /// The signature over `domain || 0x00 || bytes`.
-    pub sig: Signature,
+    pub key: SignerId,
+    /// The signatures over `domain || 0x00 || bytes`, one of each algorithm of the key.
+    pub sig: SignatureSet,
 }
 
 impl std::fmt::Debug for SignedEntitlement {
@@ -192,7 +194,8 @@ impl std::fmt::Debug for SignedEntitlement {
 }
 
 /// Signs `draft` with the payments key: its canonical bytes ([`Canon`]) under the domain [`ENTITLEMENT_DOMAIN`]
-/// (the signer frames it, COMMON-W1R R4).
+/// (the signer frames it, COMMON-W1R R4). Signed twice, a draft has the same bytes and two different signatures
+/// (the post-quantum one is randomised): what says that two entitlements are the same one is the bytes.
 ///
 /// # Errors
 ///
@@ -209,7 +212,7 @@ pub fn sign(
     if ByteSize::of_len(bytes.len()) > MAX_SIGNED {
         return Err(SignError::TooLarge);
     }
-    let sig = signer.sign(ENTITLEMENT_DOMAIN, &bytes)?;
+    let sig = signer.sign(&ENTITLEMENT_DOMAIN, &bytes)?;
     Ok(SignedEntitlement {
         account: draft.account,
         version: draft.version,
@@ -240,7 +243,7 @@ pub fn verify_signed(
         Role::Payments,
         &entitlement.key,
         at,
-        ENTITLEMENT_DOMAIN,
+        &ENTITLEMENT_DOMAIN,
         &entitlement.bytes,
         &entitlement.sig,
     )

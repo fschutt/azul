@@ -1,0 +1,696 @@
+//! From a head and the bytes that it points to, to an entry that the program can use.
+//!
+//! [`check()`] is the only way to a [`Checked`]. Whoever has one knows that the entry stands in the log of this space under the number of
+//! the head, that the device named in it has signed it with both keys, and that this device was allowed to write there.
+//!
+//! What it decides, in this order:
+//!
+//! | what is wrong | the answer |
+//! |---|---|
+//! | the entry cannot be fetched, opened or read, or is of a newer program | [`Unknown`] |
+//! | the hash, the number or the restore epoch of the head is not that of the entry | [`Refusal::Contradiction`] |
+//! | it belongs to another space | [`Refusal::OtherSpace`] |
+//! | the head stands in a restore epoch that nobody announced, or in one before the last restore | [`Refusal::NotAnnounced`], [`Refusal::BeforeTheRestore`] |
+//! | it brings two entries together on a storage that lets nobody write at the same time | [`Refusal::MergedHere`] |
+//! | its number leaves a gap and nothing was restored | [`Refusal::Numbers`] |
+//! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
+//! | its author may not write, or could not any more when the space got its new key | [`Refusal::NoRight`], [`Refusal::NoRightAtTheNewKey`] |
+//! | it names a place at which the new key was there, and is sealed with the old one | [`Refusal::OldKey`] |
+//! | one of its two signatures is missing or wrong | [`Refusal::Signatures`], [`Refusal::BadSignature`] |
+//! | who wrote it cannot be found out now | [`Unknown`] |
+
+use core::cmp::Ordering;
+
+use azlin_known::{Read, Why};
+use azlin_regbase::{document_verifier, SetError, SignerPublic};
+use azlin_seams::{
+    ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError,
+};
+
+use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
+use crate::codec::{self, RawEntry};
+use crate::entry::{hash_of, signed_input};
+use crate::names::{EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+use crate::space::{KeyChange, Place, Space, Writer};
+
+/// An entry that was checked. Only this crate makes one.
+///
+/// ```compile_fail,E0451
+/// // Nobody can write one down and skip the check.
+/// fn by_hand(entry: azlin_space_log::EntryRef, body: azlin_space_log::Body) -> azlin_space_log::Checked {
+///     azlin_space_log::Checked { entry, body }
+/// }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    entry: EntryRef,
+    body: Body,
+}
+
+impl Checked {
+    /// Which entry it is and where it lies.
+    #[must_use]
+    pub const fn entry(&self) -> &EntryRef {
+        &self.entry
+    }
+
+    /// What it says.
+    #[must_use]
+    pub const fn body(&self) -> &Body {
+        &self.body
+    }
+
+    /// The files of the space with this entry.
+    #[must_use]
+    pub const fn root(&self) -> &FilesRoot {
+        &self.body.root
+    }
+
+    /// Whether this is a checkpoint that has the entry in its list, or begins its list at it.
+    #[must_use]
+    pub fn lists(&self, point: &LogPoint) -> bool {
+        match &self.body.kind {
+            Kind::Checkpoint { start, listed, .. } => {
+                start.point == *point || listed.contains(&point.hash)
+            }
+            Kind::Change(_) | Kind::Compaction { .. } => false,
+        }
+    }
+}
+
+/// The entry of a head that was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The head stands under the number of its entry, as after every write.
+    Newest(Checked),
+    /// The storage was set back to a copy, and the restore was announced with the signature that counts. The head points to an entry from
+    /// before, under a new and higher number. What only this device has is not in there; it stays on the device and is offered again.
+    ///
+    /// The announcement says that the space was set back, and not to which entry. That it is this one is the word of the server.
+    Restored {
+        /// The entry that was the newest one in the copy, or an older one.
+        entry: Checked,
+        /// The number under which the head stands now. The next entry gets the one after it.
+        number: EntryNumber,
+        /// The restore epoch of the announcement.
+        epoch: RestoreEpoch,
+    },
+}
+
+/// What an entry takes from the head on which it is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Next {
+    /// Its number.
+    pub number: EntryNumber,
+    /// What was before it.
+    pub before: Before,
+    /// Its restore epoch.
+    pub restore_epoch: RestoreEpoch,
+}
+
+impl Taken {
+    /// The entry.
+    #[must_use]
+    pub const fn entry(&self) -> &Checked {
+        match self {
+            Taken::Newest(entry) | Taken::Restored { entry, .. } => entry,
+        }
+    }
+
+    /// What an entry says that is made on top of this head; `None` after the largest number.
+    #[must_use]
+    pub fn next(&self) -> Option<Next> {
+        let (number, restore_epoch) = match self {
+            Taken::Newest(entry) => (entry.entry.number(), entry.body.restore_epoch),
+            Taken::Restored { number, epoch, .. } => (*number, *epoch),
+        };
+        Some(Next {
+            number: number.next()?,
+            before: Before::After(self.entry().entry),
+            restore_epoch,
+        })
+    }
+}
+
+impl Next {
+    /// What an entry says that brings two entries together, in a place where two can stand side by side; `None` after the largest number.
+    #[must_use]
+    pub fn after_both(a: &Checked, b: &Checked) -> Option<Next> {
+        Some(Next {
+            number: a.entry.number().max(b.entry.number()).next()?,
+            before: Before::merged(a.entry, b.entry),
+            restore_epoch: a.body.restore_epoch.max(b.body.restore_epoch),
+        })
+    }
+}
+
+/// Why a head or an entry is not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotTaken {
+    /// It is wrong. Nothing on the device is changed, and the person gets to know why.
+    #[error("{0}")]
+    Refused(#[from] Refusal),
+    /// It could not be judged now. This never means that there is nothing new.
+    #[error("{0}")]
+    NotKnown(#[from] Unknown),
+}
+
+/// What is wrong with a head or an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// The head says one thing and the entry another. Neither of the two is right.
+    #[error("the storage and the signed entry do not agree: {0}")]
+    Contradiction(#[from] Contradiction),
+    /// The entry was made for another space.
+    #[error("the entry belongs to another space ({entry}, and not {asked})")]
+    OtherSpace {
+        /// The space that was asked for.
+        asked: SpaceId,
+        /// The space of the entry.
+        entry: SpaceId,
+    },
+    /// A restore that nobody with the right to it has announced to this device.
+    #[error("the storage says that it was set back to a copy (restore {epoch}), and there is no signed announcement of it")]
+    NotAnnounced {
+        /// The restore epoch.
+        epoch: RestoreEpoch,
+    },
+    /// The head is one from before a restore that was announced.
+    #[error("the storage was set back to a copy (restore {announced}), and it shows a state from before that")]
+    BeforeTheRestore {
+        /// The restore epoch of the head.
+        head: RestoreEpoch,
+        /// The epoch of the newest announcement.
+        announced: RestoreEpoch,
+    },
+    /// It brings two entries together, and on this storage no two can stand side by side.
+    #[error("the entry brings two states together, and on this storage there is only ever one")]
+    MergedHere,
+    /// Between two entries numbers are left out although nothing was restored, or none although something was.
+    #[error("entry {number} says that it follows entry {before}, and the numbers do not fit")]
+    Numbers {
+        /// The number of the entry before; 0 when there is none.
+        before: u64,
+        /// The number of the entry.
+        number: EntryNumber,
+    },
+    /// The signed member list of the space names a newer entry than the head. This happens for a moment when the list was read after the
+    /// head. Whoever reads the head again gets the newer one, or knows that the server holds something back.
+    #[error(
+        "the storage shows entry {shown}, and the member list of the space names entry {named}"
+    )]
+    Behind {
+        /// The number of the entry that was shown.
+        shown: EntryNumber,
+        /// The number that the member list names.
+        named: EntryNumber,
+    },
+    /// The signed member list of the space names another entry with this number.
+    #[error("the storage shows another entry {number} than the one that the member list of the space names")]
+    OtherHistory {
+        /// The number.
+        number: EntryNumber,
+    },
+    /// The author may not write in this space.
+    #[error("the entry was made by somebody who may not write in this space (member {member}, device {device}, looked up at {at})")]
+    NoRight {
+        /// The member that the entry names.
+        member: MemberId,
+        /// The device that the entry names.
+        device: DeviceId,
+        /// The position that the entry names.
+        at: Position,
+    },
+    /// The author could write at the position that the entry names, and not any more when the space got its new key.
+    #[error("the entry was made by somebody who could not write in this space any more when it got its key {key} (member {member}, device {device})")]
+    NoRightAtTheNewKey {
+        /// The member that the entry names.
+        member: MemberId,
+        /// The device that the entry names.
+        device: DeviceId,
+        /// The number of the new key.
+        key: Epoch,
+    },
+    /// At the position that the entry names the space had a newer key already.
+    #[error("the entry is sealed with key {used}, and its author had read that the space has key {needed}")]
+    OldKey {
+        /// The key epoch of the entry.
+        used: Epoch,
+        /// The key epoch at its position.
+        needed: Epoch,
+    },
+    /// The signatures are not complete: one of two is missing, or they are none that an entry may have.
+    #[error("the signatures of the entry are not complete: {0}")]
+    Signatures(SetError),
+    /// A signature does not fit the entry.
+    #[error("a signature of the entry is wrong: {0}")]
+    BadSignature(VerifyError),
+    /// An entry names an earlier position than the one before it.
+    #[error("entry {number} was looked up at an earlier place ({named}) than the entry before it ({before})")]
+    PositionFell {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// Its position.
+        named: Position,
+        /// The position of the entry before it.
+        before: Position,
+    },
+    /// An entry is sealed with an older key than the one before it.
+    #[error("entry {number} is sealed with key {used}, and the entry before it with key {before}")]
+    KeyEpochFell {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// Its key epoch.
+        used: Epoch,
+        /// The key epoch of the entry before it.
+        before: Epoch,
+    },
+    /// A guest names an earlier place in the team log of his own account than an entry of the same account before it.
+    #[error("entry {number} was looked up at place {named} of the log of its guest's account, and an entry before it at place {before}")]
+    GuestFell {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The place that it names.
+        named: ChainSeq,
+        /// The place that the entry before it names.
+        before: ChainSeq,
+    },
+    /// An entry stands in an earlier restore epoch than the one before it.
+    #[error(
+        "entry {number} stands before restore {before}, and the entry before it stands after it"
+    )]
+    RestoreEpochFell {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The restore epoch of the entry before it.
+        before: RestoreEpoch,
+    },
+}
+
+/// What a head, or the entry after it, says about an entry, and what the entry says itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Contradiction {
+    /// Two numbers: an old entry under a new number, for example.
+    #[error("the storage says number {head}, and the entry says {entry}")]
+    Number {
+        /// The number of the head.
+        head: EntryNumber,
+        /// The number in the entry.
+        entry: EntryNumber,
+    },
+    /// Two hashes: the storage gave other bytes than the ones that the head means.
+    #[error("the storage says hash {head}, and the entry has {entry}")]
+    Hash {
+        /// The hash in the head.
+        head: Hash48,
+        /// The hash of the bytes.
+        entry: Hash48,
+    },
+    /// Two restore epochs.
+    #[error("the storage says restore {head}, and the entry says {entry}")]
+    RestoreEpoch {
+        /// The restore epoch of the head.
+        head: RestoreEpoch,
+        /// The restore epoch in the entry.
+        entry: RestoreEpoch,
+    },
+}
+
+/// Why something could not be judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unknown {
+    /// The value of the head is not one that this program can read.
+    #[error("the head of the space cannot be read")]
+    HeadValue,
+    /// The storage has no object with the name that the head, or a later entry, gives.
+    #[error("the storage does not have the entry that it names")]
+    Missing,
+    /// The entry could not be fetched or opened.
+    #[error("the entry was not read: {0}")]
+    NotRead(Why),
+    /// The bytes have not the form of an entry.
+    #[error("the entry cannot be read")]
+    Unreadable,
+    /// The entry can be read and makes no sense.
+    #[error("the entry cannot be read: {0}")]
+    Flaw(#[from] Flaw),
+    /// A newer version of the program made it.
+    #[error("a newer version of this program made the entry (form {form})")]
+    Newer {
+        /// The number of the form.
+        form: u64,
+    },
+    /// The signed lists do not know the member, the device or the key that the entry names.
+    #[error("nobody in this space knows who made the entry (member {member}, device {device})")]
+    Author {
+        /// The member that the entry names.
+        member: MemberId,
+        /// The device that the entry names.
+        device: DeviceId,
+    },
+    /// Who may write in the space cannot be found out now.
+    #[error("who may write in this space is not known now: {0}")]
+    Members(Why),
+    /// The note about the last entry that this device took cannot be read.
+    #[error("the note about the last entry of this space cannot be read")]
+    Note,
+    /// The last entry that this device took lies more than [`crate::walk::MOST_OPENED`] entries back.
+    #[error("the last entry that this device took lies too far back")]
+    TooFar,
+}
+
+/// Checks a head and the entry that it points to.
+///
+/// `opened` is what the program got for [`ShownHead::entry`]: it fetched the object and opened its seal with the key of the space, and says
+/// so when one of the two did not work. Nothing about the bytes is believed.
+///
+/// # Errors
+///
+/// [`NotTaken::Refused`] for a head or an entry that is wrong, [`NotTaken::NotKnown`] when that cannot be said now.
+pub fn check(opened: Read<&[u8]>, space: &Space<'_>, head: &ShownHead) -> Result<Taken, NotTaken> {
+    let raw = read(opened, space, &head.entry)?;
+    let stands = compare(head, &raw.body, space)?;
+    let changes = key_changes(space)?;
+    if let (Stands::AtItsEntry, Place::OneAfterTheOther) = (stands, space.place) {
+        not_behind(changes, raw.body.number)?;
+    }
+    let entry = judge(raw, space, changes, &head.entry, Shown::Alone)?;
+    Ok(match stands {
+        Stands::AtItsEntry => Taken::Newest(entry),
+        Stands::SetBack => Taken::Restored {
+            entry,
+            number: head.number,
+            epoch: head.restore_epoch,
+        },
+    })
+}
+
+/// Checks an entry that a later, checked entry names.
+pub(crate) fn check_named(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+) -> Result<Checked, NotTaken> {
+    let raw = read(opened, space, entry)?;
+    judge(raw, space, key_changes(space)?, entry, Shown::ByALaterOne)
+}
+
+/// Reads the bytes and compares them with what was asked for.
+fn read(opened: Read<&[u8]>, space: &Space<'_>, asked: &EntryRef) -> Result<RawEntry, NotTaken> {
+    let bytes = match opened {
+        Read::Known(bytes) => bytes,
+        Read::NotThere => return Err(Unknown::Missing.into()),
+        Read::NotKnown(why) => return Err(Unknown::NotRead(why).into()),
+    };
+    let hash = hash_of(bytes);
+    if hash != asked.hash() {
+        return Err(contradiction(Contradiction::Hash {
+            head: asked.hash(),
+            entry: hash,
+        }));
+    }
+    let raw = codec::read_entry(bytes)?;
+    if raw.body.space != space.id {
+        return Err(Refusal::OtherSpace {
+            asked: space.id,
+            entry: raw.body.space,
+        }
+        .into());
+    }
+    if raw.body.number != asked.number() {
+        return Err(contradiction(Contradiction::Number {
+            head: asked.number(),
+            entry: raw.body.number,
+        }));
+    }
+    Ok(raw)
+}
+
+fn contradiction(what: Contradiction) -> NotTaken {
+    Refusal::Contradiction(what).into()
+}
+
+/// How a head stands to its entry.
+#[derive(Clone, Copy)]
+enum Stands {
+    AtItsEntry,
+    SetBack,
+}
+
+/// The number and the restore epoch of a head against those of its entry.
+///
+/// Only a restore puts a head with a new number onto an old entry, so the two differ together or not at all.
+fn compare(head: &ShownHead, body: &Body, space: &Space<'_>) -> Result<Stands, Refusal> {
+    let numbers = Contradiction::Number {
+        head: head.number,
+        entry: body.number,
+    };
+    let epochs = Contradiction::RestoreEpoch {
+        head: head.restore_epoch,
+        entry: body.restore_epoch,
+    };
+    let number = head.number.cmp(&body.number);
+    let epoch = head.restore_epoch.cmp(&body.restore_epoch);
+    let stands = match (number, epoch) {
+        (Ordering::Equal, Ordering::Equal) => Stands::AtItsEntry,
+        (Ordering::Greater, Ordering::Greater) => Stands::SetBack,
+        (_, Ordering::Equal) | (Ordering::Less, Ordering::Greater) => return Err(numbers.into()),
+        (Ordering::Equal, _) | (_, Ordering::Less) => return Err(epochs.into()),
+    };
+    let announced = space.newest_restore();
+    match head.restore_epoch.cmp(&announced) {
+        Ordering::Equal => Ok(stands),
+        Ordering::Greater => Err(Refusal::NotAnnounced {
+            epoch: head.restore_epoch,
+        }),
+        Ordering::Less => Err(Refusal::BeforeTheRestore {
+            head: head.restore_epoch,
+            announced,
+        }),
+    }
+}
+
+fn key_changes<'a>(space: &Space<'a>) -> Result<&'a [KeyChange], Unknown> {
+    match space.members.key_changes() {
+        Read::Known(changes) => Ok(changes),
+        Read::NotThere => Err(Unknown::Members(Why::NoAnswer)),
+        Read::NotKnown(why) => Err(Unknown::Members(why)),
+    }
+}
+
+/// A new key names an entry that was in the log. So there is no head with a lower number any more.
+fn not_behind(changes: &[KeyChange], shown: EntryNumber) -> Result<(), Refusal> {
+    for change in changes {
+        match change.after {
+            UpTo::Entry(named) if shown < named.number => {
+                return Err(Refusal::Behind {
+                    shown,
+                    named: named.number,
+                });
+            }
+            UpTo::Entry(_) | UpTo::Nothing => {}
+        }
+    }
+    Ok(())
+}
+
+/// Who says that an entry belongs to the log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// Only the head, which anybody can write.
+    Alone,
+    /// An entry after it that was checked, or this device itself, which took it earlier.
+    ByALaterOne,
+    /// This device took it earlier, and the storage does not have it in its history.
+    InNoHistory,
+}
+
+/// What decides whether an entry counts, without the rest of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Claim<'a> {
+    pub(crate) point: LogPoint,
+    pub(crate) author: &'a Author,
+    pub(crate) position: Position,
+}
+
+fn judge(
+    raw: RawEntry,
+    space: &Space<'_>,
+    changes: &[KeyChange],
+    entry: &EntryRef,
+    shown: Shown,
+) -> Result<Checked, NotTaken> {
+    let RawEntry {
+        body,
+        text,
+        signatures,
+    } = raw;
+    place_of_the_entry(&body, space)?;
+    let claim = Claim {
+        point: entry.point,
+        author: &body.author,
+        position: body.position,
+    };
+    let key = may_write(space, changes, &claim, shown)?;
+    for change in changes {
+        let had_read_it = body.position.space_chain >= change.at.space_chain;
+        if had_read_it && body.key_epoch < change.epoch {
+            return Err(Refusal::OldKey {
+                used: body.key_epoch,
+                needed: change.epoch,
+            }
+            .into());
+        }
+    }
+    key.check(&document_verifier(), &signed_input(&text), &signatures)
+        .map_err(Refusal::BadSignature)?;
+    Ok(Checked {
+        entry: *entry,
+        body,
+    })
+}
+
+/// What an entry says about the ones before it, as far as it can be seen from the entry alone.
+fn place_of_the_entry(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
+    if let (Before::Merged(..), Place::OneAfterTheOther) = (&body.before, space.place) {
+        return Err(Refusal::MergedHere);
+    }
+    if !body.leaves_a_gap() {
+        return Ok(());
+    }
+    if body.restore_epoch == RestoreEpoch::ZERO {
+        return Err(Refusal::Numbers {
+            before: body.before.highest(),
+            number: body.number,
+        });
+    }
+    // An older restore needs no announcement of its own: the newest one has a higher number, and nobody announces the second before the
+    // first.
+    if body.restore_epoch > space.newest_restore() {
+        return Err(Refusal::NotAnnounced {
+            epoch: body.restore_epoch,
+        });
+    }
+    Ok(())
+}
+
+/// Whether the author of an entry could write there, and the key of its device.
+///
+/// The author is looked up at the position that the entry names. That position is a claim. Somebody who has left can name an old one, so
+/// an entry after a new key is looked up a second time, at the position of that key.
+pub(crate) fn may_write(
+    space: &Space<'_>,
+    changes: &[KeyChange],
+    claim: &Claim<'_>,
+    shown: Shown,
+) -> Result<SignerPublic, NotTaken> {
+    let Author { member, device, .. } = *claim.author;
+    let Some(key) = writer(space, claim.author, &claim.position)? else {
+        return Err(Refusal::NoRight {
+            member,
+            device,
+            at: claim.position,
+        }
+        .into());
+    };
+    for change in changes {
+        let counts_only_with_a_right = comes_after(change, claim.point, space.place, shown)?;
+        if !counts_only_with_a_right || claim.position.reaches(&change.at) {
+            continue;
+        }
+        let at = claim.position.later_of(change.at);
+        if writer(space, claim.author, &at)?.is_none() {
+            return Err(Refusal::NoRightAtTheNewKey {
+                member,
+                device,
+                key: change.epoch,
+            }
+            .into());
+        }
+    }
+    Ok(key)
+}
+
+/// The key of an author who may write at this position; `None` for one who may not.
+fn writer(
+    space: &Space<'_>,
+    author: &Author,
+    at: &Position,
+) -> Result<Option<SignerPublic>, Unknown> {
+    let nobody = Unknown::Author {
+        member: author.member,
+        device: author.device,
+    };
+    match space.members.writer(author, at) {
+        Read::Known(Writer::May(key)) if key.id() == author.signer => Ok(Some(key)),
+        Read::Known(Writer::May(_)) | Read::NotThere => Err(nobody),
+        Read::Known(Writer::MayNot) => Ok(None),
+        Read::NotKnown(why) => Err(Unknown::Members(why)),
+    }
+}
+
+/// Whether an entry comes after the one that a new key names.
+///
+/// On a storage that takes one entry after the other the number says it. Where entries can stand side by side it does not: an entry that
+/// comes alone, with a low number, may be old or may have been made yesterday by somebody who left. So there it counts as a later one,
+/// except when a checked entry names it.
+fn comes_after(
+    change: &KeyChange,
+    point: LogPoint,
+    place: Place,
+    shown: Shown,
+) -> Result<bool, Refusal> {
+    let named = match change.after {
+        UpTo::Nothing => return Ok(true),
+        UpTo::Entry(named) => named,
+    };
+    if point == named {
+        return Ok(false);
+    }
+    if shown == Shown::InNoHistory {
+        return Ok(true);
+    }
+    match (point.number.cmp(&named.number), place) {
+        (Ordering::Greater, _) => Ok(true),
+        (Ordering::Equal, Place::OneAfterTheOther) => Err(Refusal::OtherHistory {
+            number: point.number,
+        }),
+        (Ordering::Less, Place::OneAfterTheOther) => Ok(false),
+        (Ordering::Less | Ordering::Equal, Place::AtTheSameTime) => Ok(shown == Shown::Alone),
+    }
+}
+
+/// Whether an entry that this device took earlier still counts with what is known today.
+pub(crate) fn still_counts(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
+    let changes = key_changes(space)?;
+    may_write(space, changes, claim, Shown::ByALaterOne).map(|_| ())
+}
+
+/// The same for an entry that is not in the history of the storage: its author needs the right at each new key, whatever its number says.
+pub(crate) fn counts_in_no_history(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
+    let changes = key_changes(space)?;
+    may_write(space, changes, claim, Shown::InNoHistory).map(|_| ())
+}
+
+/// Reads an entry that this device took earlier, without the question who wrote it.
+pub(crate) fn read_ours(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+) -> Result<Body, NotTaken> {
+    read(opened, space, entry).map(|raw| raw.body)
+}
+
+/// Whether the signed member list says that a history is the true one: a new key names an entry of it with this number or a higher one.
+/// Then an entry with this number that is not in that history is a false one, whoever wrote it.
+pub(crate) fn history_is_named(
+    space: &Space<'_>,
+    number: EntryNumber,
+    has: impl Fn(&LogPoint) -> bool,
+) -> Result<bool, Unknown> {
+    let named = |change: &KeyChange| match change.after {
+        UpTo::Entry(named) => named.number >= number && has(&named),
+        UpTo::Nothing => false,
+    };
+    Ok(key_changes(space)?.iter().any(named))
+}

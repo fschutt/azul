@@ -71,6 +71,8 @@ fn a_file_that_is_not_what_is_written_is_a_config_failure_and_does_not_stop_the_
         std::fs::write(home.folder_file("bad.test"), text).unwrap();
         assert_eq!(read(&home, "bad.test").unwrap_err().exit, 78, "{text:?}");
         assert_eq!(of_folder(&home, &site).unwrap().len(), 1, "{text:?}");
+        let found = remembered(&home).unwrap();
+        assert!(found.sites.len() == 1 && found.more == 0 && found.unread.len() == 1 && found.unread[0].contains("bad.test"), "{text:?}: {found:?}");
     }
 }
 

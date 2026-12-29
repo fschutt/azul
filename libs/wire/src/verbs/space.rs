@@ -1,14 +1,18 @@
-//! The head of a space, the one value that says which files it has now: `head_get`, `head_cas`.
+//! The head of a space, the one value that says which files it has now, and how long the old ones stay: `head_get`, `head_cas`, `head_history`,
+//! `restore_as_of`, `retention_set`.
 
 use azlin_contract::native::Verb;
-use azlin_regbase::{LeaderTime, SpaceId};
+use azlin_regbase::{DeviceId, Domain, LeaderTime, SpaceId};
 use azlin_seams::{Epoch, RestoreEpoch};
 
 use crate::{
     body::BodyLength,
+    head::Header,
     ids::{HeadHash, HeadNumber},
-    limits::HEAD_MOST,
+    limits::{HEADS_MOST, HEAD_MOST},
     question::{Answer, Ask},
+    values::{HeadBytes, HeadCount, List, Setting, Signatures},
+    verbs::data::Rest,
 };
 
 // ---- head_get ----
@@ -125,3 +129,180 @@ impl Ask for HeadCas {
 }
 
 impl Answer for HeadCasAnswer {}
+
+// ---- head_history ----
+
+header! {
+    /// Asks for the older heads of a space. Whoever lost the answer to his `head_cas` looks here whether it happened.
+    HeadHistory {
+        1 must space: SpaceId,
+        /// The first one that he wants. When the node has deleted it already, the answer begins with the oldest that is there.
+        2 must from: HeadNumber,
+        3 must most: HeadCount,
+    }
+}
+
+choice! {
+    /// Which heads of the space a node still has. So nobody takes "deleted" for "never was".
+    #[derive(Copy)]
+    KeptHeads {
+        /// Nobody has written one yet.
+        1 Never,
+        2 From { oldest: HeadNumber, newest: HeadNumber },
+    }
+}
+
+header! {
+    /// The body is a [`Heads`].
+    HeadHistoryAnswer {
+        1 must kept: KeptHeads,
+        2 must rest: Rest,
+    }
+}
+
+choice! {
+    /// Who wrote a head.
+    #[derive(Copy)]
+    Writer {
+        1 Device { device: DeviceId },
+        /// The operator, with a restore.
+        2 Operator,
+    }
+}
+
+header! {
+    /// One head as it was.
+    PastHead {
+        1 must number: HeadNumber,
+        2 must time: LeaderTime,
+        3 must writer: Writer,
+        4 must restores: RestoreEpoch,
+        /// Until when a lock keeps it.
+        5 must locked: Setting<LeaderTime>,
+        /// The head whose value a restore brought back.
+        6 must restored: Setting<HeadNumber>,
+        7 must value: HeadBytes,
+    }
+}
+
+header! {
+    /// The body of the answer to `head_history`: heads in the order of their numbers. A number that is missing between two others was deleted.
+    Heads {
+        1 must heads: List<PastHead, 0, HEADS_MOST>,
+    }
+}
+
+impl Ask for HeadHistory {
+    const VERB: Verb = Verb::HeadHistory;
+    type Answer = HeadHistoryAnswer;
+}
+
+impl Answer for HeadHistoryAnswer {
+    fn body(&self) -> BodyLength {
+        match self.kept {
+            KeptHeads::Never => BodyLength::None,
+            KeptHeads::From { .. } => BodyLength::UpTo(Heads::MOST),
+        }
+    }
+}
+
+// ---- restore_as_of ----
+
+/// What is signed in front of the bytes of a [`RestoreOrder`].
+pub const RESTORE_ORDER_V1: Domain = Domain::new("azlin-restore-order-v1");
+
+header! {
+    /// Brings back what a space was at a time. Only the operator can order this. The bytes of the order, as [`Header::encode`] writes them, are what the
+    /// key signs that signs the map of the cluster, under [`RESTORE_ORDER_V1`].
+    RestoreOrder {
+        1 must space: SpaceId,
+        2 must to: LeaderTime,
+        /// The head that is there now. The order counts only while it still is, otherwise the answer is `conflict`. So nobody can use an old order a
+        /// second time.
+        3 must head: Expected,
+    }
+}
+
+header! {
+    /// Restores a space as it was at a time. The files of today are not lost: the space gets a new head with the old value, and the heads between stay
+    /// in the history. The devices take the new head only with the signed record of the restore ([`crate::verbs::Wanted::Restore`]).
+    ///
+    /// An owner who wants yesterday's files back does not need this. His device reads the old value with `head_history` and writes an ordinary new
+    /// head.
+    RestoreAsOf {
+        1 must order: RestoreOrder,
+        2 must signatures: Signatures,
+    }
+}
+
+choice! {
+    /// What became of a restore.
+    #[derive(Copy)]
+    Restored {
+        /// The space has a new head, with the value of the head `from`.
+        1 Now { number: HeadNumber, hash: HeadHash, from: HeadNumber, restores: RestoreEpoch, time: LeaderTime },
+        /// The space had no head at that time.
+        2 BeforeTheFirst { first: LeaderTime },
+        /// The heads of that time were deleted. The oldest one that is there is of this time.
+        3 TooLongAgo { oldest: LeaderTime },
+        /// Nobody has written a head yet.
+        4 NoHead,
+    }
+}
+
+header! {
+    RestoreAsOfAnswer {
+        1 must outcome: Restored,
+    }
+}
+
+impl Ask for RestoreAsOf {
+    const VERB: Verb = Verb::RestoreAsOf;
+    type Answer = RestoreAsOfAnswer;
+}
+
+impl Answer for RestoreAsOfAnswer {}
+
+// ---- retention_set ----
+
+words! {
+    /// For how long a space keeps what was replaced or deleted. The plan has these four.
+    Retention {
+        1 Days14,
+        2 Days60,
+        3 Days90,
+        4 Days365,
+    }
+}
+
+header! {
+    /// Says for how long a space keeps what was replaced or deleted.
+    RetentionSet {
+        1 must space: SpaceId,
+        2 must keep: Retention,
+    }
+}
+
+choice! {
+    /// What became of a new time.
+    #[derive(Copy)]
+    RetentionNow {
+        1 Now { time: LeaderTime },
+        2 Already,
+        /// The account has paid for this long at most.
+        3 NotInThePlan { longest: Retention },
+    }
+}
+
+header! {
+    RetentionSetAnswer {
+        1 must outcome: RetentionNow,
+    }
+}
+
+impl Ask for RetentionSet {
+    const VERB: Verb = Verb::RetentionSet;
+    type Answer = RetentionSetAnswer;
+}
+
+impl Answer for RetentionSetAnswer {}

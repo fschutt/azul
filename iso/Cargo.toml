@@ -80,6 +80,8 @@ azlin-content = { path = "../libs/content" }
 # The signed map of a cluster, which the servers, azctl, the Workers and the apps read.
 azlin-cluster-map = { path = "../libs/cluster-map" }
 azlin-sync-node = { path = "../libs/sync-node" }
+# the log of a space, one signed entry for each time its head moves: the real test of azctl writes and reads one
+azlin-space-log = { path = "../libs/space-log" }
 azlin-known = { path = "../libs/known" }
 # A file whose name comes from somebody else, a program that is started, the filter of system calls.
 azlin-beneath = { path = "../libs/beneath" }
@@ -233,3 +235,30 @@ panic = "unwind"
 
 [profile.dev.package."*"]
 opt-level = 1
+# The keys and signatures of suite 3, as in the root's Cargo.toml: the tests of azlin-registry and azlin-keycert make many thousands of them.
+[profile.dev.package.azlin-crypto]
+opt-level = 2
+[profile.dev.package.p384]
+opt-level = 2
+[profile.dev.package.primeorder]
+opt-level = 2
+[profile.dev.package.primefield]
+opt-level = 2
+[profile.dev.package.elliptic-curve]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.ml-dsa]
+opt-level = 2
+[profile.dev.package.ml-kem]
+opt-level = 2
+[profile.dev.package.module-lattice]
+opt-level = 2
+[profile.dev.package.hybrid-array]
+opt-level = 2
+[profile.dev.package.keccak]
+opt-level = 2
+[profile.dev.package.sha3]
+opt-level = 2
+[profile.dev.package.curve25519-dalek]
+opt-level = 2

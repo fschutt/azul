@@ -152,6 +152,8 @@ verbs! {
     LogAppend = 0x0208, "log_append", Space;
     LogRead = 0x0209, "log_read", Space;
     RetentionSet = 0x020a, "retention_set", Space;
+    SpaceChainGet = 0x020b, "space_chain_get", Space;
+    SpaceHistory = 0x020c, "space_history", Space;
     LinkCreate = 0x0301, "link_create", Sharing;
     LinkUpdate = 0x0302, "link_update", Sharing;
     LinkRevoke = 0x0303, "link_revoke", Sharing;
@@ -179,9 +181,24 @@ verbs! {
 }
 
 /// The verbs whose write the client must find out about before it repeats them: a lost connection or a
-/// timeout is not `elsewhere` for them (2.5: "for the others (`head_cas`, `log_append`,
-/// `team_log_append`) the client first reads whether the write landed").
-pub const READ_BEFORE_REPEAT: &[Verb] = &[Verb::HeadCas, Verb::LogAppend, Verb::TeamLogAppend];
+/// timeout is not `elsewhere` for them (2.5: "For the others (`head_cas`, ..) the client first reads
+/// whether the write landed"). Each of them would happen twice, or its repeat would be refused with a
+/// `conflict` that comes from the client's own write. Example: a second `link_create` makes a second link.
+pub const READ_BEFORE_REPEAT: &[Verb] = &[
+    Verb::HeadCas,
+    Verb::LogAppend,
+    Verb::TeamLogAppend,
+    Verb::DeviceRemove,
+    Verb::RestoreAsOf,
+    Verb::SpaceCreate,
+    Verb::SpaceRekey,
+    Verb::SpaceHistory,
+    Verb::GrantAdd,
+    Verb::GrantRemove,
+    Verb::LinkCreate,
+    Verb::LinkUpdate,
+    Verb::SpacePromote,
+];
 
 /// The verbs that may carry the 0-RTT flag: a shard is named by (pack id, position) and verified by its
 /// BLAKE3 hash, so a repeated write is harmless (2.5 "Idempotent by construction").

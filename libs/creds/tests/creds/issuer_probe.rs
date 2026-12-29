@@ -4,11 +4,11 @@
 
 use azlin_creds::{
     certify, CertError, CredError, CredentialIssuer, IssueError, IssuerError, ProbeFailure,
-    SeedSigner, SignError, Signer, MAX_CERT_SPAN,
+    SeedSigner, SignError, SignFor, SignOrder, Signer, CREDENTIAL_CERT_V1, CREDENTIAL_V2,
+    MAX_CERT_SPAN,
 };
-use azlin_keys::sign::verify;
-use azlin_keys::Secret;
-use azlin_regbase::{AnchorSet, Domain, PublicKey32, Signature64};
+use azlin_keys::Entropy;
+use azlin_regbase::{AnchorSet, KeyFault, SignatureSet, SignerPublic};
 
 use crate::support::*;
 
@@ -18,7 +18,7 @@ fn probe_error(
     anchors: &AnchorSet,
     secs: u64,
 ) -> Option<IssuerError> {
-    CredentialIssuer::new(signer, cert, anchors, at(secs)).err()
+    CredentialIssuer::new(signer, cert.clone(), anchors, at(secs), &mut ent()).err()
 }
 
 fn failed(e: CredError) -> Option<IssuerError> {
@@ -28,8 +28,8 @@ fn failed(e: CredError) -> Option<IssuerError> {
 #[test]
 fn s9e_10_an_issuer_exists_only_after_the_probe_verified() {
     let f = fixture();
-    let issuer =
-        CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED)).expect("the probe verifies");
+    let issuer = CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+        .expect("the probe verifies");
     assert_eq!(issuer.key_epoch(), EPOCH);
     assert_eq!(issuer.certificate(), &f.cert);
 }
@@ -52,10 +52,8 @@ fn s9e_10_a_certificate_that_does_not_verify_fails_the_probe() {
         failed(CredError::UnknownIdentity)
     );
     // A certificate whose signature was tampered with.
-    let mut tampered = f.cert;
-    let mut bytes = *tampered.identity_sig.as_bytes();
-    bytes[7] ^= 0x80;
-    tampered.identity_sig = Signature64::from_bytes(bytes);
+    let mut tampered = f.cert.clone();
+    tampered.identity_sig = spoiled(&tampered.identity_sig);
     assert_eq!(
         probe_error(&f.cred, tampered, &f.anchors, ISSUED),
         failed(CredError::BadCert)
@@ -66,20 +64,32 @@ fn s9e_10_a_certificate_that_does_not_verify_fails_the_probe() {
 fn s9e_10_a_window_that_does_not_cover_the_moment_fails_the_probe() {
     let f = fixture();
     assert_eq!(
-        probe_error(&f.cred, f.cert, &f.anchors, CERT_FROM - 1),
+        probe_error(&f.cred, f.cert.clone(), &f.anchors, CERT_FROM - 1),
         failed(CredError::CertWindow),
         "before the window"
     );
     assert_eq!(
-        probe_error(&f.cred, f.cert, &f.anchors, CERT_FROM + CERT_SPAN),
+        probe_error(&f.cred, f.cert.clone(), &f.anchors, CERT_FROM + CERT_SPAN),
         failed(CredError::CertWindow),
         "at the window's end"
     );
     // The last second that can hold a one-second probe is the second before the end.
-    assert!(
-        CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(CERT_FROM + CERT_SPAN - 1)).is_ok()
-    );
-    assert!(CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(CERT_FROM)).is_ok());
+    assert!(CredentialIssuer::new(
+        &f.cred,
+        f.cert.clone(),
+        &f.anchors,
+        at(CERT_FROM + CERT_SPAN - 1),
+        &mut ent()
+    )
+    .is_ok());
+    assert!(CredentialIssuer::new(
+        &f.cred,
+        f.cert.clone(),
+        &f.anchors,
+        at(CERT_FROM),
+        &mut ent()
+    )
+    .is_ok());
 }
 
 #[test]
@@ -87,7 +97,7 @@ fn s9e_10_a_signer_that_is_not_the_certified_key_fails_the_probe() {
     let f = fixture();
     let impostor = signer(77);
     assert_eq!(
-        probe_error(&impostor, f.cert, &f.anchors, ISSUED),
+        probe_error(&impostor, f.cert.clone(), &f.anchors, ISSUED),
         failed(CredError::BadSignature)
     );
 }
@@ -96,17 +106,17 @@ fn s9e_10_a_signer_that_is_not_the_certified_key_fails_the_probe() {
 fn s9e_10_anchors_that_do_not_know_the_identity_key_fail_the_probe() {
     let f = fixture();
     assert_eq!(
-        probe_error(&f.cred, f.cert, &AnchorSet::empty(), ISSUED),
+        probe_error(&f.cred, f.cert.clone(), &AnchorSet::empty(), ISSUED),
         failed(CredError::UnknownIdentity)
     );
     let other_group = fixture_anchors(azlin_regbase::MetaGroupId::new(2), 1, &[(0, None)]);
     assert_eq!(
-        probe_error(&f.cred, f.cert, &other_group, ISSUED),
+        probe_error(&f.cred, f.cert.clone(), &other_group, ISSUED),
         failed(CredError::UnknownIdentity)
     );
     let retired = fixture_anchors(GROUP, 1, &[(0, Some(ISSUED))]);
     assert_eq!(
-        probe_error(&f.cred, f.cert, &retired, ISSUED),
+        probe_error(&f.cred, f.cert.clone(), &retired, ISSUED),
         failed(CredError::IdentityWindow)
     );
 }
@@ -115,25 +125,25 @@ fn s9e_10_anchors_that_do_not_know_the_identity_key_fail_the_probe() {
 struct Refusing;
 
 impl Signer for Refusing {
-    fn public(&self) -> PublicKey32 {
+    fn public(&self) -> SignerPublic {
         signer(2).public()
     }
 
-    fn sign(&self, _: &Domain, _: &[u8]) -> Result<Signature64, SignError> {
+    fn sign(&self, _: &SignOrder, _: &mut dyn Entropy) -> Result<SignatureSet, SignError> {
         Err(SignError::Refused)
     }
 }
 
 /// A holder whose module returns a signature of something else.
-struct Garbage(SeedSigner);
+struct Garbage(TestKey);
 
 impl Signer for Garbage {
-    fn public(&self) -> PublicKey32 {
+    fn public(&self) -> SignerPublic {
         self.0.public()
     }
 
-    fn sign(&self, domain: &Domain, _: &[u8]) -> Result<Signature64, SignError> {
-        self.0.sign(domain, b"not what was asked")
+    fn sign(&self, order: &SignOrder, _: &mut dyn Entropy) -> Result<SignatureSet, SignError> {
+        Ok(self.0.over(order.domain(), b"not what was asked"))
     }
 }
 
@@ -141,13 +151,13 @@ impl Signer for Garbage {
 fn s9e_10_a_holder_that_refuses_or_lies_fails_the_probe() {
     let f = fixture();
     assert_eq!(
-        probe_error(&Refusing, f.cert, &f.anchors, ISSUED),
+        probe_error(&Refusing, f.cert.clone(), &f.anchors, ISSUED),
         Some(IssuerError::ProbeFailed(ProbeFailure::Sign(
             SignError::Refused
         )))
     );
     assert_eq!(
-        probe_error(&Garbage(signer(2)), f.cert, &f.anchors, ISSUED),
+        probe_error(&Garbage(signer(2)), f.cert.clone(), &f.anchors, ISSUED),
         Some(IssuerError::ProbeFailed(ProbeFailure::SignerFault))
     );
 }
@@ -162,6 +172,7 @@ fn s9e_10_certify_checks_the_holders_signature_against_its_own_key() {
         f.cred.public(),
         at(CERT_FROM),
         at(CERT_FROM + 1_000),
+        &mut ent(),
     );
     assert_eq!(made.err(), Some(CertError::SignerFault));
     let made = certify(
@@ -171,6 +182,7 @@ fn s9e_10_certify_checks_the_holders_signature_against_its_own_key() {
         f.cred.public(),
         at(CERT_FROM),
         at(CERT_FROM + 1_000),
+        &mut ent(),
     );
     assert_eq!(made.err(), Some(CertError::Sign(SignError::Refused)));
     // The window of 45 days exactly is made; one second more is not.
@@ -180,7 +192,8 @@ fn s9e_10_certify_checks_the_holders_signature_against_its_own_key() {
         EPOCH,
         f.cred.public(),
         at(CERT_FROM),
-        at(CERT_FROM + MAX_CERT_SPAN.as_secs())
+        at(CERT_FROM + MAX_CERT_SPAN.as_secs()),
+        &mut ent()
     )
     .is_ok());
     assert_eq!(
@@ -190,7 +203,8 @@ fn s9e_10_certify_checks_the_holders_signature_against_its_own_key() {
             EPOCH,
             f.cred.public(),
             at(CERT_FROM),
-            at(CERT_FROM + MAX_CERT_SPAN.as_secs() + 1)
+            at(CERT_FROM + MAX_CERT_SPAN.as_secs() + 1),
+            &mut ent()
         )
         .err(),
         Some(CertError::Malformed)
@@ -203,19 +217,23 @@ fn s9e_10_the_issuer_refuses_a_signer_that_goes_bad_after_the_probe() {
     // own public key, so nothing that does not verify leaves.
     use std::cell::Cell;
     struct Flaky {
-        inner: SeedSigner,
+        inner: TestKey,
         calls: Cell<u32>,
     }
     impl Signer for Flaky {
-        fn public(&self) -> PublicKey32 {
+        fn public(&self) -> SignerPublic {
             self.inner.public()
         }
-        fn sign(&self, domain: &Domain, message: &[u8]) -> Result<Signature64, SignError> {
+        fn sign(
+            &self,
+            order: &SignOrder,
+            ent: &mut dyn Entropy,
+        ) -> Result<SignatureSet, SignError> {
             self.calls.set(self.calls.get() + 1);
             if self.calls.get() == 1 {
-                self.inner.sign(domain, message)
+                self.inner.sign(order, ent)
             } else {
-                self.inner.sign(domain, b"garbage")
+                Ok(self.inner.over(order.domain(), b"garbage"))
             }
         }
     }
@@ -224,66 +242,149 @@ fn s9e_10_the_issuer_refuses_a_signer_that_goes_bad_after_the_probe() {
         inner: signer(2),
         calls: Cell::new(0),
     };
-    let issuer = CredentialIssuer::new(&flaky, f.cert, &f.anchors, at(ISSUED)).expect("the probe");
-    assert_eq!(issuer.issue(grant()).err(), Some(IssueError::SignerFault));
-}
-
-#[test]
-fn s9e_10_a_seed_signer_signs_under_well_formed_domains_only() {
-    let s = signer(4);
-    let message = b"a message";
-    // A real domain: the signature is Ed25519 over `domain || 0x00 || message`.
-    let sig = s.sign(&azlin_creds::CREDENTIAL_V2, message).expect("signs");
-    assert!(verify(&azlin_creds::CREDENTIAL_V2, message, &s.public(), &sig).is_ok());
-    assert!(
-        verify(&azlin_creds::MEMBER_ASSERT_V1, message, &s.public(), &sig).is_err(),
-        "another domain does not verify"
+    let issuer = CredentialIssuer::new(&flaky, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+        .expect("the probe");
+    assert_eq!(
+        issuer.issue(grant(), &mut ent()).err(),
+        Some(IssueError::SignerFault)
     );
-    // A domain with a NUL byte would make two domains give equal inputs: refused.
-    let long = "x".repeat(65);
-    for bad in [
-        "",
-        "has\0nul",
-        "has space",
-        "tab\t",
-        "non-ascii-\u{e9}",
-        long.as_str(),
-    ] {
-        let domain: Domain = Domain::new(Box::leak(bad.to_string().into_boxed_str()));
-        assert_eq!(
-            s.sign(&domain, message),
-            Err(SignError::BadDomain),
-            "{bad:?}"
-        );
+}
+
+/// A holder is asked for a document and never for "a signature over these bytes": the order says what
+/// the signature is for, about whom and with which number, and its bytes are that document's. A holder
+/// that keeps the last key epoch it certified can refuse a lower one by reading the order.
+#[test]
+fn s9e_10_a_holder_reads_what_it_is_asked_to_sign() {
+    use std::cell::RefCell;
+    struct Reading {
+        inner: TestKey,
+        asked: RefCell<Vec<(SignFor, &'static str, Vec<u8>)>>,
+    }
+    impl Signer for Reading {
+        fn public(&self) -> SignerPublic {
+            self.inner.public()
+        }
+        fn sign(
+            &self,
+            order: &SignOrder,
+            ent: &mut dyn Entropy,
+        ) -> Result<SignatureSet, SignError> {
+            assert_eq!(
+                order.preimage(),
+                azlin_regbase::signing_input(order.domain(), order.payload())
+            );
+            self.asked.borrow_mut().push((
+                *order.what(),
+                order.domain().as_str(),
+                order.payload().to_vec(),
+            ));
+            self.inner.sign(order, ent)
+        }
+    }
+    let reading = |n: u8| Reading {
+        inner: signer(n),
+        asked: RefCell::new(Vec::new()),
+    };
+    let f = fixture();
+    let identity = reading(1);
+    let cert = certify(
+        &identity,
+        GROUP,
+        EPOCH,
+        f.cred.public(),
+        at(CERT_FROM),
+        at(CERT_FROM + CERT_SPAN),
+        &mut ent(),
+    )
+    .expect("a certificate");
+    assert_eq!(
+        identity.asked.into_inner(),
+        vec![(
+            SignFor::Certificate {
+                group: GROUP,
+                epoch: EPOCH,
+            },
+            CREDENTIAL_CERT_V1.as_str(),
+            azlin_creds::Canonical::canonical_bytes(&cert).expect("the body"),
+        )]
+    );
+    let cred = reading(2);
+    let issuer = CredentialIssuer::new(&cred, cert, &f.anchors, at(ISSUED), &mut ent())
+        .expect("the probe verifies");
+    let credential = issuer.issue(grant(), &mut ent()).expect("a credential");
+    let asked = cred.asked.borrow();
+    assert_eq!(asked.len(), 2, "the probe and the credential");
+    assert_eq!(
+        asked[1],
+        (
+            SignFor::Credential {
+                account: grant().account,
+                policy_epoch: grant().policy_epoch,
+                nonce: grant().nonce,
+            },
+            CREDENTIAL_V2.as_str(),
+            credential.payload().to_vec(),
+        )
+    );
+}
+
+struct Failing;
+
+impl Entropy for Failing {
+    fn fill(&mut self, _: &mut [u8]) -> Result<(), azlin_keys::EntropyError> {
+        Err(azlin_keys::EntropyError::Exhausted)
     }
 }
 
 #[test]
-fn s9e_10_a_generated_signer_needs_entropy() {
-    use azlin_keys::{Entropy, EntropyError};
-    struct Counting(u8);
-    impl Entropy for Counting {
-        fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
-            for byte in out.iter_mut() {
-                self.0 = self.0.wrapping_add(1);
-                *byte = self.0;
-            }
-            Ok(())
-        }
-    }
-    struct Failing;
-    impl Entropy for Failing {
-        fn fill(&mut self, _: &mut [u8]) -> Result<(), EntropyError> {
-            Err(EntropyError::Exhausted)
-        }
-    }
-    let a = SeedSigner::generate(&mut Counting(0)).expect("a key");
-    let b = SeedSigner::from_seed(&Secret::from_bytes(
-        <[u8; 32]>::try_from((1..=32u8).collect::<Vec<u8>>().as_slice()).expect("32 bytes"),
-    ));
-    assert_eq!(a.public(), b.public(), "the seed is the 32 bytes drawn");
+fn s9e_10_a_signer_needs_random_bytes_for_its_key_and_for_each_signature() {
+    let a = SeedSigner::generate(&mut ent()).expect("a key");
+    let b = SeedSigner::generate(&mut Drawn::new(1)).expect("another key");
+    assert_ne!(
+        a.public(),
+        b.public(),
+        "the key comes from the random bytes"
+    );
     assert!(
-        SeedSigner::generate(&mut Failing).is_err(),
+        matches!(
+            SeedSigner::generate(&mut Failing).map(drop),
+            Err(KeyFault::Entropy(_))
+        ),
         "no key from no entropy"
     );
+    // A signature takes random bytes too, and an issuer whose source fails issues nothing.
+    let f = fixture();
+    assert!(matches!(
+        CredentialIssuer::new(
+            &f.cred,
+            f.cert.clone(),
+            &f.anchors,
+            at(ISSUED),
+            &mut Failing
+        )
+        .map(drop),
+        Err(IssuerError::ProbeFailed(ProbeFailure::Sign(
+            SignError::Key(KeyFault::Entropy(_))
+        )))
+    ));
+    let issuer = CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+        .expect("the probe verifies");
+    assert!(matches!(
+        issuer.issue(grant(), &mut Failing),
+        Err(IssueError::Sign(SignError::Key(KeyFault::Entropy(_))))
+    ));
+}
+
+#[test]
+fn s9e_10_a_secret_that_is_no_key_makes_no_signer() {
+    assert!(SeedSigner::from_secret(&secret_of(4)).is_ok());
+    let short = secret_of(4);
+    for bad in [&short[..0], &short[..34], &short[..65]] {
+        assert_eq!(
+            SeedSigner::from_secret(bad).map(drop),
+            Err(KeyFault::BadSecret),
+            "{} bytes",
+            bad.len()
+        );
+    }
 }

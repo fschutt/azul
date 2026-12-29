@@ -6,19 +6,20 @@
 //! between the outbox and the registry: a request can be dropped before it arrives, applied with its answer lost,
 //! delivered twice, or held and delivered later (which reorders it behind newer ones).
 //!
-//! The simulation signs with [`FastSigner`] (two SHA-256s), not Ed25519: thousands of runs of dozens of submissions
-//! would spend their time in curve arithmetic. The real signature and the key directory are N10 and N11's, and a few
+//! The simulation signs with [`FastSigner`] (two SHA-256s), not with a real key: thousands of runs of dozens of
+//! submissions would spend their time in signature arithmetic. The real signature and the key directory are N10 and N11's, and a few
 //! runs here use them too ([`Registry::with_directory`]).
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use azlin_keycert::{
-    signing_input, Directory, KeyId, KeySigner, SignError as KeySignError, Signature,
+    signing_input, Directory, Domain, KeySigner, SignError as KeySignError, SignatureSet, SignerId,
 };
 use azlin_proto::sha256;
 use azlin_proto::units::{AnyClock, UnixSecs};
 
-use crate::tests::Rng;
+use crate::tests::{signer, Rng};
 use crate::{
     daily_pass, hand_over, settle_fast_forwards, state_at, verify_signed, AccountId, Applied, Day,
     EntitlementDraft, Event, Jitter, Ledger, LedgerError, MemOutbox, MemStore, Outbox,
@@ -27,29 +28,36 @@ use crate::{
 };
 
 /// The id of the fast signer's key.
-pub(crate) const FAST_KEY: [u8; 8] = [0xFA; 8];
+pub(crate) const FAST_KEY: SignerId = SignerId::from_bytes([0xFA; SignerId::LEN]);
 
-/// The fast "signature" of a framed input: two SHA-256s. Deterministic, like Ed25519.
-pub(crate) fn fast_signature(input: &[u8]) -> Signature {
+/// The fast "signatures" of a framed input: a complete set, made once with a real key, in which two SHA-256s of
+/// the input stand where the classical signature was (bytes 50 to 113). No verifier accepts it; two inputs give
+/// two sets and one input always the same.
+pub(crate) fn fast_signature(input: &[u8]) -> SignatureSet {
+    static SET: OnceLock<Vec<u8>> = OnceLock::new();
+    let mut set = SET
+        .get_or_init(|| {
+            let real = signer(0xFA).sign(&ENTITLEMENT_DOMAIN, b"").unwrap();
+            real.as_bytes().to_vec()
+        })
+        .clone();
     let first = sha256(input);
     let second = sha256(&first);
-    let mut sig = [0u8; 64];
-    sig[..32].copy_from_slice(&first);
-    sig[32..].copy_from_slice(&second);
-    Signature::from_bytes(sig)
+    set[50..82].copy_from_slice(&first);
+    set[82..114].copy_from_slice(&second);
+    SignatureSet::from_bytes(&set).unwrap()
 }
 
 /// A [`KeySigner`] that is fast: the simulation's payments key.
 pub(crate) struct FastSigner;
 
 impl KeySigner for FastSigner {
-    fn key_id(&self) -> KeyId {
-        KeyId::from_bytes(FAST_KEY)
+    fn key_id(&self) -> SignerId {
+        FAST_KEY
     }
 
-    fn sign(&self, domain: &str, message: &[u8]) -> Result<Signature, KeySignError> {
-        let input = signing_input(domain, message)?;
-        Ok(fast_signature(&input))
+    fn sign(&self, domain: &Domain, message: &[u8]) -> Result<SignatureSet, KeySignError> {
+        Ok(fast_signature(&signing_input(domain, message)))
     }
 }
 
@@ -100,9 +108,8 @@ impl Registry {
     fn signature_ok(&self, e: &SignedEntitlement) -> bool {
         match &self.check {
             Check::Fast => {
-                let framed = signing_input(ENTITLEMENT_DOMAIN, &e.bytes);
-                e.key == KeyId::from_bytes(FAST_KEY)
-                    && framed.map(|f| fast_signature(&f) == e.sig).unwrap_or(false)
+                let framed = signing_input(&ENTITLEMENT_DOMAIN, &e.bytes);
+                e.key == FAST_KEY && fast_signature(&framed) == e.sig
             }
             Check::Directory(directory, at) => verify_signed(e, directory, *at).is_ok(),
         }

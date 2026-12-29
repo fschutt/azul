@@ -50,11 +50,29 @@ pub enum Door {
     IsThere,
 }
 
+/// Whether `name` has letters, digits and `-` only, and at least one of them: `azlin-root` has, `a b` and `a;b` have not.
+const fn is_plain_name(name: &str) -> bool {
+    let (letters, mut at) = (name.as_bytes(), 0);
+    while at < letters.len() {
+        if !(letters[at].is_ascii_alphanumeric() || letters[at] == b'-') {
+            return false;
+        }
+        at += 1;
+    }
+    at > 0
+}
+
 impl Command {
+    /// The name of a program stands in the words for the shell of a machine ([`Command::text`]), so a name with a space or a quote does not compile.
+    fn of<S: OrderSet>(login: Login, door: Door) -> Command {
+        const { assert!(is_plain_name(S::NAME), "the name of a program has letters, digits and `-` only") };
+        Command { name: S::NAME, login, door }
+    }
+
     /// Asks which system and which processor the machine has, before a program for it is chosen.
     #[must_use]
     pub fn machine<S: OrderSet>() -> Command {
-        Command { name: S::NAME, login: Login::Root, door: Door::Machine }
+        Command::of::<S>(Login::Root, Door::Machine)
     }
 
     /// Writes the file of the program from the standard input into a folder that only root can open.
@@ -62,26 +80,26 @@ impl Command {
     /// It is a new file each time: `set -C` lets the shell write only where nothing is, so two copies at once never mix.
     #[must_use]
     pub fn place<S: OrderSet>(login: Login) -> Command {
-        Command { name: S::NAME, login, door: Door::Place }
+        Command::of::<S>(login, Door::Place)
     }
 
     /// Starts that file, which takes the owner of the machine. The file compares itself with the digest in the claim while it runs, so there is no
     /// moment between the look and the start in which it could become another one.
     #[must_use]
     pub fn claim<S: OrderSet>(login: Login) -> Command {
-        Command { name: S::NAME, login, door: Door::Claim }
+        Command::of::<S>(login, Door::Claim)
     }
 
     /// Starts the program for one order. A key that may do only this has the same command in `authorized_keys` ([`Command::text`]).
     #[must_use]
     pub fn order<S: OrderSet>(login: Login) -> Command {
-        Command { name: S::NAME, login, door: Door::Order }
+        Command::of::<S>(login, Door::Order)
     }
 
     /// Asks whether the program is there and can be started. Everybody may look into its folder, so this needs no `sudo`.
     #[must_use]
     pub fn is_there<S: OrderSet>() -> Command {
-        Command { name: S::NAME, login: Login::Root, door: Door::IsThere }
+        Command::of::<S>(Login::Root, Door::IsThere)
     }
 
     /// What it is for.
