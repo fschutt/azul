@@ -47,6 +47,21 @@ pub fn look(root: &Path, slot: &str) -> (PathBuf, io::Result<String>) {
     )
 }
 
+/// What to say when the release in `slot` starts with settings of its own and `azlin/node.toml` beside
+/// them says something else. The store writes its changes into both, so a person has changed that one by
+/// hand. Example: a new gateway in `azlin/node.toml`, and the node still uses the old one.
+pub fn passed_over(root: &Path, slot: &str) -> Option<String> {
+    let (own, text) = look(root, slot);
+    let installed = root.join(INSTALLED);
+    if own == installed {
+        return None;
+    }
+    let other = read_regular_string(&installed, CAP).ok()?;
+    (other != text.ok()?).then(|| {
+        format!("{} counts, and {INSTALLED} beside it says something else: a change by hand belongs into the first", of_slot(slot))
+    })
+}
+
 /// The other node.toml files of the volume at `root`: those the release in `slot` does not start with.
 /// A name in the list may have no file.
 pub fn others(root: &Path, slot: &str) -> Vec<PathBuf> {

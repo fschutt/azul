@@ -540,19 +540,19 @@ impl Supervisor {
             }
         };
         match heard(&line) {
-            Heard::Nothing if since.elapsed() < LOCKS_LIMIT => {
+            // a child that ended closes the line too, and the reaper gets its exit code soon; one that
+            // goes on without the line is ended at the limit
+            Heard::Nothing | Heard::Ended if since.elapsed() < LOCKS_LIMIT => {
                 self.stage = Stage::Locking {
                     line,
                     since,
                     sockets,
                 };
             }
-            Heard::Nothing => kill(
+            Heard::Nothing | Heard::Ended => kill(
                 pid,
                 &format!("its locks are not closed after {} s", LOCKS_LIMIT.as_secs()),
             ),
-            // the reaper gets its exit code
-            Heard::Ended => {}
             Heard::Else(said) => kill(pid, &format!("it said {said:?} instead of its locks")),
             Heard::Locked => {
                 let read = |pid| std::fs::read_to_string(format!("/proc/{pid}/status"));

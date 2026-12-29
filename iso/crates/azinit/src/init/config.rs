@@ -444,6 +444,9 @@ fn node_toml_from(
 
 /// The node.toml for the release in `slot` under the mounted volume `root`.
 fn read_node_toml(root: &std::path::Path, slot: &str) -> OnVolume {
+    if let Some(said) = own_settings::passed_over(root, slot) {
+        crate::initwarn!("{said}");
+    }
     match own_settings::look(root, slot) {
         (_, Ok(text)) => OnVolume::Has(text),
         (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => OnVolume::Without,

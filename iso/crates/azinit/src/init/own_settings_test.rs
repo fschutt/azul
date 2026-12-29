@@ -52,6 +52,19 @@ fn a_change_finds_the_files_of_the_other_releases() {
 }
 
 #[test]
+fn a_change_by_hand_in_the_file_that_does_not_count_is_said() {
+    let root = volume();
+    let root = root.path();
+    put(root, INSTALLED, "gateway = 1\n");
+    assert_eq!(passed_over(root, "a"), None, "it counts itself");
+    copy(root, "a", "b").unwrap();
+    assert_eq!(passed_over(root, "b"), None, "both say the same");
+    put(root, INSTALLED, "gateway = 2\n");
+    let said = passed_over(root, "b").unwrap();
+    assert!(said.starts_with("azlin/slot-b/node.toml counts"), "{said}");
+}
+
+#[test]
 fn a_volume_without_settings_gives_the_new_release_none() {
     let root = volume();
     let root = root.path();

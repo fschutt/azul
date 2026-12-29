@@ -31,10 +31,11 @@ mod linux {
     use azinit::contract::exit::EX_LOCKS;
     use azinit::contract::started::{read_settings, LogSettings, StoreSettings, LOCKED};
     use azinit::contract::{files, roles};
-    use azinit::init::locks::{close, receive, Locked};
+    use azinit::init::locks::{begin_with, close, receive, Locked};
     use azinit::init::ring::DISK_DIR;
     use azinit::init::supervisor::{proc_creds, Supervisor, S3D_UID};
     use azinit::init::{data_disk, disks, sys};
+    use azinit::s3d::platform::Platform;
     use azinit::util::sys_raw::line_to_init;
     use azlin_syscalls::reach::{self, reads, Connects, Reach, Sends, Tcp, Udp, WITH_SIGNALS};
     use rustix::mount::MountFlags;
@@ -56,17 +57,20 @@ mod linux {
         SaysNothing = 3,
         /// It looks for its sockets before it closed its locks, and again after it.
         WantsItsSockets = 4,
-        /// It closes the locks of its program and tries what they refuse.
+        /// It starts as its program does (`init::locks::begin`) and tries what the locks refuse.
         TriesEverything = 5,
+        /// It closes the line to init and goes on.
+        HangsUp = 6,
     }
 
     impl Part {
-        const ALL: [Part; 5] = [
+        const ALL: [Part; 6] = [
             Part::OnlySaysIt,
             Part::SaysSomethingElse,
             Part::SaysNothing,
             Part::WantsItsSockets,
             Part::TriesEverything,
+            Part::HangsUp,
         ];
 
         fn of(number: u64) -> Part {
@@ -122,11 +126,14 @@ mod linux {
                 assert_ne!(open.local_addr().expect("its address").port(), 0);
             }
             Part::TriesEverything => {
-                let own = settings.reach().expect("its files and ports");
-                close(S::PROGRAM, &own, WITH_SIGNALS).expect("the locks");
-                say(&line, LOCKED);
-                receive(&line).expect("the word of init");
+                let started = begin_with(line, settings, WITH_SIGNALS).expect("the start");
+                // behind the locks it still knows that init runs it
+                assert_eq!(Platform::of(&started.init, true), Platform::Vm);
                 tries();
+            }
+            Part::HangsUp => {
+                drop(line);
+                wait_for_the_end();
             }
         }
     }
@@ -324,6 +331,12 @@ mod linux {
         case("a_program_that_says_nothing_is_ended", || {
             at.log_shipper(Part::SaysNothing).never_served(End::ByInit);
         });
+        case(
+            "a_program_that_closes_its_line_and_goes_on_is_ended",
+            || {
+                at.log_shipper(Part::HangsUp).never_served(End::ByInit);
+            },
+        );
         case("the_sockets_come_only_after_the_locks", || {
             let door = "[native]\naddress = \"127.0.0.1\"\nport = 0\n";
             at.store(Part::WantsItsSockets, door).served_and_done();

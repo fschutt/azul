@@ -210,11 +210,23 @@ fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
 pub fn begin<S: Locked>() -> anyhow::Result<Started<S>> {
     let line = crate::util::sys_raw::line_to_init()
         .map_err(|e| Fault::locks(format!("handle 3, the line to init: {e}")))?;
-    let settings: S = read_settings(standard_input()?)?;
+    begin_with(line, read_settings(standard_input()?)?, WITH_UDP)
+}
+
+/// [`begin`] from the settings on, with the smallest version of Landlock that will do: a test runs on a
+/// computer whose kernel is older than ours.
+///
+/// # Errors
+/// As [`begin`].
+pub fn begin_with<S: Locked>(
+    line: UnixStream,
+    settings: S,
+    wanted: u32,
+) -> anyhow::Result<Started<S>> {
     let reach = settings
         .reach()
         .map_err(|why| Fault::config(format!("the settings of {}: {why}", S::ROLE)))?;
-    let locks = close(S::PROGRAM, &reach, WITH_UDP)?;
+    let locks = close(S::PROGRAM, &reach, wanted)?;
     (&line)
         .write_all(LOCKED.as_bytes())
         .map_err(|e| anyhow::anyhow!("the word to init that the locks are closed: {e}"))?;

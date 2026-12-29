@@ -55,8 +55,11 @@ pub fn give(target: &str, gid: u32) -> io::Result<Given> {
     let Some(ring) = ring_at(target) else {
         return Ok(given);
     };
-    if super::disks::is_mounted(&ring) == Some(true) {
-        return Ok(given);
+    match super::disks::is_mounted(&ring) {
+        Some(true) => return Ok(given),
+        Some(false) => {}
+        // shown twice it would have to be unmounted twice; the next look at the disks tries again
+        None => return Ok(given),
     }
     match show_ring(target, &ring) {
         Ok(()) => Ok(Given::Now),
