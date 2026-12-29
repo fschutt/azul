@@ -1,9 +1,9 @@
 use std::{
-    net::TcpListener,
     os::unix::{fs::PermissionsExt, net::UnixStream},
 };
 
 use azul_storage::testing::TempDir;
+use azul_testroom::CLOSED_PORT;
 
 use super::*;
 use crate::relay::{
@@ -63,10 +63,6 @@ impl Rig {
     }
 }
 
-fn closed_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// Review row 16, and the life of a relay: the door is there before an app needs it, whatever the state of the database.
 #[test]
 fn the_relay_follows_its_files_and_the_door_is_open_before_the_database_answers() {
@@ -74,7 +70,7 @@ fn the_relay_follows_its_files_and_the_door_is_open_before_the_database_answers(
     rig.look();
     assert!(rig.shared.relay().is_none() && !rig.store.relay_state_file().exists() && rig.said.is_empty(), "a site without a database has no relay");
 
-    let port = closed_port();
+    let port = CLOSED_PORT;
     rig.bind(port);
     rig.look();
     let relay = rig.shared.relay().unwrap();
@@ -118,7 +114,7 @@ fn the_relay_follows_its_files_and_the_door_is_open_before_the_database_answers(
 #[test]
 fn a_statement_that_is_disabled_is_refused_at_the_next_look() {
     let mut rig = rig();
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.secret("DB_PASSWORD", "pw");
     let entry = approve_statement(&rig.store.relay_dir(), "SELECT id FROM t WHERE a = ?", "one", "main", BackendKind::MySql, &[3; 32]).unwrap();
     rig.look();
@@ -158,7 +154,7 @@ fn a_statement_that_is_disabled_is_refused_at_the_next_look() {
 #[test]
 fn a_configuration_that_cannot_be_used_is_named_and_closes_the_visitors_way() {
     let mut rig = rig();
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.secret("DB_PASSWORD", "pw");
     rig.look();
     let path = rig.store.relay_dir().join("config.toml");
@@ -197,7 +193,7 @@ fn an_app_whose_door_does_not_open_waits_and_the_door_is_tried_again() {
     ];
     for (what, break_it, repair) in faults {
         let mut rig = rig();
-        rig.bind(closed_port());
+        rig.bind(CLOSED_PORT);
         rig.secret("DB_PASSWORD", "pw");
         break_it(&rig);
         for _ in 0..3 {
@@ -227,7 +223,7 @@ fn an_app_whose_door_does_not_open_waits_and_the_door_is_tried_again() {
 #[test]
 fn a_socket_in_use_shuts_the_door_until_it_is_free() {
     let mut rig = rig();
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.secret("DB_PASSWORD", "pw");
     let socket = rig.store.relay_socket(HOST);
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
@@ -250,7 +246,7 @@ fn a_socket_in_use_shuts_the_door_until_it_is_free() {
 #[test]
 fn an_app_that_runs_keeps_its_database_whatever_happens_to_the_configuration() {
     let mut rig = rig();
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.secret("DB_PASSWORD", "pw");
     rig.look();
     let before = id(&rig);
@@ -311,7 +307,7 @@ fn unbind_and_bind_leave_one_chain_in_the_audit_log() {
     let path = rig.store.relay_dir().join("audit.jsonl");
     let mut held = Vec::new();
     for _ in 0..3 {
-        rig.bind(closed_port());
+        rig.bind(CLOSED_PORT);
         rig.secret("DB_PASSWORD", "pw");
         rig.look();
         let relay = Arc::clone(rig.shared.relay().unwrap().visitors().unwrap());
@@ -321,7 +317,7 @@ fn unbind_and_bind_leave_one_chain_in_the_audit_log() {
         // A request that was on its way holds the old relay a little longer.
         held.push(relay);
     }
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.look();
     let relay = Arc::clone(rig.shared.relay().unwrap().visitors().unwrap());
     let _ = relay.handle_http(b"{\"handle\":\"nothing\"}", &crate::relay::VisitorClaims::anonymous());
@@ -342,7 +338,7 @@ fn unbind_and_bind_leave_one_chain_in_the_audit_log() {
 #[test]
 fn the_log_says_when_the_relay_is_ready_and_a_full_disk_once() {
     let mut rig = rig();
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.secret("DB_PASSWORD", "pw");
     rig.look();
     rig.until("the refused connection", |state| state.note.contains("nothing listens"));
@@ -376,7 +372,7 @@ fn the_pause_between_two_tries_grows_to_half_a_minute() {
 #[test]
 fn a_site_whose_database_is_taken_away_while_it_is_gone_is_a_site_again() {
     let mut rig = rig();
-    rig.bind(closed_port());
+    rig.bind(CLOSED_PORT);
     rig.secret("DB_PASSWORD", "pw");
     rig.until("the refused connection is said", |state| state.note.contains("nothing listens"));
     for _ in 0..100 {

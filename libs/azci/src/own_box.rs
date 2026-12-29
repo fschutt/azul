@@ -27,7 +27,7 @@ use std::{
 use crate::{
     apt_index, fsio,
     own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
-    own_jail::{self, Plan, Request},
+    own_jail::{self, Plan, Request, Under, Without},
     own_limits::{self, Limits},
     own_sources::{self, How, Mount, Private, Rustup, Shared, Source, Sources, Whose},
     private,
@@ -159,6 +159,8 @@ pub struct Sealed {
     node: bool,
     limits: Limits,
     began: Instant,
+    /// How long it took to make the box, after there was room for it.
+    made: Duration,
     /// The repositories in the checkout of the person that git does not know, as they were before the job.
     repositories: BTreeMap<PathBuf, crate::own_lane::Settings>,
     watch: std::cell::RefCell<own_limits::Watch>,
@@ -187,6 +189,8 @@ struct Raised {
     own: PathBuf,
     socket: PathBuf,
     steps: std::cell::Cell<u32>,
+    /// How Landlock stands round its steps.
+    under: Under,
 }
 
 /// A step that no box has heard of yet: the program that asks for it, and the file where that says how it ended.
@@ -239,7 +243,7 @@ impl Raised {
         }
         let sockets = made(run_folder().join("azci-box"))?;
         let socket = sockets.join(format!("{name}.sock"));
-        let mut first = vec![format!("{PROGRAMS}/rustc"), HOLD.to_string(), limits.text()];
+        let mut first = vec![format!("{PROGRAMS}/rustc"), HOLD.to_string(), limits.text(), Without::here()?.word().to_string()];
         if let Some((socket, door)) = door {
             let port = door.rsplit(':').next().unwrap_or(door).to_string();
             pass_on(&socket.join(SOCKET), door)?;
@@ -254,8 +258,8 @@ impl Raised {
             command.arg(format!("--property={limit}"));
         }
         command.arg("--").arg(std::env::current_exe().map_err(|e| e.to_string())?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
-        let first = stand(command).inspect_err(|_| drop(gone(name)))?;
-        Ok(Raised { first, name: name.to_string(), own: own.to_path_buf(), socket, steps: std::cell::Cell::new(0) })
+        let (first, under) = stand(command).inspect_err(|_| drop(gone(name)))?;
+        Ok(Raised { first, name: name.to_string(), own: own.to_path_buf(), socket, steps: std::cell::Cell::new(0), under })
     }
 
     /// The command that asks the box for a step. What the step gets stands in a file for this user only, never in the list of the processes.
@@ -504,6 +508,22 @@ static RUSTUP: [(&str, &str); 2] = [
     ("x86_64", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"),
     ("aarch64", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
 ];
+
+/// How a box has the folders that the jobs of a repository share: the jobs of the default branch leave there what the next ones begin with. All others
+/// read it, and what they write over it goes with their box.
+fn shared_with_the_next(keeps: bool) -> How {
+    if keeps { How::Write } else { How::Over }
+}
+
+/// The folders of cargo and the compile cache, which every box has.
+fn shared_folders(keeps: bool) -> [(Source, String, How); 3] {
+    let how = shared_with_the_next(keeps);
+    [
+        (Source::Cargo(Shared::Registry), format!("{HOME}/.cargo/registry"), how),
+        (Source::Cargo(Shared::Git), format!("{HOME}/.cargo/git"), how),
+        (Source::Cache, CACHE.to_string(), how),
+    ]
+}
 
 /// Fetches it once, and looks at its digest before every box that gets it. It runs in boxes only, and its folders are in the one that azci keeps for
 /// the cargo of the repository: nothing of the person's is written.
@@ -767,8 +787,37 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
 
 impl Sealed {
     /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
+    ///
+    /// # Errors
+    ///
+    /// The box cannot be made, or the last test on this machine found a way out of it.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
+        crate::lock_try::when_due(outside.store, &needs.label, outside.stop, say);
+        if (outside.stop)() {
+            return Err(NoBox::Cancelled);
+        }
+        let faults = crate::lock_told::faults(outside.store);
+        if !faults.is_empty() {
+            return Err(NoBox::LetThrough(faults));
+        }
+        let made = Sealed::start_to_try(outside, needs, door, say)?;
+        match made.raised.under {
+            Under::Landlock { .. } => {}
+            Under::Nothing(lack) => say(&format!("the box has no Landlock: {lack}")),
+        }
+        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", folder_of(&needs.label), made.made.as_secs()));
+        let locks = crate::lock_told::Locks::native(outside.store);
+        say(&locks.line());
+        if let Err(why) = locks.keep(outside.job) {
+            say(&format!("the page of this job does not show its locks: {why}"));
+        }
+        Ok(made)
+    }
+
+    /// Makes the box without a look at the last test of its locks. Only the test itself uses this, since a box with a fault has to be tested
+    /// again after it is mended. The caller asks [`possible`] first.
+    pub fn start_to_try(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);
         guarded.store(outside.store)?;
@@ -830,17 +879,15 @@ impl Sealed {
                 }
             }
         }
-        // what the jobs of the default branch leave for the next ones, and the others only read
-        let kept = if outside.keeps { How::Write } else { How::Over };
+        let kept = shared_with_the_next(outside.keeps);
         let mut mounts: Vec<(Source, String, How)> = vec![
             (Source::Checkout(PathBuf::new()), checkout.clone(), How::Write),
             (Source::Temporary, TEMPORARY.to_string(), How::Write),
             (Source::Seen, SEEN.to_string(), How::Write),
             (Source::Own("programs/sudo"), "/usr/bin/sudo".to_string(), How::Read),
             (Source::Own("programs/sudo"), "/usr/local/bin/sudo".to_string(), How::Read),
-            (Source::Cargo(Shared::Registry), format!("{HOME}/.cargo/registry"), kept),
-            (Source::Cargo(Shared::Git), format!("{HOME}/.cargo/git"), kept),
         ];
+        mounts.extend(shared_folders(outside.keeps));
         // a place reads the objects of the clone: by their full path, and never written
         let own_repository = outside.files.join(".git");
         mounts.extend(objects_of(outside.persons.unwrap_or(&own_repository)).into_iter().map(|path| (Source::Objects(path.clone()), path.display().to_string(), How::Read)));
@@ -890,7 +937,6 @@ impl Sealed {
             None => mounts.push((Source::Cargo(Shared::Rustup), format!("{HOME}/.rustup"), kept)),
         }
         mounts.extend(needs.node.clone().map(|folder| (Source::Node(folder), NODE.to_string(), How::Read)));
-        mounts.push((Source::Cache, CACHE.to_string(), kept));
         let limits = outside.limits;
         let sources = Sources { private: &guarded, files: &files, whose, own: &own, seen: &seen, temporary: outside.temporary, cargo: &cargo, cache: &outside.cache };
         let mounts = mounts.iter().map(|(source, to, how)| sources.mount(source, to, *how)).collect::<Result<Vec<Mount>, NoBox>>()?;
@@ -906,9 +952,8 @@ impl Sealed {
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
-        let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), repositories, watch, _room: room };
+        let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), made: began.elapsed(), repositories, watch, _room: room };
         made.raised.rest().map_err(NoBox::Lost)?;
-        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", folder_of(&needs.label), began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
         let writes = own_limits::Writes { own, ..writes };
@@ -1040,8 +1085,11 @@ fn translated(variables: &[(String, String)], names: &[(String, String)], node: 
     out
 }
 
+/// The word of the first process of a box that stands. How Landlock stands follows it.
+const READY: &str = "ready ";
+
 /// Starts the box and waits for the word of its first process.
-fn stand(mut command: Command) -> Result<Child, String> {
+fn stand(mut command: Command) -> Result<(Child, Under), String> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
     let out = child.stdout.take().ok_or("the output of the box is missing")?;
     let (tell, told) = std::sync::mpsc::channel();
@@ -1052,8 +1100,9 @@ fn stand(mut command: Command) -> Result<Child, String> {
         let _ = tell.send(line);
         let _ = std::io::copy(&mut out, &mut std::io::sink());
     });
-    if told.recv_timeout(START_WAIT).unwrap_or_default().trim() == "ready" {
-        return Ok(child);
+    let said = told.recv_timeout(START_WAIT).unwrap_or_default();
+    if let Some(under) = said.strip_prefix(READY).and_then(|text| serde_json::from_str(text).ok()) {
+        return Ok((child, under));
     }
     let _ = child.kill();
     let mut said = String::new();
@@ -1157,12 +1206,13 @@ fn closed(limits: Limits) -> Result<(), String> {
     }
 }
 
-/// `azci __box-hold LIMITS [SOCKET PORT]`, the first process of a box: it says `ready`, passes the port on to the socket of the door, and ends when
+/// `azci __box-hold LIMITS WITHOUT [SOCKET PORT]`, the first process of a box: it says that it is ready ([`READY`]), passes the port on to the socket of the door, and ends when
 /// its input closes, which is when azci outside ends.
 #[cfg(unix)]
 pub fn hold(args: &[String]) -> Result<u8, String> {
-    let limits = Limits::small().with(args.first().map_or("", String::as_str))?;
-    if let [_, socket, port] = args {
+    let [limits, without, door @ ..] = args else { return Err("the limits of the box are missing".to_string()) };
+    let (limits, without) = (Limits::small().with(limits)?, Without::of(without)?);
+    if let [socket, port] = door {
         let port: u16 = port.parse().map_err(|_| "the port of the door is no number")?;
         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("the way to the door: {e}"))?;
         let socket = socket.clone();
@@ -1185,13 +1235,13 @@ pub fn hold(args: &[String]) -> Result<u8, String> {
         });
     }
     closed(limits)?;
-    own_jail::serve()?;
+    let under = own_jail::serve(without)?;
     // what ends a box that nobody ends
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(limits.minutes * 60 + 300));
         std::process::exit(1);
     });
-    println!("ready");
+    println!("{READY}{}", serde_json::to_string(&under).map_err(|e| e.to_string())?);
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
     Ok(0)

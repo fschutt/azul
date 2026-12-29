@@ -8,7 +8,7 @@ use leave_out::{leave_out, Needs};
 use std::{
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -41,12 +41,11 @@ impl Server {
 
     /// Serves the folder with this router.
     fn with(root: &Path, router: &Path) -> Server {
-        // A port that is free now can be taken by another test before PHP has it: then PHP ends at once, and another one is tried.
-        (0..10).find_map(|_| Server::on_a_port(root, router)).expect("php -S gets no port")
+        // Another test can be faster at the port: then PHP ends at once, and the next port is tried.
+        azul_testroom::on_free_port(|port| Server::on_a_port(port, root, router))
     }
 
-    fn on_a_port(root: &Path, router: &Path) -> Option<Server> {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    fn on_a_port(port: u16, root: &Path, router: &Path) -> Result<Server, String> {
         // Without the settings of the build: they name /app, which is the folder in the app runner only.
         let child = Command::new("php")
             .args(["-n", "-d", "display_errors=1", "-S", &format!("127.0.0.1:{port}"), "-t"])
@@ -59,15 +58,18 @@ impl Server {
         let mut server = Server { child, port };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if server.child.try_wait().unwrap().is_some() {
-                return None;
+            if let Some(status) = server.child.try_wait().unwrap() {
+                return Err(format!("php -S on port {port} ended: {status}"));
             }
             assert!(started.elapsed() < Duration::from_secs(20), "php -S does not answer");
             std::thread::sleep(Duration::from_millis(30));
         }
         // Who answers is this PHP and not the program that took the port.
         std::thread::sleep(Duration::from_millis(100));
-        server.child.try_wait().unwrap().is_none().then_some(server)
+        match server.child.try_wait().unwrap() {
+            Some(status) => Err(format!("php -S on port {port} ended: {status}")),
+            None => Ok(server),
+        }
     }
 
     /// The status, the head and the body of the answer to `GET path`, sent as it is.

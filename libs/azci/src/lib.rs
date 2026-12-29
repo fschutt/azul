@@ -16,8 +16,10 @@ mod action_files;
 mod action_js;
 mod action_live;
 mod action_meta;
+mod action_tags;
 mod advise;
 pub mod approval;
+mod as_data;
 mod apt;
 mod agent;
 mod agentcfg;
@@ -87,6 +89,7 @@ pub mod install;
 #[cfg(feature = "install")]
 pub mod install_ask;
 mod inventory;
+mod person;
 mod plan;
 pub mod job;
 mod job_run;
@@ -148,6 +151,18 @@ mod login_keychain;
 mod location;
 mod loopback;
 mod lost;
+#[allow(dead_code)]
+pub mod lock_cases;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod lock_acts;
+mod lock_linux;
+mod lock_mac;
+#[allow(dead_code)]
+mod lock_tries;
+pub mod lock_told;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod lock_try;
+mod lock_windows;
 mod retention;
 pub mod refusal;
 pub mod rights;
@@ -185,10 +200,12 @@ mod own_end;
 mod own_jail;
 mod own_lane;
 mod own_limits;
+mod own_size;
 mod own_sources;
 mod pack;
 mod landlock;
 pub mod private;
+mod process_id;
 mod processor;
 mod profile;
 pub mod program_source;
@@ -232,13 +249,16 @@ mod system;
 pub mod terminal;
 mod verdict;
 mod static_reading;
+mod standing;
 pub mod stats;
 pub mod stats_cmd;
 mod step_class;
 mod step_adapter;
 mod step_place;
 mod step_plan;
+mod step_read;
 mod stepwise;
+mod tag_wait;
 mod tool_use;
 mod tool_version;
 mod trace_cmd;
@@ -390,6 +410,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
+        // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
+        Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -445,6 +467,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "export" => return export::command(rest),
         "check" => return check::command(rest),
         "__runs" => return runs_answer::command(&store, rest),
+        "__person" => return Ok(person::window::command()),
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
@@ -458,6 +481,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "stats" => return stats_cmd::command(&store, rest),
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
+        lock_try::WORD => return lock_try::command(&store.root),
         "__facts" => say(plan::facts_text().trim_end()),
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
         "__running" => say(&update::running_here(&store).to_string()),
@@ -576,6 +600,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             let run = ci_run::run_of(&store, rest).ok_or("which run?")?;
             let stopped = ci_run::cancel_run(&store, run)?;
             say(&format!("run {run} stopped: {stopped} jobs"));
+        }
+        "cancel" if rest.iter().any(|a| a.starts_with(tag_wait::TAGS)) => {
+            let left = tag_wait::leave(&store, &runner::checkout_root()?, rest)?;
+            say(&format!("left as they are: {}", left.into_iter().collect::<Vec<_>>().join(", ")));
         }
         "cancel" => {
             let job = job_named(&store, rest)?;

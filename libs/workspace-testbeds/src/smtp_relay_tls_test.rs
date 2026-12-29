@@ -373,7 +373,7 @@ fn the_look_over_starttls_says_so_when_the_relay_offers_no_protection_or_nothing
     plain.offer_starttls(false);
     says(&look(plain.port(), ProbeMode::Starttls, PASS, &trusted), RelayVerdict::NoTls);
     assert!(plain.logins().is_empty());
-    let closed = SmtpRelaySim::closed_port().port();
+    let closed = azul_testroom::CLOSED_PORT;
     says(&look(closed, ProbeMode::Starttls, PASS, &trusted), RelayVerdict::PortBlocked);
     says(&look(closed, ProbeMode::Implicit, PASS, &trusted), RelayVerdict::PortBlocked);
 }

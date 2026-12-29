@@ -436,8 +436,22 @@ fn left_out_lines(job: &Job) -> Vec<String> {
     }
 }
 
+/// Who reads the text of an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    Person,
+    /// What a job printed and what a repository named is marked as data for it.
+    Agent,
+}
+
+impl Reader {
+    fn of(caller: &agent::Caller) -> Reader {
+        if caller.is_agent() { Reader::Agent } else { Reader::Person }
+    }
+}
+
 /// The answer of a wait, as text or as one JSON object, and the exit code.
-pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json: bool) -> (String, u8) {
+pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json: bool, reader: Reader) -> (String, u8) {
     let digests: Vec<Digest> = outcome.ended.iter().filter_map(|(job, state)| digest(store, job, state)).collect();
     let bad = |status: Status| !matches!(status, Status::Passed | Status::Partly);
     let first_bad = outcome.ended.iter().find(|(_, s)| bad(s.status)).or_else(|| outcome.ended.iter().find(|(_, s)| s.status == Status::Partly));
@@ -501,14 +515,19 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
             out.push_str(&format!("; still running: {running}"));
         }
     }
+    let mut told = String::new();
     for (job, _) in &outcome.ended {
         let front = if outcome.ended.len() == 1 { String::new() } else { format!("{} ", job.code) };
-        left_out_lines(job).iter().for_each(|line| out.push_str(&format!("\n{front}{line}")));
+        left_out_lines(job).iter().for_each(|line| told.push_str(&format!("\n{front}{line}")));
     }
     for d in digests.iter().take(MOST_DIGESTS) {
         // a wait for one job has said which one in its first line
         let heading = if outcome.ended.len() == 1 { String::new() } else { format!("job {} failed\n", d.id) };
-        out.push_str(&format!("\n{heading}{}", d.text()));
+        told.push_str(&format!("\n{heading}{}", d.text()));
+    }
+    match reader {
+        Reader::Agent if !told.is_empty() => out.push_str(&format!("\n{}", crate::as_data::lines("What follows comes from the jobs", told.trim_start_matches('\n')))),
+        Reader::Agent | Reader::Person => out.push_str(&told),
     }
     if digests.len() > MOST_DIGESTS {
         let more: Vec<String> = digests[MOST_DIGESTS..].iter().map(|d| format!("azci logs {}", d.log_job)).collect();
@@ -539,7 +558,7 @@ pub fn wait_command_as(store: &Store, args: &[String], caller: &agent::Caller, n
         }
     }
     let outcome = wait_for(jobs, args.any, args.timeout);
-    let (text, code) = answer(store, &outcome, args.timeout, args.json);
+    let (text, code) = answer(store, &outcome, args.timeout, args.json, Reader::of(caller));
     say(&text);
     Ok(code)
 }
@@ -548,7 +567,7 @@ pub fn wait_command_as(store: &Store, args: &[String], caller: &agent::Caller, n
 pub fn and_wait(store: &Store, job: Job, json: bool, timeout: Option<Duration>) -> u8 {
     let timeout = timeout.unwrap_or(Duration::from_secs(AND_WAIT_S));
     let outcome = wait_for(vec![job], false, Some(timeout));
-    let (text, code) = answer(store, &outcome, Some(timeout), json);
+    let (text, code) = answer(store, &outcome, Some(timeout), json, Reader::of(&agent::caller()));
     say(&text);
     code
 }

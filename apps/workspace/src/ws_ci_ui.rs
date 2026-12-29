@@ -338,6 +338,7 @@ fn ask_words(ask: &Ask) -> Words {
             .arg("memory", (limits.memory >> 10).to_string())
             .arg("disk", (limits.disk >> 10).to_string())
             .arg("minutes", limits.minutes.to_string()),
+        Ask::Environment(name) => Words::new("azworkspace-ci-ask-environment").arg("name", name),
         Ask::CommitStatus => Words::new("azworkspace-ci-ask-results"),
         Ask::Without { step, job, .. } => Words::new("azworkspace-ci-ask-without").arg("step", beside(&format!("{step:?}"), job)),
     }

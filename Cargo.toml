@@ -26,6 +26,7 @@ members = [
     "libs/forge", # azlin-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types
     "libs/forge-ui", # azlin-forge-ui: the views of the forge layer (repository pages, the source strip, the accounts section), Dom builders over azlin-forge
     "libs/srcgate", # azlin-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, nothing depends on it
+    "libs/testroom", # azlin-testroom: what a test needs for itself alone (a folder that no other test has, a port where nothing listens, a free port); for tests only, the standard library only
     "libs/crypto", # azlin-crypto: the one crypto crate (numbered suites, AZX header, hybrid seal_to/open, signature sets, AEAD, KDF, hashes, Argon2id, policy with per-peer rules, known-answer tests); callers name a role, never a primitive crate; no azul types
     "libs/trust", # azlin-trust: the `trust` section of the shared config (which certificate authorities count on this computer), for every program with a TLS client; serde_json only
     "libs/tls", # azlin-tls: the TLS client policy of the Azlin programs (the hybrid groups for every host, a classical group only through a named, logged, expiring allowance of the caller, a refusal that names the host and the groups); the one place of the libs and apps that builds the TLS provider
@@ -33,6 +34,7 @@ members = [
     "libs/qr-read", # azlin-qr-read: QR codes in the camera's picture (rqrr 0.11.0, MIT or Apache-2.0 and ISC, vendored with a bound on its work and without its panics) for AzCompanion; no dependencies
     "libs/readcode", # azlin-readcode: readable codes (abc-defg-hij): the alphabet without look-alikes, a generator with the group sizes as parameters, the reading of typed codes; AzMeet room codes and AzCI job codes; no dependencies
     "libs/dns", # azlin-dns: a question to the DNS of this computer (TXT, MX, SRV), by the system's own means and never at a public service: the key of a sender's domain, a recipient's mail server, the servers of a new account
+    "libs/local-account", # azlin-local-account: is the person of the local account there (the dialog of macOS, the password of Linux over PAM, typed at a terminal); AzCI and AzWorkspace
     "libs/lookalike", # azlin-lookalike: does a domain only look like one the person knows (Public Suffix List, Unicode TR39, typing errors, a list of often imitated companies), and where does a link really go; no dependencies, no network; AzMail and AzCI
     "libs/lan", # azlin-lan: "who is there?" on the local network (UDP 47317), asked and answered by azproxy, azci and AzWorkspace; the standard library only
     "libs/mesh", # azlin-mesh: the network between the servers of one owner (the signed list, the link between two of them, what came of a command that several got), for azproxy, AzCI and the storage server

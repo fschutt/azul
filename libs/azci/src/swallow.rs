@@ -1029,13 +1029,10 @@ pub fn on_purpose(script: &str, kind: Shell, programs: &[&str], read: &dyn Fn(&s
     if reader.named.0 { reader.named.1 } else { reader.any.1 }
 }
 
-/// A reader of the files below `root` for [`on_purpose`]: a path that leaves it, one that goes over a link and a file that is no text give
+/// A reader of the files below `root` for [`on_purpose`]: a path that leaves it, also over a link, and a file that is no text give
 /// nothing.
 pub fn below(root: &std::path::Path) -> impl Fn(&str) -> Option<String> + '_ {
-    move |path| {
-        let stays = crate::job_run::plain_relative(path) && crate::job_run::link_on_the_way(root, path).is_none();
-        stays.then(|| crate::fsio::read_text_capped(&root.join(path), LARGEST as u64).ok()).flatten()
-    }
+    move |path| crate::job_run::plain_relative(path).then(|| crate::step_read::text_inside(root, path, LARGEST as u64)).flatten()
 }
 
 #[cfg(test)]

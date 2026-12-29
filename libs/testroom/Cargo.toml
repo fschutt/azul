@@ -1,0 +1,14 @@
+[package]
+name = "azlin-testroom"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "What a test needs for itself alone: a folder that no other test has, a port where nothing listens, a port that is free. For tests only; the standard library only."
+publish = false
+
+[dependencies]
+
+[lib]
+name = "azul_testroom"
+path = "src/lib.rs"

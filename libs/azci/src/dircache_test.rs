@@ -150,21 +150,19 @@ fn a_key_is_saved_once_and_only_what_is_there_and_not_too_big() {
 
 #[test]
 fn the_entries_used_longest_ago_go_first_when_the_folder_is_too_large() {
-    let work = scratch("trim-work");
-    let kept = scratch("trim-cache");
-    let cache = DirCache { root: kept.to_path_buf() };
+    let (node, work) = (scratch("trim-node"), scratch("trim-work"));
+    let shelf = Shelf::of(&node, None, "r", &KeptFor::Main);
     put(&work, "a/f", "1234567890");
     let paths = words(&["a"]);
     for key in ["k-old", "k-mid", "k-new"] {
-        cache.save(key, &paths, &work, 1 << 20).unwrap();
+        shelf.save(key, &paths, &work, 1 << 20).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
-    assert_eq!(cache.trim(u64::MAX), 0);
-    let one = size_of(&cache.entry("k-new"));
-    assert_eq!(cache.trim(one * 2), 1);
-    assert_eq!(cache.lookup("k-old", &[], &paths), Hit::Miss);
-    assert_eq!(cache.lookup("k-mid", &[], &paths), Hit::Exact);
-    assert_eq!(cache.lookup("k-new", &[], &paths), Hit::Exact);
+    assert_eq!(shelf.trim(u64::MAX), 0);
+    let one = size_of(&(DirCache { root: shelf.own.clone() }).entry("k-new"));
+    assert_eq!(shelf.trim(one * 2), 1);
+    let found = ["k-old", "k-mid", "k-new"].map(|key| shelf.lookup(key, &[], &paths).0);
+    assert_eq!(found, [Hit::Miss, Hit::Exact, Hit::Exact]);
 }
 
 #[test]
@@ -200,17 +198,51 @@ fn a_link_in_the_work_folder_leads_neither_a_restore_nor_a_save_out_of_it() {
     std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("s")).unwrap();
     assert!(cache.restore("k", &paths, &work).is_err());
     assert_eq!(fs::read_to_string(outside.join("deps/id")).unwrap(), "the key of the person", "nothing was written through the link");
-    assert!(cache.save("other", &paths, &work, 1 << 20).unwrap_err().contains("goes through the link"));
+    assert!(cache.save("other", &paths, &work, 1 << 20).unwrap_err().contains("s is a link"));
     assert_eq!(cache.lookup("other", &[], &paths), Hit::Miss, "and nothing was read through it");
 }
 
 #[test]
-fn the_cache_of_a_job_from_another_machine_is_apart() {
-    let node = Path::new("/n");
-    assert_eq!(place(node, None), Path::new("/n/dircache"));
-    let (a, b) = (place(node, Some("id-a me/repo")), place(node, Some("id-b me/repo")));
-    assert!(a != b && a.starts_with("/n/dircache-from") && a != place(node, Some("id-a me/other")));
-    assert_eq!(DirCache { root: a }.most_total(), MOST_FROM_BYTES);
+fn a_run_restores_what_the_main_branch_kept_and_nothing_of_another_ref_or_repository() {
+    let (node, work) = (scratch("refs-node"), scratch("refs-work"));
+    let deps = words(&["deps"]);
+    let site = |kept_for: &KeptFor| Shelf::of(&node, None, "github.com/acme/site", kept_for);
+    let (pull, side) = (KeptFor::Pull("refs/pull/7/merge".to_string()), KeptFor::Side("refs/heads/feature".to_string()));
+    let finds = |shelf: &Shelf| (shelf.lookup("deps-1", &[], &deps).0, shelf.lookup("deps-2", &words(&["deps-"]), &deps).0);
+    // a stranger keeps his files under the key that the main branch will ask for
+    put(&work, "deps/planted", "of the stranger");
+    assert_eq!(site(&pull).save("deps-1", &deps, &work, 1 << 20), Ok(Saved::Stored(15)));
+    for shelf in [site(&KeptFor::Main), site(&side), site(&KeptFor::Pull("refs/pull/8/merge".to_string())), site(&KeptFor::Unsaid), Shelf::of(&node, None, "github.com/acme/other", &pull), Shelf::of(&node, Some("id-a acme/site"), "github.com/acme/site", &pull)] {
+        assert_eq!(finds(&shelf), (Hit::Miss, Hit::Miss), "{shelf:?}");
+    }
+    assert_eq!(finds(&site(&pull)), (Hit::Exact, Hit::Prefix("deps-1".to_string())), "the jobs of its own run find it");
+    // what the main branch keeps is there for all of its repository, and its key is free although the stranger took it
+    fs::remove_dir_all(work.join("deps")).unwrap();
+    put(&work, "deps/good", "of main");
+    assert_eq!(site(&KeptFor::Main).save("deps-1", &deps, &work, 1 << 20), Ok(Saved::Stored(7)));
+    assert_eq!(finds(&site(&side)), (Hit::Exact, Hit::Prefix("deps-1".to_string())));
+    let (_, cache) = site(&side).lookup("deps-1", &[], &deps);
+    let job = scratch("refs-job");
+    cache.restore("deps-1", &deps, &job).unwrap();
+    assert!(job.join("deps/good").is_file() && !job.join("deps/planted").exists());
+    assert_eq!(finds(&Shelf::of(&node, None, "github.com/acme/other", &side)), (Hit::Miss, Hit::Miss));
+}
+
+#[test]
+fn a_full_cache_of_a_side_branch_drives_nothing_of_the_main_branch_out() {
+    let (node, work) = (scratch("room-node"), scratch("room-work"));
+    let deps = words(&["deps"]);
+    put(&work, "deps/a", &"x".repeat(1000));
+    let shelf = |kept_for: &KeptFor| Shelf { most: 5000, ..Shelf::of(&node, None, "r", kept_for) };
+    let (main, side) = (shelf(&KeptFor::Main), shelf(&KeptFor::Side("b".to_string())));
+    main.save("m", &deps, &work, 1 << 20).unwrap();
+    for n in 0..9 {
+        side.save(&format!("s{n}"), &deps, &work, 1 << 20).unwrap();
+    }
+    assert_eq!(main.lookup("m", &[], &deps).0, Hit::Exact);
+    let left = (0..9).filter(|n| side.lookup(&format!("s{n}"), &[], &deps).0 == Hit::Exact).count();
+    assert!((1..5).contains(&left), "{left} are left");
+    assert_eq!(shelf(&KeptFor::Main).trim(0), left + 1);
 }
 
 #[cfg(unix)]
@@ -233,4 +265,21 @@ fn a_slash_at_the_end_of_a_path_does_not_make_a_save_follow_a_link() {
             }
         }
     }
+}
+
+/// The save of a cache reads a folder that a program of the job may still write in.
+#[cfg(unix)]
+#[test]
+fn a_file_that_changes_into_a_pipe_or_a_link_during_a_save_neither_holds_it_nor_leads_it_out() {
+    use crate::step_read::tests::{has_the_key, while_it_changes};
+    let (work, kept, outside) = (scratch("swap-work"), scratch("swap-cache"), scratch("swap-outside"));
+    let at = work.to_path_buf();
+    let cache = kept.to_path_buf();
+    while_it_changes(&work, &outside, move |turn| {
+        // drop: a save that meets the change is refused, and the next one is looked at
+        let _ = DirCache { root: cache.clone() }.save(&format!("k{turn}"), &words(&["in"]), &at, 1 << 20);
+        let _ = DirCache { root: cache.clone() }.save(&format!("f{turn}"), &words(&["in/file"]), &at, 1 << 20);
+        assert!(!has_the_key(&cache), "turn {turn}");
+        fs::remove_dir_all(&cache).unwrap_or_default();
+    });
 }
