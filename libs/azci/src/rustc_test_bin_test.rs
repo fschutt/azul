@@ -1,5 +1,5 @@
-//! The test binary of a primary package: the command line, the key, the pending entries that wait for a green run, the list of the
-//! tests that guards the entry, and the scope of the local store, with a rustc and a linker that are shell scripts.
+//! The test binary of a primary package: the command line, the key, the pending entries that wait for a green run, who starts the
+//! binary, and the scope of the local store, with a rustc and a linker that are shell scripts.
 
 use super::*;
 use crate::scratch::Scratch;
@@ -45,6 +45,7 @@ if [ -f "$D/nondeterministic" ]; then extraword="$(wc -l < "$COUNT")"; fi
 exe="$out/$name$extra"
 {
   printf '#!/bin/sh\n'
+  printf 'echo x >> "%s/started"\n' "$D"
   printf 'if [ "$1" = "--list" ]; then\n'
   if [ -f "$D/nolist" ]; then
     printf '  echo hello\n'
@@ -54,7 +55,6 @@ exe="$out/$name$extra"
       printf '  echo "%s: test"\n' "$t"
       n=$((n + 1))
     done
-    printf '  if [ -f "%s/flip" ]; then echo "flipped: test"; echo; echo "%s tests, 0 benchmarks"; exit 0; fi\n' "$D" "$((n + 1))"
     printf '  echo; echo "%s tests, 0 benchmarks"\n' "$n"
   fi
   printf '  exit 0\nfi\n'
@@ -494,15 +494,16 @@ fn a_sampled_hit_that_differs_from_the_recompile_is_marked_bad() {
     assert!(c.events().contains(&"verify-ok".to_string()), "{:?}", c.events());
 }
 
+/// The step has ended and `azci job` publishes what it left, as the person and outside of the box. The binary is a file that the job made.
 #[test]
-fn promote_refuses_a_binary_whose_list_differs_from_the_list_of_the_miss() {
-    let b = Bench::new("flip");
+fn promote_does_not_start_the_binary_of_a_job() {
+    let b = Bench::new("started");
+    let starts = || fs::read_to_string(b.folder.join("started")).unwrap_or_default().lines().count();
     assert_eq!(b.run(), 0);
-    fs::write(b.folder.join("flip"), "").unwrap();
+    assert_eq!(starts(), 1, "the compile asks the binary for its tests");
     promote(&b.config, RUN);
-    assert_eq!(b.stored(), 0);
-    assert!(b.log().contains("list differs"), "{}", b.log());
-    assert!(!pending_dir(&b.config, RUN).exists());
+    assert_eq!(starts(), 1, "a program of the job ran outside of the box");
+    assert_eq!(b.stored(), 1);
 }
 
 #[test]
