@@ -8,6 +8,7 @@ use crate::{
     machine::Finding,
     numbers::Line,
     room::Room,
+    sessions::is_ssh,
     share::Whose,
 };
 
@@ -217,6 +218,9 @@ pub enum What {
     LeftNotRead { files: u64 },
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
     SignIn { user: String, has_shell: bool, from: Origin },
+    /// Systemd has a session of somebody who came from outside, and no process of ssh said who is in ([`crate::sessions`]). `by` is the service that let the
+    /// person in, `process` the first process of the session. When that is ssh, other sign-ins may be missed too.
+    SignInNotRead { user: String, has_shell: bool, from: Origin, by: String, process: u32 },
     /// The watch was restarted while the server kept running.
     BeganAgain { ended: Ending, cause: Cause },
     /// The watch was asked to end.
@@ -249,7 +253,7 @@ impl What {
             What::Added { item, cause, .. } => explained(cause).unwrap_or(if is_loopback(item) { Weight::Note } else { Weight::Critical }),
             What::Changed { cause, .. } => explained(cause).unwrap_or(Weight::Critical),
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
-            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
+            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::SignInNotRead { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
             What::NotAll { left } => match (&left.list, left.whose) {
                 (List::Changes { weight } | List::Names { weight, .. }, _) => *weight,
@@ -259,7 +263,7 @@ impl What {
                     Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown => Weight::Critical,
                 },
             },
-            What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
+            What::Hole { .. } | What::NotLooked { .. } | What::SignInNotRead { has_shell: true, .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
             What::PortsOfJob { .. } | What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
         }
     }
@@ -272,7 +276,7 @@ impl What {
             What::Child { service, .. } | What::Connected { service, .. } => service.clone(),
             What::Added { item, is: mark, .. } | What::Changed { item, is: mark, .. } | What::Removed { item, was: mark, .. } => item.whose(mark).word(),
             What::PortsOfJob { name } => job(name),
-            What::SignIn { user, from, .. } => format!("{user} {}", from.words()),
+            What::SignIn { user, from, .. } | What::SignInNotRead { user, from, .. } => format!("{user} {}", from.words()),
             What::NotAll { left } => left.whose.word(),
             What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } | What::UnknownStart { server, .. } => server.clone(),
             What::Hole { program, .. } => program.clone(),
@@ -312,6 +316,7 @@ impl What {
             What::Touched { .. } => "touched",
             What::Connected { .. } => "connected",
             What::SignIn { .. } => "sign-in",
+            What::SignInNotRead { .. } => "sign-in-not-read",
             What::BeganAgain { .. } => "began-again",
             What::Ends => "ends",
             What::NotAll { .. } => "not-all",
@@ -350,6 +355,8 @@ impl What {
             What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
             What::SignIn { user, has_shell: true, from } => format!("sign-in: {user} {}", from.words()),
             What::SignIn { user, has_shell: false, from } => format!("sign-in of an account that is not for people: {user} {}", from.words()),
+            What::SignInNotRead { user, from, by, .. } if is_ssh(by) => format!("{user} is signed in {} through {by}, and no process of ssh said so: other sign-ins may be missed", from.words()),
+            What::SignInNotRead { user, from, by, .. } => format!("{user} is signed in {}, not over ssh but through {by}", from.words()),
             What::BeganAgain { ended, cause } => match ended {
                 Ending::Asked => format!("the watch was stopped and started again{}", of(cause)),
                 Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{}", of(cause)),
@@ -388,6 +395,7 @@ impl What {
             | What::Touched { .. }
             | What::Connected { .. }
             | What::SignIn { .. }
+            | What::SignInNotRead { .. }
             | What::BeganAgain { .. }
             | What::Ends
             | What::NotAll { .. }
@@ -470,6 +478,7 @@ impl Alert {
             | What::LeftNoMore { .. }
             | What::LeftNotRead { .. }
             | What::SignIn { .. }
+            | What::SignInNotRead { .. }
             | What::BeganAgain { .. }
             | What::Ends
             | What::LeftOut { .. }

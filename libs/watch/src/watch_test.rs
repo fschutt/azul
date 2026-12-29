@@ -76,6 +76,14 @@ impl Server {
         self.process(id, name, parent, words);
     }
 
+    /// Writes a file, and the watch hears of it as it does from the kernel. A look alone finds a file that is written in its place only when the file is a
+    /// place of its own, like a program. Of a folder, like the one with the units, it sees that a file comes or goes.
+    fn write_and_hear(&self, watch: &mut Watch, name: &str, text: &str, now: u64) -> Vec<Alert> {
+        let file = self.root.write(name, text);
+        let places = watch.places.iter().enumerate().filter(|(_, place)| file.starts_with(&place.path)).map(|(at, _)| at).collect();
+        watch.on_notice(Heard::Changed(places), now)
+    }
+
     fn listen(&self, ports: &[u16]) {
         self.listen_as(ports.iter().map(|port| (*port, 0)));
     }
@@ -166,6 +174,39 @@ fn one_account_from_two_addresses_in_the_same_minute_is_told_twice() {
     assert_eq!(later.iter().map(|alert| (alert.what.sentence(), alert.times)).collect::<Vec<_>>(), [("sign-in: felix from 203.0.113.5".to_string(), 1)]);
 }
 
+#[test]
+fn a_sign_in_that_no_process_of_ssh_tells_is_an_alert_of_its_own() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    let session = |leader: u32, user: &str, by: &str| {
+        server.root.write(&format!("run/systemd/sessions/{leader}"), format!("UID=1000\nUSER={user}\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE={by}\nLEADER={leader}\n"));
+        server.proc.write(&format!("{leader}/cgroup"), format!("0::/user.slice/user-1000.slice/session-{leader}.scope\n"));
+    };
+    // the words of today: one line, and no second one from the record of systemd
+    server.process_of(0, 801, "sshd-session", 800, "sshd-session: felix [priv]");
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix@pts/0");
+    session(801, "felix", "sshd");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 90)), ["note sign-in"]);
+    // an ssh of a later year with other words, and a console in the browser
+    server.process_of(0, 811, "sshd-session", 800, "ssh connection of felix");
+    server.process_of(1_000, 812, "sshd-session", 811, "ssh connection of felix, inside");
+    session(811, "felix", "sshd");
+    server.process_of(0, 821, "cockpit-session", 1, "/usr/lib/cockpit/cockpit-session 203.0.113.5");
+    session(821, "web", "cockpit");
+    // a sign-in of yesterday that left something running: another process has the number of its first one now
+    session(831, "felix", "sshd");
+    server.process_of(1_000, 831, "vim", 1, "vim");
+    server.proc.write("831/cgroup", "0::/user.slice/user-1000.slice/session-7.scope\n");
+    assert_eq!(looks(&mut watch, NOW + 100_000, 10), vec![]);
+    let alerts = looks(&mut watch, NOW + 110_000, 60);
+    let told: Vec<(Weight, String)> = alerts.iter().map(|alert| (alert.weight(), alert.what.sentence())).collect();
+    let of_ssh = "felix is signed in from 203.0.113.5 through sshd, and no process of ssh said so: other sign-ins may be missed";
+    let of_browser = "web is signed in from 203.0.113.5, not over ssh but through cockpit";
+    assert_eq!(told, [(Weight::Critical, of_browser.to_string()), (Weight::Warning, of_ssh.to_string())]);
+    assert!(alerts[1].evidence.contains(&"about: 811 800 0 sshd-session".to_string()), "{:?}", alerts[1].evidence);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {
@@ -223,10 +264,13 @@ fn an_account_with_too_many_ports_hides_none_of_root_and_none_of_its_own_is_call
     // the port that was there from the start found no place all the time
     let alerts = looks(&mut watch, NOW + 4_000, 2 * PORT_GONE_MS / 1_000);
     assert_eq!(sentences(&alerts), Vec::<String>::new());
-    // now all of them are closed, and the list is whole again: that the port from the start is gone is one note, in the sum of its account
+    // now all of them are closed, and the list is whole again: that the port from the start is gone is one note
     server.listen(&[4_444]);
     let alerts = looks(&mut watch, NOW + 60_000, 2 * PORT_GONE_MS / 1_000);
-    assert!(alerts.iter().any(|alert| alert.what == What::NotAll { left: changes(Weight::Note, 1) }), "{:?}", sentences(&alerts));
+    let gone: Vec<&str> = alerts.iter().filter_map(|alert| if let What::Removed { item, .. } = &alert.what { Some(item.name.as_str()) } else { None }).collect();
+    assert_eq!(gone, ["tcp 0.0.0.0:9999"]);
+    // the 64 that had an alert of their own are as signed again
+    assert!(alerts.iter().all(|alert| matches!(alert.what, What::Removed { .. } | What::Back { .. })) && alerts.len() == 65, "{:?}", sentences(&alerts));
     watch.write_state(NOW + 90_000);
     assert_eq!(state().left_out, []);
 }
@@ -338,13 +382,11 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
     server.root.write(unit, "unit of program one");
     server.vouched = Some(crate::digest(b"the next program"));
     let (mut watch, _) = server.begin(NOW);
-    // Each text has another length than the one before: two of the same length, written within one step of the kernel's clock, look the same to a watch whose
-    // looks are not half a second apart.
     let put = |watch: &mut Watch, program: &str, text: &str, at: u64| {
         server.root.write("usr/bin/azci", program);
-        server.root.write(unit, text);
+        let mut told = sentences(&server.write_and_hear(watch, unit, text, NOW + at));
+        told.extend(sentences(&looks(watch, NOW + at, 1)));
         // the two files may be seen in either order
-        let mut told = sentences(&looks(watch, NOW + at, 1));
         told.sort();
         told
     };
@@ -366,8 +408,9 @@ fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_t
         assert!(server.net.desk_one().answer_here(&question, now).starts_with(b"{\"t\":\"taken\""));
     };
     let put = |watch: &mut Watch, file: &str, text: &str, at: u64| {
-        server.root.write(file, text);
-        sentences(&looks(watch, at, 1))
+        let mut told = sentences(&server.write_and_hear(watch, file, text, at));
+        told.extend(sentences(&looks(watch, at, 1)));
+        told
     };
     let (mut watch, _) = server.begin(NOW);
     announce(Comes::As { digest: crate::digest(b"the next program") }, NOW);
@@ -623,7 +666,7 @@ fn alerts_of_a_start_that_is_no_longer_known_are_told_by_this_server() {
     let server = Server::new();
     let (mut watch, _) = server.begin(NOW);
     let (desk, two) = (server.net.desk_one(), id(&server.net.two).to_string());
-    let numbers = serde_json::json!({"forgotten": NOW, "starts": [], "kept": [], "more": null, "unknown": 0});
+    let numbers = serde_json::json!({"forgotten": NOW, "starts": [], "kept": [], "more": [], "unknown": 0});
     server.net.folder.write(&format!("one/numbers/{two}.json"), numbers.to_string());
     let send = |number| desk.take_alert(&Signed::sign(&crate::help::alert(&server.net.two, number, What::Ends), &server.net.two).unwrap(), NOW);
     let mut told = |from| looks(&mut watch, from, 31).into_iter().map(|alert| alert.what).collect::<Vec<_>>();
@@ -742,6 +785,21 @@ fn a_list_of_programs_that_is_too_short_is_not_told_again_after_a_new_start() {
     assert_eq!(left(&looks(&mut watch, NOW + 110_000, 90)), 0);
     crate::help::set_mode(&server.root.write("opt/0", "x"), 0o4755);
     assert_eq!(left(&looks(&mut watch, NOW + 210_000, 5)), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_kernel_tells_of_a_unit_that_is_written_in_its_place() {
+    let server = Server::new();
+    let unit = "etc/systemd/system/x.service";
+    server.root.write(unit, "[Service]\nExecStart=/usr/bin/x\n");
+    let (mut watch, _) = server.begin(NOW);
+    let mut notice = Notice::new().unwrap();
+    watch.listen(&mut notice);
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    server.root.write(unit, "[Service]\nExecStart=/tmp/x\n");
+    let heard = notice.wait(Duration::from_secs(5));
+    assert_eq!(sentences(&watch.on_notice(heard, NOW + 3_000)), ["critical changed"]);
 }
 
 #[cfg(target_os = "linux")]

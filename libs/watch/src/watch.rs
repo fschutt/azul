@@ -33,6 +33,7 @@ use crate::{
     numbers::How,
     packages::Packages,
     proc::{Door, Proc, Process},
+    sessions::{Says, Session, Sessions},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
     signed::{Beat, Comes, Signed},
@@ -355,6 +356,7 @@ pub struct Watch {
     young: BTreeSet<u32>,
     /// The processes that the next look judges once more: those of the ssh service where nobody is in yet, and those that may not run their own program yet.
     undecided: BTreeSet<u32>,
+    sessions: Sessions,
     first: First,
     /// Changes that were explained by something the owner signed.
     known: Items,
@@ -483,6 +485,7 @@ impl Watch {
             belongs: BTreeMap::new(),
             young: BTreeSet::new(),
             undecided: BTreeSet::new(),
+            sessions: Sessions::default(),
             first: first.unwrap_or_default(),
             known: read_json(&own.join("known.json")).unwrap_or_default(),
             changes: read_json(&own.join(CHANGES)).unwrap_or_default(),
@@ -691,6 +694,7 @@ impl Watch {
         }
         self.read_dirty(now);
         let mut news = self.look_at_processes(now);
+        news.extend(self.look_at_sessions(now));
         if now.saturating_sub(self.last.tables) >= self.tables_costs.pause() {
             self.last.tables = now;
             let begun = Instant::now();
@@ -952,6 +956,30 @@ impl Watch {
                 continue;
             }
             news.extend(self.quiet.tell(Group::Child { service: service.clone() }, program.clone(), What::Child { service, program, process: id }, now));
+        }
+        news
+    }
+
+    /// Tells who is in, as systemd has written it down, when no process of the session says it.
+    fn look_at_sessions(&mut self, now: u64) -> Vec<News> {
+        let (proc, root, processes) = (&self.proc, &self.setup.root, &self.processes);
+        let is_in = |process: &Process| match proc.door(root, process, processes.get(&process.parent)) {
+            Door::In { .. } => true,
+            Door::NotYet | Door::Other => false,
+        };
+        let says = |number: &str, leader: u32| match processes.get(&leader) {
+            None => Says::Ended,
+            Some(_) if proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
+            // the first process itself, or the one with the rights of the account that it started
+            Some(_) if processes.values().any(|process| [process.id, process.parent].contains(&leader) && is_in(process)) => Says::Yes,
+            Some(_) => Says::NotYet,
+        };
+        let late = self.sessions.look(root, now, &says);
+        let mut news = Vec::new();
+        for Session { leader, user, from, by, .. } in late {
+            let has_shell = self.has_shell(&user);
+            let name = format!("{user} {} through {by}", from.words());
+            news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, What::SignInNotRead { user, has_shell, from, by, process: leader }, now));
         }
         news
     }
@@ -1329,7 +1357,7 @@ impl Watch {
     fn about(&self, what: &What) -> Vec<u32> {
         let of_service = |service: &String| self.services.iter().filter(|(_, at)| self.setup.services[**at].program == service).map(|(id, _)| *id).collect();
         let mut out: Vec<u32> = match what {
-            What::Child { process, .. } => vec![*process],
+            What::Child { process, .. } | What::SignInNotRead { process, .. } => vec![*process],
             What::Connected { service, .. } => of_service(service),
             What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service } | Group::Connected { service }, .. }, .. } } => of_service(service),
             What::SignIn { user, .. } => {

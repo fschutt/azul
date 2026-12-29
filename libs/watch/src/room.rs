@@ -122,7 +122,7 @@ impl Room {
             What::Left { .. } => Room::Left,
             What::LeftNoMore { .. } => Room::LeftNoMore,
             What::LeftNotRead { .. } => Room::LeftNotRead,
-            What::SignIn { .. } => Room::SignIn,
+            What::SignIn { .. } | What::SignInNotRead { .. } => Room::SignIn,
             What::BeganAgain { .. } => Room::BeganAgain,
             What::Ends => Room::Ends,
             What::NotAll { left } => match (&left.list, left.whose) {

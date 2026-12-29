@@ -167,6 +167,7 @@ fn show(kept: &Kept) -> Vec<String> {
         | What::Touched { .. }
         | What::Connected { .. }
         | What::SignIn { .. }
+        | What::SignInNotRead { .. }
         | What::BeganAgain { .. }
         | What::Ends
         | What::NotAll { .. }
