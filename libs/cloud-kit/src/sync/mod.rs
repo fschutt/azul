@@ -4482,15 +4482,10 @@ pub(crate) fn hold_unnameable_copies(
     });
 }
 
-/// Checks every file of the drive before the plan (M1, S2, P1-P5): a name this system or disk
-/// cannot hold, two names this disk takes for one, a file whose folder here is a link, another
-/// disk or a file, a folder here where the drive has a file. Each is listed and frozen: the
-/// plan neither writes nor deletes it, on either side. A name the drive spells otherwise than
-/// this folder - decomposed here, composed there, on a disk that takes both for one name - is
-/// the same file: the scan takes the drive's spelling ([`Scan::spelled`]).
 /// The folders of the drive this disk takes for another spelling of one of them, each with the
 /// spelling that stays (the one the base or this folder holds files under, else the one
-/// committed first, else the composed (NFC) one).
+/// committed first, else the composed (NFC) one). It is a forecast from the letters, for folders that
+/// are not here yet: a Mac takes more names for one than this knows, and [`one_folder`] asks the disk.
 fn losing_folders(
     remote: &RemoteIndex,
     base: &BTreeMap<String, BaseEntry>,
@@ -4537,6 +4532,12 @@ fn losing_folders(
     out
 }
 
+/// Checks every file of the drive before the plan (M1, S2, P1-P5): a name this system or disk
+/// cannot hold, two names this disk takes for one, a file whose folder here is a link, another
+/// disk or a file, a folder here where the drive has a file. Each is listed and frozen: the
+/// plan neither writes nor deletes it, on either side. A name the drive spells otherwise than
+/// this folder - decomposed here, composed there, on a disk that takes both for one name - is
+/// the same file: the scan takes the drive's spelling ([`Scan::spelled`]).
 #[allow(clippy::too_many_arguments)]
 fn check_remote(
     ways: &beneath::Ways<'_>,
