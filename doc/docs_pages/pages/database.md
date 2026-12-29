@@ -64,10 +64,18 @@ A page of an app such as WordPress is made in the browser when every statement i
 azproxy relay add --site blog.example.org --folder ./site --reads wordpress.json --set prefix=wp_ --set theme=twentytwentyfive --set patterns=none
 ```
 
-- `tables`: for each table the `columns` that go out, the ones that are sent empty (`blank`), and a condition for the `rows`. The database puts the condition into every statement, whatever values a visitor sends.
+- `tables`: for each table the `columns` that go out, the ones that are sent empty (`blank`), the ones that send a page that shows them to the server (`marked`, such as an e-mail address), and a condition for the `rows`. The database puts the condition into every statement, whatever values a visitor sends.
 - `named`: a table of settings. `give` names the settings that go out, whole or by entry. `unused` names the ones no page needs. A page that asks for any other setting is made by the server.
 - `statements`: the SQL with a name, and how many rows an answer needs. An answer with fewer rows sends the page to the server, so a draft and a page that does not exist look the same.
 - `--set WORD=VALUE` fills `{WORD}` in the file.
+
+Then let the pages of the site use them:
+
+```bash
+azproxy relay bind --site blog.example.org --browser read --browser-text on --network main
+azproxy line on --site blog.example.org --network main
+azproxy relay push-statements --site blog.example.org --folder ./site --network main
+```
 
 A statement that is not on the list, a setting that is held back, and a write send the page to the server. The visitor sees the same page either way.
 

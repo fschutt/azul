@@ -15,14 +15,16 @@ let site = null; // .azl/site.json of the archive
 let env = {};
 let scripts = new Set(); // the .php files of the archive, as the app sees them
 
-/** What the server sends in the place of a value that nobody may read, and its SHA-256 and MD5: a page that shows one of them is wrong. */
+/** The word that the server sends in the place of a secret value, and its SHA-256 and MD5. Example: the e-mail address of an author, whose hash is in
+ *  the address of his picture. A finished page with one of them shows a wrong value, so the server makes that page. */
 const HELD = ["azlheld0", "6ae0bfe677974317953c308aea81c60fe852143cbca9855a4829e0c774ff5ec3", "8ec46e97d3ee25443211fa611e56b248"];
 
-/** What the server refused, ever: a statement, or a connection of any kind. A page counts when this is the same before and after its run. */
+/** How many statements and connections the server has refused so far. When the number grows while PHP makes a page, the page is thrown away: PHP may
+ *  have gone on without the answer. */
 let refused = 0;
-/** The page that PHP makes now, until it has its answer. */
+/** The number of the page that PHP is making, or null when the answer for it was sent. */
 let running = null;
-/** Whether PHP still works, perhaps for a page that has its answer already. */
+/** Whether PHP is still running. After a refusal the answer goes out at once, and PHP needs a moment longer to end. */
 let busy = false;
 
 /** The answer for the running page, once. */
@@ -32,7 +34,7 @@ function answered(data, more) {
   running = null;
 }
 
-/** The server makes the running page, and the visitor does not wait for the end of a run whose page nobody sees. */
+/** Hands the page to the server at once. Waiting for PHP to finish would only cost the visitor time, since its page is thrown away. */
 function refuse() {
   refused += 1;
   answered({ no: true });

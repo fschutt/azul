@@ -127,8 +127,9 @@ enum Phase {
     Over,
 }
 
-/// Who named the database. The app's name for it comes from the site's configuration and means nothing in a browser, because there is one
-/// database: the first name is right, whether it comes with the sign-in or after it, and another one later is of another database.
+/// Where the name of the database comes from. The browser's copy of the app has a made-up name in its settings, and the site has one database, so
+/// the first name that the app says is accepted. PDO says it while it signs in; WordPress signs in without a name and says it with the next
+/// command. A second, different name means another database and is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Name {
     Ours,

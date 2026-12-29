@@ -51,7 +51,7 @@ pub struct Given {
     gives: Arc<Gives>,
     /// The statements over what is held back, with a mark for each value.
     held: Vec<String>,
-    /// The statement over both, for a list that comes in pages.
+    /// The statement over public and held rows together, for a list with `LIMIT ?`.
     pages: Option<String>,
     /// The values that count rows, by their place.
     counts: Vec<(usize, Count)>,
@@ -63,7 +63,7 @@ pub struct Given {
 enum Held {
     /// The names of the rows; none when nothing is held back.
     Names(Vec<String>),
-    /// There is a row that has nothing to call it by, so the page cannot be told of it.
+    /// At least one row was found, and rows of this table have no names. The browser cannot be told which row is missing.
     Nameless,
 }
 
@@ -94,8 +94,9 @@ impl Given {
         let mut held = match self.look_for_held(args, row_cap, ask)? {
             Held::Names(names) => names,
             Held::Nameless => {
-                // On this page of the list there may be none: then the page is the same with the held rows in the list. The count of the whole list
-                // is the one with them.
+                // The secret row may be on another page of the list. The list is read once more with the held rows in it, and when this page has the
+                // same rows as before, it is right. The number of all rows is taken from this second answer, because the server's page counts the
+                // held rows as well.
                 let Some(pages) = &self.pages else { return Err(on_server()) };
                 let both = ask(pages, args)?;
                 if both.truncated || both.rows != result.rows {

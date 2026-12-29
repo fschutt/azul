@@ -1,28 +1,30 @@
-//! What an approved read gives a visitor: which rows and which columns, and what it may never pretend not to have seen.
+//! Decides which rows and columns of the database an approved read hands to a visitor's browser.
 //!
-//! The shape of a statement and the values of its slots ([`super::allowlist`]) do not say what comes back. The first question of a CMS is one
-//! `SELECT` that returns the title of the site and the passwords of its plugins, and `WHERE id = ?` finds a draft too. So an entry can say for each
-//! table it reads which rows and columns are for everybody, and the server puts that in the place of the table before the database sees the
-//! statement:
+//! Approving the text of a statement is not enough. WordPress starts with one `SELECT` that returns the title of the site and also the passwords
+//! of its plugins, and `SELECT * FROM posts WHERE id = ?` returns a draft when the visitor sends the number of a draft. So the owner approves rules
+//! for each table as well, and the server puts them in the place of the table before the database sees the statement:
 //!
 //! ```text
 //! approved    SELECT * FROM posts WHERE id = ?
 //! what runs   SELECT * FROM (SELECT `id`, `title` FROM posts WHERE state = 'live') AS posts WHERE id = ?
 //! ```
 //!
-//! **What a visitor gets is made of these rows and columns alone**, whatever he sends as a value: also an order, a count or a comparison in the
-//! statement sees nothing else. A statement with a table that has no such rule is no entry of this kind.
+//! The visitor chooses only the value for `?`. Whatever he sends, the database reads live posts and these two columns: a draft cannot be found by
+//! its number, counted, or guessed by the order of the rows. A statement that reads a table without rules is refused when it is approved.
 //!
-//! What is left out must not look like something that does not exist, or the page would be a wrong one. So the answer can also be that the server
-//! has to make the page ([`Answer::OnServer`]), and it is always the same one:
+//! The PHP in the browser must notice when something was left out. Otherwise it would show "Page not found" for a page with a password. In these
+//! cases the server makes the whole page ([`Answer::OnServer`]), and the answer to the browser is the same for all of them:
 //!
-//! - `rows` of the entry: the statement found fewer rows than its page needs. A draft and an address that never existed look the same.
-//! - `held` of a table: rows that everybody may know of and nobody may read here (a page with a password).
-//! - `named` of a table: rows with a name and a value, as settings are. Only the ones with a name on the list go out. One that is on no list is
-//!   named to the page, never its value; when the app does not ask again for a setting it did not get, the whole answer is refused. In a value
-//!   that is a list, only the entries on the list go out.
+//! - `rows` of the statement, for example `"one"`: the page needs one row and there is none. The number of a draft and a number that was never
+//!   used get the same answer.
+//! - `held` of a table: a condition for rows whose existence is public and whose content is not, such as a page with a password.
+//! - `named` of a table: each row has a name and a value, as in a table of settings. The rules list the names that are public. For any other name
+//!   the browser is told the name and never the value, and when the app asks for that setting the server makes the page. When a value is itself a
+//!   list (PHP's `serialize`), the rules can name the entries of it that are public.
+//! - `marked` of a table: the column has the word [`HELD`] in the place of each value. The browser gives the page to the server when it finds that
+//!   word, or a hash of it, in the finished HTML.
 //!
-//! Nothing here knows an app: the lists are data that the owner of a site approves.
+//! The rules are data, written by whoever knows the app. The code has no names of apps in it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,8 +43,9 @@ use super::{
 
 /// The most bytes of the rules of one entry.
 pub const MOST_BYTES: usize = 256 * 1024;
-/// What stands in the place of a value that a page may need and nobody may read. PHP in the browser looks for it, and for its SHA-256 and MD5, in
-/// each page that it makes (`HELD` in host.js): an app that shows an e-mail address or the hash of one would show a wrong page.
+/// Sent in the place of a secret value that a page may need. Example: WordPress makes the address of the author's picture from the SHA-256 of his
+/// e-mail address. The browser gets this word as the address, so the picture's address has the hash of this word in it. host.js searches each
+/// finished page for the word, its SHA-256 and its MD5 (`HELD` there), and the server makes a page that has one of them.
 pub const HELD: &str = "azlheld0";
 /// How deep a value that is a list may be.
 const MOST_DEPTH: usize = 64;
@@ -50,7 +53,7 @@ const MOST_DEPTH: usize = 64;
 /// How many rows the page needs from the statement: with fewer the server makes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rows {
-    /// None is an answer too.
+    /// The page can show an empty list.
     Any,
     One,
     /// One for each value of the list of the statement.
@@ -71,7 +74,7 @@ struct Named {
     name: String,
     value: String,
     give: BTreeMap<String, Part>,
-    /// The page is the same without them: they are left out and nobody is told.
+    /// Names that are left out without telling the browser, because the page looks the same without them. Example: the list of planned jobs.
     unused: BTreeSet<String>,
     /// The app asks again, for one name, when it misses a setting.
     asks_again: bool,
@@ -81,16 +84,16 @@ struct Named {
 struct TableRule {
     name: String,
     columns: Vec<String>,
-    /// These come back empty: the page does not show them.
+    /// These columns are always sent as an empty text. For columns that no page shows.
     blank: Vec<String>,
-    /// These come back as [`HELD`]: a page that shows one is made by the server.
+    /// These columns are always sent as [`HELD`]. For columns that a page may show, such as an e-mail address.
     marked: Vec<String>,
     /// The condition for the rows that everybody may read.
     rows: Option<String>,
-    /// The condition for the rows that everybody may know of: the server shows them.
+    /// The condition for rows whose existence is public and whose content is not, such as a page with a password.
     held: Option<String>,
-    /// The columns of the held rows that everybody may know. The others are empty wherever a held row is looked at, so that nobody can find out
-    /// what is in one by asking whether it matches.
+    /// The columns of the `held` rows that are public, such as the title of a page with a password. When a statement is run over held rows, all
+    /// other columns are empty. Otherwise a visitor could search for a word and learn from the answer whether the protected text has it.
     known: BTreeSet<String>,
     named: Option<Named>,
 }
@@ -111,10 +114,11 @@ pub struct Gives {
     source: String,
     /// The statement over what everybody may read.
     sql: String,
-    /// The statement over what is held back, once for each table that has such rows. An answer with a row says that the page needs one.
+    /// The same statement with only the secret rows in the place of a table, one text for each table that has such rows. When it finds a row, the
+    /// page needs something secret.
     held: Vec<String>,
-    /// The statement over both, for a list that comes in pages: a page without a held row goes out, although the list has one. Of a held row it
-    /// knows what everybody may know.
+    /// The same statement with the public and the held rows together, for a list with `LIMIT ?`. Example: ten posts on a page, and the 25th post has
+    /// a password. The first page of the list is the same with and without that post, so the browser may make it; the third page is not.
     pages: Option<String>,
     rows: Rows,
     named: Option<(Named, NameAt)>,
@@ -395,7 +399,7 @@ impl Gives {
         if rows == Rows::Each && lists(template).iter().filter(|is_list| **is_list).count() != 1 {
             return Err("\"rows\" can be each when the statement has one list of values".to_string());
         }
-        // Whether a held row matches can be told by what is known of it only.
+        // The visitor learns whether a held row matched. So a statement may search held rows by public columns only.
         let shown_first = words.iter().position(|word| word.is(&["FROM"])).unwrap_or(0);
         let used_later = |column: &String| words[shown_first..].iter().any(|word| matches!(word, Token::Word { text, .. } if text.eq_ignore_ascii_case(column)));
         for rule in rules.iter().filter(|rule| rule.held.is_some()) {
@@ -425,13 +429,13 @@ impl Gives {
         &self.sql
     }
 
-    /// The statements over what is held back. They are run without the count of rows of the visitor.
+    /// The statements that look for secret rows. They are run without the visitor's `LIMIT`, so a secret row on any page of a list is found.
     #[must_use]
     pub fn held(&self) -> &[String] {
         &self.held
     }
 
-    /// The statement over what everybody may read and what is held back, for a list that comes in pages.
+    /// The statement over public and held rows together, for a list with `LIMIT ?`.
     #[must_use]
     pub fn pages(&self) -> Option<&str> {
         self.pages.as_deref()

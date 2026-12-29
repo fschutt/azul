@@ -1,5 +1,5 @@
-//! A filter file: the reads of an app that a visitor's browser may run, and what everybody may read of each table. What is known about one app is in
-//! such a file and nowhere in this program.
+//! Reads a filter file. It lists the statements of an app that a visitor's browser may run, and for each table the rows and columns that are public.
+//! Everything that is special to one app, such as the names of WordPress's settings, is in its filter file.
 //!
 //! ```json
 //! { "format": "azproxy-reads-1",
