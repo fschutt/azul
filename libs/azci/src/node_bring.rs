@@ -105,7 +105,8 @@ fn notes(answer: &Value) -> Vec<String> {
     let list = |key: &str| tests.and_then(|tests| tests.get(key)).and_then(Value::as_array).cloned().unwrap_or_default();
     let clean = |text: &str| crate::terminal::plain(text).chars().take(200).collect::<String>();
     let bad = list("bad_before").iter().filter_map(Value::as_str).map(|name| format!("{}: did not work before the update either", clean(name))).collect::<Vec<_>>();
-    let not = list("not_tested").iter().filter_map(|pair| Some(format!("{}: not tested, {}", clean(pair.get(0)?.as_str()?), clean(pair.get(1)?.as_str()?)))).collect::<Vec<_>>();
+    let skipped = |pair: &Value| serde_json::from_value::<(String, azlin_update_flow::said::Said)>(pair.clone()).ok();
+    let not = list("not_tested").iter().filter_map(skipped).map(|(name, why)| format!("{}: not tested, {}", clean(&name), clean(&why.to_string()))).collect::<Vec<_>>();
     bad.into_iter().chain(not).take(20).collect()
 }
 

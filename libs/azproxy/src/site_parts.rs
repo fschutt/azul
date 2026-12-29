@@ -325,14 +325,14 @@ enum Schema {
 
 impl SiteHands<'_> {
     fn ask(&mut self, path: &str, preview: Option<&str>) -> Finding {
-        let mut last = Finding::NotTested("not asked".to_string());
+        let mut last = Finding::NotTested("not asked".into());
         for turn in 0..ASKS {
             if turn > 0 {
                 self.servers.pause();
             }
             last = match self.servers.page(path, preview) {
                 Ok((status, page)) => Finding::Page { status, bytes: page.len() as u64 },
-                Err(why) => Finding::Bad(why),
+                Err(why) => Finding::Bad(why.into()),
             };
             // an app that starts answers 503 for a while
             if matches!(last, Finding::Page { status, .. } if status < 500) {
@@ -386,6 +386,10 @@ impl Hands for SiteHands<'_> {
 
     fn limit(&self, _stage: Stage) -> Duration {
         STEP_TIME
+    }
+
+    fn may_begin(&mut self, _before: &Findings) -> Result<(), Said> {
+        Ok(())
     }
 
     fn close(&mut self) -> Closed {
@@ -654,6 +658,10 @@ impl Hands for Backwards<'_, '_> {
 
     fn limit(&self, stage: Stage) -> Duration {
         self.site.limit(stage)
+    }
+
+    fn may_begin(&mut self, _before: &Findings) -> Result<(), Said> {
+        Ok(())
     }
 
     fn close(&mut self) -> Closed {

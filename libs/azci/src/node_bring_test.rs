@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn an_answer_is_read_behind_a_greeting_and_only_for_its_own_run() {
     let text = r#"Welcome to box
-{"v": 1, "run": "r1", "end": "done", "tests": {"good": 3, "bad_before": ["native box"], "not_tested": [["listener", "no network"]]}}
+{"v": 1, "run": "r1", "end": "done", "tests": {"good": 3, "bad_before": ["native box"], "not_tested": [["listener", {"text": "no network"}]]}}
 "#;
     assert_eq!(read("r1", text), Said::Done { notes: vec!["native box: did not work before the update either".to_string(), "listener: not tested, no network".to_string()] });
     assert_eq!(read("r2", text), Said::Nothing);

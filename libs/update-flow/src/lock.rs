@@ -9,9 +9,20 @@ use std::{
 pub const LOCK_FILE: &str = "update.lock";
 
 /// The turn of an update. It lasts as long as this value.
+///
+/// Dropping it unlocks the file before closing it. Example of why: another thread starts a program at that moment. The new process has a copy of the open
+/// file until its program runs, and with a mere close the lock would stay with that copy for some milliseconds: the next update would hear
+/// [`NoTurn::Busy`] although this one is over.
 #[derive(Debug)]
 pub struct Turn {
-    _file: File,
+    file: File,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // drop: a file that fails to unlock is unlocked by the close that follows
+        let _ = self.file.unlock();
+    }
 }
 
 /// Why it is not this update's turn.
@@ -44,7 +55,7 @@ pub fn take(folder: &Path) -> Result<Turn, NoTurn> {
     fs::create_dir_all(folder).map_err(failed)?;
     let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(failed)?;
     match file.try_lock() {
-        Ok(()) => Ok(Turn { _file: file }),
+        Ok(()) => Ok(Turn { file }),
         Err(TryLockError::WouldBlock) => Err(NoTurn::Busy),
         Err(TryLockError::Error(e)) => Err(failed(e)),
     }

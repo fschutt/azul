@@ -1,6 +1,6 @@
 //! The order of an update, and what happens when it was broken off.
 //!
-//! known -> tested before -> closed to the outside -> copy kept -> put in -> tested inside -> opened -> tested from outside -> done.
+//! known -> tested before -> asked whether it may begin -> closed to the outside -> copy kept -> put in -> tested inside -> opened -> tested from outside -> done.
 //!
 //! Example: a mail server is closed, copied, and gets its new version. The tests inside fail, so the copy is put back and the server opened again. All
 //! mail is still there, because the server was closed since the copy. If the tests fail after the opening, a letter may have arrived that is missing in
@@ -84,6 +84,13 @@ pub trait Hands {
     /// Tests the version that is in place. `before` is what the first round found, empty in the first round itself. Tests from outside are noted as such, and are
     /// left out in [`When::After`] when the part is closed. [`When::Opened`] and [`When::Back`] make all tests of the first round.
     fn test(&mut self, when: When, before: &Findings) -> Findings;
+    /// Asked once, after the first tests and before anything is changed. Example: a mail server without a mailbox for tests answers `Err`, because the tests
+    /// after the update could then say little about it. `before` is what the first tests found.
+    ///
+    /// # Errors
+    ///
+    /// Why the update has to wait. It ends with [`Why::NotReady`], and the old version runs on as it was.
+    fn may_begin(&mut self, before: &Findings) -> Result<(), Said>;
     /// Closes the part to the outside, so that the copy made next stays complete. It stays closed over a restart of the machine.
     fn close(&mut self) -> Closed;
     /// Asks whether the part is closed now, with the version that is in place.
@@ -140,6 +147,8 @@ pub struct Trouble {
 /// Why an update went back or stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
+    /// The kind of part refused the update before anything was changed ([`Hands::may_begin`]).
+    NotReady(Said),
     /// The part could still be reached from outside after it was closed, or the question about it failed.
     NotClosed(Said),
     /// The copy failed.
@@ -166,7 +175,7 @@ impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Why::NotClosed(why) => write!(f, "it could not be closed to the outside: {why}"),
-            Why::NoCopy(why) => write!(f, "{why}"),
+            Why::NotReady(why) | Why::NoCopy(why) => write!(f, "{why}"),
             Why::NotPutIn(why) => write!(f, "the new version could not be put in: {why}"),
             Why::Worse(worse) => {
                 for (at, one) in worse.iter().take(5).enumerate() {
@@ -495,6 +504,9 @@ impl Work<'_, '_> {
             return self.end(End::StayedOld { why: Why::Disk(why) });
         }
         self.journal.before = self.hands.test(When::Before, &Findings::default());
+        if let Err(why) = self.hands.may_begin(&self.journal.before) {
+            return self.end(End::StayedOld { why: Why::NotReady(why) });
+        }
         if let Err(why) = self.step(Stage::Closing) {
             return self.end(End::StayedOld { why: Why::Disk(why) });
         }
