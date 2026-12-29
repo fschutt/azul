@@ -749,7 +749,7 @@ jobs:
     let workflow = of(flow);
     let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
     assert_eq!(packages_wanted(&plan, &[], &[]), vec![("python/python", 2)]);
-    assert!(packages_wanted(&plan, &["python/python".to_string()], &[]).is_empty());
+    assert!(packages_wanted(&plan, &[Package::Registry("python/python".to_string())], &[]).is_empty());
     // the python of the tool store stands for the package
     assert!(packages_wanted(&plan, &[], &["python".to_string()]).is_empty());
     let plain = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n");

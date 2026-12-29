@@ -28,6 +28,7 @@ use crate::{
     job::{Job, Printed, Spec, State, Status, Store, GUEST_HOME},
     job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
+    package::{FromRegistry, Package},
     profile::{self, Back},
     rights::{self, Asked, Origin},
     secrets::{self, Copied},
@@ -199,15 +200,6 @@ pub struct Base {
     pub folder: PathBuf,
 }
 
-/// Whether `--use` takes the package from the registry: a name like `python/python`, and not a file or a folder.
-pub fn registry_name(package: &str) -> bool {
-    !(package.is_empty()
-        || package.starts_with(['/', '.', '~'])
-        || package.ends_with(".webc")
-        || package.contains(':')
-        || Path::new(package).is_absolute())
-}
-
 /// The base among the tools of a job: both of bash and coreutils, as the files that the base pins, or none.
 pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String> {
     let mut found = Vec::new();
@@ -244,12 +236,12 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     args.push("wasmer/bash".to_string());
     if let Some(base) = base {
         args.extend(["--include-webc".to_string(), base.folder.display().to_string()]);
-        if !spec.packages.iter().any(|package| registry_name(package)) {
+        if !spec.packages.iter().any(Package::is_of_the_registry) {
             args.push("--offline".to_string());
         }
     }
     for package in &spec.packages {
-        args.extend(["--use".to_string(), package.clone()]);
+        args.extend(["--use".to_string(), package.to_string()]);
     }
     if let Some(trust) = &spec.trust {
         args.extend(guest_ca::volumes(trust, spec));
@@ -299,7 +291,7 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         command = format!("{}\n{command}", github::CREATE_FILES);
     }
     // with a package of the registry, Wasmer takes the newest wasmer/bash of all it finds, so the base is not sure to be the shell
-    if base.is_none() || spec.packages.iter().any(|package| registry_name(package)) {
+    if base.is_none() || spec.packages.iter().any(Package::is_of_the_registry) {
         command = format!("{}{command}", tool_use::SHELL_CHECK);
     }
     // A traced job: Wasmer logs to stderr, so the command's own errors go to stdout.
@@ -318,8 +310,7 @@ pub(crate) fn shared_volumes(shared: &Path) -> Vec<String> {
 
 /// The memory that a job of this kind may use on this machine, in megabytes; `None` for no limit.
 fn memory_of(spec: &Spec) -> Result<Option<u64>, String> {
-    let asked = spec.variables.iter().rev().find(|(name, _)| name == job_memory::JOB_VARIABLE).map(|(_, value)| value.as_str());
-    job_memory::limit_mb(asked, std::env::var(job_memory::MACHINE_VARIABLE).ok().as_deref(), crate::plan::memory_mb())
+    job_memory::limit_mb(spec.memory_mb, std::env::var(job_memory::MACHINE_VARIABLE).ok().as_deref(), crate::plan::memory_mb())
 }
 
 /// Compiles bash and coreutils once, so that parallel jobs do not all do it
@@ -334,7 +325,10 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     };
     let base = base_folder(store, &like.tools).map_err(Unready::Failed)?;
     let limit_mb = memory_of(like).map_err(Unready::Failed)?;
-    let names = like.packages.iter().map(|package| Path::new(package).file_name().filter(|_| !registry_name(package)).map_or(package.clone(), |name| name.to_string_lossy().into_owned()));
+    let names = like.packages.iter().map(|package| match package {
+        Package::File(path) => Path::new(path).file_name().map_or(path.clone(), |name| name.to_string_lossy().into_owned()),
+        Package::Registry(name) => name.clone(),
+    });
     let preparing = Preparing(crate::terminal::plain(&["bash".to_string(), "coreutils".to_string()].into_iter().chain(names).collect::<Vec<_>>().join(", ")));
     let lock = Lock::of(store).map_err(Unready::Failed)?;
     let shared = engine_cache::shared(engine);
@@ -374,14 +368,11 @@ fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
     for package in &spec.packages {
-        if registry_name(package) {
-            from_registry = true;
-            continue;
+        match package {
+            Package::Registry(_) => from_registry = true,
+            // the engine says that there is no such package
+            Package::File(path) => reach.named.extend(Path::new(path).canonicalize()),
         }
-        let file = Path::new(package.strip_prefix("file:").unwrap_or(package));
-        // the engine says that there is no such package
-        let Ok(real) = file.canonicalize() else { continue };
-        reach.named.push(real);
     }
     if let Some(trust) = &spec.trust {
         if trust.read_only { &mut reach.read } else { &mut reach.write }.push(trust.folder.clone());
@@ -795,7 +786,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let mut modules = compiled::Modules::default();
     // the tag of the engine run and the host panic its error output reports
     let mut watch: Option<host_panic::Watch> = None;
-    let memory = memory_of(&job.spec());
+    // the file of the job is judged once more: what it says becomes the command line of the engine
+    let read = job.read_spec().and_then(|spec| Ok(Spec { packages: spec.packages.into_iter().map(|package| package.checked(FromRegistry::here())).collect::<Result<_, _>>()?, ..spec }));
+    let memory = read.as_ref().map_err(Clone::clone).and_then(memory_of);
     let limit_mb = memory.as_ref().ok().copied().flatten();
     // the folder of the step in the cgroups of this machine, which the engine enters before it starts
     let mut group: Option<cgroup::Group> = None;
@@ -805,7 +798,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let begins = std::cell::Cell::new(0);
     let child = engine.and_then(|engine| {
         memory?;
-        let mut spec = job.spec();
+        let mut spec = read?;
         let values = values?;
         // the Wasmer of the tool store is the default and is not named; any other engine is named
         if engine.cache_dir().is_some() {
@@ -824,7 +817,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             }
             None => eprintln!("tools: this job does not run from the bash and coreutils of the tool store: Wasmer asks the registry for them"),
             Some(_) => {
-                if let Some(package) = spec.packages.iter().find(|package| registry_name(package)) {
+                if let Some(package) = spec.packages.iter().find(|package| package.is_of_the_registry()) {
                     eprintln!("tools: the job names {package} of the registry, so it is not offline");
                 }
             }
@@ -843,7 +836,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             // the base is given to Wasmer in its folder, and not asked for a second time with --use
             if base.is_none() || !tool_use::in_registry(used) {
                 let package = tool_use::package(store, &*engine, used)?;
-                spec.packages.push(package.display().to_string());
+                spec.packages.push(Package::File(package.display().to_string()));
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
             compiled::put(store, &*engine, spec.engine, used, &mut modules, &mut |line| eprintln!("tools: {line}"))?;

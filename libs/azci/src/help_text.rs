@@ -7,7 +7,7 @@ type Flag = (&'static str, &'static str, &'static str);
 
 const JSON: Flag = ("--json", "", "print the answer as one JSON document");
 const NODE: Flag = ("--node", "NAME", "do it on that machine: this one, an ssh node, a member of the mesh or a forge node (see list)");
-const USE: Flag = ("--use", "PKG", "add a Wasmer package, for example python/python");
+const USE: Flag = ("--use", "FILE.webc", "add the programs of a Wasmer package, one file of this machine; --tool takes them from the tool store");
 const TOOL: Flag = ("--tool", "NAME", "add a program of the tool store; a patched one is named before it runs");
 const ENGINE: Flag = ("--engine", "E", "wasmer:cranelift (the default), wasmer:singlepass, wasmer:llvm or wasmer:v8");
 const SECRET: Flag = ("--secret", "NAME", "give the job the secret NAME as an environment variable, once for each secret");
@@ -137,7 +137,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("the pages of the workflow to your own servers", "azci run ci:push --pages-to home/www.example.org"),
             ("show the log until the job ends", "azci run --attach -- 'cargo test'"),
             ("a short job, answered in one call", "azci run --and-wait -- 'cargo test'"),
-            ("the job of a Python script", "azci run --use python/python -- 'python3 build.py'"),
+            ("the job of a Python script", "azci run --tool python -- 'python3 build.py'"),
         ],
         flags: &[
             JSON,
@@ -1310,7 +1310,7 @@ pub static COMMANDS: &[Cmd] = &[
         sentence: "Records what the steps of a file read and write, and says how much time starting them early would save.",
         usages: &[
             "azci trace record STEPS.txt --out DIR",
-            "azci trace record STEPS.txt --out DIR --overhead --use PKG --tool NAME --engine E",
+            "azci trace record STEPS.txt --out DIR --overhead --use FILE.webc --tool NAME --engine E",
             "azci trace replay DIR",
             "azci trace replay DIR -j 4 --ahead 2 --ignore TEXT --json",
             "azci trace static STEPS.txt",

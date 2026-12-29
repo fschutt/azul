@@ -23,6 +23,7 @@ use crate::{
     job::Spec,
     end::StepEnd,
     job_run::{reason_of_failure, Exec, Place, StepReport},
+    package::Package,
     runner::{self, Base},
     said::Heard,
     secrets, step_place,
@@ -220,8 +221,9 @@ fn what_it_said(tail: &[String]) -> String {
 }
 
 /// Whether a package on the command line of the engine is the node of the tool store, and whether it needs the interface for native modules.
-fn node_package(package: &str) -> Option<bool> {
-    let name = Path::new(package).file_name()?.to_str()?;
+fn node_package(package: &Package) -> Option<bool> {
+    let Package::File(path) = package else { return None };
+    let name = Path::new(path).file_name()?.to_str()?;
     if name.starts_with("node-quickjs-") {
         Some(false)
     } else {
@@ -246,19 +248,19 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Opt
                 // what is not named stays closed
                 args.push(format!("--net={}", hosts.iter().map(|host| format!("dns:allow={host}")).collect::<Vec<_>>().join(",")));
             }
-            args.push(node.clone());
+            args.push(node.to_string());
         }
         // the engine says that there is no such package, and the step fails
         None => args.push(NO_NODE.to_string()),
     }
     if let Some(base) = base {
         args.extend(["--include-webc".to_string(), base.folder.display().to_string(), "--use".to_string(), "wasmer/bash".to_string()]);
-        if !spec.packages.iter().any(|package| runner::registry_name(package)) {
+        if !spec.packages.iter().any(|package| package.is_of_the_registry()) {
             args.push("--offline".to_string());
         }
     }
     for package in spec.packages.iter().filter(|package| Some(*package) != node) {
-        args.extend(["--use".to_string(), package.clone()]);
+        args.extend(["--use".to_string(), package.to_string()]);
     }
     if let Some(trust) = &spec.trust {
         // the environment of the action comes in CALL.json; the starter keeps these beside it

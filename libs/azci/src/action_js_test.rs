@@ -9,7 +9,7 @@ use crate::{
 };
 
 fn spec(command: &str, packages: &[&str]) -> Spec {
-    Spec { command: command.to_string(), packages: packages.iter().map(|package| package.to_string()).collect(), ..Spec::default() }
+    Spec { command: command.to_string(), packages: packages.iter().map(|path| Package::File(path.to_string())).collect(), ..Spec::default() }
 }
 
 #[test]

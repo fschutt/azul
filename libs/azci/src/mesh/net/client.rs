@@ -1013,6 +1013,7 @@ struct Sending {
 
 /// The signed job for the machine at the other end of `link`.
 fn signed_job(link: &Link, identity: &Identity, store: &BlobStore, files: Files, spec: &Spec, now: u64, detach: bool, secrets: Option<Secrets<'_>>) -> Result<Sending, String> {
+    crate::package::only_here(&spec.packages)?;
     let target = link.peer().to_string();
     let tree = store.put(&files.manifest.to_bytes())?;
     let giving = Giving::new(link.network(), store);

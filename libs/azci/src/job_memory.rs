@@ -42,11 +42,26 @@ pub fn parse(text: &str) -> Option<u64> {
     }
 }
 
-/// The limit of a job in megabytes, `None` for no limit.
-pub fn limit_mb(job: Option<&str>, machine: Option<&str>, machine_mb: u64) -> Result<Option<u64>, String> {
-    let read = |name: &str, text: &str| parse(text).ok_or_else(|| format!("{name}={text}: a limit of memory is a number with M or G, such as 8G"));
+fn read(name: &str, text: &str) -> Result<u64, String> {
+    parse(text).ok_or_else(|| format!("{name}={}: a limit of memory is a number with M or G, such as 8G", crate::textfmt::one_line(text, 80)))
+}
+
+/// What these variables of a job ask for, in megabytes. The last one of the name counts, as in a shell.
+pub fn asked_in(variables: &[(String, String)]) -> Result<Option<u64>, String> {
+    variables.iter().rev().find(|(name, _)| name == JOB_VARIABLE).map(|(_, text)| read(JOB_VARIABLE, text)).transpose()
+}
+
+/// The same, and the variable goes: from here on the job has the number.
+pub fn taken(variables: &mut Vec<(String, String)>) -> Result<Option<u64>, String> {
+    let asked = asked_in(variables)?;
+    variables.retain(|(name, _)| name != JOB_VARIABLE);
+    Ok(asked)
+}
+
+/// The limit of a job in megabytes, `None` for no limit. `job`: what the job asks for.
+pub fn limit_mb(job: Option<u64>, machine: Option<&str>, machine_mb: u64) -> Result<Option<u64>, String> {
     let of_machine = machine.map(|text| read(MACHINE_VARIABLE, text)).transpose()?;
-    let Some(asked) = job.map(|text| read(JOB_VARIABLE, text)).transpose()? else {
+    let Some(asked) = job else {
         return Ok(match of_machine {
             Some(0) => None,
             Some(mb) => Some(mb),

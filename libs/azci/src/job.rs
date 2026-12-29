@@ -2,7 +2,7 @@
 //! folders; there is no daemon.
 //!
 //! ```text
-//! <root>/jobs/<code>/spec       the command and the Wasmer packages
+//! <root>/jobs/<code>/spec       the command and the Wasmer packages, as JSON
 //!                      state    status, exit code, times
 //!                      alive    rewritten every second while the job runs
 //!                      cancel   asks the job's supervisor to stop it
@@ -21,6 +21,7 @@
 
 use crate::clock::{now_ms, seconds};
 use std::{
+    collections::BTreeMap,
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -29,8 +30,9 @@ use std::{
 };
 
 use azul_crypto::{rng::OsRng, Rng};
+use serde::{Deserialize, Serialize};
 
-use crate::{end::{self, Full, Left}, guest_ca::Trust, tool_use::Used};
+use crate::{end::{self, Full, Left}, guest_ca::Trust, package::Package, tool_use::Used};
 
 /// The group sizes of a code: `abc-defg-hij`.
 pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
@@ -325,14 +327,16 @@ impl Engine {
 /// What a job runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spec {
-    /// Wasmer packages besides bash (`--use`).
-    pub packages: Vec<String>,
+    /// Wasmer packages besides bash (`--use`). Never of a job for another machine.
+    pub packages: Vec<Package>,
     pub command: String,
     /// Log what the command looks at (`split --speculate`).
     pub trace: bool,
     pub engine: Engine,
     /// Keep the list of the files the job writes, for the machine that sent it.
     pub outputs: bool,
+    /// The memory that the job asks for, in megabytes ([`crate::job_memory::JOB_VARIABLE`]).
+    pub memory_mb: Option<u64>,
     /// Environment variables, none of them secret ([`crate::github::add`]).
     pub variables: Vec<(String, String)>,
     /// Tools of the tool store (`--tool`).
@@ -352,66 +356,82 @@ pub static GUEST_HOME: &str = "/home/runner";
 /// The file of a job that names the folders of this node its guest gets: they are not part of the text of the spec, which goes to other nodes.
 static PLACES_FILE: &str = "places";
 
-impl Spec {
-    /// The folders of this node, for [`PLACES_FILE`]; empty without one.
-    fn places(&self) -> String {
-        let named = [("seed", &self.seed), ("shared", &self.shared)];
-        named.iter().filter_map(|(name, folder)| Some(format!("{name}={}\n", folder.as_ref()?.display()))).collect()
-    }
+/// The text of a [`Spec`]: the file `spec` of a job, and what goes to another machine. It is JSON, so a value stays a value: `AZCI_MEMORY: "8G\nuse=x"` of a
+/// workflow was a second option when each option had a line of its own. An unknown key is an error, and a variable has one entry.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpecText {
+    command: String,
+    engine: String,
+    #[serde(default)]
+    trace: bool,
+    #[serde(default)]
+    outputs: bool,
+    #[serde(default)]
+    memory_mb: Option<u64>,
+    #[serde(default)]
+    variables: BTreeMap<String, String>,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    packages: Vec<Package>,
+}
 
-    fn take_places(&mut self, text: &str) {
-        for line in text.lines() {
-            match line.split_once('=') {
-                Some(("seed", folder)) => self.seed = Some(PathBuf::from(folder)),
-                Some(("shared", folder)) => self.shared = Some(PathBuf::from(folder)),
-                _ => {}
-            }
+/// The text of [`PLACES_FILE`].
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Places {
+    seed: Option<PathBuf>,
+    shared: Option<PathBuf>,
+}
+
+impl Spec {
+    /// The folders of this node, for [`PLACES_FILE`]; `None` without one.
+    fn places(&self) -> io::Result<Option<String>> {
+        if self.seed.is_none() && self.shared.is_none() {
+            return Ok(None);
         }
+        Ok(Some(serde_json::to_string(&Places { seed: self.seed.clone(), shared: self.shared.clone() })?))
     }
 
     pub fn to_text(&self) -> String {
-        let mut head: String = self.packages.iter().map(|p| format!("use={p}\n")).collect();
-        if self.trace {
-            head.push_str("trace=1\n");
-        }
-        head += &format!("engine={}\n", self.engine.name());
-        if self.outputs {
-            head.push_str("outputs=1\n");
-        }
-        for (name, value) in &self.variables {
-            head += &format!("var={name}={value}\n");
-        }
-        for used in &self.tools {
-            head += &format!("tool={}\n", used.to_text());
-        }
-        format!("{head}\n{}", self.command)
+        let text = SpecText {
+            command: self.command.clone(),
+            engine: self.engine.name().to_string(),
+            trace: self.trace,
+            outputs: self.outputs,
+            memory_mb: self.memory_mb,
+            variables: self.variables.iter().cloned().collect(),
+            tools: self.tools.iter().map(Used::to_text).collect(),
+            packages: self.packages.clone(),
+        };
+        serde_json::json!(text).to_string()
     }
 
-    pub fn parse(text: &str) -> Spec {
-        let mut spec = Spec::default();
-        let mut rest = text;
-        while let Some((line, after)) = rest.split_once('\n') {
-            rest = after;
-            // an empty line ends the head
-            if line.is_empty() {
-                break;
-            }
-            match line.split_once('=') {
-                Some(("use", package)) => spec.packages.push(package.to_string()),
-                Some(("trace", on)) => spec.trace = on == "1",
-                Some(("outputs", on)) => spec.outputs = on == "1",
-                Some(("engine", name)) => spec.engine = Engine::parse(name).unwrap_or_default(),
-                Some(("tool", text)) => spec.tools.extend(Used::parse(text)),
-                Some(("var", pair)) => {
-                    if let Some((name, value)) = pair.split_once('=') {
-                        spec.variables.push((name.to_string(), value.to_string()));
-                    }
-                }
-                _ => {}
-            }
+    /// Reads the text. Whatever does not fit is an error and never left out: a job without one of its tools or limits is another job.
+    pub fn parse(text: &str) -> Result<Spec, String> {
+        let text: SpecText = serde_json::from_str(text).map_err(|e| format!("the text of the job: {e}"))?;
+        let named = |name: &String| !name.is_empty() && !name.contains('=') && !name.contains(char::is_control);
+        if let Some(name) = text.variables.keys().find(|name| !named(name)) {
+            return Err(format!("the text of the job: {name:?} is no name of a variable"));
         }
-        spec.command = rest.to_string();
-        spec
+        if let Some((name, _)) = text.variables.iter().find(|(_, value)| value.contains('\0')) {
+            return Err(format!("the text of the job: the value of {name} holds a zero byte"));
+        }
+        let tools = text.tools.iter().map(|tool| Used::parse(tool).ok_or_else(|| format!("the text of the job: {tool:?} is no file of the tool store"))).collect::<Result<_, _>>()?;
+        Ok(Spec {
+            packages: text.packages,
+            command: text.command,
+            trace: text.trace,
+            engine: Engine::parse(&text.engine)?,
+            outputs: text.outputs,
+            memory_mb: text.memory_mb,
+            variables: text.variables.into_iter().collect(),
+            tools,
+            seed: None,
+            shared: None,
+            trust: None,
+        })
     }
 }
 
@@ -521,8 +541,7 @@ impl Store {
         };
         fs::create_dir(job.work())?;
         crate::private::write(&job.dir.join("spec"), spec.to_text())?;
-        let places = spec.places();
-        if !places.is_empty() {
+        if let Some(places) = spec.places()? {
             crate::private::write(&job.dir.join(PLACES_FILE), places)?;
         }
         let made = crate::clock::now_ns();
@@ -707,10 +726,21 @@ impl Job {
         fs::read_to_string(self.dir.join("queued")).ok()?.trim().parse().ok()
     }
 
+    /// What the job runs, for whoever starts it.
+    pub fn read_spec(&self) -> Result<Spec, String> {
+        let (file, places) = (self.dir.join("spec"), self.dir.join(PLACES_FILE));
+        let text = fs::read_to_string(&file).map_err(|e| crate::fsio::io_error(&file, &e))?;
+        let named = match fs::read_to_string(&places) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", places.display()))?,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Places::default(),
+            Err(why) => return Err(crate::fsio::io_error(&places, &why)),
+        };
+        Ok(Spec { seed: named.seed, shared: named.shared, ..Spec::parse(&text)? })
+    }
+
+    /// The same for a list or a line of a log. A job whose file cannot be read is shown without a command there; [`Job::read_spec`] says why.
     pub fn spec(&self) -> Spec {
-        let mut spec = Spec::parse(&fs::read_to_string(self.dir.join("spec")).unwrap_or_default());
-        spec.take_places(&fs::read_to_string(self.dir.join(PLACES_FILE)).unwrap_or_default());
-        spec
+        self.read_spec().unwrap_or_default()
     }
 
     /// Replaces a file in one step, so that a reader never sees half of it.

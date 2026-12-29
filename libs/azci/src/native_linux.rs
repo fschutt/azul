@@ -861,7 +861,7 @@ fn pump(from: Pipe, mut log: fs::File, hidden: Vec<String>, finder: Option<Arc<F
 /// The part of the supervisor of a job whose command is a native step. Returns how the job ended.
 pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
     let started = (|| -> Result<Done, String> {
-        let spec = job.spec();
+        let spec = job.read_spec()?;
         let step = Step::parse(&spec.command)?;
         crate::native_policy::check_here(&store.root, crate::native_policy::repo_of_job(&job.dir).as_deref())?;
         let place = Place::of(store);

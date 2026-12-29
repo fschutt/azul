@@ -400,8 +400,8 @@ pub(crate) fn receive_args(spec: &Spec, secret_bytes: usize, variable_bytes: usi
         "--engine".to_string(),
         spec.engine.name().to_string(),
     ];
-    for package in &spec.packages {
-        args.extend(["--use".to_string(), package.clone()]);
+    if let Some(mb) = spec.memory_mb {
+        args.extend(["--memory-mb".to_string(), mb.to_string()]);
     }
     for used in &spec.tools {
         args.extend(["--tool-file".to_string(), used.to_text()]);

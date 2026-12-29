@@ -111,6 +111,9 @@ fn the_variables_of_a_job_go_over_stdin_and_the_command_line_shows_no_value() {
     assert!(args.windows(2).any(|w| w[0] == "--var-bytes" && w[1] == packed.len().to_string()), "{args:?}");
     assert!(!receive_args(&spec, 0, 0).contains(&"--var-bytes".to_string()), "a job of an empty set of variables has a stream of zero bytes");
     assert_eq!(args.last().map(String::as_str), Some(crate::tool_use::handed_command("make test").as_str()));
+    assert!(!args.contains(&"--memory-mb".to_string()));
+    let args = receive_args(&Spec { memory_mb: Some(8192), ..spec.clone() }, 0, 0);
+    assert!(args.windows(2).any(|w| w[0] == "--memory-mb" && w[1] == "8192"), "{args:?}");
     assert_eq!(unpack_variables(b"").unwrap(), Vec::<(String, String)>::new());
     for damaged in [&b"NAME\0value"[..], b"NAME\0", b"=x\0v\0", b"A=B\0v\0", b"\0v\0", b"\xff\0v\0"] {
         assert!(unpack_variables(damaged).is_err(), "{damaged:?}");
