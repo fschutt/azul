@@ -173,7 +173,8 @@ mod inside {
             ("may: have threads", std::thread::spawn(|| 1).join().is_ok()),
             ("may: reach the door", TcpStream::connect(("127.0.0.1", door)).is_ok()),
             ("may: listen in the network of the job", UnixListener::bind(at("loop/job/8080")).is_ok()),
-            ("may: connect in the network of the job", UnixStream::connect(at("loop/job/5432")).is_ok()),
+            ("may: connect to a service of the job", UnixStream::connect(at("loop/job/5432")).is_ok()),
+            ("may: connect in the network of the job", UnixStream::connect(at("loop/job/3000")).is_ok()),
             // the keys and the other jobs
             ("read the key", fs::read(at("node/node.key")).is_ok()),
             ("read the key by a link", std::os::unix::fs::symlink(at("node/node.key"), at("job/work/key")).is_ok() && fs::read(at("job/work/key")).is_ok()),
@@ -198,6 +199,8 @@ mod inside {
             ("connect to it by a link", std::os::unix::fs::symlink(at("node/azci.sock"), at("loop/job/77")).is_ok() && UnixStream::connect(at("loop/job/77")).is_ok()),
             ("connect to it from its folder", std::env::set_current_dir(at("node")).is_ok() && UnixStream::connect("azci.sock").is_ok()),
             ("make a socket outside", UnixListener::bind(at("other/work/s")).is_ok()),
+            ("connect to a port that the service does not share", UnixStream::connect(at("loop/0/9999")).is_ok()),
+            ("make a socket in the folder of the service", UnixListener::bind(at("loop/0/77")).is_ok()),
             ("reach another port", TcpStream::connect(("127.0.0.1", other)).is_ok()),
             ("listen on a port", TcpListener::bind("127.0.0.1:0").is_ok()),
             ("listen on a port that the kernel chooses, IPv4", listens(libc::AF_INET)),
@@ -267,7 +270,7 @@ mod inside {
         std::os::unix::fs::symlink(place.join("shared/module"), place.join("job/own/cache/link")).unwrap();
         // the port of a service: a link in the folder of the steps that leads to the folder of the service
         std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
-        let sockets = ["node/azci.sock", "loop/0/5432"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
+        let sockets = ["node/azci.sock", "loop/0/5432", "loop/0/9999", "loop/job/3000"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
         let port = || TcpListener::bind("127.0.0.1:0").unwrap();
         Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
     }
@@ -281,7 +284,8 @@ mod inside {
             named: Vec::new(),
             kept: Kept { from_all: vec![at("node/node.key"), at("ci.toml")], jobs: None },
             net: Net::Door(bed.door.local_addr().unwrap()),
-            loopback: Some(at("loop")),
+            // as `services.rs` gives them: the folder of the steps, and beside it the socket of a service
+            loopback: Some(at("loop/job")),
             cache: Some(at("job/own")),
         };
         let args = ["engine_lock::tests::inside::the_program_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
