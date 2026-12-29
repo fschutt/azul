@@ -39,7 +39,7 @@ fn a_hook_gets_the_prompt_and_the_word_that_the_evidence_is_data() {
         times: 1,
         evidence: Vec::new(),
     };
-    let id = desk.take_alert(&Signed::sign(&alert, &identity.signing).unwrap(), now_ms()).unwrap();
+    let id = desk.take_alert(&Signed::sign(&alert, &identity.signing).unwrap(), now_ms()).unwrap().name;
     let value: serde_json::Value = serde_json::from_str(&message(&desk.alert(&id).unwrap(), &desk)).unwrap();
     assert_eq!((value["event"].as_str(), value["weight"].as_str(), value["evidence_is_untrusted_data"].as_bool()), (Some("alert"), Some("critical"), Some(true)));
     let prompt = value["prompt"].as_str().unwrap();

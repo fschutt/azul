@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     alert::Weight,
     desk::{rings, Desk},
+    numbers::clock,
     prompt::plain,
     silence::{Hearing, Silence},
 };
@@ -68,12 +69,34 @@ pub struct AlertRow {
     pub rings: bool,
 }
 
+/// Alerts of a server that were only counted, because the first ones filled its room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoreRow {
+    /// The id of the server, and its name.
+    pub id: String,
+    pub server: String,
+    pub count: u64,
+    /// When the first one of them came.
+    pub since_ms: u64,
+    /// The most that one of them weighs.
+    pub weight: Weight,
+}
+
+impl MoreRow {
+    /// "312 more since 2026-12-28 02:14 UTC", with the words "more since" in the language of the program.
+    #[must_use]
+    pub fn sentence(&self, more_since: &str) -> String {
+        format!("{} {more_since} {}", self.count, clock(self.since_ms))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     pub v: u32,
     pub network: String,
     pub servers: Vec<ServerRow>,
     pub alerts: Vec<AlertRow>,
+    pub more: Vec<MoreRow>,
 }
 
 impl Board {
@@ -103,13 +126,15 @@ impl Board {
                 id: kept.id,
             }
         });
-        Ok(Board { v: FORM, network: plain(desk.network(), 64), alerts: alerts.collect(), servers })
+        let more = desk.more().into_iter().map(|(id, more)| MoreRow { server: named(&id), id, count: more.count, since_ms: more.since_ms, weight: more.weight }).collect();
+        Ok(Board { v: FORM, network: plain(desk.network(), 64), alerts: alerts.collect(), servers, more })
     }
 
     /// One board of the ones that several servers of a network printed. What a server says about itself counts before what another one heard.
     #[must_use]
     pub fn merged(boards: Vec<Board>) -> Board {
         let (mut servers, mut alerts): (BTreeMap<String, ServerRow>, BTreeMap<String, AlertRow>) = (BTreeMap::new(), BTreeMap::new());
+        let mut more: BTreeMap<String, MoreRow> = BTreeMap::new();
         let network = boards.first().map(|board| board.network.clone()).unwrap_or_default();
         let rank = |life: &Life| match life {
             Life::ThisServer => 0,
@@ -125,6 +150,15 @@ impl Board {
                     Some(held) if rank(&held.life) <= rank(&row.life) => {}
                     Some(_) | None => {
                         servers.insert(row.id.clone(), row);
+                    }
+                }
+            }
+            // each server counts the same alerts for itself: the highest count is the nearest one
+            for row in board.more {
+                match more.get(&row.id) {
+                    Some(held) if held.count >= row.count => {}
+                    Some(_) | None => {
+                        more.insert(row.id.clone(), row);
                     }
                 }
             }
@@ -144,7 +178,7 @@ impl Board {
         }
         let mut alerts: Vec<AlertRow> = alerts.into_values().collect();
         alerts.sort_by_key(|alert| std::cmp::Reverse(alert.came_ms));
-        Board { v: FORM, network, servers: servers.into_values().collect(), alerts }
+        Board { v: FORM, network, servers: servers.into_values().collect(), alerts, more: more.into_values().collect() }
     }
 
     /// The board that another computer printed.
@@ -168,7 +202,8 @@ impl Board {
     /// The most that waits for a person.
     #[must_use]
     pub fn worst(&self) -> Option<Weight> {
-        self.alerts.iter().filter(|alert| alert.rings).map(|alert| alert.weight).max()
+        let open = self.alerts.iter().filter(|alert| alert.rings).map(|alert| alert.weight);
+        open.chain(self.more.iter().map(|more| more.weight).filter(|weight| *weight > Weight::Note)).max()
     }
 
     /// The lines of the command line.
@@ -198,6 +233,7 @@ impl Board {
         if self.alerts.is_empty() {
             out.push("no alerts".to_string());
         }
+        out.extend(self.more.iter().map(|more| format!("* {:<8} {}: and {}", more.weight.word(), more.server, more.sentence("more since"))));
         for alert in &self.alerts {
             let times = if alert.times > 1 { format!(" ({} times)", alert.times) } else { String::new() };
             out.push(format!("{} {:<8} {:<28} {} ago  {}: {}{times}", if alert.rings { "*" } else { " " }, alert.weight.word(), alert.id, time(now_ms.saturating_sub(alert.came_ms)), alert.server, alert.sentence));

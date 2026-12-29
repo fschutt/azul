@@ -13,6 +13,7 @@ use crate::{
     item::{Item, Items, Kind, Mark},
     machine::{self, Updates},
     now_ms,
+    numbers::Order,
     prompt::{plain, prompt},
     signed::{Ask, Baseline, Expected, Signed, MOST_AHEAD_MS},
 };
@@ -85,13 +86,14 @@ pub fn run(program: &dyn Program, words: &[String]) -> Result<Vec<String>, Strin
         ["show", id] => Ok(show(&find(desk, id)?)),
         ["prompt", id] => Ok(vec![prompt(&find(desk, id)?, desk)]),
         ["seen", "--all"] => {
-            let open: Vec<Kept> = desk.alerts().into_iter().filter(|kept| !kept.is_seen).collect();
-            open.iter().try_for_each(|kept| desk.see(&kept.id)).map_err(|error| error.to_string())?;
-            Ok(vec![format!("{} alerts seen", open.len())])
+            Ok(vec![match desk.see_all().map_err(|error| error.to_string())? {
+                (open, 0) => format!("{open} alerts seen"),
+                (open, more) => format!("{open} alerts seen, and {more} more that were only counted"),
+            }])
         }
         ["seen", id] => {
             let kept = find(desk, id)?;
-            desk.see(&kept.id).map_err(|error| error.to_string())?;
+            desk.see(&kept).map_err(|error| error.to_string())?;
             Ok(vec![format!("seen: {}", kept.id)])
         }
         ["state"] => {
@@ -138,6 +140,10 @@ fn show(kept: &Kept) -> Vec<String> {
         format!("version {}", plain(&alert.version, 80)),
         format!("seen {} ms since 1970, here {} ms later", alert.at_ms, kept.came_ms.saturating_sub(alert.at_ms)),
     ];
+    match kept.order {
+        Order::InTurn => {}
+        Order::Late => out.push("came late: an alert of this server with a higher number was here before".to_string()),
+    }
     if alert.times > 1 {
         out.push(format!("{} times", alert.times));
     }

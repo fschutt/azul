@@ -133,6 +133,7 @@ const fn key(word: Word) -> &'static str {
         Word::Note => "azworkspace-severity-note",
         Word::Seen => "azworkspace-watch-seen",
         Word::CopyPrompt => "azworkspace-watch-copy-prompt",
+        Word::MoreSince => "azworkspace-watch-more-since",
     }
 }
 

@@ -18,12 +18,16 @@
 //! - [`machine`]: whether the server itself is in order: its kernel, updates, settings.
 //! - [`lookout`]: asks the lists of advisories about the programs of others that are used here.
 //! - [`packages`]: whether the package manager put a file there.
-//! - [`desk`]: the folder with what this server and the others said.
+//! - [`desk`]: the folder with what this server and the others said. [`numbers`]: which alerts were here, and which stay when there are too many.
 //! - [`watch`]: one look after the other. [`tell`]: what it sees goes to the other servers.
 //!
 //! **What it does not see.** It finds changes. Somebody who changes no file that is looked at, opens no port and lives in a process that was there
 //! before is not seen; neither is a process that lives for less than [`watch::EVERY`]. Whoever is root on a server can stop the watch or
 //! make it lie: the others notice the silence, not the lie.
+//!
+//! **Whom to believe after a break-in.** A server signs its alerts with its own key. If a server is taken over, its own alerts can no longer be
+//! believed; those of the others can. Example: `web1` is taken over at 02:14. What `web1` said until then stands on `web2` and stays there. What it
+//! says from then on, also "all is well", may come from the attacker. The alerts of `web2` are signed with the key of `web2`, so they still count.
 
 #![forbid(unsafe_code)]
 
@@ -40,6 +44,7 @@ pub mod left;
 pub mod lookout;
 pub mod machine;
 pub mod notice;
+pub mod numbers;
 pub mod packages;
 pub mod proc;
 pub mod prompt;

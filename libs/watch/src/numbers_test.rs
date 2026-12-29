@@ -1,0 +1,125 @@
+use super::*;
+
+const NOW: u64 = 1_800_000_000_000;
+const DAY: u64 = 86_400_000;
+
+fn at(boot: u64, number: u64) -> At {
+    At { boot, number }
+}
+
+fn short(number: u64, weight: Weight, came_ms: u64) -> Short {
+    Short { at: at(1, number), weight, came_ms }
+}
+
+/// As many alerts as there is room for, one each second.
+fn full(weight: Weight) -> Numbers {
+    let mut numbers = Numbers::default();
+    for number in 1..=MOST_ALERTS as u64 {
+        assert_eq!(numbers.take(short(number, weight, NOW + number * 1_000), &|_| false), (How::Kept, vec![]));
+    }
+    numbers
+}
+
+fn is_kept(numbers: &Numbers, number: u64) -> bool {
+    numbers.kept.iter().any(|kept| kept.at == at(1, number))
+}
+
+#[test]
+fn a_number_is_new_once_and_a_lower_one_that_was_never_here_is_late() {
+    let mut numbers = Numbers::default();
+    assert_eq!(numbers.turn(at(5, 1)), Turn::New);
+    for number in [1, 2, 4] {
+        numbers.write_down(at(5, number));
+    }
+    assert_eq!([1, 2, 3, 4, 5].map(|number| numbers.turn(at(5, number))), [Turn::Before, Turn::Before, Turn::Late, Turn::Before, Turn::New]);
+    assert_eq!((numbers.turn(at(6, 1)), numbers.turn(at(4, 9))), (Turn::New, Turn::Late), "a later start is higher, whatever its numbers");
+    numbers.write_down(at(5, 3));
+    assert_eq!(numbers.starts[0].seen, [(1, 4)]);
+}
+
+#[test]
+fn one_very_high_number_does_not_make_the_real_watch_unheard() {
+    let mut numbers = Numbers::default();
+    numbers.write_down(at(5, 1));
+    numbers.write_down(at(u64::MAX, u64::MAX));
+    assert_eq!(numbers.turn(at(5, 2)), Turn::Late);
+    numbers.write_down(at(5, u64::MAX));
+    assert_eq!((numbers.turn(at(5, 2)), numbers.were_here(5, 2)), (Turn::Late, 1));
+}
+
+#[test]
+fn the_numbers_take_a_limited_room_and_what_is_forgotten_stays_known() {
+    let mut numbers = Numbers::default();
+    for boot in 1..=MOST_STARTS as u64 + 3 {
+        numbers.write_down(at(boot, 1));
+    }
+    assert_eq!((numbers.starts.len(), numbers.turn(at(3, 1)), numbers.turn(at(3, 2)), numbers.turn(at(4, 1))), (MOST_STARTS, Turn::Forgotten, Turn::Forgotten, Turn::Before));
+    let mut gaps = Numbers::default();
+    for number in 1..=MOST_RANGES as u64 + 1 {
+        gaps.write_down(at(1, number * 2));
+    }
+    assert_eq!(gaps.starts[0].seen.len(), MOST_RANGES);
+    assert_eq!((gaps.turn(at(1, 3)), gaps.turn(at(1, 5))), (Turn::Before, Turn::Late), "the oldest gap is given up");
+}
+
+#[test]
+fn the_first_critical_alerts_stay_and_the_later_ones_are_counted() {
+    let mut numbers = full(Weight::Critical);
+    for number in 501..=812 {
+        assert_eq!(numbers.take(short(number, Weight::Critical, NOW + number * 1_000), &|_| false), (How::Counted, vec![]));
+    }
+    assert!((1..=500).all(|number| is_kept(&numbers, number)));
+    assert_eq!(numbers.more(), Some(More { count: 312, since_ms: NOW + 501_000, weight: Weight::Critical }));
+    assert_eq!(numbers.turn(at(1, 812)), Turn::Before, "one that was only counted is known too");
+    assert_eq!(numbers.were_here(1, 812), 812);
+    assert!(numbers.see_more() && !numbers.see_more());
+}
+
+#[test]
+fn a_critical_alert_takes_the_place_of_the_newest_warnings_and_they_are_counted() {
+    let mut numbers = full(Weight::Warning);
+    assert_eq!(numbers.take(short(501, Weight::Warning, NOW + DAY), &|_| false).0, How::Counted);
+    let (how, out) = numbers.take(short(502, Weight::Critical, NOW + DAY), &|_| false);
+    assert_eq!((how, out), (How::Kept, (491..=500).rev().map(|number| at(1, number)).collect()));
+    assert!(is_kept(&numbers, 1) && is_kept(&numbers, 502));
+    assert_eq!(numbers.more(), Some(More { count: 11, since_ms: NOW + 491_000, weight: Weight::Warning }));
+}
+
+#[test]
+fn old_notes_make_room_without_a_count_and_a_note_moves_nothing_heavier() {
+    let mut numbers = full(Weight::Note);
+    let (how, out) = numbers.take(short(501, Weight::Note, NOW + DAY), &|_| false);
+    assert_eq!((how, out.len(), out[0], numbers.more()), (How::Kept, NOTES_AT_ONCE, at(1, 1), None));
+    let mut numbers = full(Weight::Warning);
+    assert_eq!(numbers.take(short(501, Weight::Note, NOW + DAY), &|_| true).0, How::Counted);
+}
+
+#[test]
+fn what_a_person_has_seen_makes_room_but_the_first_ones_stay_for_a_week() {
+    let mut numbers = full(Weight::Critical);
+    let (how, out) = numbers.take(short(501, Weight::Critical, NOW + DAY), &|_| true);
+    assert_eq!((how, out), (How::Kept, (101..=110).map(|number| at(1, number)).collect()));
+    assert_eq!(numbers.more(), None, "a person has seen them");
+    for number in 502..=510 {
+        assert_eq!(numbers.take(short(number, Weight::Critical, NOW + DAY), &|_| true), (How::Kept, vec![]));
+    }
+    let (_, out) = numbers.take(short(511, Weight::Critical, NOW + 8 * DAY), &|_| true);
+    assert_eq!(out[0], at(1, 1), "after a week the oldest go first");
+}
+
+#[test]
+fn numbers_that_no_watch_gives_are_counted_without_a_fault() {
+    let mut numbers = Numbers::default();
+    numbers.write_down(at(1, 0));
+    assert_eq!((numbers.were_here(1, 0), numbers.were_here(1, 5), numbers.were_here(1, u64::MAX)), (0, 0, 0));
+    numbers.write_down(at(1, u64::MAX));
+    assert_eq!((numbers.were_here(1, 5), numbers.were_here(1, u64::MAX), numbers.were_here(2, 5)), (0, 1, 0));
+}
+
+#[test]
+fn a_time_reads_as_a_date() {
+    assert_eq!(clock(0), "1970-01-01 00:00 UTC");
+    assert_eq!(clock(NOW), "2027-01-15 08:00 UTC");
+    assert_eq!(clock(1_709_164_800_000 + 8_040_000), "2024-02-29 02:14 UTC");
+    assert_eq!(clock(1_735_689_599_000), "2024-12-31 23:59 UTC");
+}

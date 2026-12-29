@@ -855,6 +855,7 @@ azworkspace-watch-other-state = Other state than approved
 azworkspace-watch-no-alerts = No alerts
 azworkspace-watch-seen = Seen
 azworkspace-watch-copy-prompt = Copy prompt
+azworkspace-watch-more-since = more since
 azworkspace-watch-asking = Asking the server ...
 azworkspace-part-storage = Storage
 azworkspace-part-workspace = Workspace

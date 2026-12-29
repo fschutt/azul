@@ -12,9 +12,7 @@ use std::{
 
 use azul_crypto::{
     hash::{HashRole, Hasher},
-    rng::OsRng,
     sig::SigningKeys,
-    Rng,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +30,7 @@ use crate::{
     lookout::{self, Fetch, Memory, Programs, Said, MEMORY, PROGRAMS},
     machine::{self, Finding},
     now_ms,
+    numbers::How,
     packages::Packages,
     proc::{self, Proc, Process},
     setuid::{Step, Walk},
@@ -152,6 +151,9 @@ struct First {
     items: Items,
 }
 
+/// The file with the last start.
+const BEGAN: &str = "began.json";
+
 /// The start of the watch, for the next one.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Began {
@@ -265,12 +267,9 @@ impl Watch {
         let proc = Proc(setup.proc.clone());
         let first: Option<First> = read_json(&own.join("first.json"));
         let had_first = first.is_some();
-        let mut boot = [0u8; 8];
-        if OsRng.fill(&mut boot).is_err() {
-            boot = now.to_be_bytes();
-        }
-        // JSON readers elsewhere have 53 bits
-        let boot = u64::from_be_bytes(boot) >> 11;
+        // Later than the start before, also when the clock was set back; and later than all before when the folder is gone, by the clock.
+        let last: Option<Began> = read_json(&own.join(BEGAN));
+        let boot = last.map_or(now, |last| now.max(last.boot.saturating_add(1)));
         let mut watch = Watch {
             first_any_port: proc.first_any_port(),
             found: places.iter().map(files::look).collect(),
@@ -330,11 +329,11 @@ impl Watch {
 
     /// Whether the watch before this one ended although the server did not.
     fn began(&mut self, now: u64) -> Vec<News> {
-        let file = self.setup.desk.own_folder().join("began.json");
+        let file = self.setup.desk.own_folder().join(BEGAN);
         let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
         let server = self.proc.started();
         let before: Option<Began> = read_json(&file);
-        self.keep("began.json", &Began { server, boot: self.boot, program: program.clone(), ended: Ending::Killed });
+        self.keep(BEGAN, &Began { server, boot: self.boot, program: program.clone(), ended: Ending::Killed });
         let Some(before) = before else { return Vec::new() };
         // the kernel counts the start back from now, so it can differ by a second
         let is_same_start = matches!((before.server, server), (Some(before), Some(now)) if before.abs_diff(now) <= 2);
@@ -934,7 +933,7 @@ impl Watch {
     /// Says that the watch was asked to end.
     fn end(&mut self, now: u64) -> Vec<Alert> {
         let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
-        self.keep("began.json", &Began { server: self.proc.started(), boot: self.boot, program, ended: Ending::Asked });
+        self.keep(BEGAN, &Began { server: self.proc.started(), boot: self.boot, program, ended: Ending::Asked });
         self.canaries.take_away();
         self.alerts(vec![News { what: What::Ends, times: 1 }], now)
     }
@@ -1000,13 +999,15 @@ pub fn run(mut setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String
     let stop = stop_file(&desk);
     // drop: it is not there most of the time
     let _ = fs::remove_file(&stop);
-    let earlier: Vec<_> = desk.alerts();
+    let mut earlier = desk.alerts();
     let mut tell = Tell::new(line, Arc::clone(&say));
     let holes = setup.fetch.take().map(|fetch| look_out(&desk, fetch, Arc::clone(&say)));
     let (mut watch, mut alerts) = Watch::begin(setup, now_ms());
     watch.listen(&mut notice);
     watch.without_canary().iter().for_each(|folder| say(&format!("no file that looks like a key could be put into {}", folder.display())));
-    let mut signed: BTreeMap<String, (u64, Signed)> = BTreeMap::new();
+    // In their order: the others take a lower number behind a higher one as late.
+    let mut signed: BTreeMap<(u64, u64), (String, u64, Signed)> = BTreeMap::new();
+    earlier.sort_by_key(|kept| (kept.alert.boot, kept.alert.number));
     let mut resend: Vec<(String, u64, Signed)> = earlier.iter().filter(|kept| kept.alert.server == desk.own() && (now_ms().saturating_sub(kept.came_ms) < AGAIN_MS || watch.is_still_left(&kept.alert.what)) && kept.alert.weight() > crate::alert::Weight::Note).filter_map(|kept| Some((kept.id.clone(), kept.alert.at_ms, desk.signed_alert(&kept.id)?))).collect();
     let (mut next_look, mut next_beat, mut next_members) = (Instant::now() + EVERY, Instant::now(), Instant::now());
     loop {
@@ -1014,7 +1015,7 @@ pub fn run(mut setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String
             next_members = Instant::now() + Duration::from_secs(5);
             if let Ok(members) = desk.members() {
                 let new = tell.servers(members.keys().filter(|id| id.as_str() != desk.own()));
-                resend.extend(signed.iter().map(|(name, (at, signed))| (name.clone(), *at, signed.clone())));
+                resend.extend(signed.values().cloned());
                 for server in &new {
                     resend.iter().for_each(|(name, at, signed)| tell.alert(name, *at, signed, Some(server.as_str())));
                 }
@@ -1029,13 +1030,15 @@ pub fn run(mut setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String
                 continue;
             };
             tell.alert(&name, alert.at_ms, &text, None);
-            if let Err(why) = desk.take_alert(&text, now_ms()) {
-                say(&format!("alert {name} is not kept here: {why}"));
+            match desk.take_alert(&text, now_ms()).map(|took| took.how) {
+                Ok(How::Kept | How::Before) => {}
+                Ok(How::Counted) => say(&format!("alert {name} is only counted here: there are too many")),
+                Err(why) => say(&format!("alert {name} is not kept here: {why}")),
             }
             // for a server that is new in the network, or that no thread could be made for yet
-            signed.insert(name, (alert.at_ms, text));
+            signed.insert((alert.boot, alert.number), (name, alert.at_ms, text));
         }
-        signed.retain(|_, (at, _)| now_ms().saturating_sub(*at) < 60_000);
+        signed.retain(|_, (_, at, _)| now_ms().saturating_sub(*at) < 60_000);
         if stop.exists() {
             for alert in watch.end(now_ms()) {
                 if let Ok(text) = Signed::sign(&alert, &watch.setup.keys) {
