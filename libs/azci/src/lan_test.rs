@@ -2,7 +2,7 @@ use std::{
     fs,
     net::UdpSocket,
     path::Path,
-    sync::{atomic::AtomicUsize, Arc},
+    sync::{atomic::AtomicUsize, Arc, Mutex},
 };
 
 use super::*;
@@ -50,15 +50,16 @@ fn the_variable_and_the_file_turn_the_lan_off() {
 #[test]
 fn the_service_answers_with_its_name_and_only_while_an_sshd_runs() {
     let asks = |to: SocketAddr| azlin_lan::discover(&DiscoverSettings { targets: vec![to], bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), wait: Duration::from_millis(500) }).unwrap();
-    // The service closes its socket after each round and binds the same port again. A port that the system hands out to anybody (from 32768 on
-    // Linux) could go to another test in between, so this one lies below: the first that is free, counted from a place of this process.
-    let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap();
-    let at = (first..first + 200).map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port))).find(|at| UdpSocket::bind(at).is_ok()).unwrap();
+    // The test opens the socket and hands it over. It has only this one, so a service that opened a new one for each round would go silent.
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let at = socket.local_addr().unwrap();
+    let only = Mutex::new(Some(socket));
     let settings = AnnounceSettings { bind: at, join_group: false, seconds: 1 };
     let (stop, looked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
     let serving = {
         let (stop, looked) = (stop.clone(), looked.clone());
-        thread::spawn(move || answer("box", SSH_PORT, &settings, &|port| port == SSH_PORT && looked.fetch_add(1, Ordering::Relaxed) < 1_000, &stop))
+        let once = move || only.lock().unwrap().take().ok_or_else(|| io::Error::from(io::ErrorKind::AddrInUse));
+        thread::spawn(move || answer("box", SSH_PORT, &settings, &once, &|port| port == SSH_PORT && looked.fetch_add(1, Ordering::Relaxed) < 1_000, &stop))
     };
     // a busy machine may answer after the half second of one question
     let asks_again = || (0..10).map(|_| asks(at)).find(|seen| !seen.is_empty()).unwrap_or_default();
@@ -66,21 +67,31 @@ fn the_service_answers_with_its_name_and_only_while_an_sshd_runs() {
     assert_eq!(seen.len(), 1);
     let said = &seen[0].announcement;
     assert_eq!((said.program.as_str(), said.name.as_str(), said.ssh_port, said.version.as_str()), ("azci", "box", 22, crate::update::build().as_str()));
-    thread::sleep(Duration::from_millis(1_200));
-    assert!(looked.load(Ordering::Relaxed) > 1, "it looks again whether an sshd is there");
+    // it looks again whether an sshd is there: the second round has begun, on a busy machine a little later than after its one second
+    let from = std::time::Instant::now();
+    while looked.load(Ordering::Relaxed) < 2 {
+        assert!(from.elapsed() < Duration::from_secs(60), "it never looked again");
+        thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(asks_again().len(), 1, "and goes on answering");
     stop.store(true, Ordering::Relaxed);
     serving.join().unwrap();
     assert!(asks(at).is_empty());
-    // no sshd: nobody could add the machine, so nothing listens
-    let (stop, idle) = (Arc::new(AtomicBool::new(false)), AnnounceSettings { bind: at, join_group: false, seconds: 1 });
-    let silent = {
-        let stop = stop.clone();
-        thread::spawn(move || answer("box", SSH_PORT, &idle, &|_| false, &stop))
+}
+
+/// Without an sshd nobody could add the machine, so the service opens no socket and the port stays free for others.
+#[test]
+fn a_machine_without_an_sshd_opens_no_socket() {
+    let settings = AnnounceSettings { bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), join_group: false, seconds: 1 };
+    let (stop, looked) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let no_sshd = |_| {
+        // one look is enough: the service ends after it
+        looked.fetch_add(1, Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        false
     };
-    assert!(asks(at).is_empty());
-    stop.store(true, Ordering::Relaxed);
-    silent.join().unwrap();
+    answer("box", SSH_PORT, &settings, &|| panic!("a socket was opened"), &no_sshd, &stop);
+    assert_eq!(looked.load(Ordering::Relaxed), 1);
 }
 
 #[test]
