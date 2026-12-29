@@ -184,20 +184,39 @@ fn uses_of(t: &[Located], names: &[&str]) -> Vec<usize> {
         .collect()
 }
 
+/// The arguments of a call, without the commas between them. (The comma of a closure, `|a, b|`, counts as one between arguments.)
+fn arguments(args: &[Located]) -> Vec<&[Located]> {
+    let mut depth = 0usize;
+    let mut parts: Vec<&[Located]> = args
+        .split(|x| {
+            match &x.tok {
+                Tok::Punct('(' | '[' | '{') => depth += 1,
+                Tok::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                Tok::Punct(_) | Tok::Ident(_) | Tok::Str(_) => {}
+            }
+            depth == 0 && x.tok.is_punct(',')
+        })
+        .collect();
+    // a comma behind the last argument, as rustfmt writes it into a call of several lines
+    if parts.last().is_some_and(|last| last.is_empty()) {
+        parts.pop();
+    }
+    parts
+}
+
 /// Whether the argument tokens hold a comma outside every bracket: two arguments or more.
 fn has_two_arguments(args: &[Located]) -> bool {
-    let mut depth = 0usize;
-    for x in args {
-        if let Tok::Punct(c) = &x.tok {
-            match c {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => return true,
-                _ => {}
-            }
-        }
+    arguments(args).len() >= 2
+}
+
+/// Whether the arguments are those of `Policy::admit`: a name and a purpose. Other types have an `admit` too. The one of the keyring takes the
+/// word for the operation first, `self.admit("get", key)`, and a name that is written out in our code comes from nobody else. The one of a
+/// request between two machines takes four arguments.
+fn is_name_and_purpose(args: &[Located]) -> bool {
+    match arguments(args)[..] {
+        [name, _] => !matches!(name, [Located { tok: Tok::Str(_), .. }]),
+        _ => false,
     }
-    false
 }
 
 /// Whether the argument tokens name the type `Purpose`: the call chooses what a name is admitted for.
@@ -241,9 +260,12 @@ fn rules() -> Vec<Rule> {
         ),
         Rule::new(
             PARENT_OF,
-            |t| method_calls(t, "parent_of"),
-            &["let (dir, name) = root.parent_of(&key, true)?;"],
+            // `Root::parent_of` took a key and a flag. `parent_of` with one argument is another one: the group above a group of a team.
+            |t| method_calls_where(t, "parent_of", has_two_arguments),
+            &["let (dir, name) = root.parent_of(&key, true)?;", "let (dir, name) = root.parent_of(&key(a, b), create)?;"],
             &[
+                "let above = self.parent_of(group);",
+                "let above = self.parent_of(first(a, b));",
                 "let parent = fileops::parent_of(&item);",
                 "pub fn parent_of(key: &LocalKey) {}",
                 "let x = parent_of_leaf(1);",
@@ -440,11 +462,11 @@ fn rules() -> Vec<Rule> {
         Rule::new(
             ADMIT_CALL,
             |t| {
-                // A call that names a purpose, or any call of two arguments (a purpose in a variable is
-                // one: `.admit(key, purpose)`), and the same function as a path call
+                // A call that names a purpose, or a call with a name and a second argument (a purpose in a
+                // variable is one: `.admit(key, purpose)`), and the same function as a path call
                 // (`Policy::admit(&policy, key, purpose)`, X-DELTA-STRUCT3-18).
                 let mut lines = method_calls_where(t, "admit", |args| {
-                    names_a_purpose(args) || has_two_arguments(args)
+                    names_a_purpose(args) || is_name_and_purpose(args)
                 });
                 lines.extend(calls(t, "Policy::admit"));
                 lines.sort_unstable();
@@ -454,11 +476,16 @@ fn rules() -> Vec<Rule> {
                 "let admitted = policy.admit(key, Purpose::Sync)?;",
                 "let rows = Policy::here(Volume::default()).admit(&key, Purpose::Copy);",
                 "let admitted = policy.admit(&key, purpose)?;",
+                "let admitted = policy.admit(\n    &key,\n    purpose,\n)?;",
+                "let admitted = policy.admit(format!(\"{folder}/{name}\"), purpose)?;",
+                "let admitted = policy.admit(\"a/b\", Purpose::Copy)?;",
                 "let rows = Policy::admit(&policy, &key, Purpose::UserTyped);",
                 "let rows = azul_storage::names::Policy::admit(&policy, key, Purpose::Copy)?;",
             ],
             &[
                 "if self.told.admit(code) {}",
+                "let _pass = self.admit(\"set\", key)?;",
+                "ask.admit(&applied, of_members, sender, &approval)?;",
                 "let kept: Vec<Problem> = rows.into_iter().filter(|p| tally.admit(p.code)).collect();",
                 "chat.admit(device);",
                 "pub fn admit(&self, key: &str, purpose: Purpose) {}",

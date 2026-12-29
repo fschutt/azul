@@ -289,13 +289,6 @@ const ALLOWED: &[Allow] = &[
         "links are made on Unix only: the refusal and its sentence ask the build (S8; B30-KIT)",
     ),
     Allow::exactly(
-        "apps/drive/src/command_line.rs",
-        CFG_WINDOWS,
-        1,
-        "`Platform::this()`, the command line's own two-valued platform, a `const fn` (and \
-         `System::here()` is not): the shell a line runs in (Z30-C2)",
-    ),
-    Allow::exactly(
         "apps/drive/src/ui_command_bar.rs",
         CFG_WINDOWS,
         1,

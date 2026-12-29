@@ -145,6 +145,13 @@ const ALLOWED: &[Allow] = &[
          signed in on this device\" (not built yet) is what opens the gate",
     ),
     Allow::rule(
+        "libs/together-ui/src/program.rs",
+        BUILT,
+        "begin: the person opens a document to others or follows a link to one, or a document that was open to others is shown again. The \
+         last case can be the start of the app, so only the `background` keyring is used here: it reads the key of the document when the \
+         system gives it at once, and never shows a dialog",
+    ),
+    Allow::rule(
         "apps/bridge/src/secrets.rs",
         BUILT,
         "the bridge is a command line program and a service: every run of it is one command the person \
