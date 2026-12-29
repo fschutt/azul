@@ -9,7 +9,7 @@
 //! says [`Refused::Another`]. Nobody can change what an open folder is, so there is no second look and no moment between two looks. A file is
 //! opened without waiting: a website can make a named pipe with the name of a picture, and opening one waits until somebody writes to it.
 //!
-//! [`super::Root`] does the same for a folder that a person syncs. There the names come from other devices, and the policy of the names says
+//! [`crate::Root`] does the same for a folder that a person syncs. There the names come from other devices, and the policy of the names says
 //! which folder may be made. Here the names on the disk are the ones of the program:
 //!
 //! - A name can be any bytes, not only text.
@@ -21,11 +21,20 @@ use std::{
     fmt,
     fs::File,
     io,
-    os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
 };
 
-use super::{sys, Kind, Stat};
+#[cfg(unix)]
+use crate::root::sys;
+#[cfg(windows)]
+use crate::sys_windows as sys;
+use crate::{name::windows_name_problem, Kind, Stat};
+
+/// The handle of an open folder or file.
+#[cfg(unix)]
+type Held = std::os::fd::OwnedFd;
+#[cfg(windows)]
+type Held = File;
 
 /// Why a step was not made.
 #[derive(Debug)]
@@ -38,6 +47,12 @@ pub enum Refused {
     Taken,
     /// It is no name of one entry: empty, `.`, `..`, or with a `/` in it.
     NoName,
+    /// It is the `.git` of a repository, and the path does not say why it may be ([`crate::WhyGit`]).
+    Git,
+    /// This system, or this disk, has no such thing: a link on a disk that keeps none.
+    NotPossible,
+    /// Another program has it open and lets nobody else in. Only Windows knows this.
+    HeldOpen,
     /// The system refused it for another reason: the disk is full, or the service may not read it.
     Io(io::Error),
 }
@@ -49,6 +64,9 @@ impl fmt::Display for Refused {
             Refused::Another => f.write_str("it is a link, or no plain file or folder"),
             Refused::Taken => f.write_str("the name is taken"),
             Refused::NoName => f.write_str("it is no name of a file"),
+            Refused::Git => f.write_str("it is the .git of a repository, whose settings can name programs"),
+            Refused::HeldOpen => f.write_str("another program has it open"),
+            Refused::NotPossible => f.write_str("this system or this disk cannot do it"),
             Refused::Io(error) => write!(f, "{error}"),
         }
     }
@@ -56,6 +74,22 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+#[cfg(windows)]
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Refused {
+        match error.kind() {
+            io::ErrorKind::NotFound => Refused::Missing,
+            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => Refused::Taken,
+            io::ErrorKind::NotADirectory | io::ErrorKind::IsADirectory => Refused::Another,
+            io::ErrorKind::InvalidFilename => Refused::NoName,
+            io::ErrorKind::Unsupported => Refused::NotPossible,
+            _ if crate::win::is_held_open(&error) => Refused::HeldOpen,
+            _ => Refused::Io(error),
+        }
+    }
+}
+
+#[cfg(unix)]
 impl From<io::Error> for Refused {
     fn from(error: io::Error) -> Refused {
         match error.raw_os_error() {
@@ -75,26 +109,69 @@ impl From<Refused> for io::Error {
             Refused::Io(error) => return error,
             Refused::Missing => io::ErrorKind::NotFound,
             Refused::Taken => io::ErrorKind::AlreadyExists,
-            Refused::Another | Refused::NoName => io::ErrorKind::InvalidInput,
+            Refused::Another | Refused::NoName | Refused::Git => io::ErrorKind::InvalidInput,
+            Refused::HeldOpen => io::ErrorKind::ResourceBusy,
+            Refused::NotPossible => io::ErrorKind::Unsupported,
         };
         io::Error::new(kind, refused.to_string())
     }
 }
 
-/// `name` when it is the name of one entry.
-fn one(name: &OsStr) -> Result<&OsStr, Refused> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') || bytes.contains(&0) {
+/// The name of one entry that can be in a folder: no separator, no zero byte, not `.` or `..`. Every step of the system goes to such a name and
+/// never to a path. A path can lead through a link: on Windows a rename to `j\x` goes through the junction `j`, also from an open folder.
+#[derive(Clone, Copy)]
+pub(crate) struct One<'a>(&'a OsStr);
+
+/// A [`One`] that may be made. Windows makes `NUL`, `end.` and `C:x` when it is asked in the way that the steps ask, and other programs then
+/// cannot open or remove them.
+#[derive(Clone, Copy)]
+pub(crate) struct New<'a>(One<'a>);
+
+impl std::ops::Deref for One<'_> {
+    type Target = OsStr;
+
+    fn deref(&self) -> &OsStr {
+        self.0
+    }
+}
+
+impl<'a> std::ops::Deref for New<'a> {
+    type Target = One<'a>;
+
+    fn deref(&self) -> &One<'a> {
+        &self.0
+    }
+}
+
+fn one<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<One<'_>, Refused> {
+    let name = name.as_ref();
+    let bytes = name.as_encoded_bytes();
+    // on Windows a backslash leads further down, and a colon to another content of the file
+    let ends = |byte: &u8| matches!(byte, b'/' | 0) || (cfg!(windows) && matches!(byte, b'\\' | b':'));
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.iter().any(ends) {
         return Err(Refused::NoName);
     }
-    Ok(name)
+    Ok(One(name))
+}
+
+fn new<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<New<'_>, Refused> {
+    let one = one(name)?;
+    if cfg!(windows) && windows_name_problem(&one.to_string_lossy()).is_some() {
+        return Err(Refused::NoName);
+    }
+    Ok(New(one))
 }
 
 /// An open folder.
 #[derive(Debug)]
 pub struct Folder {
-    fd: OwnedFd,
+    fd: Held,
 }
+
+#[path = "clear.rs"]
+mod clear;
+pub(crate) use clear::take_away;
+pub use clear::Cleared;
 
 /// The names in a folder.
 #[derive(Debug, PartialEq, Eq)]
@@ -115,13 +192,22 @@ impl Folder {
         Ok(Folder { fd: sys::open_dir_path(path)? })
     }
 
+    /// As [`Folder::open`], but a link in the place of the folder itself is refused, for a folder that the program could take away and replace.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Another`] for a link.
+    pub fn open_itself(path: &Path) -> Result<Folder, Refused> {
+        Ok(Folder { fd: sys::open_dir_itself(path)? })
+    }
+
     /// The folder `name` in this one.
     ///
     /// # Errors
     ///
     /// [`Refused::Another`] for a link or a file.
     pub fn folder(&self, name: impl AsRef<OsStr>) -> Result<Folder, Refused> {
-        Ok(Folder { fd: sys::openat_dir(&self.fd, one(name.as_ref())?)? })
+        Ok(Folder { fd: sys::openat_dir(&self.fd, &one(&name)?)? })
     }
 
     /// The folder `name` in this one, which is made when it is missing, with `mode`.
@@ -132,9 +218,10 @@ impl Folder {
     pub fn folder_made(&self, name: impl AsRef<OsStr>, mode: u32) -> Result<Folder, Refused> {
         let name = name.as_ref();
         match self.folder(name) {
-            Err(Refused::Missing) => match sys::mkdirat(&self.fd, name, mode).map_err(Refused::from) {
+            Err(Refused::Missing) => match sys::make_dir(&self.fd, &new(name)?, mode).map_err(Refused::from) {
+                Ok(fd) => Ok(Folder { fd }),
                 // Somebody else made something of that name at the same moment; it is looked at like any other.
-                Ok(()) | Err(Refused::Taken) => self.folder(name),
+                Err(Refused::Taken) => self.folder(name),
                 Err(refused) => Err(refused),
             },
             found => found,
@@ -159,8 +246,24 @@ impl Folder {
         names.into_iter().try_fold(self.again()?, |at, name| at.folder_made(name, mode))
     }
 
-    fn again(&self) -> Result<Folder, Refused> {
+    /// The same open folder a second time.
+    pub(crate) fn again(&self) -> Result<Folder, Refused> {
         Ok(Folder { fd: self.fd.try_clone()? })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn handle(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self.fd)
+    }
+
+    /// What this open folder is.
+    pub(crate) fn itself(&self) -> Result<Stat, Refused> {
+        Ok(sys::fstat(&self.fd)?)
+    }
+
+    /// What the link `name` leads to, as it is written in it.
+    pub(crate) fn link_text(&self, name: &OsStr) -> Result<OsString, Refused> {
+        Ok(sys::readlinkat(&self.fd, &one(name)?)?)
     }
 
     /// What `name` is. A link is a link, whatever it leads to.
@@ -169,7 +272,7 @@ impl Folder {
     ///
     /// [`Refused::Missing`], or the error of the system.
     pub fn look(&self, name: impl AsRef<OsStr>) -> Result<Stat, Refused> {
-        Ok(sys::fstatat(&self.fd, one(name.as_ref())?)?)
+        Ok(sys::fstatat(&self.fd, &one(&name)?)?)
     }
 
     /// Opens the plain file `name` for reading. What is said of it is said of the open file.
@@ -178,7 +281,7 @@ impl Folder {
     ///
     /// [`Refused::Another`] for a link, a folder, a named pipe.
     pub fn read(&self, name: impl AsRef<OsStr>) -> Result<(File, Stat), Refused> {
-        let fd = sys::open_read(&self.fd, one(name.as_ref())?)?;
+        let fd = sys::open_read(&self.fd, &one(&name)?)?;
         let stat = sys::fstat(&fd)?;
         if stat.kind != Kind::File {
             return Err(Refused::Another);
@@ -193,7 +296,7 @@ impl Folder {
     ///
     /// [`Refused::Taken`] for a name that is there, whatever it is.
     pub fn new_file(&self, name: impl AsRef<OsStr>, mode: u32) -> Result<File, Refused> {
-        Ok(File::from(sys::create_new(&self.fd, one(name.as_ref())?, mode)?))
+        Ok(File::from(sys::create_new(&self.fd, &new(&name)?, mode)?))
     }
 
     /// Makes the link `name`, which is not there yet, to `target`.
@@ -202,7 +305,7 @@ impl Folder {
     ///
     /// [`Refused::Taken`] for a name that is there.
     pub fn new_link(&self, target: &Path, name: impl AsRef<OsStr>) -> Result<(), Refused> {
-        Ok(sys::symlinkat(target.as_os_str(), &self.fd, one(name.as_ref())?)?)
+        Ok(sys::symlinkat(target.as_os_str(), &self.fd, &new(&name)?)?)
     }
 
     /// Gives the entry `name` the name `to` in the folder `other`, and replaces a file of that name.
@@ -211,7 +314,16 @@ impl Folder {
     ///
     /// [`Refused::Io`] of the kind `CrossesDevices` for a folder on another disk.
     pub fn rename(&self, name: impl AsRef<OsStr>, other: &Folder, to: impl AsRef<OsStr>) -> Result<(), Refused> {
-        Ok(sys::renameat(&self.fd, one(name.as_ref())?, &other.fd, one(to.as_ref())?)?)
+        Ok(sys::renameat(&self.fd, &one(&name)?, &other.fd, &new(&to)?)?)
+    }
+
+    /// As [`Folder::rename`], but a name that is taken stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Taken`] for a name that is there.
+    pub fn rename_to_free(&self, name: impl AsRef<OsStr>, other: &Folder, to: impl AsRef<OsStr>) -> Result<(), Refused> {
+        Ok(sys::renameat_noreplace(&self.fd, &one(&name)?, &other.fd, &new(&to)?)?)
     }
 
     /// Takes the file or the link `name` away; what a link leads to stays.
@@ -220,7 +332,7 @@ impl Folder {
     ///
     /// [`Refused::Missing`], or the error of the system, as for a folder.
     pub fn remove_file(&self, name: impl AsRef<OsStr>) -> Result<(), Refused> {
-        Ok(sys::unlinkat(&self.fd, one(name.as_ref())?, false)?)
+        Ok(sys::unlinkat(&self.fd, &one(&name)?, false)?)
     }
 
     /// Takes the folder `name` away, which is empty.
@@ -229,7 +341,7 @@ impl Folder {
     ///
     /// [`Refused::Taken`] for a folder with something in it, [`Refused::Another`] for a file or a link.
     pub fn remove_folder(&self, name: impl AsRef<OsStr>) -> Result<(), Refused> {
-        Ok(sys::unlinkat(&self.fd, one(name.as_ref())?, true)?)
+        Ok(sys::unlinkat(&self.fd, &one(&name)?, true)?)
     }
 
     /// The names in the folder, `most` at the most.
@@ -238,13 +350,21 @@ impl Folder {
     ///
     /// The error of the system.
     pub fn names(&self, most: usize) -> Result<Names, Refused> {
+        let mut list = self.list()?;
+        let names = list.by_ref().take(most).collect::<io::Result<Vec<_>>>()?;
+        Ok(Names { names, all: list.next().transpose()?.is_none() })
+    }
+
+    /// The names in the folder, one after the other.
+    fn list(&self) -> Result<sys::List, Refused> {
         // The copy of a handle shares the place in the folder with it, and two walks would take each other's names.
-        let own = sys::openat_dir(&self.fd, OsStr::new("."))?;
-        let (names, all) = sys::list_up_to(&own, most)?;
-        Ok(Names { names, all })
+        Ok(sys::List::over(sys::open_again(&self.fd)?)?)
     }
 
     /// Goes through everything below this folder, `most` entries at the most.
+    ///
+    /// The names of a folder are read while the walk goes on. A program that changes the folder meanwhile can so be named twice, or be passed by
+    /// in what it changed.
     ///
     /// # Errors
     ///
@@ -256,7 +376,7 @@ impl Folder {
     }
 }
 
-/// How deep a walk goes: that many folders are open at once.
+/// How deep a walk goes: that many folders are open at once, each with a second handle for its names.
 pub const DEEPEST: usize = 128;
 
 /// A folder that a walk is in.
@@ -264,8 +384,7 @@ pub const DEEPEST: usize = 128;
 struct Level {
     folder: Folder,
     path: PathBuf,
-    names: std::vec::IntoIter<OsString>,
-    all: bool,
+    names: sys::List,
 }
 
 /// A walk through a folder ([`Folder::walk`]). Each folder on the way is opened from the open one that holds it.
@@ -303,9 +422,14 @@ pub enum Step<'a> {
 
 impl Walk {
     fn enter(&mut self, folder: Folder, path: PathBuf) -> Result<(), Refused> {
-        let Names { names, all } = folder.names(self.left)?;
-        self.open.push(Level { folder, path, names: names.into_iter(), all });
+        let names = folder.list()?;
+        self.open.push(Level { folder, path, names });
         Ok(())
+    }
+
+    /// The walk does not go into the folder of the last step.
+    pub fn pass_by(&mut self) {
+        self.next = None;
     }
 
     /// The next step; `None` at the end.
@@ -322,13 +446,14 @@ impl Walk {
         }
         loop {
             let level = self.open.last_mut()?;
-            let Some(name) = level.names.next() else {
-                if !level.all {
-                    self.open.clear();
-                    return Some(Step::TooMany);
+            let name = match level.names.next() {
+                Some(Ok(name)) => name,
+                // the rest of this folder is not read
+                Some(Err(error)) => return self.open.pop().map(|level| Step::Unreadable(level.path, error)),
+                None => {
+                    self.open.pop();
+                    continue;
                 }
-                self.open.pop();
-                continue;
             };
             if self.left == 0 {
                 self.open.clear();
@@ -349,3 +474,7 @@ impl Walk {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "theirs_test.rs"]
+mod theirs_test;

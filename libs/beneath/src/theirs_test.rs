@@ -9,11 +9,10 @@ use std::{
     thread,
 };
 
-use super::TempDir;
-use crate::beneath::{
-    theirs::{Folder, Refused, Step, DEEPEST},
-    Kind,
-};
+use azul_testroom::Room as TempDir;
+
+use super::{Folder, Refused, Step, DEEPEST};
+use crate::Kind;
 
 /// The folder `own` with the folder `sub` in it, and the folder `other`. Each has a file `a` that says whose it is.
 fn two(what: &str) -> TempDir {

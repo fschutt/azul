@@ -19,6 +19,7 @@ members = [
     "apps/calendar", # AzCalendar test app: week view, event files, mints AzMeet links
     "libs/calendar-core", # azlin-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
     "libs/office-core", # azlin-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)
+    "libs/beneath", # azlin-beneath: files below an opened folder without following a link (the walks of a synced folder, the folder of a program that is not trusted, the types Foreign and Rel); std, libc and the Windows bindings only
     "libs/storage", # azlin-storage: the Drive trait (LocalDrive, S3Drive) AzDrive and AzMail share
     "libs/storage-azul", # azlin-storage-azul: the azul side of azlin-storage for the apps (the system keyring, azul's HTTP client, the iroh transport, the granted folders of a phone); links libazul, so it is not a dependency of azlin-storage
     "libs/storage-sdk", # azlin-storage-sdk: the facade of the Sync SDK (the repr(C) types and handles of libazul's storage module over azlin-storage and azlin-cloud-kit); publish = false

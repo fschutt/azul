@@ -1157,6 +1157,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-beneath"
+version = "0.1.0"
+dependencies = [
+ "azlin-testroom",
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "azlin-bridge"
 version = "0.1.0"
 dependencies = [
@@ -2652,6 +2661,7 @@ name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
  "aegis",
+ "azlin-beneath",
  "azlin-compress",
  "azlin-contract",
  "azlin-crypto",
@@ -2676,7 +2686,6 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "turso-azul",
  "unicode-normalization",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -2781,6 +2790,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-testroom"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-tlog"
 version = "0.1.0"
 dependencies = [
@@ -2788,10 +2801,6 @@ dependencies = [
  "azlin-merkle",
  "base64 0.22.1",
 ]
-
-[[package]]
-name = "azlin-testroom"
-version = "0.1.0"
 
 [[package]]
 name = "azlin-tls"
