@@ -234,6 +234,16 @@ cargo build --release --target wasm32-wasip1
 cp target/wasm32-wasip1/release/pay.wasm site/server/pay.wasm
 ```
 
+With the feature `https` (`cargo add azlin-fn --features https --git https://github.com/fschutt/azul`) the program can ask an HTTPS service, here one with `"reach": ["https://api.pay.example"]`:
+
+```rust
+let (web, url) = (azlin_fn::Https::new(), "https://api.pay.example/v1/orders");
+let mut answer = web.agent(url).post(url).header("Authorization", format!("Bearer {key}")).send_json(&call.input).map_err(|error| web.why(url, &error))?;
+let order: serde_json::Value = answer.body_mut().read_json()?;
+```
+
+The program encrypts the connection itself, so azproxy sees the name of the host and not what is sent. The host needs a hybrid key exchange such as X25519MLKEM768. `Https::new().also_without_hybrid("old.example", "why it has to be")?` also talks to one that has none.
+
 - `code` is the path of the program, starting with `files/` for the folder of the site, then `::` and the name that the program gets as `call.function`. All functions of a site are in one program of at most 16 MiB.
 - `azproxy package` puts the program where no visitor can load it.
 - `env` names the variables and the secrets of this one function, so the function of a webhook does not get the key that pays. Set a secret with `azproxy set --site shop.example.org --secret PAY_KEY --proxy pages < key.txt`. `azproxy status` names each one that is not set, and the functions of the version start when they all are.

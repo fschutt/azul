@@ -1,7 +1,7 @@
 //! The program of a site for the tests of the runner (`azrun/src/functions/host_test.rs`): it does what a function may do, and tries what it may not.
 //!
 //! ```text
-//! cargo build --release --target wasm32-wasip1 -p azlin-fn --example hostile
+//! cargo build --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile
 //! ```
 
 use std::{
@@ -79,6 +79,7 @@ fn run(call: &Call, output: raw::Output, goes_on: &Cell<bool>) -> Result<Value, 
         "panics" => panic!("nobody thought of {}", variable!(call, "PAY_KEY")?),
         "refuses" => Err(Refused("Der Warenkorb ist leer.".to_string())),
         "ends" => std::process::exit(0),
+        "https" => https(call),
         "asks" => variable!(call, "NOT_THERE").map(|value| json!(value)),
         "hook" => signed(call),
         "raw" => {
@@ -93,6 +94,21 @@ fn run(call: &Call, output: raw::Output, goes_on: &Cell<bool>) -> Result<Value, 
         "writes" => Ok(json!({ "written": of_the_paths(call, |path| fs::write(path, "x").is_ok() || fs::remove_file(path).is_ok() || fs::rename(path, "/tmp/taken").is_ok()) })),
         _ => Err(call.no_such_function()),
     }
+}
+
+/// Pays: a request with a key to the host that the input names, which has a certificate of the authority `root`.
+#[cfg(feature = "https")]
+fn https(call: &Call) -> Result<Value, Wrong> {
+    let text = |name: &str| call.input[name].as_str().ok_or_else(|| Failed(format!("{name} is missing")));
+    let (web, url) = (azlin_fn::Https::believing(&[text("root")?.to_string()])?, text("url")?);
+    let key = variable!(call, "PAY_KEY")?;
+    let mut answer = web.agent(url).post(url).header("Authorization", format!("Bearer {key}")).send("cart=7").map_err(|error| web.why(url, &error))?;
+    Ok(json!({ "status": answer.status().as_u16(), "body": answer.body_mut().read_to_string()? }))
+}
+
+#[cfg(not(feature = "https"))]
+fn https(_: &Call) -> Result<Value, Wrong> {
+    Err(Failed("this program was built without the feature https".to_string()))
 }
 
 /// The paths in the input for which `can` holds.
