@@ -6,7 +6,15 @@
 //! source control view ([`status`]): what `git status` says, from the `git`
 //! of the machine when there is one (a phone has none: the view says so).
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use azlin_run_program::{
+    git::{in_a_folder_of_anyone, NotAsked},
+    Cap, NotStarted, Output, Program, Why,
+};
 
 /// How many folders above the workspace are looked at for a repository.
 const MAX_LEVELS: usize = 64;
@@ -259,24 +267,24 @@ pub fn scoped_key(scope: &str, key: &str) -> String {
     }
 }
 
+/// How long git may take for one answer: a folder in the network can stop answering.
+const LIMIT: Duration = Duration::from_secs(60);
+/// How much of an answer is read. A `status` with a hundred thousand changed files has some 10 MB.
+const MOST: usize = 32 << 20;
+
 /// Runs `git` in `folder` with `args`, its output when it succeeded; `Err(None)` when there is no
-/// `git` to run, `Err(Some(words))` when it ran and failed.
+/// `git` to run, `Err(Some(words))` when it ran and failed. The folder can be one of a stranger: none
+/// of the programs that its settings name is started.
 fn run_git(folder: &Path, args: &[&str]) -> Result<String, Option<String>> {
-    let output = azlin_start_mode::no_console_window(&mut std::process::Command::new("git"))
-        .arg("-C")
-        .arg(folder)
-        .args(args)
-        // A status that writes nothing: no index refresh lock under an editor that asks often.
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { None } else { Some(e.to_string()) })?;
-    if !output.status.success() {
-        let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(Some(why));
+    let ran = in_a_folder_of_anyone(&Program::usual("git"), folder, args, LIMIT)
+        .and_then(|run| run.out(Output::Kept(Cap::first(MOST))).run().map_err(NotAsked::NotStarted));
+    match ran {
+        Ok(ran) if ran.went_well() => Ok(ran.out.text().into_owned()),
+        Ok(ran) if ran.err.text().trim().is_empty() => Err(Some(format!("git {}", ran.end))),
+        Ok(ran) => Err(Some(ran.err.text().trim().to_string())),
+        Err(NotAsked::NotStarted(NotStarted { why: Why::NoSuchProgram | Why::NeedsDeveloperTools, .. })) => Err(None),
+        Err(why) => Err(Some(why.to_string())),
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The state of the repository `folder` is in, from the `git` on this machine.
