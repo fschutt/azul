@@ -394,7 +394,7 @@ impl Client {
     }
 
     /// Fetches the newest map that a node has.
-    async fn fetch_map(&self) -> Result<(), NotDone> {
+    pub(crate) async fn fetch_map(&self) -> Result<(), NotDone> {
         let before = self.chart.epoch();
         let _one = self.chart.fetching.lock().await;
         if self.chart.epoch() != before {
