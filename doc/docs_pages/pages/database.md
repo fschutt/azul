@@ -13,8 +13,8 @@ A database is `mysql` (MySQL, MariaDB, TiDB) or `libsql` (Turso). The approved s
 ## Set up
 
 1. In AzWorkspace open Databases and choose Add database. Enter the name and the address without the password.
-2. Choose Bind site. Enter the host of the page, an alias such as `main`, and the password. It goes to the servers of the page.
-3. Choose Check. Each server signs in to the database.
+2. Choose Connect website. Enter the host of the page, an alias such as `main`, and the password. It goes to the servers of the page.
+3. Choose Check connection. Each server signs in to the database.
 4. Approve a statement in the folder of the page. The command prints its handle:
 
 ```bash
@@ -43,7 +43,7 @@ azproxy relay push-statements --site shop.example.org --folder ./site --network 
 - Change the password of the database with Change password. The page needs no change.
 - A page that sends the admin an [approval](/pages/proxy/docs/approval) lists new and changed statements.
 
-- What the app of the page writes is on the page at once. A change by another way, such as the console of your database provider, is there after ten minutes at most while the site has visitors. Show changes now in Monitor shows it at once.
+- What the app of the page writes is on the page at once. A change by another way, such as the console of your database provider, is there after ten minutes at most while the site has visitors. Show changes now in Statistics shows it at once.
 - Nobody else writes to the database? Switch on Only our servers write to this database under Databases, Advanced. The database then gets fewer questions. One answer a minute is still compared: when somebody else wrote all the same, the status of the site says so and changes are looked for as before.
 
 The same in a terminal:
@@ -60,13 +60,13 @@ azproxy relay check --site shop.example.org --network main
 
 - `azl.sql(handle, values)`: resolves with `columns`, `rows` and `objects()`. A large whole number comes as text.
 - An error has a `code`, such as `AZ_DENIED_HANDLE` for a statement that is not approved.
-- Databases: Add database, Bind site, Check, Statements, Audit, Change password, Unbind, Remove database. Unbind takes the database away from one site on all its servers; the database stays at its provider.
+- Databases: Add database, Connect website, Check connection, Statements, Audit, Change password, Disconnect, Remove database. Disconnect takes the database away from one site on all its servers; the database stays at its provider.
 - `azproxy relay settings --site HOST` shows the caps of a site, for example the statements in ten seconds and the rows of an answer. See [Limits](/pages/proxy/docs/limits).
 
 ## Limits
 
 - Only approved statements run.
-- A statement that writes needs a database that is bound with read and write.
+- A statement that writes needs a database with the access Read-write.
 
 ## Works with
 

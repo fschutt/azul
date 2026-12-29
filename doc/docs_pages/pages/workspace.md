@@ -2,13 +2,13 @@
 
 ## What it is
 
-The Websites section of AzWorkspace lists the websites of your company, shows how each is served and which version is live, and has the buttons for the work that `azproxy` does on the command line: deploy a version, roll it out to a share of the visitors, preview it, and roll back. It also lists your web servers, the servers that serve your websites. Only admins and owners of the workspace change websites.
+The Websites section of AzWorkspace lists the websites of your company, shows how each is served and which version is live, and has the buttons for the work that `azproxy` does on the command line: deploy a version, roll it out to a share of the visitors, preview it, and roll back. The servers that serve your websites are in the section Servers. Only admins and owners of the workspace change websites.
 
 ## How it works
 
 A website is a `.sdt` file that you copied into the folder `~/.azlin/pages`. Your own servers serve it under your address. They keep the files in memory, ready to send.
 
-Each sub-page is a row in the sidebar: Websites, Web servers, Requests, Visitors, Load, Monitor, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open website is a bottom sheet. A button that cannot work now is dim, and one line says why. The sheets of a deploy, a rollout and a preview show the command of the program that does the same.
+The sub-pages of Websites are rows in the sidebar: Requests, Visitors, Load, Statistics, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open website is a bottom sheet. A button that cannot work now is dim, and one line says why. The sheets of a deploy, a rollout and a preview show the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -18,7 +18,7 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 2. In Websites choose Add website. Type the file name, for example `Site.sdt`, and a name for the website. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
 
-3. Choose Add web server on the sub-page Web servers, the way you added the mail server. Then open the website, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
+3. In Servers choose Add server, the way you added the mail server, and pick Websites as its purpose. Then open the website, turn the server on under Servers, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
 
 4. Put a version on the servers: open the website and choose Deploy. Choose Folder or Website file (.sdt) and type the path. The first version goes live right away. For a later version choose Upload without going live, and the servers hold the version while visitors keep the live one.
 
@@ -27,34 +27,34 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 ## Use it
 
-Roll a version out to a share of the visitors. Choose Roll out, pick the version and the share. At 100 percent the version goes live for everybody. The page shows `rollout v15 at 10 %` on the row while it is on.
+Roll a version out to a share of the visitors. Choose Roll out, pick the version and the share. At 100 percent the version goes live for everybody. The row shows `v15: 10 % of visitors` while it is on.
 
 Preview a version. Choose Preview, pick the version and how long the link lasts. The sheet shows the link with a QR code and a Copy button for as long as the sheet is open. The link is in memory only. Choose End previews to take every link back.
 
 Roll back. Choose Roll back and confirm. Every server goes back, and the newer version stays on the servers.
 
-Read the state of the row. A website shows one of these: Online, Paused, No address yet, No web server yet, a server that does not answer, a certificate that has expired or ends in N days, No version yet, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
+Read the state of the row. A website shows one of these: Online, Paused, No address yet, No server yet, a server that does not answer, a certificate that has expired or expires in N days, No version yet, `v15 waiting`, a rollout, or `problem`. A line says whether the servers agree, for example `The same on all 3 servers`, or which servers differ.
 
 Make a version live by hand in Versions: choose Make live on a version. All versions lists the versions of the website.
 
-Pause a website with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Go on brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
+Pause a website with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Resume brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
 
 Rename or Remove a website. "Take offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a website that a server still has, and names the server. "Only remove from list" asks no server. The file stays in your folder.
 
 Group servers into a network. A page is served by one or more networks. Each network holds the servers that serve the same sites. A page gets its servers from its networks.
 
-Order a server. The Get a server page lists providers with the two lights for each one, the offers of one provider, and the orders that were made. The confirmation sheet shows provider, place, size, system, price, currency and period before the order starts a bill.
+Add a server. Add server in the section Servers lists providers with what a small server costs there. You order and pay on the page of the provider, and type the address of the new server into the next step.
 
-Watch a site. Monitor shows the last 24 hours of a site as charts: requests, errors, speed, the time in the app and in the database, the share from the cache, and memory. Every server counts its own visitors in steps of five minutes, and the screen adds them up. Only these sums are kept, and single visits are not.
+Watch a site. Statistics shows the last 24 hours of a site as charts: requests, errors, speed, the time in the app and in the database, the share from the cache, and memory. Every server counts its own visitors in steps of five minutes, and the screen adds them up. Only these sums are kept, and single visits are not.
 
 ```text
-Monitor                        shop.example.org     12 seconds ago
+Statistics                     shop.example.org     12 seconds ago
 
-  Requests, 24 hours   126,450   peak 420 a minute at 14:05
+  Requests, 24 hours   126,450   Up to 420 a minute at 14:05
   Errors               0.3 %
-  Speed                38 ms     95 of 100 in 140 ms
+  Response time        38 ms     95 of 100 in 140 ms
   Memory               212 MB
-  Surge from 13:58 to 14:20
+  Many visitors from 13:58 to 14:20
 ```
 
 Health has a card for each server of the site:
@@ -66,13 +66,13 @@ Health                         pages-1
   App           Ready
   Database      Ready
   Errors        0.3 %
-  Speed         38 ms / 140 ms
+  Response time 38 ms / 140 ms
   Memory        106 MB of 2048 MB
   Kept free     512 MB
   Certificate   61 days
 ```
 
-Keep pages in memory. The list Kept in memory in Health names every page: Keep in memory holds a page there always, Release takes it out. Page Proxy keeps room free for a page that suddenly becomes popular.
+Keep pages in memory. The list Kept in memory in Health names every page: Keep in memory holds a page there always, Remove from memory takes it out. Page Proxy keeps room free for a page that suddenly becomes popular.
 
 Two versions online. Versions shows the share of each version of a site and how often it failed in the last ten minutes:
 
@@ -100,9 +100,9 @@ Commands behind the buttons:
 - Preview: `azproxy preview --minutes M`.
 - Roll back: `azproxy rollback`.
 - Check now: `azproxy status` and `azproxy site list`.
-- Pause and Go on: `azproxy site pause HOST --network NAME` and `azproxy site go-on HOST --network NAME`.
+- Pause and Resume: `azproxy site pause HOST --network NAME` and `azproxy site go-on HOST --network NAME`.
 - Approve (Requests): `azproxy site approve HOST FILE.sdt`, then `azproxy deploy FILE.sdt`.
-- Add web server: `azproxy install --server NAME --public`. A server of the list of AzWorkspace is stored in `servers/NAME` of the folder of azproxy.
+- Add server: `azproxy install --server NAME --public`. A server of the list of AzWorkspace is stored in `servers/NAME` of the folder of azproxy.
 
 Rules of the forms:
 
