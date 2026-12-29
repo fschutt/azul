@@ -70,7 +70,7 @@ impl LocalSh {
             ),
         );
         program(&bin.join("id"), "case \"$1\" in -un) echo u ;; -u | -g) echo 1000 ;; esac");
-        program(&bin.join("getent"), &format!("printf 'u:x:1000:1000::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'"));
+        program(&bin.join("getent"), &format!("cat '{home}/people' 2>/dev/null || printf 'u:x:1000:1000::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'"));
         // the log contains the session of the script, which is this shell. The file `forged` holds what an account wrote with `logger -t sshd`:
         // the journal leaves it out when only entries of root are asked for
         program(&bin.join("journalctl"), &format!("case \"$*\" in '-b '*'_COMM=sshd _UID=0 + _COMM=sshd-session _UID=0') F= ;; *) F='{home}/forged' ;; esac\ncat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG\nif [ -n \"$F\" ]; then cat \"$F\" 2>/dev/null; fi\nexit 0"));
@@ -354,6 +354,27 @@ fn a_line_that_an_account_wrote_itself_decides_about_no_session() {
     let ended = bed.noted("ended");
     assert_eq!(ended.lines().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), ["900001"]);
     assert_eq!(taken.open.unwrap().get("names"), Some("deploy@pts/7 (900003)"), "whose key the journal does not name");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_account_whose_name_does_not_fit_into_a_command_is_reported_and_keeps_its_things() {
+    let bed = with_everything("shell-odd-names");
+    let home = bed.dir.path().display().to_string();
+    for name in ["CORP\\nina", "a'b", "a b", "a/../b", "..", ".x", "-n"] {
+        put(&bed, "people", &format!("u:x:1000:1000::{home}:/bin/sh\n{name}:x:2:2::{home}/deploy:/bin/sh\n"));
+        let seen = bed.access().look().unwrap();
+        let account = seen.accounts.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name}: {seen:?}"));
+        assert_eq!((account.usage, &account.stops), (AccountUse::Shared, &Stops::default()), "{name}: what stops with it is not known");
+        let refused = bed.access().take(&[key(CLARA), Ref::new(RefKind::ServerAccount, name, "")]).unwrap_err();
+        assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-model-unknown", false), "{name}");
+        // the script refuses by itself too
+        let output = bed.ssh.run(&bed.target, &take_script(&[CLARA.to_string()], &[], &[name.to_string()], KEEP.split(' ').nth(1).unwrap()), Duration::from_secs(60)).unwrap();
+        assert!(output.code == 0 && output.stdout.lines().any(|l| l == format!("AZ-PROGRAMS={name}")), "{name}: {output:?}");
+        assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "{name}");
+        assert_eq!((bed.noted("enabled").as_str(), bed.noted("stopped").as_str(), bed.noted("ended").as_str()), ("site.timer\n", "", ""), "{name}");
+        assert!(!bed.dir.path().join("azlin-ended").exists(), "{name}");
+    }
 }
 
 #[test]

@@ -190,9 +190,15 @@ loose() {
       }
     }'
 }
+# plain TEXT: true when the text can be put into back.sh between single quotes
+plain() { case "$1" in -* | *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
+# plain_name USER: true when the name can also be the name of a folder and of a systemd or cron entry. Names from a directory service can hold
+# other signs, for example "CORP\clara". Such an account is reported, and what belongs to it stays as it is
+plain_name() { case "$1" in "" | .* | */* | *\\*) return 1 ;; esac; plain "$1"; }
 # apart USER UID: true when the account has a service, lingering, a cron or at job, or a program that was started outside of an ssh session.
 # Also true when one of these questions fails
 apart() {
+  plain_name "$1" || return 0
   RUNS=$(services "$1" "$2") || return 0
   JOBS=$(jobs "$1" "$2") || return 0
   LOOSE=$(loose "$2") || return 0
@@ -203,6 +209,7 @@ apart() {
 # stops USER UID HOME: prints what end_everything stops. Each list is followed by a line such as AZ-STOPS=services. That line is missing when the
 # list could not be read
 stops() {
+  plain_name "$1" || return 0
   OWN=$(own_services "$2") || OWN=failed
   if RUNS=$(services "$1" "$2") && [ "$OWN" != failed ]; then
     printf '%s\n' "$RUNS" "$OWN" | awk '$0 != "" && $0 != "azproxy" { print "AZ-SERVICE=" $0 }'
@@ -240,8 +247,6 @@ mkdir -p -- "$1"
 if [ ! -e "$1/back.sh" ]; then printf "mv -- \047%s\047 \047%s\047\n" "$1/back.sh" "$1/back.sh.done" > "$1/back.sh"; fi
 cat >> "$1/back.sh"' sh "$ENDED/$1" 2>/dev/null
 }
-# plain TEXT: true when the text can be put into back.sh between single quotes
-plain() { case "$1" in -* | *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
 # jobs_aside USER UID: moves the crontab and the at files of the user into the folder of the account
 jobs_aside() {
   JOBS=$(jobs "$1" "$2") || return 1
@@ -259,9 +264,10 @@ unit_state() {
   [ -n "$ACTIVE" ]
 }
 # end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
-# remaining programs. Fails when one of these steps fails. When the services cannot be listed the programs are ended all the same, and remains
-# says afterwards that the services are not known
+# remaining programs. Fails when one of these steps fails. When plain_name refuses the name, it fails before it changes anything. When the
+# services cannot be listed the programs are ended all the same, and remains says afterwards that the services are not known
 end_everything() {
+  plain_name "$1" || return 1
   RUNS=$(services "$1" "$2") || RUNS=''
   for UNIT in $RUNS; do
     plain "$UNIT" || continue
@@ -727,8 +733,9 @@ impl ShellAccess<'_> {
             Ends::EverythingOf(account) => Some(account),
             Ends::SessionsOfKey => None,
         }).collect();
-        // the name is written into the script, so only the characters of account names are accepted
-        if everything.iter().any(|name| name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'$' | b'@' | b'+'))) {
+        // the name is written into the script, so only the characters of account names are accepted. The function `plain_name` of the
+        // script asks the same of the names that the server lists
+        if everything.iter().any(|name| name.is_empty() || name.starts_with(['-', '.']) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'$' | b'@' | b'+'))) {
             return Err(Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&everything.join(", ")))));
         }
         let ours = |name: &String| before.uses.iter().any(|(other, usage)| other == name && *usage == AccountUse::Ours);

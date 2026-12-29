@@ -20,6 +20,8 @@
 /// | `end_programs USER UID` | ends all programs of that user. Fails when some keep running, or when the list of processes cannot be read |
 pub(crate) const AS_USER: &str = r#"PATH="$PATH:/usr/sbin:/sbin"; export PATH
 LC_ALL=C; export LC_ALL
+# the echo of dash turns the \n in "CORP\nina" into a new line, and the name in the answer would be another one
+echo() { printf '%s\n' "$*"; }
 SWITCH=none
 # without a limit, a systemctl that waits for a service would hold up the whole removal
 limited() { $SUDO timeout -k 5 30 "$@" </dev/null 2>/dev/null; }
