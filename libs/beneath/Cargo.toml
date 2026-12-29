@@ -1,0 +1,34 @@
+[package]
+name = "azlin-beneath"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Files below an opened folder, reached without following a link: the walks of a synced folder, the folder of a program
+    that is not trusted, and the types for a folder that somebody else can write in (`Foreign`) and for a path below it (`Rel`).
+"""
+publish = false
+
+# The standard library, the calls of Unix and those of Windows, and no more: a server program that only wants to open a file safely links nothing else.
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Threading",
+] }
+
+[lib]
+name = "azlin_beneath"
+path = "src/lib.rs"

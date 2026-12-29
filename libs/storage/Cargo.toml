@@ -34,6 +34,8 @@ base64 = "0.22"
 unicode-normalization = "0.1"
 # The Azlin nodes' error codes (`x-azlin-error`), one enum the apps and the services share.
 azlin-contract = { path = "../contract" }
+# Files below an opened folder, and what std does not tell on Windows.
+azlin-beneath = { path = "../beneath" }
 # The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
 # (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
 # no libazul; already in the tree through azlin-drop.

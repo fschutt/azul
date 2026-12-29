@@ -78,9 +78,6 @@ mod sigv4;
 #[cfg(feature = "encryption")]
 mod staged;
 mod tables;
-/// The folder of a program that is not trusted, which swaps what lies in it while a service works there.
-#[cfg(unix)]
-mod theirs;
 mod time;
 mod transfer;
 /// What Windows tells that std does not: a file's identity and change time, what a reparse point
