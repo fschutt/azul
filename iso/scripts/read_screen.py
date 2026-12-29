@@ -39,7 +39,7 @@ NO_NETWORK = ["Address: no address yet, trying", "Check the network cable"]
 # QEMU's own network gives every machine this address.
 NETWORK = ["Address: 10.0.2.15"]
 # The boot loader's sentence, with the release (image/menu.sh).
-STARTING = re.compile(r"Azlin Storage [0-9][0-9A-Za-z.+-]* is starting")
+STARTING = re.compile(r"Azlin Storage [0-9A-Za-z.+-]+ is starting")
 
 CELL_ROWS = 16
 TEXT_MEMORY = 0xB8000

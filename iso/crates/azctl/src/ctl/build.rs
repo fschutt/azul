@@ -572,6 +572,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             run(&mut cmd, &iso, &env2)?;
         }
         let lines = image_lines(&o.image_slugs)?;
+        let version = image_version(&iso);
         for (target, arch) in [
             ("x86_64-unknown-linux-musl", "x86_64"),
             ("aarch64-unknown-linux-musl", "aarch64"),
@@ -609,6 +610,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
+            env3.push(version_env(&version));
             env3.extend(image_c_env(target));
             run(&mut cmd, &iso, &env3)?;
             // where cargo put it: the run's target folder when one is set (ST-33)
@@ -619,7 +621,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .or_else(|| crate::ctx::var("CARGO_TARGET_DIR").ok());
             let built = image_binary(&iso, target_dir.as_deref(), target);
-            static_pie_check(&std::fs::read(&built)?)
+            let elf = std::fs::read(&built)?;
+            static_pie_check(&elf)
+                .and_then(|()| version_check(&elf, &version))
                 .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
             std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
             say!("   {}", out.join(format!("azinit-{arch}")).display());
@@ -640,7 +644,10 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             write_image_inputs(&out, line)?;
             args.push(format!("--image={line}"));
         }
-        run_image_build(&iso, &cache, &args, &env)?;
+        // the boot loader's sentence names the version too
+        let mut env2 = env.clone();
+        env2.push(version_env(&image_version(&iso)));
+        run_image_build(&iso, &cache, &args, &env2)?;
         for line in &lines {
             let release_build = image_control_url().is_some();
             let m = write_image_manifest(&out, &iso, line, built, sde, release_build)?;
@@ -736,6 +743,26 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
         "x86-64"
     };
     format!("{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie")
+}
+
+/// The version of the image for the compiler ([`azlin_proto::version`]) and for `image/build.sh`.
+fn version_env(version: &str) -> (String, String) {
+    ("AZLIN_IMAGE_VERSION".into(), version.into())
+}
+
+/// Whether the program `elf` calls itself `version`, the one that the manifest of its image will name. A
+/// node takes an update when the release it is asked to run is not the one it says it is: a program under
+/// another name takes the same update again and again.
+fn version_check(elf: &[u8], version: &str) -> Result<(), String> {
+    match elf
+        .windows(version.len().max(1))
+        .any(|w| w == version.as_bytes())
+    {
+        true => Ok(()),
+        false => Err(format!(
+            "it does not call itself {version}, the version of its image"
+        )),
+    }
 }
 
 /// Whether `elf` (a built azinit) is a static position-independent executable: a 64-bit ELF of
@@ -1578,6 +1605,20 @@ mod tests {
             (dev.channel, dev.floor.clone(), dev.approvers_min),
             (azlin_proto::image::Channel::Dev, None, 0)
         );
+    }
+
+    /// The image of `v1.2.0` holds a program that says `v1.2.0`. One that was built without the version says
+    /// the crate's, and is refused before it gets into a kernel.
+    #[test]
+    fn a_program_with_another_version_than_its_image_is_refused() {
+        let program = |says: &str| [b"\x7fELF..", says.as_bytes(), b"..rodata"].concat();
+        assert_eq!(super::version_check(&program("v1.2.0"), "v1.2.0"), Ok(()));
+        for other in [env!("CARGO_PKG_VERSION"), "v1.1.9", ""] {
+            assert!(
+                super::version_check(&program(other), "v1.2.0").is_err(),
+                "{other}"
+            );
+        }
     }
 
     /// An image of either processor is a kernel, an ISO and a disk image. One of them missing stops the
