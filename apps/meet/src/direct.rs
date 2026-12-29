@@ -28,6 +28,7 @@ use azul_appkit::l10n::Text;
 use serde::{Deserialize, Serialize};
 
 use crate::reachable::Reachable;
+use crate::relays::UnknownRelay;
 
 /// Kind byte of a direct-call message (1 is the audio state, 2 to 5 video, 6 the sync, 7 the
 /// relay envelope, 8 is kept for chat records).
@@ -274,7 +275,7 @@ pub enum AddressForm {
     WithAddresses,
     /// The endpoint id and the relay. The endpoint has no IP transport then: everything goes through relays, in both directions,
     /// and neither the address nor a connection tells the other side an IP address of this computer. The meeting server and the
-    /// relays see it. An address can name a relay that its owner runs, and that one sees it too.
+    /// relays see it. An address can name a relay that its owner runs: that one is asked about first ([`crate::relays`]).
     WithoutAddresses,
 }
 
@@ -439,6 +440,24 @@ pub struct Newcomer {
     pub answer: Answer,
     /// Their connection, once it stands.
     pub connection: Option<u64>,
+    /// Whether the relay in their address needs a word of its own.
+    pub relay: RelayWord,
+}
+
+/// Whether this side may connect to the relay in the address of a newcomer whom it is to dial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelayWord {
+    /// Nothing to ask: they are not dialed yet, or were dialed.
+    NoQuestion,
+    /// They are not dialed: this relay is not known here, and the dialog asks about it.
+    Asks(UnknownRelay),
+}
+
+/// A call that this side did not dial, because the relay in the address is not known here: the dialog asks about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub who: Reachable,
+    pub relay: UnknownRelay,
 }
 
 impl Newcomer {
@@ -507,6 +526,8 @@ pub enum Question {
     Call(u64),
     /// Somebody in the call brings in the person with this endpoint id. `name` is the one that the question shows.
     Newcomer { id: String, name: String },
+    /// This relay is in the address of the person with this endpoint id, whom this side calls or let in, and it is not known here.
+    Relay { id: String, relay: UnknownRelay },
 }
 
 /// A connection that came in while this side was in no meeting: a caller once it says hello,
@@ -533,6 +554,8 @@ pub struct DirectState {
     pub copied: bool,
     /// The call this side is making.
     pub outgoing: Option<Outgoing>,
+    /// The call that waits for a word about its relay.
+    pub held: Option<Held>,
     /// The call coming in, prompting.
     pub incoming: Option<Incoming>,
     /// Connections waiting for their hello.
@@ -619,7 +642,7 @@ impl DirectState {
             return Named::TooMany;
         }
         let (name, by) = (GoesBy::Hint(hint), by.clone());
-        self.newcomers.push(Newcomer { who, name, by, way, answer: Answer::Open, connection: None });
+        self.newcomers.push(Newcomer { who, name, by, way, answer: Answer::Open, connection: None, relay: RelayWord::NoQuestion });
         Named::Asked
     }
 
@@ -632,6 +655,15 @@ impl DirectState {
     #[must_use]
     pub fn asks_about(&self) -> Option<&Newcomer> {
         self.newcomers.iter().find(|n| n.answer == Answer::Open)
+    }
+
+    /// The newcomer about whose relay the dialog asks. Once their own connection stands there is nothing to ask: nobody dials them.
+    #[must_use]
+    pub fn asks_about_relay(&self) -> Option<(&Newcomer, &UnknownRelay)> {
+        self.newcomers.iter().filter(|n| n.answer == Answer::LetIn && n.connection.is_none()).find_map(|n| match &n.relay {
+            RelayWord::Asks(relay) => Some((n, relay)),
+            RelayWord::NoQuestion => None,
+        })
     }
 
     /// Whether connection `handle` belongs to someone in the call.

@@ -86,7 +86,8 @@ fn person_row(view: &CallView, person: &PersonView, data: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
         .with_child(ui::text(&ui::shown_name(&person.name, person.me), "font-size: 0.9375rem;"));
     if !person.me && person.presence != Some(crate::nav::Presence::Here) {
-        column.add_child(ui::text(&person.status, &STAGE_GROUND.note()));
+        // (it can have the name of a relay in it, one long word)
+        column.add_child(ui::text(&person.status, &format!("{} overflow-wrap: anywhere;", STAGE_GROUND.note())));
     }
     let code = person.code.as_ref().filter(|_| view.call.codes);
     if let Some(code) = code {

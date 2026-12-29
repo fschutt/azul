@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::reachable::reachable_test::{at, no_network, BEN, CARL, DORA};
+use crate::relays::relays_test::{address, relay, until_reached, was_reached, without_ip_addresses};
 
 /// A window of Ada's. Nothing it says goes anywhere, and its own endpoint id is empty.
 fn ada() -> MeetState {
@@ -526,6 +527,100 @@ fn a_name_with_an_accent_or_in_cyrillic_letters_stands_alone() {
     s.name = "Zoe\u{308}".to_string();
     carl_comes_in_as(&mut s, "Zo\u{eb}");
     assert_eq!(remote_name(&s, CARL), direct::with_id("Zo\u{eb}", CARL));
+}
+
+/// The question about a relay that the window shows, with the headline.
+fn relay_question_of(s: &MeetState) -> (String, String, UnknownRelay) {
+    let view = incoming_view(s).expect("a question");
+    let headline = view.headline();
+    match view.question {
+        Question::Relay { id, relay } => (headline, id, relay),
+        other @ (Question::Call(_) | Question::Newcomer { .. }) => panic!("{other:?}"),
+    }
+}
+
+/// Carl gives out an address with a relay of his own, and Ada calls it with "Without IP addresses" chosen.
+#[test]
+fn a_call_through_an_unknown_relay_waits_for_connect_once() {
+    let _words = crate::l10n::in_english();
+    let (carls, carls_url) = relay();
+    let host = carls_url.replace("http://", "");
+    let mut s = without_ip_addresses(SILENT_RELAY);
+    s.direct.call_text = address(CARL, &[carls_url.as_str()]);
+    assert_eq!(dial(&mut s), Update::RefreshDom);
+    assert!(s.direct.outgoing.is_none(), "nothing rings");
+    let (headline, id, asked) = relay_question_of(&s);
+    assert_eq!(headline, format!("This address uses the relay {host}. Its operator will see your IP address."));
+    // a click on a question about somebody else dials nobody
+    connect_once(&mut s, DORA, &asked);
+    assert!(s.direct.outgoing.is_none() && incoming_view(&s).is_some());
+    // Cancel
+    stay_away(&mut s, &id, &asked);
+    assert!(incoming_view(&s).is_none() && s.direct.outgoing.is_none());
+    assert_eq!(t_text(&s.direct.note), t("azmeet-direct-cancelled"));
+    connect_once(&mut s, &id, &asked);
+    assert!(s.direct.outgoing.is_none(), "the answer was given");
+    // whom Ada called before has a name
+    let call = Recent { name: "Carl".into(), mark: Mark::Nothing, address: s.direct.call_text.clone(), at: 1, outgoing: true };
+    s.direct.recents = vec![call];
+    dial(&mut s);
+    assert_eq!(relay_question_of(&s).0, format!("Carl uses the relay {host}. Its operator will see your IP address."));
+    // in a meeting the question does not stand, and does not come back after it
+    if let Some(room) = s.room.as_mut() {
+        room.stage = Stage::InRoom;
+    }
+    assert!(incoming_view(&s).is_none());
+    connect_once(&mut s, &id, &asked);
+    assert!(s.direct.outgoing.is_none());
+    tick(&mut s);
+    if let Some(room) = s.room.as_mut() {
+        room.stage = Stage::Start;
+    }
+    assert!(incoming_view(&s).is_none());
+    // Connect once
+    assert!(!was_reached(&carls), "his relay saw the IP address of this computer");
+    dial(&mut s);
+    connect_once(&mut s, &id, &asked);
+    assert!(s.direct.outgoing.as_ref().is_some_and(|out| out.who.is(CARL)) && incoming_view(&s).is_none());
+    until_reached(&carls);
+}
+
+/// Ben brings Carl into the call, with Carl's id and a relay of Ben's own: a yes to Carl is none to Ben's relay.
+#[test]
+fn whom_ben_brings_in_with_a_relay_of_his_own_is_not_dialed_before_connect_once() {
+    let _words = crate::l10n::in_english();
+    let (bens, bens_url) = relay();
+    let brought = || RosterPeer { ticket: address(CARL, &[bens_url.as_str()]), ..carl() };
+    let asked_about_carl = || {
+        let mut s = in_a_call_with_ben();
+        let mut net = without_ip_addresses(SILENT_RELAY);
+        (s.endpoint, s.room, s.direct.form) = (net.endpoint.take(), net.room.take(), AddressForm::WithoutAddresses);
+        assert!(on_message(&mut s, 2, DirectMsg::Roster { peers: vec![brought()] }));
+        assert_eq!(incoming_view(&s).map(|view| view.comes), Some(ui::Comes::BroughtBy("Ben".into())));
+        admit(&mut s, CARL, "Carl");
+        let (headline, id, asked) = relay_question_of(&s);
+        assert_eq!(headline, format!("Carl uses the relay {}. Its operator will see your IP address.", bens_url.replace("http://", "")));
+        assert_eq!(id, CARL);
+        (s, asked)
+    };
+    // Cancel: he stays out, and Ben cannot bring him in again
+    let (mut s, asked) = asked_about_carl();
+    stay_away(&mut s, CARL, &asked);
+    assert!(incoming_view(&s).is_none() && !on_message(&mut s, 2, DirectMsg::Roster { peers: vec![brought()] }));
+    // he connects himself: there is nothing to dial, and a late click on Cancel does not turn him down
+    let (mut s, asked) = asked_about_carl();
+    on_connected(&mut s, 5, CARL);
+    assert!(incoming_view(&s).is_none());
+    connect_once(&mut s, CARL, &asked);
+    stay_away(&mut s, CARL, &asked);
+    on_message(&mut s, 5, joins("Carl"));
+    assert!(s.direct.in_call_with(5));
+    // Connect once
+    let (mut s, asked) = asked_about_carl();
+    assert!(!was_reached(&bens), "his relay saw the IP address of this computer");
+    connect_once(&mut s, CARL, &asked);
+    assert!(incoming_view(&s).is_none());
+    until_reached(&bens);
 }
 
 /// What this AzMeet does not understand is a word it was sent for a reason: it does not go on as if nothing was said.

@@ -232,6 +232,7 @@ mod nav;
 mod notes;
 mod rate;
 mod reachable;
+mod relays;
 mod rooms;
 mod routes;
 mod sample_de;
@@ -1528,15 +1529,17 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
     if let Some(room) = &s.room {
         for p in &room.peers {
             let remote = s.remotes.iter().find(|r| r.node_id == p.node_id);
-            // a whole pie for who is connected, a half one for who is being dialled, none for who waits
-            let (key, presence) = if remote.is_some() {
-                ("azmeet-status-connected", Some(nav::Presence::Here))
-            } else if rooms::dials(&room.node_id, &p.node_id) {
-                ("azmeet-status-connecting", Some(nav::Presence::Connecting))
+            // a whole pie for who is connected, a half one for who is being dialled, none for who waits and for who is not dialled
+            let (status, presence) = if remote.is_some() {
+                (t("azmeet-status-connected"), Some(nav::Presence::Here))
+            } else if !rooms::dials(&room.node_id, &p.node_id) {
+                (t("azmeet-status-waiting"), None)
+            } else if let Some(relay) = relays::in_the_way(s, &p.ticket) {
+                (t_args("azmeet-status-unknown-relay", &[("relay", Arg::from(relay.host().as_str()))]), None)
             } else {
-                ("azmeet-status-waiting", None)
+                (t("azmeet-status-connecting"), Some(nav::Presence::Connecting))
             };
-            rows.push(person(p.name.clone(), &t(key), presence, remote, p.device.as_deref()));
+            rows.push(person(p.name.clone(), &status, presence, remote, p.device.as_deref()));
         }
         // Connected peers whose record expired from the server stay listed.
         for r in &s.remotes {
@@ -3271,18 +3274,21 @@ fn relay_for(worker: &str, saved: Option<&str>) -> Relay {
     let host = server_address(worker)
         .map(|(host, _)| host)
         .unwrap_or_default();
-    // A relay the environment or the config file names, or the profile's unless that is n0's
-    // default (Azlin's profiles name Azlin's relay): `rooms::shared_relay`.
+    let setting = rooms::relay_setting_of(launch_args().switch("AZMEET_RELAY"), saved, shared_relay_setting());
+    rooms::relay_choice(setting, &host)
+}
+
+/// The relay setting of the shared Azlin config: one the environment or the config file names, or the
+/// profile's unless that is n0's default (Azlin's profiles name Azlin's relay): `rooms::shared_relay`.
+fn shared_relay_setting() -> Option<&'static str> {
     let resolved = azlin_endpoints().get(azlin_config::Endpoint::Relay);
-    let shared = match resolved.source {
+    match resolved.source {
         azlin_config::Source::Env(_) | azlin_config::Source::File(_) => {
             rooms::shared_relay(resolved.value.as_deref(), false)
         }
         azlin_config::Source::Profile(_) => rooms::shared_relay(resolved.value.as_deref(), true),
         _ => None,
-    };
-    let setting = rooms::relay_setting_of(launch_args().switch("AZMEET_RELAY"), saved, shared);
-    rooms::relay_choice(setting, &host)
+    }
 }
 
 /// The room session the window starts with, for the meetings service at `worker` (`from`:

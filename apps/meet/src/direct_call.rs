@@ -10,13 +10,16 @@
 //! they do in a meeting; nothing is announced to a meetings service.
 //!
 //! Lines for scripts: `AZMEET_DIRECT_ADDRESS <ticket>` when the endpoint is up,
-//! `AZMEET_DIRECT_DIALING`, `AZMEET_DIRECT_RINGING <words>`, `AZMEET_DIRECT_INCOMING <words>
+//! `AZMEET_DIRECT_DIALING`, `AZMEET_DIRECT_RELAY_ASKS <relay>`, `AZMEET_DIRECT_RINGING <words>`, `AZMEET_DIRECT_INCOMING <words>
 //! <name>`, `AZMEET_DIRECT_CALL <words> <name>`, `AZMEET_DIRECT_DECLINED <busy|no>`,
 //! `AZMEET_DIRECT_BUSY <name>`, `AZMEET_DIRECT_JOINED <name>`, `AZMEET_DIRECT_LEFT <name>`.
 
 use super::*;
-use crate::direct::{self, AddressForm, Answer, DirectMsg, Incoming, Knock, Mark, Named, Outgoing, Person, Question, Recent, RosterPeer, Way};
+use crate::direct::{
+    self, AddressForm, Answer, DirectMsg, Held, Incoming, Knock, Mark, Named, Outgoing, Person, Question, Recent, RelayWord, RosterPeer, Way,
+};
 use crate::reachable::{Claim, Reachable};
+use crate::relays::{self, Dial, Leave, UnknownRelay};
 
 /// This endpoint's id, empty while it is not bound.
 fn own_id(s: &MeetState) -> String {
@@ -286,10 +289,20 @@ fn let_in(s: &mut MeetState, node_id: &str) {
     }
     match way {
         Way::TheyDial => {}
-        Way::WeDial => {
-            if let Some(endpoint) = s.endpoint.as_ref() {
-                // An address that cannot be dialed is nobody: the newcomer never connects.
-                let _dialing = endpoint.connect(who.address());
+        Way::WeDial => dial_newcomer(s, &who, &Leave::KnownOnly),
+    }
+}
+
+/// Dials the newcomer `who`, whom the person at this computer let in, through relays that are known here or named in `leave`. For
+/// another one the dialog asks: whoever brings somebody in writes the address, and can put a relay of their own in it.
+fn dial_newcomer(s: &mut MeetState, who: &Reachable, leave: &Leave) {
+    match relays::dial(s, who.address(), leave) {
+        // An address that cannot be dialed is nobody: the newcomer never connects.
+        Dial::Started | Dial::Impossible => {}
+        Dial::Unknown(relay) => {
+            println!("AZMEET_DIRECT_RELAY_ASKS {}", relay.host());
+            if let Some(newcomer) = s.direct.newcomer_mut(who.id()) {
+                newcomer.relay = RelayWord::Asks(relay);
             }
         }
     }
@@ -594,6 +607,10 @@ fn say_words(s: &mut MeetState, id: &str) {
 /// took. True when the window changes.
 pub(crate) fn tick(s: &mut MeetState) -> bool {
     let now = now_ms(s);
+    if accepts_peers(s) {
+        // In a meeting or a call since: the question about the relay of a call from before does not come back after it.
+        s.direct.held = None;
+    }
     let stale: Vec<u64> = s
         .direct
         .knocks
@@ -713,7 +730,24 @@ fn ringing_text(out: &Outgoing) -> String {
     t_args("azmeet-direct-ringing", &[("words", Arg::from(words.as_str()))])
 }
 
-/// The prompt: a call coming in, else the next person whom somebody in the call brings in.
+/// The call that waits for a word about its relay; none while this side is in a meeting or a call.
+fn held(s: &MeetState) -> Option<&Held> {
+    s.direct.held.as_ref().filter(|_| !accepts_peers(s))
+}
+
+/// The question about `relay`, which is not known here and in the address of the person with endpoint id `id`. `name`: as the window
+/// shows them; `None` for an address that nobody was called at before.
+fn relay_question(id: &str, name: Option<String>, relay: &UnknownRelay) -> ui::IncomingView {
+    let host = relay.host();
+    ui::IncomingView {
+        comes: if name.is_some() { ui::Comes::UsesRelay(host) } else { ui::Comes::AddressUsesRelay(host) },
+        name: name.unwrap_or_default(),
+        words: String::new(),
+        question: Question::Relay { id: id.to_string(), relay: relay.clone() },
+    }
+}
+
+/// The prompt: a call coming in, else the next person whom somebody in the call brings in, else a relay that is not known here.
 pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
     if let Some(call) = s.direct.incoming.as_ref() {
         return Some(ui::IncomingView {
@@ -723,11 +757,21 @@ pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
             question: Question::Call(call.handle),
         });
     }
-    s.direct.asks_about().map(|newcomer| ui::IncomingView {
-        name: ui::person_name(&told_apart(s, newcomer.who.id(), newcomer.name.name())),
-        words: code_blocks::words_text(&direct::safety_words(&own_id(s), newcomer.who.id())),
-        comes: ui::Comes::BroughtBy(ui::person_name(&told_apart(s, newcomer.by.who.id(), &newcomer.by.name))),
-        question: Question::Newcomer { id: newcomer.who.id().to_string(), name: newcomer.name.name().to_string() },
+    if let Some(newcomer) = s.direct.asks_about() {
+        return Some(ui::IncomingView {
+            name: ui::person_name(&told_apart(s, newcomer.who.id(), newcomer.name.name())),
+            words: code_blocks::words_text(&direct::safety_words(&own_id(s), newcomer.who.id())),
+            comes: ui::Comes::BroughtBy(ui::person_name(&told_apart(s, newcomer.by.who.id(), &newcomer.by.name))),
+            question: Question::Newcomer { id: newcomer.who.id().to_string(), name: newcomer.name.name().to_string() },
+        });
+    }
+    if let Some((newcomer, relay)) = s.direct.asks_about_relay() {
+        let id = newcomer.who.id();
+        return Some(relay_question(id, Some(ui::person_name(&told_apart(s, id, newcomer.name.name()))), relay));
+    }
+    held(s).map(|call| {
+        let recent = s.direct.recents.iter().find(|recent| recent.address == call.who.address());
+        relay_question(call.who.id(), recent.map(|recent| recent.mark.behind(&ui::person_name(&recent.name))), &call.relay)
     })
 }
 
@@ -796,6 +840,7 @@ pub(crate) fn choose_form(s: &mut MeetState, form: AddressForm) {
     remember(s, |prefs| prefs.relays_only = form == AddressForm::WithoutAddresses);
     s.endpoint = None;
     s.direct.knocks.clear();
+    s.direct.held = None;
     if let Some(room) = s.room.as_mut() {
         // (this ticket names the endpoint that is gone)
         room.ticket.clear();
@@ -879,11 +924,11 @@ fn dial(s: &mut MeetState) -> Update {
     }
     // A bare id is found on the local network: the endpoint looks there when nothing else is connected.
     ensure_endpoint(s, true);
-    let Some(endpoint) = s.endpoint.clone() else {
+    let Some(endpoint) = s.endpoint.as_ref() else {
         s.direct.note = Text::key("azmeet-direct-no-network");
         return Update::RefreshDom;
     };
-    let who = Reachable::in_address(&endpoint, &address);
+    let who = Reachable::in_address(endpoint, &address);
     if who.as_ref().is_some_and(|who| who.is(&own_id(s))) {
         s.direct.note = Text::key("azmeet-direct-yourself");
         return Update::RefreshDom;
@@ -893,20 +938,83 @@ fn dial(s: &mut MeetState) -> Update {
         s.direct.note = Text::key("azmeet-direct-address-needs-relay");
         return Update::RefreshDom;
     }
-    let Some(who) = who.filter(|who| endpoint.connect(who.address())) else {
-        s.direct.note = Text::key("azmeet-direct-cannot-dial");
-        return Update::RefreshDom;
-    };
-    println!("AZMEET_DIRECT_DIALING");
-    s.direct.note = Text::default();
-    s.direct.outgoing = Some(Outgoing {
-        who,
-        handle: None,
-        words: String::new(),
-        since_ms: now_ms(s),
-        accepted_meanwhile: Vec::new(),
-    });
+    match who {
+        Some(who) => call(s, who, &Leave::KnownOnly),
+        None => s.direct.note = Text::key("azmeet-direct-cannot-dial"),
+    }
     Update::RefreshDom
+}
+
+/// Calls `who` through relays that are known here or named in `leave`. For another one the dialog asks first.
+fn call(s: &mut MeetState, who: Reachable, leave: &Leave) {
+    s.direct.note = Text::default();
+    s.direct.held = None;
+    match relays::dial(s, who.address(), leave) {
+        Dial::Started => {
+            println!("AZMEET_DIRECT_DIALING");
+            s.direct.outgoing = Some(Outgoing {
+                who,
+                handle: None,
+                words: String::new(),
+                since_ms: now_ms(s),
+                accepted_meanwhile: Vec::new(),
+            });
+        }
+        Dial::Unknown(relay) => {
+            println!("AZMEET_DIRECT_RELAY_ASKS {}", relay.host());
+            s.direct.held = Some(Held { who, relay });
+        }
+        Dial::Impossible => s.direct.note = Text::key("azmeet-direct-cannot-dial"),
+    }
+}
+
+/// Whom the question about `relay` in the address of `id` is about, if it still stands.
+enum AsksAbout {
+    /// A person whom this side let into the call.
+    Newcomer(Reachable),
+    /// A call that this side makes.
+    Call(Reachable),
+    /// Nobody any more: they connected themselves meanwhile, or the call is over.
+    Nobody,
+}
+
+fn asks_about_relay(s: &MeetState, id: &str, relay: &UnknownRelay) -> AsksAbout {
+    if let Some((newcomer, asked)) = s.direct.asks_about_relay() {
+        if newcomer.who.is(id) && asked == relay {
+            return AsksAbout::Newcomer(newcomer.who.clone());
+        }
+    }
+    match held(s) {
+        Some(call) if call.who.is(id) && call.relay == *relay => AsksAbout::Call(call.who.clone()),
+        Some(_) | None => AsksAbout::Nobody,
+    }
+}
+
+/// "Connect once": this side dials whom the question is about, through `relay` too. The next time the dialog asks again.
+fn connect_once(s: &mut MeetState, id: &str, relay: &UnknownRelay) {
+    let leave = Leave::Once(relay.clone());
+    match asks_about_relay(s, id, relay) {
+        AsksAbout::Newcomer(who) => {
+            if let Some(newcomer) = s.direct.newcomer_mut(id) {
+                newcomer.relay = RelayWord::NoQuestion;
+            }
+            dial_newcomer(s, &who, &leave);
+        }
+        AsksAbout::Call(who) => call(s, who, &leave),
+        AsksAbout::Nobody => {}
+    }
+}
+
+/// "Cancel" under that question: nobody is dialed.
+fn stay_away(s: &mut MeetState, id: &str, relay: &UnknownRelay) {
+    match asks_about_relay(s, id, relay) {
+        AsksAbout::Newcomer(_) => turn_down(s, id),
+        AsksAbout::Call(_) => {
+            s.direct.held = None;
+            s.direct.note = Text::key("azmeet-direct-cancelled");
+        }
+        AsksAbout::Nobody => {}
+    }
 }
 
 /// "Cancel" while it rings.
@@ -925,7 +1033,7 @@ pub(crate) extern "C" fn on_cancel(mut data: RefAny, _info: CallbackInfo) -> Upd
     Update::RefreshDom
 }
 
-/// The prompt's "Accept" or "Let in".
+/// The prompt's "Accept", "Let in" or "Connect once".
 pub(crate) extern "C" fn on_accept(data: RefAny, info: CallbackInfo) -> Update {
     let Some((mut app, question)) = answered(data) else {
         return Update::DoNothing;
@@ -937,6 +1045,13 @@ pub(crate) extern "C" fn on_accept(data: RefAny, info: CallbackInfo) -> Update {
                 return Update::DoNothing;
             };
             admit(&mut guard, &id, &name);
+            Update::RefreshDom
+        }
+        Question::Relay { id, relay } => {
+            let Some(mut guard) = app.downcast_mut::<MeetState>() else {
+                return Update::DoNothing;
+            };
+            connect_once(&mut guard, &id, &relay);
             Update::RefreshDom
         }
     }
@@ -982,7 +1097,7 @@ fn take_call(mut data: RefAny, mut info: CallbackInfo, handle: u64) -> Update {
     Update::RefreshDom
 }
 
-/// The prompt's "Decline", and its close box.
+/// The prompt's "Decline" or "Cancel", and its close box.
 pub(crate) extern "C" fn on_decline(data: RefAny, _info: CallbackInfo) -> Update {
     let Some((mut app, question)) = answered(data) else {
         return Update::DoNothing;
@@ -1001,6 +1116,7 @@ pub(crate) extern "C" fn on_decline(data: RefAny, _info: CallbackInfo) -> Update
             println!("AZMEET_DIRECT_DECLINED_HERE {}", call.name);
         }
         Question::Newcomer { id, name: _ } => turn_down(s, &id),
+        Question::Relay { id, relay } => stay_away(s, &id, &relay),
     }
     Update::RefreshDom
 }

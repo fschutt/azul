@@ -932,7 +932,7 @@ pub(crate) fn call_peers(s: &mut MeetState, listed: Vec<PeerRecord>, fresh: bool
     if let Some(room) = s.room.as_ref().map(|room| room.room_id.clone()) {
         s.watch.know(&room, &listed);
     }
-    let Some(room) = s.room.as_mut() else {
+    let Some(room) = s.room.as_ref() else {
         return false;
     };
     let room_id = room.room_id.clone();
@@ -962,15 +962,14 @@ pub(crate) fn call_peers(s: &mut MeetState, listed: Vec<PeerRecord>, fresh: bool
     let dialable: Vec<PeerRecord> = listed.iter().chain(&chat_only).cloned().collect();
     let plan =
         rooms::plan_dials(&room.node_id, &dialable, &connected, &room.dialed, room.polls);
-    if let Some(endpoint) = s.endpoint.as_ref() {
+    relays::dial_listed(s, &plan, "");
+    let Some(room) = s.room.as_mut() else {
+        return false;
+    };
+    if s.endpoint.is_some() {
+        // (also who was not dialed, because of their relay: their address is looked at again as late as the one of somebody who does
+        // not answer)
         for p in &plan {
-            eprintln!(
-                "[azmeet] {}: dialing {} ({})",
-                s.name,
-                p.name,
-                short_id(&p.node_id)
-            );
-            let _dialing = endpoint.connect(p.ticket.as_str());
             room.dialed.insert(
                 p.node_id.clone(),
                 Dialed {

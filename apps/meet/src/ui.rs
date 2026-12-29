@@ -474,11 +474,11 @@ pub(crate) struct RecentRow {
     pub outgoing: bool,
 }
 
-/// The prompt of a direct call coming in, or of one more person whom somebody in the call brings in.
+/// The prompt of a direct call coming in, of one more person whom somebody in the call brings in, or of a relay that is not known here.
 #[derive(Debug, Clone)]
 pub(crate) struct IncomingView {
     pub name: String,
-    /// The safety words, in blocks that part between blocks only (`code_blocks::words_text`).
+    /// The safety words, in blocks that part between blocks only (`code_blocks::words_text`); empty when a relay is asked about.
     pub words: String,
     pub comes: Comes,
     /// What the buttons answer.
@@ -492,16 +492,24 @@ pub(crate) enum Comes {
     Calls,
     /// Somebody in the call, by this name, brings them in.
     BroughtBy(String),
+    /// This computer wants to connect to them, through this relay, which is not known here.
+    UsesRelay(String),
+    /// The same for an address that has no name yet: the one of the view is empty.
+    AddressUsesRelay(String),
 }
 
 impl IncomingView {
-    /// The line that says what is asked: "Ben calls you directly".
+    /// The line that says what is asked: "Ben calls you directly", "Carl uses the relay relay.example.com. ...".
     pub(crate) fn headline(&self) -> String {
         match &self.comes {
             Comes::Calls => t_args("azmeet-direct-calls-you", &[("name", Arg::from(self.name.as_str()))]),
             Comes::BroughtBy(by) => {
                 t_args("azmeet-direct-brings", &[("by", Arg::from(by.as_str())), ("name", Arg::from(self.name.as_str()))])
             }
+            Comes::UsesRelay(relay) => {
+                t_args("azmeet-direct-uses-relay", &[("name", Arg::from(self.name.as_str())), ("relay", Arg::from(relay.as_str()))])
+            }
+            Comes::AddressUsesRelay(relay) => t_args("azmeet-direct-address-uses-relay", &[("relay", Arg::from(relay.as_str()))]),
         }
     }
 
@@ -509,7 +517,7 @@ impl IncomingView {
     pub(crate) fn title(&self) -> &'static str {
         match self.comes {
             Comes::Calls => "azmeet-incoming-title",
-            Comes::BroughtBy(_) => "azmeet-direct-title",
+            Comes::BroughtBy(_) | Comes::UsesRelay(_) | Comes::AddressUsesRelay(_) => "azmeet-direct-title",
         }
     }
 }
@@ -1535,13 +1543,26 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
 }
 
 /// A direct call coming in: who calls, the safety words to read to each other, Accept and
-/// Decline. One more person for the call: who brings them, Let in and Decline.
+/// Decline. One more person for the call: who brings them, Let in and Decline. A relay that is not known here: its name, Connect
+/// once and Cancel.
 pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Actions) -> Dom {
     let answer = crate::direct_call::answer_data(data, &call.question);
-    let (note, yes) = match call.comes {
-        Comes::Calls => ("azmeet-direct-words-note", "azmeet-direct-accept"),
-        Comes::BroughtBy(_) => ("azmeet-direct-words-note-newcomer", "azmeet-admit"),
+    let (note, yes, no) = match call.comes {
+        Comes::Calls => (Some("azmeet-direct-words-note"), "azmeet-direct-accept", "azmeet-direct-decline"),
+        Comes::BroughtBy(_) => (Some("azmeet-direct-words-note-newcomer"), "azmeet-admit", "azmeet-direct-decline"),
+        // (nobody is there yet to compare words with)
+        Comes::UsesRelay(_) | Comes::AddressUsesRelay(_) => (None, "azmeet-direct-connect-once", "azmeet-direct-cancel"),
     };
+    let mut asked = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
+        .with_child(text(&call.headline(), "font-size: 0.9375rem; font-weight: bold; overflow-wrap: anywhere;"));
+    if let Some(note) = note {
+        asked.add_child(text(
+            &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
+            "font-size: 0.8125rem; margin-top: 2px;",
+        ));
+        asked.add_child(text(&t(note), SECONDARY));
+    }
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; padding: 10px \
@@ -1549,16 +1570,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
              system:control-background; @theme(flora) { border-radius: 5px; }",
         )
         .with_id(ids::DIRECT_INCOMING)
-        .with_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
-                .with_child(text(&call.headline(), "font-size: 0.9375rem; font-weight: bold;"))
-                .with_child(text(
-                    &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
-                    "font-size: 0.8125rem; margin-top: 2px;",
-                ))
-                .with_child(text(&t(note), SECONDARY)),
-        )
+        .with_child(asked)
         .with_child(
             Button::with_type(label(yes), ButtonType::Primary)
                 .with_on_click(answer.clone(), actions.direct_accept)
@@ -1567,7 +1579,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
                 .with_css("margin-right: 6px; flex-shrink: 0;"),
         )
         .with_child(
-            Button::create(label("azmeet-direct-decline"))
+            Button::create(label(no))
                 .with_on_click(answer, actions.direct_decline)
                 .dom()
                 .with_id(ids::DIRECT_DECLINE)

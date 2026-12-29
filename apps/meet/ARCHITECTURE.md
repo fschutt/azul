@@ -186,8 +186,19 @@ window).
   restart. It costs speed, a new endpoint id (an address given out before is gone) and the local
   network: a bare endpoint id cannot be called. It cannot change while a connection is open. It
   needs a relay; without one nothing is bound, and the window says so. The meeting server and the
-  relays see the IP addresses: this side's own relay, and the one that the address of the other
-  person names. Whoever runs a relay and names it in an address learns them that way.
+  relays see the IP addresses.
+- **Only relays it knows.** An iroh endpoint connects to every relay that an address names, so
+  whoever runs a relay and writes it into an address would learn the IP address of everybody who
+  dials it. The address of a person brought into a call is even written by somebody else. Without IP
+  addresses, AzMeet therefore connects to the relays it knows: iroh's public ones, Azlin's, the one
+  it uses itself and the one that the shared Azlin config names. Nothing in an address, a ticket or
+  a message adds one to them. Every dial goes through one function (`relays::dial`), which reads the
+  address before anything is sent (`IrohEndpoint::unknown_relays_in_ticket`). In a direct call the
+  window asks: "Carl uses the relay relay.example.com. Its operator will see your IP address.", with
+  Connect once and Cancel; the yes is for one dial, and for a person brought in it comes after
+  "Admit". In a meeting nobody is asked: that member stands in the people list as not connected,
+  with the relay as the reason, and the others are dialed. The other way round nothing is asked:
+  whoever dials this side comes through this side's own relay.
 - **Calling.** A field for the other person's address and a Call button (Cancel while it rings).
   AzMeet dials it over iroh with the configured relay (any of the three; with `--relay off`,
   direct addresses only) and, once connected, says hello: its name and its own ticket. A call
