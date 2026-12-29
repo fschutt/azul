@@ -6,11 +6,27 @@ use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
-    goes_on, part, Body, Checked, Entries, EntryRef, GoesOn, Kind, LookBack, Next, NotTaken, Ours,
-    Part, Parting, Place, Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
+    goes_on, part, Body, Checked, Deletions, Entries, EntryRef, GoesOn, Kind, LookBack, Next,
+    NotTaken, Ours, Part, Parting, Place, Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
 };
 
 use crate::world::{number, restored_to, second_key, World, SPACE};
+
+/// The storage lost what this device had after the common entry, and that one is the last entry of the copy.
+fn lost(restore: u64) -> Ours {
+    Ours::Lost {
+        epoch: RestoreEpoch::new(restore),
+        deletions: Deletions::Offered,
+    }
+}
+
+/// The same with an older common entry, so what is gone here comes back.
+fn lost_from_further_back(restore: u64) -> Ours {
+    Ours::Lost {
+        epoch: RestoreEpoch::new(restore),
+        deletions: Deletions::NotOffered,
+    }
+}
 
 impl World {
     fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
@@ -419,13 +435,13 @@ fn a_device_that_was_ahead_goes_on_after_a_restore_of_the_lists() {
     world.restores.push(restored_to(SPACE, 1, &in_the_copy));
     world.people.read_only_to(at(4, 6));
 
-    let lost = RestoreEpoch::new(1);
+    let epoch = RestoreEpoch::new(1);
     let goes_on_from = |world: &World, theirs: &Checked, common: &EntryRef| {
-        let set_back = GoesOn::SetBack { epoch: lost };
+        let set_back = GoesOn::SetBack { epoch };
         assert_eq!(world.goes_on(&ours, theirs), set_back);
         let part = world.part(&ours, theirs).unwrap();
         assert_eq!(part.common.unwrap().entry(), common);
-        assert_eq!(part.ours, Ours::Lost { epoch: lost });
+        assert_eq!(part.ours, lost(1));
         // A computer that was away since Thursday does not notice anything.
         assert_eq!(world.goes_on(&of_thursday, theirs), GoesOn::Yes);
     };
@@ -436,7 +452,7 @@ fn a_device_that_was_ahead_goes_on_after_a_restore_of_the_lists() {
     let write = |world: &mut World, number: u64, kind: Option<Kind>| {
         let entry = world.bob_writes_with(|body| {
             body.number = self::number(number);
-            body.restore_epoch = lost;
+            body.restore_epoch = epoch;
             body.position = at(4, 6);
             if let Some(kind) = kind {
                 body.kind = kind;
@@ -511,14 +527,14 @@ fn after_two_restores_both_have_only_what_this_device_had() {
         assert_eq!(world.goes_on(&ours, theirs), GoesOn::SetBack { epoch });
         let part = world.part(&ours, theirs).unwrap();
         assert_eq!(part.common.unwrap().entry(), &second);
-        assert_eq!(part.ours, Ours::Lost { epoch });
+        assert_eq!(part.ours, lost_from_further_back(2));
     }
     // The hashes say it, so the notice of restore 1 is not needed for that.
     world.restores = vec![restored_to(SPACE, 2, &third)];
     for theirs in [&set_back, &after] {
         let part = world.part(&ours, theirs).unwrap();
         assert_eq!(part.common.unwrap().entry(), &second);
-        assert_eq!(part.ours, Ours::Lost { epoch });
+        assert_eq!(part.ours, lost_from_further_back(2));
     }
 }
 
@@ -548,8 +564,7 @@ fn what_a_restore_took_away_is_not_in_the_note_any_more() {
     let theirs = write(&mut world, 8, 2);
     let part = world.part(&ours, &theirs).unwrap();
     assert_eq!(part.common.unwrap().entry(), &second);
-    let epoch = RestoreEpoch::new(2);
-    assert_eq!(part.ours, Ours::Lost { epoch });
+    assert_eq!(part.ours, lost_from_further_back(2));
 }
 
 /// Of the entries that a device has come past only these are left in its note. That is how the note of a long history looks.
@@ -603,6 +618,69 @@ fn after_a_false_history_the_common_entry_is_the_last_true_one() {
     assert_eq!(part.ours, misled);
 }
 
+/// The false history has no more entries than the copy, so by its number the entry of this computer could be in there. It named a place of
+/// the lists that they do not have any more. What the operator has signed is enough to go on.
+#[test]
+fn a_false_history_that_is_shorter_than_the_copy_ends_with_the_restore_too() {
+    for false_ones in [1, 2] {
+        let mut world = World::new();
+        let first = world.anna_writes_with(|body| body.position = at(4, 6));
+        for _ in 0..false_ones {
+            world.anna_writes_with(|body| body.position = at(5, 10));
+        }
+        let ours = world.noted(world.log.newest().unwrap());
+        world.log.go_back_to(&first);
+        let mut write = |entry: u64, restores: u64| {
+            world.anna_writes_with(|body| {
+                body.number = number(entry);
+                body.restore_epoch = RestoreEpoch::new(restores);
+                body.position = at(4, 6);
+            })
+        };
+        write(2, 0);
+        let end = write(3, 0);
+        write(8, 1);
+        world.restores.push(restored_to(SPACE, 1, &end));
+        world.people.read_only_to(at(4, 6));
+        let theirs = world.newest_after(1);
+        let epoch = RestoreEpoch::new(1);
+        let set_back = GoesOn::SetBack { epoch };
+        assert_eq!(world.goes_on(&ours, &theirs), set_back, "{false_ones}");
+        let part = world.part(&ours, &theirs).unwrap();
+        assert_eq!(part.common.unwrap().entry(), &first);
+        let misled = Ours::OnAnotherHistory {
+            epoch,
+            set_back_to: end.point,
+        };
+        assert_eq!(part.ours, misled, "{false_ones}");
+    }
+}
+
+/// Restore 1 went back to entry 2, which all have. Restore 2 brings a better copy with the true entries 3 and 4, and this computer had been
+/// shown false ones. By the first copy alone nothing would be wrong here.
+#[test]
+fn of_two_copies_the_better_one_tells_that_the_history_was_false() {
+    let mut world = World::new();
+    let second = world.anna_writes(2);
+    world.anna_writes(3);
+    let ours = world.noted(world.log.newest().unwrap());
+    world.log.go_back_to(&second);
+    let fourth = world.anna_writes(2);
+    world.anna_writes_with(|body| {
+        body.number = number(9);
+        body.restore_epoch = RestoreEpoch::new(2);
+    });
+    world.restores.push(restored_to(SPACE, 1, &second));
+    world.restores.push(restored_to(SPACE, 2, &fourth));
+    let part = world.part(&ours, &world.newest_after(2)).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &second);
+    let misled = Ours::OnAnotherHistory {
+        epoch: RestoreEpoch::new(2),
+        set_back_to: fourth.point,
+    };
+    assert_eq!(part.ours, misled);
+}
+
 #[test]
 fn below_the_kept_hashes_the_common_entry_is_older_and_never_newer() {
     let mut world = World::new();
@@ -614,15 +692,18 @@ fn below_the_kept_hashes_the_common_entry_is_older_and_never_newer() {
     world.restores.push(restored_to(SPACE, 1, &fifth));
     let head = world.head(11, 1, &fifth);
     let theirs = world.look_at(&head).unwrap().entry().clone();
-    let epoch = RestoreEpoch::new(1);
+    let part = world.part(&ours, &theirs).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &fifth);
+    assert_eq!(part.ours, lost(1));
+    // From an older entry on nobody can say that a file which is gone here was deleted after it.
     for (left, common) in [(&[1, 4, 6, 9][..], &fourth), (&[1, 9][..], &first)] {
         let part = world.part(&thinned_out(&ours, left), &theirs).unwrap();
         assert_eq!(part.common.unwrap().entry(), common);
-        assert_eq!(part.ours, Ours::Lost { epoch });
+        assert_eq!(part.ours, lost_from_further_back(1));
     }
     let part = world.part(&thinned_out(&ours, &[9]), &theirs).unwrap();
     assert_eq!(part.common, None);
-    assert_eq!(part.ours, Ours::Lost { epoch });
+    assert_eq!(part.ours, lost_from_further_back(1));
 }
 
 /// A checkpoint after the restore lists entries 2 to 5, and a prune has deleted 4 and 5. Their hashes are in the note, and nobody can read
@@ -650,7 +731,7 @@ fn an_entry_that_a_prune_has_deleted_is_passed_over() {
     world.log.lose(&fifth);
     let part = world.part(&ours, &theirs).unwrap();
     assert_eq!(part.common.unwrap().entry(), &third);
-    assert_eq!(part.ours, Ours::Lost { epoch });
+    assert_eq!(part.ours, lost_from_further_back(1));
 }
 
 /// A computer comes into the space at entry 6 and reads back to the checkpoint before it. Then the storage is set back to entry 3, which only
@@ -783,7 +864,7 @@ fn a_storage_that_goes_on_with_lower_numbers_after_a_restore_shows_no_other_hist
     assert_eq!(world.goes_on(&ours, &theirs), GoesOn::SetBack { epoch });
     let part = world.part(&ours, &theirs).unwrap();
     assert_eq!(part.common.unwrap().entry(), &copy);
-    assert_eq!(part.ours, Ours::Lost { epoch });
+    assert_eq!(part.ours, lost(1));
 }
 
 /// A guest's entry with place 12 of his account's log is lost with a restore of this one space. His other laptop has read up to place 11 and

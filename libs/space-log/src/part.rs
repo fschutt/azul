@@ -21,10 +21,11 @@ use crate::check::{
     check_named, counts_in_no_history, history_is_named, read_ours, Checked, Claim, NotTaken,
     Refusal, Unknown,
 };
+use crate::cuts::Cuts;
 use crate::guests::GuestPlaces;
 use crate::history::History;
 use crate::names::{EntryNumber, EntryRef, LogPoint};
-use crate::space::{Cut, Place, Space};
+use crate::space::{Place, Space};
 use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
 
 /// Where two histories part.
@@ -50,19 +51,34 @@ pub enum Ours {
     Lost {
         /// The number of the restore.
         epoch: RestoreEpoch,
+        /// Whether that goes for files that are gone here as well.
+        deletions: Deletions,
     },
-    /// The storage lost them with such a restore too, and this device stood on another history already before that: the copy has entries that
+    /// The storage was set back with such a restore, and this device stood on another history already before that: the copy has entries that
     /// the device never came past. A server has shown it something else than the others. What the operator has signed is the true history.
     ///
-    /// The program goes on from the common entry and tells the person. **It offers no deletion:** a file that is gone here since the common
-    /// entry can have been taken away by a false entry, and a file that comes back costs little. What was added and changed here the person
-    /// sees before it is offered, as with [`Ours::Lost`].
+    /// The program goes on from the common entry and tells the person. **It offers no deletion** ([`Deletions::NotOffered`]). What was added
+    /// and changed here the person sees before it is offered, as with [`Ours::Lost`].
     OnAnotherHistory {
         /// The number of the restore.
         epoch: RestoreEpoch,
         /// The entry to which it set the storage back.
         set_back_to: LogPoint,
     },
+}
+
+/// Whether a file that the common entry has, that is still in the storage and that is gone on this device is offered for deletion there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deletions {
+    /// Yes: the common entry is the last one of the copy, so the storage has nothing before it that this device does not know.
+    Offered,
+    /// No, the file comes back on this device. The common entry can be older than the last one that both had, because the note of the device
+    /// has a gap there or the entry was deleted.
+    ///
+    /// Example: entry 80 has `list.txt`, somebody deletes it with entry 88, and the copy ends with 90. After the restore somebody adds a new
+    /// `list.txt`. A device that was at 97 finds 80 as the common entry. By that it had the file and has it no more, and it would delete the
+    /// new one for everybody. A file that comes back costs little.
+    NotOffered,
 }
 
 /// Looks for the newest entry that the history of this device and that of the storage have in common.
@@ -112,11 +128,11 @@ pub struct Parting<'a> {
     way: Vec<Checked>,
     /// The note of this device about its last entry.
     note: Remembered,
-    /// The restores that may have taken this entry away.
-    set_back: Vec<Cut>,
+    /// The restores after this entry, as long as one of them can be the reason why the storage does not have it.
+    cuts: Cuts,
     /// The last entry of this device while it is not known whether one of them has.
     aside: Option<Wanted>,
-    /// The restore that has.
+    /// The restore that is.
     lost: Option<RestoreEpoch>,
     /// The lowest number that was read of the entries that only this device has.
     only_ours: Option<EntryNumber>,
@@ -137,9 +153,7 @@ impl<'a> Parting<'a> {
             theirs: BTreeSet::new(),
             way: Vec::new(),
             note: ours.clone(),
-            set_back: space
-                .set_back_behind(&ours.entry().point, ours.restore_epoch)
-                .collect(),
+            cuts: Cuts::after(&space, ours.entry().point, ours.restore_epoch),
             aside: None,
             lost: None,
             only_ours: None,
@@ -180,7 +194,7 @@ impl<'a> Parting<'a> {
     /// The entry with the highest number of those that are still to be read.
     ///
     /// Everything of the storage's history with a higher number was read before an entry of this device has its turn. When the last one of
-    /// this device is not in there, and a restore may have taken it away, it waits, and the note says which others there are to look for.
+    /// this device is not in there, and a restore can be the reason, it waits, and the note says which others there are to look for.
     fn next_to_read(&mut self) -> Option<Wanted> {
         while let Some((point, wanted)) = self.open.pop_last() {
             if wanted.theirs || self.theirs.contains(&point.hash) {
@@ -190,7 +204,7 @@ impl<'a> Parting<'a> {
                 // Another one that only this device has.
                 continue;
             }
-            if self.set_back.is_empty() || point != self.note.entry.point {
+            if self.cuts.is_empty() || point != self.note.entry.point {
                 return Some(wanted);
             }
             self.aside = Some(wanted);
@@ -200,8 +214,8 @@ impl<'a> Parting<'a> {
                 }
             }
         }
-        if self.aside.is_some() && self.goes_on_from_a_copy() {
-            self.lost = self.newest_restore();
+        if self.aside.is_some() && self.is_set_back() {
+            self.lost = self.cuts.newest();
             return None;
         }
         self.read_ours_instead();
@@ -211,7 +225,7 @@ impl<'a> Parting<'a> {
     /// The storage's history goes on from no copy. It is another history, and no restore is a reason for that. So the entries of this device
     /// are read like any others.
     fn read_ours_instead(&mut self) {
-        self.set_back.clear();
+        self.cuts.rule_out();
         self.open.retain(|_, wanted| wanted.theirs);
         for wanted in self.open.values_mut() {
             wanted.ours = false;
@@ -221,47 +235,51 @@ impl<'a> Parting<'a> {
         }
     }
 
-    /// Whether the storage's history, as far as it was read, has the last entry of one of the copies. Of a copy without an entry nothing can
-    /// be seen.
-    fn goes_on_from_a_copy(&self) -> bool {
-        self.set_back
-            .iter()
-            .any(|cut| cut.last().is_none_or(|end| self.theirs.contains(&end.hash)))
+    /// Whether a restore is the reason why the storage's history, as far as it was read, does not have the last entry of this device. See
+    /// [`crate::cuts`]. Of a copy without an entry nothing can be seen.
+    fn is_set_back(&self) -> bool {
+        let has = |end: &LogPoint| self.theirs.contains(&end.hash);
+        let goes_on_from_it = self.cuts.behind().any(|cut| cut.last().is_none_or(has));
+        goes_on_from_it || self.cuts.says_it_is_false(self.way.iter(), has).is_some()
     }
 
-    fn newest_restore(&self) -> Option<RestoreEpoch> {
-        self.set_back.iter().map(|cut| cut.epoch).max()
-    }
-
-    /// The end of the copy, when this device stood on another history already before the restore.
+    /// Whether this device stood on another history already before the restore.
     ///
-    /// Every entry of its note up to that end has to be in the storage's history then, and the end has to be in the note, as far as the note
-    /// has no gap. Example: the note has the entries 64, 80 and 96 left, and the copy ends with entry 90. The storage has another entry 80. So
-    /// the false history began before that.
-    ///
-    /// This can only be said of an end that was made in the same restore epoch as the last entry of this device. Otherwise there was a
-    /// restore between the two, and an honest storage can have what this device never had: restore 1 goes back to entry 90, this device
-    /// writes 98 after that, and restore 2 brings a better copy with 95. When a checkpoint has summed up the end nobody has read its epoch.
-    /// Then it is the same one when the storage was never set back before, and in all other cases nothing is said.
-    fn was_on_another(&self, common: Option<&Checked>) -> Option<LogPoint> {
-        let ends: Option<Vec<&LogPoint>> = self.set_back.iter().map(Cut::last).collect();
-        let in_theirs = ends?
-            .into_iter()
-            .filter(|end| self.theirs.contains(&end.hash));
-        let end = *in_theirs.min()?;
-        let ours_made_in = self.note.restore_epoch;
-        let mut read = self.way.iter().chain(common);
-        let is_of_that_time = read
-            .find(|entry| entry.entry().point == end)
-            .map_or(ours_made_in == RestoreEpoch::ZERO, |entry| {
-                entry.body().restore_epoch == ours_made_in
-            });
+    /// Every entry of its note up to the end of the copy has to be in the storage's history then, and the end has to be in the note, as far
+    /// as the note has no gap. Example: the note has the entries 64, 80 and 96 left, and the copy ends with entry 90. The storage has another
+    /// entry 80. So the false history began before that.
+    fn was_on_another(&self, common: Option<&Checked>) -> Option<Ours> {
+        let read = self.way.iter().chain(common);
+        let has = |end: &LogPoint| self.theirs.contains(&end.hash);
+        let (end, epoch) = self.cuts.newest_of_our_time(read, has)?;
         let ours = &self.note.history;
         let common = common.map(|common| common.entry().point);
         let mut up_to_there = ours.after(common, end.number).iter();
         let has_a_false_one = up_to_there.any(|it| !self.theirs.contains(&it.hash));
         let never_had_the_end = ours.would_have(end.number) && !ours.has(&end.hash);
-        (is_of_that_time && (has_a_false_one || never_had_the_end)).then_some(end)
+        (has_a_false_one || never_had_the_end).then_some(Ours::OnAnotherHistory {
+            epoch,
+            set_back_to: end,
+        })
+    }
+
+    /// The common entry has to be the last one of a copy. The storage's history can have the end of another copy after it. That one has to be
+    /// from after the last entry of this device, otherwise the device can have had it too, and it is only not in the note.
+    fn deletions(&self, common: Option<&Checked>) -> Deletions {
+        let Some(common) = common.map(|common| common.entry().point) else {
+            return Deletions::NotOffered;
+        };
+        let is_an_end = self.cuts.ends().any(|end| *end == common);
+        let mut after_it = self
+            .cuts
+            .ends()
+            .filter(|end| **end > common && self.theirs.contains(&end.hash));
+        let is_the_newest = after_it.all(|end| self.cuts.is_from_later(self.way.iter(), end));
+        if is_an_end && is_the_newest {
+            Deletions::Offered
+        } else {
+            Deletions::NotOffered
+        }
     }
 
     /// The entry that [`Parting::step`] asked for, fetched and opened. Without a question before it nothing happens.
@@ -298,8 +316,8 @@ impl<'a> Parting<'a> {
                 return Ok(Some(entry));
             }
         } else if wanted.ours || self.note.history.has(&hash) {
-            if self.goes_on_from_a_copy() {
-                self.lost = self.newest_restore();
+            if self.is_set_back() {
+                self.lost = self.cuts.newest();
                 return Ok(Some(entry));
             }
             self.read_ours_instead();
@@ -394,10 +412,13 @@ impl<'a> Parting<'a> {
     fn answer_with(&self, common: Option<Checked>) -> Result<Part, NotTaken> {
         self.guests_after(common.as_ref())?;
         let ours = match (self.lost, self.ours_fell, self.only_ours) {
-            (Some(epoch), _, _) => match self.was_on_another(common.as_ref()) {
-                Some(set_back_to) => Ours::OnAnotherHistory { epoch, set_back_to },
-                None => Ours::Lost { epoch },
-            },
+            (Some(epoch), _, _) => {
+                let on_another = self.was_on_another(common.as_ref());
+                on_another.unwrap_or_else(|| Ours::Lost {
+                    epoch,
+                    deletions: self.deletions(common.as_ref()),
+                })
+            }
             (None, Some(why), _) => Ours::Fell(why),
             (None, None, Some(number)) => {
                 let has = |named: &LogPoint| self.theirs.contains(&named.hash);
