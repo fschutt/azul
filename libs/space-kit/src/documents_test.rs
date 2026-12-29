@@ -835,7 +835,7 @@ fn a_document_in_a_space_with_a_long_list_opens_with_few_ways() {
     let mut anna = w.doc(&w.anna);
     let link = anna.make_link(Right::Edit, 0).unwrap();
     for _ in 0..15 {
-        let more = anna.make_link(Right::View, 0).unwrap();
+        let more = anna.make_link(Right::Read, 0).unwrap();
         anna.stop_link(&more.id).unwrap();
     }
     let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
