@@ -309,6 +309,7 @@ CASES = [
     ("a release that takes the newest tool", HEAD + "  a:\n    environment: release\n    steps:\n      - run: gem install fpm\n      - uses: actions/upload-artifact@abc\n        with:\n          name: x\n  test:\n    steps:\n      - run: gem install fpm\n  send:\n    needs: a\n    steps:\n      - uses: actions/download-artifact@abc\n      - run: gem push x\n", {("release-takes-the-newest", "a")}),
 ]
 FILES = {"scripts/build.sh": "#!/bin/sh\n# builds it\ncargo build --release\n", ".github/actions/tree/action.yml": "runs:\n  using: composite\n  steps:\n    - name: The tree\n      uses: actions/cache@abc\n      with:\n        path: x\n"}
+# fetch: these lines are the gate's own examples and are never run
 TAKES_THE_NEWEST = ["sudo tee x <<< 'deb [trusted=yes] https://example.org /'", "curl -fsS https://example.org/a | sudo bash", "cargo install cross", "npx pagefind --site x", "pip install wheel", "gem install fpm", "cpanm FFI::Platypus", "choco install make", "docker run alpine sh"]
 NAMES_IT = ["cargo install cross --version 0.2.5 --locked", "cargo install --git https://example.org/x --rev abc", "npx --yes a@1.2.3", "pip install wheel==0.45.1", "pip install --require-hashes -r x.txt", "gem install fpm -v 1.16.0", "cpanm FFI::Platypus@2.10", "choco install make --version 4.4.1", "docker run alpine@sha256:abc sh"]
 
