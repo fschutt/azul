@@ -23,7 +23,8 @@
 //! | [`snippets`] | the snippets for containers that `hook print` prints |
 //! | [`proc`], [`ping`], [`status`] | starting programs, the monitoring ping, the status files of a run |
 //! | [`hook`], [`schedule`], [`units`], [`platform`] | `hook install`, `hook status`, `hook uninstall`, `hook print`: the schedule, the text of the units and cron lines, and this computer |
-//! | [`only_root`] | whether root alone can change a program that a job of root starts |
+//! | [`only_root`], [`started`] | whether root alone can change a place, and what a job of the system may start |
+//! | `around` | the commands of `--pre` and `--post`, and when old backups may go |
 //! | [`pasted`] | the names of files in the commands that are printed for a person |
 //! | [`login`] | `login`, `logout`, `whoami` |
 //!
