@@ -658,6 +658,7 @@ azworkspace-connect-button = Continue to { $provider }
 azworkspace-connect-title = { $provider }
 azworkspace-connect-done = Check DNS records
 azworkspace-connect-browser = Open in browser
+azworkspace-connect-elsewhere = The page is on { $host }. Open it only if this is the site of your DNS provider.
 azworkspace-checklist-title = Add DNS records at your provider
 azworkspace-col-name = Name
 azworkspace-col-type = Type

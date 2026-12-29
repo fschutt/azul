@@ -658,6 +658,7 @@ azworkspace-connect-button = Weiter zu { $provider }
 azworkspace-connect-title = { $provider }
 azworkspace-connect-done = DNS-Einträge prüfen
 azworkspace-connect-browser = Im Browser öffnen
+azworkspace-connect-elsewhere = Die Seite liegt auf { $host }. Öffnen Sie sie nur, wenn das die Website Ihres DNS-Anbieters ist.
 azworkspace-checklist-title = DNS-Einträge beim Anbieter hinzufügen
 azworkspace-col-name = Name
 azworkspace-col-type = Typ

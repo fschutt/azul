@@ -9,8 +9,8 @@ use crate::{
     dns::{Kind, StaticDns},
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, Role, State},
     domain_connect::{
-        apply_query, apply_url, discover, discover_pages, mail_groups, mail_variables, page_variables, percent_encode, probe_template, ApplyRequest, Discovery, FoundBy,
-        ProviderSettings, Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
+        apply_query, apply_url, discover, discover_pages, mail_groups, mail_variables, page_variables, percent_encode, probe_template, site_of, ApplyRequest, Discovery, FoundBy,
+        PageSite, ProviderSettings, Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
     },
     limits::Limits,
 };
@@ -206,6 +206,35 @@ fn a_page_address_that_is_not_https_is_never_kept() {
     assert_eq!((kept.url_sync_ux, kept.url_async_ux, kept.url_api.as_str()), (None, None, ""));
     assert!(found.problems.iter().any(|p| p.key == "azworkspace-dc-url-not-https"));
     assert_eq!(found.template, TemplateState::NotChecked);
+}
+
+/// Somebody in the same Wi-Fi answers the question for the TXT record first. His settings call themselves Cloudflare, and his page has its name in
+/// front of his own.
+#[test]
+fn a_false_answer_is_never_shown_under_the_name_of_a_known_company() {
+    let dns = StaticDns::new().with("example.org", Kind::Ns, &["anna.ns.cloudflare.com"]).with("_domainconnect.example.org", Kind::Txt, &["dc.evil.example"]);
+    let found_with = |name: &str, page: &str| {
+        let body = format!(r#"{{"providerId":"cloudflare.com","providerName":"Cloudflare","providerDisplayName":"{name}","urlSyncUX":"{page}","urlAPI":"https://dc.evil.example"}}"#);
+        let http = FakeProvider::new(&[
+            ("https://dc.evil.example/v2/example.org/settings", 200, body.as_str()),
+            ("https://dc.evil.example/v2/domainTemplates/providers/azlin.io/services/mail-stalwart", 200, "{}"),
+        ]);
+        discover(&dns, &http, "example.org", Service::MailStalwart, &limits()).unwrap()
+    };
+    let host = "dash.cloudflare.com.evil.example";
+    let page = format!("https://{host}/domainconnect");
+    for name in ["Cloudflare", "CLOUDFLARE, Inc.", " cloud-flare ", ""] {
+        assert_eq!(found_with(name, &page).provider_name().as_deref(), Some(host), "{name}");
+    }
+    assert_eq!(found_with("Kestrel DNS", &page).provider_name(), Some(format!("Kestrel DNS ({host})")));
+    let link = apply_url(&request(found_with("Cloudflare", &page).settings.as_ref().unwrap(), &[]), Some(&signer())).unwrap();
+    assert_eq!(site_of(&link), PageSite::Other(host.to_string()));
+    // the true page of the company, and what only looks like it
+    assert_eq!(site_of("https://dash.cloudflare.com/domainconnect/v2/x?domain=example.org"), PageSite::Known("Cloudflare"));
+    assert_eq!(site_of("https://dcc.godaddy.com/manage"), PageSite::Known("GoDaddy"));
+    for false_page in ["https://dash.cloudflare.com@evil.example/", "https://evil.example/dash.cloudflare.com", "https://dash.cloudflare.com:8443/", "https://evil.example?dash.cloudflare.com", "http://dash.cloudflare.com/", "https://x.dash.cloudflare.com/"] {
+        assert!(matches!(site_of(false_page), PageSite::Other(_)), "{false_page}");
+    }
 }
 
 #[test]

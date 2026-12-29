@@ -189,6 +189,22 @@ fn a_link_that_was_made_opens_the_provider_sheet() {
     assert_eq!(ws.sheet, Sheet::Connect { domain: CASE_CONNECT.to_string(), url: "https://dash.example/apply".to_string() });
 }
 
+/// The address of the page comes from an answer that nobody signed: a page of a company that is not known never opens inside the window, where no
+/// address stands above it.
+#[test]
+fn only_the_page_of_a_known_company_opens_inside_the_window() {
+    let _words = crate::l10n::in_english();
+    let shown = |url: &str| {
+        let mut ws = window_with(CASE_CONNECT, Services::sample());
+        ws.sheet = Sheet::Connect { domain: CASE_CONNECT.to_string(), url: url.to_string() };
+        let dom = crate::ws_sheet::desktop(&ws, &azul::prelude::RefAny::new(())).expect("the sheet");
+        let host_is_named = crate::ws_mac_test::texts(std::slice::from_ref(&dom)).iter().any(|text| text.contains("dash.cloudflare.com.evil.example"));
+        (crate::has_id(&dom, "workspace-connect-page"), host_is_named)
+    };
+    assert!(shown("https://dash.cloudflare.com/domainconnect/v2/x?domain=example.org").0);
+    assert_eq!(shown("https://dash.cloudflare.com.evil.example/domainconnect/v2/x?domain=example.org"), (false, true));
+}
+
 #[test]
 fn the_quick_check_of_the_address_says_who_sold_it_and_where_its_names_are() {
     let _words = crate::l10n::in_english();
