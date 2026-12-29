@@ -122,7 +122,8 @@ def read_toml_subset(path: Path) -> dict:
 # Vendor directory
 # --------------------------------------------------------------------------
 
-_VERSIONED_DIR_RE = re.compile(r'^(?P<name>.+)-(?P<version>\d+\.\d+\.\d+(?:[-+].*)?)$')
+# The version is what follows the first `-1.2.3`: a name has no dot, but a version may hold a second one, as in `toml-0.9.12+spec-1.1.0`.
+_VERSIONED_DIR_RE = re.compile(r'^(?P<name>[A-Za-z0-9_-]+?)-(?P<version>\d+\.\d+\.\d+(?:[-+].*)?)$')
 
 
 class VendoredCrate:

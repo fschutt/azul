@@ -456,6 +456,19 @@ class SeveralLocks(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "holds no crate"):
                 lg.verify_vendor(Path(d) / "empty", good)
 
+    def test_the_name_and_the_version_of_a_vendored_folder(self):
+        """`toml-0.9.12+spec-1.1.0` was read as the crate `toml-0.9.12+spec` 1.1.0. The lock file has no such crate, so its checksum was compared with none."""
+        for name, version in (("toml", "0.9.12+spec-1.1.0"), ("wasip2", "1.0.4+wasi-0.2.12"), ("md-5", "0.10.6"), ("a-1", "2.0.0-rc.1"), ("x", "1.0.0-1.2.3"),
+                              ("zstd-sys", "2.0.16+zstd.1.5.7"), ("linux-raw-sys", "0.4.15"), ("esaxx_rs", "0.1.10")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                crate = Path(d) / f"{name}-{version}"
+                crate.mkdir()
+                (crate / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": SUM}), encoding="utf-8")
+                locked = {"name": name, "version": version, "source": lg.CRATES_IO, "checksum": SUM}
+                self.assertEqual([(c.name, c.version) for c in lg.sc.walk_vendor(Path(d))], [(name, version)])
+                self.assertEqual(lg.verify_vendor(Path(d), [locked]), [])
+                self.assertEqual([p["kind"] for p in lg.verify_vendor(Path(d), [{**locked, "checksum": OTHER_SUM}])], ["LOCK-MISMATCH"])
+
     def test_list_locks_prints_the_locks_it_would_check(self):
         out = io.StringIO()
         with mock.patch.object(sys, "argv", ["lockfile_guard.py", "--list-locks", "--lock", "a/Cargo.lock", "--lock", "Cargo.lock"]), \
