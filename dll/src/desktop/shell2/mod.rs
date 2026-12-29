@@ -53,6 +53,9 @@ mod virtual_view_drain_invariants;
 // And what the shells ask the window to rebuild: not a thread's start, not a wake-up (the app's whole layout() runs for each).
 #[cfg(test)]
 mod regeneration_invariants;
+// And the log: no shell writes typed letters into it, they can be those of a password.
+#[cfg(test)]
+mod typed_text_log_invariants;
 
 // Re-export common types
 pub use common::{
