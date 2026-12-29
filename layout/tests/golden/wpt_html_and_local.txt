@@ -1578,24 +1578,24 @@ n9 p5 d10 Inline @8,8 -x- ic=0/0
   dl7 PopStackingContext
 === wpt/normalized/html/rendering/non-replaced-elements/tables/table-cell-width-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x0 ov=800x0 ic=300/300
-n1 p0 d1 Block { establishes_new_context: false } @0,0 800x0 ov=800x0 mt=0 mb=0 ic=300/300 rel=0,0
-n2 p1 d2 Block { establishes_new_context: false } @0,0 800x0 ov=0x0 ic=200/200 rel=0,0
+n0 root d0 Block { establishes_new_context: true } @0,0 800x0 ov=800x16 ic=300/300
+n1 p0 d1 Block { establishes_new_context: false } @0,0 800x0 ov=800x16 mt=0 mb=0 ic=300/300 rel=0,0
+n2 p1 d2 Block { establishes_new_context: false } @0,0 800x0 ov=400x16 ic=200/200 rel=0,0
 n3 p2 d4 Inline @0,0 200x16 ov=8x16 bl=13 ic=200/200 rel=0,0
 n4 p3 d5 Inline @0,0 -x- ic=8/8
 n5 p2 d7 Inline @200,0 200x16 ov=8x16 bl=13 ic=200/200 rel=200,0
 n6 p5 d8 Inline @200,0 -x- ic=8/8
-n7 p1 d11 Block { establishes_new_context: false } @0,0 800x0 ov=0x0 ic=200/200 rel=0,0
+n7 p1 d11 Block { establishes_new_context: false } @0,0 800x0 ov=400x16 ic=200/200 rel=0,0
 n8 p7 d13 Inline @0,0 200x16 ov=8x16 bl=13 ic=200/200 rel=0,0
 n9 p8 d14 Inline @0,0 -x- ic=8/8
 n10 p7 d16 Inline @200,0 200x16 ov=8x16 bl=13 ic=200/200 rel=200,0
 n11 p10 d17 Inline @200,0 -x- ic=8/8
-n12 p1 d20 Block { establishes_new_context: false } @0,0 800x0 ov=0x0 ic=300/300 rel=0,0
+n12 p1 d20 Block { establishes_new_context: false } @0,0 800x0 ov=400x16 ic=300/300 rel=0,0
 n13 p12 d22 Inline @0,0 100x16 ov=8x16 bl=13 ic=100/100 rel=0,0
 n14 p13 d23 Inline @0,0 -x- ic=8/8
 n15 p12 d25 Inline @100,0 300x16 ov=8x16 bl=13 ic=300/300 rel=100,0
 n16 p15 d26 Inline @100,0 -x- ic=8/8
-n17 p1 d29 Block { establishes_new_context: false } @0,0 800x0 ov=0x0 ic=300/300 rel=0,0
+n17 p1 d29 Block { establishes_new_context: false } @0,0 800x0 ov=400x16 ic=300/300 rel=0,0
 n18 p17 d31 Inline @0,0 100x16 ov=8x16 bl=13 ic=100/100 rel=0,0
 n19 p18 d32 Inline @0,0 -x- ic=8/8
 n20 p17 d34 Inline @100,0 300x16 ov=8x16 bl=13 ic=300/300 rel=100,0
@@ -1794,8 +1794,8 @@ n15 p14 d18 Inline @713.40625,39 -x- ic=24/24
   dl22 PopStackingContext
 === wpt/normalized/html/rendering/non-replaced-elements/tables/table-row-height-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x10 ov=800x10 bl=23 ic=44/44
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x2 ov=784x2 mt=8 mb=8 bl=15 ic=28/28 rel=8,8
+n0 root d0 Block { establishes_new_context: true } @0,0 800x10 ov=800x27 bl=23 ic=44/44
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x2 ov=784x19 mt=8 mb=8 bl=15 ic=28/28 rel=8,8
 n2 p1 d2 Block { establishes_new_context: false } @8,8 784x2 ov=26x18 bl=14 ic=26/26 rel=0,0
 n3 p2 d4 TableCell @9,9 26x18 ov=24x16 bl=13 ic=24/24 rel=0,0
 n4 p3 d5 Inline @10,10 24x16 ov=24x16 bl=13 ic=24/24 rel=0,0
@@ -1809,10 +1809,10 @@ n4 p3 d5 Inline @10,10 24x16 ov=24x16 bl=13 ic=24/24 rel=0,0
   dl7 PopStackingContext
 === wpt/normalized/html/rendering/non-replaced-elements/tables/table-row-height.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x10 ov=800x10 bl=23 ic=44/44
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x2 ov=784x2 mt=8 mb=8 bl=15 ic=28/28 rel=8,8
-n2 p1 d2 Block { establishes_new_context: false } @8,8 784x2 ov=784x2 mt=0 mb=0 bl=15 ic=28/28 rel=0,0
-n3 p2 d4 Block { establishes_new_context: false } @8,8 784x2 ov=784x2 mt=0 mb=0 bl=15 ic=28/28 rel=0,0
+n0 root d0 Block { establishes_new_context: true } @0,0 800x10 ov=800x27 bl=23 ic=44/44
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x2 ov=784x19 mt=8 mb=8 bl=15 ic=28/28 rel=8,8
+n2 p1 d2 Block { establishes_new_context: false } @8,8 784x2 ov=784x19 mt=0 mb=0 bl=15 ic=28/28 rel=0,0
+n3 p2 d4 Block { establishes_new_context: false } @8,8 784x2 ov=784x19 mt=0 mb=0 bl=15 ic=28/28 rel=0,0
 n4 p3 d6 Block { establishes_new_context: false } @8,8 784x2 ov=26x18 bl=14 ic=26/26 rel=0,0
 n5 p4 d8 TableCell @9,9 26x18 ov=24x16 bl=13 ic=24/24 rel=0,0
 n6 p5 d9 Inline @10,10 24x16 ov=24x16 bl=13 ic=24/24 rel=0,0
@@ -1829,7 +1829,7 @@ n6 p5 d9 Inline @10,10 24x16 ov=24x16 bl=13 ic=24/24 rel=0,0
 === wpt/normalized/html/rendering/non-replaced-elements/tables/table-width-150percent-ref.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x58 ov=800x58 ic=316/316
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x50 ov=300x50 mt=8 mb=8 ic=300/300 rel=8,8
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x50 ov=450x50 mt=8 mb=8 ic=300/300 rel=8,8
 n2 p1 d2 Block { establishes_new_context: false } @8,8 300x50 ov=450x16 mt=0 mb=0 ic=300/300 rel=0,0
 n3 p2 d4 Table @8,8 450x16 ov=450x16 ic=70.40625/145.60938 rel=0,0
 n4 p3 d6 TableRowGroup @8,8 450x16 ic=70.40625/145.60938 rel=0,0
@@ -1850,7 +1850,7 @@ n7 p6 d9 Inline @8,8 -x- ic=70.40625/145.60938
 === wpt/normalized/html/rendering/non-replaced-elements/tables/table-width-150percent.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x58 ov=800x58 ic=316/316
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x50 ov=300x50 mt=8 mb=8 ic=300/300 rel=8,8
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x50 ov=450x50 mt=8 mb=8 ic=300/300 rel=8,8
 n2 p1 d2 Block { establishes_new_context: false } @8,8 300x50 ov=450x16 mt=0 mb=0 ic=300/300 rel=0,0
 n3 p2 d4 Table @8,8 450x16 ov=450x16 ic=70.40625/145.60938 rel=0,0
 n4 p3 d6 TableRowGroup @8,8 450x16 ic=70.40625/145.60938 rel=0,0
@@ -2662,7 +2662,7 @@ n15 p2 d15 Inline @8,16 -x- ic=8/8
   dl25 PopStackingContext
 === wpt/normalized/local/ua/em-i-cite-var-dfn-and-address-are-italic-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=72/132.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=72/132.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=56/116.8125 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=116.796875x16 bl=13 ic=27.203125/116.8125 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=22.40625/22.40625
@@ -2713,7 +2713,7 @@ n18 p17 d19 Inline @8,48 -x- ic=56/56
   dl29 PopStackingContext
 === wpt/normalized/local/ua/em-i-cite-var-dfn-and-address-are-italic.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=72/132.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=72/132.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=56/116.8125 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=116.796875x16 bl=13 ic=27.203125/116.8125 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=22.40625/22.40625
@@ -3026,7 +3026,7 @@ n5 p4 d5 Inline @8,48 -x- ic=30.40625/30.40625
   dl8 PopStackingContext
 === wpt/normalized/local/ua/pre-is-monospace-and-keeps-white-space-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=77 ic=56/78.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x80 bl=77 ic=56/78.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x64 ov=784x64 mt=16 mb=8 bl=61 ic=40/62.40625 rel=8,16
 n2 p1 d2 Inline @8,16 784x32 ov=62.40625x32 bl=29 ic=40/62.40625 rel=0,0
   line 0 y=0 items=9 glyphs=8 x=0..62.40625
@@ -3047,7 +3047,7 @@ n5 p4 d5 Inline @8,64 -x- ic=40/40
   dl10 PopStackingContext
 === wpt/normalized/local/ua/pre-is-monospace-and-keeps-white-space.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=77 ic=56/78.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x80 bl=77 ic=56/78.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x64 ov=784x64 mt=16 mb=8 bl=61 ic=40/62.40625 rel=8,16
 n2 p1 d2 Inline @8,16 784x32 ov=62.40625x32 bl=29 ic=40/62.40625 rel=0,0
   line 0 y=0 items=9 glyphs=8 x=0..62.40625

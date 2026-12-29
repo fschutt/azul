@@ -276,6 +276,23 @@ fn the_text_of_an_inline_host_leaves_the_rest_of_its_paragraph() {
     let mut lw = window_of(para("Name: ").with_child(host));
     write_by_a11y(&mut lw, 3, "Eve");
     assert_eq!(lw.scope_text(dnid(1)).text(), "Name: Eve");
+    assert_eq!(lw.scope_text(dnid(3)).text(), "Eve", "the value of the host");
+}
+
+/// Typing `by` after `Bob` in `<p>Name: <span contenteditable>Bob</span></p>` gives `Name: Bobby`. The caret is a position
+/// in the text of the whole paragraph.
+#[test]
+fn a_letter_typed_into_an_inline_host_lands_in_it() {
+    let text = |s: &str| Dom::create_text_do_not_use_without_block_level_wrapper(s);
+    let host = Dom::create_span().with_contenteditable(true).with_child(text("Bob"));
+    let mut lw = window_of(para("Name: ").with_child(host));
+    let place = lw.scope_text(dnid(3));
+    let (block, caret) = place.caret_at(place.flat_byte_at_char(3)).expect("a caret behind the name");
+    lw.focus_manager.set_focused_node(Some(dnid(3)));
+    lw.open_session(block, azul_core::selection::SelectionRange { start: caret, end: caret });
+    let _ = lw.record_text_input("by");
+    let _ = lw.apply_text_changeset();
+    assert_eq!(lw.scope_text(dnid(1)).text(), "Name: Bobby");
 }
 
 /// Who writes in another text goes on there, also when the app applied the edit.

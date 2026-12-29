@@ -232,7 +232,7 @@ dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 1000x127 ov=640x127 ic=640/640
 n1 p0 d1 Flex @0,0 640x127 ov=640x127 ic=640/640 rel=0,0
 n2 p1 d2 Block { establishes_new_context: false } @0,0 640x127 ov=640x127 ic=325/325 rel=0,0
-n3 p2 d3 Flex @0,0 640x25 ov=324x24 ic=323/323 rel=0,0
+n3 p2 d3 Flex @0,0 640x25 ov=323x24 ic=323/323 rel=0,0
 n4 p3 d4 Flex @1,0 108x24 ov=100x17 ic=100/100 rel=0,0
 n5 p4 d5 Inline @8,6 100x11 ov=26.40625x11 bl=9 ic=26.40625/26.40625 rel=0,6
 n6 p5 d6 Inline @8,6 -x- ic=26.40625/26.40625

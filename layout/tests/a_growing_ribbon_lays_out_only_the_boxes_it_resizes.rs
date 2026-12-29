@@ -28,14 +28,15 @@ const OPEN_PX: isize = 106;
 
 // ---- the window ----
 
-/// A ribbon command: its icon over its label.
+/// A ribbon command: its icon over its label. It is 50 px tall with any font (32 px icon, 14 px line, 4 px padding), so a
+/// column has room for two commands in the open band, and for one in the closed band.
 fn button(group: usize, b: usize) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; align-items: center; padding: 2px 4px;")
         .with_child(Dom::create_div().with_css("width: 32px; height: 32px; background: #8899aa;"))
         .with_child(
             Dom::create_div_with_text(format!("Command {group}.{b}"))
-                .with_css("font-size: 12px;"),
+                .with_css("font-size: 12px; line-height: 14px;"),
         )
 }
 
@@ -82,6 +83,8 @@ fn wrapping_group(g: usize) -> Dom {
 
 /// The ribbon: its tab row over its content band, `band_px` tall, the band
 /// holding `groups` groups in a row that fills it. The band tweens its height.
+/// Like in `Ribbon`, it scrolls sideways without a scroll bar if the groups are
+/// wider than the window: a bar at the bottom would take 12 px of its height.
 fn ribbon(groups: usize, band_px: f32) -> Dom {
     ribbon_of((0..groups).map(group).collect(), band_px)
 }
@@ -113,7 +116,7 @@ fn ribbon_with_row(groups: Vec<Dom>, band_px: f32, row_css: &str) -> Dom {
                 .with_class("band".into())
                 .with_css(&format!(
                     "display: flex; flex-direction: column; height: {band_px}px; \
-                     overflow-y: hidden; padding: 4px 6px 0px 6px; \
+                     overflow-y: hidden; scrollbar-width: none; padding: 4px 6px 0px 6px; \
                      animation: height 200ms linear;"
                 ))
                 .with_child(row),

@@ -339,8 +339,8 @@ pub(crate) fn a11y_outline(dom: &Dom) -> Vec<String> {
 }
 
 /// The theme-pair invariant (`widgets::theme_pairs`) over one tree: every
-/// dark twin has a light declaration of the same property, pseudo-states and
-/// app theme (`@theme(<name>)` block) BEFORE it. Returns one message per
+/// dark twin has a light declaration of the same property BEFORE it, with the
+/// same other conditions (`beside_the_mode`). Returns one message per
 /// violation.
 pub(crate) fn half_pairs(dom: &Dom) -> Vec<String> {
     let mut out = Vec::new();
@@ -359,18 +359,14 @@ pub(crate) fn half_pairs(dom: &Dom) -> Vec<String> {
                 continue;
             }
             let ty = twin.property.get_type();
-            let states = twin.pseudo_state_conditions();
-            let themes = twin.theme_names();
+            let when = twin.beside_the_mode();
             let at = props.iter().position(|p| {
-                p.property.get_type() == ty
-                    && p.is_light_half()
-                    && p.pseudo_state_conditions() == states
-                    && p.theme_names() == themes
+                p.property.get_type() == ty && !p.is_dark_twin() && p.beside_the_mode() == when
             });
             match at {
-                None => out.push(format!("{path}: dark {ty:?} {states:?} has no light half")),
+                None => out.push(format!("{path}: dark {ty:?} {when:?} has no light half")),
                 Some(j) if j > i => {
-                    out.push(format!("{path}: dark {ty:?} {states:?} comes before its light half"))
+                    out.push(format!("{path}: dark {ty:?} {when:?} comes before its light half"))
                 }
                 Some(_) => {}
             }
@@ -554,7 +550,12 @@ pub(crate) fn foreign_colours(dom: &Dom, theme: UiTheme) -> Vec<String> {
     let mut out = Vec::new();
     for (path, node) in nodes(dom) {
         for (p, conds) in node.root.style.iter_inline_properties() {
-            if live_conditions(conds, probe_theme()).is_none() {
+            let Some(live) = live_conditions(conds, probe_theme()) else {
+                continue;
+            };
+            // With "differentiate without color" turned on in the system, a selected row gets a bar. It is black or
+            // white in every theme, so it is allowed here.
+            if super::decl::selected_mark().iter().any(|mark| mark.property == *p && mark.apply_if == live) {
                 continue;
             }
             for c in colours_of(p) {
