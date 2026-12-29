@@ -12,7 +12,4 @@ azci_wasix_rust "$S/rust"
 SYSROOT="$("$WXBIN/wasixccenv" print-sysroot | tail -n 1)"
 SYSLIB="$(dirname "$(find "$SYSROOT" -name libc.a | head -n 1)")"
 "$WXBIN/wasixar" rc "$S/stubs/libsetjmp.a" 2>/dev/null || true
-cat >"$S/env.sh" <<EOT
-export WX_CC="$WXBIN/wasixcc" WX_AR="$WXBIN/wasixar" WX_SYSROOT="$SYSROOT" WX_SYSLIB="$SYSLIB" WX_STUBS="$S/stubs"
-export WX_RUSTC="$AZCI_WASIX_RUSTC"
-EOT
+printf 'export %s=%q\n' WX_CC "$WXBIN/wasixcc" WX_AR "$WXBIN/wasixar" WX_SYSROOT "$SYSROOT" WX_SYSLIB "$SYSLIB" WX_STUBS "$S/stubs" WX_RUSTC "$AZCI_WASIX_RUSTC" >"$S/env.sh"

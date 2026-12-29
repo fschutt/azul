@@ -48,6 +48,7 @@ import copy
 import html
 import json
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, asdict
@@ -6000,7 +6001,7 @@ def run_clippy_commands() -> int:
     rc = 0
     for c in CLIPPY_COMMANDS:
         print("$ " + c)
-        rc |= subprocess.run(c, shell=True, cwd=REPO_ROOT).returncode
+        rc |= subprocess.run(shlex.split(c), cwd=REPO_ROOT).returncode
     return rc
 
 
