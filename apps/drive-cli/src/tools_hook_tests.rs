@@ -591,6 +591,8 @@ fn a_job_of_root_starts_nothing_that_a_user_can_change() {
         (&["--pre", "/home/ada/bin/dump.sh", "--", "/bin/sh", "/bin/sh"], "/home/ada/bin can be changed by others"),
         (&["--post", "cd /home/ada && ./bin/dump.sh", "--", "/bin/sh", "/bin/sh"], "a text for a shell"),
         (&["--", "dump"], "needs its full path"),
+        // with a key of ada she reads the backups of root
+        (&["--recipient", "/home/ada/bin/ada.pub", "--", "/bin/sh", "/bin/sh"], "/home/ada/bin can be changed by others"),
     ] {
         let args = [&["hook", "install", "nightly", "--run-as", "root", "--yes", "--", "backup", "command", "--set", "x"][..], job].concat();
         let out = w.run(&args, b"");

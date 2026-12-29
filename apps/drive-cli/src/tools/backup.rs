@@ -1562,9 +1562,10 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             perm::read_open_capped(&file, &path, JOB_FILE_MAX)?
         }
     };
-    cx.parts.starts_for = starts_for;
     let text = String::from_utf8_lossy(&bytes).to_string();
     let mut args = job_args(&text, &path)?;
+    started::check_files(&platform, starts_for, &args)?;
+    cx.parts.starts_for = starts_for;
     // The flags of this run go in front of whatever the job says, right after `backup <command>`:
     // behind a `--` they would be arguments of the command the job runs.
     let mut inherited: Vec<String> = Vec::new();

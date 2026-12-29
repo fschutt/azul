@@ -360,6 +360,7 @@ fn for_the_system(cx: &Ctx<'_, '_>, t: &mut Target, job_args: Option<&[String]>)
             backup::job_args(&String::from_utf8_lossy(&bytes), &path)?
         }
     };
+    started::check_files(platform, StartsFor::Job(account), &written)?;
     check_started(platform, StartsFor::Job(account), &written)?;
     let kept = only_root::path_for_root(platform, t.path_var.as_deref(), account.own());
     t.path_var = kept.path_var;

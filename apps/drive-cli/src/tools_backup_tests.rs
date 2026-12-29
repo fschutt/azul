@@ -839,6 +839,10 @@ fn a_run_of_a_job_of_root_starts_nothing_that_a_user_can_change() {
         let status = fs::read_to_string(w.path(&format!("state/status/{name}.json"))).unwrap();
         assert!(status.contains("not-roots"), "{name}: the monitoring sees it: {status}");
     }
+    job_of_root(&mut w, "key", "backup\ncommand\n--set\nkey\n--recipient\n/home/ada/ada.pub\n--\n/usr/bin/gen\n");
+    let key = w.run(&["backup", "run", "key"], b"");
+    assert_eq!(key.code, 77, "ada would read the backups of root: {}", key.stderr);
+    assert!(files_under(&w.bucket).is_empty());
     assert!(w.starts().is_empty(), "nothing was started: {:?}", w.starts());
 
     job_of_root(&mut w, "own", "backup\ncommand\n--set\nown\n--\n/usr/bin/gen\n");

@@ -11,6 +11,8 @@
 //!   there is refused: ada could make it later.
 //! * Root starts no text (`sh -c`, `perl -e`) and no program that starts another one (`env`, `sudo`). Nobody can tell from the
 //!   words what these run.
+//! * The files that say where a backup goes and who can open it (`--config`, `--link`, `--recipient`) are root's, or the user's. With
+//!   a key of ada in a job of root, ada reads every backup.
 //!
 //! `hook install` looks before it writes the job, and `backup run` looks again before each start. So a job file that somebody
 //! wrote by hand, and one of an older azdrive, are judged too.
@@ -18,10 +20,12 @@
 use std::{fmt, path::Path};
 
 use super::{
+    args,
     exit::{self, Failure},
     only_root::{self, NotRoots},
     pasted,
     platform::{Account, Platform},
+    spec,
 };
 
 /// Programs that read a script, or run a text that stands on their command line.
@@ -82,7 +86,7 @@ impl fmt::Display for NotStarted {
         match self {
             NotStarted::Place { word, why } => write!(
                 f,
-                "\"{word}\" is refused: {why}. Put it in a folder that only root can change, for example /usr/local/sbin, or give the job to its owner with --run-as USER"
+                "\"{word}\" is refused: {why}. Put it in a folder that only root can change, or give the job to its owner with --run-as USER"
             ),
             NotStarted::NoFullPath(program) => write!(f, "the program \"{program}\" needs its full path, for example /usr/bin/{program}"),
             NotStarted::Relative(word) => write!(f, "\"{word}\" is refused: a path in a job starts with /"),
@@ -146,6 +150,36 @@ pub fn check_args(platform: &Platform, starts_for: StartsFor, args: &[String]) -
                 only_root::there(platform, Path::new(path), account.own()).map_err(|why| NotStarted::Place { word: arg.clone(), why })?;
             }
         }
+    }
+    Ok(())
+}
+
+/// The flags whose files say where a backup goes and who can open it.
+static WHERE_IT_GOES: &[&str] = &["config", "link", "recipient"];
+
+/// Whether nobody else can change the files that say where the backups of a job go. `words_of_job` are the arguments of its file.
+///
+/// # Errors
+///
+/// A failure (77, `not-roots`) that names the file, and (64) for arguments that are no backup.
+pub fn check_files(platform: &Platform, starts_for: StartsFor, words_of_job: &[String]) -> Result<(), Failure> {
+    let account = match starts_for {
+        StartsFor::Person => return Ok(()),
+        StartsFor::Job(account) => account,
+    };
+    let what = words_of_job.get(1).map_or("", String::as_str);
+    let Some(command) = spec::find(&format!("backup {what}")) else {
+        return Ok(());
+    };
+    let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
+    for flag in WHERE_IT_GOES {
+        let Some(file) = parsed.value(flag) else {
+            continue;
+        };
+        if !file.starts_with('/') {
+            return Err(NotStarted::Relative(file.to_string()).into());
+        }
+        only_root::there(platform, Path::new(file), account.own()).map_err(|why| NotStarted::Place { word: file.to_string(), why })?;
     }
     Ok(())
 }
