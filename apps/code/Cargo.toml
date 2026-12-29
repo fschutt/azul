@@ -58,8 +58,6 @@ azlin-termkit = { path = "../../libs/termkit" }
 azlin-codeindex = { path = "../../libs/codeindex" }
 # The folder's repository (branch, what changed) and the formatters: no program that the folder names is started.
 azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes"] }
-# How a program ended, what it printed: the answer of a formatter.
-azlin-run-program = { path = "../../libs/run-program" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Syntax colours: TextMate grammars, a line-oriented parse state (incremental by line), pure Rust
