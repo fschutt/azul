@@ -556,3 +556,60 @@ fn a_log_that_is_read_once_more_says_what_is_gone_and_where_it_waits() {
     assert_eq!(tick(&mut w.sites[1]).standing, Standing::WaitsForMembers);
     assert!(w.sites[1].session.is_to_read_anew());
 }
+
+/// The lines of site 1 do not reach anybody: they name an entry of the list of members that never arrives. Its text is written once more, then it stays
+/// here, and the log does not grow. When the document is opened the next time it is tried again.
+#[test]
+fn a_line_that_says_nothing_is_written_once_more_and_then_the_text_waits_here() {
+    let mut w = World::new(41, 2);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    w.shared.borrow_mut().void[1] = 1;
+    write(&mut w, 1, 5, " Ben");
+    rounds(&mut w, &[], 6, 3_000);
+    assert_eq!((text(w.replica(0)).as_str(), text(w.replica(1)).as_str()), ("hello Ben", "hello Ben"), "the second line counts");
+    let lines = w.shared.borrow().log.len();
+    w.shared.borrow_mut().void[1] = 9;
+    write(&mut w, 1, 9, " Ada");
+    rounds(&mut w, &[0], 40, 3_000);
+    assert_eq!(tick(&mut w.sites[1]).standing, Standing::NotTaken);
+    assert_eq!(w.shared.borrow().log.len(), lines + 2, "two lines with these words, and none after them");
+    assert_eq!(text(w.replica(1)), "hello Ben Ada", "the person has them on the screen");
+    w.crash(1);
+    assert_eq!(text(w.replica(1)), "hello Ben Ada", "and on the device");
+    w.shared.borrow_mut().void[1] = 0;
+    w.settle();
+    assert_eq!(text(w.replica(0)), "hello Ben Ada");
+}
+
+/// Ben wrote " Ben" and the line counted. Then the list of members has another history, and it does not count any more. The word goes from the document
+/// everywhere, and Ben's device writes it into a new line, one time. When that happens to the new line, too, the word stays on Ben's device.
+#[test]
+fn what_a_device_wrote_is_written_again_when_its_line_does_not_count_any_more() {
+    let mut w = World::new(42, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let lose_it = |w: &mut World| {
+        let mut s = w.shared.borrow_mut();
+        let ben = s.log.iter_mut().rev().find(|e| e.by == person(1) && matches!(Line::decode(&e.body), Ok(Line::Changes(_))));
+        ben.expect("a line of Ben").body.clear();
+        drop(s);
+        w.sites.iter_mut().for_each(|site| site.session.read_anew());
+    };
+    write(&mut w, 1, 5, " Ben");
+    w.settle();
+    lose_it(&mut w);
+    w.settle();
+    for site in 0..3 {
+        assert_eq!(text(w.replica(site)), "hello Ben", "site {site}: it is there, and once");
+    }
+    lose_it(&mut w);
+    let lines = w.shared.borrow().log.len();
+    rounds(&mut w, &[], 30, 3_000);
+    assert_eq!(tick(&mut w.sites[1]).standing, Standing::NotTaken);
+    assert!(w.shared.borrow().log.iter().skip(lines).all(|e| e.by != person(1)), "Ben's device writes no third line");
+    assert_eq!((text(w.replica(1)).as_str(), text(w.replica(2)).as_str()), ("hello Ben", "hello"));
+    w.crash(1);
+    w.settle();
+    assert_eq!(text(w.replica(2)), "hello Ben", "it was tried again when the document was opened");
+}

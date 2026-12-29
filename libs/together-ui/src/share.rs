@@ -139,6 +139,7 @@ pub const fn state_key(says: Says) -> Option<&'static str> {
         Says::Offline => Some("azshare-state-offline"),
         Says::Over => Some("azshare-state-over"),
         Says::NotKept => Some("azshare-state-not-kept"),
+        Says::NotTaken => Some("azshare-state-not-taken"),
         Says::ReadOnly => Some("azshare-state-read-only"),
         Says::Live => None,
     }

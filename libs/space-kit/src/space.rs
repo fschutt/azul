@@ -8,6 +8,7 @@
 //! | `k/<epoch>-<key>/<device>.box` | the space key of an epoch, sealed to one device |
 //! | `k/<epoch>-<key>/recovery.box` | the same, sealed to the recovery code |
 //! | `o/<epoch>-<key>.box` | the keys of the epochs before, sealed under this one (`older`) |
+//! | `o/<epoch>-<key>/<stray>.box` | a key from a history of the chain that gave way, sealed under this one ([`Space::strays`]) |
 //! | `.azlin/`, `data/` | an encrypted drive of azlin-storage: the index with its history, the files |
 //! | `d/` | uploads of members that cannot read, and of links (`uploads`) |
 //! | `h/` | those that a manager decides about (`held`) |
@@ -97,6 +98,9 @@ const LOGS_KNOWN_MAX: usize = 1_000;
 const COMMITMENT: &str = "azlin-space-kit space key commitment v1";
 const UPLOADS_SEED: &str = "azlin-space-kit space key: uploads v1";
 const OLDER_KEY: &str = "azlin-space-kit space key: older keys v1";
+const STRAY_KEY: &str = "azlin-space-kit space key: stray keys v1";
+/// The most boxes that are opened in one search for stray keys.
+const STRAYS_MAX: usize = 64;
 const NAME_TAG: &[u8] = b"azlin-space-kit space name v1\0";
 /// The name of the recovery code's copy of a key, in the place of a device id.
 const RECOVERY: &str = "recovery";
@@ -169,7 +173,7 @@ impl KeyNote {
 }
 
 /// What a signed entry says about a key without telling it.
-fn commitment(key: &DriveKey) -> [u8; 32] {
+pub(crate) fn commitment(key: &DriveKey) -> [u8; 32] {
     *blake3_derive_key(COMMITMENT, key.as_bytes())
 }
 
@@ -182,13 +186,31 @@ fn bucket_of(drive: &Arc<dyn Drive>, space: &SpaceId) -> Result<Bucket> {
     Ok(Arc::new(ScopedDrive::new(Arc::clone(drive), &format!("s/{}/", hex(space.as_bytes())), true)?))
 }
 
+/// What a key is called in the names of its files.
+fn file_name(epoch: u32, commitment: &[u8; 32]) -> String {
+    format!("{epoch:08}-{}", short(commitment))
+}
+
+fn short(commitment: &[u8; 32]) -> String {
+    hex(commitment.get(..16).unwrap_or(commitment))
+}
+
 fn key_folder(epoch: u32, commitment: &[u8; 32]) -> String {
-    format!("k/{epoch:08}-{}/", hex(commitment.get(..16).unwrap_or(commitment)))
+    format!("k/{}/", file_name(epoch, commitment))
 }
 
 /// Where the older keys are, sealed under the key of `epoch`.
 fn older_at(epoch: u32, commitment: &[u8; 32]) -> String {
-    format!("o/{epoch:08}-{}.box", hex(commitment.get(..16).unwrap_or(commitment)))
+    format!("o/{}.box", file_name(epoch, commitment))
+}
+
+/// Where the stray keys are ([`Space::strays`]), each in a file of its own, sealed under the key of `epoch`.
+fn strays_at(epoch: u32, commitment: &[u8; 32]) -> String {
+    format!("o/{}/", file_name(epoch, commitment))
+}
+
+fn stray_context(space: &SpaceId, stray: &str) -> Vec<u8> {
+    format!("space/{}/stray/{stray}", hex(space.as_bytes())).into_bytes()
 }
 
 fn older_context(space: &SpaceId, epoch: u32) -> Vec<u8> {
@@ -1227,16 +1249,13 @@ impl Space {
 
     /// The keys of the epochs before, from the box under the newest key. Each is one that a signed entry names.
     fn older_keys(&self, chain: &Chain, key: &DriveKey) -> Result<Older> {
-        let what = "the older keys of a space";
         let epoch = chain.epoch();
         if epoch <= 1 {
             return Ok(Older::All(Vec::new()));
         }
         let at = older_at(epoch, &commitment(key));
         let Some(sealed) = read(self.bucket.as_ref(), &at, OLDER_LIMIT)? else { return Ok(Older::NotArrived { file: at }) };
-        let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
-        let plain = unseal(what, &under, &older_context(&self.id, epoch), &sealed)?;
-        let keys = plain.chunks(32).map(|k| Ok(DriveKey::from_bytes(*key32(what, k)?))).collect::<Result<Vec<_>>>()?;
+        let keys = self.open_older(epoch, key, &sealed)?;
         let named = |(key, back): (&DriveKey, u32)| {
             epoch.checked_sub(back).is_some_and(|epoch| chain.is_authorized(epoch, &commitment(key)))
         };
@@ -1245,6 +1264,14 @@ impl Space {
         }
         // (A box that lacks some of them counts as missing: the next one would lack them, too.)
         Ok(if keys.len() + 1 == epoch as usize { Older::All(keys) } else { Older::NotArrived { file: at } })
+    }
+
+    /// The keys in the box `sealed` under `key`, the one of `epoch`.
+    fn open_older(&self, epoch: u32, key: &DriveKey, sealed: &[u8]) -> Result<Vec<DriveKey>> {
+        let what = "the older keys of a space";
+        let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
+        let plain = unseal(what, &under, &older_context(&self.id, epoch), sealed)?;
+        plain.chunks(32).map(|k| Ok(DriveKey::from_bytes(*key32(what, k)?))).collect()
     }
 
     /// The revision of the index under `key`. An index older than `floor` is one that was put back.
@@ -1285,7 +1312,7 @@ impl Space {
                     self.sign_in(live, |chain, _| {
                         Ok((chain.epoch() == epoch && chain.sealed() < epoch).then_some(ChainOp::Sealed { epoch }))
                     })?;
-                    self.forget_old_boxes(epoch);
+                    self.forget_old_boxes(&live.chain);
                 }
                 // The change stays open, and the boxes of older epochs stay on the drive.
                 Older::NotArrived { .. } => {}
@@ -1374,6 +1401,9 @@ impl Space {
         let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
         let sealed = seal("the older keys of a space", &under, &older_context(&self.id, next), &plain)?;
         self.bucket.put(&older_at(next, &commitment(&key)), &sealed)?;
+        for stray in self.strays_under(old.epoch, &old.key)? {
+            self.put_stray(next, &key, &stray)?;
+        }
         let names = match &old.names {
             Names::NameKey(names) => names.carried(&self.id, next, &key)?,
             Names::OlderVersion => Carried::Unsaid,
@@ -1399,15 +1429,96 @@ impl Space {
         Ok(())
     }
 
-    /// Takes the sealed keys of the epochs before `epoch` away: another device may be further. They
-    /// open nothing new; a box that stays is no failure.
-    fn forget_old_boxes(&self, epoch: u32) {
+    /// Takes the sealed keys away that this device has read out of the box under the newest key: the keys that the list names for the epochs before.
+    /// They open nothing new; a box that stays is no failure.
+    ///
+    /// The boxes of a key that the list does not name stay. Example: two managers have changed the key at the same time without a network, and the list of
+    /// one of them holds now. Lines were written under the key of the other one, and its boxes are the only ones that open them.
+    fn forget_old_boxes(&self, chain: &Chain) {
+        let epoch = chain.epoch();
+        let Some(newest) = chain.commitment().map(|key| strays_at(epoch, &key)) else { return };
+        let old: BTreeSet<String> = chain.named_keys().iter().filter(|(of, _)| *of < epoch).map(|(of, key)| file_name(*of, key)).collect();
         for folder in ["k/", "o/"] {
             let Ok(boxes) = list_all(self.bucket.as_ref(), folder) else { continue };
-            let of = |key: &str| key.strip_prefix(folder).and_then(|k| k.get(..8)).and_then(|e| e.parse::<u32>().ok());
-            for object in boxes.iter().filter(|o| of(&o.key).is_some_and(|e| e < epoch)) {
-                let _ = self.bucket.delete(&object.key);
+            let there: BTreeSet<&str> = boxes.iter().map(|object| object.key.as_str()).collect();
+            for key in &there {
+                let mut parts = key.strip_prefix(folder).unwrap_or_default().split('/');
+                let is_old = parts.next().is_some_and(|of| old.contains(of.trim_end_matches(".box")));
+                // A stray key goes when it lies under the newest key, too.
+                let is_carried = folder == "k/" || parts.next().is_none_or(|stray| there.contains(format!("{newest}{stray}").as_str()));
+                if is_old && is_carried {
+                    // drop: a box that stays opens the old lines only, and the next change of the key takes it away
+                    let _ = self.bucket.delete(key);
+                }
             }
+        }
+    }
+
+    /// The keys that this space had in a history of its list that gave way to another one, as far as this device can open them.
+    ///
+    /// Example: Anna and Ben are managers, and both are without a network. Anna puts Cleo out, Ben puts Dora out, and each of the two computers makes a new
+    /// key and writes under it. When the lists meet, one of them holds, and the key of the other one is in no entry any more. It lies in the boxes that the
+    /// other computer made, one for each device that could read then. Whoever joins later has none of these boxes: for them such a key is sealed under the
+    /// newest one ([`Space::share_stray`]).
+    pub(crate) fn strays(&self) -> Result<Vec<DriveKey>> {
+        let ready = self.ready()?;
+        let mut out = self.strays_under(ready.epoch, &ready.key)?;
+        let named = self.facts_known(|chain, _| chain.named_keys());
+        let named: BTreeSet<String> = named.iter().map(|(epoch, key)| file_name(*epoch, key)).collect();
+        let me = hex(self.svc.device_id().as_bytes());
+        let mine = format!("/{me}.box");
+        let boxes = list_all(self.bucket.as_ref(), "k/")?;
+        let of = |key: &str| key.strip_prefix("k/").and_then(|key| key.strip_suffix(&mine)).map(str::to_string);
+        // (The newest first.)
+        for name in boxes.iter().rev().filter_map(|object| of(&object.key)).filter(|name| !named.contains(name)).take(STRAYS_MAX) {
+            let Some(epoch) = name.get(..8).and_then(|epoch| epoch.parse::<u32>().ok()) else { continue };
+            let Some(sealed) = read(self.bucket.as_ref(), &format!("k/{name}{mine}"), KEY_LIMIT)? else { continue };
+            let Ok(key) = self.svc.me.keys.open("a space key", &key_context(&self.id, epoch, &me), &sealed).and_then(|key| key32("a space key", &key)) else {
+                continue;
+            };
+            let key = DriveKey::from_bytes(*key);
+            if file_name(epoch, &commitment(&key)) != name {
+                continue;
+            }
+            // The keys before that one: some of them can be of that history, too.
+            if let Some(sealed) = read(self.bucket.as_ref(), &older_at(epoch, &commitment(&key)), OLDER_LIMIT)? {
+                out.extend(self.open_older(epoch, &key, &sealed).unwrap_or_default());
+            }
+            out.push(key);
+        }
+        Ok(out)
+    }
+
+    /// The stray keys that are sealed under `key`, the one of `epoch`.
+    fn strays_under(&self, epoch: u32, key: &DriveKey) -> Result<Vec<DriveKey>> {
+        let folder = strays_at(epoch, &commitment(key));
+        let under = blake3_derive_key(STRAY_KEY, key.as_bytes());
+        let mut out = Vec::new();
+        for object in list_all(self.bucket.as_ref(), &folder)?.iter().take(STRAYS_MAX) {
+            let Some(name) = object.key.strip_prefix(&folder).and_then(|name| name.strip_suffix(".box")) else { continue };
+            let Some(sealed) = read(self.bucket.as_ref(), &object.key, KEY_LIMIT)? else { continue };
+            let what = "a stray key of a space";
+            let stray = unseal(what, &under, &stray_context(&self.id, name), &sealed).and_then(|stray| key32(what, &stray));
+            out.extend(stray.map(|stray| DriveKey::from_bytes(*stray)).into_iter().filter(|stray| short(&commitment(stray)) == name));
+        }
+        Ok(out)
+    }
+
+    fn put_stray(&self, epoch: u32, key: &DriveKey, stray: &DriveKey) -> Result<()> {
+        let name = short(&commitment(stray));
+        let under = blake3_derive_key(STRAY_KEY, key.as_bytes());
+        let sealed = seal("a stray key of a space", &under, &stray_context(&self.id, &name), stray.as_bytes())?;
+        self.bucket.put(&format!("{}{name}.box", strays_at(epoch, &commitment(key))), &sealed)
+    }
+
+    /// Seals a stray key, which something in this space needs, under the newest key: then everybody has it who reads here, and whoever joins later.
+    pub(crate) fn share_stray(&self, stray: &DriveKey) -> Result<()> {
+        let ready = self.ready()?;
+        let at = format!("{}{}.box", strays_at(ready.epoch, &commitment(&ready.key)), short(&commitment(stray)));
+        match self.bucket.head(&at) {
+            Ok(_) => Ok(()),
+            Err(DriveError::NotFound { .. }) => self.put_stray(ready.epoch, &ready.key, stray),
+            Err(e) => Err(e),
         }
     }
 

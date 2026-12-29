@@ -1161,6 +1161,13 @@ impl State {
         self.recs.insert(from, rec);
     }
 
+    /// The steps of `actor` from the id `from` on are in no log any more, and the answer is how many changes that are. Example: the list of members has
+    /// another history now, and the line they stood in does not count by it. (What is older than the horizon has no record here and is not among them.)
+    pub(crate) fn unland(&mut self, actor: Actor, from: u64) -> usize {
+        let theirs = self.recs.range_mut(Id { actor, n: from }..=Id { actor, n: u64::MAX });
+        theirs.map(|(_, rec)| rec.line = LIVE).count()
+    }
+
     // ==== what is shown ====
 
     /// Walks `seq` with the attributes `marks` give; `each` gets a span, a stretch of it and its attributes.
