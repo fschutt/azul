@@ -266,6 +266,8 @@ pub mod ribbon;
 #[cfg(feature = "azul")]
 pub mod text_ribbon;
 #[cfg(feature = "azul")]
+pub mod picked;
+#[cfg(feature = "azul")]
 pub mod share;
 #[cfg(feature = "azul")]
 pub(crate) mod shared_look;

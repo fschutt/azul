@@ -2966,14 +2966,21 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.6.11:c36575955677601e2ff4aad48ada5871f59e934ac06c6510682a485c7dae95ec"]
+reviewed = ["0.6.11:c36575955677601e2ff4aad48ada5871f59e934ac06c6510682a485c7dae95ec", "0.7.5+spec-1.1.0:a1bcf674f446b3164d81227fce5ba5a9d9e523f0aec2fbfef9fed886314bc99b", "1.1.3+spec-1.1.0:36bf48f83726a80fe59f07d3d9f849dc5a5b9ad5f1a43fb789d5c01b07cdaf55"]
 
 [crate."toml_edit"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.22.27:a5d91c0ee0111c4d5efa8e3ad2772f2d73fe27c06418aa0ade98f78dcdb20691"]
+reviewed = ["0.22.27:a5d91c0ee0111c4d5efa8e3ad2772f2d73fe27c06418aa0ade98f78dcdb20691", "0.25.21+spec-1.1.0:a05108c1cf4a3c28a843f2f53fad8d813ebd36f5f05c72495e9c1ca787a16ba1"]
+
+[crate."toml_parser"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["1.1.7+spec-1.1.0:7a8ffdb499e1db8409de03a9d54217b8dc80c50bfcb3649068d63761a91f54d3"]
 
 [crate."tracing-attributes"]  # proc-macro
 allow = true
@@ -3212,6 +3219,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.11.1+wasi-snapshot-preview1:25dce4b432c2a573b15b6fc14a1de6ad4007ead3c8b872d9979608f12554614f"]
+
+[crate."wasip2"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["1.0.4+wasi-0.2.12:1801e7d8870bf61f9306977e95b9cc6aa551bcbfa6b4187dfcd7c480cdb540c1"]
 
 [crate."wasm-bindgen"]  # build-script
 allow = true

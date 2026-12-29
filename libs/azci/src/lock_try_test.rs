@@ -10,7 +10,8 @@ fn a_machine_tries_every_case_that_its_box_holds_but_those_that_eat() {
         let left_out = eats.contains(&case) || case == Case::KernelHole;
         assert_eq!(of_case.iter().all(|act| acts.contains(act)), !left_out, "{case:?}");
     }
-    assert!(wanted(Lane::LinuxListed).is_empty(), "a lane that holds nothing has nothing to try");
+    // without a box azci still opens the files of a job through no link. The time limit of a step holds there too, and its act eats
+    assert_eq!(wanted(Lane::LinuxListed), Case::FileThroughLink.acts(Lane::LinuxListed.system()), "azci opens files without a box too");
 }
 
 #[test]
