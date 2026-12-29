@@ -151,8 +151,8 @@ fn the_walls_of_an_app_name_its_own_folders_and_ports_only() {
     folders[1].persist = Some(crate::mounts::Persist { name: "db".to_string(), quota_mb: 8, exclusive: true, everywhere: false, live: true, behind: Some("/live/of/the/site".into()) });
     let walls = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), &plan, &folders, Path::new("/run/v1"), Some(18_000));
     assert_eq!((walls.run, walls.bind, walls.connect), (vec![PathBuf::from("/opt/wasmer")], vec![18_000], vec![]));
-    assert_eq!(walls.write, [Path::new("/run/v1").to_path_buf(), plan.dir.join("db")]);
-    assert!(walls.read.contains(&plan.tree) && walls.read.iter().chain(&walls.write).all(|path| path != Path::new("/live/of/the/site") && path != Path::new("/tools")), "{:?}", walls.read);
+    assert_eq!(walls.write, [mounts::own(Path::new("/run/v1")), plan.dir.join("db")], "the runner's own notes beside that folder are not for the app");
+    assert!(walls.read.contains(&mounts::given(Path::new("/run/v1"))) && walls.read.contains(&plan.tree) && walls.read.iter().chain(&walls.write).all(|path| path != Path::new("/live/of/the/site") && path != Path::new("/tools")), "{:?}", walls.read);
     // A job has no port of its own.
     let job = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), &plan, &folders, Path::new("/run/v1"), None);
     assert!(job.bind.is_empty() && job.connect.is_empty());
@@ -294,9 +294,11 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
         assert!(made("node").unwrap_err().to_string().contains("node-quickjs"));
     } else {
         let started = made("node").unwrap();
-        let (shared, own) = (scratch.path().join("cache/tools"), scratch.path().join("r/code"));
+        let (shared, own) = (scratch.path().join("cache/tools"), code_folder(&scratch.path().join("r")));
         let walls = started.walls.unwrap();
-        assert!(!walls.write.contains(&own) && !walls.write.iter().any(|one| shared.starts_with(one)) && walls.read.contains(&shared) && own.is_dir(), "{walls:?}: no app writes the code of others");
+        // The code that all sites run can be read. The app writes compiled code in its own folder alone.
+        assert!(!walls.write.iter().any(|one| shared.starts_with(one)) && walls.read.contains(&shared), "{walls:?}: no app writes the code of others");
+        assert!(walls.write.iter().any(|one| own.starts_with(one)) && own.is_dir(), "{walls:?}: and each has a folder for its own");
         assert!(started.env.contains(&("WASMER_CACHE_DIR".to_string(), own.display().to_string())));
         let argv = started.argv;
         // A flag of the engine stands before the package; behind it, it would be a word of the app.

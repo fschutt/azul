@@ -367,7 +367,7 @@ pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::
 fn ways_of(walls: &crate::walls::Walls) -> azlin_syscalls::ways::Ways {
     use azlin_syscalls::ways::{Internet, Ways};
     let doors: Vec<_> = walls.connect.iter().map(|door| std::net::SocketAddr::from(([127, 0, 0, 1], *door))).collect();
-    Ways { internet: if doors.is_empty() { Internet::Closed } else { Internet::Only(doors) }, listen: walls.bind.clone(), local: None }
+    Ways { internet: if doors.is_empty() { Internet::Closed } else { Internet::Only(doors) }, listen: walls.bind.clone(), local: None, sockets: Vec::new() }
 }
 
 #[cfg(not(target_os = "linux"))]

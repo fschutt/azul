@@ -2142,3 +2142,58 @@ fn a_command_of_another_member_gets_no_variable_that_this_machine_lets_through()
     let names: Vec<String> = member_environment(vars).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["LANG", "CI"]);
 }
+
+/// The checkout can hold `out/site -> ~/Library/LaunchAgents`, and the workflow names its artifact `site`.
+#[cfg(unix)]
+#[test]
+fn an_artifact_does_not_go_through_a_link_in_the_folder_of_collect() {
+    let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: keep\n        uses: actions/upload-artifact@v4\n        with:\n          name: site\n          path: made\n");
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, Path::new("/there-is-none")).unwrap();
+    let mut fake = Fake::new("collect-through", Place::Guest, Vec::new());
+    fs::create_dir_all(fake.work.join("made")).unwrap();
+    fs::write(fake.work.join("made/new.plist"), "of the job").unwrap();
+    let (into, outside) = (scratch("collect-through-into"), scratch("collect-through-outside"));
+    for link in ["site", "alone"] {
+        std::os::unix::fs::symlink(&*outside, into.join(link)).unwrap();
+    }
+    let options = Options { collect: Some(into.to_path_buf()), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
+    assert!(!outside.join("new.plist").exists(), "the file went through the link");
+    let step = report.steps.iter().find(|step| step.label == "keep").unwrap();
+    assert!(step.end == StepEnd::CouldNotRun && step.reason.contains("site") && step.reason.contains("link"), "{:?}: {}", step.end, step.reason);
+    assert_eq!(fs::read_link(into.join("alone")).unwrap(), *outside);
+    // where no link stands the artifact is kept, also a second time
+    fs::remove_file(into.join("site")).unwrap();
+    for _ in 0..2 {
+        let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
+        assert_eq!(state_of(&report, "keep"), StepEnd::Collected);
+        assert_eq!(fs::read_to_string(into.join("site/new.plist")).unwrap(), "of the job");
+    }
+}
+
+/// The folder of `--collect` lies below the current one, which is a checkout of the person.
+#[test]
+fn a_git_folder_in_an_artifact_stays_out_of_the_checkout_and_comes_into_the_store() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: keep\n        uses: actions/upload-artifact@v4\n        with:\n          name: site\n          path: made\n          include-hidden-files: true\n";
+    let workflow = of(flow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, Path::new("/there-is-none")).unwrap();
+    let mut fake = Fake::new("collect-git", Place::Guest, Vec::new());
+    fs::create_dir_all(fake.work.join("made/.git")).unwrap();
+    fs::write(fake.work.join("made/.git/config"), "of the job").unwrap();
+    fs::write(fake.work.join("made/page.html"), "of the job").unwrap();
+    let held = scratch("collect-git-into");
+    // below the current folder it is written as a relative path; the store is named by an absolute one
+    let relative = Path::new("../../target").join(held.file_name().unwrap());
+    fs::create_dir_all(relative.join("site/.git")).unwrap();
+    fs::write(relative.join("site/.git/config"), "of the person").unwrap();
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &Options { collect: Some(relative.clone()), ..Options::default() }, &[]);
+    assert_eq!(fs::read_to_string(relative.join("site/.git/config")).unwrap(), "of the person");
+    assert_eq!(fs::read_to_string(relative.join("site/page.html")).unwrap(), "of the job");
+    let step = report.steps.iter().find(|step| step.label == "keep").unwrap();
+    assert!(step.end == StepEnd::Collected && step.reason.contains("1 file of a .git was left out"), "{:?}: {}", step.end, step.reason);
+    // another job of the same run gets the artifact as it is
+    let store = scratch("collect-git-store");
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &Options { collect: Some(store.to_path_buf()), ..Options::default() }, &[]);
+    assert_eq!(state_of(&report, "keep"), StepEnd::Collected);
+    assert_eq!(fs::read_to_string(store.join("site/.git/config")).unwrap(), "of the job");
+}

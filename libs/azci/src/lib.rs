@@ -833,6 +833,9 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     if run.out.is_some() && node.is_none() {
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
+    if let Some(out) = &run.out {
+        step_place::named_results(out).map_err(|why| format!("--out {why}"))?;
+    }
     if node.is_none() && run.arch != plan::this_arch() {
         return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));
     }
@@ -1123,10 +1126,10 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             if run.json || run.and_wait || run.attach || run.out.is_some() {
                 return Err("--json, --and-wait, --attach and --out are for a job on this machine or on a member of the mesh: on an ssh node `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
-            update::refresh(store, node);
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
             let secrets = secrets_of(&run.wanted, Some(&node.name))?;
+            update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
@@ -1249,7 +1252,7 @@ fn get(store: &Store, args: &[String]) -> Result<(), String> {
     if to.is_dir() {
         to.push(from.file_name().ok_or("the file has no name")?);
     }
-    fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    step_place::copy_to(&from, &to)?;
     say(&to.display().to_string());
     Ok(())
 }
@@ -1654,3 +1657,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
 #[cfg(test)]
 #[path = "programs_test.rs"]
 mod programs_tests;
+
+#[cfg(test)]
+#[path = "get_test.rs"]
+mod get_tests;

@@ -47,7 +47,7 @@ use crate::{
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     standing::KeptFor,
-    step_place, step_plan,
+    step_place::{self, Whose}, step_plan,
     stepwise::{tail_in, tail_of, Workspace},
     swallow,
     system::{signal_text, Ended, LIMIT_EXIT},
@@ -1498,14 +1498,14 @@ pub(crate) use step_place::link_on_the_way;
 fn give_artifact(from: &Path, work: &Path, to: &str) -> Result<(), String> {
     if !to.is_empty() {
         // an artifact without a file still makes its folder
-        step_place::copy_below(work, to, from)?;
+        step_place::copy_below(work, to, from, Whose::Azci)?;
     }
     for path in crate::speculate::scan(from).keys() {
         let source = from.join(path);
         if fs::symlink_metadata(&source).map_err(|e| crate::fsio::io_error(&source, &e))?.file_type().is_symlink() {
             return Err(format!("{path} is a link: an artifact holds files and folders only"));
         }
-        step_place::copy_below(work, &step_place::joined(to, &path.replace('\\', "/")), &source)?;
+        step_place::copy_below(work, &step_place::joined(to, &path.replace('\\', "/")), &source, Whose::Azci)?;
     }
     Ok(())
 }
@@ -1518,17 +1518,31 @@ fn take_artifact(work: &Path, from: &Path, to: &Path, room: &mut u64) -> Result<
     crate::step_read::file(work, &place.replace('\\', "/"))?.copy_to(to, room)
 }
 
-/// Moves a folder to its place, into the one that is there when a step before made an artifact of this name.
-fn move_into(from: &Path, to: &Path) -> Result<(), String> {
-    let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
-    if from.is_dir() && to.is_dir() {
-        for entry in fs::read_dir(from).map_err(failed)? {
-            let entry = entry.map_err(failed)?;
-            move_into(&entry.path(), &to.join(entry.file_name()))?;
+/// Moves the files of an artifact to `name` in the folder of `--collect`, into the one that is there when a step before made an artifact of this name. The
+/// folder can lie in the checkout, and a link there is refused: `site` can lead to a folder of the person. The answer is how many files of a `.git` stayed
+/// out of a checkout.
+fn move_into(from: &Path, into: &Path, name: &str) -> Result<usize, String> {
+    let whose = whose(into);
+    let mut of_git = 0;
+    fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e))?;
+    step_place::copy_below(into, name, from, whose)?;
+    for path in crate::speculate::scan(from).keys() {
+        let (source, place) = (from.join(path), step_place::joined(name, &path.replace('\\', "/")));
+        if whose == Whose::Person && step_place::names_git(path) {
+            of_git += usize::from(!source.is_dir());
+        } else if source.is_dir() {
+            step_place::copy_below(into, &place, &source, whose)?;
+        } else {
+            step_place::place_below(into, &place, &source, whose)?;
         }
-        return Ok(());
     }
-    fs::rename(from, to).map_err(failed)
+    Ok(of_git)
+}
+
+/// Whose folder `--collect` names. The option takes a folder below the current one, or one of the job store by its absolute path: there `azci run` keeps the
+/// artifacts for the next job, which gets them as they are.
+pub(crate) fn whose(collect: &Path) -> Whose {
+    if collect.is_absolute() { Whose::Azci } else { Whose::Person }
 }
 
 /// What `upload-artifact` does with `--collect`: the files that the lines of `path` take ([`upload_paths`]) go into a folder of the artifact's name.
@@ -2091,8 +2105,13 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                         notes.push(format!("{} of it has a stand-in where GitHub has the value of the secret {secret}", place(&file)));
                     }
                     if found.is_none() && looked && !empty {
-                        match fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e)).and_then(|()| move_into(&part.join(name), &into.join(name))) {
-                            Ok(()) => reason = notes.iter().fold(reason.replace(&part.display().to_string(), &into.display().to_string()), |text, note| format!("{text}; {note}")),
+                        match move_into(&part.join(name), into, name) {
+                            Ok(of_git) => {
+                                if of_git > 0 {
+                                    notes.push(step_place::git_left_out(of_git));
+                                }
+                                reason = notes.iter().fold(reason.replace(&part.display().to_string(), &into.display().to_string()), |text, note| format!("{text}; {note}"));
+                            }
                             Err(why) => (end, reason) = (StepEnd::CouldNotRun, why),
                         }
                     }
@@ -2852,6 +2871,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 // a folder of the job store is fine too: `ci run` gives each job one there
                 if !(Path::new(dir).is_absolute() && Path::new(dir).starts_with(&store.root)) {
                     export::below(dir).map_err(|e| e.replace("--dir", "--collect"))?;
+                    step_place::named_results(Path::new(dir)).map_err(|why| format!("--collect {why}"))?;
                 }
                 options.collect = Some(PathBuf::from(dir));
             }
@@ -3102,7 +3122,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let loopback = crate::services::Loopback::new()?;
             let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label), &|text| crate::ci_log::line(&workspace.job, text))?;
             let names = if job.container { crate::services::by_name(&job.services, &loopback) } else { Default::default() };
-            keeper.join(loopback.of_the_job(), names, !job.services.is_empty());
+            let sockets = if job.container { Vec::new() } else { crate::services::sockets(&job.services, &loopback) };
+            keeper.join(loopback.of_the_job(), sockets, names, !job.services.is_empty());
             // in this order: the servers end, and then their network goes
             Ok((running, loopback))
         };
@@ -3148,7 +3169,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
-        fs::write(file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
+        step_place::write_to(file, &(text + "\n"))?;
     }
     if as_json {
         crate::say(&serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?);

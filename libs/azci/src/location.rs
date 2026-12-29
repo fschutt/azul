@@ -10,7 +10,11 @@ use std::{
     time::Duration,
 };
 
-use crate::{https, tools::Database};
+use crate::{
+    https,
+    step_place::{self, Whose},
+    tools::Database,
+};
 
 /// `azdrive get` ends with this when the drive has no such file.
 const NOT_ON_DRIVE: i32 = 66;
@@ -330,21 +334,13 @@ impl Folder {
 
     /// [`put`](Folder::put) for what is not public (logs, artifacts): on a drive the file is sealed on this machine to the public key that
     /// `azdrive` was logged in with, and without that key it is not sent.
-    pub fn put_sealed(&self, name: &str, file: &Path) -> Result<(), PutError> {
+    pub fn put_sealed(&self, name: &str, file: &Path, whose: Whose) -> Result<(), PutError> {
         match self {
+            // the names are those of a job, and the folder can be a checkout with links in it
             Folder::Disk(root) => {
-                let to = root.join(name);
-                let failed = |e: std::io::Error| {
-                    let why = format!("{}: {e}", to.display());
-                    if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) { PutError::Full(why) } else { PutError::Other(why) }
-                };
-                if let Some(parent) = to.parent() {
-                    fs::create_dir_all(parent).map_err(failed)?;
-                }
-                let part = PathBuf::from(format!("{}.{}.part", to.display(), std::process::id()));
-                fs::copy(file, &part).and_then(|_| fs::rename(&part, &to)).map_err(|e| {
-                    let _ = fs::remove_file(&part);
-                    failed(e)
+                let made = fs::create_dir_all(root).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", root.display())));
+                made.and_then(|()| step_place::copy_below_io(root, name, file, whose)).map_err(|e| {
+                    if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) { PutError::Full(e.to_string()) } else { PutError::Other(e.to_string()) }
                 })
             }
             Folder::Drive { program, folder } => {
