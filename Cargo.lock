@@ -1609,6 +1609,7 @@ dependencies = [
  "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-search",
  "azlin-search-index",
