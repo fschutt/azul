@@ -553,8 +553,9 @@ fn layer(folder: &Path, key: &str, make: impl FnOnce(&Path) -> Result<(), String
     Ok(there)
 }
 
-/// A layer that a script makes over `below` in a box of its own, whose door leads to the packages of Ubuntu.
-fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result<PathBuf, String> {
+/// A layer that a script makes over `below` in a box of its own, whose door leads to the packages of Ubuntu. The script is a constant and reads the
+/// names of the packages in `$PACKAGES`: they are words of a job, and the script runs as the root of the box.
+fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &'static str, packages: &str) -> Result<PathBuf, String> {
     layer(folder, key, |part| {
         let name = format!("azci-image-{key}");
         let own = folder.join("run").join(&name);
@@ -572,7 +573,7 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
                 let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
-                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
+                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
                 let mut step = raised.step(request);
                 step.command.stdout(out).stderr(errors);
                 // the packages are the words of a job: what they put into the box counts as what a job writes
@@ -639,6 +640,9 @@ fn last_lines(text: &str) -> String {
     if lines.is_empty() { "it ended without a word".to_string() } else { lines.join(" / ") }
 }
 
+/// Adds the packages that a job asks for.
+static MORE_PACKAGES: &str = "set -e\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -y -q $PACKAGES\n";
+
 /// The layers of the image for `needs`, the top one first, made when they are not there.
 fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<Vec<PathBuf>, String> {
     let release = release_of(&needs.label, std::env::consts::ARCH)?;
@@ -668,16 +672,15 @@ fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<
     if !folder.join(LAYERS).join(&common_key).is_dir() {
         say("the image of the boxes is made: once a week, some minutes");
     }
-    let programs = scripted(folder, &common_key, std::slice::from_ref(&base), &format!("PACKAGES='{common}'\n{PREPARE}")).map_err(|why| format!("the image of the box: {why}"))?;
+    let programs = scripted(folder, &common_key, std::slice::from_ref(&base), PREPARE, &common).map_err(|why| format!("the image of the box: {why}"))?;
     let below = vec![programs, base];
     let wanted: BTreeSet<&str> = needs.packages.iter().map(String::as_str).filter(|name| !common.split(' ').any(|there| there == *name)).collect();
     if wanted.is_empty() {
         return Ok(below);
     }
     let list = wanted.into_iter().collect::<Vec<_>>().join(" ");
-    let script = format!("PACKAGES='{list}'\nset -e\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -y -q $PACKAGES\n");
     let own_key = key(&[&common_key, &list, &(now / 86_400).to_string()]);
-    match scripted(folder, &own_key, &below, &script) {
+    match scripted(folder, &own_key, &below, MORE_PACKAGES, &list) {
         Ok(top) => {
             // what it takes, for the sweep: it counts the layers of packages without a walk through each of them
             let size = folder.join(LAYERS).join(format!("{own_key}.{PACKAGES_END}"));
@@ -891,6 +894,14 @@ fi
 exec "$@"
 "#;
 
+/// `rustc` of a box: azci with the loader and the libraries that came with it, all in [`PROGRAMS`]. It is Perl, which each Ubuntu has: cargo hands rustc
+/// variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen.
+static RUSTC: &str = r#"#!/usr/bin/perl
+my $own = '/usr/local/lib/azci';
+my @loader = -e "$own/loader" ? ("$own/loader", '--library-path', $own) : ();
+exec(@loader, "$own/azci", @ARGV) or die "azci: $!";
+"#;
+
 /// Makes `to` a copy of the open file.
 fn copied(mut from: &fs::File, to: &Path) -> Result<(), String> {
     let mut file = private::create_new(to).map_err(|e| fsio::io_error(to, &e))?;
@@ -905,15 +916,17 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
     private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let libraries = libraries_in(&fs::read_to_string("/proc/self/maps").unwrap_or_default());
-    let loader = libraries.iter().filter_map(|path| path.file_name()?.to_str()).find(|name| name.starts_with("ld-linux")).map(str::to_string);
     for (from, name) in libraries.iter().filter_map(|path| Some((path.clone(), path.file_name()?.to_owned()))).chain([(exe, "azci".into())]) {
         let (to, from) = (folder.join(&name), own_sources::program_of(&from)?);
         if fs::symlink_metadata(&to).is_err() && own_jail::second_name(&from, &to).is_err() {
             copied(&from, &to)?;
         }
+        #[cfg(unix)]
+        if name.to_string_lossy().starts_with("ld-linux") && fs::symlink_metadata(folder.join("loader")).is_err() {
+            let loader = folder.join("loader");
+            std::os::unix::fs::symlink(&name, &loader).map_err(|e| fsio::io_error(&loader, &e))?;
+        }
     }
-    // in Perl, which each Ubuntu has: cargo hands rustc variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen
-    let start = loader.map_or(format!("'{PROGRAMS}/azci'"), |loader| format!("'{PROGRAMS}/{loader}', '--library-path', '{PROGRAMS}', '{PROGRAMS}/azci'"));
     if let Some(rustup) = rustup {
         let bin = folder.join("rust");
         private::make_folder(&bin).map_err(|e| fsio::io_error(&bin, &e))?;
@@ -923,7 +936,7 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
             let _ = std::os::unix::fs::symlink("rustup", bin.join(name));
         }
     }
-    for (name, text) in [("rustc", format!("#!/usr/bin/perl\nexec({start}, @ARGV) or die \"azci: $!\";\n")), ("sudo", SUDO.to_string())] {
+    for (name, text) in [("rustc", RUSTC), ("sudo", SUDO)] {
         let script = folder.join(name);
         fs::write(&script, text).map_err(|e| fsio::io_error(&script, &e))?;
         #[cfg(unix)]
@@ -1210,7 +1223,7 @@ impl Sealed {
     /// Whether the box has the program.
     pub fn has(&self, program: &str) -> Has {
         // bash is a file of the job by now, and what it does counts as what a step does
-        let mut step = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]);
+        let mut step = self.step("command -v \"$AZCI_LOOKS_FOR\" > /dev/null", &[("AZCI_LOOKS_FOR".to_string(), program.to_string())]);
         step.command.stdout(Stdio::null()).stderr(Stdio::null());
         match self.run(step, HAS_WAIT, &mut |_| {}, &|| false) {
             BoxEnd::Passed => Has::Yes,

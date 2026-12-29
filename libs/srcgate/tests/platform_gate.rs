@@ -301,9 +301,9 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "apps/drive/src/actions.rs",
         CFG_WINDOWS,
-        3,
-        "the file name of a sibling app (`.exe`), the terminal opened in a folder, and Print: which \
-         program to spawn on which system (Z30-A1B, B30-GUI)",
+        2,
+        "the terminal opened in a folder, and Print: which program to spawn on which system \
+         (Z30-A1B, B30-GUI)",
     ),
     Allow::exactly(
         "apps/drive/src/e2e/",

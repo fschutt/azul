@@ -5452,32 +5452,6 @@
                                     "content": "php -d extension=$PWD/target/phpext/release/libazul.dylib examples/php/hello-world.php"
                                 }
                             ]
-                        },
-                        {
-                            "id": "windows",
-                            "label": "Windows",
-                            "os": [
-                                "windows"
-                            ],
-                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; the counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it.",
-                            "steps": [
-                                {
-                                    "type": "command",
-                                    "content": "git clone --depth 1 --branch $VERSION https://github.com/fschutt/azul && cd azul"
-                                },
-                                {
-                                    "type": "command",
-                                    "content": "cargo run --release -p azul-doc codegen all"
-                                },
-                                {
-                                    "type": "command",
-                                    "content": "cargo build --release -p azul-dll --features php-extension,debug-server --target-dir target/phpext"
-                                },
-                                {
-                                    "type": "command",
-                                    "content": "php -d extension=%CD%\\target\\phpext\\release\\azul.dll examples\\php\\hello-world.php"
-                                }
-                            ]
                         }
                     ]
                 },

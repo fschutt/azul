@@ -35,7 +35,7 @@ use azul_crypto::{
     sig::{sig_keygen, SigningKeys},
 };
 
-use crate::{limits::Limits, place::Place, records, strict::Lines};
+use crate::{acme::AccountName, limits::Limits, place::Place, records, strict::Lines};
 
 /// The first line of `state/current`.
 pub const CURRENT_HEADER: &str = "azproxy-current 1";
@@ -289,22 +289,28 @@ impl Store {
         self.state_dir().join("certificate.txt")
     }
 
-    /// The folder of the account key of the certificate authority (ACME), one for the whole proxy: `<proxy>/acme/`.
+    /// The folder of the accounts at the certificate authorities (ACME), one for the whole proxy: `<proxy>/acme/`.
     #[must_use]
     pub fn acme_dir(&self) -> PathBuf {
         self.keys.join("acme")
     }
 
-    /// The account key (an ES256 key as PKCS#8 PEM, mode 0600) that the owner's computer wrote to every server of a network.
+    /// The key of an account (an ES256 key as PKCS#8 PEM, mode 0600) that the owner's computer wrote to every server of a network.
     #[must_use]
-    pub fn acme_account_file(&self) -> PathBuf {
-        self.acme_dir().join("account.key")
+    pub fn acme_account_file(&self, account: &AccountName) -> PathBuf {
+        self.acme_dir().join(format!("{}.key", account.as_str()))
     }
 
-    /// The thumbprint of the account key (public text, one line): what the answer to a challenge is built with.
+    /// The thumbprint of the key of an account (public text, one line): what the answer to a challenge is built with.
     #[must_use]
-    pub fn acme_thumbprint_file(&self) -> PathBuf {
-        self.acme_dir().join("account.thumbprint")
+    pub fn acme_thumbprint_file(&self, account: &AccountName) -> PathBuf {
+        self.acme_dir().join(format!("{}.thumbprint", account.as_str()))
+    }
+
+    /// The name of the account that a site is kept with: its folder's `acme-account`.
+    #[must_use]
+    pub fn acme_account_name_file(&self) -> PathBuf {
+        self.root.join("acme-account")
     }
 
     /// What a site asks the authority for: its folder's `acme.txt`. A site that has the file is kept by ACME.

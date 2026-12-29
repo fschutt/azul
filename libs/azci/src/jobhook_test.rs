@@ -94,6 +94,22 @@ fn cx<'a>(store: &'a Store, fake: &'a Fake) -> Cx<'a> {
     Cx { store, effects: fake, hook_timeout: Duration::from_secs(5), config: &agentcfg::DEFAULTS }
 }
 
+/// The text of a notification names a job, and a repository chooses the name of its job.
+#[test]
+fn a_text_of_a_notification_is_no_part_of_a_script() {
+    let hostile = "-e build\" & (do shell script \"echo HOSTILE\") & \"$(echo HOSTILE)";
+    let words = |on_a_mac| -> Vec<String> { notification(hostile, on_a_mac).get_args().map(|word| word.to_string_lossy().into_owned()).collect() };
+    assert_eq!(words(true), ["-e", SHOW, "--", hostile]);
+    assert_eq!(words(false), ["--", "AzCI", hostile]);
+    // the real program gives the argument back as it is, and runs nothing of it
+    if cfg!(target_os = "macos") {
+        let script = SHOW.replace("display notification (item 1 of argv) with title \"AzCI\"", "return item 1 of argv");
+        assert_ne!(script, SHOW);
+        let out = Command::new("/usr/bin/osascript").args(["-e", &script, "--", hostile]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'), hostile);
+    }
+}
+
 /// A clock whose sleeps make the time pass, and run `on_sleep` with the time then.
 struct FakeClock {
     now: Cell<u64>,

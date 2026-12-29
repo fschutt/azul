@@ -89,6 +89,17 @@ fn a_file_that_was_open_to_others_is_not_after_it_is_written_again() {
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_beside_the_file_is_not_written_through() {
+    let dir = scratch("link");
+    let theirs = dir.join("theirs.txt");
+    std::fs::write(&theirs, "the person's own").unwrap();
+    std::os::unix::fs::symlink(&theirs, dir.join(".review.json.tmp")).unwrap();
+    write_private(&dir.join("review.json"), b"secret").expect("written");
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"the person's own");
+}
+
 #[test]
 fn a_write_replaces_the_whole_file_and_leaves_nothing_beside_it() {
     let dir = scratch("replace");

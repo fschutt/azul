@@ -102,6 +102,8 @@ pub struct MakePlan {
     /// The name of the network, and its proxies.
     pub network: String,
     pub proxies: Vec<String>,
+    /// The servers that did not answer when the person was asked, and said to go on without them.
+    pub without: Vec<String>,
     pub title: String,
     pub admin: String,
     pub email: String,
@@ -457,7 +459,7 @@ impl Workspace {
             return Err(Words::new("azworkspace-newsite-database-mysql"));
         }
         let database = BindPlan { host: host.clone(), alias: DATABASE_ALIAS.to_string(), engine, url, access: DbAccess::ReadWrite, secret_name: Some(DATABASE_SECRET.to_string()) };
-        Ok(MakePlan { kind: AppKind::WordPress, files: form.files.clone(), network, proxies, title, admin, email, language, database, host })
+        Ok(MakePlan { kind: AppKind::WordPress, files: form.files.clone(), network, proxies, without: Vec::new(), title, admin, email, language, database, host })
     }
 
     /// The site is made: its page, the name of its admin and its database are kept.

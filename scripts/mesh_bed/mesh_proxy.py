@@ -10,7 +10,7 @@ import shutil
 import threading
 import time
 
-from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, is_built, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
+from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, is_built, main, announced, must, on, put, say, sh, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
 NEW = os.path.join(BED, "bin", "azproxy")
@@ -57,8 +57,11 @@ def certificate(host, days=80):
     ext = os.path.join(d, host + ".ext")
     with open(ext, "w") as f:
         f.write(f"subjectAltName=DNS:{host}\nextendedKeyUsage=serverAuth\n")
-    code, _, err = sh(["bash", "-c", f"openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout '{key}' -out '{crt}.csr' -subj '/CN={host}' && openssl x509 -req -in '{crt}.csr' -CA '{CA}.crt' -CAkey '{CA}.key' -CAcreateserial -days {days} -extfile '{ext}' -out '{crt}' && chmod 600 '{key}'"])
-    assert code == 0, err
+    for step in (["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", key, "-out", crt + ".csr", "-subj", "/CN=" + host],
+                 ["openssl", "x509", "-req", "-in", crt + ".csr", "-CA", CA + ".crt", "-CAkey", CA + ".key", "-CAcreateserial", "-days", str(days), "-extfile", ext, "-out", crt]):
+        code, _, err = sh(step)
+        assert code == 0, err
+    os.chmod(key, 0o600)
     return crt, key
 
 
@@ -310,7 +313,8 @@ def t_cert(rows):
     fresh()
 
     def shown(n):
-        return sh(["bash", "-c", f"openssl s_client -connect {LO[n]}:{HTTPS} -servername {MAIN} </dev/null 2>/dev/null | openssl x509 -noout -serial"], 20)[1].strip()
+        shows = sh(["openssl", "s_client", "-connect", f"{LO[n]}:{HTTPS}", "-servername", MAIN], 20)[1]
+        return sh(["openssl", "x509", "-noout", "-serial"], stdin=shows)[1].strip()
     crt, key = certificate(MAIN)
     want = sh(["openssl", "x509", "-noout", "-serial", "-in", crt])[1].strip()
     t0 = time.monotonic()
@@ -584,7 +588,7 @@ def t_clock(rows):
         with open(os.path.join(BED, "skew.c")) as f:
             must(n, "cat > skew.c <<'E'\n" + f.read() + "\nE\ncc -shared -fPIC -O1 -o skew.so skew.c -ldl")
     for n, by in (("n1", -300), ("n3", 300)):
-        sh(["bash", "-c", " ".join(["cat", AZ, "|"] + [f"'{a}'" for a in ssh_args(n)] + ["'cat > ~/mesh-bed/azproxy-glibc; chmod 755 ~/mesh-bed/azproxy-glibc'"])])
+        put(n, AZ, "mesh-bed/azproxy-glibc")
         must(n, f"mkdir -p {DROPIN}; printf '[Service]\\nEnvironment=LD_PRELOAD=%s/mesh-bed/skew.so SKEW_SECONDS={by}\\nExecStart=\\nExecStart=%s/mesh-bed/azproxy-glibc serve --config %s/{BEDHOME}/.config/azproxy/azproxy-meshbed.conf --root %s/{ROOT}\\n' $HOME $HOME $HOME $HOME > {DROPIN}/clock.conf; systemctl --user daemon-reload; systemctl --user restart {UNIT}")
     time.sleep(5)
     dates = {n: must(n, f"curl -sI http://{LO[n]}:{PEER}/ | grep -i ^date: || date -uR").strip()[-14:] for n in NODES}

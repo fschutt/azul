@@ -1,8 +1,9 @@
 //! What a server keeps for a certificate from an ACME authority, what it answers to the authority, and when it asks for a new
 //! certificate. The client of the protocol is in `acme.rs`; the loop that runs it is in `acme_serve.rs`.
 //!
-//! **The files.** `<state>/acme/account.key` (mode 0600, folder 0700): the account key of the network, the same on every server,
-//! written by `azproxy cert HOST --acme` from the owner's computer; `<state>/acme/account.thumbprint`: its thumbprint, public text.
+//! **The files.** `<state>/acme/account-NETWORK-AUTHORITY.key` (mode 0600, folder 0700): the account key of the network, the same on every
+//! server, written by `azproxy cert HOST --acme` from the owner's computer; the same name with `.thumbprint`: its thumbprint, public text.
+//! `sites/HOST/acme-account`: the name of the account that the site is kept with.
 //! `sites/HOST/acme.txt`: the settings of the site (the authority's directory, the contact the person typed or `-`, the terms the person
 //! agreed to, the proof, further names of the certificate). A site that has this file is kept by ACME: the proxy asks for its certificate
 //! and renews it, until `azproxy acme off HOST` takes the file away ([`leave`]). `sites/HOST/acme-dns.txt`: what writes the record of the
@@ -42,7 +43,8 @@ use azlin_sdt::text::{hex, unhex};
 use azul_crypto::compat::sha256;
 
 use crate::{
-    acme, certs, der,
+    acme::{self, AccountName},
+    certs, der,
     limits::Limits,
     store::Store,
     strict::Lines,
@@ -463,7 +465,7 @@ pub fn unanswered(proxy: &Store, settings: &Settings) -> Vec<String> {
 pub fn leave(site: &Store) -> Result<bool, Failure> {
     let was = site.acme_file().is_file();
     // The settings go first: a pass of the renewer that comes between finds a site that is not kept by ACME.
-    for path in [site.acme_file(), crate::acme_dns::file(site), site.acme_orderer_file(), site.acme_now_file(), Request::open_file(site), site.acme_hold_file(), site.acme_state_file()] {
+    for path in [site.acme_file(), crate::acme_dns::file(site), site.acme_account_name_file(), site.acme_orderer_file(), site.acme_now_file(), Request::open_file(site), site.acme_hold_file(), site.acme_state_file()] {
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
             _ => {}
@@ -645,6 +647,44 @@ impl Wanted {
             perm::write_file(&site.acme_now_file(), b"", 0o600, true)
         }
     }
+}
+
+/// The account that a site is kept with. A server that is in two networks answers and orders for the websites of each with its own account.
+///
+/// # Errors
+///
+/// A failure (2) for a site that has none, (78) for a text that is no name.
+pub fn account_of_site(site: &Store) -> Result<AccountName, Failure> {
+    AccountName::parse(Store::read_text(&site.acme_account_name_file())?.trim())
+}
+
+/// The key of the account that a site is kept with.
+///
+/// # Errors
+///
+/// The failures of [`account_of_site`] and [`acme::read_key`].
+pub fn account_key_of_site(site: &Store) -> Result<azul_crypto::compat::Es256Key, Failure> {
+    acme::read_key(&site.acme_account_file(&account_of_site(site)?), "the account key")
+}
+
+/// Keeps the key of an account and its thumbprint on this server.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn keep_account(proxy: &Store, account: &AccountName, key_pem: &str, thumbprint: &str) -> Result<(), Failure> {
+    perm::make_private_dir(&proxy.acme_dir())?;
+    perm::write_file(&proxy.acme_account_file(account), key_pem.as_bytes(), 0o600, true)?;
+    perm::write_file(&proxy.acme_thumbprint_file(account), format!("{thumbprint}\n").as_bytes(), 0o600, true)
+}
+
+/// Says with which account a site is kept from now on.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn use_account(site: &Store, account: &AccountName) -> Result<(), Failure> {
+    perm::write_file(&site.acme_account_name_file(), format!("{}\n", account.as_str()).as_bytes(), 0o600, true)
 }
 
 /// The name of the server that orders the certificate of this site, when it is not this server: the text of `sites/HOST/acme-orderer`.
@@ -842,8 +882,7 @@ pub fn challenge(path: &str) -> Challenge<'_> {
 /// What a server answers to an authority.
 #[derive(Clone, Debug)]
 pub struct Responder {
-    acme_dir: PathBuf,
-    sites_dir: PathBuf,
+    proxy: Store,
 }
 
 /// The longest thumbprint file that is read, and the length of a thumbprint (SHA-256 in base64url).
@@ -855,30 +894,31 @@ const NAMED_SITES_MAX: usize = 512;
 impl Responder {
     #[must_use]
     pub fn new(proxy: &Store) -> Responder {
-        Responder { acme_dir: proxy.acme_dir(), sites_dir: proxy.sites_dir() }
+        Responder { proxy: proxy.clone() }
     }
 
-    /// Whether the settings of another site name `host` as a further name of their certificate (the caller asks for hosts that are sites
-    /// only, so a stranger cannot make a server read these files with names that he makes up).
-    fn named_by_another(&self, host: &str) -> bool {
-        let entries = std::fs::read_dir(&self.sites_dir).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
+    /// The site whose settings stand for `host`: the one of that name, or another one that has it as a further name of its certificate (the
+    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up).
+    fn kept_by(&self, host: &str) -> Option<Store> {
+        let own = self.proxy.site(host).ok()?;
+        if own.acme_file().is_file() {
+            return Some(own);
+        }
+        let entries = std::fs::read_dir(self.proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
         entries
-            .filter_map(|entry| Store::read_text(&entry.path().join("acme.txt")).ok())
-            .filter_map(|text| Settings::parse(&text).ok())
-            .any(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host))
+            .filter_map(|entry| self.proxy.site(entry.file_name().to_str()?).ok())
+            .find(|site| Settings::load(site).is_ok_and(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host)))
     }
 
     /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`, or a name in the one of another site; `None` for any
-    /// other host, and when the proxy has no account key (no thumbprint file). The token is not stored and not looked at beyond its
-    /// characters.
+    /// other host, and when the proxy does not have the account of that site (no thumbprint file). The thumbprint is the one of the account
+    /// that the site is kept with, never of another one on this server. The token is not stored and not looked at beyond its characters.
     #[must_use]
     pub fn answer(&self, host: &str, token: &str) -> Option<String> {
-        if !crate::store::valid_site_name(host) || !(self.sites_dir.join(host).join("acme.txt").is_file() || self.named_by_another(host)) {
-            return None;
-        }
+        let site = self.kept_by(host)?;
         let path = format!("{PATH_PREFIX}{token}");
         let Challenge::Token(token) = challenge(&path) else { return None };
-        let bytes = perm::read_capped(&self.acme_dir.join("account.thumbprint"), THUMBPRINT_FILE_MAX).ok()?;
+        let bytes = perm::read_capped(&site.acme_thumbprint_file(&account_of_site(&site).ok()?), THUMBPRINT_FILE_MAX).ok()?;
         let thumbprint = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\n');
         let ok = thumbprint.len() == THUMBPRINT_LEN && thumbprint.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
         ok.then(|| format!("{token}.{thumbprint}"))

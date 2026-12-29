@@ -386,17 +386,34 @@ fn while_a_server_is_silent_its_writes_are_looked_for_and_do_not_disprove_the_ow
     let ago = Instant::now().checked_sub(LONGEST_IN_TURN).unwrap();
     answers.lock().entries.values_mut().for_each(|entry| entry.at = ago);
     assert!(is_kept(&answers, "the post"));
-    answers.set_hears(Hears::NotAll);
+    let silent = Instant::now();
+    answers.set_hears_at(Hears::NotAll, silent);
     assert!(!is_kept(&answers, "the post") && !answers.is_only_ours());
+    assert!(answers.counts().words((0, 0)).unwrap().contains("a server of the network does not answer"));
     let taken = take_old(&answers);
     let [(asked, _)] = &taken[..] else { panic!("one answer, not {}", taken.len()) };
     answers.came_again(asked, answers.written.now(), Again::Said(said(11)));
     assert!(answers.is_foreign_after(Duration::ZERO));
     keep(&answers, "a list", 10, 1);
     assert!(is_kept(&answers, "a list"));
-    // Nobody may ever tell what it wrote.
-    answers.set_hears(Hears::All);
+    // Nobody may ever tell what it wrote. That it is still silent does not begin its silence anew.
+    answers.set_hears_at(Hears::NotAll, silent + Duration::from_secs(9));
+    answers.set_hears_at(Hears::All, silent + Duration::from_secs(10));
     assert!(answers.is_only_ours() && !is_kept(&answers, "a list"));
+    assert!(!answers.counts().words((0, 0)).unwrap_or_default().contains("does not answer"));
+}
+
+/// One lost answer a minute would otherwise make everything old once a minute, and the word of the owner would cost more than it saves.
+#[test]
+fn a_server_that_misses_one_look_makes_no_answer_old() {
+    let answers = answers(1 << 20);
+    answers.set_word(OwnersWord::OnlyOurs);
+    answers.set_watched(Watched::InTurn);
+    keep(&answers, "the post", 10, 1);
+    let silent = Instant::now();
+    answers.set_hears_at(Hears::NotAll, silent);
+    answers.set_hears_at(Hears::All, silent + Duration::from_secs(3));
+    assert!(answers.is_only_ours() && is_kept(&answers, "the post"));
 }
 
 /// The count of all rows is asked for each time an answer is asked again, also when the page never wanted it.

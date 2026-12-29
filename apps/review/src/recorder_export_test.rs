@@ -422,6 +422,22 @@ mod running {
         assert_eq!(fs::read_to_string(tmp.0.join("seen.txt")).unwrap().lines().next().unwrap(), format!("file '{}/work/seg_a.mp4'", tmp.0.display()));
     }
 
+    /// The recording of somebody else has links under the names of the lists.
+    #[test]
+    fn the_lists_are_not_written_through_a_link() {
+        let tmp = Tmp::new();
+        let ff = script(&tmp.0, "for last; do :; done\necho x > \"$last\"");
+        let theirs = tmp.0.join("theirs.txt");
+        fs::write(&theirs, "the person's own").unwrap();
+        fs::create_dir_all(tmp.0.join("work")).unwrap();
+        for name in ["pieces.txt", "chapters.ffmeta"] {
+            std::os::unix::fs::symlink(&theirs, tmp.0.join("work").join(name)).unwrap();
+        }
+        let plan = plan_in(&tmp.0, vec![segment("a", 10, 30)]);
+        run(&plan, &ff, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), "the person's own");
+    }
+
     #[test]
     fn a_failing_ffmpeg_is_named_with_the_end_of_what_it_said_and_leaves_no_video() {
         let tmp = Tmp::new();

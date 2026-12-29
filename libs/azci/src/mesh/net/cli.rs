@@ -312,7 +312,7 @@ fn open_requests(home: &Home) -> Vec<Value> {
 }
 
 /// The open requests to join now, for the window (an empty list when this machine has no mesh folder yet).
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[cfg(feature = "gui")]
 pub fn open_requests_now() -> Vec<Value> {
     Home::open().map(|home| open_requests(&home)).unwrap_or_default()
 }
@@ -320,12 +320,12 @@ pub fn open_requests_now() -> Vec<Value> {
 /// What the window does when a person presses a button: writes the decision (`accept`, `refuse` or `ask`) for the request `handle` and
 /// returns at once; the serving machine acts within half a second and leaves its answer, which [`take_result`] reads. `code` is the one that stands beside
 /// the button. Another machine can have asked under the same name since it was drawn, and its code is another one.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[cfg(feature = "gui")]
 pub fn decide_now(handle: &str, verb: &str, code: &str) -> Result<(), String> {
     decide_in(&Home::open()?, handle, verb, code)
 }
 
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[cfg(any(feature = "gui", test))]
 fn decide_in(home: &Home, handle: &str, verb: &str, code: &str) -> Result<(), String> {
     if !matches!(verb, "accept" | "refuse" | "ask") {
         return Err(format!("{verb:?} is not a decision"));
@@ -341,7 +341,7 @@ fn decide_in(home: &Home, handle: &str, verb: &str, code: &str) -> Result<(), St
 }
 
 /// The answer of the serving machine to a decision made with [`decide_now`], once it is there: the text, and whether it said ok.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[cfg(feature = "gui")]
 pub fn take_result(handle: &str) -> Option<(bool, String)> {
     let home = Home::open().ok()?;
     azlin_mesh_requests::Requests::of_mesh(&home.dir).take_result(handle)

@@ -23,7 +23,7 @@ use azul::{
 use azcloud_kit::azlin_contract::BucketOp;
 use azlin_sdt::starters::MadeWith;
 use azul_appkit::l10n::{label, t, Phrase, Text};
-use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, LocalDrive, S3Drive};
+use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, S3Drive};
 use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::{
@@ -1217,21 +1217,29 @@ pub(crate) fn windows_print_command(path: &Path) -> std::process::Command {
     command
 }
 
+/// The selected files of drive `index` on this computer; none on a cloud drive.
+///
+/// # Errors
+///
+/// One of them is a link that leads out of a synced folder.
+pub(crate) fn paths_to_print(s: &DriveState, index: usize) -> Result<Vec<PathBuf>, DriveError> {
+    let files = s.selected_entries().into_iter().filter(|e| !e.is_folder);
+    files.filter_map(|e| s.local_item(index, &e.key).transpose()).collect()
+}
+
 /// Share > Print: the selected files to this computer's default printer (`lp`, the printing
 /// system's own command on macOS and Linux; the file's app's print verb on Windows).
 fn print_selected(s: &mut DriveState) {
     let Some(index) = s.current_drive() else {
         return;
     };
-    let Some(root) = s.local_root(index) else {
-        return;
+    let paths = match paths_to_print(s, index) {
+        Ok(paths) => paths,
+        Err(e) => {
+            s.warn(drive_error_text(&e));
+            return;
+        }
     };
-    let paths: Vec<PathBuf> = s
-        .selected_entries()
-        .iter()
-        .filter(|e| !e.is_folder)
-        .map(|e| crate::jobs::path_in(&root, &e.key))
-        .collect();
     if paths.is_empty() {
         return;
     }
@@ -2022,14 +2030,23 @@ pub(crate) fn file_paths(root: &Path, keys: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The items `keys` of drive `index` as other apps get them. One that is a link out of a synced folder is not among them: a mail would
+/// take the file that it leads to.
+fn files_for_others(s: &DriveState, index: usize, keys: Vec<String>) -> Vec<String> {
+    let Some(root) = s.local_root(index) else {
+        return Vec::new();
+    };
+    let keys: Vec<String> = keys.into_iter().filter(|key| s.local_dir(index, key).is_some()).collect();
+    file_paths(&root, &keys)
+}
+
 /// Copy of items on this computer: other apps can paste them too (a mail, Finder, Explorer). The
 /// items of a cloud drive have no file here, and a cut is this window's own.
 fn offer_files(info: &mut CallbackInfo, s: &DriveState) {
-    let Some(root) = s.current_drive().and_then(|index| s.local_root(index)) else {
+    let Some(index) = s.current_drive() else {
         return;
     };
-    let keys: Vec<String> = s.selected_items().into_iter().map(|item| item.key).collect();
-    let paths = file_paths(&root, &keys);
+    let paths = files_for_others(s, index, s.selected_items().into_iter().map(|item| item.key).collect());
     if paths.is_empty() {
         return;
     }
@@ -2082,11 +2099,10 @@ fn paste_from_system(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) 
         })
         .unwrap_or_default();
     let own = s.clipboard.as_ref().map(|clip| {
-        let root = s.slot_index(&clip.drive).and_then(|index| s.local_root(index));
         let keys: Vec<String> = clip.items.iter().map(|item| item.key.clone()).collect();
         (
             clip.cut,
-            root.map_or_else(Vec::new, |root| file_paths(&root, &keys)),
+            s.slot_index(&clip.drive).map_or_else(Vec::new, |index| files_for_others(s, index, keys)),
         )
     });
     let Some(files) = system_files_to_paste(own, system) else {
@@ -2889,7 +2905,7 @@ pub(crate) fn upload_paths(
     let action = s.actions.begin();
     for (parent, items) in groups {
         // An OS folder, not the data tree: no `.azlin/` bookkeeping there.
-        let source: Arc<dyn Drive> = Arc::new(LocalDrive::without_manifest(parent.clone()));
+        let source: Arc<dyn Drive> = Arc::new(s.folder_drive(parent.clone()));
         enqueue_with(
             info,
             app,
@@ -2952,7 +2968,7 @@ fn download_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) 
     };
     let items = s.selected_items();
     let folder = s.downloads.clone();
-    let target: Arc<dyn Drive> = Arc::new(LocalDrive::without_manifest(folder.clone()));
+    let target: Arc<dyn Drive> = Arc::new(s.folder_drive(folder.clone()));
     let action = s.actions.begin();
     enqueue_with(
         info,

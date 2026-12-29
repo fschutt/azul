@@ -131,15 +131,54 @@ fn the_window_says_what_comes_and_the_system_asks_once() {
 }
 
 #[test]
-fn the_list_chooses_an_account_and_its_last_line_removes_the_chosen_one() {
+fn the_list_has_the_accounts_and_the_one_that_was_used_last_first() {
     let _english = crate::l10n::in_english();
     let two = two("accounts-list");
     let (dom, _) = page(&two.ws);
-    assert!(has_id(&dom, "workspace-login-accounts") && has_id(&dom, "workspace-login-log-in") && has_id(&dom, "workspace-login-create"));
+    for id in ["workspace-login-accounts", "workspace-login-log-in", "workspace-login-create", "workspace-login-forget"] {
+        assert!(has_id(&dom, id), "{id}");
+    }
     let ids: Vec<String> = two.ws.login.accounts.all().map(|known| known.id().to_string()).collect();
-    assert_eq!(ids, [two.berta.clone(), two.anna.clone()], "the one that was used last first");
-    let list = ChoiceRef { app: RefAny::new(()), ids, chosen: two.berta.clone() };
-    assert_eq!([list.act(1), list.act(2)], [LoginAct::Choose(two.anna.clone()), LoginAct::Forget(two.berta.clone())]);
+    assert_eq!(ids, [two.berta.clone(), two.anna.clone()]);
+}
+
+/// Each account goes from the page that signs in, the last one too, and then the page is the one of a new computer. Before the click it says what
+/// goes and what stays, and the click starts one piece of work, the one on this computer.
+#[test]
+fn the_last_account_can_be_removed_on_the_page_that_signs_in() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-all");
+    let stays = [(two.berta.clone(), "The servers, the drives and the other accounts stay as they are."), (two.anna.clone(), "The servers and the drives stay as they are.")];
+    for (id, stays) in stays {
+        assert!(has_id(&page(&two.ws).0, "workspace-login-forget"), "{id}");
+        login(&mut two.ws, LoginAct::Forget(id));
+        assert!(matches!(stage(&two.ws), Stage::Sure(_)));
+        let (dom, said) = page(&two.ws);
+        assert!(has_id(&dom, "workspace-forget-what") && has_id(&dom, "workspace-forget-stays-here") && said.iter().any(|text| text == stays), "{said:?}");
+        let effects = crate::ws_actions::reduce(&mut two.ws, Act::Login(LoginAct::ForgetNow));
+        let mut jobs: Vec<WsJob> = effects.into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
+        assert!(matches!(jobs.as_slice(), [WsJob::Account(_)]), "no work on a server: {}", jobs.len());
+        assert!(arrives(&mut two.ws, jobs.remove(0)).is_none());
+    }
+    let (dom, said) = page(&two.ws);
+    assert!(two.ws.login.file.is_none() && AccountsHere::load(two.home.path()).all().next().is_none());
+    assert!(has_id(&dom, "workspace-login-create") && !has_id(&dom, "workspace-login-forget") && !has_id(&dom, "workspace-login-account"), "{said:?}");
+}
+
+/// The window is English, the system German: what is ours in the dialog of the system is German, and the window stays English.
+#[test]
+fn what_the_dialog_of_the_system_says_is_in_the_language_of_the_system() {
+    let _english = crate::l10n::in_english();
+    let two = two("accounts-language");
+    let accounts = &two.ws.login.accounts;
+    let (named, bare) = (reason_to_remove(accounts, &two.berta), reason_to_remove(accounts, "2f55aa"));
+    {
+        let _system = azul_appkit::l10n::for_system_dialog("de-DE");
+        assert_eq!(say(&named), "Berta von diesem Computer zu entfernen");
+        assert_eq!(say(&bare), "Konto 2f55 von diesem Computer zu entfernen");
+        assert_eq!(say(&reason_to_log_in(accounts, Some("2f55aa"))), "Sie mit Konto 2f55 anzumelden");
+    }
+    assert_eq!(say(&bare), "remove account 2f55 from this computer");
 }
 
 /// The whole way: the login, the one question with the name, then the account is gone, and nothing of anybody else.
@@ -387,6 +426,33 @@ fn a_key_that_went_with_an_error_is_gone() {
     login(&mut two.ws, LoginAct::ForgetNow);
     assert_eq!(two.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
     assert!(!two.has_berta() && two.has_anna());
+}
+
+/// The keychain breaks down while it removes the key: the account stays listed, and nobody can show its key any more. Whoever showed it at the first
+/// try can remove the rest at the next one. An account whose key went in another way stays.
+#[test]
+fn an_account_whose_key_went_with_its_removal_can_still_go() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-key-may-be-gone");
+    let (anna, berta) = (two.anna.clone(), two.berta.clone());
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    two.mac.breaks_down();
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(refusal(&two.ws), "azworkspace-forget-key-unknown");
+    assert!(AccountsHere::load(two.home.path()).get(&berta).is_some() && folder_of(two.home.path(), &berta).join("workspace.json").exists());
+    two.mac.is_up();
+    assert!(two.mac.peek(&own_entry(&berta)).is_none(), "the key went");
+    // the program was closed in between
+    let mut ws = two.mac.start(&two.home);
+    login(&mut ws, LoginAct::Forget(berta.clone()));
+    assert!(matches!(stage(&ws), Stage::Sure(_)), "{:?}", stage(&ws));
+    login(&mut ws, LoginAct::ForgetNow);
+    assert!(AccountsHere::load(two.home.path()).get(&berta).is_none() && !folder_of(two.home.path(), &berta).exists());
+
+    two.mac.drop_entry(ACCOUNT_KEY_NAME);
+    login(&mut ws, LoginAct::Forget(anna.clone()));
+    assert_eq!(refusal(&ws), "azworkspace-login-key-gone");
+    assert!(AccountsHere::load(two.home.path()).get(&anna).is_some());
 }
 
 /// Anna shows with her recovery code that the account is hers, and in its entry lies the key of somebody else by now: that one stays.

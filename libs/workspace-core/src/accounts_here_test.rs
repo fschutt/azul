@@ -117,3 +117,19 @@ fn an_account_that_goes_is_not_listed_and_a_line_with_a_strange_folder_is_not_re
     list.keeps(anna.key_id());
     assert_eq!(list.all().count(), 1);
 }
+
+/// The keyring did not say whether the key went: the account is listed, the note outlasts a restart, and the next sign-in takes it away.
+#[test]
+fn an_account_whose_key_may_be_gone_is_listed_until_it_goes_or_signs_in() {
+    let dir = azul_storage::testing::TempDir::new("accounts-here-key-may-be-gone");
+    let anna = made();
+    let mut list = AccountsHere::default();
+    list.know(&anna, ACCOUNT_KEY_NAME, true, false);
+    list.removes(anna.key_id());
+    list.key_may_be_gone(anna.key_id());
+    list.save(dir.path(), &Limits::default()).expect("saved");
+    let mut list = AccountsHere::load(dir.path());
+    assert_eq!(list.get(anna.key_id()).map(|known| known.removal), Some(Removal::KeyMayBeGone));
+    list.know(&anna, ACCOUNT_KEY_NAME, false, false);
+    assert_eq!(list.get(anna.key_id()).map(|known| known.removal), Some(Removal::None));
+}

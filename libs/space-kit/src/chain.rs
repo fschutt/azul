@@ -105,7 +105,8 @@ pub(crate) enum ChainOp {
     /// The lines of a document in these files name a state of this chain that never was.
     Never { files: Vec<String> },
     /// A permission link to one document: whoever holds its secret may do `right` there (`documents`). `keys`: its
-    /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it.
+    /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it. The same entry once more, from another
+    /// device of whoever made it: that one answers for the link too, and it goes on when the first one is removed.
     Link { link: String, doc: String, keys: PublicKeys, right: String, until: u64 },
 }
 
@@ -119,6 +120,21 @@ pub(crate) struct Door {
     /// Who made it, and with which entry.
     pub(crate) by: MemberId,
     pub(crate) seq: u64,
+    /// The devices of that member that signed it, each with its entry.
+    pub(crate) signed: Vec<(u64, DeviceId)>,
+}
+
+impl Door {
+    /// Whether a device that signed the link could act when the two logs had so many entries. Whoever had a stolen device in their hands can have made
+    /// links on it, and nobody sees which ones: they end with the device.
+    pub(crate) fn is_vouched(&self, people: &People, (people_len, chain_len): (u64, u64)) -> bool {
+        self.signed.iter().any(|(seq, device)| *seq < chain_len && people.is_active(device, people_len))
+    }
+}
+
+/// The entry that the link `id` was made with.
+fn door_entry(id: &str, door: &Door) -> ChainOp {
+    ChainOp::Link { link: id.to_string(), doc: door.doc.clone(), keys: door.keys.clone(), right: door.right.clone(), until: door.until }
 }
 
 /// The most holes of a log that goes on with what lies there.
@@ -1020,8 +1036,8 @@ impl Chain {
             }
             ChainOp::Link { link, doc, keys, right, until } => {
                 let (doc, keys, right) = (doc.clone(), keys.clone(), right.clone());
-                let door = Door { doc, keys, right, until: *until, by: who.member, seq: self.next };
-                self.doors.insert(link.clone(), door);
+                let new = Door { doc, keys, right, until: *until, by: who.member, seq: self.next, signed: Vec::new() };
+                self.doors.entry(link.clone()).or_insert(new).signed.push((self.next, signer));
             }
             _ => {}
         }
@@ -1116,10 +1132,18 @@ impl Chain {
             }
             ChainOp::Link { link, doc, keys, right, .. } if self.role(&who.member).is_some_and(shares) => {
                 let is_named = unhex::<16>(key, link).is_ok() && self.logs.contains_key(doc) && keys.id().is_ok();
-                // (An id is used once, or the end of a link could be undone.)
-                let is_new = !self.doors.contains_key(link) && !self.link_ends.contains_key(link);
-                let open = self.doors.iter().filter(|(id, _)| !self.door_ended(id, self.next)).count();
-                if !is_named || !is_new || Right::of_word(right).is_none() || open >= DOCUMENT_LINKS_MAX {
+                let is_right = match self.doors.get(link) {
+                    Some(door) => {
+                        let has_signed = door.signed.iter().any(|(_, device)| *device == who.device);
+                        !has_signed && door.by == who.member && door_entry(link, door) == *what && !self.door_ended(link, self.next)
+                    }
+                    // (An id is used once, or the end of a link could be undone.)
+                    None => {
+                        let stands = |(id, door): &(&String, &Door)| !self.door_ended(id, self.next) && door.is_vouched(view.people, (view.len, self.next));
+                        !self.link_ends.contains_key(link) && self.doors.iter().filter(stands).count() < DOCUMENT_LINKS_MAX
+                    }
+                };
+                if !is_named || !is_right || Right::of_word(right).is_none() {
                     return Err(corrupt(key, "it makes a link as nobody does"));
                 }
                 Ok(())
@@ -1563,6 +1587,18 @@ impl Chain {
     /// whoever made it (`own_entry` lets nobody else).
     pub(crate) fn door_ended(&self, link: &str, len: u64) -> bool {
         self.link_ends.get(link).is_some_and(|ends| ends.iter().any(|end| end.as_of.chain < len))
+    }
+
+    /// What `to` signs so that the permission links go on that stand and that `from`, another device of the same member, made.
+    pub(crate) fn links_to_take_over(&self, people: &People, from: &DeviceId, to: &DeviceId) -> Vec<ChainOp> {
+        let Some(member) = people.devices.get(to).map(|device| device.member) else { return Vec::new() };
+        let has_signed = |door: &Door, by: &DeviceId| door.signed.iter().any(|(_, device)| device == by);
+        self.doors
+            .iter()
+            .filter(|(id, door)| door.by == member && !self.door_ended(id, self.next) && self.shared_all_along(&member, door.seq, self.next))
+            .filter(|(_, door)| has_signed(door, from) && !has_signed(door, to))
+            .map(|(id, door)| door_entry(id, door))
+            .collect()
     }
 
     /// Where the role of a member that has none any more ended.

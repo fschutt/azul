@@ -37,6 +37,7 @@ use super::{
     told::{Pages, ToldInNumbers, Way},
 };
 use crate::{
+    answers::Hears,
     clock::Clock,
     config::NetworkPages,
     kept::word::What,
@@ -529,6 +530,9 @@ impl Hub {
             if let Some(door) = self.door() {
                 self.doors_for_lists(door, 0, 0);
             }
+            // What a server that left wrote last is told by nobody any more.
+            let here: BTreeSet<String> = self.peers().iter().map(|peer| peer.id.clone()).collect();
+            had.iter().filter(|peer| !here.contains(&peer.id)).for_each(|peer| self.may_have_missed(&peer.id));
             match self.network_pages {
                 NetworkPages::Own => {}
                 NetworkPages::Shared => self.forget_who_left(&had),
@@ -1194,14 +1198,19 @@ impl Hub {
         }
     }
 
-    /// Another server says how often `name` was written to there; a number that is new marks the pages kept here.
-    pub fn heard(&self, id: &str, name: &str, boot: u64, writes: u64) {
+    /// Another server says how often `name` was written to there; a number that is new marks the pages kept here. `hears` says whether its words
+    /// have arrived since the last one: of one that was silent the word is lost that said which tables it wrote.
+    pub fn heard(&self, id: &str, name: &str, boot: u64, writes: u64, hears: Hears) {
         if !self.knows(name) {
             return;
         }
         let before = lock(&self.heard).insert((id.to_string(), name.to_string()), (boot, writes));
         if before != Some((boot, writes)) && (writes > 0 || before.is_some()) {
-            self.wrote_elsewhere(id, Some(boot), name);
+            let told = match hears {
+                Hears::All => Some(boot),
+                Hears::NotAll => None,
+            };
+            self.wrote_elsewhere(id, told, name);
             self.mark_old(name);
         }
     }
@@ -1224,7 +1233,7 @@ impl Hub {
             Change::Up => {
                 // Of one that numbers its changes it is known what was missed.
                 if self.way_to(peer) == Way::Counts {
-                    self.is_back(&peer.id);
+                    self.may_have_missed(&peer.id);
                 }
                 self.say(format!("{} answers", peer.name));
             }
@@ -1247,25 +1256,27 @@ impl Hub {
         match report {
             Ok(report) => {
                 peer.answer_micros.store(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+                let hears = if peer.is_up() && !peer.is_doubtful() { Hears::All } else { Hears::NotAll };
                 let gap = match (self.network_pages, report.tells) {
                     // Before it counts as one that answers: from then on nobody asks whether it wrote something that is not known here.
                     (NetworkPages::Shared, Tells::Numbers(last)) => self.heard_in_numbers(&peer.id, &report, last),
                     (NetworkPages::Own, _) | (NetworkPages::Shared, Tells::Counts) => {
                         for site in &report.sites {
-                            self.heard(&peer.id, &site.host, report.boot, site.writes);
+                            self.heard(&peer.id, &site.host, report.boot, site.writes, hears);
                         }
                         None
                     }
                 };
                 let before = self.ready_at(peer);
                 peer.take(report);
+                // First what it wrote while it was silent, then it counts as one that answers: whoever asks [`Hub::hears`] keeps nothing old then.
+                if let Some(gap) = gap {
+                    self.close(peer, gap);
+                }
                 self.note(peer, Ok(()));
                 // The pages that were tried before anybody could make them: a server that comes back has the old ones until then.
                 for name in self.ready_at(peer).difference(&before) {
                     self.pages(name).iter().for_each(|shared| shared.kept.tries_again());
-                }
-                if let Some(gap) = gap {
-                    self.close(peer, gap);
                 }
             }
             Err(why) => self.note(peer, Err(why)),

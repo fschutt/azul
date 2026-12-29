@@ -1047,8 +1047,8 @@ impl Service {
     /// Takes one device out of the account, by its id, ends the join codes it made, and gives every space
     /// it could read a new key. Answers and refuses as [`Service::remove_member`], and goes on as it does.
     ///
-    /// For a device that is replaced: the links that take files and that this member made on it go on,
-    /// signed by the device that asks. With `at_once`, for one that is stolen, they take no more files:
+    /// For a device that is replaced: the links that take files, and those to one document, that this member made on it go on,
+    /// signed by the device that asks. With `at_once`, for one that is stolen, they take no more files and open no document:
     /// whoever has the device could have made some for itself.
     ///
     /// # Errors
@@ -1070,7 +1070,12 @@ impl Service {
         if !at_once {
             left = self.before_leaving(&member, false, |leaves, _| *leaves == id)?;
             for left in left.iter().filter(|_| !own) {
-                let made = if left.space.role().is_ok() { crate::links::links_made_on(&left.space, &id)? } else { Vec::new() };
+                let made = if left.space.role().is_ok() {
+                    left.space.take_over_document_links(&id)?;
+                    crate::links::links_made_on(&left.space, &id)?
+                } else {
+                    Vec::new()
+                };
                 links.push(made);
             }
         }

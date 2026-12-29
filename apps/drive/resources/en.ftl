@@ -1621,6 +1621,7 @@ azdrive-enc-locking = Signing the lockdown with the recovery code…
 ## A user's own errors
 
 azdrive-err-not-found = “{ $name }” does not exist.
+azdrive-err-link-out = “{ $name }” is not opened: a link here leads out of the synced folder, and someone else can have made it.
 azdrive-err-invalid-name = “{ $name }” is not a valid name: { $reason }
 azdrive-err-range = The requested range is outside “{ $name }”.
 azdrive-err-io = File error: { $detail }
@@ -2807,7 +2808,7 @@ azdrive-git-switch-gone = The branch { $branch } no longer exists. Close the lis
 azdrive-git-switch-bare = A bare repository has no working tree, so there is nothing to switch.
 azdrive-git-switch-failed = The check before switching failed: { $detail }
 azdrive-git-show-changes = Show changes
-azdrive-git-show-changes-tip = Lists the changed files
+azdrive-git-show-changes-tip = List changed files
 azdrive-git-back = Back
 azdrive-git-back-tip = Back to branches
 

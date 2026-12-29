@@ -53,10 +53,6 @@ backtrace = { version = "0.3.66", optional = true }
 pyo3 = { version = "0.27.1", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
 pyo3-log = { version = "0.13.2", default-features = false, optional = true }
 
-# PHP bindings (feature `php-extension`). `runtime` is needed: turso's bindgen sets clang-sys to its runtime mode for the whole
-# build, and without it the bindgen here finds no libclang.
-ext-php-rs = { version = "0.15", default-features = false, features = ["runtime"], optional = true }
-
 # tfd (native dialogs) stands below, per target: it does not build for Android, and iOS has no such dialogs.
 rust-fontconfig = { version = "5.4", default-features = false, features = ["std", "parsing", "async-registry", "cache"], optional = true }
 gl-context-loader = { version ="0.1.8", default-features = false, optional = true }
@@ -164,9 +160,15 @@ n0-future = { version = "0.3", optional = true }
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tfd = { version = "0.1.0", default-features = false, optional = true }
+tfd = { version = "0.1.3", default-features = false, optional = true }
 # Gamepads on desktops; phones have their own API for it.
 gilrs = { package = "gilrs-azul", version = "0.11.3", optional = true }
+
+# PHP bindings (feature `php-extension`). `runtime` is needed: turso's bindgen sets clang-sys to its runtime mode for the whole
+# build, and without it the bindgen here finds no libclang. Not on Windows: there its build script downloads the PHP development
+# pack and compares no checksum, so whoever can change that file runs code on the computer that builds.
+[target.'cfg(not(windows))'.dependencies]
+ext-php-rs = { version = "0.15", default-features = false, features = ["runtime"], optional = true }
 
 # For every unix, not only Linux: `extra/sqlite` uses it wherever the feature `libc` is on.
 [target.'cfg(unix)'.dependencies]
@@ -902,7 +904,7 @@ pyo3_logger = ["pyo3-log", "logging"]
 # `dist`, not `build-dll`: a wheel ships.
 python-extension = ["dist", "pyo3", "pyo3_logger", "link-static"]
 
-# The PHP extension, loaded with `php -d extension=/path/to/libazul.so`. `dist`, not `build-dll`: it ships.
+# The PHP extension, loaded with `php -d extension=/path/to/libazul.so`. `dist`, not `build-dll`: it ships. Linux and macOS only.
 php-extension = ["dist", "ext-php-rs", "link-static", "once_cell"]
 
 # `AZ_E2E_TEST=<json>` runs a scripted resize in place of the window and measures the memory.

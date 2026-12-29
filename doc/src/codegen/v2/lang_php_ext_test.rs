@@ -39,3 +39,23 @@ fn every_dll_function_the_extension_calls_is_a_function_of_the_ir() {
     }
     assert!(unknown.is_empty(), "calls of functions the API does not export: {unknown:?}");
 }
+
+/// The build script of ext-php-rs downloads the PHP development pack on Windows and compares no checksum. So nothing of ours asks for that
+/// crate on Windows, and the page of the installation tells nobody to build it there.
+#[test]
+fn windows_is_not_asked_to_build_the_php_extension() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the folder of the repository");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).expect(file);
+    let manifest: toml::Value = toml::from_str(&read("dll/Cargo.toml")).expect("dll/Cargo.toml");
+    let names_it = |dependencies: Option<&toml::Value>| dependencies.is_some_and(|all| all.get("ext-php-rs").is_some());
+    assert!(!names_it(manifest.get("dependencies")));
+    let targets = manifest.get("target").and_then(toml::Value::as_table).expect("the targets");
+    let on: Vec<&String> = targets.iter().filter(|(_, target)| names_it(target.get("dependencies"))).map(|(name, _)| name).collect();
+    assert_eq!(on, ["cfg(not(windows))"]);
+
+    let api: serde_json::Value = serde_json::from_str(&read("api.json")).expect("api.json");
+    let versions = api.as_object().expect("the versions");
+    let installs = versions.values().filter_map(|version| version.pointer("/installation/languages/php/install")?.as_array()).flatten();
+    let systems: Vec<&serde_json::Value> = installs.filter_map(|install| install.get("os")?.as_array()).flatten().collect();
+    assert_eq!(systems, ["linux", "macos"]);
+}

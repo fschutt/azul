@@ -68,7 +68,12 @@ xml() {
   folder xml; conf xml "$(src libxml2)/configure" "${HOST[@]}" --sysconfdir=/etc --without-python --without-readline --without-history --without-modules --without-icu --without-docs --with-iconv --with-zlib --with-threads CFLAGS="$F -I$L/include" LDFLAGS="-L$L/lib" Z_CFLAGS="-I$L/include" Z_LIBS="-L$L/lib -lz"
   run xml-make make -j"$J" libxml2.la; run xml-lib make install-libLTLIBRARIES; run xml-inc make -C include install
 }
-icuhost() { folder icuhost; env -u CC -u CXX -u AR -u RANLIB -u NM bash -c "nice -n 19 $(src icu)/source/configure --disable-samples --disable-tests --disable-extras --disable-icuio --enable-static --disable-shared > $WORK/log/icuhost.log 2>&1 && nice -n 19 make -j$J > $WORK/log/icuhost-make.log 2>&1" || { tail -20 "$WORK"/log/icuhost*.log >&2; exit 4; }; }
+icuhost() {
+  folder icuhost
+  local own=(env -u CC -u CXX -u AR -u RANLIB -u NM nice -n 19)
+  "${own[@]}" "$(src icu)/source/configure" --disable-samples --disable-tests --disable-extras --disable-icuio --enable-static --disable-shared > "$WORK/log/icuhost.log" 2>&1 \
+    && "${own[@]}" make "-j$J" > "$WORK/log/icuhost-make.log" 2>&1 || { tail -20 "$WORK"/log/icuhost*.log >&2; exit 4; }
+}
 icu() {
   folder icu; [ -d "$WORK/obj/icuhost/bin" ] || icuhost; folder icu
   # The tables stand in one file of the package, as before, not in the program

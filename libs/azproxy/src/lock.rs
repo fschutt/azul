@@ -15,6 +15,9 @@
 //! A lock that a living process holds is waited on for [`WAIT`] (5 seconds); then the program stops with one line, `the folder is in
 //! use by PROGRAM (process N); try again`, and exit code 75. The lock is held for one write and is not re-entrant: a program that
 //! takes it while it holds it waits for itself and then stops with that line.
+//!
+//! What is read, changed and written back needs more than the lock of one write: two programs that read the same text write one after the other,
+//! and the second one takes back what the first one did. Such a change holds its [`turn`] from before the reading until after the writing.
 
 use std::{
     fs::{self, File, TryLockError},
@@ -36,6 +39,8 @@ pub const LOCK_HEADER: &str = "azproxy-lock 1";
 pub const LOCK_FILE: &str = "lock";
 /// How long a program waits for a lock that a living process holds.
 pub const WAIT: Duration = Duration::from_secs(5);
+/// How this program names itself in a lock.
+pub const OWN_NAME: &str = concat!("azproxy ", env!("CARGO_PKG_VERSION"));
 const POLL: Duration = Duration::from_millis(50);
 /// The most bytes of a lock file that are read: the file names one holder in a few lines.
 const MAX_LOCK_BYTES: u64 = 4096;
@@ -218,6 +223,48 @@ pub fn acquire(dir: &Path, program: &str, wait: Duration) -> Result<HomeLock, Fa
     file.set_len(0).map_err(|error| io(&error))?;
     file.write_all(text.as_bytes()).map_err(|error| io(&error))?;
     Ok(HomeLock { file })
+}
+
+/// What one program changes at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thing<'a> {
+    /// The network of this name and its signed list, in the folder of the owner.
+    Network(&'a str),
+    /// The mail server of a site, in the folder of the site.
+    MailServer,
+    /// The count of the mails of the previews that went to nobody, in the folder of the site.
+    HeldMails,
+}
+
+impl Thing<'_> {
+    /// The folder of its lock. No network has a name with an `@`.
+    fn folder(self) -> String {
+        match self {
+            Thing::Network(name) => name.to_string(),
+            Thing::MailServer => "@mail-server".to_string(),
+            Thing::HeldMails => "@held-mails".to_string(),
+        }
+    }
+
+    fn words(self) -> String {
+        match self {
+            Thing::Network(name) => format!("the network {name} is being changed"),
+            Thing::MailServer => "the mail server of the site is being changed".to_string(),
+            Thing::HeldMails => "the mails of the previews are being counted".to_string(),
+        }
+    }
+}
+
+/// Whose turn it is to change `thing`, which lies in the folder `root`. It is taken before the reading and held until what was changed is written.
+///
+/// # Errors
+///
+/// As [`acquire`], with what is being changed in the sentence.
+pub fn turn(root: &Path, thing: Thing<'_>, program: &str, wait: Duration) -> Result<HomeLock, Failure> {
+    acquire(&root.join("turns").join(thing.folder()), program, wait).map_err(|failure| match failure.code.as_str() {
+        "home-in-use" => Failure { message: format!("{}: {}", thing.words(), failure.message), ..failure },
+        _ => failure,
+    })
 }
 
 #[cfg(test)]

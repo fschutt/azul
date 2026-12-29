@@ -22,6 +22,7 @@ use serde_json::json;
 use super::acme;
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
+use super::daily::{self, ScheduleFiles};
 use super::keychain;
 use super::out::{self, Action, Progress};
 use super::providers::Api;
@@ -1113,17 +1114,6 @@ async fn issue_failover(
     Ok(a)
 }
 
-/// The files `cert schedule` writes: the job runs `cert renew` and `cert renew --failover` every
-/// day (each does nothing until a certificate is two thirds through its life).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ScheduleFiles {
-    /// `(file name, contents)` in `~/Library/LaunchAgents` (macOS).
-    pub launchd: (String, String),
-    /// `(file name, contents)` of the service and the timer in `~/.config/systemd/user` (Linux).
-    pub systemd_service: (String, String),
-    pub systemd_timer: (String, String),
-}
-
 /// The launchd label of `env`'s renewal job (its plist is `<label>.plist`).
 fn schedule_label(env: &str) -> String {
     format!("io.azlin.cert-renew.{env}")
@@ -1161,7 +1151,8 @@ pub fn schedule_state(
 }
 
 /// The scheduled renewal for `env`, running azctl as `azctl` says (its program, and `--cli` when
-/// that is AzCtl), its output in `log_dir`.
+/// that is AzCtl), its output in `log_dir`: `cert renew` and `cert renew --failover` every day (each does
+/// nothing until a certificate is two thirds through its life).
 pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
         !env.is_empty()
@@ -1170,60 +1161,16 @@ pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Res
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
         "{env:?}: an environment is a plain name"
     );
-    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let xml = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let program = azctl
-        .iter()
-        .map(|w| sh(w.as_str()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let main = format!("{program} cert renew --env {env} --yes");
-    let failover = format!("{program} cert renew --failover --env {env} --yes");
-    let label = schedule_label(env);
-    let log = format!(
-        "{}/azlin-cert-renew-{env}.log",
-        log_dir.trim_end_matches('/')
-    );
-    // both run whatever the first does: the failover domain's renews while Cloudflare is down
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{label}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/sh</string>
-    <string>-c</string>
-    <string>{cmd}</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>4</integer>
-    <key>Minute</key>
-    <integer>17</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>{log}</string>
-  <key>StandardErrorPath</key>
-  <string>{log}</string>
-</dict>
-</plist>
-"#,
-        cmd = xml(&format!("{main}; {failover}")),
-        log = xml(&log),
-    );
+    let main = daily::command(azctl, &["cert", "renew", "--env", env, "--yes"]);
+    let failover = daily::command(azctl, &["cert", "renew", "--failover", "--env", env, "--yes"]);
+    let log = |name: &str| format!("{}/azlin-cert-{name}-{env}.log", log_dir.trim_end_matches('/'));
     // `-`: a failed first renewal does not stop the second (systemd runs them in order)
     let service = format!(
         "[Unit]\nDescription=Azlin: renew the {env} certificates (azctl cert renew)\n\
          Wants=network-online.target\nAfter=network-online.target\n\n\
-         [Service]\nType=oneshot\nExecStart=-{main}\nExecStart={failover}\n"
+         [Service]\nType=oneshot\nExecStart=-{}\nExecStart={}\n",
+        daily::exec_line(&main),
+        daily::exec_line(&failover)
     );
     let timer = format!(
         "[Unit]\nDescription=Azlin: renew the {env} certificates every day\n\n\
@@ -1231,7 +1178,11 @@ pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Res
          [Install]\nWantedBy=timers.target\n"
     );
     Ok(ScheduleFiles {
-        launchd: (format!("{label}.plist"), plist),
+        // an agent of launchd starts one program, so each command has its own: the failover domain's renews while Cloudflare is down
+        launchd: vec![
+            daily::agent(&schedule_label(env), &main, (4, 17), &log("renew")),
+            daily::agent(&format!("io.azlin.cert-renew-failover.{env}"), &failover, (4, 47), &log("renew-failover")),
+        ],
         systemd_service: (format!("azlin-cert-renew-{env}.service"), service),
         systemd_timer: (schedule_timer(env), timer),
     })
@@ -1252,14 +1203,11 @@ pub fn schedule(env: &str, dry_run: bool) -> anyhow::Result<Action> {
     let files = schedule_files(&azctl, env, &log_dir)?;
     let (dir, written, load) = if mac {
         let dir = format!("{home}/Library/LaunchAgents");
-        let load = format!("launchctl bootstrap gui/$(id -u) {dir}/{}", files.launchd.0);
-        (dir, vec![files.launchd.clone()], load)
+        let load = daily::load_agents(&dir, &files.launchd);
+        (dir, files.launchd.clone(), load)
     } else {
         let dir = format!("{home}/.config/systemd/user");
-        let load = format!(
-            "systemctl --user daemon-reload && systemctl --user enable --now {}",
-            files.systemd_timer.0
-        );
+        let load = daily::load_timer(&files.systemd_timer.0);
         let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
         (dir, units, load)
     };
@@ -1465,7 +1413,8 @@ mod tests {
             "/Users/op/Library/Logs",
         )
         .unwrap();
-        let (name, plist) = &f.launchd;
+        let [(name, plist), (failover_name, failover)] = &f.launchd[..] else { panic!("two agents: {f:?}") };
+        assert_eq!(failover_name, "io.azlin.cert-renew-failover.trial.plist");
         assert_eq!(name, "io.azlin.cert-renew.trial.plist");
         assert!(
             plist.contains("<string>io.azlin.cert-renew.trial</string>"),
@@ -1476,16 +1425,17 @@ mod tests {
             "{plist}"
         );
         assert!(
-            plist.contains("'/opt/azlin bin/azctl' cert renew --env trial --yes"),
-            "the path quoted for the shell: {plist}"
+            plist.contains("    <string>/opt/azlin bin/azctl</string>\n    <string>cert</string>\n    <string>renew</string>\n    <string>--env</string>\n"),
+            "each word by itself: {plist}"
         );
         assert!(
-            plist.contains("cert renew --failover --env trial --yes"),
-            "{plist}"
+            failover.contains("    <string>--failover</string>\n    <string>--env</string>\n    <string>trial</string>\n"),
+            "{failover}"
         );
         assert!(plist.contains("/Users/op/Library/Logs/azlin-cert-renew-trial.log"));
         let (sname, service) = &f.systemd_service;
         let (tname, timer) = &f.systemd_timer;
+        assert!(service.contains("ExecStart=-\"/opt/azlin bin/azctl\" \"cert\" \"renew\" \"--env\" \"trial\" \"--yes\"\n"), "{service}");
         assert_eq!(sname, "azlin-cert-renew-trial.service");
         assert_eq!(tname, "azlin-cert-renew-trial.timer");
         assert_eq!(

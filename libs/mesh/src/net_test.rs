@@ -165,7 +165,10 @@ fn a_server_that_starts_asks_the_others_before_it_answers() {
     assert_eq!(kept.offer(&old).unwrap().taken.news, News::Newer);
     assert_eq!(kept.held().member(c.net.me().id()), Member::Yes);
     let back = Machine::start(b.keys.clone(), kept);
-    assert_eq!((back.begun.asked, back.begun.answered), (2, 2), "c says that the old list is the right one");
+    // Both are asked at the same time. c says that the old list is the right one when it is the first to answer; when a is the first, c is no server any more, and
+    // its answer does not count.
+    assert_eq!(back.begun.asked, 2);
+    assert!((1..=2).contains(&back.begun.answered), "{:?}", back.begun);
     assert_eq!((back.net.kept().held().member(c.net.me().id()), back.agreement()), (Member::No, Agreement::Agree));
 }
 

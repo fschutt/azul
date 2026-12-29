@@ -361,8 +361,11 @@ pub use python::azul;
 
 // PHP extension entry point (Zend engine). Loaded via
 // `php -d extension=/path/to/libazul.dylib`.
-#[cfg(feature = "php-extension")]
+#[cfg(all(feature = "php-extension", not(windows)))]
 pub mod php_extension;
+
+#[cfg(all(feature = "php-extension", windows))]
+compile_error!("the PHP extension is built on Linux and macOS only");
 
 // Generated FFI size and alignment tests (`cargo test`).
 

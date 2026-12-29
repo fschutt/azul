@@ -45,10 +45,10 @@ if [ "${BENCH_GO:-1}" = 1 ]; then
   mkdir -p "$WORK"
   if [ "$(uname)" = Darwin ]; then step go_install bash -c 'command -v go >/dev/null || brew install go'; fi
   step go_version go version
-  step goast_build bash -c "cd libs/codeindex/scripts/goast && go build -o '$WORK/goast' ."
+  step goast_build go build -C libs/codeindex/scripts/goast -o "$WORK/goast" .
   for repo in kubernetes/kubernetes etcd-io/etcd; do
     name="$(basename "$repo")"
-    step "clone_$name" bash -c "[ -d '$WORK/$name' ] || git clone -q --depth 1 https://github.com/$repo '$WORK/$name'"
+    [ -d "$WORK/$name" ] || step "clone_$name" git clone -q --depth 1 "https://github.com/$repo" "$WORK/$name"
     for j in 1 2 4 8; do
       step "goparser_${name}_j$j" "$WORK/goast" -root "$WORK/$name" -j "$j" $( [ "$j" = 4 ] && echo "-dump $WORK/$name.oracle" )
     done

@@ -69,6 +69,7 @@ fn the_password_is_shown_with_the_site_and_none_for_one_that_was_there() {
     let bare = made(Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::NoCertificate);
     assert!(has_id(&bare, "workspace-newsite-connect") && has_id(&bare, "workspace-newsite-copy") && !has_id(&bare, "workspace-newsite-open-admin"));
     assert!(!has_id(&new, "workspace-newsite-connect"));
+    assert!(!has_id(&bare, "workspace-newsite-not-copied"));
 }
 
 #[test]

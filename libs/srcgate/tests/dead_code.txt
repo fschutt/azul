@@ -105,7 +105,6 @@
 1 libs/azci/src/log_keep.rs
 6 libs/azci/src/login_keychain.rs
 1 libs/azci/src/mesh.rs
-3 libs/azci/src/mesh/net/cli.rs
 13 libs/azci/src/mesh/settings.rs
 2 libs/azci/src/metrics_proc.rs
 3 libs/azci/src/own_sources.rs

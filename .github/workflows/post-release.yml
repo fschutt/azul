@@ -97,22 +97,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "workflow_run" ]; then
+          if [ "$GITHUB_EVENT_NAME" != "workflow_run" ]; then
             echo "deployed=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::${{ github.event_name }} run — verifying the live site unconditionally"
+            echo "::notice::$GITHUB_EVENT_NAME run — verifying the live site unconditionally"
             exit 0
           fi
-          run_id="${{ github.event.workflow_run.id }}"
-          concl="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" --paginate \
+          concl="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs" --paginate \
                     --jq '.jobs[] | select(.name == "Deploy to GitHub Pages") | .conclusion' | head -1)"
           if [ "$concl" = "success" ]; then
             echo "deployed=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::build run $run_id deployed successfully — verifying what it published"
+            echo "::notice::build run $RUN_ID deployed successfully — verifying what it published"
           else
             echo "deployed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::build run $run_id did not deploy — skipping verification"
+            echo "::notice::build run $RUN_ID did not deploy — skipping verification"
           fi
 
       - id: v
@@ -134,26 +134,18 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "base_url=$BASE"   >> "$GITHUB_OUTPUT"
 
-          # $BASE/releases is an HTML redirect stub. We must resolve the actual
-          # `<meta http-equiv="refresh">` target rather than blindly checking
-          # HTTP 200 on the stub, which breaks artifact parsing later.
+          # $BASE/releases only forwards to the list. A page is not our source: release_page.py takes the address out of it and passes
+          # only one of the same site, over https and with a plain path. Any other one ends this job.
           page=$(mktemp)
-          curl -sSL -o "$page" "$BASE/releases" \
+          curl -sSL --proto-redir '=https' --max-time 60 -o "$page" "$BASE/releases" \
             || { echo "::error::$BASE/releases is unreachable"; exit 1; }
-
-          target=$(grep -oiE 'http-equiv="refresh"[^>]*url=[^"'"'"']+' "$page" \
-                   | sed 's/.*[Uu][Rr][Ll]=//' | head -1)
-          if [ -n "$target" ]; then
-            case "$target" in
-              http*) : ;;
-              /*)    target="${BASE}${target}" ;;
-              *)     target="${BASE}/${target}" ;;
-            esac
+          target=$(python3 scripts/ci/release_page.py --base "$BASE" --page "$page")
+          if [ "$target" != "${BASE%/}/releases" ]; then
             echo "::notice::$BASE/releases redirects to $target"
-            curl -sSL -o "$page" "$target" \
+            curl -sSL --proto-redir '=https' --max-time 60 -o "$page" "$target" \
               || { echo "::error::redirect target $target is unreachable"; exit 1; }
           fi
-          echo "releases_url=${target:-$BASE/releases}" >> "$GITHUB_OUTPUT"
+          echo "releases_url=$target" >> "$GITHUB_OUTPUT"
 
           bytes=$(wc -c < "$page")
           if ! grep -qi 'release' "$page" || [ "$bytes" -le 2048 ]; then
@@ -173,6 +165,9 @@ jobs:
     if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
+    env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -207,8 +202,8 @@ jobs:
           set -euo pipefail
           bash scripts/verify_install_commands.sh \
             "${{ matrix.channel }}" \
-            "${{ needs.resolve.outputs.base_url }}" \
-            "${{ needs.resolve.outputs.version }}"
+            "$SITE_BASE" \
+            "$SITE_VERSION"
 
   # macOS: the Homebrew tap (+ the documented clang build, run headless), the
   # macOS wheel, and the cargo registry against the brew-installed libazul.
@@ -223,6 +218,8 @@ jobs:
       matrix:
         channel: [brew, pypi, cargo]
     env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_ANALYTICS: "1"
     steps:
@@ -239,8 +236,8 @@ jobs:
           set -euo pipefail
           bash scripts/verify_install_commands.sh \
             "${{ matrix.channel }}" \
-            "${{ needs.resolve.outputs.base_url }}" \
-            "${{ needs.resolve.outputs.version }}"
+            "$SITE_BASE" \
+            "$SITE_VERSION"
 
   # Windows: Chocolatey, the Scoop bucket and the Windows wheel.
   windows:
@@ -249,6 +246,9 @@ jobs:
     if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: windows-2022
     timeout-minutes: 40
+    env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -267,8 +267,8 @@ jobs:
           set -euo pipefail
           bash scripts/verify_install_commands.sh \
             "${{ matrix.channel }}" \
-            "${{ needs.resolve.outputs.base_url }}" \
-            "${{ needs.resolve.outputs.version }}"
+            "$SITE_BASE" \
+            "$SITE_VERSION"
 
   # The "curl these files" route: for every shipped language, on every OS it
   # documents, execute the frontpage's steps LITERALLY from the published
@@ -295,6 +295,8 @@ jobs:
           # the fix in lang_kotlin (scripts/e2e_language_matrix.sh).
           - { os: windows-2022, lang: kotlin }
     env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -467,7 +469,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o /tmp/api.json \
-            "${{ needs.resolve.outputs.base_url }}/ui/release/${{ needs.resolve.outputs.version }}/api.json"
+            "$SITE_BASE/ui/release/$SITE_VERSION/api.json"
 
       # Every route the tab documents for this OS runs, one after the other,
       # each in its own directory (run_install_steps.py --platform). Routes
@@ -482,8 +484,8 @@ jobs:
           [ "${{ matrix.lang }}" = ocaml ] && eval "$(opam env --set-switch)" || true
           python3 scripts/run_install_steps.py --api /tmp/api.json \
             --lang "${{ matrix.lang }}" --platform "$P" \
-            --base "${{ needs.resolve.outputs.base_url }}" \
-            --version "${{ needs.resolve.outputs.version }}"
+            --base "$SITE_BASE" \
+            --version "$SITE_VERSION"
 
   # The Linux package-manager routes that are not apt (dnf / pacman / apk)
   # assume a distribution the ubuntu runner is not, so api.json marks them
@@ -497,6 +499,9 @@ jobs:
     # per-arch and the route links a real binary, so it runs on both.
     runs-on: ${{ matrix.runner || 'ubuntu-22.04' }}
     timeout-minutes: 30
+    env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
     container:
       image: ${{ matrix.image }}
     strategy:
@@ -533,13 +538,13 @@ jobs:
       - name: Fetch the published api.json
         run: |
           curl -fsSL --retry 3 -o /tmp/api.json \
-            "${{ needs.resolve.outputs.base_url }}/ui/release/${{ needs.resolve.outputs.version }}/api.json"
+            "$SITE_BASE/ui/release/$SITE_VERSION/api.json"
       - name: "Run the documented ${{ matrix.variant }} steps"
         run: |
           python3 scripts/run_install_steps.py --api /tmp/api.json \
             --lang "${{ matrix.lang }}" --platform linux --variant "${{ matrix.variant }}" \
-            --base "${{ needs.resolve.outputs.base_url }}" \
-            --version "${{ needs.resolve.outputs.version }}"
+            --base "$SITE_BASE" \
+            --version "$SITE_VERSION"
 
   # A successful `pip install` does not guarantee successful import (e.g., SIGILL/SIGSEGV).
   python_import:
@@ -548,6 +553,8 @@ jobs:
     if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
     container:
       image: "python:3.12-bookworm@sha256:581429e3df12d76e6af4be5ab7d0e7fc2013eb57dc23d2de691411c8efdbb970"
     steps:
@@ -555,7 +562,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE="${{ needs.resolve.outputs.base_url }}"
+          BASE="$SITE_BASE"
 
           python3 -m pip install --target /tmp/azul-site --no-cache-dir \
             azul --index-url "$BASE/ui"
@@ -580,17 +587,22 @@ jobs:
     if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
+    env:
+      SITE_BASE: ${{ needs.resolve.outputs.base_url }}
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The expected artifacts are named on the page
         shell: bash
+        env:
+          SITE_RELEASES: ${{ needs.resolve.outputs.releases_url }}
         run: |
           set -euo pipefail
-          BASE="${{ needs.resolve.outputs.base_url }}"
-          VERSION="${{ needs.resolve.outputs.version }}"
-          RELEASES="${{ needs.resolve.outputs.releases_url }}"
+          BASE="$SITE_BASE"
+          VERSION="$SITE_VERSION"
+          RELEASES="$SITE_RELEASES"
           page=$(mktemp)
           curl -sSL --fail "$RELEASES" -o "$page"
           echo "checking $RELEASES ($(wc -c < "$page") bytes) for azul $VERSION"
@@ -601,11 +613,9 @@ jobs:
                 | head -1 | sed 's/^href="//;s/"$//' || true)
           [ -n "$sub" ] || sub="$BASE/ui/release/$VERSION/"
           if [ -n "$sub" ]; then
-            case "$sub" in
-              http*) : ;;
-              /*)    sub="${BASE}${sub}" ;;
-              *)     sub="${BASE}/${sub}" ;;
-            esac
+            # the link stands in the page, so it is checked like the address above
+            case "$sub" in http*|/*) ;; *) sub="/$sub" ;; esac
+            sub=$(python3 scripts/ci/release_page.py --base "$BASE" --link "$sub")
             echo "::notice::following per-version page $sub"
             curl -sSL "$sub" >> "$page" || true
           else
@@ -648,8 +658,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE="${{ needs.resolve.outputs.base_url }}"
-          VERSION="${{ needs.resolve.outputs.version }}"
+          BASE="$SITE_BASE"
+          VERSION="$SITE_VERSION"
           bash scripts/verify_release_page_links.sh \
             "$BASE/ui/release/$VERSION/" "$BASE" "$VERSION"
 
@@ -659,6 +669,8 @@ jobs:
     if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -675,7 +687,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          VERSION="${{ needs.resolve.outputs.version }}"
+          VERSION="$SITE_VERSION"
 
           # APKs are offloaded to GitHub Releases because they breach GitHub Pages'
           # 1 GB artifact limit. Attempt x86_64 first (emulator native), fallback to arm64.
@@ -746,6 +758,8 @@ jobs:
     if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
+    env:
+      SITE_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -755,7 +769,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${{ needs.resolve.outputs.version }}"
+          VERSION="$SITE_VERSION"
           # The site documents the release asset: main.go, a ready go.mod / go.sum
           # whose `replace` points at the azul-go/ package next to it.
           mkdir hello && cd hello

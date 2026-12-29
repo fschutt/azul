@@ -1506,6 +1506,9 @@ pub(crate) fn field_cap(ws: &Ws, field: &Field) -> usize {
 /// The answer: a connection string gave its password to the hidden field, so the line on the screen has to be drawn again without it.
 pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) -> Update {
     let Some(mut m) = app.downcast_mut::<Manager>() else { return Update::DoNothing };
+    if !m.ws.takes_text_of(field) {
+        return Update::DoNothing;
+    }
     let max = field_cap(&m.ws, field);
     let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
     m.ws.keep_draft(field, &capped);

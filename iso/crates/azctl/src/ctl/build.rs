@@ -125,10 +125,11 @@ pub const INPUTS: &[Input] = &[
 ];
 
 /// Tools for the established-tool checks (§16.5): fetched by `build fetch --only s3s-fs,minio,warp`
-/// into `<cache>/tools/bin`. s3s-fs and MinIO are built from source (cargo install / go install),
-/// warp is a pinned release tarball.
+/// into `<cache>/tools/bin`. s3s-fs and MinIO are built from source (cargo install / go install; go
+/// compares the source of this version with Go's checksum database), warp is a pinned release
+/// tarball.
 pub const S3S_FS_VERSION: &str = "0.17.0";
-pub const MINIO_SOURCE: &str = "github.com/minio/minio@latest";
+pub const MINIO_SOURCE: &str = "github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c";
 pub const WARP_URL: &str =
     "https://github.com/minio/warp/releases/download/v1.3.0/warp_Linux_x86_64.tar.gz";
 /// The most a pinned input's download may be (the biggest is the kernel's tarball, 160 MB); the SHA-256 is checked after.
@@ -1983,3 +1984,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ci_gates_tests.rs"]
 mod ci_gates_tests;
+
+#[cfg(test)]
+#[path = "build_sources_test.rs"]
+mod build_sources_test;

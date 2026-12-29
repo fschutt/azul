@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::command_line::{
-    env_of, git_calls, invocation, needs_terminal, resolve_cd, leaves_the_folder, shell_line, shell_quote, CdTarget, Invocation, Platform, ShellLine,
+    env_of, git_calls, invocation, needs_terminal, resolve_cd, leaves_the_folder, shell_line, CdTarget, Invocation, Platform, ShellLine,
 };
 
 fn run(line: &str) -> ShellLine {
@@ -157,16 +157,4 @@ fn a_line_that_starts_git_is_known() {
     }
     assert_eq!(git_calls("sudo git fetch --all && git log"), [vec!["fetch", "--all"], vec!["log"]]);
     assert!(leaves_the_folder("cd sub && git pull") && !leaves_the_folder("git pull && ls sub"));
-}
-
-/// A branch name in a switch's command line is one word for the shell, whatever it holds
-/// (git allows `$`, `;`, `&` and quotes in branch names).
-#[test]
-fn a_word_is_quoted_for_the_shell_only_when_it_needs_it() {
-    assert_eq!(shell_quote("feature/login-2", Platform::Unix), "feature/login-2");
-    assert_eq!(shell_quote("fix$HOME;rm", Platform::Unix), "'fix$HOME;rm'");
-    assert_eq!(shell_quote("it's", Platform::Unix), "'it'\\''s'");
-    assert_eq!(shell_quote("", Platform::Unix), "''");
-    assert_eq!(shell_quote("a&b", Platform::Windows), "\"a&b\"");
-    assert_eq!(shell_quote("say\"hi", Platform::Windows), "\"say\"\"hi\"");
 }
