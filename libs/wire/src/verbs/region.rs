@@ -6,7 +6,8 @@
 use azlin_content::PackName;
 use azlin_contract::native::Verb;
 use azlin_regbase::{
-    AccountId, Domain, LeaderTime, LogIndex, MetaGroupEpoch, MetaGroupId, RegionId, SpaceId,
+    AccountId, DeviceId, Domain, LeaderTime, LogIndex, MetaGroupEpoch, MetaGroupId, RegionId,
+    SpaceId,
 };
 
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
     limits::REPLICAS_MOST,
     question::{Answer, Ask},
     values::{Behind, HeadBytes, List, ObjectLength, Segment, Signatures},
-    verbs::space::{Expected, Newest, OrderedBy},
+    verbs::space::{Expected, Newest},
 };
 
 // ---- replicate_stream ----
@@ -149,6 +150,16 @@ impl Ask for ReplicaStatus {
 impl Answer for ReplicaStatusAnswer {}
 
 // ---- space_promote ----
+
+choice! {
+    /// Who signs that a copy becomes the home.
+    #[derive(Copy)]
+    OrderedBy {
+        /// An admin of the account, with this device.
+        1 Admin { device: DeviceId },
+        2 Operator,
+    }
+}
 
 /// What is signed in front of the bytes of a [`PromoteOrder`].
 pub const PROMOTE_ORDER_V1: Domain = Domain::new("azlin-promote-order-v1");
