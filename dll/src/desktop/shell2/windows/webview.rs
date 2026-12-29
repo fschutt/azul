@@ -3,8 +3,10 @@
 //! Loads `webview2\WebView2Loader.dll`, which the app ships, at the first web view
 //! (requires the Evergreen `WebView2` runtime on Windows 10; preinstalled on Windows 11).
 //!
-//! - [`WebView2Views`] manages per-process/store environments under `%TEMP%` (ephemeral) or
-//!   `%LOCALAPPDATA%` (persistent), plus a `STATIC` clip child window and scaled controller per view.
+//! - [`WebView2Views`] manages the process's one environment, whose data is under `%LOCALAPPDATA%`,
+//!   plus a `STATIC` clip child window and scaled controller per view.
+//! - An ephemeral view is an `InPrivate` one: its cookies and sign-ins are in memory only, shared by
+//!   the ephemeral views that are open, and gone when the last of them is closed.
 //! - COM interfaces are invoked by vtable slot (`slots`), with callbacks routed through [`Handler`].
 //! - `NavigationStarting` dispatches synchronously inside its UI-thread handler so app vetoes
 //!   and `file://` rules cancel immediately; other events queue via `HWND` lookup.
@@ -55,9 +57,13 @@ const WEB_ERROR_OPERATION_CANCELED: i32 = 14;
 
 /// Vtable slots (`WebView2.h` order; 0-2 are `IUnknown`'s).
 mod slots {
+    pub const QUERY_INTERFACE: usize = 0;
     pub const ADD_REF: usize = 1;
     pub const RELEASE: usize = 2;
     pub const ENVIRONMENT_CREATE_CONTROLLER: usize = 3;
+    pub const ENVIRONMENT_10_CREATE_CONTROLLER_OPTIONS: usize = 20;
+    pub const ENVIRONMENT_10_CREATE_CONTROLLER_WITH_OPTIONS: usize = 21;
+    pub const CONTROLLER_OPTIONS_PUT_IS_IN_PRIVATE_MODE_ENABLED: usize = 6;
     pub const CONTROLLER_PUT_IS_VISIBLE: usize = 4;
     pub const CONTROLLER_PUT_BOUNDS: usize = 6;
     pub const CONTROLLER_PUT_ZOOM_FACTOR: usize = 8;
@@ -88,7 +94,7 @@ mod slots {
 /// A COM interface id.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Guid {
+pub(super) struct Guid {
     data1: u32,
     data2: u16,
     data3: u16,
@@ -105,6 +111,13 @@ const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
 }
 
 const IID_IUNKNOWN: Guid = guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+/// `ICoreWebView2Environment10`, the first one with options for a controller.
+pub(super) const IID_ENVIRONMENT_10: Guid = guid(
+    0xEE0E_B9DF,
+    0x6F12,
+    0x46CE,
+    [0xB5, 0x3F, 0x3F, 0x47, 0xB9, 0xC9, 0x28, 0xE0],
+);
 const IID_ENVIRONMENT_COMPLETED: Guid = guid(
     0x8B4F_98CE,
     0xDB0D,
@@ -241,21 +254,11 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
-/// The user-data folder of a store: the app's own under
-/// `local_app_data` for a persistent one, the process's own under `temp`
-/// for an ephemeral one (gone with the temp directory's cleanup).
+/// The folder `WebView2` keeps the data of this app's web views in, the app's
+/// own under `local_app_data`. What an ephemeral view stores is not in it.
 #[must_use]
-pub fn user_data_folder(
-    storage: WebViewStorage,
-    local_app_data: &str,
-    temp: &str,
-    app: &str,
-    pid: u32,
-) -> String {
-    match storage {
-        WebViewStorage::Persistent => format!(r"{local_app_data}\{app}\WebView2"),
-        WebViewStorage::Ephemeral => format!(r"{temp}\azul-webview-{app}-{pid}"),
-    }
+pub fn user_data_folder(local_app_data: &str, app: &str) -> String {
+    format!(r"{local_app_data}\{app}\WebView2")
 }
 
 /// The text of a `COREWEBVIEW2_WEB_ERROR_STATUS`.
@@ -296,8 +299,8 @@ struct Ole32 {
 thread_local! {
     static LOADER: OnceCell<Result<&'static Loader, WebView2>> = const { OnceCell::new() };
     static OLE32: OnceCell<Option<&'static Ole32>> = const { OnceCell::new() };
-    /// One environment per store, on the UI thread.
-    static ENVIRONMENTS: RefCell<[Option<Environment>; 2]> = const { RefCell::new([None, None]) };
+    /// The process's environment, on the UI thread.
+    static ENVIRONMENT: RefCell<Option<Environment>> = const { RefCell::new(None) };
 }
 
 fn ole32() -> Option<&'static Ole32> {
@@ -390,6 +393,10 @@ type GetI32 = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
 type GetString = unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HRESULT;
 type GetObject = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
 type WithString = unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT;
+type CreateController = unsafe extern "system" fn(*mut c_void, HWND, *mut c_void) -> HRESULT;
+type CreateControllerWithOptions =
+    unsafe extern "system" fn(*mut c_void, HWND, *mut c_void, *mut c_void) -> HRESULT;
+type QueryObject = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
 type AddHandler = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut i64) -> HRESULT;
 type ComRefCountFn = unsafe extern "system" fn(*mut c_void) -> u32;
 type QueryInterface =
@@ -425,7 +432,7 @@ unsafe fn get_string(this: *mut c_void, index: usize) -> String {
 /// What a [`Handler`] is for.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
-    Environment(WebViewStorage),
+    Environment,
     Controller,
     NavigationStarting,
     NavigationCompleted,
@@ -484,7 +491,7 @@ impl Handler {
         let completed = core::ptr::from_ref(&COMPLETED_VTBL).cast::<c_void>();
         let event = core::ptr::from_ref(&EVENT_VTBL).cast::<c_void>();
         let (vtbl, iid) = match kind {
-            Kind::Environment(_) => (completed, IID_ENVIRONMENT_COMPLETED),
+            Kind::Environment => (completed, IID_ENVIRONMENT_COMPLETED),
             Kind::Controller => (completed, IID_CONTROLLER_COMPLETED),
             Kind::NavigationStarting => (event, IID_NAVIGATION_STARTING),
             Kind::NavigationCompleted => (event, IID_NAVIGATION_COMPLETED),
@@ -555,7 +562,7 @@ unsafe extern "system" fn handler_invoke_completed(
     };
     unsafe {
         match kind {
-            Kind::Environment(storage) => environment_created(storage, result, object),
+            Kind::Environment => environment_created(result, object),
             Kind::Controller => controller_created(window, id, result, object),
             _ => {}
         }
@@ -586,7 +593,7 @@ unsafe extern "system" fn handler_invoke_event(
                     reason: AzString::from("the page's browser process ended"),
                 }),
             ),
-            Kind::Environment(_) | Kind::Controller => {}
+            Kind::Environment | Kind::Controller => {}
         }
     }
     S_OK
@@ -594,68 +601,64 @@ unsafe extern "system" fn handler_invoke_event(
 
 // Environment and controller setup
 
-/// One store's environment, on the UI thread.
+/// A view that asks for its controller.
+#[derive(Clone, Copy)]
+pub(super) struct WantedView {
+    pub(super) storage: WebViewStorage,
+    pub(super) window: HWND,
+    pub(super) id: WebViewId,
+    /// Its clip window.
+    pub(super) container: HWND,
+}
+
+/// The environment, on the UI thread.
 enum Environment {
-    /// Being created: the views waiting for it - (window, view, clip window).
-    Creating(Vec<(HWND, WebViewId, HWND)>),
+    /// Being created: the views waiting for it.
+    Creating(Vec<WantedView>),
     Ready(*mut c_void),
     Failed(String),
 }
 
-const fn store_index(storage: WebViewStorage) -> usize {
-    match storage {
-        WebViewStorage::Ephemeral => 0,
-        WebViewStorage::Persistent => 1,
-    }
-}
-
-/// Ask for a controller for view `id` of `window` on its clip window
-/// `container`, in `storage`'s environment - made first if it is not.
-/// `Err`: it will never come (the caller tells the view's app).
-fn request_controller(
-    storage: WebViewStorage,
-    window: HWND,
-    id: WebViewId,
-    container: HWND,
-) -> Result<(), String> {
+/// Ask for a controller for `view` in the environment - made first if it is
+/// not. `Err`: it will never come (the caller tells the view's app).
+fn request_controller(view: WantedView) -> Result<(), String> {
     enum Next {
         Create(*mut c_void),
         StartEnvironment,
         Wait,
         Fail(String),
     }
-    let index = store_index(storage);
-    let next = ENVIRONMENTS.with(|envs| {
-        let mut envs = envs.borrow_mut();
-        match &mut envs[index] {
+    let next = ENVIRONMENT.with(|cell| {
+        let mut environment = cell.borrow_mut();
+        match &mut *environment {
             Some(Environment::Ready(env)) => Next::Create(*env),
             Some(Environment::Creating(waiting)) => {
-                waiting.push((window, id, container));
+                waiting.push(view);
                 Next::Wait
             }
             Some(Environment::Failed(reason)) => Next::Fail(reason.clone()),
             None => {
-                envs[index] = Some(Environment::Creating(vec![(window, id, container)]));
+                *environment = Some(Environment::Creating(vec![view]));
                 Next::StartEnvironment
             }
         }
     });
     match next {
-        Next::Create(env) => unsafe { create_controller(env, window, id, container) },
+        Next::Create(env) => unsafe { create_controller(env, view) },
         Next::Wait => Ok(()),
         Next::Fail(reason) => Err(reason),
-        Next::StartEnvironment => start_environment(storage).inspect_err(|reason| {
+        Next::StartEnvironment => start_environment().inspect_err(|reason| {
             // Only this view waited for it.
-            ENVIRONMENTS.with(|envs| {
-                envs.borrow_mut()[index] = Some(Environment::Failed(reason.clone()));
+            ENVIRONMENT.with(|cell| {
+                *cell.borrow_mut() = Some(Environment::Failed(reason.clone()));
             });
         }),
     }
 }
 
-/// `CreateCoreWebView2EnvironmentWithOptions` for `storage`; the answer
-/// comes to [`environment_created`].
-fn start_environment(storage: WebViewStorage) -> Result<(), String> {
+/// `CreateCoreWebView2EnvironmentWithOptions`; the answer comes to
+/// [`environment_created`].
+fn start_environment() -> Result<(), String> {
     let loader = loader().map_err(|missing| {
         unavailable_reason(&missing).unwrap_or_else(|| String::from("WebView2 did not start"))
     })?;
@@ -669,14 +672,11 @@ fn start_environment(storage: WebViewStorage) -> Result<(), String> {
         .and_then(|exe| exe.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_else(|| String::from("azul-app"));
     let folder = user_data_folder(
-        storage,
         &std::env::var("LOCALAPPDATA").unwrap_or_else(|_| String::from(".")),
-        &std::env::var("TEMP").unwrap_or_else(|_| String::from(".")),
         &app,
-        std::process::id(),
     );
     let folder = wide(&folder);
-    let handler = Handler::create(Kind::Environment(storage), ptr::null_mut(), WebViewId(0));
+    let handler = Handler::create(Kind::Environment, ptr::null_mut(), WebViewId(0));
     let hr = unsafe {
         let hr = (loader.create_environment)(
             ptr::null(),
@@ -693,64 +693,108 @@ fn start_environment(storage: WebViewStorage) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn environment_created(storage: WebViewStorage, result: HRESULT, env: *mut c_void) {
+unsafe fn environment_created(result: HRESULT, env: *mut c_void) {
     if result < 0 || env.is_null() {
-        environment_created_with(
-            storage,
-            Err(format!("WebView2 did not start (error {result:#x})")),
-        );
+        environment_created_with(Err(format!("WebView2 did not start (error {result:#x})")));
     } else {
         unsafe { add_ref(env) };
-        environment_created_with(storage, Ok(env));
+        environment_created_with(Ok(env));
     }
 }
 
-/// The environment of `storage` is there (or will never be): the views
-/// waiting for it get their controllers (or their failure).
-fn environment_created_with(storage: WebViewStorage, env: Result<*mut c_void, String>) {
-    let index = store_index(storage);
-    let waiting = ENVIRONMENTS.with(|envs| {
-        let mut envs = envs.borrow_mut();
-        let waiting = match envs[index].take() {
+/// The environment is there (or will never be): the views waiting for it
+/// get their controllers (or their failure).
+fn environment_created_with(env: Result<*mut c_void, String>) {
+    let waiting = ENVIRONMENT.with(|cell| {
+        let mut environment = cell.borrow_mut();
+        let waiting = match environment.take() {
             Some(Environment::Creating(waiting)) => waiting,
             _ => Vec::new(),
         };
-        envs[index] = Some(match &env {
+        *environment = Some(match &env {
             Ok(env) => Environment::Ready(*env),
             Err(reason) => Environment::Failed(reason.clone()),
         });
         waiting
     });
-    for (window, id, container) in waiting {
+    for view in waiting {
         let made = match &env {
-            Ok(env) => unsafe { create_controller(*env, window, id, container) },
+            Ok(env) => unsafe { create_controller(*env, view) },
             Err(reason) => Err(reason.clone()),
         };
         if let Err(reason) = made {
-            fail_view(window, id, &reason);
+            fail_view(view.window, view.id, &reason);
         }
     }
 }
 
-/// `CreateCoreWebView2Controller` on the clip window; the answer comes to
+/// Makes the controller of `view` on its clip window; the answer comes to
 /// [`controller_created`].
-unsafe fn create_controller(
-    env: *mut c_void,
-    window: HWND,
-    id: WebViewId,
-    container: HWND,
-) -> Result<(), String> {
-    let handler = Handler::create(Kind::Controller, window, id);
+pub(super) unsafe fn create_controller(env: *mut c_void, view: WantedView) -> Result<(), String> {
+    let handler = Handler::create(Kind::Controller, view.window, view.id);
     unsafe {
-        let create: unsafe extern "system" fn(*mut c_void, HWND, *mut c_void) -> HRESULT =
-            slot(env, slots::ENVIRONMENT_CREATE_CONTROLLER);
-        let hr = create(env, container, handler);
+        let made = match view.storage {
+            WebViewStorage::Persistent => {
+                let create: CreateController = slot(env, slots::ENVIRONMENT_CREATE_CONTROLLER);
+                no_view(create(env, view.container, handler))
+            }
+            WebViewStorage::Ephemeral => create_in_private(env, view.container, handler),
+        };
         release(handler);
-        if hr < 0 {
-            return Err(format!("WebView2 made no view (error {hr:#x})"));
-        }
+        made
+    }
+}
+
+/// The words for an `HRESULT` that made no view.
+fn no_view(hr: HRESULT) -> Result<(), String> {
+    if hr < 0 {
+        return Err(format!("WebView2 made no view (error {hr:#x})"));
     }
     Ok(())
+}
+
+/// A controller in `WebView2`'s `InPrivate` mode: its cookies, sign-ins and
+/// storage never reach the disk.
+///
+/// A runtime from before 2022 has no such mode. It gets no view: one that
+/// keeps what the app wants forgotten would look the same.
+unsafe fn create_in_private(
+    env: *mut c_void,
+    container: HWND,
+    handler: *mut c_void,
+) -> Result<(), String> {
+    unsafe {
+        let mut env_10: *mut c_void = ptr::null_mut();
+        let query: QueryObject = slot(env, slots::QUERY_INTERFACE);
+        if query(env, &IID_ENVIRONMENT_10, &mut env_10) < 0 || env_10.is_null() {
+            return Err(String::from(
+                "This web view keeps nothing on the disk, and the installed Microsoft Edge \
+                 WebView2 Runtime is too old for that: Microsoft's Evergreen installer renews it.",
+            ));
+        }
+        let mut options: *mut c_void = ptr::null_mut();
+        let create_options: GetObject =
+            slot(env_10, slots::ENVIRONMENT_10_CREATE_CONTROLLER_OPTIONS);
+        let mut hr = create_options(env_10, &mut options);
+        if hr >= 0 && options.is_null() {
+            hr = E_POINTER;
+        }
+        if hr >= 0 {
+            let put_in_private: WithBool = slot(
+                options,
+                slots::CONTROLLER_OPTIONS_PUT_IS_IN_PRIVATE_MODE_ENABLED,
+            );
+            hr = put_in_private(options, 1);
+        }
+        if hr >= 0 {
+            let create: CreateControllerWithOptions =
+                slot(env_10, slots::ENVIRONMENT_10_CREATE_CONTROLLER_WITH_OPTIONS);
+            hr = create(env_10, container, options, handler);
+        }
+        release(options);
+        release(env_10);
+        no_view(hr)
+    }
 }
 
 /// View `id`'s controller is there (from the message dispatch: no borrow
@@ -1216,8 +1260,14 @@ impl WebViewBackend for WebView2Views {
             },
         );
         let window = self.window;
-        let requested =
-            self.guarded(|_| request_controller(config.storage, window, id, container));
+        let requested = self.guarded(|_| {
+            request_controller(WantedView {
+                storage: config.storage,
+                window,
+                id,
+                container,
+            })
+        });
         if let Err(reason) = requested {
             if let Some(view) = self.views.remove(&id) {
                 view.tear_down();
