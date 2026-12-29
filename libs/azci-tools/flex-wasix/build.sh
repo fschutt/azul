@@ -6,10 +6,11 @@
 # In the engine flex runs /usr/bin/m4 (the row m4 next to it). Ticket FLEXWASM4 built the same way; its output on PostgreSQL 18.7
 # scan.l equals native flex 2.6.4.
 set -euo pipefail
-command -v m4 >/dev/null || { echo "flex-wasix: configure needs a host m4" >&2; exit 2; }
-build_cc="$(command -v gcc || command -v cc)" || { echo "flex-wasix: no host C compiler for stage1flex" >&2; exit 2; }
-bison_dir="$(ls -d ../bison-*/ | head -n 1)"
-cp "${bison_dir}build-aux/config.sub" build-aux/config.sub
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe flex-wasix
+needs wasixcc make m4
+build_cc="$(command -v gcc || command -v cc)" || stop "this computer lacks a C compiler, for stage1flex"
+bison_dir="$(folder bison-)"
+cp "$bison_dir/build-aux/config.sub" build-aux/config.sub
 chmod +x build-aux/config.sub
 export WASIXCC_WASM_EXCEPTIONS=no
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
@@ -17,9 +18,9 @@ export WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 # The program carries the place of m4 that configure was given: the one of the guest, never the one of the machine that builds. While it is built make
 # is told the m4 of this machine (on its command line: it hands on its own value of a variable of the environment).
-CC_FOR_BUILD="$build_cc" CC=wasixcc AR=wasixar RANLIB=wasixranlib M4=/usr/bin/m4 ./configure --host=wasm32-wasmer-wasi \
-  --build="$(build-aux/config.guess)" --prefix=/flex --disable-nls --disable-shared ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes
-make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" M4="$(command -v m4)"
-make install DESTDIR="$PWD/_dest" # the installed program, not a libtool wrapper: the row's "binary" is _dest/flex/bin/flex
-grep -aq "/usr/bin/m4" _dest/flex/bin/flex || { echo "flex-wasix: bin/flex looks for m4 in another place than the guest has it" >&2; exit 1; }
-grep -q 'a   s   m' <<< "$(head -c 4 _dest/flex/bin/flex | od -An -c)" || { echo "flex-wasix: bin/flex is not a wasm module" >&2; exit 1; }
+CC_FOR_BUILD="$build_cc" CC=wasixcc AR=wasixar RANLIB=wasixranlib M4=/usr/bin/m4 run configure ./configure "${HOST[@]}" \
+  --prefix=/flex --disable-nls --disable-shared ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes
+run make make -j"$J" M4="$(command -v m4)"
+run install make install DESTDIR="$PWD/_dest" # the installed program, not a libtool wrapper: the row's "binary" is _dest/flex/bin/flex
+grep -aq "/usr/bin/m4" _dest/flex/bin/flex || stop "bin/flex looks for m4 in another place than the guest has it"
+is_wasm _dest/flex/bin/flex || stop "bin/flex is no WebAssembly file"

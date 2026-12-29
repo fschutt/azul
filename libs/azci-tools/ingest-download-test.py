@@ -14,7 +14,7 @@ work.mkdir(parents=True, exist_ok=True)
 assert not any(work.iterdir()), "the work folder is not empty"
 tools_dir = work / "repo" / "libs" / "azci-tools"
 tools_dir.mkdir(parents=True)
-for name in ("ingest.sh", "pins.sh", "engine_pin.py"):
+for name in ("ingest.sh", "pins.sh", "fetch.sh", "engine_pin.py"):
     shutil.copy(HERE / name, tools_dir / name)
 fake = work / "fake" / "wasmer"
 fake.parent.mkdir()

@@ -42,7 +42,8 @@ exec 9> "$WORK/lock"; flock -n 9 || die "another build runs in $WORK"
 
 checked() { # FILE SHA URL
   [ -f "$1" ] && echo "$2  $1" | sha256sum -c --quiet - 2> /dev/null && return 0
-  curl -fsSL --proto '=https' --retry 3 -o "$1.part" "$3"
+  # this script goes to everyone with the source, so it has the limits of fetch.sh here: an end after a minute without data, and after an hour
+  curl -fsSL --proto '=https' --connect-timeout 30 --speed-limit 1000 --speed-time 60 --max-time 3600 --retry 3 -o "$1.part" "$3" < /dev/null || die "$3 did not come"
   echo "$2  $1.part" | sha256sum -c --quiet - || die "$3 is not the pinned file"
   mv "$1.part" "$1"
 }
@@ -50,6 +51,7 @@ checked "$WORK/tools/zig.tar.xz" "$ZIG_SHA" "https://ziglang.org/download/$ZIG/z
 [ -x "$WORK/tools/zig-$HOST-linux-$ZIG/zig" ] || tar -xJf "$WORK/tools/zig.tar.xz" -C "$WORK/tools"
 export PATH="$WORK/tools/bin:$WORK/tools/zig-$HOST-linux-$ZIG:$PATH"
 export CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS # flags of this computer would make another program
 if [ ! -x "$WORK/tools/bin/cargo-zigbuild" ]; then
   checked "$WORK/tools/zigbuild.crate" "$ZIGBUILD_SHA" "https://static.crates.io/crates/cargo-zigbuild/cargo-zigbuild-$ZIGBUILD.crate"
   mkdir -p "$WORK/tools/zigbuild-src" && tar -xzf "$WORK/tools/zigbuild.crate" -C "$WORK/tools/zigbuild-src"

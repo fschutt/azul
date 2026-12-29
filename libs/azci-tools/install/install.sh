@@ -15,7 +15,7 @@
   # finish runs when the script ends, whatever the reason (the last line, a failed check, Ctrl-C). It stops the program that still
   # runs, with every process that it started, and removes the temporary folder with the downloads.
   finish() {
-    if [ -n "$CHILD" ]; then kill -9 -- "-$CHILD" 2> /dev/null || true; fi
+    if [ -n "$CHILD" ]; then kill -9 -- "-$CHILD" 2> /dev/null || true; fi # drop: it may have ended just now
     if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf -- "$TMP"; fi
     if [ "$WHOLE" = no ]; then
       echo "azlin install: the download of this script broke off before the install began: run the same line again (exit 3)" >&2
@@ -235,7 +235,7 @@ limited() {
     while kill -0 "$CHILD"; do
       if [ "$SECONDS" -ge "$end" ]; then
         TIMED_OUT=yes
-        kill -9 -- "-$CHILD" || true
+        kill -9 -- "-$CHILD" || true # drop: it may have ended just now
         break
       fi
       # The sleep of some small systems takes whole seconds only.
@@ -249,7 +249,7 @@ limited() {
 # capped BYTES COMMAND... runs a command that can write a file of about that size at most. The system stops it at the limit.
 # ulimit counts in blocks of 512 or 1024 bytes, depending on the bash, so the limit lies between BYTES and twice that.
 capped() {
-  ulimit -f "$(($1 / 512 + 2))" 2> /dev/null || true
+  ulimit -f "$(($1 / 512 + 2))" 2> /dev/null || true # drop: a lower limit that is set already stays
   shift
   exec "$@"
 }
@@ -272,7 +272,7 @@ download() { # download ADDRESS DEST BYTES
       63 | 153) WHY="the file is larger than the $max bytes that it may have" ;;
     esac
   elif command -v wget > /dev/null 2>&1; then
-    case "$(wget --help 2>&1 || true)" in
+    case "$(wget --help 2>&1)" in
       *--https-only*) limited 3600 "$out" "$err" capped "$max" wget -nv --https-only --timeout=30 --tries=1 -O "$dest" "$address" || code=$? ;;
       *) limited 3600 "$out" "$err" capped "$max" wget -q -T 30 -O "$dest" "$address" || code=$? ;;
     esac

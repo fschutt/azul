@@ -40,10 +40,10 @@ if [ "${1:-}" != --clean-env ]; then
     [ -z "${!name:-}" ] || kept+=("$name=${!name}")
   done
   # The token of GitHub goes through the file descriptor 3 and not through the environment, where every program of the build could read it.
-  exec env -i "${kept[@]}" LC_ALL=C TZ=UTC "$BASH" "$HERE/ingest.sh" --clean-env "$@" 3<<< "${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  exec env -i "${kept[@]}" LC_ALL=C TZ=UTC GIT_TERMINAL_PROMPT=0 "$BASH" "$HERE/ingest.sh" --clean-env "$@" 3<<< "${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 fi
 shift
-IFS= read -r TOKEN <&3 || true
+IFS= read -r TOKEN <&3 || true # drop: read ends with 1 at the end of the input, and the token is read all the same
 exec 3<&-
 umask 022
 OUT="${AZCI_OUT:-$REPO/azci-out}"
@@ -99,7 +99,9 @@ fi
 
 if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@" || needs go "$@" || needs go_toolchain "$@"; then
   export AZCI_WORK="${AZCI_WORK:-/work}"
-  [ -w "$AZCI_WORK" ] || { sudo mkdir -p "$AZCI_WORK" && sudo chown "$(id -u)" "$AZCI_WORK"; }
+  # only root may make a folder at the top; sudo that asks for a password is not used, because this run may have no person beside it
+  [ -w "$AZCI_WORK" ] || mkdir -p "$AZCI_WORK" 2> /dev/null || { sudo -n mkdir -p "$AZCI_WORK" && sudo -n chown "$(id -u)" "$AZCI_WORK"; } \
+    || { echo "ingest: $AZCI_WORK cannot be made. As root: install -d -o $(id -un) $AZCI_WORK. Or name another folder: AZCI_WORK=$HOME/azci-work" >&2; exit 2; }
 fi
 
 # A Rust crate needs cargo-wasix and its toolchain. So does a Rust program for WASIX, which
@@ -136,8 +138,7 @@ if needs wasix_program "$@"; then
   { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || { echo "ld.lld or wasm-ld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }
   { ld.lld --version || wasm-ld --version; } 2>/dev/null | head -n 1
   mkdir -p "$OUT/wasix-toolchain"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasix-toolchain.tar.gz" "$(azci_pin wasix_build url)"
-  azci_check_sha "$(azci_pin wasix_build sha256)" "$OUT/wasix-toolchain.tar.gz"
+  fetch_pin wasix_build "$OUT/wasix-toolchain.tar.gz"
   tar -xzf "$OUT/wasix-toolchain.tar.gz" -C "$OUT/wasix-toolchain"
   find "$OUT/wasix-toolchain" -type f -path '*/bin/*' -exec chmod u+rx {} + # the archive keeps no execute bit: rustc, rustdoc and rust-lld need it
   AZCI_WASIX_RUSTC="$(find "$OUT/wasix-toolchain" -type f -path '*/bin/rustc' | head -n 1)"
@@ -153,8 +154,7 @@ if needs go "$@" || needs go_toolchain "$@"; then
   azci_has_pin go_build || { echo "no Go is pinned for this machine ($(uname -sm)): the tools that are written in Go cannot be built here" >&2; exit 2; }
   rm -rf "${OUT:?}/go"
   mkdir -p "$OUT/go"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/go.tar.gz" "$(azci_pin go_build url)"
-  azci_check_sha "$(azci_pin go_build sha256)" "$OUT/go.tar.gz"
+  fetch_pin go_build "$OUT/go.tar.gz"
   tar -xzf "$OUT/go.tar.gz" -C "$OUT/go"
 fi
 
@@ -169,8 +169,7 @@ if [ "$need_cc" != 0 ]; then
     exit 2
   fi
   mkdir -p "$OUT/wasixcc/dl" "$OUT/wasixcc/bin"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasixcc/wasixcc.tar.gz" "$(azci_pin wasixcc url)"
-  azci_check_sha "$(azci_pin wasixcc sha256)" "$OUT/wasixcc/wasixcc.tar.gz"
+  fetch_pin wasixcc "$OUT/wasixcc/wasixcc.tar.gz"
   tar -xzf "$OUT/wasixcc/wasixcc.tar.gz" -C "$OUT/wasixcc/dl"
   "$(find "$OUT/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$OUT/wasixcc/bin"
   PATH="$OUT/wasixcc/bin:$PATH"

@@ -16,7 +16,7 @@ assert not any(work.iterdir()), "the work folder is not empty"
 repo = work / "repo"
 tools_dir = repo / "libs" / "azci-tools"
 tools_dir.mkdir(parents=True)
-for name in ("ingest.sh", "pins.sh", "engine_pin.py", "upload.py"):
+for name in ("ingest.sh", "pins.sh", "fetch.sh", "engine_pin.py", "upload.py"):
     shutil.copy(HERE / name, tools_dir / name)
 
 

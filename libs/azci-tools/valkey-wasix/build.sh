@@ -11,6 +11,8 @@
 # The same bytes from any build folder: no debug info, __FILE__ relative to the source, SOURCE_DATE_EPOCH for the build id of
 # mkreleasehdr.sh, and no git repository above the source (its sha and dirty count are 00000000 and 0).
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe valkey-wasix
+needs wasixcc make
 export WASIXCC_WASM_EXCEPTIONS=no
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1764633600}"
 ROOT="$PWD"
@@ -26,7 +28,7 @@ case "\$src" in *engine_lua.c) ;; *) a+=("-DVALKEYMODULE_API=extern");; esac
 exec wasixcc "\${a[@]}"
 WRAP
 chmod +x "$T/wcc"
-make -j"${AZCI_JOBS:-2}" CC="$T/wcc" AR=wasixar RANLIB=wasixranlib OPTIMIZATION=-O2 DEBUG= MALLOC=libc BUILD_TLS=no USE_SYSTEMD=no \
+run make make -j"$J" CC="$T/wcc" AR=wasixar RANLIB=wasixranlib OPTIMIZATION=-O2 DEBUG= MALLOC=libc BUILD_TLS=no USE_SYSTEMD=no \
   CFLAGS="-pthread -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN" LDFLAGS="-pthread" valkey-server
-grep -q 'a   s   m' <<< "$(head -c 4 src/valkey-server | od -An -c)" || { echo "valkey-wasix: src/valkey-server is not a wasm module" >&2; exit 1; }
+is_wasm src/valkey-server || stop "src/valkey-server is no WebAssembly file"
 echo "valkey-wasix/build.sh: output $ROOT/src/valkey-server"

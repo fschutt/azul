@@ -43,7 +43,7 @@ check() {
   if "$@" > /dev/null 2>&1; then ok "$name"; else bad "$name"; fi
 }
 cleanup() {
-  if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2> /dev/null || true; fi
+  if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2> /dev/null || true; fi # drop: the server may have ended by itself
 }
 trap cleanup EXIT
 
@@ -362,7 +362,7 @@ done
 check "no install was left behind" not_installed
 
 section "install.ps1"
-PWSH="${NETWORK_TEST_PWSH:-$(command -v pwsh || true)}"
+PWSH="${NETWORK_TEST_PWSH:-$(command -v pwsh || true)}" # drop: without it the part for PowerShell is counted as left out
 if [ -z "$PWSH" ]; then
   skip "pwsh is not on this machine"
 else

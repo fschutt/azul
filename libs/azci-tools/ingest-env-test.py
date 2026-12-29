@@ -11,7 +11,7 @@ work.mkdir(parents=True, exist_ok=True)
 assert not any(work.iterdir()), "the work folder is not empty"
 tools_dir = work / "repo" / "libs" / "azci-tools"
 tools_dir.mkdir(parents=True)
-for name in ("ingest.sh", "pins.sh", "engine_pin.py", "upload.py"):
+for name in ("ingest.sh", "pins.sh", "fetch.sh", "engine_pin.py", "upload.py"):
     shutil.copy(HERE / name, tools_dir / name)
 
 
@@ -60,7 +60,7 @@ def ingest(name, rows, **more):
 
 
 # 0. a variable that ingest.sh or its helpers read from the person who starts it is in the list KEPT, or the switch would do nothing
-texts = [(HERE / name).read_text() for name in ("ingest.sh", "pins.sh", "pin_wasixcc.sh", "engine_pin.py")]
+texts = [(HERE / name).read_text() for name in ("ingest.sh", "pins.sh", "fetch.sh", "pin_wasixcc.sh", "engine_pin.py")]
 kept = set(re.search(r'^KEPT="([^"]*)"', texts[0], re.M).group(1).split())
 code = "\n".join(re.sub(r"(^|\s)#.*", "", line) for text in texts for line in text.splitlines())
 read = set(re.findall(r"\$\{(AZCI_[A-Z0-9_]+):[-=?+]", code)) | set(re.findall(r'environ(?:\.get\(|\[)"(AZCI_[A-Z0-9_]+)"', code))
@@ -79,7 +79,7 @@ assert r.returncode == 0, r.stdout + r.stderr
 seen = dict(line.split("=", 1) for line in (out / got["tools"][0]["file"]).read_text().splitlines() if "=" in line)
 assert not set(MACHINE) - {"AZCI_JOBS"} & set(seen), sorted(set(MACHINE) & set(seen))
 assert seen["AZCI_JOBS"] == "3" and seen["LC_ALL"] == "C" and seen["TZ"] == "UTC" and seen["HOME"] == str(work / "home"), seen
-known = {"PATH", "HOME", "TMPDIR", "AZCI_OUT", "AZCI_JOBS", "LC_ALL", "TZ", "PWD", "OLDPWD", "SHLVL", "_", "WASMER", "OUT", "HERE", "REPO", "AZCI_HOST", "CARGO_TARGET_DIR", "AZCI_TOOLS"}
+known = {"PATH", "HOME", "TMPDIR", "AZCI_OUT", "AZCI_JOBS", "LC_ALL", "TZ", "GIT_TERMINAL_PROMPT", "PWD", "OLDPWD", "SHLVL", "_", "WASMER", "OUT", "HERE", "REPO", "AZCI_HOST", "CARGO_TARGET_DIR", "AZCI_TOOLS"}
 assert set(seen) <= known | {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"}, sorted(set(seen) - known)
 if sys.platform == "linux":
     text = (work / "repo" / "target" / "azci-env" / "parents").read_text()
