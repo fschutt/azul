@@ -2,10 +2,10 @@
 //! asks for it at every batch, the sweep at every try and every batch, and a run that was stopped
 //! ends as the stop it is - the CLI's exit code is `CANCELLED`, the lease is given back and the
 //! partial copy is cleaned up to its end. The blocks are S3 stand-ins that answer what the mover
-//! asks (a listing, GET, PUT, DELETE, DeleteObjects) and that can set the run's cancel flag, as the
-//! window's Stop does, when the n-th request of a kind arrives.
+//! asks (a listing, HEAD, GET, PUT, DELETE, DeleteObjects, an upload that is never finished) and that
+//! can set the run's cancel flag, as the window's Stop does, when the n-th request of a kind arrives.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::io::Write;
 use std::path::Path;
@@ -28,6 +28,12 @@ pub(crate) type Hook = Box<dyn FnOnce() + Send>;
 pub(crate) struct S3 {
     /// (bucket, key) to bytes.
     pub(crate) objects: BTreeMap<(String, String), Vec<u8>>,
+    /// The objects that carry the mover's mark.
+    marked: BTreeSet<(String, String)>,
+    /// The buckets that have moved away from here: they take no upload.
+    pub(crate) moved_away: BTreeSet<String>,
+    /// The numbers of the unfinished uploads.
+    pub(crate) uploads: BTreeSet<String>,
     /// Every request, as `METHOD /path?query`.
     pub(crate) log: Vec<String>,
     /// Runs once, before the stand-in answers the `n`-th request whose line starts with the prefix.
@@ -51,11 +57,14 @@ impl S3 {
 }
 
 /// Path-style S3 as far as the mover uses it: a listing (the keys of the bucket in order, at most
-/// `max-keys`), GET, PUT, DELETE and DeleteObjects. Signatures are not checked.
+/// `max-keys`), HEAD, GET, PUT, DELETE, DeleteObjects, and the start, the question for and the end of
+/// an upload without parts. Signatures are not checked.
 async fn serve(s3: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = req.method().as_str().to_string();
     let path = req.uri().path().trim_start_matches('/').to_string();
     let query = req.uri().query().unwrap_or("").to_string();
+    let mark = azlin_proto::raft::MOVED_HEADER;
+    let marked = req.headers().contains_key(mark);
     let body = req.into_body().collect().await.unwrap().to_bytes().to_vec();
     let line = if query.is_empty() {
         format!("{method} /{path}")
@@ -92,7 +101,44 @@ async fn serve(s3: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes
             .body(Full::new(Bytes::from(body)))
             .unwrap()
     };
+    let upload = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("uploadId="))
+        .map(String::from);
     let r = match method.as_str() {
+        "POST" if query.starts_with("uploads") => {
+            if s.moved_away.contains(bucket) {
+                answer(
+                    301,
+                    b"<Error><Code>PermanentRedirect</Code></Error>".to_vec(),
+                )
+            } else {
+                let id = format!("u{}", s.log.len());
+                s.uploads.insert(id.clone());
+                let text = format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>");
+                answer(200, text.into_bytes())
+            }
+        }
+        "GET" if upload.is_some() => {
+            if upload.is_some_and(|id| s.uploads.contains(&id)) {
+                answer(200, b"<ListPartsResult></ListPartsResult>".to_vec())
+            } else {
+                answer(404, b"<Error><Code>NoSuchUpload</Code></Error>".to_vec())
+            }
+        }
+        "DELETE" if upload.is_some() => {
+            s.uploads.retain(|id| Some(id) != upload.as_ref());
+            answer(204, vec![])
+        }
+        "HEAD" if s.objects.contains_key(&at) => {
+            let mut head = answer(200, vec![]);
+            if s.marked.contains(&at) {
+                let value = hyper::header::HeaderValue::from_static("1");
+                head.headers_mut().insert(mark, value);
+            }
+            head
+        }
+        "HEAD" => answer(404, vec![]),
         "GET" if key.is_empty() && query.contains("list-type=2") => {
             let max: usize = query
                 .split('&')
@@ -120,6 +166,11 @@ async fn serve(s3: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes
             None => answer(404, vec![]),
         },
         "PUT" => {
+            if marked {
+                s.marked.insert(at.clone());
+            } else {
+                s.marked.remove(&at);
+            }
             s.objects.insert(at, body);
             answer(200, vec![])
         }
@@ -153,6 +204,11 @@ async fn serve(s3: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes
 /// A stand-in on a port of the current runtime: its URL and what it holds and saw.
 pub(crate) async fn stand_in() -> (String, Shared) {
     let s3: Shared = Arc::new(Mutex::new(S3::default()));
+    (address_of(&s3).await, s3)
+}
+
+/// One more address of the stand-in `s3`, as a cluster has one for each of its servers.
+pub(crate) async fn address_of(s3: &Shared) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = s3.clone();
@@ -170,7 +226,47 @@ pub(crate) async fn stand_in() -> (String, Shared) {
             });
         }
     });
-    (format!("http://{addr}"), s3)
+    format!("http://{addr}")
+}
+
+/// A server in slot 0 of `block`, reached at `url`, that is alive and reads what a bucket move
+/// writes. Its number.
+pub(crate) async fn a_server(
+    ctl: &Ctl,
+    (block, key): &(Signed<Block>, azlin_proto::keys::BoxKey),
+    name: &str,
+    url: &str,
+) -> i64 {
+    let (node, _) = ctl
+        .node_add(
+            block,
+            key,
+            0,
+            name,
+            &format!("{name}.test:7000"),
+            url,
+            None,
+            None,
+            Some("a token".into()),
+            Ports::default(),
+            Vec::new(),
+            None,
+            Dev::default(),
+        )
+        .await
+        .unwrap();
+    let now = azlin_proto::control::DB_NOW_SQL;
+    ctl.client
+        .execute(
+            &format!(
+                "insert into node_status (node_id, ready, raft_protocol, received_at, reported_at) \
+                 values (?, 1, ?, {now}, {now})"
+            ),
+            args![node.id, azlin_proto::raft::MOVE_PROTOCOL],
+        )
+        .await
+        .unwrap();
+    node.id
 }
 
 /// `n` objects of one byte, `k000`..., in `bucket`.
@@ -623,9 +719,11 @@ fn x_delta_struct_kit_4_a_stopped_bucket_move_exits_with_the_stop_cleans_up_and_
         let (_run, _entered) = ctx::begin(setup);
         let ctl = Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, "trial");
         ctl.apply_schema().await.unwrap();
-        let (first, _) = ctl.block_create("b1", &b1, 2, 1, "local").await.unwrap();
-        ctl.block_create("b2", &b2, 2, 1, "local").await.unwrap();
-        ctl.bucket_create("d-x", &first, ByteSize::gib(1), false, Days::new(14))
+        let first = ctl.block_create("b1", &b1, 2, 1, "local").await.unwrap();
+        let second = ctl.block_create("b2", &b2, 2, 1, "local").await.unwrap();
+        a_server(&ctl, &first, "n1", &b1).await;
+        a_server(&ctl, &second, "n2", &b2).await;
+        ctl.bucket_create("d-x", &first.0, ByteSize::gib(1), false, Days::new(14))
             .await
             .unwrap();
         (format!("libsql://{addr}?tls=0"), on_b1, on_b2)

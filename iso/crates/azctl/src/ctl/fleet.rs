@@ -3101,10 +3101,6 @@ pub enum MoveStep {
     /// Gone from the source: deleted on the destination (before the switch only the mover
     /// writes there).
     Delete,
-    /// The destination holds the same bytes (a resumed move, a bucket moving back onto its old
-    /// copy): kept when it is a mover's copy (HEAD: its mark), else copied again, so every
-    /// object there at the switch is one (OD21).
-    Mark,
     /// After the switch, a late write of the source over the destination's object: only while
     /// that is the mover's copy, which the destination checks in the write's own entry
     /// (PutIfMoved, [`azlin_proto::raft::IF_MOVED_HEADER`]).
@@ -3129,7 +3125,8 @@ pub fn moved_mark(knob: &str) -> (String, String) {
 /// What a copy pass does with one key (RC4): `src` / `dst` = the key in each block's listing,
 /// `since` = the source's time when the previous pass began (`None` on the first pass). Before the
 /// switch only the mover writes to the destination, so it follows the source: a key the source
-/// lost is deleted there, and the same bytes already there are checked for the mover's mark.
+/// lost is deleted there. The first pass copies every key, also one that an earlier run left there:
+/// at the switch, this run has read back every object of the destination ([`copy_object`]).
 pub fn move_step(
     src: Option<&Listed>,
     dst: Option<&Listed>,
@@ -3140,10 +3137,8 @@ pub fn move_step(
         (None, Some(_)) => Some(MoveStep::Delete),
         (None, None) => None,
         (Some(s), Some(d)) => match since {
-            Some(t) if s.last_modified >= t => Some(MoveStep::Copy),
-            Some(_) => None,
-            None if s.etag == d.etag => Some(MoveStep::Mark),
-            None => Some(MoveStep::Copy),
+            Some(t) if s.last_modified < t && s.size == d.size => None,
+            Some(_) | None => Some(MoveStep::Copy),
         },
     }
 }
@@ -3342,8 +3337,114 @@ enum Copied {
     Gone,
     /// The destination refused a conditional write: it holds a newer one.
     Conflict,
-    /// The destination already holds the mover's copy of the same bytes.
+}
+
+/// A stretch of a file: its length and its hash.
+#[derive(Debug, PartialEq, Eq)]
+struct Piece {
+    len: ByteSize,
+    hash: blake3::Hash,
+}
+
+impl Piece {
+    fn of(data: &[u8]) -> Piece {
+        Piece {
+            len: ByteSize::of_len(data.len()),
+            hash: blake3::hash(data),
+        }
+    }
+}
+
+/// What the destination holds, read back after a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadBack {
+    /// The bytes that were sent.
     Same,
+    /// Other bytes.
+    Differs,
+    /// No copy of the mover any more: somebody wrote or deleted the key meanwhile.
+    Replaced,
+}
+
+/// Who writes to the destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writers {
+    /// Before the switch: the mover alone.
+    Mover,
+    /// After it: the bucket's own users too.
+    Everyone,
+}
+
+/// Reads the mover's copy of `key` on the destination to its end and compares it with what was sent
+/// there: `sent`, piece by piece in order. Memory: one piece.
+async fn read_back(
+    http: &reqwest::Client,
+    dst: &S3Client,
+    key: &str,
+    sent: &[Piece],
+) -> anyhow::Result<ReadBack> {
+    use super::testing::{header, send};
+    let now = azinit::util::now;
+    let (st, h, _) = send(http, dst.head_object(now(), key)).await?;
+    if st == 404 {
+        return Ok(ReadBack::Replaced);
+    }
+    anyhow::ensure!(st == 200, "{key}: HEAD on the destination answered {st}");
+    if header(&h, &moved_mark("").0).is_none() {
+        return Ok(ReadBack::Replaced);
+    }
+    let version = header(&h, "etag").unwrap_or("").to_string();
+    let mut start = 0u64;
+    for (i, piece) in sent.iter().enumerate() {
+        let next = start.saturating_add(piece.len.get());
+        // the last piece is read to the end of the file, so a copy that is too long is seen
+        let range = match (i, i + 1 == sent.len()) {
+            (0, true) => None,
+            (_, true) => Some((start, None)),
+            (_, false) => Some((start, Some(next.saturating_sub(1)))),
+        };
+        let same = vec![("if-match".to_string(), version.clone())];
+        let (st, _, data) = send(http, dst.get_object(now(), key, range, same)).await?;
+        if st == 404 || st == 412 {
+            return Ok(ReadBack::Replaced);
+        }
+        anyhow::ensure!(
+            st == 200 || st == 206,
+            "{key}: reading the copy back answered {st}: {}",
+            snippet(&data)
+        );
+        if Piece::of(&data) != *piece {
+            return Ok(ReadBack::Differs);
+        }
+        start = next;
+    }
+    Ok(ReadBack::Same)
+}
+
+/// How a copy of a file of `size` ended, from what was read back.
+///
+/// # Errors
+/// The destination does not hold what was sent there. After the switch a write or delete of the
+/// bucket's users is no error: theirs is the newer one and stays.
+fn copy_ended(
+    back: ReadBack,
+    writers: Writers,
+    dst: &S3Client,
+    key: &str,
+    size: ByteSize,
+) -> anyhow::Result<Copied> {
+    match (back, writers) {
+        (ReadBack::Same, _) => Ok(Copied::Bytes(size.get())),
+        (ReadBack::Replaced, Writers::Everyone) => Ok(Copied::Conflict),
+        (ReadBack::Replaced, Writers::Mover) => anyhow::bail!(
+            "{key}: the copy on {} was gone or replaced when it was read back, and nobody but this run writes there",
+            dst.endpoint
+        ),
+        (ReadBack::Differs, _) => anyhow::bail!(
+            "{key}: {} holds other bytes than were sent there",
+            dst.endpoint
+        ),
+    }
 }
 
 fn snippet(b: &[u8]) -> String {
@@ -3351,8 +3452,10 @@ fn snippet(b: &[u8]) -> String {
 }
 
 /// Copies one object from `src` to `dst` with its headers and the move's `mark`
-/// ([`moved_mark`]); `cond` are the destination's conditions (`If-None-Match: *` / `If-Match`),
-/// empty before the switch. Memory: one part.
+/// ([`moved_mark`]), and reads the copy back from `dst` to compare it with what was sent: after the
+/// switch the old copy is deleted, so the new one must hold every byte. `cond` are the
+/// destination's conditions (`If-None-Match: *` / `If-Match`), empty before the switch. Memory: one
+/// part.
 async fn copy_object(
     http: &reqwest::Client,
     src: &S3Client,
@@ -3364,6 +3467,11 @@ async fn copy_object(
 ) -> anyhow::Result<Copied> {
     use super::testing::{header, send};
     let now = azinit::util::now;
+    let writers = if cond.is_empty() {
+        Writers::Mover
+    } else {
+        Writers::Everyone
+    };
     if ByteSize::new(o.size) <= part {
         let (st, h, data) = send(http, src.get_object(now(), &o.key, None, vec![])).await?;
         if st == 404 {
@@ -3378,7 +3486,8 @@ async fn copy_object(
         let (ct, mut extra) = copied_headers(&h);
         extra.push(mark.clone());
         extra.extend(cond);
-        let len = data.len() as u64;
+        let size = ByteSize::of_len(data.len());
+        let sent = [Piece::of(&data)];
         let (pst, _, body) = send(http, dst.put_object(now(), &o.key, data, &ct, extra)).await?;
         if pst == 412 {
             return Ok(Copied::Conflict);
@@ -3389,7 +3498,8 @@ async fn copy_object(
             o.key,
             snippet(&body)
         );
-        return Ok(Copied::Bytes(len));
+        let back = read_back(http, dst, &o.key, &sent).await?;
+        return copy_ended(back, writers, dst, &o.key, size);
     }
     // a big object: its headers, then ranges of this one version (If-Match) as parts
     let plan = part_plan(&o.key, ByteSize::new(o.size), part)?;
@@ -3424,6 +3534,7 @@ async fn copy_object(
     let upload_id = azlin_proto::s3req::xml_text(&text, "UploadId")
         .map(String::from)
         .ok_or_else(|| anyhow::anyhow!("{}: no UploadId", o.key))?;
+    let mut sent = Vec::new();
     let parts: anyhow::Result<Result<Vec<(u32, String)>, Copied>> = async {
         let mut parts = Vec::new();
         for i in 0..plan.parts {
@@ -3451,6 +3562,7 @@ async fn copy_object(
                 "{}: a short range",
                 o.key
             );
+            sent.push(Piece::of(&data));
             let (ust, uh, ubody) =
                 send(http, dst.upload_part(now(), &o.key, &upload_id, n, data)).await?;
             anyhow::ensure!(
@@ -3493,7 +3605,8 @@ async fn copy_object(
                 o.key,
                 snippet(&body)
             );
-            Ok(Copied::Bytes(o.size))
+            let back = read_back(http, dst, &o.key, &sent).await?;
+            copy_ended(back, writers, dst, &o.key, ByteSize::new(o.size))
         }
         Ok(Err(changed)) => {
             abort("a change on the source").await;
@@ -3504,24 +3617,6 @@ async fn copy_object(
             Err(e)
         }
     }
-}
-
-/// Whether the destination's current object `key` is a mover's copy (its mark,
-/// [`moved_mark`]); `None` when the destination has none.
-async fn mover_copy_on(
-    http: &reqwest::Client,
-    dst: &S3Client,
-    key: &str,
-) -> anyhow::Result<Option<bool>> {
-    let req = dst.head_object(azinit::util::now(), key);
-    let (st, h, _) = super::testing::send(http, req).await?;
-    if st == 404 {
-        return Ok(None);
-    }
-    anyhow::ensure!(st == 200, "{key}: HEAD on the destination answered {st}");
-    Ok(Some(
-        super::testing::header(&h, &moved_mark("").0).is_some(),
-    ))
 }
 
 /// One merge of both listings (key order on both sides). Before the switch (`sweep` none) the
@@ -3585,11 +3680,6 @@ async fn copy_pass(
                         MoveStep::Copy => {
                             copy_object(http, src, dst, &o, cond, mark, MOVE_PART).await
                         }
-                        // the same bytes are there: kept if they are a mover's copy
-                        MoveStep::Mark => match mover_copy_on(http, dst, &o.key).await? {
-                            Some(true) => Ok(Copied::Same),
-                            _ => copy_object(http, src, dst, &o, vec![], mark, MOVE_PART).await,
-                        },
                         // a late write over the mover's copy only (PutIfMoved): a client's
                         // write or delete on the destination since the switch stays (412)
                         MoveStep::CopyOverMoved => {
@@ -3628,7 +3718,6 @@ async fn copy_pass(
                     Copied::Changed => stats.skipped += 1,
                     Copied::Gone => stats.gone += 1,
                     Copied::Conflict => stats.conflicts += 1,
-                    Copied::Same => {}
                 }
             }
         }
@@ -5342,14 +5431,13 @@ mod move_tests {
     #[test]
     fn a_copy_pass_copies_what_is_new_or_changed_and_deletes_what_the_source_deleted() {
         let s = obj("k", "e1", 100);
-        // the first pass: everything the destination does not hold the same
+        // the first pass: everything, also what an earlier run left on the destination, since a run
+        // reads back what it copied itself
         assert_eq!(move_step(Some(&s), None, None), Some(MoveStep::Copy));
-        // a resumed move, or a bucket moving back onto its old copy: the same bytes are there,
-        // the pass makes sure they are the mover's copy (its mark), else it copies them again
         let same = obj("k", "e1", 50);
         assert_eq!(
             move_step(Some(&s), Some(&same), None),
-            Some(MoveStep::Mark),
+            Some(MoveStep::Copy),
             "a resumed move"
         );
         let other = obj("k", "e0", 50);
@@ -5366,6 +5454,12 @@ mod move_tests {
             move_step(Some(&s), Some(&other), Some(101)),
             None,
             "copied before"
+        );
+        let shorter = Listed { size: 0, ..same };
+        assert_eq!(
+            move_step(Some(&s), Some(&shorter), Some(101)),
+            Some(MoveStep::Copy),
+            "copied before, and the destination holds less"
         );
         assert_eq!(move_step(Some(&s), None, Some(500)), Some(MoveStep::Copy));
         // deleted on the source while the copy ran
