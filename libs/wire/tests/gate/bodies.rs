@@ -163,7 +163,9 @@ fn a_refusal_has_the_body_that_the_client_needs_next() {
     );
     assert_eq!(
         conflict(Lost::Head {
-            head: HeadNow::Never
+            head: HeadNow::Never {
+                restores: azlin_seams::RestoreEpoch::new(0),
+            }
         }),
         BodyLength::None
     );

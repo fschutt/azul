@@ -82,7 +82,7 @@ macro_rules! foreign_number {
 foreign_number! {
     /// The number of an entry in the log of a metadata group; 0 is "no entry yet".
     LogIndex = u64,
-    /// How often the metadata was brought back from a copy; 0 is "never".
+    /// The number of a restore; 0 is "none". Which one is meant beside the head of a space says [`crate::verbs::HeadNow`].
     RestoreEpoch = u64,
     /// The place of an entry in the team log or in the chain of a space.
     ChainSeq = u64,

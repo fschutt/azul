@@ -167,7 +167,7 @@ fn restore() -> SignedRestore {
         rows: TreeRows::new(5).unwrap(),
         root: hash(0x50),
         signed: list(vec![RestoreSigned {
-            key: key(),
+            key: Hash48::from_bytes([0x58; 48]),
             signatures: signatures(),
         }]),
         shown: list(vec![
@@ -193,7 +193,7 @@ fn restore() -> SignedRestore {
                 Survived::SpaceLog {
                     space: space(),
                     number: HeadNumber::new(6).unwrap(),
-                    hash: Hash48::from_bytes([0x18; 48]),
+                    hash: Hash48::from_bytes([0x57; 48]),
                 },
                 4,
                 vec![hash(0x56)],
@@ -526,7 +526,9 @@ fn spaces(rows: &mut Rows) {
     rows.answer::<HeadGet>(
         " without a head",
         &HeadGetAnswer {
-            head: HeadNow::Never,
+            head: HeadNow::Never {
+                restores: RestoreEpoch::new(1),
+            },
             seen: Seen::Leader,
         },
     );
