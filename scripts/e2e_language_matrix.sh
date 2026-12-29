@@ -809,7 +809,7 @@ lang_deps_install() {
       # Install FFI::Platypus module
       cpanm --notest FFI::Platypus 2>/dev/null \
         || sudo cpanm --notest FFI::Platypus 2>/dev/null \
-        || { curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o cpanm.pl https://cpanmin.us && perl cpanm.pl --notest FFI::Platypus 2>/dev/null; } || true
+        || { curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o cpanm.pl https://cpanmin.us && perl cpanm.pl --notest FFI::Platypus 2>/dev/null; } || echo "FFI::Platypus could not be installed"
       ;;
     ruby)
       # Ruby FFI gem (ruby itself is preinstalled)
