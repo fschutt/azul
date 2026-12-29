@@ -767,6 +767,13 @@ static W6: &[Allow] = &[
          libs/run-program takes them from the process when it starts the program",
     ),
     Allow::exactly(
+        "doc/src/reftest/autodebug.rs",
+        NAME,
+        2,
+        "not a read: the names of the font settings that Chrome gets of the environment, in the \
+         list for Env::ours of azlin-run-program",
+    ),
+    Allow::exactly(
         "doc/src/reftest/pipeline.rs",
         WRITE,
         1,
