@@ -72,7 +72,7 @@ pub fn is_commit(text: &str) -> bool {
 }
 
 /// Whether a name can be the one of a ref. git refuses the same ones.
-fn is_ref(name: &str) -> bool {
+pub(crate) fn is_ref(name: &str) -> bool {
     let is_part = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock") && !part.contains("..");
     name.starts_with("refs/") && name.len() < 1_024 && name.split('/').all(is_part) && !name.contains(|sign: char| sign.is_control() || " ~^:?*[\\".contains(sign))
 }
