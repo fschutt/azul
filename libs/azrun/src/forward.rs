@@ -341,11 +341,10 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         stream.flush()
     })();
     if let Err(error) = sent {
-        if spool.failed.is_none() && matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
             return Err(Failure { status: 504, text: format!("the app did not take the request within {} seconds", instance.plan.run.limits.request_seconds), retry_after: Some(30), restart: true });
         }
-        let text = if let Some(why) = &spool.failed { format!("the runner cannot read back the body it kept: {why}") } else { format!("the app closed the connection before it had the request: {error}") };
-        return Err(Failure::new(502, text));
+        return Err(Failure::new(502, format!("the app closed the connection before it had the request: {error}")));
     }
     let mut app = BufReader::new(Limited { stream, deadline });
     let mut answer = None;

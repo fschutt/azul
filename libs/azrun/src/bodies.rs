@@ -79,7 +79,7 @@ pub struct OnDisk(AtomicU64);
 impl OnDisk {
     /// Counts `bytes` more, when there are at most `most` then.
     fn take(&self, bytes: u64, most: u64) -> bool {
-        self.0.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| held.checked_add(bytes).filter(|sum| *sum <= most)).is_ok()
+        self.0.try_update(Ordering::SeqCst, Ordering::SeqCst, |held| held.checked_add(bytes).filter(|sum| *sum <= most)).is_ok()
     }
 
     fn give_back(&self, bytes: u64) {
