@@ -11,8 +11,8 @@ use crate::{
     head::{Parts, Worth},
     ids::number,
     limits::{
-        CREDENTIAL_MOST, NAMES_MOST, OBJECT_MOST, PUBLIC_KEY_MOST, SIGNATURES_MOST, TIME_MOST,
-        WAIT_MOST_MS,
+        CREDENTIAL_MOST, NAMES_MOST, OBJECT_MOST, PUBLIC_KEY_MOST, RESTORE_MOST, SIGNATURES_MOST,
+        TIME_MOST, WAIT_MOST_MS,
     },
     shape::{Case, Kind, Part},
 };
@@ -99,8 +99,10 @@ amount! {
     Wait = 1, WAIT_MOST_MS;
     /// The length of an object in bytes. There is no empty one: a pack has a header.
     ObjectLength = 1, OBJECT_MOST as u64;
-    /// A place in an object, or the bytes of a part of it.
-    ObjectBytes = 0, OBJECT_MOST as u64;
+    /// The length of what `object_get` reads, or how much of it somebody wants. The record of a restore can be longer than a pack.
+    ReadLength = 1, RESTORE_MOST;
+    /// A place in what `object_get` reads, or the bytes of a part of it.
+    ReadBytes = 0, RESTORE_MOST;
     /// The entries that somebody wants in one answer.
     Count = 1, NAMES_MOST as u64;
     /// A limit that a node tells, or bytes that are counted.

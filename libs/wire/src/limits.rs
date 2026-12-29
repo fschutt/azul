@@ -12,6 +12,10 @@ const MIB: u64 = 1024 * 1024;
 /// The most bytes of one object. Every object is a pack, so it is the longest pack that `azlin_content` makes or reads.
 pub const OBJECT_MOST: u32 = HARD_MAX.get();
 
+/// The most bytes of the signed record of a restore, which `object_get` reads too: 100,000 chains (`azlin_chain::MAX_PINNED_CHAINS`), each with its
+/// kind, its id, a number and a hash, in at most 90 bytes, and the signatures.
+pub const RESTORE_MOST: u64 = 9 * MIB;
+
 /// The most names in one `delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;
 

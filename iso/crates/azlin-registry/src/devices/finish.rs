@@ -2,8 +2,9 @@
 //! section 7.4 "A second device is enrolled from the first"; section 2.4 "refresh: device key or
 //! token"; section 5.3 `reg_family`; build unit S9, lane W1-S9c).
 //!
-//! The device proves it holds the key it registered: a signature of its device key over the
-//! `azlin-enroll-finish-v1` message (account, device, the node's challenge). The registry checks the
+//! The device proves it holds the keys it registered: a signature set of its device key over the
+//! `azlin-enroll-finish-v1` message (account, device, the node's challenge), and a signature of its
+//! hardware key over the same message when it registered one. The registry checks the
 //! signature and nothing about the challenge (whether it is fresh is the dispatcher's, from the
 //! `hello` answer); the proof is checked BEFORE the device's state is told, so a stranger learns
 //! nothing about a device it cannot sign for.
@@ -13,8 +14,7 @@
 //! rotated once more and the generation grows); once it was presented the claim is over.
 
 use azlin_regbase::{
-    verify_key_proof, AccountId, DayStart, DeviceId, FamilyId, Generation, KeyProof, ProofPurpose,
-    TokenHash,
+    AccountId, DayStart, DeviceId, FamilyId, Generation, KeyProof, ProofPurpose, TokenHash,
 };
 
 use crate::apply::{Applied, ApplyCtx};
@@ -58,15 +58,7 @@ pub(crate) fn finish(
     if row.account != *account {
         return Ok(refused(DeviceRefusal::NoSuchDevice));
     }
-    if verify_key_proof(
-        ProofPurpose::EnrollFinish,
-        account,
-        device.as_bytes(),
-        &row.sign_pub,
-        proof,
-    )
-    .is_err()
-    {
+    if row.check_proof(ProofPurpose::EnrollFinish, proof).is_err() {
         return Ok(refused(DeviceRefusal::BadProof));
     }
     match row.state {

@@ -26,17 +26,22 @@
 //! (`delta/W1S9A.tsv`).
 //!
 //! No row holds key material: a key column is a PUBLIC key, everything secret is a [`SealedBlob`]
-//! (sealed to the voters or to a member) and the registry never opens it (QUALITY rule 26).
+//! (sealed to the voters or to a member) and the registry never opens it (QUALITY rule 26). Every
+//! public key is a bundle of a classical and a post-quantum key of one suite (suite 3: Ed25519 with
+//! ML-DSA-87 to check a signature, P-384 with ML-KEM-1024 to seal to), so a row of a device holds
+//! 4,291 bytes of keys. The one key that stands alone is the optional key inside a device's security
+//! chip (`hardware_key`): it signs besides the bundle, never instead of it.
 
 use core::fmt;
 
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, BoundError, ClientVersion, CredentialNonce, DayStart,
-    DeviceId, FamilyId, Features, Generation, KeyEpoch, LeaderTime, MemberId, MemberKind,
-    MetaGroupId, PolicyEpoch, PublicKey32, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText,
-    TokenHash, UsedHashes, UserGroupId, VoterId,
+    verify_key_proof, AccountId, AccountKind, AccountRole, BoundError, ClientVersion,
+    CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, HardwareKey, KeyEpoch,
+    KeyProof, LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys,
+    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
+    SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
 use azlin_seams::ByteCount;
 
@@ -46,9 +51,6 @@ use crate::policy::{AccountPolicy, PolicyRest};
 
 /// The longest [`AppScopes`], in bytes.
 pub const APP_SCOPES_MAX_LEN: usize = 512;
-
-/// The longest [`PqPublic`], in bytes: an ML-KEM-768 encapsulation key is 1,184 bytes.
-pub const PQ_PUBLIC_MAX_LEN: usize = 1184;
 
 /// The most voters of a metadata group (a Raft group of this size is the practical limit).
 pub const VOTERS_MAX: usize = 15;
@@ -456,53 +458,6 @@ impl Canon for AppScopes {
     }
 }
 
-/// A member's or a device's ML-KEM-768 public key (planning/architecture.md section 5.3
-/// `pq_pub`): public data of at most [`PQ_PUBLIC_MAX_LEN`] bytes, at least one. `Debug` prints the
-/// length only.
-///
-/// Caller: `MemberRow::pq_pub`, `DeviceRow::pq_pub`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct PqPublic(Vec<u8>);
-
-impl PqPublic {
-    /// The key's bytes; refused when empty or above [`PQ_PUBLIC_MAX_LEN`].
-    pub fn new(bytes: Vec<u8>) -> Result<PqPublic, BoundError> {
-        if bytes.is_empty() {
-            return Err(BoundError::Empty { what: "PqPublic" });
-        }
-        if bytes.len() > PQ_PUBLIC_MAX_LEN {
-            return Err(BoundError::TooLong {
-                what: "PqPublic",
-                len: bytes.len(),
-                max: PQ_PUBLIC_MAX_LEN,
-            });
-        }
-        Ok(PqPublic(bytes))
-    }
-
-    /// The bytes.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for PqPublic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PqPublic(len {})", self.0.len())
-    }
-}
-
-impl Canon for PqPublic {
-    fn put(&self, w: &mut Writer) {
-        w.blob(&self.0);
-    }
-
-    fn get(r: &mut Reader<'_>) -> Result<PqPublic, CanonError> {
-        PqPublic::new(r.blob(PQ_PUBLIC_MAX_LEN)?.to_vec())
-            .map_err(|_| CanonError::BadValue("PqPublic"))
-    }
-}
-
 /// Who did what in a log line: the member or device that authorized it, the operator, or the tick.
 ///
 /// Caller: `LogLine::by`; S9b to S9f.
@@ -754,10 +709,10 @@ registry_tables! {
         pub policy_epoch: PolicyEpoch => ["policy_epoch" NotATime Count],
         /// `genesis_hash`: hash of the log's first entry: the account's pin.
         pub genesis_hash: Option<[u8; 32]> => ["genesis_hash" NotATime Hash],
-        /// `audit_pub`: the team's audit public key.
-        pub audit_pub: Option<PublicKey32> => ["audit_pub" NotATime Key],
-        /// `escrow_pub`: the team's escrow public key.
-        pub escrow_pub: Option<PublicKey32> => ["escrow_pub" NotATime Key],
+        /// `audit_pub`: the team's audit public key, which its audit events are sealed to.
+        pub audit_pub: Option<SealPublic> => ["audit_pub" NotATime Key],
+        /// `escrow_pub`: the team's escrow public key, which escrowed keys are sealed to.
+        pub escrow_pub: Option<SealPublic> => ["escrow_pub" NotATime Key],
         /// `min_client`: a workspace minimum app version on top of the global one.
         pub min_client: Option<ClientVersion> => ["min_client" NotATime Word],
     }
@@ -781,12 +736,14 @@ registry_tables! {
         pub managed: bool => ["managed" NotATime Flag],
         /// `state`: pending, invited, active, suspended, removed.
         pub state: MemberState => ["state" NotATime Word],
-        /// `sign_pub` (Ed25519).
-        pub sign_pub: PublicKey32 => ["sign_pub" NotATime Key],
-        /// `kx_pub` (X25519).
-        pub kx_pub: [u8; 32] => ["kx_pub" NotATime Key],
-        /// `pq_pub` (ML-KEM-768).
-        pub pq_pub: Option<PqPublic> => ["pq_pub" NotATime Key],
+        /// `key_suite`, `kem_pub`, `sig_pub`: what is sealed to the member goes to `kem_pub` (P-384
+        /// and ML-KEM-1024), what the member signs is checked with `sig_pub` (Ed25519 and ML-DSA-87),
+        /// and `key_suite` is the number of the suite both bundles are of.
+        pub keys: StrongColumns => [
+            "key_suite" NotATime Word,
+            "kem_pub" NotATime Key,
+            "sig_pub" NotATime Key
+        ],
         /// `quota_cap`: the most this member may use; `None`: no cap.
         pub quota_cap: Option<ByteCount> => ["quota_cap" NotATime Count],
         /// `log_seq`: the team-log position of the member's last entry.
@@ -814,12 +771,17 @@ registry_tables! {
         pub account: AccountId => ["account_id" NotATime Id],
         /// `member_id`.
         pub member: MemberId => ["member_id" NotATime Id],
-        /// `sign_pub`: the device's signing key.
-        pub sign_pub: PublicKey32 => ["sign_pub" NotATime Key],
-        /// `kx_pub`: the device's X25519 key.
-        pub kx_pub: [u8; 32] => ["kx_pub" NotATime Key],
-        /// `pq_pub`: the device's ML-KEM-768 key.
-        pub pq_pub: Option<PqPublic> => ["pq_pub" NotATime Key],
+        /// `key_suite`, `kem_pub`, `sig_pub`: the device's two bundles and their suite, as in
+        /// [`MemberRow`].
+        pub keys: StrongColumns => [
+            "key_suite" NotATime Word,
+            "kem_pub" NotATime Key,
+            "sig_pub" NotATime Key
+        ],
+        /// `hardware_key`: the public key of a second key that lives in the device's security chip,
+        /// with its kind and the chip. A device that has one signs every proof twice: with its
+        /// bundle and with the chip. `None`: the device named none when it was enrolled.
+        pub hardware: Option<HardwareKey> => ["hardware_key" NotATime Key],
         /// `state`: pending (in its hold), active, revoked.
         pub state: DeviceState => ["state" NotATime Word],
         /// `enrolled_by`: own device, quorum, recovery code.
@@ -922,8 +884,8 @@ registry_tables! {
         pub kind: KeyKind => ["kind" NotATime Word],
         /// `epoch`.
         pub epoch: KeyEpoch => ["epoch" NotATime Count],
-        /// `public`: the public key.
-        pub public: PublicKey32 => ["public" NotATime Key],
+        /// `public`: the public key, a bundle of a classical and a post-quantum key.
+        pub public: SignerPublic => ["public" NotATime Key],
         /// `cert`: the identity key's certificate of a credential key (azlin-creds' bytes).
         pub cert: Option<SignedBytes> => ["cert" NotATime Signed],
         /// `not_before`: EXACT, the first second of the key's window (a leader stamp).
@@ -1000,5 +962,67 @@ registry_tables! {
         pub patch: PolicyRest => ["patch" NotATime Policy],
         /// `log_seq`: the team-log position of the entry.
         pub log_seq: u64 => ["log_seq" NotATime Count],
+    }
+}
+
+/// Whether `proof` is made with the keys of a row, for this purpose, account and subject. A row whose
+/// suite has been withdrawn has no key that counts any more: every proof under it is refused.
+fn check_row_proof(
+    purpose: ProofPurpose,
+    account: &AccountId,
+    subject: &[u8; 16],
+    keys: &StrongColumns,
+    hardware: Option<&HardwareKey>,
+    proof: &KeyProof,
+) -> Result<(), ProofError> {
+    let Ok(public) = keys.signer() else {
+        return Err(ProofError::Bad);
+    };
+    let keys = ProofKeys {
+        public: &public,
+        hardware,
+    };
+    verify_key_proof(purpose, account, subject, &keys, proof)
+}
+
+impl DeviceRow {
+    /// Whether `proof` was made by this device for this purpose: its signature set, and the signature
+    /// of its hardware key when the row names one. The account and the device id in the signed message
+    /// are the row's own, so a proof is never checked for one device with the keys of another.
+    ///
+    /// Whether the challenge is fresh is the leader's question, before the entry is logged.
+    ///
+    /// Implements planning/architecture.md section 2.4 ("refresh: device key or token").
+    ///
+    /// Caller: `session` (a refresh with the device key), `devices` (the end of an enrollment).
+    pub fn check_proof(&self, purpose: ProofPurpose, proof: &KeyProof) -> Result<(), ProofError> {
+        check_row_proof(
+            purpose,
+            &self.account,
+            self.device.as_bytes(),
+            &self.keys,
+            self.hardware.as_ref(),
+            proof,
+        )
+    }
+}
+
+impl MemberRow {
+    /// Whether `proof` was made with this member's key for this purpose, over the row's own account and
+    /// member id. A member has no hardware key: a proof that carries a signature of one is refused.
+    ///
+    /// Implements planning/architecture.md section 5.3 ("App principals ... authenticate with a
+    /// non-rotating, scoped, expiring key pair").
+    ///
+    /// Caller: `session` (the refresh of an app principal).
+    pub fn check_proof(&self, purpose: ProofPurpose, proof: &KeyProof) -> Result<(), ProofError> {
+        check_row_proof(
+            purpose,
+            &self.account,
+            self.member.as_bytes(),
+            &self.keys,
+            None,
+            proof,
+        )
     }
 }

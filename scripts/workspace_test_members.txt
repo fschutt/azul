@@ -48,6 +48,7 @@ tested: azlin-office-core     # dll_tests (package limits, bombs, the report of 
 tested: azlin-mail-core       # dll_tests (accounts, folder keys, mUTF-7, the store's files, the Azlin layout, sending, DKIM, submission; no libazul)
 tested: azlin-doc-sync      # app_tests (random edits of several people with faults and crashes, rights, snapshots, damaged bytes; no libazul)
 tested: azlin-together      # counted_tests (several people in one document: the frames, the files of the own copy, two people and guests with links in one process; no libazul)
+tested: azlin-client        # counted_tests (the client of the storage protocol azlin/1: what is asked again, where and when; no libazul)
 tested: azlin-cluster-map   # counted_tests (the signed map of a storage cluster: its keys, its limits, what is refused, the golden map; no libazul)
 tested: azlin-tasks-core    # counted_tests (the ids, the merge, the numbers, the files, and many devices at random with cuts, crashes, copies and backups; no libazul)
 tested: azlin-together-ui   # counted_tests (the rich text to and from the merge, the texts that a program's file was written from; links libazul)
@@ -201,5 +202,5 @@ no-tests: azlin-requests        # skeleton, lane W1-S16f: requests and AZD2 drop
 no-tests: azlin-system-dll      # its tests are azul-core's (core/src/system_dll_test.rs, test_lib): both build the same file
 no-tests: azlin-session         # skeleton, lane W1-S9h: the client's session
 no-tests: azlin-wire            # empty so far: the fields of the storage protocol azlin/1
-no-tests: azlin-client          # empty so far: the client of the storage protocol azlin/1
+no-tests: azlin-space-log       # empty so far: the signed entries of a space's log
 no-tests: azlin-fn              # empty so far: the side of a site in a server function that is a WebAssembly program

@@ -1,27 +1,30 @@
 //! Key proofs: "device key or token" (planning/architecture.md section 2.4 "refresh: device key or
 //! token -> short-lived credentials"; DRIFT X-D-07 of S9b; build unit S9, lane W1-S9a).
 //!
-//! A device that lost its token (or whose family was revoked by a reuse) refreshes with its device
-//! KEY instead: the node gives it a [`Challenge`], the device signs a message that names the
-//! purpose, the account, the subject and that challenge, and the registry checks the signature with
-//! the `sign_pub` it holds. The check is PURE: an Ed25519 verification and nothing else (no clock,
-//! no randomness, no registry read); whether the challenge is fresh and whether the key is the
-//! registered one are the caller's (S9b, S9c).
+//! A device proves that it holds its keys in two places:
 //!
-//! The message is `signing_input(domain, account || subject || challenge)` with one domain per
-//! purpose, so a proof made for one purpose is no proof for another ([`ProofPurpose::domain`]).
-//! The domain is NUL-free ASCII and the preimage is `domain || 0x00 || bytes` (R4): two purposes
-//! never give equal preimages. Verification is `verify_strict` (azlin-keys): a non-canonical
-//! signature or a small-order key is refused like any other bad proof.
+//! - It lost its token (or its family was revoked by a reuse) and refreshes with its device KEY. The
+//!   node gives it a [`Challenge`], the device signs a message that names the purpose, the account, the
+//!   subject and that challenge: a [`KeyProof`].
+//! - It opens a connection and says `hello` with a credential. It signs the account, its own id and the
+//!   [`Exporter`] of the connection, a value only the two ends of this one connection know: a
+//!   [`HelloProof`]. Whoever copied the credential, or passes it on from another connection, cannot make
+//!   this signature.
 //!
-//! A device that has the strong keys of a suite (CRYPTO-40, the `sig_pub` column of
-//! [`crate::columns`]) proves with a signature SET instead: [`StrongKeyProof`], made by
-//! [`sign_strong_key_proof`] and checked by [`verify_strong_key_proof`]. Every component of the
-//! suite signs (Ed25519 and ML-DSA-87 for suite 3) and every one must verify. The set signs the
-//! same body under the same domain text, and `azlin-crypto` builds the preimage of a set from its
-//! format number, suite, domain, components and message, so a set is never a proof of the 64-byte
-//! kind and the other way round. The 64-byte proof stays for the rows written before the strong
-//! lane.
+//! The registry checks a [`KeyProof`] against the keys in the device's row ([`ProofKeys`]). A node has no
+//! such row. Its device brings the public key in the [`HelloProof`], and the credential, which the
+//! metadata group signed, names that key by its [`SignerId`] (azlin-creds' `verify_credential`). The
+//! checks are PURE: signature verifications and nothing else (no clock, no randomness, no registry
+//! read). Whether the challenge is fresh is the caller's (S9b, S9c).
+//!
+//! The message is `signing_input(domain, account || subject || fresh value)` with one domain per
+//! purpose, so a proof made for one purpose is no proof for another. The domain is NUL-free ASCII and
+//! the preimage is `domain || 0x00 || bytes` (R4): two purposes never give equal preimages.
+//!
+//! A proof is a [`SignatureSet`]: every algorithm of the suite signs (Ed25519 and ML-DSA-87 for the
+//! suite of today) and every one must verify. A device whose row names a hardware key signs the same
+//! message a second time inside its chip ([`crate::hardware`]). That signature stands beside the set
+//! and never replaces it.
 //!
 //! `subject` is the 16 bytes of the id the purpose is about: the DEVICE id for
 //! [`ProofPurpose::Refresh`] and [`ProofPurpose::EnrollFinish`], the MEMBER id of the app principal
@@ -29,15 +32,14 @@
 
 use core::fmt;
 
-use azlin_keys::sign::{sign_preimage, verify_preimage};
-use azlin_keys::{Entropy, EntropyError, SignKeypair};
-use azul_crypto::sig::{self, sigset_len, SigSet, SigningKeys, Verdict, VerifyKeys};
-use azul_crypto::{Policy, Rng, SuiteId};
+use azlin_keys::{Entropy, EntropyError};
 
-use crate::error::ProofError;
-use crate::ids::AccountId;
+use crate::document::{document_verifier, DocumentKey, SignatureSet, SignerId, SignerPublic};
+use crate::error::{KeyFault, ProofError};
+use crate::hardware::{check_hardware, HardwareKey, HardwareSignature};
+use crate::ids::{AccountId, DeviceId, MemberId};
 use crate::sign::{
-    signing_input, Domain, PublicKey32, Signature64, APP_REFRESH_V1, ENROLL_FINISH_V1, REFRESH_V1,
+    signing_input, Domain, APP_HELLO_V1, APP_REFRESH_V1, ENROLL_FINISH_V1, HELLO_V1, REFRESH_V1,
 };
 
 /// A challenge a node gives a device to sign: 16 random bytes, drawn by the node (the registry
@@ -71,6 +73,36 @@ impl Challenge {
         let mut bytes = [0u8; 16];
         ent.fill(&mut bytes)?;
         Ok(Challenge(bytes))
+    }
+}
+
+/// The exporter of one connection (RFC 8446 section 7.5): 64 bytes that the two ends of a TLS 1.3
+/// connection compute from its keys. Somebody between them has two connections with two exporters, so a
+/// signature over one is worth nothing on the other. It is no key, and it is not printed.
+///
+/// Caller: the connection handler and the client (`hello`), azlin-creds' `Shown`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Exporter([u8; Exporter::LEN]);
+
+impl Exporter {
+    /// The number of bytes of an exporter, the same as between two servers.
+    pub const LEN: usize = 64;
+
+    /// The exporter with these bytes.
+    pub const fn from_bytes(bytes: [u8; Exporter::LEN]) -> Exporter {
+        Exporter(bytes)
+    }
+
+    /// The bytes of the exporter.
+    pub const fn as_bytes(&self) -> &[u8; Exporter::LEN] {
+        &self.0
+    }
+}
+
+/// Prints `Exporter(..)`.
+impl fmt::Debug for Exporter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Exporter(..)")
     }
 }
 
@@ -109,70 +141,114 @@ impl ProofPurpose {
     }
 }
 
-/// A key proof as it arrives: the challenge it answers and the signature over the proof message.
+/// The keys a proof must be made with, as the registry's row has them: the signing key of the device or
+/// app and, when the row names one, the device's hardware key.
 ///
-/// Caller: S9b (`DeviceProof::Key`), S9c (`EnrollFinish`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Caller: S9b and S9c build it from a row, [`verify_hello_proof`] from what the credential names.
+#[derive(Clone, Copy, Debug)]
+pub struct ProofKeys<'a> {
+    /// The signing key (the `sig_pub` column).
+    pub public: &'a SignerPublic,
+    /// The hardware key the row names.
+    pub hardware: Option<&'a HardwareKey>,
+}
+
+impl ProofKeys<'_> {
+    /// Whether both signatures are there and good over `preimage`. The device's own is checked first:
+    /// a refusal of the hardware key is an answer to the device and to nobody else.
+    fn check(
+        &self,
+        preimage: &[u8],
+        signature: &SignatureSet,
+        hardware: Option<&HardwareSignature>,
+    ) -> Result<(), ProofError> {
+        self.public
+            .check(&document_verifier(), preimage, signature)
+            .map_err(|_| ProofError::Bad)?;
+        check_hardware(self.hardware, hardware, preimage)?;
+        Ok(())
+    }
+}
+
+/// A key proof as it arrives: the challenge it answers, the device's signature set over the proof
+/// message, and the signature of its hardware key when it has one.
+///
+/// Caller: S9b (`DeviceProof::Key`), S9c (`EnrollFinish`), azlin-creds' `RefreshProof::Key`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyProof {
-    /// The challenge the signature answers.
+    /// The challenge the signatures answer.
     pub challenge: Challenge,
-    /// The Ed25519 signature over [`proof_message`].
-    pub signature: Signature64,
+    /// The device's signature set over [`proof_message`].
+    pub signature: SignatureSet,
+    /// The hardware key's signature over the same message.
+    pub hardware: Option<HardwareSignature>,
 }
 
 impl KeyProof {
-    /// A proof from a challenge and signature BYTES: exactly 64 bytes, else
-    /// [`ProofError::SignatureLength`] (a truncated or padded signature never reaches the
-    /// verifier).
-    pub fn from_parts(challenge: Challenge, signature: &[u8]) -> Result<KeyProof, ProofError> {
-        let bytes = <[u8; 64]>::try_from(signature).map_err(|_| ProofError::SignatureLength)?;
-        Ok(KeyProof {
-            challenge,
-            signature: Signature64::from_bytes(bytes),
-        })
+    /// The same proof with the signature of the device's hardware key beside its own. The chip signs
+    /// [`proof_message`].
+    ///
+    /// Caller: S9h (a device with a hardware key).
+    pub fn with_hardware(self, signature: HardwareSignature) -> KeyProof {
+        KeyProof {
+            hardware: Some(signature),
+            ..self
+        }
     }
+}
+
+/// `account || subject || fresh value`: every part has a fixed length, so there is one way to read it.
+fn body(account: &AccountId, subject: &[u8; 16], fresh: &[u8]) -> Vec<u8> {
+    [account.as_bytes().as_slice(), subject.as_slice(), fresh].concat()
 }
 
 /// The bytes a device signs for a proof: `signing_input(purpose's domain, account || subject ||
 /// challenge)`.
 ///
-/// Caller: `verify_key_proof`, `sign_key_proof`.
+/// Caller: `verify_key_proof`; a device's chip (it signs exactly these bytes).
 pub fn proof_message(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
     challenge: &Challenge,
 ) -> Vec<u8> {
-    let body = [
-        account.as_bytes().as_slice(),
-        subject.as_slice(),
-        challenge.as_bytes().as_slice(),
-    ]
-    .concat();
-    signing_input(&purpose.domain(), &body)
+    signing_input(
+        &purpose.domain(),
+        &body(account, subject, challenge.as_bytes()),
+    )
 }
 
-/// Whether `proof` is a valid signature by `public` over exactly this purpose, account, subject and
-/// the proof's own challenge. A proof for another purpose, account, subject or challenge, a
-/// changed signature and another key are all [`ProofError::Bad`]; nothing panics on any input.
+/// Whether `proof` is made with `keys` over exactly this purpose, account, subject and the proof's own
+/// challenge. A proof for another purpose, account, subject or challenge, a changed signature and
+/// another key are all [`ProofError::Bad`]; nothing panics on any input.
 ///
-/// Pure: whether the challenge is fresh and `public` is the registered key is the caller's.
+/// Pure: whether the challenge is fresh and `keys` are the registered ones is the caller's.
 ///
 /// Implements planning/architecture.md section 2.4 ("refresh: device key or token").
+///
+/// # Errors
+///
+/// [`ProofError::Bad`]; [`ProofError::Hardware`] when the device's own signature is good and the one of
+/// its hardware key is missing, wrong or not expected.
 ///
 /// Caller: S9b (`apply_refresh` with `DeviceProof::Key`, app principals), S9c (`EnrollFinish`).
 pub fn verify_key_proof(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
-    public: &PublicKey32,
+    keys: &ProofKeys<'_>,
     proof: &KeyProof,
 ) -> Result<(), ProofError> {
     let message = proof_message(purpose, account, subject, &proof.challenge);
-    verify_preimage(&message, public, &proof.signature).map_err(|_| ProofError::Bad)
+    keys.check(&message, &proof.signature, proof.hardware.as_ref())
 }
 
-/// The proof a device makes: its signature over [`proof_message`] for `challenge`.
+/// The proof a device makes: its signature set over [`proof_message`] for `challenge`, without a
+/// hardware signature ([`KeyProof::with_hardware`] adds it).
+///
+/// # Errors
+///
+/// [`KeyFault::Entropy`] when the random source fails: there is no proof without fresh random bytes.
 ///
 /// Seam: S9h (azlin-session signs the node's challenge with the device key) and the tests of S9b
 /// and S9c.
@@ -181,136 +257,128 @@ pub fn sign_key_proof(
     account: &AccountId,
     subject: &[u8; 16],
     challenge: &Challenge,
-    key: &SignKeypair,
-) -> KeyProof {
-    let message = proof_message(purpose, account, subject, challenge);
-    KeyProof {
+    key: &DocumentKey,
+    ent: &mut dyn Entropy,
+) -> Result<KeyProof, KeyFault> {
+    let message = body(account, subject, challenge.as_bytes());
+    Ok(KeyProof {
         challenge: *challenge,
-        signature: sign_preimage(&message, key),
-    }
+        signature: key.sign(&purpose.domain(), &message, ent)?,
+        hardware: None,
+    })
 }
 
-/// A strong key proof as it arrives: the challenge it answers and the binary signature set over
-/// the proof body. The set has exactly the length its suite gives (4,765 bytes for suite 3).
-/// `Debug` prints the challenge and the length of the set.
+/// Who says `hello`: a device or an app principal. A link has no key of its own; it says `hello`
+/// without a proof, and its credential names no key and carries the scopes of the link.
 ///
-/// Caller: S9b (`DeviceProof::Key` of a device with strong keys), S9c (`EnrollFinish`).
-#[derive(Clone, PartialEq, Eq)]
-pub struct StrongKeyProof {
-    /// The challenge the signature set answers.
-    pub challenge: Challenge,
-    signature: Vec<u8>,
+/// Caller: the connection handler (from the verified credential), azlin-creds' `verify_credential`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelloFrom {
+    /// The device of the credential.
+    Device(DeviceId),
+    /// The app principal (a member of kind `app`) of the credential.
+    App(MemberId),
 }
 
-impl StrongKeyProof {
-    /// A proof from a challenge and the bytes of a signature set under `suite`: exactly the length
-    /// `azul_crypto::sig::sigset_len` gives, else [`ProofError::SetLength`] (a truncated or padded
-    /// set never reaches the verifier).
-    pub fn from_parts(
-        challenge: Challenge,
-        suite: SuiteId,
-        signature: &[u8],
-    ) -> Result<StrongKeyProof, ProofError> {
-        if !sigset_len(suite).is_ok_and(|len| len == signature.len()) {
-            return Err(ProofError::SetLength);
+impl HelloFrom {
+    fn parts(&self) -> (Domain, &[u8; 16]) {
+        match self {
+            HelloFrom::Device(device) => (HELLO_V1, device.as_bytes()),
+            HelloFrom::App(member) => (APP_HELLO_V1, member.as_bytes()),
         }
-        Ok(StrongKeyProof {
-            challenge,
-            signature: signature.to_vec(),
-        })
-    }
-
-    /// The bytes of the signature set.
-    pub fn signature(&self) -> &[u8] {
-        &self.signature
     }
 }
 
-impl fmt::Debug for StrongKeyProof {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "StrongKeyProof({:?}, len {})",
-            self.challenge,
-            self.signature.len()
-        )
+/// What a device sends beside its credential in `hello`: its public key, its signature set over
+/// [`hello_message`], and the signature of its hardware key when its credential names one.
+///
+/// On the wire: the bytes of the key (2,626 today, `SignerPublic::to_bytes`), the bytes of the set
+/// (4,765 today, `SignatureSet::as_bytes`) and, as a field that may be absent, 64 bytes
+/// (`HardwareSignature::as_bytes`).
+///
+/// Caller: azlin-wire (the body of `hello`), the connection handler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelloProof {
+    /// The public key the set is made with. Nobody has vouched for it: it counts only when it is the
+    /// key the credential names.
+    pub public: SignerPublic,
+    /// The device's signature set.
+    pub signature: SignatureSet,
+    /// The hardware key's signature over the same message.
+    pub hardware: Option<HardwareSignature>,
+}
+
+impl HelloProof {
+    /// The same proof with the signature of the device's hardware key beside its own. The chip signs
+    /// [`hello_message`].
+    ///
+    /// Caller: S9h (a device with a hardware key).
+    pub fn with_hardware(self, signature: HardwareSignature) -> HelloProof {
+        HelloProof {
+            hardware: Some(signature),
+            ..self
+        }
     }
 }
 
-/// The body a strong proof signs: `account || subject || challenge`. The domain is the purpose's
-/// ([`ProofPurpose::domain`]) and the set binds it.
-fn strong_body(account: &AccountId, subject: &[u8; 16], challenge: &Challenge) -> Vec<u8> {
-    [
-        account.as_bytes().as_slice(),
-        subject.as_slice(),
-        challenge.as_bytes().as_slice(),
-    ]
-    .concat()
+/// The bytes a device signs on a new connection: `signing_input(domain, account || device or member ||
+/// exporter)`.
+///
+/// Caller: `verify_hello_proof`; a device's chip (it signs exactly these bytes).
+pub fn hello_message(from: &HelloFrom, account: &AccountId, exporter: &Exporter) -> Vec<u8> {
+    let (domain, subject) = from.parts();
+    signing_input(&domain, &body(account, subject, exporter.as_bytes()))
 }
 
-/// Whether `proof` is a valid signature set by `keys` over exactly this purpose, account,
-/// subject and the proof's own challenge. Every component of the suite must verify. A proof for
-/// another purpose, account, subject or challenge, a changed set, a set of another suite, a set
-/// with a record more or less and another key are all [`ProofError::Bad`]; nothing panics on any
-/// input.
+/// Whether `proof` is made with the key `named`, by exactly this device (or app principal) of this
+/// account, on the connection with this exporter; and with the hardware key too when there is one.
+/// `named` and `hardware` come from a credential whose signature was checked.
 ///
-/// Pure, as [`verify_key_proof`]: whether the challenge is fresh and `keys` are the registered
-/// keys is the caller's. The caller makes `keys` from the `sig_pub` column of the row
-/// (`VerifyKeys::from_bytes(columns.suite(), columns.sig_pub())`, see [`crate::StrongColumns`]).
-/// The Ed25519 component is checked as `verify_strict` checks it, so a key of small order never
-/// verifies.
+/// # Errors
 ///
-/// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and CRYPTO-40.
+/// [`ProofError::OtherKey`] when the key the proof brings is not `named`; the rest as
+/// [`verify_key_proof`].
 ///
-/// Caller: S9b (`apply_refresh` with `DeviceProof::Key`, app principals), S9c (`EnrollFinish`).
-pub fn verify_strong_key_proof(
-    purpose: ProofPurpose,
+/// Caller: azlin-creds' `verify_credential`. A connection handler asks that function, not this one.
+pub fn verify_hello_proof(
+    from: &HelloFrom,
     account: &AccountId,
-    subject: &[u8; 16],
-    keys: &VerifyKeys,
-    proof: &StrongKeyProof,
+    exporter: &Exporter,
+    named: &SignerId,
+    hardware: Option<&HardwareKey>,
+    proof: &HelloProof,
 ) -> Result<(), ProofError> {
-    if !sigset_len(keys.suite).is_ok_and(|len| len == proof.signature.len()) {
-        return Err(ProofError::Bad);
+    if proof.public.id() != *named {
+        return Err(ProofError::OtherKey);
     }
-    let policy = Policy::strongest();
-    let set = SigSet::from_bytes(&proof.signature, &policy.limits).map_err(|_| ProofError::Bad)?;
-    if set.suite != keys.suite {
-        return Err(ProofError::Bad);
-    }
-    let body = strong_body(account, subject, &proof.challenge);
-    match sig::verify(&policy, keys, purpose.domain().as_str(), &body, &set) {
-        Verdict::Verified(_) => Ok(()),
-        Verdict::Unverified(_) => Err(ProofError::Bad),
-    }
+    let keys = ProofKeys {
+        public: &proof.public,
+        hardware,
+    };
+    let message = hello_message(from, account, exporter);
+    keys.check(&message, &proof.signature, proof.hardware.as_ref())
 }
 
-/// The strong proof a device makes: the signature set of its keys over the proof body for
-/// `challenge`. The random source is the caller's (ML-DSA signs with fresh randomness); on a
-/// failure of the source, or when the policy refuses the suite, there is no proof
-/// ([`ProofError::Sign`]).
+/// The proof a device makes on a new connection, without a hardware signature
+/// ([`HelloProof::with_hardware`] adds it).
 ///
-/// Seam: S9h (azlin-session signs the node's challenge with the device keys) and the tests of S9b
-/// and S9c.
-pub fn sign_strong_key_proof(
-    purpose: ProofPurpose,
+/// # Errors
+///
+/// As [`sign_key_proof`].
+///
+/// Seam: S9h (azlin-session says `hello`).
+pub fn sign_hello_proof(
+    from: &HelloFrom,
     account: &AccountId,
-    subject: &[u8; 16],
-    challenge: &Challenge,
-    keys: &SigningKeys,
-    rng: &mut dyn Rng,
-) -> Result<StrongKeyProof, ProofError> {
-    let body = strong_body(account, subject, challenge);
-    let set = sig::sign(
-        &Policy::strongest(),
-        keys,
-        purpose.domain().as_str(),
-        &body,
-        rng,
-    )
-    .map_err(|_| ProofError::Sign)?;
-    Ok(StrongKeyProof {
-        challenge: *challenge,
-        signature: set.to_bytes(),
+    exporter: &Exporter,
+    key: &DocumentKey,
+    ent: &mut dyn Entropy,
+) -> Result<HelloProof, KeyFault> {
+    let (domain, subject) = from.parts();
+    let message = body(account, subject, exporter.as_bytes());
+    Ok(HelloProof {
+        public: key.public().clone(),
+        signature: key.sign(&domain, &message, ent)?,
+        hardware: None,
     })
 }
