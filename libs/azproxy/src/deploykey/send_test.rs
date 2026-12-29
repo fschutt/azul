@@ -14,7 +14,7 @@ use crate::{
     clock::Clock,
     config::Config,
     deploykey::{
-        bed::{live_on, Bed, NOW},
+        bed::{live_on, roomy, Bed, NOW},
         list::May,
         take,
     },
@@ -56,7 +56,7 @@ fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
             scope.spawn(move || {
                 let transport = crate::proxylist::peer_transport();
                 let log = Mutex::new(Vec::new());
-                crate::serve::serve(&root, &config, &Limits::default(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string())).unwrap();
+                crate::serve::serve(&root, &config, &roomy(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string())).unwrap();
             });
             addresses.push(SocketAddr::from(([127, 0, 0, 1], port)));
         }
@@ -250,18 +250,18 @@ fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked
     let other = pki::make(&["other.example.org"], pki::LONG, 1);
     let run = |shown: &pki::Pki, trusted: &pki::Pki| {
         let certificates = Arc::new(Certificates::new());
-        certificates.set(HOST, tls::load(&shown.chain_pem, &shown.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap());
+        certificates.set(HOST, tls::load(&shown.chain_pem, &shown.key_pem, &roomy(), Policy::Hybrid, NOW).unwrap());
         let sites = Arc::new(Sites::new());
         let live = crate::site::Site::load(&bed.site.current().unwrap().unwrap()).unwrap();
         sites.add(HOST, Arc::new(Shared::new(Some(live))));
         sites.uploads().open(bed.proxy.clone());
         let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
-        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), Arc::new(|| NOW)).unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, roomy(), Arc::new(|| NOW)).unwrap();
         let (address, stop) = (server.addr(), server.stop_handle());
         let thread = std::thread::spawn(move || server.run());
         let mut roots = RootCertStore::empty();
         roots.add(rustls::pki_types::CertificateDer::from(trusted.ca_der.clone())).unwrap();
-        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], limits: &Limits::default(), now: NOW };
+        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], limits: &roomy(), now: NOW };
         let sent = job.send(&crate::home::Home::new(bed.dir.path().join("ci")), &mut OsRng);
         stop.stop();
         let _ = thread.join();

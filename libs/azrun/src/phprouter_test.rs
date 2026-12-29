@@ -150,12 +150,17 @@ impl Server {
     /// Starts these words, which have `PORT` where the port stands. A port that is free now can be taken by another test before PHP has it: then
     /// PHP ends at once, and the next one is tried.
     fn start(words: &[String], env: &[(&str, &str)]) -> Server {
-        (0..10).find_map(|_| Server::on_a_port(words, env)).expect("php -S gets no port")
+        (0..10).find_map(|_| Server::on_a_port(words, env, Stdio::null())).expect("php -S gets no port")
     }
 
-    fn on_a_port(words: &[String], env: &[(&str, &str)]) -> Option<Server> {
+    /// With what PHP says in this file.
+    fn logged(words: &[String], log: &fs::File) -> Server {
+        (0..10).find_map(|_| Server::on_a_port(words, &[], log.try_clone().unwrap().into())).expect("php -S gets no port")
+    }
+
+    fn on_a_port(words: &[String], env: &[(&str, &str)], log: Stdio) -> Option<Server> {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let child = Command::new(&words[0]).args(words[1..].iter().map(|word| word.replace("PORT", &port.to_string()))).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("php starts");
+        let child = Command::new(&words[0]).args(words[1..].iter().map(|word| word.replace("PORT", &port.to_string()))).envs(env.iter().copied()).stdout(Stdio::null()).stderr(log).spawn().expect("php starts");
         let mut server = Server { child, port };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -318,5 +323,79 @@ fn a_readable_address_has_the_mail_the_proxy_and_the_name_of_its_request() {
     }
     for told in mail_server.join().unwrap() {
         assert!(["AUTH PLAIN AHYxAHBhc3N3b3JkLW9mLXRoZS1kb29y", "RCPT TO:<a@example.net>", "To: Ada <a@example.net>", "Subject: Hello", "a", "..b"].iter().all(|line| told.iter().any(|said| said == line)), "{told:?}");
+    }
+}
+
+/// The site that `azproxy init` writes for PHP, with a real PHP: a source file, a copy of one and a settings file are never sent, however the address is
+/// written, while pages, pictures and the index are.
+#[test]
+fn the_php_template_never_sends_a_source_file_as_text() {
+    if !has_php() {
+        return;
+    }
+    for template in ["php", "wordpress"] {
+        let scratch = Scratch::new("router-template");
+        let tree = scratch.path().join("app");
+        let put = |name: &str, text: &str| {
+            let file = tree.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text.replace("/app", &tree.display().to_string())).unwrap();
+        };
+        for (path, text) in azlin_sdt::templates::render(azlin_sdt::templates::find(template).unwrap(), "x", None) {
+            if let Some(name) = path.strip_prefix("app/").filter(|name| name.ends_with("router.php")) {
+                put(name, &text);
+            }
+        }
+        put("index.php", "<?php echo 'front';");
+        put("page.php", "<?php echo 'page';");
+        put("a.css", "body{}");
+        let mut secret = vec!["config.inc", "lib/config.INC", "page.phps", "page.phtml", "page.php5", "index.php.bak", "index.php~", "index.php.old"];
+        if template == "php" {
+            secret.extend([".env", ".env.production", ".git/config", ".htpasswd", "php.ini", "dump.sql", "page.php_old"]);
+        }
+        if template == "wordpress" {
+            // What a visitor put into the uploads does not run.
+            secret.push("wp-content/uploads/run.php");
+        }
+        for name in &secret {
+            put(name, "planted");
+        }
+        let command = format!("php -n -S 127.0.0.1:PORT -t {0} {0}/azrun-router.php", tree.display());
+        let server = Server::start(&words(&command), &[]);
+        for name in &secret {
+            for path in [format!("/{name}"), format!("//{name}?a=1"), format!("/./{name}"), format!("/x/../{name}"), format!("/{}", name.replace('.', "%2E")), format!("/{name}/")] {
+                let (head, body) = server.get(&path);
+                assert!(!body.contains("planted"), "{template}: {path}: {head}");
+            }
+        }
+        assert_eq!((server.get("/a.css").1, server.get("/page.php").1, server.get("/").1), ("body{}".to_string(), "page".to_string(), "front".to_string()), "{template}");
+    }
+}
+
+/// An error names files, statements and what stands in variables. With a real PHP: the visitor gets a 500 without a word of it, and it stands in what PHP
+/// writes to the log, even when the version asks for the opposite.
+#[test]
+fn an_error_of_php_is_in_the_log_and_never_in_the_page() {
+    if !has_php() {
+        return;
+    }
+    let scratch = Scratch::new("router-errors");
+    let mut plan = plan_in(scratch.path(), Processes::One, "display_errors = 1\nlog_errors = 0\n");
+    plan.relay = None;
+    let page = plan.tree.join("index.php");
+    fs::write(&page, "<?php\necho $planted_name;\nthrow new Exception('planted secret');\n").unwrap();
+    let tree = plan.tree.display().to_string();
+    for own in ["-n", "-c /app/azrun.ini", "-d display_errors=1 -c /app/azrun.ini"] {
+        plan.run.command = words(&format!("php {own} -S 127.0.0.1:PORT -t /app"));
+        let run = scratch.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        let ours: Vec<String> = crate::phpwire::tuned(plan.run.command.clone(), &plan, &run, true).iter().map(|word| word.replace("/app", &tree)).collect();
+        let log = scratch.path().join("log");
+        let server = Server::logged(&ours, &fs::File::create(&log).unwrap());
+        let (head, body) = server.get("/");
+        assert!(head.contains(" 500 ") && !body.contains("planted") && !body.contains(&tree), "{own}: {head}\n{body}");
+        drop(server);
+        let said = fs::read_to_string(&log).unwrap();
+        assert!(said.contains("planted secret") && said.contains("planted_name"), "{own}: {said}");
     }
 }

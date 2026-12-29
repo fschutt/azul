@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     clock::Clock,
     deploykey::{
-        bed::{Bed, CLOSED, NOW, WIDER},
+        bed::{roomy, Bed, CLOSED, NOW, WIDER},
         list::May,
         owner::{Change, Wish},
         ticket::Ticket,
@@ -37,7 +37,7 @@ static OTHER: &str = "plain.example.org";
 
 impl Running {
     fn start(bed: &Bed) -> Running {
-        Running::start_with(bed, Limits::default())
+        Running::start_with(bed, roomy())
     }
 
     fn start_with(bed: &Bed, limits: Limits) -> Running {

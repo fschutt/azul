@@ -79,23 +79,53 @@ fn the_scope_holds_what_is_below_it_and_nothing_else() {
 
 #[test]
 fn the_names_of_secrets_are_found_in_any_segment() {
-    assert_eq!(secret_name("/.env"), Some(".env"));
-    assert_eq!(secret_name("/app/.env"), Some(".env"));
-    assert_eq!(secret_name("/keys/server.pem"), Some("*.pem"));
+    assert_eq!(secret_name("/.env"), Some(SecretName::Env));
+    assert_eq!(secret_name("/app/.env"), Some(SecretName::Env));
+    assert_eq!(secret_name("/keys/server.pem"), Some(SecretName::Pem));
     for key in ["/ssh/id_ed25519", "/id_rsa", "/id_rsa.pub", "/id_rsa_old.txt", "/id_ecdsa_sk", "/id_work", "/id_work.pub", "/id_work.bak", "/id_ed25519/a", "/id_anna.schmidt.ppk", "/id_github.com.ppk", "/id_work.PPK", "/id_ID.ppk", "/id_ID.key"] {
-        assert_eq!(secret_name(key), Some("id_*"), "{key}");
+        assert_eq!(secret_name(key), Some(SecretName::SshKey), "{key}");
     }
-    assert_eq!(secret_name("/.git/config"), Some(".git/"));
-    assert_eq!(secret_name("/sub/.git/HEAD"), Some(".git/"));
+    assert_eq!(secret_name("/.git/config"), Some(SecretName::Git));
+    assert_eq!(secret_name("/sub/.git/HEAD"), Some(SecretName::Git));
     // A folder with the name of a key does not hide what is in it.
-    assert_eq!(secret_name("/id_shop/.env"), Some(".env"));
-    assert_eq!(secret_name("/ca.pem/.env"), Some(".env"));
-    assert_eq!(secret_name("/ca.pem/.git/config"), Some(".git/"));
-    assert_eq!(secret_name("/ca.pem/id_rsa"), Some("*.pem"));
-    assert_eq!(secret_name("/id_shop/.git/config"), Some(".git/"));
-    assert_eq!(secret_name("/id_shop/server.pem"), Some("*.pem"));
+    assert_eq!(secret_name("/id_shop/.env"), Some(SecretName::Env));
+    assert_eq!(secret_name("/ca.pem/.env"), Some(SecretName::Env));
+    assert_eq!(secret_name("/ca.pem/.git/config"), Some(SecretName::Git));
+    assert_eq!(secret_name("/ca.pem/id_rsa"), Some(SecretName::Pem));
+    assert_eq!(secret_name("/id_shop/.git/config"), Some(SecretName::Git));
+    assert_eq!(secret_name("/id_shop/server.pem"), Some(SecretName::Pem));
     for fine in ["/index.html", "/identity.html", "/env.js", "/.gitignore", "/pem.txt", "/.environment", "/vendor/nesbot/carbon/src/Carbon/Lang/id_ID.php", "/languages/id_ID/messages.mo", "/id_ID.mo", "/lib/id_map.php"] {
         assert_eq!(secret_name(fine), None, "{fine}");
+    }
+}
+
+#[test]
+fn the_other_files_of_the_env_family_copies_of_source_files_and_key_files_are_secrets_too() {
+    for (paths, name) in [
+        (&["/.env.production", "/app/.env.local", "/.ENV.prod", "/.env~", "/.env.bak", "/.env_old", "/.env.d/a"][..], SecretName::EnvOf),
+        (&["/.svn/entries"], SecretName::Svn),
+        (&["/a/.hg/store"], SecretName::Hg),
+        (&["/index.php.bak", "/index.php~", "/.index.php.swp", "/a/config.inc.old", "/wp.php.orig", "/x.PHP.BAK", "/a.php.old2", "/a.php_old", "/a.php-bak1", "/config.yml.bak", "/php.ini~", "/dump.sql.save"], SecretName::SourceCopy),
+        (&["/shop.p12", "/a/release.jks", "/id.kdbx", "/me.pfx"], SecretName::KeyBox),
+        (&["/server.key", "/tls/a.KEY"], SecretName::KeyFile),
+    ] {
+        for path in paths {
+            assert_eq!(secret_name(path), Some(name), "{path}");
+        }
+    }
+    // The examples hold no values, and a copy of what everybody reads anyway is none of a source.
+    for fine in ["/.env.example", "/.env.dist", "/.env.sample", "/env.production", "/.envrc.html", "/index.html.bak", "/app.js.orig", "/notes~", "/old/index.php", "/index.old.php", "/config.inc", "/gold.old", "/a_copy", "/monkey", "/keys/a.txt"] {
+        assert_eq!(secret_name(fine), None, "{fine}");
+    }
+}
+
+#[test]
+fn what_no_visitor_gets_is_told_by_its_address() {
+    for path in ["/.env", "/.env.production", "/.env.example", "/a/.env.local", "/.env/", "/.git/config", "/.GIT/HEAD", "/.svn/entries", "/.htaccess", "/a/.htpasswd", "/config.inc", "/CONFIG.INC", "/config.inc/x", "/a.phps", "/index.php.bak", "/index.php~", "/.index.php.swp", "/k.p12"] {
+        assert!(never_sent(path), "{path}");
+    }
+    for path in ["/", "/index.php", "/.well-known/acme-challenge/x", "/environment", "/.environment", "/user/project.git/info/refs", "/a.html", "/increase", "/inc/a.css", "/lib/cacerts.pem", "/\u{fc}\u{fc}/a"] {
+        assert!(!never_sent(path), "{path}");
     }
 }
 

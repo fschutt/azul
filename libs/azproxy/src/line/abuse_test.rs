@@ -86,6 +86,34 @@ fn p2_commands_without_an_answer_cost_what_they_weigh() {
     assert!(took < Duration::from_secs(8), "4 MB of small commands took {took:?}");
 }
 
+/// What the test p3 is doing.
+#[derive(Debug)]
+enum Step {
+    Sends,
+    Waits,
+    Judges,
+}
+
+/// How far the test p3 has come. It failed once on a slow computer, inside a helper, and the message did not say where. Now a failure prints for
+/// example: `p3 stopped in the step Sends: piece 7, 4012 answers, 12.3s after the begin, 20.0s after the last frame`. A connection that was closed
+/// ends the test at once, and a server that is silent ends it after 20 seconds, so the last number tells the two apart.
+struct Way {
+    step: Step,
+    pieces: usize,
+    answers: usize,
+    began: Instant,
+    heard: Instant,
+}
+
+impl Drop for Way {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let Way { step, pieces, answers, began, heard } = self;
+            println!("p3 stopped in the step {step:?}: piece {pieces}, {answers} answers, {:.1?} after the begin, {:.1?} after the last frame", began.elapsed(), heard.elapsed());
+        }
+    }
+}
+
 /// Finding 3. A transaction whose stream always has a command that is refused before the database is never looked at.
 #[test]
 fn p3_a_transaction_ends_after_its_time_whatever_else_is_sent() {
@@ -97,14 +125,21 @@ fn p3_a_transaction_ends_after_its_time_whatever_else_is_sent() {
     sql.query(&format!("CALL az_{}('x', 0)", handle(1))).unwrap();
     let batch = packet(b"\x03CALL az_nope()").repeat(1_000);
     let began = Instant::now();
-    (0..3).for_each(|_| page.send_all(1, &batch));
-    let (mut held, mut answers) = (Vec::new(), 0);
+    let mut way = Way { step: Step::Sends, pieces: 0, answers: 0, began, heard: began };
+    let mut held = Vec::new();
     while began.elapsed() < crate::relay::TRANSACTION_TIME + Duration::from_secs(4) {
+        // Three pieces are on their way at any time: a new one goes out for each 1,000 answers.
+        while way.pieces < 3 + way.answers / 1_000 {
+            (way.step, way.pieces) = (Step::Sends, way.pieces + 1);
+            page.send_all(1, &batch);
+        }
+        way.step = Step::Waits;
         match page.of(1) {
             (DATA, bytes) => held.extend(bytes),
             (CLOSE, _) => break,
             _ => {}
         }
+        way.heard = Instant::now();
         let mut at = 0;
         while let Some(head) = held.get(at..at + 4) {
             let len = 4 + usize::from(head[0]) + (usize::from(head[1]) << 8);
@@ -112,17 +147,25 @@ fn p3_a_transaction_ends_after_its_time_whatever_else_is_sent() {
                 break;
             }
             at += len;
-            answers += 1;
+            way.answers += 1;
         }
         held.drain(..at);
-        while answers >= 1_000 {
-            answers -= 1_000;
-            page.send_all(1, &batch);
-        }
     }
+    way.step = Step::Judges;
     let ended = running.asked().contains(&"CLOSED".to_string());
     println!("p3: after {:?} the transaction has ended: {ended}", began.elapsed());
     assert!(ended, "the transaction is still open {:?} after its begin", began.elapsed());
+}
+
+/// The page of these tests itself: on a slow computer the stream closes while a piece waits for credit, and the next piece waited for ever.
+#[test]
+fn the_page_of_the_tests_sends_nothing_more_on_a_stream_that_was_closed() {
+    let running = Bed::default().start();
+    let mut page = Page::new(&running, None);
+    drop(Sql::open(&mut page, 1));
+    let much = [packet(b"\x01"), packet(b"\x03SELECT 1").repeat(20_000)].concat();
+    (0..3).for_each(|_| page.send_all(1, &much));
+    assert_eq!(page.of(1).0, CLOSE);
 }
 
 /// A frame with an empty mask; an error of the socket is no matter.

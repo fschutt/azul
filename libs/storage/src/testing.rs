@@ -28,6 +28,31 @@ pub fn arrive_as_named(root: &Path) {
     }
 }
 
+/// The time that this thread has worked. A test that says how much work something may be asks this one: on a full computer the clock on the wall
+/// goes on while the thread waits for a processor. Where the system does not say it, it is the clock on the wall.
+pub struct Worked {
+    began: std::time::Instant,
+    before: Option<std::time::Duration>,
+}
+
+impl Worked {
+    #[must_use]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Worked {
+        Worked { began: std::time::Instant::now(), before: Self::so_far() }
+    }
+
+    /// The first number of this file: the nanoseconds of this thread on a processor.
+    fn so_far() -> Option<std::time::Duration> {
+        std::fs::read_to_string("/proc/thread-self/schedstat").ok()?.split(' ').next()?.parse().ok().map(std::time::Duration::from_nanos)
+    }
+
+    #[must_use]
+    pub fn elapsed(&self) -> std::time::Duration {
+        self.before.zip(Self::so_far()).map_or_else(|| self.began.elapsed(), |(before, now)| now.saturating_sub(before))
+    }
+}
+
 /// A folder of its own under the system's temporary folder, removed when dropped.
 pub struct TempDir(pub PathBuf);
 

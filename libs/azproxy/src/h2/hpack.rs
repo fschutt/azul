@@ -182,12 +182,13 @@ fn unpack(packed: &[u8]) -> Result<Vec<u8>, Broken> {
 }
 
 impl Reader {
-    fn field(&self, number: usize) -> Result<Field, Broken> {
+    /// The name and the value with this number, not copied: a reference is one byte, and what it stands for may be four thousand.
+    fn field(&self, number: usize) -> Result<(&[u8], &[u8]), Broken> {
         let at = number.checked_sub(1).ok_or(Broken)?;
         if let Some((name, value)) = KNOWN.get(at) {
-            return Ok((name.as_bytes().to_vec(), value.as_bytes().to_vec()));
+            return Ok((name.as_bytes(), value.as_bytes()));
         }
-        self.table.get(at - KNOWN.len()).cloned().ok_or(Broken)
+        self.table.get(at - KNOWN.len()).map(|(name, value)| (&name[..], &value[..])).ok_or(Broken)
     }
 
     fn shrink(&mut self, most: usize) {
@@ -220,8 +221,13 @@ impl Reader {
         while !input.bytes.is_empty() {
             let first = input.byte()?;
             let (field, keeps) = if first & 0x80 != 0 {
-                let number = input.number(first, 7)?;
-                (self.field(number)?, false)
+                let (name, value) = self.field(input.number(first, 7)?)?;
+                if bytes.saturating_add(name.len() + value.len() + ENTRY_BYTES) > most {
+                    // The list is over the limit: the rest is decoded for the table and not copied.
+                    (bytes, fields, begun) = (usize::MAX, Vec::new(), true);
+                    continue;
+                }
+                ((name.to_vec(), value.to_vec()), false)
             } else if first & 0xe0 == 0x20 {
                 let size = input.number(first, 5)?;
                 if begun || size > TABLE_BYTES {
@@ -233,7 +239,7 @@ impl Reader {
             } else {
                 let keeps = first & 0xc0 == 0x40;
                 let number = input.number(first, if keeps { 6 } else { 4 })?;
-                let name = if number == 0 { input.text()? } else { self.field(number)?.0 };
+                let name = if number == 0 { input.text()? } else { self.field(number)?.0.to_vec() };
                 ((name, input.text()?), keeps)
             };
             begun = true;

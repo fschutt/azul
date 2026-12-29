@@ -116,6 +116,13 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
             // PHP reads each of them as HTTP_X_AZPROXY_...
             ("X-Azproxy.Everybody", "1"),
             ("X_Azproxy-Ahead", "0123456789abcdef0123"),
+            ("X-Original-URL", "/planted/"),
+            ("X_Rewrite_URL", "/planted/"),
+            ("X-Middleware-Subrequest", "planted"),
+            ("Client-IP", "6.6.6.6"),
+            ("CF-Connecting-IP", "6.6.6.6"),
+            ("X-HTTP-Method-Override", "DELETE"),
+            ("X-CSRF-Token", "of-the-page"),
             ("Cookie", "azp-bucket=7; wordpress_logged_in=abc; azp-preview=1; _ga=x"),
             ("Accept-Encoding", "br, gzip;q=0.8"),
             ("Accept", "text/html"),
@@ -125,10 +132,10 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
     let text = String::from_utf8(body).unwrap();
     assert_eq!(status, 200, "{head}");
     assert!(relayed.body_read && !relayed.refused && relayed.bytes as usize == text.len());
-    for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html", "If-None-Match: \"abc\""] {
+    for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html", "If-None-Match: \"abc\"", "X-CSRF-Token: of-the-page"] {
         assert!(text.lines().any(|line| line == wanted), "{wanted}: {text}");
     }
-    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun", "Everybody", "Ahead"] {
+    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun", "Everybody", "Ahead", "planted", "DELETE"] {
         assert!(!text.contains(unwanted), "{unwanted} is removed: {text}");
     }
     assert!(text.lines().filter(|line| line.starts_with("X-Request-Id: ")).all(|line| line.len() == 14 + 32), "{text}");

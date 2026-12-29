@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use azul_storage::testing::TempDir;
 
 use super::{
@@ -46,7 +48,12 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 fn the_pages_of_a_site_are_kept_up_to_date_without_a_visitor() {
     let dir = TempDir::new("kept");
     let site = app_version(&dir, 1);
-    let app = Arc::new(told(|request, count| if request.target == "/" { html(&format!("<link rel=stylesheet href='/static/a.css'>front {count}")) } else { b"HTTP/1.1 404 Not Found\r\n\r\n".to_vec() }));
+    let gate = Arc::new(Mutex::new(()));
+    let behind = Arc::clone(&gate);
+    let app = Arc::new(told(move |request, count| {
+        drop(behind.lock().unwrap());
+        if request.target == "/" { html(&format!("<link rel=stylesheet href='/static/a.css'>front {count}")) } else { b"HTTP/1.1 404 Not Found\r\n\r\n".to_vec() }
+    }));
     let now = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
     let clock: Clock = {
         let now = Arc::clone(&now);
@@ -83,8 +90,11 @@ fn the_pages_of_a_site_are_kept_up_to_date_without_a_visitor() {
     wait("the second render", || page(&shared).as_deref() == Some("2") && renderer.is_on() == 0);
     renderer.look();
 
+    // What the app wrote meanwhile is not known, so a page from the disk is made again at the first look. Until the app has answered it is given.
+    let waits = gate.lock().unwrap();
     let (mut renderer, shared) = start();
     renderer.look();
-    assert_eq!(page(&shared).as_deref(), Some("2"), "back from the disk before the app is ready");
-    assert_eq!(app.count(), 2);
+    assert_eq!(page(&shared).as_deref(), Some("2"), "back from the disk before the app has answered");
+    drop(waits);
+    wait("the render after the start", || page(&shared).as_deref() == Some("3") && renderer.is_on() == 0);
 }

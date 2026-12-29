@@ -8,8 +8,10 @@
 //! `X-Request-Id`. Hop-by-hop headers and the `X-Azrun-` headers stay behind.
 //!
 //! The answer goes back with `Connection: close`: a body with a length keeps it, any other goes in chunks, so the proxy can tell a
-//! whole answer from one that the app broke off (the last chunk is missing then). `Server` and `X-Powered-By` of the app are dropped. An app that does not answer within `request_seconds` gets a 504
-//! for the visitor and is restarted, because a thread of PHP cannot be interrupted.
+//! whole answer from one that the app broke off (the last chunk is missing then). `Server` and `X-Powered-By` of the app are dropped.
+//!
+//! A request has `request_seconds`, whatever it does with them: compute, write or wait for a database. Then the visitor gets a 504, or an
+//! answer that ends early, and the process is restarted, because a thread of PHP cannot be interrupted.
 //!
 //! The log gets one line for each request: the id, the method, the path (never the query, a cookie or an address), the status, the
 //! milliseconds, the bytes of the body and the version.
@@ -22,8 +24,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::TcpStream,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -33,6 +35,7 @@ use azlin_sdt::rng::{OsRng, Rng};
 use crate::{
     gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
+    inside,
     instance::{Entered, Instance, Reached},
     logs,
     mounts,
@@ -141,17 +144,35 @@ impl Read for Limited {
     }
 }
 
-/// A writer that counts the bytes it passes on.
+/// How long an app may go on writing after the visitor has closed the page. Then azrun closes the connection to the app.
+static WRITES_ON: Duration = Duration::from_secs(1);
+
+/// Passes an answer on to the visitor and counts the bytes. When the visitor closes the page early, the rest of the answer is read and dropped, because
+/// the app still works on that request: the next visitor gets the process when it has finished. An app that keeps writing gets a closed connection
+/// after [`WRITES_ON`], which ends the page.
 struct Counting<'a> {
     inner: &'a mut dyn Write,
     count: u64,
+    gone: Option<Instant>,
 }
 
 impl Write for Counting<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(buffer)?;
-        self.count += written as u64;
-        Ok(written)
+        match self.gone {
+            Some(since) if since.elapsed() > WRITES_ON => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            Some(_) => Ok(buffer.len()),
+            None => match self.inner.write(buffer) {
+                Ok(written) => {
+                    self.count += written as u64;
+                    Ok(written)
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(error),
+                Err(_) => {
+                    self.gone = Some(Instant::now());
+                    Ok(buffer.len())
+                }
+            },
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -260,9 +281,17 @@ enum Body {
     UntilClose,
 }
 
-/// Copies the body of an answer; how that ended, and the bytes of the body that went out.
-fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write) -> (Result<(), ReadError>, u64) {
-    let mut sink = Counting { inner: writer, count: 0 };
+/// How the copy of a body ended.
+struct Copied {
+    app: Result<(), ReadError>,
+    bytes: u64,
+    /// The visitor was gone before the end.
+    gone: bool,
+}
+
+/// Copies the body of an answer to a visitor who is there, or has `gone` before.
+fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write, gone: Option<Instant>) -> Copied {
+    let mut sink = Counting { inner: writer, count: 0, gone };
     let copied = match body {
         Body::None => Ok(()),
         Body::Fixed(length) => http::copy_fixed(app, *length, &mut sink),
@@ -270,7 +299,7 @@ fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write) 
         Body::UntilClose => io::copy(app, &mut sink).map(|_| ()).map_err(ReadError::Io),
     };
     let _ = sink.flush();
-    (copied, sink.count)
+    Copied { app: copied, bytes: sink.count, gone: sink.gone.is_some() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,6 +312,9 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         stream.flush()
     })();
     if let Err(error) = sent {
+        if spool.failed.is_none() && matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+            return Err(Failure { status: 504, text: format!("the app did not take the request within {} seconds", instance.plan.run.limits.request_seconds), retry_after: Some(30), restart: true });
+        }
         let text = if let Some(why) = &spool.failed { format!("the runner cannot read back the body it kept: {why}") } else { format!("the app closed the connection before it had the request: {error}") };
         return Err(Failure::new(502, text));
     }
@@ -331,23 +363,25 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
     }
     head.push_str("\r\n");
     *head_sent = true;
-    writer.write_all(head.as_bytes()).map_err(|error| Failure::new(499, format!("the visitor went away: {error}")))?;
-    let (copied, sent_bytes) = if in_chunks {
+    let gone = writer.write_all(head.as_bytes()).err().map(|_| Instant::now());
+    let copied = if in_chunks {
         let mut chunks = http::Chunks::new(&mut *writer);
-        let done = send_body(&mut app, &body, &mut chunks);
-        if done.0.is_ok() {
+        let done = send_body(&mut app, &body, &mut chunks, gone);
+        if done.app.is_ok() && !done.gone {
             let _ = chunks.end();
         }
         done
     } else {
-        send_body(&mut app, &body, writer)
+        send_body(&mut app, &body, writer, gone)
     };
-    let (note, restart) = match copied {
+    let (note, restart) = match copied.app {
+        Ok(()) if copied.gone => (Some("the visitor went away".to_string()), false),
         Ok(()) => (None, false),
         Err(error) if Instant::now() >= deadline || error.is_timeout() => (Some(format!("the app did not finish its answer within {} seconds", instance.plan.run.limits.request_seconds)), true),
+        Err(_) if copied.gone => (Some("the visitor went away".to_string()), false),
         Err(error) => (Some(format!("the answer ended early: {error:?}")), false),
     };
-    Ok(Done { status: answer.status, bytes: sent_bytes, note, restart })
+    Ok(Done { status: answer.status, bytes: copied.bytes, note, restart })
 }
 
 /// The type of a file for the visitor, by its extension. Types that a browser runs on the page of the site (html, svg, js, xml) are sent
@@ -409,11 +443,11 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     }
     let (host, persist) = instance.mounts().iter().find_map(|mount| mount.persist.as_ref().filter(|persist| persist.name == route.mount).map(|persist| (&mount.host, persist)))?;
     // Behind the own folder of a preview is the live one, which its app cannot reach.
-    let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, plain_file(base, relative)?)))?;
+    let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, inside::open(base, relative)?)))?;
     let mut kind = content_type_of(name);
     let varies = matches!(kind, "image/jpeg" | "image/png");
     if let Some(accept) = request.header("Accept").filter(|_| varies) {
-        let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, plain_file(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
+        let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, inside::open(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
         // The site gives a form the time of the picture it read. Another time is the one of the picture that was there before, also when that
         // one is newer: a picture that is put back keeps its old time.
         let second = |file: &fs::Metadata| file.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs());
@@ -434,23 +468,6 @@ fn is_elsewhere(instance: &Instance, request: &Request) -> bool {
     let Some(route) = instance.plan.statics.iter().filter(|route| path.starts_with(&route.prefix)).max_by_key(|route| route.prefix.len()) else { return false };
     let named = path.len() > route.prefix.len() && !path.ends_with('/') && !runs_as_code(&path);
     named && instance.mounts().iter().any(|mount| mount.persist.as_ref().is_some_and(|persist| persist.everywhere && persist.name == route.mount))
-}
-
-/// Opens the plain file `relative` of the folder `base`. The path is resolved first and must lie inside the folder; the file is then opened by
-/// its resolved path and must be the one that was looked at (same device and inode), so a link that is put in place between the two steps cannot
-/// change which file is sent.
-fn plain_file(base: &Path, relative: &str) -> Option<(File, fs::Metadata)> {
-    let real = fs::canonicalize(base.join(relative)).ok()?;
-    if !real.starts_with(fs::canonicalize(base).ok()?) {
-        return None;
-    }
-    let resolved = fs::metadata(&real).ok()?;
-    if !resolved.is_file() {
-        return None;
-    }
-    let file = File::open(&real).ok()?;
-    let opened = file.metadata().ok()?;
-    ((opened.dev(), opened.ino()) == (resolved.dev(), resolved.ino())).then_some((file, opened))
 }
 
 /// Answers a request from a file of a mount: the file with its type, length and ETag, or a 304 for a visitor that has this ETag already.

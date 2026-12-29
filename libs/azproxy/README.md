@@ -157,7 +157,8 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   default, because offices and mobile carriers share one address; a lower `per-address` caps each address. The 503 for one more names the
   setting. Behind a balancer, the setting
   `proxy-from` (`install --proxy-from LIST`) lists its addresses: a connection from one of them starts with a PROXY protocol v2 header that
-  names the visitor, and the caps and the share of a version use that address. A response has
+  names the visitor, and the caps and the share of a version use that address. A tunnel or balancer in the own network that is not listed there and
+  adds no `X-Forwarded-For`, `Forwarded` or `Via` makes every visitor look like one of that network. A response has
   `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few
   bytes at a time is cut off at that time, and its place is free again. `azproxy status` shows the connections that are open and
   the address with the most, counted every five seconds.
