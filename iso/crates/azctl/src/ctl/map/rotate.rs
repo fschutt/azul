@@ -8,7 +8,9 @@
 //! that was not signed on this computer is shown first ([`super::unread()`]). The rotation signs it only when the person says that it
 //! is right; or it leaves such things out, and they end with the old key.
 //!
-//! A run that is cut off is run again: it goes on with the key that is there already and makes no further one.
+//! A run that is cut off is run again: it goes on with the key that is there already and makes no further one. So does a run on a
+//! computer that got the newest key from another one. The plan and the result say it ([`Step::no_new_key`]): whoever wants to replace a
+//! stolen key must not think that it is done.
 
 use std::collections::BTreeMap;
 
@@ -47,14 +49,27 @@ pub enum NotSignedHere<'a> {
 enum Step {
     /// A new one.
     Make { gen: u32 },
-    /// The one that a run before this one made, which was cut off.
+    /// The one that is published already, while this computer still signs with an older one. A run here made it and was cut off, or
+    /// another computer made it. The keychain has to hold it.
+    Take { gen: u32 },
+    /// The one that this computer signs with already: the run that made or took it was cut off.
     GoOn { gen: u32 },
 }
 
 impl Step {
     const fn gen(self) -> u32 {
         match self {
-            Step::Make { gen } | Step::GoOn { gen } => gen,
+            Step::Make { gen } | Step::Take { gen } | Step::GoOn { gen } => gen,
+        }
+    }
+
+    /// The sentence for a run that makes no new key.
+    fn no_new_key(self) -> Option<String> {
+        match self {
+            Step::Make { .. } => None,
+            Step::Take { gen } | Step::GoOn { gen } => Some(format!(
+                "this makes no new key: g{gen} was there before, from a run that was cut off or from another computer. If g{gen} was stolen, run the command once more when this is done"
+            )),
         }
     }
 }
@@ -91,8 +106,7 @@ impl Found {
         let cut_off = ctl.seen.read(Seen::rotation)?;
         let step = match (own, trust.newest()) {
             (Some(own), _) if cut_off == Some(own) => Step::GoOn { gen: own },
-            // its row is there, and the run that wrote it ended before this computer took the key as its own
-            (Some(own), Some(newest)) if newest > own => Step::Make { gen: newest },
+            (Some(own), Some(newest)) if newest > own => Step::Take { gen: newest },
             (Some(newest), _) | (None, Some(newest)) => Step::Make {
                 gen: newest.saturating_add(1),
             },
@@ -176,8 +190,11 @@ impl Found {
                 format!("make generation {gen}, which the root key vouches for"),
                 "keep the old key in this computer's key store, beside the new one".to_string(),
             ],
+            Step::Take { gen } => vec![format!(
+                "sign with generation {gen} from now on, which is published already"
+            )],
             Step::GoOn { gen } => vec![format!(
-                "go on with generation {gen}: the run that made it was cut off"
+                "go on with generation {gen}: the run before this one was cut off"
             )],
         };
         for old in &self.maps {
@@ -240,7 +257,7 @@ async fn sign_again(
     let unread: &[SignedList] = if leave_out {
         for list in &found.unread_lists {
             signed.warnings.push(format!(
-                "{} keeps the signature of the old key, which ends in a day. `azctl prices remove-refused` then takes it out of the database",
+                "{} keeps the signature of the old key, which ends in a day. After that it counts for nobody, but it stays in the database and holds its number",
                 list.name()
             ));
         }
@@ -303,6 +320,7 @@ pub async fn rotate(
         )),
     );
     a.steps = found.steps(leave_out);
+    a.warnings.extend(found.step.no_new_key());
     a.warnings.push("the servers take the old key for one more day, and then the new one alone: copy the new key to every computer that publishes maps".to_string());
     let lines = found.unread_lines();
     a.warnings.extend(lines.iter().cloned());
@@ -350,7 +368,7 @@ pub async fn rotate(
     }
 
     let key = match found.step {
-        Step::Make { .. } => key_rotate_with(ctl, env, root).await?,
+        Step::Make { .. } | Step::Take { .. } => key_rotate_with(ctl, env, root).await?,
         Step::GoOn { .. } => signing_key(ctl, env).await?,
     };
     let signed = sign_again(ctl, env, &key, &found, leave_out)
@@ -373,8 +391,7 @@ pub async fn rotate(
     Ok(a)
 }
 
-/// What the command prints when it is done: `map key g1 signs now: cluster eu1 at epoch 9, 4 price lists`. A run that only finished the
-/// one before says so in its last line: whoever wants to replace a stolen key must not think that it is done.
+/// What the command prints when it is done: `map key g1 signs now: cluster eu1 at epoch 9, 4 price lists`.
 #[must_use]
 pub fn rotate_text(a: &Action) -> String {
     let mut signed: Vec<String> = a.result["epochs"]
@@ -392,12 +409,5 @@ pub fn rotate_text(a: &Action) -> String {
     } else {
         signed.join(", ")
     };
-    let gen = &a.result["gen"];
-    let mut said = format!("map key g{gen} signs now: {what}\n");
-    if a.result["new_key"] == false {
-        said.push_str(&format!(
-            "no new key was made: a run before this one had made g{gen} and was cut off. To replace g{gen} as well, run the command again\n"
-        ));
-    }
-    said
+    format!("map key g{} signs now: {what}\n", a.result["gen"])
 }

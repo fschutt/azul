@@ -61,6 +61,24 @@ async fn newest(ctl: &Ctl) -> (u64, u32) {
     (row.epoch, row.key_gen)
 }
 
+/// Map key 1, which another computer made. Its row is in the database, and this computer does not have it.
+async fn made_elsewhere(ctl: &Ctl) -> MapKey {
+    let key = fixture::map_key(1);
+    let row = fixture::vouched(&key, now());
+    ctl.client
+        .execute(
+            "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
+            args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
+        )
+        .await
+        .unwrap();
+    key
+}
+
+fn makes_no_new_key(a: &Action) -> bool {
+    a.warnings.iter().any(|w| w.contains("makes no new key"))
+}
+
 /// The generations of the map keys that the card names for prices.
 fn price_generations(card: &CardDoc) -> Vec<Option<u64>> {
     let card: Value = serde_json::from_str(&card.text).unwrap();
@@ -256,8 +274,7 @@ fn a_rotation_that_was_cut_off_goes_on_with_the_key_it_has_made() {
             .unwrap();
         let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
         assert_eq!(done.result["gen"], 1, "no further key");
-        let said = map::rotate::rotate_text(&done);
-        assert!(said.contains("no new key was made"), "{said}");
+        assert!(makes_no_new_key(&done), "{:?}", done.warnings);
         assert_eq!(price_rows(&ctl).await[0].key_gen, Some(1));
         assert_eq!(
             newest(&ctl).await,
@@ -267,8 +284,33 @@ fn a_rotation_that_was_cut_off_goes_on_with_the_key_it_has_made() {
 
         let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
         assert_eq!(done.result["gen"], 2);
-        let said = map::rotate::rotate_text(&done);
-        assert!(!said.contains("no new key was made"), "{said}");
+        assert!(!makes_no_new_key(&done), "{:?}", done.warnings);
+    });
+}
+
+/// Map key 1 was made on another computer and is published. Then it was stolen, and somebody wants to replace it here, where key 0 still
+/// signs. azctl asks for key 1, he copies it from the other computer and runs the command again. That run signs with the stolen key 1.
+/// The plan and the result say that it makes no new key, and the run after it makes key 2.
+#[test]
+fn a_key_copied_from_another_computer_is_not_shown_as_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let elsewhere = made_elsewhere(&ctl).await;
+        let copied = secret_name("trial", "map-key-g1");
+        keychain::put(&copied, "map key 1", &elsewhere.entry()).unwrap();
+
+        let plan = rotate(&ctl, NotSignedHere::Ask, true).await.unwrap();
+        assert!(makes_no_new_key(&plan), "{}", plan.text());
+        let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        assert_eq!(done.result["gen"], 1);
+        assert_eq!(done.result["new_key"], false);
+        assert!(makes_no_new_key(&done), "{:?}", done.warnings);
+        assert_eq!(map::own_card("trial"), Some(elsewhere.card()));
+
+        let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        assert_eq!(done.result["gen"], 2);
+        assert_eq!(done.result["new_key"], true);
+        assert!(!makes_no_new_key(&done), "{:?}", done.warnings);
     });
 }
 
@@ -279,15 +321,7 @@ fn a_rotation_that_was_cut_off_goes_on_with_the_key_it_has_made() {
 fn a_rotation_that_found_no_key_is_not_taken_for_one_that_was_cut_off() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, first| async move {
-        let elsewhere = fixture::map_key(1);
-        let row = fixture::vouched(&elsewhere, now());
-        ctl.client
-            .execute(
-                "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
-                args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
-            )
-            .await
-            .unwrap();
+        let elsewhere = made_elsewhere(&ctl).await;
         let e = rotate(&ctl, NotSignedHere::Ask, false)
             .await
             .expect_err("key 1 is not here");
