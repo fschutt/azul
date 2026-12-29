@@ -29,7 +29,7 @@ use super::{
     },
     secret_owner,
 };
-use crate::log_warn;
+use crate::{log_debug, log_warn};
 
 /// Selection targets probed in `Flavor::read_rank` order (richest first).
 ///
@@ -54,19 +54,36 @@ const PASTE_UI_DEADLINE: Duration = Duration::from_millis(400);
 /// Per-selection worker timeout, bounded so reads do not hold the clipboard mutex against writes.
 const SELECTION_LOAD_TIMEOUT: Duration = Duration::from_millis(600);
 
-/// Process-wide persistent X11 clipboard owner.
+/// UI-thread timeout waiting on the clipboard worker for a copy.
+///
+/// A copy costs a few round trips to the X server, no other program has to answer. It waits longer than one read of the worker
+/// ([`SELECTION_LOAD_TIMEOUT`]), so that a paste from a dead program just before does not make a copy fail.
+const COPY_UI_DEADLINE: Duration = Duration::from_millis(800);
+
+/// Process-wide persistent X11 clipboard owner. Only for the worker thread: the first use connects to the X server, and after a
+/// failure the next use tries again.
 ///
 /// `x11_clipboard::Clipboard` spawns the background thread that owns the X selection; dropping it
 /// closes `_drop_fd` and immediately loses the selection. Keeping one `Send` instance alive in a
 /// static `Mutex` lets `store()` update served contents across calls.
 fn clipboard() -> Option<MutexGuard<'static, Option<Clipboard>>> {
-    static CLIPBOARD: OnceLock<Mutex<Option<Clipboard>>> = OnceLock::new();
-    let m = CLIPBOARD.get_or_init(|| Mutex::new(Clipboard::new().ok()));
-    m.lock().ok()
+    static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
+    let mut held = CLIPBOARD.lock().ok()?;
+    if held.is_none() {
+        match Clipboard::new() {
+            Ok(clipboard) => *held = Some(clipboard),
+            // Not a warning: a Wayland session without XWayland comes by here with every paste of an empty clipboard.
+            Err(why) => log_debug!(
+                LogCategory::Resources,
+                "[X11] no connection for the clipboard: {why}"
+            ),
+        }
+    }
+    Some(held)
 }
 
 /// Last text copied by this process; used as fallback in [`get_clipboard_content`] when an
-/// immediate paste (or Cut) runs before X handoff completes or if the selection read is empty.
+/// immediate paste runs before X handoff completes or if the selection read is empty.
 static LAST_WRITTEN: Mutex<Option<String>> = Mutex::new(None);
 
 /// Separate fallback cell for PRIMARY so middle-click pastes selected text rather than copied text.
@@ -80,15 +97,18 @@ fn park_primary(text: &str) {
     }
 }
 
-/// Puts a copy on CLIPBOARD (Ctrl+C/V) and, when it is no secret, on PRIMARY (middle-click), asynchronously.
+/// Puts a copy on CLIPBOARD (Ctrl+C/V) and, when it is no secret, on PRIMARY (middle-click).
 ///
-/// Parks its text in [`LAST_WRITTEN`] before queuing the round trips to the X server on the worker thread, keeping the UI
-/// thread non-blocking while [`Published::Done`] still means that Cut can safely delete the selection.
+/// The round trips to the X server happen on the worker thread. The UI thread waits for the answer, at most
+/// [`COPY_UI_DEADLINE`]: a cut deletes its text on [`Published::Done`], so that has to mean that the X server named our window as
+/// the owner of CLIPBOARD (ICCCM 2.1: claim it, then ask who owns it). No answer in time counts as [`Published::Refused`]: the
+/// text stays where it is, also when the copy arrives on the clipboard a moment later.
 pub fn write_copy(copy: &ClipboardCopy) -> Published {
     let Some(text) = copy.plain_text() else {
         return Published::Refused;
     };
-    let Some(sender) = worker() else {
+    // A clone, so that nobody waits for the worker behind the lock of its handle.
+    let Some(sender) = worker().map(|sender| Sender::clone(&sender)) else {
         return Published::Refused;
     };
     match copy.secrecy() {
@@ -96,32 +116,52 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
         Secrecy::Ordinary => park_primary(&text),
         Secrecy::Secret => {}
     }
-    commit_copy(&LAST_WRITTEN, &sender, &text, job_for(copy, &text))
+    commit_copy(&LAST_WRITTEN, &sender, &text, COPY_UI_DEADLINE, |reply| {
+        job_for(copy, &text, reply)
+    })
 }
 
-/// The work that puts `copy`, whose text is `text`, on the selections.
-fn job_for(copy: &ClipboardCopy, text: &str) -> ClipboardJob {
+/// The work that puts `copy`, whose text is `text`, on the selections, and says on `reply` what became of it.
+fn job_for(copy: &ClipboardCopy, text: &str, reply: SyncSender<Published>) -> ClipboardJob {
     match copy.secrecy() {
-        Secrecy::Ordinary => ClipboardJob::Store(text.to_owned()),
-        Secrecy::Secret => ClipboardJob::StoreSecret(copy.clone()),
+        Secrecy::Ordinary => ClipboardJob::Store {
+            text: text.to_owned(),
+            reply,
+        },
+        Secrecy::Secret => ClipboardJob::StoreSecret {
+            copy: copy.clone(),
+            reply,
+        },
     }
 }
 
-/// Parks `text` in-process and queues the X handoff without blocking the UI thread.
+/// Parks `text` in-process, hands `job` to the worker and waits at most `deadline` for its answer.
 fn commit_copy(
     park: &Mutex<Option<String>>,
     sender: &Sender<ClipboardJob>,
     text: &str,
-    job: ClipboardJob,
+    deadline: Duration,
+    job: impl FnOnce(SyncSender<Published>) -> ClipboardJob,
 ) -> Published {
-    // Park before queuing so `Done` guarantees the text is immediately retrievable.
+    // Park before queuing, so that a paste inside this process finds the text whatever the X server does.
     match park.lock() {
         Ok(mut parked) => *parked = Some(text.to_owned()),
         Err(_) => return Published::Refused,
     }
-    sender
-        .send(job)
-        .map_or(Published::Refused, |()| Published::Done)
+    let (reply, answer) = mpsc::sync_channel(1);
+    if sender.send(job(reply)).is_err() {
+        return Published::Refused;
+    }
+    match answer.recv_timeout(deadline) {
+        Ok(published) => published,
+        Err(why) => {
+            log_warn!(
+                LogCategory::Resources,
+                "[X11] the clipboard did not take a copy within {deadline:?}: {why}"
+            );
+            Published::Refused
+        }
+    }
 }
 
 /// Claims only the PRIMARY selection on text selection without overwriting CLIPBOARD.
@@ -158,10 +198,16 @@ enum ClipboardJob {
     },
     /// Take ownership of PRIMARY with this text (fire and forget).
     ClaimPrimary(String),
-    /// Take ownership of CLIPBOARD and PRIMARY with this text on the worker thread.
-    Store(String),
+    /// Take ownership of CLIPBOARD and PRIMARY with this text. `reply` hears about CLIPBOARD.
+    Store {
+        text: String,
+        reply: SyncSender<Published>,
+    },
     /// Take ownership of CLIPBOARD alone with this secret, marked as one.
-    StoreSecret(ClipboardCopy),
+    StoreSecret {
+        copy: ClipboardCopy,
+        reply: SyncSender<Published>,
+    },
 }
 
 /// Handle to the single lazily spawned clipboard worker thread (serializes X reads/writes so slow
@@ -185,8 +231,16 @@ fn worker() -> Option<MutexGuard<'static, Sender<ClipboardJob>>> {
                             let _ = reply.try_send(load_selection_payload());
                         }
                         ClipboardJob::ClaimPrimary(text) => claim_primary(&text),
-                        ClipboardJob::Store(text) => store_both_selections(&text),
-                        ClipboardJob::StoreSecret(copy) => store_secret(&copy),
+                        ClipboardJob::Store { text, reply } => {
+                            // drop: after the deadline nobody waits for the answer any more
+                            let _ = reply.try_send(store_clipboard(&text));
+                            // The cut waits for CLIPBOARD only.
+                            claim_primary(&text);
+                        }
+                        ClipboardJob::StoreSecret { copy, reply } => {
+                            // drop: after the deadline nobody waits for the answer any more
+                            let _ = reply.try_send(after_claim(secret_owner::claim(&copy)));
+                        }
                     }
                 }
             });
@@ -195,45 +249,37 @@ fn worker() -> Option<MutexGuard<'static, Sender<ClipboardJob>>> {
     m.lock().ok()
 }
 
-/// Worker-thread copy of a secret (blocking; never call on UI thread). When it cannot be done with the mark it is not done:
-/// the way of an ordinary copy would leave the password in every history.
-fn store_secret(copy: &ClipboardCopy) {
-    if let Err(why) = secret_owner::claim(copy) {
-        log_warn!(
-            LogCategory::Resources,
-            "[X11] a copied secret is not on the clipboard — pasting inside this app still works \
-             from the parked copy, other apps will not see it: {why}"
-        );
+/// What a claim of CLIPBOARD means for the copy. Both ways of claiming ask the X server afterwards who owns it, and fail when
+/// that is not their own window (`Error::Owner`, `SecretError::Taken`).
+///
+/// A secret that cannot be offered with its mark is refused too: the way of an ordinary copy would leave the password in every
+/// history.
+fn after_claim<E: std::fmt::Display>(claimed: Result<(), E>) -> Published {
+    match claimed {
+        Ok(()) => Published::Done,
+        Err(why) => {
+            log_warn!(
+                LogCategory::Resources,
+                "[X11] a copy is not on the clipboard, other programs will not see it: {why}"
+            );
+            Published::Refused
+        }
     }
 }
 
-/// Worker-thread copy into CLIPBOARD and PRIMARY (blocking; never call on UI thread).
-fn store_both_selections(text: &str) {
+/// Worker-thread copy into CLIPBOARD (blocking; never call on UI thread).
+fn store_clipboard(text: &str) -> Published {
     let Some(guard) = clipboard() else {
-        return;
+        return Published::Refused;
     };
     let Some(clipboard) = guard.as_ref() else {
-        return;
+        return Published::Refused;
     };
-    for selection in [
+    after_claim(clipboard.store(
         clipboard.setter.atoms.clipboard,
-        clipboard.setter.atoms.primary,
-    ] {
-        if clipboard
-            .store(
-                selection,
-                clipboard.setter.atoms.utf8_string,
-                text.as_bytes(),
-            )
-            .is_err()
-        {
-            log_warn!(
-                LogCategory::Resources,
-                "[X11] failed to take a selection for the copied text — pasting inside this app \
-                 still works from the parked copy, other apps will not see it"
-            );
-        }
-    }
+        clipboard.setter.atoms.utf8_string,
+        text.as_bytes(),
+    ))
 }
 
 /// Worker-thread side of a PRIMARY claim.
@@ -450,13 +496,17 @@ impl std::fmt::Display for ClipboardError {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{mpsc, Mutex},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Mutex,
+        },
         time::{Duration, Instant},
     };
 
     use super::{
-        await_selection_reply, commit_copy, job_for, resolve_paste, ClipboardJob,
-        PASTE_UI_DEADLINE, SELECTION_LOAD_TIMEOUT,
+        after_claim, await_selection_reply, commit_copy, job_for, resolve_paste,
+        secret_owner::SecretError, ClipboardJob, COPY_UI_DEADLINE, PASTE_UI_DEADLINE,
+        SELECTION_LOAD_TIMEOUT,
     };
     use crate::desktop::shell2::common::clipboard::{ClipboardCopy, Published};
 
@@ -473,14 +523,15 @@ mod tests {
     /// `x11-clipboard` can say nothing beside the text, so a secret must never go its way: a history would keep the password.
     #[test]
     fn a_copied_password_does_not_go_the_way_that_cannot_say_it_is_one() {
-        match job_for(&copy_of("hunter2", true), "hunter2") {
-            ClipboardJob::StoreSecret(copy) => {
+        let (reply, _answer) = mpsc::sync_channel(1);
+        match job_for(&copy_of("hunter2", true), "hunter2", reply.clone()) {
+            ClipboardJob::StoreSecret { copy, .. } => {
                 assert_eq!(copy.plain_text().as_deref(), Some("hunter2"))
             }
             other => panic!("the password went out as {other:?}"),
         }
-        match job_for(&copy_of("hello", false), "hello") {
-            ClipboardJob::Store(text) => assert_eq!(text, "hello"),
+        match job_for(&copy_of("hello", false), "hello", reply) {
+            ClipboardJob::Store { text, .. } => assert_eq!(text, "hello"),
             other => panic!("an ordinary text went out as {other:?}"),
         }
     }
@@ -524,54 +575,85 @@ mod tests {
         );
     }
 
-    /// `commit_copy` queues the selection handoff without performing blocking X round trips inline.
-    ///
-    /// Negative control: removing `sender.send(...)` yields `Empty` on `rx.try_recv()`.
-    #[test]
-    fn a_copy_queues_the_selection_handoff_instead_of_performing_it() {
-        let park = Mutex::new(None);
+    /// A cut of `text` with a worker that does `claim` for it on a thread of its own. Also gives back what was parked when the
+    /// worker began.
+    fn cut_with(
+        text: &str,
+        claim: impl FnOnce() -> Published + Send,
+    ) -> (Published, Option<String>) {
+        let park: &Mutex<Option<String>> = &Mutex::new(None);
         let (tx, rx) = mpsc::channel::<ClipboardJob>();
-
-        let started = Instant::now();
-        assert_eq!(
-            commit_copy(&park, &tx, "hello", ClipboardJob::Store("hello".to_owned())),
-            Published::Done
-        );
-        let elapsed = started.elapsed();
-
-        assert!(
-            elapsed < Duration::from_millis(50),
-            "the UI thread spent {elapsed:?} on a copy"
-        );
-        match rx.try_recv() {
-            Ok(ClipboardJob::Store(text)) => assert_eq!(text, "hello"),
-            other => panic!("the copy never reached the worker: {other:?}"),
-        }
+        std::thread::scope(|scope| {
+            let parked = scope.spawn(move || match rx.recv() {
+                Ok(ClipboardJob::Store { reply, .. }) => {
+                    let parked = park.lock().unwrap().clone();
+                    reply.send(claim()).expect("the cut waits for the answer");
+                    parked
+                }
+                other => panic!("the copy never reached the worker: {other:?}"),
+            });
+            let copy = copy_of(text, false);
+            let published = commit_copy(park, &tx, text, Duration::from_secs(5), |reply| {
+                job_for(&copy, text, reply)
+            });
+            (published, parked.join().unwrap())
+        })
     }
 
-    /// `commit_copy` parks text in-process before queuing so immediate Cut/paste cannot lose it.
-    ///
-    /// Negative control: omitting `*parked = Some(...)` leaves the parked cell `None`.
+    /// The cut deletes its text only after the X server named our window as the owner. Before, "it is in the queue" was enough.
     #[test]
-    fn a_copy_is_retrievable_before_any_x_traffic_has_happened() {
+    fn a_cut_waits_for_the_owner_and_can_be_pasted_meanwhile() {
+        let asked = AtomicBool::new(false);
+        let (published, parked) = cut_with("cut me", || {
+            std::thread::sleep(Duration::from_millis(30));
+            asked.store(true, Ordering::SeqCst);
+            after_claim(Ok::<(), SecretError>(()))
+        });
+        assert_eq!(published, Published::Done);
+        assert!(
+            asked.load(Ordering::SeqCst),
+            "the answer came before the claim"
+        );
+        // Before any X traffic: a paste in this process at that moment finds the text.
+        assert_eq!(resolve_paste(None, parked).as_deref(), Some("cut me"));
+    }
+
+    /// We claimed the clipboard, and the X server says that it belongs to another program: the text must stay in its document.
+    #[test]
+    fn a_cut_is_refused_when_the_owner_is_not_us() {
+        let (published, _) = cut_with("cut me", || {
+            after_claim(Err(x11_clipboard::error::Error::Owner))
+        });
+        assert_eq!(published, Published::Refused);
+        assert!(
+            !published.is_on_clipboard(),
+            "the cut would delete the text"
+        );
+        assert_eq!(after_claim(Err(SecretError::Taken)), Published::Refused);
+    }
+
+    /// A worker that hangs costs a cut the deadline and not its text, and so does one that is gone.
+    #[test]
+    fn a_cut_without_an_answer_is_refused() {
         let park = Mutex::new(None);
-        let (tx, _rx) = mpsc::channel::<ClipboardJob>();
+        let (tx, rx) = mpsc::channel::<ClipboardJob>();
+        let copy = copy_of("cut me", false);
+        let cut = || {
+            commit_copy(&park, &tx, "cut me", Duration::from_millis(80), |reply| {
+                job_for(&copy, "cut me", reply)
+            })
+        };
 
-        assert_eq!(
-            commit_copy(
-                &park,
-                &tx,
-                "cut me",
-                ClipboardJob::Store("cut me".to_owned())
-            ),
-            Published::Done
+        let started = Instant::now();
+        assert_eq!(cut(), Published::Refused);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the UI thread waited {elapsed:?}"
         );
 
-        assert_eq!(
-            resolve_paste(None, park.lock().unwrap().clone()),
-            Some("cut me".to_string()),
-            "the worker has not run yet, so only the parked copy can answer"
-        );
+        drop(rx);
+        assert_eq!(cut(), Published::Refused);
     }
 
     /// CLIPBOARD and PRIMARY keep separate parked fallback cells (`LAST_WRITTEN` vs `LAST_PRIMARY`).
@@ -622,6 +704,10 @@ mod tests {
         assert!(
             PASTE_UI_DEADLINE <= Duration::from_millis(500),
             "PASTE_UI_DEADLINE = {PASTE_UI_DEADLINE:?}"
+        );
+        assert!(
+            SELECTION_LOAD_TIMEOUT < COPY_UI_DEADLINE && COPY_UI_DEADLINE < Duration::from_secs(1),
+            "COPY_UI_DEADLINE = {COPY_UI_DEADLINE:?}"
         );
         assert!(
             SELECTION_LOAD_TIMEOUT <= Duration::from_millis(1000),
