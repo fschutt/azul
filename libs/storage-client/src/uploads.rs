@@ -112,6 +112,10 @@ impl Client {
     /// # Errors
     ///
     /// It is not stored, or nobody knows. The same call later goes on in both cases.
+    ///
+    /// A refusal with `quota_exceeded` is about this one pack. The storage still takes entries and
+    /// heads from a full account, and the caller goes on with those: a person who deletes files to
+    /// make room does it with an entry and a head.
     pub async fn store(&self, space: SpaceId, pack: SealedPack) -> Result<Stored, NotDone> {
         self.store_under(space, Under::Pack, pack).await
     }
@@ -298,6 +302,7 @@ impl Client {
                 length,
                 hash: parcel.name,
                 map: map.ok_or(NotDone::NoMapYet)?,
+                class: parcel.under.object(parcel.pack).class(),
             })
         };
         let answer = self.ask(make, bytes, 0, Whom::Anybody).await;

@@ -22,6 +22,11 @@
 //! | a HIGHER restore epoch, also at the first look | none that applies | [`Standing::UnannouncedEpoch`] |
 //! | a first look (no version remembered): only the epoch decides | none that applies | [`Standing::Behind`] at the device's epoch, `Rollback` below it |
 //!
+//! A restore COVERS a space when its signed rows name the end of the space's log
+//! (`VerifiedRestore::log`). A row for the member list alone does not: it says nothing about files.
+//! Whether the head shows the very entry that the row names is checked where the entry is read, in
+//! `azlin_space_log::check`.
+//!
 //! That the space serves no head at all is a question of its own, [`judge_none`]: for a device that
 //! has seen a head it is an alarm, and never an empty space.
 //!
@@ -60,7 +65,7 @@
 
 use core::cmp::Ordering;
 
-use azlin_chain::{ChainId, VerifiedRestore};
+use azlin_chain::{LogEnd, VerifiedRestore};
 use azlin_seams::{mutant, Hash48, RestoreEpoch, SpaceId};
 
 use crate::head::HeadRecord;
@@ -151,7 +156,7 @@ pub enum Standing {
 /// Caller: `Seen::fresh`; SYNC-CLIENT when it pairs a space on a device.
 pub fn baseline(notice: Option<&VerifiedRestore>, space: SpaceId) -> RestoreEpoch {
     match notice {
-        Some(notice) if notice.covers(&ChainId::space(space)) => notice.epoch(),
+        Some(notice) if notice.log(&space).is_some() => notice.epoch(),
         Some(_) | None => RestoreEpoch::ZERO,
     }
 }
@@ -218,8 +223,7 @@ pub fn judge(
     // 1. An announcement that applies: verified (by its type), covering this space, newer than the
     //    epoch the device accepted. A replayed old record or one for another space is no excuse.
     if let Some(notice) = notice {
-        let covers =
-            notice.covers(&ChainId::space(space)) || mutant!("sync_judge_notice_coverage_ignored");
+        let covers = notice.log(&space).is_some() || mutant!("sync_judge_notice_coverage_ignored");
         let newer =
             notice.epoch() > seen.restore_epoch || mutant!("sync_judge_notice_epoch_ignored");
         if covers && newer {
@@ -297,7 +301,8 @@ pub enum NoHead {
     /// The device never saw one either: a new space.
     NeverSeen,
     /// The device has seen a head and nothing explains why it is gone. Refused and alarmed. A device
-    /// that took this for an empty space would delete its files.
+    /// that took this for an empty space would delete its files. It is the same when an announced
+    /// restore names an entry of this space: then there has to be a head.
     Vanished,
     /// The space was restored to a moment before its first head, and the metadata group announced
     /// it. What the device holds is sent again, never deleted.
@@ -308,8 +313,8 @@ pub enum NoHead {
 }
 
 /// Like [`judge`], for a space of which the server says that it has no head. `notice` and `space` as
-/// there: only a verified announcement that covers the space and is above the device's epoch explains
-/// a head that is gone.
+/// there: only a verified announcement above the device's epoch explains a head that is gone, and only
+/// when it says that the space had no entry in the copy.
 ///
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
 /// V3.
@@ -322,7 +327,7 @@ pub fn judge_none(seen: &Seen, notice: Option<&VerifiedRestore>, space: SpaceId)
     }
     match notice {
         Some(notice)
-            if (notice.covers(&ChainId::space(space))
+            if (notice.log(&space) == Some(LogEnd::Empty)
                 || mutant!("sync_judge_none_coverage_ignored"))
                 && notice.epoch() > seen.restore_epoch =>
         {

@@ -5,6 +5,9 @@
 
 mod common;
 
+use azlin_chain::{
+    verify_record, LogEnd, RestoreNotice, RestoreRow, RestoreRows, StrictTrust, VerifiedRestore,
+};
 use azlin_sync_node::{judge, judge_none, NoHead, Seen, Served, Standing};
 use common::*;
 
@@ -17,6 +20,20 @@ fn knows_a_head() -> Seen {
         version: Some(version(5)),
         restore_epoch: epoch(1),
     }
+}
+
+/// The signed restore with this number, from a copy in which the space `of` had no entry yet.
+fn set_back_to_nothing(number: u64, of: u8) -> VerifiedRestore {
+    let rows = RestoreRows::new([RestoreRow::Log {
+        space: space(of),
+        end: LogEnd::Empty,
+    }])
+    .unwrap();
+    let notice = map_signed(RestoreNotice {
+        record: rows.record(epoch(number), at(500)).unwrap(),
+        rows: rows.show(|_| true).unwrap(),
+    });
+    verify_record(&notice, &StrictTrust::new(&FakeRestoreVerifier)).unwrap()
 }
 
 #[test]
@@ -32,19 +49,23 @@ fn no_head_where_there_was_one_is_vanished_and_not_new() {
 #[test]
 fn only_an_announced_restore_of_this_space_explains_that_the_head_is_gone() {
     let seen = knows_a_head();
-    let of_this = verified(2, 500, &[S]);
+    let of_this = set_back_to_nothing(2, S);
     assert_eq!(
         judge_none(&seen, Some(&of_this), space(S)),
         NoHead::Restored { epoch: epoch(2) }
     );
-    let of_another = verified(2, 500, &[2]);
-    assert_eq!(
-        judge_none(&seen, Some(&of_another), space(S)),
-        NoHead::Vanished
-    );
-    // The restore that the device has accepted already explains nothing that happens after it.
-    let old = verified(1, 400, &[S]);
-    assert_eq!(judge_none(&seen, Some(&old), space(S)), NoHead::Vanished);
+    for explains_nothing in [
+        set_back_to_nothing(2, 2),
+        // The copy had an entry of this space, so there has to be a head.
+        verified(2, 500, &[S]),
+        // The device has accepted this restore already, and the head is gone since then.
+        set_back_to_nothing(1, S),
+    ] {
+        assert_eq!(
+            judge_none(&seen, Some(&explains_nothing), space(S)),
+            NoHead::Vanished
+        );
+    }
 }
 
 #[test]

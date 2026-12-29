@@ -94,10 +94,11 @@ impl Client {
             .await
     }
 
-    /// Reads the signed record of the restore with this number, an `azlin_chain::RestoreRecord`.
-    /// After [`BadHead::UnannouncedRestore`](crate::BadHead::UnannouncedRestore) the caller fetches
-    /// it, checks its signatures (`azlin_chain::verify_record`), and looks at the head again with
-    /// it. Nothing in it counts before.
+    /// Reads the signed notice of the restore with this number, as far as it is about this space: the
+    /// bytes of an [`azlin_wire::verbs::SignedRestore`]. After
+    /// [`BadHead::UnannouncedRestore`](crate::BadHead::UnannouncedRestore) the caller fetches it,
+    /// checks its signatures (`azlin_chain::verify_record`), and looks at the head again with it.
+    /// Nothing in it counts before.
     ///
     /// # Errors
     ///
