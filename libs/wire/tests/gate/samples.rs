@@ -347,6 +347,7 @@ fn data(rows: &mut Rows) {
         length: ObjectLength::new(4_194_304).unwrap(),
         hash,
         map: MapEpoch::new(25).unwrap(),
+        class: ObjectClass::Pack,
     });
     rows.answer::<PackPut>(
         "",
