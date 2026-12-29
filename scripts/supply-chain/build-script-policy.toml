@@ -1883,13 +1883,6 @@ review = "audited"
 reason = "function-like proc-macro that turns a literal into a type; pure syn/quote expansion, no file, process or environment access"
 reviewed = ["0.1.18:a9b225a182d9a4a2e5ddda12bbea78bb97149f9b3b40dd18ef2f0ffce318d837"]
 
-[crate."mozjpeg-sys"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "builds bundled libjpeg-turbo C and assembles x86 SIMD .asm via NASM found on PATH, into OUT_DIR"
-reviewed = ["2.2.3:bce116251588265d8db2e9a0198a30cca945492b06ee8e25784dba801f7f3d93"]
-
 [crate."multiversion-macros"]  # proc-macro
 allow = true
 risk = "low"
@@ -1939,13 +1932,6 @@ review = "audited"
 reason = "cfg_aliases only: wasm_browser cfg"
 reviewed = ["0.3.2:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
 
-[crate."nasm-rs"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.3.2:c7823a1263a42a3b01ed755f319f8267dcba3e5eb5274891b3dc6e2525e621a5"]
-
 [crate."native-tls"]  # build-script
 allow = true
 risk = "low"
@@ -1980,13 +1966,6 @@ risk = "low"
 review = "audited"
 reason = "build script declaring cfg aliases (bsd, apple_targets, ...) via cfg_aliases; emits cfg only"
 reviewed = ["0.31.4:9f9debe95cce58beef3537972c14fdef017522dc3a1f4d38cc905c0340f68e7a"]
-
-[crate."nokhwa-bindings-macos"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs emits framework link flags (AVFoundation/CoreMedia/CoreVideo) on Apple targets"
-reviewed = ["0.2.4:59e3864f6a684a0adc2bd7bdaa16d4b3650aca8ebefdb8894434644d9e0bc585"]
 
 [crate."nom"]  # build-dependency/build-script
 allow = true
@@ -2071,13 +2050,6 @@ risk = "low"
 review = "audited"
 reason = "0.6 build.rs emits target_abi_macabi/target_simulator cfgs because MSRV lacks cfg(target_abi); 0.5 has none"
 reviewed = ["0.6.5:46be90f0f35eb1ed8c457d2020e0157169facd5e4d3e52820a7cada5e3cb1000"]
-
-[crate."objc_exception"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "cc compiles the in-crate 21-line extern/exception.m ObjC @throw/@catch shim"
-reviewed = ["0.1.2:c2ed8fbac5714364f63f00c8b3015fca5d00eef10afa4ca5d830a30111cd11d8"]
 
 [crate."oboe-sys"]  # build-script
 allow = true
@@ -2183,13 +2155,6 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.12.2:b57eda3acca7833075157677dc628e2d28fc4f4911111f517c44f0823ba9b453", "0.13.0:733d0dc45faf224d6cb5cd33a6c91c610c6f648c4990c2096562d40206393384"]
-
-[crate."peeking_take_while"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.1.2:5578cf693a74cf4cd2b64cacac00604e895af28fa7ad41dad5a70a33e642f457"]
 
 [crate."pem-rfc7468"]  # build-dependency
 allow = true
@@ -3184,13 +3149,6 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["1.0.0:df5924e92aa945edd3a342314cb33d6389c42a6e978c4b139fe22bb5be18bc5d"]
-
-[crate."v4l2-sys-mit"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "bindgen+libclang generate videodev2.h FFI into OUT_DIR; trusts host headers and clang env"
-reviewed = ["0.3.0:f68f323de4f9bb40c2cb10f62652131e8ff38bdddbc27a2c46db507436d3975d"]
 
 [crate."valuable"]  # build-script
 allow = true
