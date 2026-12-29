@@ -523,6 +523,10 @@ impl Answer for LinkListAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::Frames { each: Link::MOST }
     }
+
+    fn check(&self) -> Result<(), Bad> {
+        self.rest.check(self.rows)
+    }
 }
 
 // ---- link_resolve ----

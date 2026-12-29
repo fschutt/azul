@@ -41,10 +41,10 @@ pub enum Bad {
 /// Why a header could not be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotWritten {
-    /// Its fields contradict each other, so the other side would refuse it.
+    /// Its fields contradict each other, or a value is over the limit of its field, so the other side would refuse it.
     #[error(transparent)]
     Bad(#[from] Bad),
-    // The types of the fields keep their limits, so these two are faults in this crate, and a test looks for them.
+    // The types of the fields keep the lengths and the counts, so these two are faults in this crate, and a test looks for them.
     #[error(transparent)]
     Value(#[from] azlin_cbor::EncodeError),
     #[error(transparent)]
