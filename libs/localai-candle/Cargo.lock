@@ -153,11 +153,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-run-program",
  "base64 0.22.1",
  "hmac 0.12.1",
  "libc",
