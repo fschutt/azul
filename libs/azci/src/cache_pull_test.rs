@@ -9,7 +9,7 @@ use azul_crypto::hash::HashRole;
 use super::*;
 use crate::scratch::Scratch;
 use crate::{
-    cache::{blob_id, id_of, Meta, Output, Producer, Signer},
+    cache::{blob_id, id_of, Meta, Output, Place, Producer, Signer},
     cache_trust::{sign_entry, Pool, Signing},
 };
 
@@ -73,8 +73,8 @@ impl CacheStore for Handle {
         "cache.test".to_string()
     }
 
-    fn trusted(&self) -> bool {
-        false
+    fn place(&self) -> Place {
+        Place::Internet
     }
 
     fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
@@ -100,14 +100,6 @@ impl CacheStore for Handle {
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         self.0.blobs_asked.lock().unwrap().push(id.to_string());
         Ok(self.0.blobs.lock().unwrap().get(id).cloned())
-    }
-
-    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
-        Err("read only".to_string())
-    }
-
-    fn put_entry(&self, _key: &str, _entry: &Entry) -> Result<(), String> {
-        Err("read only".to_string())
     }
 }
 

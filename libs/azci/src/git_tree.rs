@@ -187,11 +187,12 @@ fn is_repository(name: &str) -> bool {
     })
 }
 
-/// Whether Windows has no file of this name, or another one: `con`, `nul.txt`, `a:b`.
+/// Whether Windows has no file of this name, or another one: `con`, `nul.txt`, `a:b`. The number of a port may also be a raised 1, 2 or 3 (the three signs
+/// behind the 9).
 fn is_not_on_windows(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
     let is_device = ["con", "prn", "aux", "nul", "conin$", "conout$"].contains(&stem.as_str())
-        || ["com", "lpt"].iter().any(|port| stem.strip_prefix(port).is_some_and(|number| number.chars().count() == 1 && number.chars().all(|sign| "123456789¹²³".contains(sign))));
+        || ["com", "lpt"].iter().any(|port| stem.strip_prefix(port).is_some_and(|number| number.chars().count() == 1 && number.chars().all(|sign| "123456789\u{b9}\u{b2}\u{b3}".contains(sign))));
     is_device || name.ends_with([' ', '.']) || name.chars().any(|sign| u32::from(sign) < 32 || "<>:\"|?*\\".contains(sign))
 }
 

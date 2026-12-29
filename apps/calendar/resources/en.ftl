@@ -109,7 +109,11 @@ azcalendar-import-give-file = Enter the file to import, or click Browse.
 azcalendar-reading = Reading { $file }…
 azcalendar-imported-name = Imported
 azcalendar-import-left-out = “{ $title }” was skipped: { $why }.
-azcalendar-imported = Imported { $added } new and { $updated } updated events from { $file }.
+azcalendar-imported = Imported { $added } new events from { $file }; { $there } were there already.
+azcalendar-import-beside = { $count ->
+    [one] 1 event differs from the one you have: yours stays as it is, the one from the file is beside it.
+   *[other] { $count } events differ from the ones you have: yours stay as they are, the ones from the file are beside them.
+ }
 azcalendar-exported = { $count ->
     [one] Exported 1 event to { $path }.
    *[other] Exported { $count } events to { $path }.

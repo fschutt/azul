@@ -161,7 +161,7 @@ pub fn machine_has(store: &Store, feature: Feature, fetch: bool) -> Has {
     if !fetch && std::env::var_os("AZCI_WASMER").is_none() && !crate::runtime::has(store) {
         return if crate::runtime::pins_patch(feature.patch()) { Has::WithTheRun } else { Has::No };
     }
-    let engine = crate::runtime::find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(crate::job::Engine::default(), wasmer, store));
+    let engine = crate::runtime::find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(crate::job::Engine::default(), wasmer));
     match engine.and_then(|engine| engine.has(feature.option())) {
         Ok(true) => Has::Here,
         Ok(false) => Has::No,

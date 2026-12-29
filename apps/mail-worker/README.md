@@ -29,18 +29,26 @@ the sending server tries again later.
 
 ## Install
 
-1. `npx wrangler deploy` in this folder (edit `wrangler.toml` first: the drive's endpoint,
-   bucket and id). It builds the suite 5 module first (`sh build-wasm.sh`), so it needs Rust
-   with the target: `rustup target add wasm32-unknown-unknown`. The module is
-   `src/azlin_drop.wasm` and is not kept in git.
-2. `npx wrangler secret put S3_ACCESS_KEY_ID` and `... S3_SECRET_ACCESS_KEY`: the drive's
-   credentials for incoming mail.
+1. Edit `wrangler.toml` in this folder: the drive's endpoint, bucket and id. Then build the
+   suite 5 module with `sh build-wasm.sh`; it needs Rust with the target
+   (`rustup target add wasm32-unknown-unknown`). The module is `src/azlin_drop.wasm` and is
+   not kept in git.
+2. Put **your own** Cloudflare API token ("Workers Scripts: Edit" on your account) into a file
+   that only you can read, and upload the Worker. This needs Python 3.11 and no package:
+
+   ```sh
+   export CF_API_TOKEN_FILE=~/cloudflare-token CLOUDFLARE_ACCOUNT_ID=...
+   python3 -I ../../scripts/workers/cloudflare.py deploy .
+   python3 -I ../../scripts/workers/cloudflare.py set-secret azlin-mail-worker S3_ACCESS_KEY_ID
+   python3 -I ../../scripts/workers/cloudflare.py set-secret azlin-mail-worker S3_SECRET_ACCESS_KEY
+   ```
+
+   The two secrets are the drive's credentials for incoming mail. The program asks for each one.
 3. For an encrypted drive (every Azlin drive), turn on incoming mail **before** any mail is
    routed here: `azdrive cloud mail-drop` makes the drive's hybrid drop key and, with `--cloudflare-account`
    and `--cloudflare-token-file`, sets `AZLIN_DROP_PUBLIC_KEY` on this Worker to its key record.
-   The token is **your own** Cloudflare API token ("Workers Scripts: Edit" on your account); it
-   goes from your computer to Cloudflare only. Without them the command prints the record, and
-   `npx wrangler secret put AZLIN_DROP_PUBLIC_KEY` takes it. It is the JSON of the `drop` member
+   The token is the one of step 2; it goes from your computer to Cloudflare only. Without them the command prints the record, and
+   `cloudflare.py set-secret azlin-mail-worker AZLIN_DROP_PUBLIC_KEY` takes it. It is the JSON of the `drop` member
    of `drop.json`. Until the variable is set the Worker files nothing (mail waits at the sender,
    which tries again). `azdrive cloud mail-drop --classic` gives the 64 hex digits of the AZD1 key
    instead, for a Worker that was installed before it read the record.

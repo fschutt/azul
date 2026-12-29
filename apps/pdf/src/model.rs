@@ -941,15 +941,12 @@ impl FormValues {
     }
 }
 
-/// The name a filled copy of `title` is offered under.
+/// The name a filled copy of `title` is offered under. The title stands in the file, so whoever made the form wrote it.
 #[must_use]
 pub fn filled_name(title: &str) -> String {
     let title = title.trim();
-    if title.is_empty() {
-        "filled.pdf".to_string()
-    } else {
-        format!("{title} (filled).pdf")
-    }
+    let name = if title.is_empty() { "filled".to_string() } else { format!("{title} (filled)") };
+    azul_appkit::FileName::of_title(&name, "filled", "pdf").into()
 }
 
 // ==== The export switches (for the Chrome probe) ====

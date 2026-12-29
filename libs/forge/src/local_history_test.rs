@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use azlin_foreign_folder::start::Before;
+
 use super::*;
 use crate::testkit::ScriptedSpawner;
 
@@ -27,7 +29,8 @@ fn branches_and_tags_come_from_for_each_ref_and_an_annotated_tag_is_peeled() {
         "",
     );
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     let list = refs(&local).expect("refs");
     assert_eq!(list.len(), 4, "a remote-tracking ref and a broken line are left out");
     assert_eq!((list[0].name.as_str(), list[0].kind, list[0].sha.as_str()), ("main", RefKind::Branch, A));
@@ -51,7 +54,8 @@ fn commits_are_read_with_their_parents_author_time_and_whole_message() {
         "",
     );
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     let list = commits(&local, "main", 30, 2).expect("commits");
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].sha, A);
@@ -71,7 +75,8 @@ fn the_count_is_capped_and_never_zero() {
     s.push_output(0, "", "");
     s.push_output(0, "", "");
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     commits(&local, "main", 0, 100_000).expect("commits");
     commits(&local, "main", 0, 0).expect("commits");
     let jobs = s.jobs();
@@ -83,7 +88,8 @@ fn the_count_is_capped_and_never_zero() {
 fn a_revision_that_could_be_an_option_or_a_range_never_reaches_git() {
     let s = ScriptedSpawner::new();
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     for bad in ["", "--output=/etc/passwd", "-x", "a..b", "a b", "a;b", "a\nb"] {
         assert!(matches!(commits(&local, bad, 0, 10), Err(ForgeError::Limit(_))), "{bad:?}");
         assert!(matches!(blame(&local, bad, "src/lib.rs"), Err(ForgeError::Limit(_))), "{bad:?}");
@@ -99,7 +105,8 @@ fn an_unknown_revision_is_gits_own_first_line() {
     let s = ScriptedSpawner::new();
     s.push_output(128, "", "fatal: bad revision 'nope'\n");
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     match commits(&local, "nope", 0, 10) {
         Err(ForgeError::Transport(why)) => assert_eq!(why, "fatal: bad revision 'nope'"),
         other => panic!("{other:?}"),
@@ -117,7 +124,8 @@ fn blame_gives_each_line_its_commit_author_and_time() {
     let s = ScriptedSpawner::new();
     s.push_output(0, &porcelain(), "");
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     let lines = blame(&local, "main", "src/lib.rs").expect("blame");
     assert_eq!(lines.len(), 3);
     assert_eq!((lines[0].line, lines[0].sha.as_str(), lines[0].author.as_str()), (1, A, "Ada"));
@@ -132,7 +140,8 @@ fn a_failed_blame_says_gits_line_and_a_file_with_too_many_lines_is_refused_whole
     let s = ScriptedSpawner::new();
     s.push_output(128, "", "fatal: no such path 'x' in HEAD\n");
     let d = dir();
-    let local = Local { spawner: &s, dir: &d, program: "git" };
+    let before = Before::default();
+    let local = Local { spawner: &s, dir: &d, program: "git", before: &before };
     assert!(matches!(blame(&local, "HEAD", "x"), Err(ForgeError::Transport(w)) if w.contains("no such path")));
     let mut big = String::new();
     for n in 1..=(MAX_BLAME_LINES + 1) {

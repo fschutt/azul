@@ -153,6 +153,105 @@ fn r3b_who_opened_a_forged_snapshot_learns_of_the_rejection() {
     assert!(!text(w.replica(2)).contains("FORGED"));
 }
 
+/// Site 1 names a snapshot that is not this document. The line has a second fault, so everybody who reads the log refuses it: it is signed with the list of
+/// members from before, or it lets go of more lines than the snapshot covers. Whoever opens the document for the first time looks for such a line and
+/// believes it. So the others have to say all the same that the snapshot is false.
+fn a_forged_snapshot_in_a_line_that_is_refused(mark: impl Fn(u64, Digest) -> Line, is_by_older_rights: bool) {
+    let mut w = World::new(39, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 1_000, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let before = w.shared.borrow().members.latest();
+    set_role(&w, 2, Role::Edit);
+    w.shared.borrow_mut().log_up[2] = false;
+    for _ in 0..12 {
+        write(&mut w, 0, 0, "word ");
+        rounds(&mut w, &[1, 2], 2, 5_000);
+    }
+    assert!(w.replica(0).settled().high > before);
+    let covers = w.replica(0).line();
+    let (name, bytes, digest) = forged(&w, covers);
+    w.shared.borrow_mut().store.insert(name, bytes);
+    sign(&w, 1, if is_by_older_rights { before } else { before + 1 }, &mark(covers, digest));
+    rounds(&mut w, &[1, 2], 10, 5_000);
+    w.shared.borrow_mut().log_up[2] = true;
+    rounds(&mut w, &[1], 4, 5_000);
+    assert!(!text(w.replica(2)).contains("FORGED"), "{:?}", text(w.replica(2)));
+    assert_eq!(text(w.replica(2)), text(w.replica(0)));
+}
+
+#[test]
+fn r3c_a_forged_snapshot_that_is_named_with_older_rights_is_found_out() {
+    a_forged_snapshot_in_a_line_that_is_refused(|covers, digest| Line::Mark { covers, digest, floor: 0 }, true);
+}
+
+#[test]
+fn r3d_a_forged_snapshot_that_lets_go_of_too_much_is_found_out() {
+    a_forged_snapshot_in_a_line_that_is_refused(|covers, digest| Line::Mark { covers, digest, floor: covers + 1 }, false);
+}
+
+/// The list of members has another history now, and the line in which site 1 wrote " gone" does not count by it. A snapshot from before still has the word.
+/// Whoever reads the log once more begins with the first line and not with that snapshot, and says that the snapshot is false. So site 2, who opens the
+/// document after that, does not read the word, either.
+#[test]
+fn r3e_a_snapshot_by_the_list_of_before_is_found_out_when_the_log_is_read_once_more() {
+    let mut w = World::new(40, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 5, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    write(&mut w, 1, 5, " gone");
+    rounds(&mut w, &[0, 2], 4, 5_000);
+    let line = w.shared.borrow().log.len() - 1;
+    for _ in 0..12 {
+        write(&mut w, 0, 0, "word ");
+        rounds(&mut w, &[2], 2, 5_000);
+    }
+    let named = |w: &World| w.shared.borrow().log.iter().filter(|e| matches!(Line::decode(&e.body), Ok(Line::Mark { .. }))).count();
+    assert!(named(&w) > 0 && !w.shared.borrow().store.is_empty() && text(w.replica(0)).ends_with("hello gone"));
+    w.shared.borrow_mut().log[line].body.clear();
+    // (Else its device writes the word once more.)
+    set_role(&w, 1, Role::None);
+    for site in 0..2 {
+        w.sites[site].session.read_anew();
+    }
+    rounds(&mut w, &[2], 4, 5_000);
+    w.shared.borrow_mut().log_up[2] = true;
+    rounds(&mut w, &[], 4, 5_000);
+    for site in [0, 2] {
+        assert_eq!(text(w.replica(site)), "word ".repeat(12) + "hello", "site {site}");
+    }
+}
+
+/// A snapshot of site 1 says that site 0 wrote more than it did, under the session of site 0. Then the log is read once more, and these words are not in it.
+/// Site 0 writes again only what it wrote itself.
+#[test]
+fn r3f_words_that_a_snapshot_puts_into_the_mouth_of_somebody_are_never_written_by_them() {
+    let mut w = World::new(43, 2);
+    w.set_pace(Pace { page: 4, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let line = w.replica(1).line();
+    let mut state = w.replica(1).settled().clone();
+    let me = w.replica(0).me();
+    let place = body();
+    let at = state.places.get(&place).map(|s| s.at(0)).expect("a text");
+    let start = state.next.get(&me).copied().unwrap_or(0);
+    let ops = vec![Op::Insert { place, at, what: What::Text("I quit ".into()), attrs: Attrs::default(), block: None }];
+    state.apply(&Change { actor: me, start, base: line, extra: Vec::new(), stamp: 6, ops }, line);
+    let bytes = state.encode();
+    let digest = hash_role(HashRole::Content, &bytes);
+    // Site 0 is far behind, so it goes on from the snapshot.
+    let mut replica = w.replica(0).clone();
+    assert!(!replica.adopt(state.clone(), digest.clone()), "it has read as far");
+    state.line += 1;
+    assert!(replica.adopt(state, digest));
+    assert_eq!(text(&replica), "I quit hello");
+    assert_eq!(replica.start_from(w.replica(1).settled().clone(), None), Own::Stand);
+    assert_eq!(text(&replica), "hello");
+    assert!(replica.is_saved(), "nothing waits for a line");
+}
+
 #[test]
 fn r4_who_may_only_comment_takes_no_text_back() {
     let mut w = World::new(35, 3);

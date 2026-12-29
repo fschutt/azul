@@ -1,5 +1,5 @@
-//! What the repository says about the code a board points at, read from the FILES of `.git` - git is never run (it
-//! can be missing, it can ask questions, it is slow, and all that is wanted is a few words):
+//! What the repository says about the code a board points at, read from the FILES of `.git`. git itself can be missing, and
+//! it is slow for a few words; it is asked at the export only ([`remotes`], [`dirty`]).
 //!
 //! - the **hash** of HEAD (a branch's file or `packed-refs`, or the hash itself when HEAD is detached), and the branch;
 //! - the **remote's address** from the config, as it is (without a password or token in it) and as a web address
@@ -11,15 +11,15 @@
 //! that leaves `refs/` - is nothing: a value, not an error. Every read is bounded.
 //!
 //! A [`permalink`] is the address of some lines of a file at a revision, in the form of the host (GitHub, GitLab,
-//! Bitbucket, or a template for another one). Pure std: no window, no azul, no process.
+//! Bitbucket, or a template for another one). No window, no azul.
 
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use azlin_run_program::{git::in_a_folder_of_anyone, Cap, Output, Program};
 
 /// The largest file of `.git` that is read, bytes: a config of a big repository is a few kilobytes.
 const MAX_FILE: u64 = 256 * 1024;
@@ -469,100 +469,17 @@ pub fn permalink(web_url: &str, host: Host, rev: &str, path: &str, start: u32, e
     })
 }
 
-// ---- `git remote -v`, once, when a board is exported
+// ---- git itself, once, when a board is exported
 
 /// How much of the output of git is read, bytes: `git remote -v` is a few lines.
-const MAX_OUTPUT: u64 = 64 * 1024;
+const MAX_OUTPUT: usize = 64 * 1024;
 
-/// Whether `path` is a program a person can run (a file with an execute bit; on Windows a file).
-fn is_program(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-/// Where git is, found by looking at files only - a stub is never run to find out: the first `git` in `dirs` that is a
-/// program. On a Mac `/usr/bin/git` is a stub that opens a dialog offering to install the command line tools when they are
-/// not there, so it counts only when they are (`tools_present`).
-#[must_use]
-pub fn find_git(dirs: &[PathBuf], tools_present: bool) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "git.exe" } else { "git" };
-    dirs.iter().map(|d| d.join(name)).find(|p| is_program(p) && (tools_present || p != Path::new("/usr/bin/git")))
-}
-
-/// Whether the command line tools (or Xcode) are installed, which is what makes `/usr/bin/git` a git (macOS; elsewhere
-/// there is no stub).
-#[must_use]
-pub fn tools_present() -> bool {
-    !cfg!(target_os = "macos")
-        || ["/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
-            .iter()
-            .any(|p| is_program(Path::new(p)))
-}
-
-/// Runs `program remote -v` in the working tree at `root` ([`run_git`]).
-#[must_use]
-pub fn run_remote_v(program: &Path, root: &Path, timeout: Duration) -> Option<String> {
-    run_git(program, root, &["remote", "-v"], timeout)
-}
-
-/// Runs `program args` in the working tree at `root` and gives what it printed, waiting `timeout` at most (the
-/// process is killed then). Nothing is asked of the person (`GIT_TERMINAL_PROMPT=0`), no optional lock is taken, no
-/// pager, no input, no network is needed; what it says on its error stream is dropped. `None` for a program that
-/// could not be run, did not end in time, or failed.
-#[must_use]
-pub fn run_git(program: &Path, root: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = azlin_start_mode::no_console_window(&mut Command::new(program))
-        .arg("--no-pager")
-        .args(args)
-        .current_dir(root)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_PAGER", "cat")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    // What it prints is read while it runs (a program that prints more than a pipe holds would wait for ever for a
-    // reader): the first [`MAX_OUTPUT`] bytes are kept, the rest is thrown away as it comes.
-    let mut stdout = child.stdout.take()?;
-    let (sent, received) = std::sync::mpsc::channel();
-    let _reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _read = (&mut stdout).take(MAX_OUTPUT).read_to_end(&mut bytes);
-        let _sent = sent.send(String::from_utf8_lossy(&bytes).into_owned());
-        let _drained = std::io::copy(&mut stdout, &mut std::io::sink());
-    });
-    let began = Instant::now();
-    let ended = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if began.elapsed() < timeout => std::thread::sleep(Duration::from_millis(5)),
-            _ => {
-                let _killed = child.kill();
-                let _reaped = child.wait();
-                break false;
-            }
-        }
-    };
-    if !ended {
-        // (Whatever still holds the pipe - a child of the program that was killed - ends the reader when it ends; it is not waited for.)
-        return None;
-    }
-    received.recv_timeout(Duration::from_secs(1)).ok()
+/// What git prints for `words` in the working tree at `root`. The folder can be one that a stranger packed: none of the
+/// programs that its settings name is started. `None` when git is not on this machine, did not answer within `limit`, or
+/// failed. Longer output than [`MAX_OUTPUT`] is cut.
+fn ask_git(root: &Path, words: &[&str], limit: Duration) -> Option<String> {
+    let ran = in_a_folder_of_anyone(&Program::usual("git"), root, words, limit).ok()?.out(Output::Kept(Cap::first(MAX_OUTPUT))).run().ok()?;
+    ran.went_well().then(|| ran.out.text().into_owned())
 }
 
 /// The remotes of the repository at `start`, as git says them now (with `insteadOf` rewrites), by running `git remote -v`
@@ -572,7 +489,7 @@ pub fn remotes(start: &Path, timeout: Duration) -> Vec<(String, String)> {
     let Some(root) = find_root(start) else {
         return Vec::new();
     };
-    if let Some(text) = git_program().and_then(|g| run_remote_v(&g, &root, timeout)) {
+    if let Some(text) = ask_git(&root, &["remote", "-v"], timeout) {
         let found = parse_remote_v(&text);
         if !found.is_empty() {
             return found;
@@ -601,13 +518,6 @@ pub fn config_remotes(start: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// The git program: the first one on the `PATH` that is a program ([`find_git`]).
-fn git_program() -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .and_then(|dirs| find_git(&dirs, tools_present()))
-}
-
 /// Whether the output of `git status --porcelain` names a change: any line at all.
 #[must_use]
 pub fn parse_dirty(output: &str) -> bool {
@@ -620,7 +530,7 @@ pub fn parse_dirty(output: &str) -> bool {
 #[must_use]
 pub fn dirty(start: &Path, timeout: Duration) -> Option<bool> {
     let root = find_root(start)?;
-    let text = run_git(&git_program()?, &root, &["status", "--porcelain=v1", "--untracked-files=no"], timeout)?;
+    let text = ask_git(&root, &["status", "--porcelain=v1", "--untracked-files=no"], timeout)?;
     Some(parse_dirty(&text))
 }
 

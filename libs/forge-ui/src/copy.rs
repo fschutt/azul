@@ -45,7 +45,9 @@ impl CopyOpener for GitCopy {
             return Err(ForgeError::Limit(String::from("this host is of no kind the copy knows")));
         };
         let context = DrainContext::new(forge, &remote.host, RepoPath::new(&remote.owner(), remote.name()));
-        let store = ShardStore::new(GitRepo::new(folder, Arc::clone(&self.spawner)));
+        let copy = GitRepo::open(folder, Arc::clone(&self.spawner))
+            .map_err(|error| ForgeError::Store(format!("the copy cannot be read: {error}")))?;
+        let store = ShardStore::new(copy);
         let provider = OfflineProvider::load(&store, &CryptoHasher, &context)
             .map_err(|error| ForgeError::Store(format!("the copy cannot be read: {error}")))?;
         let drained_ms = provider.drained_ms();

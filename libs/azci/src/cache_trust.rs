@@ -754,14 +754,14 @@ enum PoolSource {
 }
 
 impl Default for Trust {
-    /// No signing, and no pool: whatever an untrusted store answers is refused.
+    /// No signing, and no pool list: what another store answers is refused.
     fn default() -> Trust {
-        Trust { quorum: Some(1), node_key: None, signer: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())), peers_trusted: true, audit: None }
+        Trust { quorum: Some(1), node_key: None, signer: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())), peers_trusted: false, audit: None }
     }
 }
 
-/// `AZCI_POOL_QUORUM`: how many signers must agree. At least 1, at most [`MOST_QUORUM`]; a text that is no such number is said
-/// and replaced by 1.
+/// `AZCI_POOL_QUORUM`: how many signers must agree. At least 1, at most [`MOST_QUORUM`]. With a text that is no number the pool list decides
+/// ([`Trust::quorum_for`]), and a line says so: a typing error never makes one signer enough.
 fn quorum_from(named: Option<&str>) -> Option<usize> {
     let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return None };
     match text.parse::<usize>() {
@@ -772,8 +772,8 @@ fn quorum_from(named: Option<&str>) -> Option<usize> {
             Some(used)
         }
         Err(_) => {
-            eprintln!("AzCI: compile cache: AZCI_POOL_QUORUM={text} is no number: 1 is used");
-            Some(1)
+            eprintln!("AzCI: compile cache: AZCI_POOL_QUORUM={text} is no number: the quorum of the pool list is used");
+            None
         }
     }
 }
@@ -854,11 +854,12 @@ impl Trust {
         self.quorum.or(pool.quorum).unwrap_or_else(|| if pool.groups() >= 2 { 2 } else { 1 })
     }
 
-    /// Whether a pool list is set: a pool read already, or a pool list file that is there.
+    /// Whether a pool list is set: a pool read already, or a file at the place of the pool list. A file that this user may not read counts as set, so
+    /// its rules hold and the entries of others are refused until it can be read.
     pub fn pool_is_set(&self) -> bool {
         match &self.pool {
             PoolSource::Fixed(pool) => pool.is_ok(),
-            PoolSource::File { path, .. } => path.exists(),
+            PoolSource::File { path, .. } => !matches!(fs::symlink_metadata(path), Err(why) if why.kind() == std::io::ErrorKind::NotFound),
         }
     }
 

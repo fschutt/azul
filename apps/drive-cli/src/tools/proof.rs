@@ -20,15 +20,15 @@ use std::{
     time::Duration,
 };
 
-use azlin_drop::{handover::to_hex, stream::StreamMeta, DropSecret};
+use azlin_drop::{handover::to_hex, DropSecret};
 use azul_storage::{
-    verbs::{stream::get_stream, Control},
+    verbs::{stream::Checked, Control},
     Drive,
 };
 
 use super::{
     backup::{self, read_password, tool_missing, tool_version, WorkDir},
-    dir_backup, dir_restore,
+    dir_backup, dir_restore, engines,
     exit::{self, from_ops, Failure},
     mongo_archive, perm,
     proc::{ProcSpec, CAPTURE_MAX},
@@ -117,7 +117,8 @@ fn count(cx: &Ctx<'_, '_>, how: &Count) -> Result<(u64, u64), Failure> {
 
 struct Test<'a> {
     drive: &'a dyn Drive,
-    key: &'a str,
+    /// The backup as it was a moment ago. Every read of the test goes through it.
+    checked: &'a Checked,
     secret: &'a DropSecret,
 }
 
@@ -163,7 +164,7 @@ fn fill(cx: &Ctx<'_, '_>, test: &Test<'_>, plan: &RestorePlan, base: &str, made:
     let left = "The scratch database is removed";
     if !matches!(plan.engine.as_str(), "mysql" | "mariadb") {
         return restore::feed(cx, spec, WHAT, left, &mut |mut stdin| {
-            get_stream(test.drive, test.key, &mut *stdin, Some(test.secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, WHAT))
+            test.checked.read(test.drive, &mut *stdin, test.secret, &Control::none()).map_err(|e| from_ops(&e, WHAT))
         })
         .map(|_| ());
     }
@@ -171,7 +172,7 @@ fn fill(cx: &Ctx<'_, '_>, test: &Test<'_>, plan: &RestorePlan, base: &str, made:
     restore::feed(cx, spec, WHAT, left, &mut |stdin| {
         let mut lines = SqlLines::new(stdin, Mode::Rename(base.to_string()));
         lines.without_triggers = made.without_triggers;
-        let got = get_stream(test.drive, test.key, &mut lines, Some(test.secret), false, &[], &Control::none());
+        let got = test.checked.read(test.drive, &mut lines, test.secret, &Control::none());
         let end = lines.finish();
         made.names.extend(lines.databases.iter().map(|(_, to)| to.clone()));
         made.expected = lines.tables;
@@ -210,7 +211,7 @@ fn database(cx: &mut Ctx<'_, '_>, test: &Test<'_>, engine: &str, kind: &str, bas
     let mut o = options(cx, engine, kind, base, &work.path)?;
     let mut made = Made::default();
     if engine == "mongodb" {
-        let found = restore::archive_head(test.drive, test.key, test.secret, WHAT)?;
+        let found = restore::archive_head(test.drive, test.checked, test.secret, WHAT)?;
         let databases = mongo_archive::databases(&found);
         made.expected = mongo_archive::collections(&found, &databases);
         let one = databases.len() == 1;
@@ -290,7 +291,7 @@ fn database(cx: &mut Ctx<'_, '_>, test: &Test<'_>, engine: &str, kind: &str, bas
 
 fn write_scratch(test: &Test<'_>, path: &Path) -> Result<(), Failure> {
     let mut part = perm::PartFile::create(path, 0o600, false)?;
-    get_stream(test.drive, test.key, part.writer(), Some(test.secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, WHAT))?;
+    test.checked.read(test.drive, part.writer(), test.secret, &Control::none()).map_err(|e| from_ops(&e, WHAT))?;
     part.commit()
 }
 
@@ -298,11 +299,18 @@ fn sqlite(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, work: &Path) -> Result<
     let path = work.join("scratch.db").display().to_string();
     let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path, work)?, &*cx.parts.runner)?;
     let tool = tool_version(cx, &ProcSpec::new("sqlite3", &["--version"]))?;
+    if engines::is_before_safe_mode(&tool) {
+        return Err(Failure::new(
+            exit::REFUSED,
+            "tool-too-old",
+            format!("{WHAT}: a restore test needs sqlite3 3.37 or later, and this one is {tool}. An older one has no `-safe`, which keeps a forged backup from starting programs"),
+        ));
+    }
     match &plan.sink {
         Sink::File => write_scratch(test, Path::new(&path))?,
         Sink::Tool(spec) => {
             restore::feed(cx, spec, WHAT, "The scratch file is removed", &mut |mut stdin| {
-                get_stream(test.drive, test.key, &mut *stdin, Some(test.secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, WHAT))
+                test.checked.read(test.drive, &mut *stdin, test.secret, &Control::none()).map_err(|e| from_ops(&e, WHAT))
             })?;
         }
     }
@@ -409,8 +417,9 @@ fn redis(cx: &Ctx<'_, '_>, test: &Test<'_>, base: &str, work: &Path) -> Result<P
 /// 65 when the backup does not go back whole, or goes back with nothing in it; 2 for a tool that is
 /// not installed; 10 for a tool that failed; 64 for a backup of a command, which only its owner can
 /// put back.
-pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, key: &str, secret: &DropSecret, meta: &StreamMeta) -> Result<Proof, Failure> {
-    let test = Test { drive, key, secret };
+pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, checked: &Checked, secret: &DropSecret) -> Result<Proof, Failure> {
+    let test = Test { drive, checked, secret };
+    let meta = &checked.opened().meta;
     let now = cx.parts.clock.now();
     let mut random = [0u8; 4];
     cx.parts
@@ -431,7 +440,7 @@ pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, key: &str, secret: &D
         }
         engine if engine == dir_backup::KIND => {
             work.make(now)?;
-            let files = dir_restore::try_out(drive, key, secret, &work.path.join("folder"), WHAT)?;
+            let files = dir_restore::try_out(drive, checked, secret, &work.path.join("folder"), WHAT)?;
             return Ok(Proof {
                 things: "files",
                 count: files,

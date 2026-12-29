@@ -23,8 +23,8 @@ grep -a -E '^(VERDICT|INVALID)' "$BASE/batch-a.log" | cut -c1-200
 if [ "${B_OPT:-}" = 1 ]; then
   echo "=================== wasm-opt -O3 on the store rustc.wasm and cargo.wasm"
   TB="$BASE/batch-b"; mkdir -p "$TB/azci-regress/tools" "$BASE/opt"
-  get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
-  BTAG="$(curl -sIL -o /dev/null -w '%{url_effective}' -A azci-ingest https://github.com/WebAssembly/binaryen/releases/latest | sed 's|.*/||')"
+  . "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
+  BTAG=version_134.a # the one of pin_wasixcc.sh
   get "$BASE/opt/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/$BTAG/binaryen-$BTAG-x86_64-linux.tar.gz" && mkdir -p "$BASE/opt/binaryen" && tar -xzf "$BASE/opt/binaryen.tar.gz" -C "$BASE/opt/binaryen" --strip-components=1
   WO="$BASE/opt/binaryen/bin/wasm-opt"; echo "binaryen $BTAG: $("$WO" --version)"
   python3 -I - "$HERE/../tools.json" <<'PYX' > "$BASE/opt/archives.txt"

@@ -51,7 +51,7 @@ jc() { echo "aaa-aa${JCL[$(( $1 / 23 ))]}${JCL[$(( $1 % 23 ))]}-aaa"; } # the jo
 mkjob() { # mkjob <number> <status> <command>: the folder is named by the code jc gives
   local d="$H/jobs/$(jc "$1")" ms=$(( $(now) * 1000 ))
   mkdir -p "$d/work"
-  printf 'engine=wasmer:cranelift\n\n%s' "$3" > "$d/spec"
+  python3 -c 'import json, sys; print(json.dumps({"engine": "wasmer:cranelift", "command": sys.argv[1]}))' "$3" > "$d/spec"
   echo "$ms" > "$d/queued"
   : > "$d/log"
   if [ "$2" = running ]; then

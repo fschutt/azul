@@ -102,6 +102,22 @@ fn copy_from(bytes: &[u8], offset: u64, buf: &mut [u8]) -> usize {
 
 // ---- in memory, on disk ----
 
+/// Bytes that somebody else holds, read where they are.
+impl ByteSource for &[u8] {
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len() as u64)
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8], _wait: Wait) -> io::Result<usize> {
+        Ok(copy_from(self, offset, buf))
+    }
+    fn has(&self, _offset: u64, _len: u64) -> bool {
+        true
+    }
+    fn name(&self) -> String {
+        String::from("the bytes in memory")
+    }
+}
+
 /// A file held in memory (`VideoSource::Bytes`, a test).
 pub(crate) struct MemorySource {
     bytes: Vec<u8>,

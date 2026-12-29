@@ -305,7 +305,7 @@ pub mod windows {
         type Register = unsafe extern "system" fn(isize, u32) -> i32;
         static WTSAPI: std::sync::OnceLock<Option<Register>> = std::sync::OnceLock::new();
         let register = WTSAPI.get_or_init(|| unsafe {
-            let lib = libloading::Library::new("wtsapi32.dll").ok()?;
+            let lib = crate::desktop::system_library("wtsapi32.dll").ok()?;
             let f: Register = *lib.get(b"WTSRegisterSessionNotification\0").ok()?;
             // The function stays valid while the library is loaded: for the process.
             core::mem::forget(lib);

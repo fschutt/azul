@@ -239,7 +239,7 @@ fn messy(bed: &Bed) -> PathBuf {
     fs::write(at.join("text"), "a\r\nb\r\n").unwrap();
     fs::write(at.join("meant"), "x").unwrap();
     git(&at, &["add", "-N", "meant"], b"");
-    for (name, text) in [("new", "x"), ("a.log", "x"), ("folder/keep.log", "x"), ("build/out", "x"), ("deep/er/new", "x"), ("name with ü", "x")] {
+    for (name, text) in [("new", "x"), ("a.log", "x"), ("folder/keep.log", "x"), ("build/out", "x"), ("deep/er/new", "x"), ("name with \u{fc}", "x")] {
         fs::create_dir_all(at.join(name).parent().unwrap()).unwrap();
         fs::write(at.join(name), text).unwrap();
     }

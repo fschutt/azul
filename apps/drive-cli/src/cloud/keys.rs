@@ -665,7 +665,7 @@ pub(super) fn cmd_mail_drop(settings: &Settings, net: &Net, args: &Args) -> Resu
     } else {
         format!(
             "incoming mail of drive {id} is sealed to its drop key. Give your mail Worker the \
-             public half (suite {}):\n\n    npx wrangler secret put {DROP_KEY_VARIABLE}    # {public}\n\nor \
+             public half (suite {}):\n\n    python3 -I scripts/workers/cloudflare.py set-secret {worker} {DROP_KEY_VARIABLE}    # {public}\n\nor \
              run this again with --cloudflare-account ID --cloudflare-token-file F\n",
             key.suite()
         )

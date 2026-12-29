@@ -1,6 +1,7 @@
 //! Names, ids and dates from an export, made safe.
 
 use azul_appkit::phrase::Phrase;
+use azul_storage::file_name::FileName;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 
 use crate::{
@@ -33,44 +34,10 @@ pub fn entry_path(raw: &str) -> Option<String> {
     Some(names.join("/"))
 }
 
-/// One name of a file or folder every system takes: control characters and the ones Windows refuses become `_`, no dot at the start (a
-/// hidden file), no dot or space at the end, no device name, at most 120 characters with the extension kept.
+/// The name of a file or folder of an export, as every system takes it; `_` where nothing is left of it.
 #[must_use]
-pub fn file_name(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .filter(|c| !matches!(u32::from(*c), 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff))
-        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
-        .collect();
-    out = out.trim().trim_end_matches(['.', ' ']).to_string();
-    if out.starts_with('.') {
-        out = format!("_{}", out.trim_start_matches('.'));
-    }
-    let (stem, ext) = split_ext(&out);
-    let (stem, ext) = (stem.to_string(), ext.to_string());
-    let room = 120usize.saturating_sub(ext.chars().count() + 1);
-    let short: String = stem.chars().take(room).collect();
-    let mut name = if ext.is_empty() { short } else { format!("{}.{ext}", short.trim_end()) };
-    let upper = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.ends_with(|c: char| c.is_ascii_digit()));
-    if device {
-        name.insert(0, '_');
-    }
-    // 120 characters can be 480 bytes; a file system holds 255
-    while name.len() > 240 {
-        let (stem, ext) = split_ext(&name);
-        let cut: String = stem.chars().take(stem.chars().count().saturating_sub(8)).collect();
-        if cut.is_empty() {
-            return String::from("_");
-        }
-        name = if ext.is_empty() { cut } else { format!("{cut}.{ext}") };
-    }
-    if name.is_empty() {
-        String::from("_")
-    } else {
-        name
-    }
+pub fn file_name(name: &str) -> FileName {
+    FileName::whole(name, "_")
 }
 
 /// `photo.jpg` as (`photo`, `jpg`); an extension is 1 to 10 letters or digits.
@@ -106,7 +73,7 @@ pub fn folder(path: &str) -> &str {
 #[must_use]
 pub fn notebook_name(name: &str) -> String {
     let name = file_name(name);
-    let short: String = name.chars().take(80).collect();
+    let short: String = name.as_str().chars().take(80).collect();
     let short = short.trim();
     match short {
         "" | "_" => String::from("Notes"),

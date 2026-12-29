@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 
 use azul::{
-    callbacks::{RefAny, RichTextEditorOnChangeCallbackType},
+    callbacks::{RefAny, RichTextEditorOnChangeCallbackType, RichTextEditorOnLinkCallbackType},
     dom::Dom,
     error::ResultXmlXmlError,
     image::ImageRef,
@@ -246,11 +246,14 @@ fn text_block(deck: &Deck, element: &Element, body: &TextBody, opts: &RenderOpti
     // The shared rich-text editor draws the text: editable (its own typing,
     // structure, formats and history, every edit reported to the app) for
     // the text being edited, read-only everywhere else.
-    let editor = match (editing, opts.hooks) {
+    let mut editor = match (editing, opts.hooks) {
         (true, Some(app)) => text::editor(&shown, text::state_for(&shown, element.id, opts.text), scale, true)
             .with_on_change(app.clone(), crate::views::on_text_change as RichTextEditorOnChangeCallbackType),
         _ => text::editor(&shown, text::view_state(&shown, element.id), scale, false),
     };
+    if let Some(app) = opts.hooks {
+        editor = editor.with_on_link(app.clone(), azul_appkit::notice::on_link::<crate::app::AppState> as RichTextEditorOnLinkCallbackType);
+    }
     let face = TextFace::Family(font_of(deck, body, element.placeholder));
     holder.with_child(text::content(editor.with_bullet(bullet_of(face))))
 }

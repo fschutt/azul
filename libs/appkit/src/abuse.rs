@@ -99,7 +99,7 @@ pub fn link(report: &Report) -> String {
 #[cfg(feature = "azul")]
 #[must_use]
 pub fn open(report: &Report) -> bool {
-    azul::url::Url::parse(link(report).as_str()).into_result().is_ok_and(|url| url.open())
+    crate::files::open_link(&link(report)).is_ok()
 }
 
 #[cfg(test)]

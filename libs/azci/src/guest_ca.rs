@@ -27,8 +27,8 @@ use azlin_secrets::Transport;
 
 use crate::{
     job::{Spec, Store},
+    package::Package,
     replicate::{self, Setup},
-    runner::registry_name,
     tool_use::{self, Used},
     tools_list::Guard,
 };
@@ -202,7 +202,7 @@ fn fill(folder: &Path, authorities: &[u8]) -> Result<(), String> {
 
 /// Whether the guest may have the tool. A package that Wasmer takes from its registry can be any of them.
 fn has(spec: &Spec, tool: &str) -> bool {
-    spec.tools.iter().any(|used| used.name == tool) || spec.packages.iter().any(|package| registry_name(package))
+    spec.tools.iter().any(|used| used.name == tool) || spec.packages.iter().any(Package::is_of_the_registry)
 }
 
 /// The folders of the guest, as arguments of the engine.

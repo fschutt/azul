@@ -41,6 +41,7 @@ use crate::{
         browser::{Answer, BrowserPhp, Kit, Parts, PartsSource},
         project::{self, Look, Wanted},
     },
+    repofolder::{self, RepoFolder},
 };
 
 /// The program version that `[build]` and `min_azproxy` are checked against.
@@ -693,29 +694,16 @@ fn init(template: &Template, dir: &str, start: &Start, out: &mut dyn Write) -> R
     if folder.exists() && !folder.is_dir() {
         return Err(Failure::new(exit::REFUSED, "template-folder", format!("{dir} is a file: name a folder for the template, for example azproxy template init {} {}-site", template.name, template.name)));
     }
+    fs::create_dir_all(folder).map_err(|error| Failure::io(dir, &error))?;
+    let site = RepoFolder::open(folder)?;
     let mut lines = String::new();
     for (path, text) in templates::render(template, dir, start.host.as_deref()) {
         let text = start.text(&path, text);
-        let target = folder.join(&path);
-        let shown = target.display();
-        if fs::symlink_metadata(&target).is_ok() {
-            lines.push_str(&format!("kept {shown} (it is there already)\n"));
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| Failure::io(&parent.display().to_string(), &error))?;
-        }
-        // create_new fails for anything that is at the name, a link too, so a file that appeared since the look above is never written over.
-        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                lines.push_str(&format!("kept {shown} (it is there already)\n"));
-                continue;
-            }
-            Err(error) => return Err(Failure::io(&shown.to_string(), &error)),
-        };
-        file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(|error| Failure::io(&shown.to_string(), &error))?;
-        lines.push_str(&format!("wrote {shown}\n"));
+        let shown = site.path_of(&path);
+        lines.push_str(&match site.write_new(&path, text.as_bytes())? {
+            repofolder::Made::New => format!("wrote {}\n", shown.display()),
+            repofolder::Made::WasThere => format!("kept {} (it is there already)\n", shown.display()),
+        });
     }
     say(out, &lines)
 }

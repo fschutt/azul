@@ -24,6 +24,8 @@ use crate::{
 };
 
 const LARGEST_FILE: u64 = 64 << 20;
+/// Of a program or a Makefile, to see which package managers it names.
+const LARGEST_PROGRAM: u64 = 1 << 20;
 const MOST_FILES: usize = 300;
 
 /// The domains that a workflow takes programs and packages from: a name that only looks like one of them is somebody else's.
@@ -126,7 +128,7 @@ static MANAGERS: [Manager; 10] = [
         quiet: &["default", "show", "which", "override", "run", "doc", "man", "completions", "set", "self"],
         public: &["static.rust-lang.org"],
         names: &[],
-        // a cargo that finds another version named here fetches it
+        // rustup fetches the version that is named here, also when cargo is started ([`Reader::toolchain_of`])
         locks: &[("rust-toolchain.toml", &[]), ("rust-toolchain", &[])],
         publishes: &[],
         to: &[],
@@ -301,12 +303,28 @@ struct Registry {
     /// Only packages of some scopes come from there (`@acme:registry=`), the rest from the public one.
     beside: bool,
     locks: Named,
-    /// A lock file of the repository: its packages are fetched, whatever program asks for them.
+    /// The first lock file of the repository for this package manager, for example `Cargo.lock`.
     locked_by: Option<String>,
+}
+
+/// Where a command stands.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    /// The workflow or the script, by its name, and its text.
+    file: &'a str,
+    text: &'a str,
+    /// The script that the command is a line of: that of the step, or the file itself.
+    script: &'a str,
+    /// The folder of the repository that its step begins in; empty for the top.
+    folder: &'a str,
+    /// The shell scripts of the repository that the steps start. azci reads the commands in them one by one.
+    read: &'a BTreeSet<&'a str>,
 }
 
 struct Reader<'a> {
     root: &'a Path,
+    /// The files of the repository, without those of `node_modules` and `vendor`.
+    files: BTreeSet<String>,
     known: Known,
     registries: Vec<Registry>,
     /// The variables that `.npmrc` takes a login from, and the host of each.
@@ -393,14 +411,70 @@ fn line_in(text: &str, command: &Command) -> Option<usize> {
     text.lines().position(|line| words.iter().all(|word| line.contains(word))).map(|at| at + 1)
 }
 
+/// The path of a file below the top, from a folder of the repository: `../build.py` from `tools/web` is `tools/build.py`. `None`: it leaves the repository.
+fn joined(folder: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in folder.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => _ = parts.pop()?,
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// What kind of file starts other programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Starter {
+    /// A Makefile or a justfile: its indented lines are commands.
+    Rules,
+    /// A `package.json`: `"build": "cargo build"`.
+    Package,
+    /// Any other program, in Python for example.
+    Program,
+}
+
+impl Starter {
+    fn of(path: &str) -> Starter {
+        match program_base(path) {
+            "Makefile" | "makefile" | "GNUmakefile" | "justfile" | "Justfile" => Starter::Rules,
+            "package.json" => Starter::Package,
+            _ => Starter::Program,
+        }
+    }
+
+    /// Whether a file of this kind starts `program`, as far as its text says: `["cargo", "build"]` in Python, or an indented line `cargo build` in a Makefile.
+    /// The name has to stand where a command begins, so the words "let it go on" do not name the program `go`.
+    fn starts(self, text: &str, program: &str) -> bool {
+        text.match_indices(program).any(|(at, _)| {
+            let (before, after) = (&text[..at], &text[at + program.len()..]);
+            let of_line = before.rsplit('\n').next().unwrap_or("");
+            let (is_quoted, is_next) = (before.ends_with(['"', '\'', '`']), of_line.ends_with("&& ") || of_line.ends_with("; "));
+            let is_line = !of_line.is_empty() && of_line.trim_matches([' ', '\t', '@', '-']).is_empty();
+            let (is_word, is_name) = (after.chars().next().is_none_or(char::is_whitespace), after.starts_with(['"', '\'', '`']));
+            match self {
+                Starter::Rules => (is_line || is_next || is_quoted) && (is_word || is_name),
+                // `"yarn": "1.22"` names a package and starts no program
+                Starter::Package => (is_quoted || is_next) && is_word,
+                Starter::Program => is_quoted && (is_word || is_name),
+            }
+        })
+    }
+}
+
 impl Reader<'_> {
     fn text_of(&self, path: &str) -> String {
+        self.text_within(path, LARGEST_FILE)
+    }
+
+    fn text_within(&self, path: &str, most: u64) -> String {
         if !crate::job_run::plain_relative(path) {
             return String::new();
         }
         let file = self.root.join(path);
         let is_file = std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
-        if is_file { crate::fsio::read_text_capped(&file, LARGEST_FILE).unwrap_or_default() } else { String::new() }
+        if is_file { crate::fsio::read_text_capped(&file, most).unwrap_or_default() } else { String::new() }
     }
 
     /// Reads what the files of the repository say about registries.
@@ -450,6 +524,7 @@ impl Reader<'_> {
                 }
             }
         }
+        self.files = files.into_iter().collect();
         Ok(())
     }
 
@@ -579,11 +654,68 @@ impl Reader<'_> {
         (!hosts.is_empty()).then(|| hosts.into_iter().chain(on).map(|host| (host, String::new())).collect())
     }
 
-    /// Reads one command of a step. `text` and `file` are what it stands in.
-    fn command(&mut self, command: &Command, text: &str, file: &str) {
+    /// The files of the repository that a command starts and that azci does not read as a script: `build.py` of `python3 build.py`, the Makefile of `make`,
+    /// the `package.json` of `npm run build`.
+    fn started(&self, command: &Command, site: &Site<'_>) -> BTreeSet<String> {
         let program = program_base(&command.program);
-        let place = line_in(text, command).map_or(file.to_string(), |line| format!("{file}:{line}"));
+        let mut folders = vec![site.folder.to_string(), String::new()];
+        if self.files.contains(site.file) {
+            folders.extend(site.file.rsplit_once('/').map(|(folder, _)| folder.to_string()));
+        }
+        // `npm run build` starts a line of package.json, and `npm ci` does not
+        let first = command.args.first().map_or("", String::as_str);
+        let named: &[&str] = match program {
+            "make" => &["Makefile", "makefile", "GNUmakefile"],
+            "just" => &["justfile", "Justfile"],
+            "npm" | "yarn" | "pnpm" | "bun" if matches!(first, "run" | "test" | "t" | "start" | "build") => &["package.json"],
+            _ => &[],
+        };
+        // make -C DIR
+        let other = command.args.iter().position(|word| word == "-C").and_then(|at| command.args.get(at + 1));
+        folders.extend(other.and_then(|to| joined(site.folder, crate::shell::unquote(to))));
+        let top = |word: &str| -> String { ["$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/"].iter().find_map(|begin| word.strip_prefix(begin)).unwrap_or(word).to_string() };
+        let words = std::iter::once(&command.program).chain(&command.args).map(|word| crate::shell::unquote(word)).filter(|word| !word.starts_with('-')).map(top);
+        let all: Vec<String> = words.chain(named.iter().map(|name| (*name).to_string())).collect();
+        folders.iter().flat_map(|folder| all.iter().filter_map(move |word| joined(folder, word))).filter(|path| self.files.contains(path) && !site.read.contains(path.as_str())).collect()
+    }
+
+    /// Opens the registry of a package manager that a started file names, when the repository has a lock file for it. Example: `python3 build.py`, and build.py
+    /// has the line `run(["cargo", "build"])`. The job then gets the hosts of cargo, with this reason, and those of npm stay closed.
+    fn started_by_files(&mut self, command: &Command, site: &Site<'_>, shown: &str, place: &str) {
+        for path in self.started(command, site) {
+            let text = self.text_within(&path, LARGEST_PROGRAM);
+            for (at, manager) in MANAGERS.iter().enumerate() {
+                let Some(lock) = self.registries[at].locked_by.clone() else { continue };
+                let Some(named) = manager.programs.iter().find(|program| Starter::of(&path).starts(&text, program)) else { continue };
+                for (host, by) in self.packages(at) {
+                    self.host(&host, &format!("{shown} in {place}: {path} names {named} ({})", if by.is_empty() { &lock } else { &by }));
+                }
+            }
+        }
+    }
+
+    /// The file that makes rustup fetch another toolchain when cargo starts: `rust-toolchain.toml` in the folder of the command or in one above it.
+    fn toolchain_of(&self, site: &Site<'_>) -> Option<&String> {
+        self.files.iter().filter(|file| matches!(program_base(file), "rust-toolchain.toml" | "rust-toolchain")).find(|file| {
+            let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let is_above = folder.is_empty() || site.folder == folder || site.folder.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+            // the script goes there first
+            let goes = |line: &str| line.split("cd ").skip(1).any(|to| joined(site.folder, crate::shell::unquote(to.split([' ', ';', '&', ')']).next().unwrap_or(""))).as_deref() == Some(folder));
+            is_above || site.script.lines().any(goes)
+        })
+    }
+
+    /// Reads one command of a step.
+    fn command(&mut self, command: &Command, site: &Site<'_>) {
+        let program = program_base(&command.program);
+        let place = line_in(site.text, command).map_or(site.file.to_string(), |line| format!("{}:{line}", site.file));
         let shown = crate::textfmt::cut(&command.text().replace(char::is_control, " "), 60);
+        self.started_by_files(command, site, &shown, &place);
+        if matches!(program, "cargo" | "cross" | "rustc" | "rustdoc") {
+            if let Some(file) = self.toolchain_of(site).cloned() {
+                self.host("static.rust-lang.org", &format!("{shown} in {place} ({file})"));
+            }
+        }
         let here = |word: &String| ["://localhost", "://127.0.0.1", "://[::1]", "://0.0.0.0"].iter().any(|own| word.contains(own));
         let mut also = |hosts: &[&str]| hosts.iter().for_each(|host| _ = self.host(host, &format!("{shown} in {place}")));
         if matches!(program, "apt-get" | "apt") && crate::ready::network_of(command).is_some() {
@@ -702,13 +834,19 @@ impl Reader<'_> {
         // the jobs of the files that this one calls are jobs of the run
         read.include_called(&options);
         let report = check::check(&read, &Catalogue::default(), Some(self.root));
+        let scripts: BTreeSet<&str> = report.commands.iter().filter_map(|ran| ran.via.as_deref()).collect();
         let mut texts: BTreeMap<&str, String> = BTreeMap::new();
-        for Ran { via, command, .. } in &report.commands {
+        for Ran { job, step, via, command } in &report.commands {
+            let step = read.jobs.iter().find(|one| one.key == *job).and_then(|one| one.steps.get((*step)?));
+            let folder = step.and_then(|step| joined("", step.working_directory.as_deref()?)).unwrap_or_default();
             match via.as_deref() {
-                None => self.command(command, text, shown),
+                None => {
+                    let script = step.map_or("", |step| if let workflow::What::Run { script, .. } = &step.what { script.as_str() } else { "" });
+                    self.command(command, &Site { file: shown, text, script, folder: &folder, read: &scripts });
+                }
                 Some(script) => {
                     let inner = texts.entry(script).or_insert_with(|| self.text_of(script)).clone();
-                    self.command(command, &inner, script);
+                    self.command(command, &Site { file: script, text: &inner, script: &inner, folder: &folder, read: &scripts });
                 }
             }
         }
@@ -757,15 +895,8 @@ pub fn names_packages(name: &str) -> bool {
 }
 
 fn reader<'a>(root: &'a Path, origin: Option<&'a str>) -> Result<Reader<'a>, String> {
-    let mut reader = Reader { root, known: Known::from_domains(WELL_KNOWN), registries: Vec::new(), npm_logins: Vec::new(), origin, found: Found::default() };
+    let mut reader = Reader { root, files: BTreeSet::new(), known: Known::from_domains(WELL_KNOWN), registries: Vec::new(), npm_logins: Vec::new(), origin, found: Found::default() };
     reader.registries()?;
-    for at in 0..MANAGERS.len() {
-        if let Some(file) = reader.registries[at].locked_by.clone() {
-            for (host, by) in reader.packages(at) {
-                reader.host(&host, if by.is_empty() { &file } else { &by });
-            }
-        }
-    }
     Ok(reader)
 }
 
@@ -950,9 +1081,7 @@ pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Opt
     } else {
         crate::say(&found.sheet());
     }
-    let to = root.join(azci_json::NAME);
-    let mut new = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map_err(|e| crate::fsio::io_error(&to, &e))?;
-    std::io::Write::write_all(&mut new, text.as_bytes()).map_err(|e| crate::fsio::io_error(&to, &e))?;
+    crate::step_place::write_first(&root.join(azci_json::NAME), &text)?;
     crate::say("azci.json is written; it counts once it is on the main branch and approved (azci config approve)");
     Ok(u8::from(!found.fakes.is_empty() || !found.unread.is_empty()))
 }

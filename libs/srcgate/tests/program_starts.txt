@@ -5,9 +5,6 @@
 1 apps/bridge/src/single.rs
 2 apps/bridge/src/tray_main.rs
 1 apps/calendar/src/lib.rs
-1 apps/code/src/filter.rs
-1 apps/code/src/git.rs
-2 apps/code/src/procrun.rs
 1 apps/drive-cli/src/monitor/mod.rs
 1 apps/drive-cli/src/tools/proc.rs
 7 apps/drive/src/actions.rs
@@ -17,14 +14,10 @@
 1 apps/drive/src/website_folder.rs
 2 apps/meet/src/lib.rs
 1 apps/review/build.rs
-2 apps/review/src/agent_process.rs
-1 apps/review/src/recorder_app.rs
-2 apps/review/src/recorder_export.rs
-1 apps/review/src/whiteboard_git.rs
 1 apps/selftest/src/lib.rs
 1 apps/selftest/src/probes/render.rs
 5 apps/workspace/src/model.rs
-1 core/src/url.rs | a published crate cannot use libs/run-program, which is not on crates.io
+2 core/src/opener.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 dll/build.rs
 2 dll/src/web_package/restart.rs | it becomes the other program (exec), which keeps the number of the process
 1 doc/src/assemble_context.rs
@@ -57,11 +50,9 @@
 2 layout/examples/telemetry_grafana.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/desktop/dialogs.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/desktop/file_picker.rs | a published crate cannot use libs/run-program, which is not on crates.io
-3 layout/src/e2e/full.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 layout/src/probe.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/telemetry/mod.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/updater.rs | a published crate cannot use libs/run-program, which is not on crates.io
-4 libs/appkit/src/files.rs
 1 libs/azci/build.rs
 1 libs/azci/src/apt_index.rs
 2 libs/azci/src/bench.rs
@@ -112,13 +103,13 @@
 1 libs/azci/src/system.rs
 2 libs/azproxy/src/acme.rs
 2 libs/azproxy/src/lock.rs
-1 libs/azproxy/src/package/history.rs
 1 libs/azrun/src/child.rs
 1 libs/azrun/src/functions/direct.rs
 1 libs/azrun/src/functions/host.rs
 2 libs/azrun/src/functions/inside.rs
 1 libs/local-account/src/lib.rs
 1 libs/run-program/src/lib.rs | this is the crate that starts programs
+1 libs/run-program/src/sys_unix.rs | this is the crate that starts programs
 1 libs/run-program/tests/child/main.rs | the program that its tests start
 1 libs/service-parent/src/keep.rs | the parent of a service: the service lives for as long as the computer runs
 1 libs/storage/src/umask_child.rs | a helper of tests that other crates compile by its path, with the standard library only

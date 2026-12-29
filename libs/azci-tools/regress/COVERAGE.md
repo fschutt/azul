@@ -20,7 +20,7 @@ needs that record. A job that ran natively is not concerned, but for `shell:`: i
 | Entry | Case | Note |
 |---|---|---|
 | getrandom-target-env | getrandom-target-env | needs the WASIX toolchain; the case also tries the build without the flags and notes the result |
-| plain-cargo-keeps-lockfile | plain-cargo-keeps-lockfile | also tries `cargo wasix build --locked` and notes it |
+| plain-cargo-keeps-lockfile | plain-cargo-keeps-lockfile | |
 | unstable-map-or-default | unstable-map-or-default | notes whether the build works without the workaround: that is the day it can go |
 | open-crate-on-wasi | open-crate-on-wasi | edits the crate of the registry in place, as the workaround does; open 5.4.5 needs a second edit in spawn_detached (patches.json) |
 | rust-fontconfig-rlib-only | rust-fontconfig-rlib-only | edits the Cargo.toml of the crate in place |

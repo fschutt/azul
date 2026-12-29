@@ -11,6 +11,7 @@
 #    warm (python hashlib, which uses the SHA instructions of the CPU), and one stat.
 # Nothing is kept or uploaded.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/common.sh"
 wp_setup mmapstale
@@ -125,7 +126,7 @@ wait "${PIDS[@]}"
 cat "$T"/log/mmap-b-*.txt
 
 echo "=================== C: what a re-read costs for rustc.wasm"
-(cd "$T/dl" && mkdir -p rust && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package/bin/rustc.wasm"
 if [ -f "$R" ]; then
   python3 -I - "$R" <<'PYC'

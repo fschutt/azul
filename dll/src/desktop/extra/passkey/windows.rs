@@ -18,7 +18,7 @@ use std::{
 };
 
 use azul_layout::request::PollFn;
-use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use libloading::Library;
 use windows::{
     core::{BOOL, GUID, PCWSTR},
     Win32::{
@@ -101,9 +101,7 @@ unsafe fn symbol<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
 
 impl Api {
     fn load() -> Result<Arc<Self>, String> {
-        // SAFETY: webauthn.dll from System32 only (never from the app's folder); opening it runs
-        // no code of ours.
-        let lib = unsafe { Library::load_with_flags("webauthn.dll", LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        let lib = crate::desktop::system_library("webauthn.dll")
             .map_err(|e| format!("webauthn.dll could not be loaded: {e}"))?;
         // SAFETY: the types are the signatures of webauthn.h.
         unsafe {

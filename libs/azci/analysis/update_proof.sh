@@ -5,6 +5,7 @@
 # One UPDPROOF line for each step; the output of each command is in azci-out/update.
 # The node is an sshd of this runner on the loopback: a real ssh node on ONE Linux machine, not the network of the owner.
 set -u
+test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
 HERE="$PWD"
 OUT="$HERE/azci-out/update"
 W="${RUNNER_TEMP:-$HOME}/azci-update"

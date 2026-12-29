@@ -68,14 +68,17 @@
     document.body.appendChild(box);
   }
 
+  function setWord(button, word) {
+    button.setAttribute('aria-label', word);
+    button.title = word;
+  }
+
   // The words are set each time the row opens: the reader may have changed the language.
   function name() {
     box.setAttribute('aria-label', azT('shell-gallery', 'Pictures'));
-    [[before, 'shell-previous', 'Previous'], [after, 'shell-next', 'Next'], [close, 'shell-close', 'Close']].forEach(function (b) {
-      var word = azT(b[1], b[2]);
-      b[0].setAttribute('aria-label', word);
-      b[0].title = word;
-    });
+    setWord(before, azT('shell-previous', 'Previous'));
+    setWord(after, azT('shell-next', 'Next'));
+    setWord(close, azT('shell-close', 'Close'));
   }
 
   // The pictures a reader sees on the page, each file once. The dark twin of a light picture is not among them.

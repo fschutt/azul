@@ -151,7 +151,7 @@ if command -v cargo-deny >/dev/null; then
   echo "-- fuzz"
   (cd fuzz && cargo deny --locked check advisories 2>&1 | tail -20) || rc=1
 else
-  missing "cargo-deny not installed (cargo install cargo-deny --locked)"
+  missing "cargo-deny not installed (cargo install cargo-deny --version 0.20.2 --locked)"
 fi
 
 step "5/6  cargo-audit (a second opinion on the same advisory database)"
@@ -165,7 +165,7 @@ if command -v cargo-audit >/dev/null; then
   cargo audit ${ignores[@]+"${ignores[@]}"} 2>&1 | tee "$REPORTS/audit.txt" | tail -30
   [ "${PIPESTATUS[0]}" = 0 ] || rc=1
 else
-  missing "cargo-audit not installed (cargo install cargo-audit --locked)"
+  missing "cargo-audit not installed (cargo install cargo-audit --version 0.22.2 --locked)"
 fi
 
 step "5b   Advisories that RustSec does not have (OSV; the locks of iso and AzCtl)"

@@ -32,6 +32,9 @@ kit-open-too-big = This file is { $size } MiB. The largest this app opens is { $
 kit-copy-saved = Saved a copy as { $name }.
 kit-copy-failed = The copy could not be saved: { $why }
 kit-copy-no-answer = the system did not answer
+kit-received-no-mark = Saved as { $name }. This disk cannot mark received files, so your computer will not ask before it runs this one.
+kit-dialog-failed = The dialog did not come up: { $why }
+kit-place-without-path = This place has no path on this computer.
 kit-share-failed = The file is in { $path }, but it could not be shared: { $why }
 kit-open-failed = { $name } could not be opened: { $why }
 
@@ -333,6 +336,11 @@ kit-repeat-month-day = the { $day }{ $day ->
    *[other] th
  }
 kit-repeat-after-completion = { $rule } after completion
+
+## Links and files that did not open (files::open_link, files::open_file)
+kit-link-refused = “{ $address }” was not opened: only web, mail and phone links are.
+kit-link-no-program = This computer has no program that opens “{ $address }”.
+kit-file-not-opened = “{ $path }” could not be opened.
 
 ## The update banner (update::app)
 kit-update-banner = A new version of { $app } is available ({ $version }). Update now?

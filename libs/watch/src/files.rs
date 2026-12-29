@@ -97,8 +97,20 @@ fn about(_: &fs::Metadata) -> About {
     About { mode: 0, owner: 0, changed: 0 }
 }
 
-/// What changes with every change of a file or a folder: its number, the time of the kernel, its size.
+/// What changes with a change of a file or a folder: its number, the time of the kernel, its size.
+///
+/// The kernel counts this time in steps of up to 10 ms. Example: `one` is written and read, and 2 ms later `two` is written over it. The size is the same
+/// and the time may be the same, so the stamp is too. That is why the watch reads a place that changed once more with its next look.
 pub type Stamp = (u64, i64, u64);
+
+/// A file that changed so many milliseconds ago can change again without another stamp. It is far more than one step of the time of a kernel.
+const FRESH_MS: u64 = 1_000;
+
+/// Whether the next change can leave the stamp as it is.
+#[must_use]
+pub fn is_fresh(stamp: &Stamp, now_ms: u64) -> bool {
+    u64::try_from(stamp.1 / 1_000_000).is_ok_and(|changed| changed.saturating_add(FRESH_MS) > now_ms)
+}
 
 /// The stamp of the file; `None` when it does not exist.
 #[must_use]

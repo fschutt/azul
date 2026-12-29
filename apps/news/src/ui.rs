@@ -2559,7 +2559,7 @@ extern "C" fn on_open_original(mut data: RefAny, mut info: CallbackInfo) -> Upda
         let Some(link) = s.selected_link() else {
             return;
         };
-        if let Err(e) = azul_appkit::files::open_external(&link) {
+        if let Err(e) = azul_appkit::files::open_link(&link) {
             s.notice = e;
         }
     })
@@ -2617,7 +2617,7 @@ extern "C" fn on_reading_event(
                 let title = title_of(item);
                 let feed_name = feed.name().to_string();
                 play_episode(s, info, handle, file.url, title, feed_name);
-            } else if let Err(e) = azul_appkit::files::open_external(&file.url) {
+            } else if let Err(e) = azul_appkit::files::open_link(&file.url) {
                 s.notice = e;
             }
         }

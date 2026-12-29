@@ -6,6 +6,7 @@
 # with the complete first lines of every error, and times the ones that work (3 rounds, md5 of the object).
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup clangp
 wp_tools_branch || exit 1
@@ -13,7 +14,7 @@ STORE_RUN="${STORE_RUN:-49031139167}"; ROUNDS="${ROUNDS:-3}"
 wp_engine "$STORE_RUN" "$T/engine-store" || exit 1; W="$WP_ENGINE_FILE"
 unset GH_TOKEN GITHUB_TOKEN
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
-wp_get "$T/dl/clang.webc" "$(toolurl clang)" || { echo "RESULT | clangp | blocked | no clang.webc"; exit 1; }
+get "$T/dl/clang.webc" "$(toolurl clang)" || { echo "RESULT | clangp | blocked | no clang.webc"; exit 1; }
 sudo apt-get install -y -qq clang-16 time >/dev/null 2>&1 || sudo apt-get install -y -qq clang time >/dev/null 2>&1
 NCL="$(command -v clang-16 || command -v clang)"
 echo "RESULT | clangp | native | $("$NCL" --version | head -n 1)"
@@ -27,7 +28,7 @@ echo "RESULT | clangp | every stdio.h | $(find "$P" -name stdio.h | head -n 12 |
 echo "RESULT | clangp | crt and libc | $(find "$P" \( -name 'crt1*.o' -o -name 'libc.a' \) | head -n 8 | sed "s|$P/||" | tr '\n' ' ')"
 mkdir -p "$T/h" "$T/csrc"
 printf '#include <stdio.h>\nint main(void) { printf("hello\\n"); return 0; }\n' > "$T/h/hello.c"
-wp_get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc"
+get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc"
 SQL="$(find "$T/csrc" -name sqlite3.c | head -n 1)"; cp "$SQL" "$SQL.keep" 2>/dev/null; CD="$(dirname "$SQL")"
 echo "=================== native: every folder that has include/stdio.h or include/wasm32-wasi/stdio.h as a sysroot"
 GOOD=()

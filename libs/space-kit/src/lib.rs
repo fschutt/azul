@@ -140,7 +140,7 @@ mod util;
 pub mod versions;
 
 pub use codes::{CodeState, SecondUse, UsedCode};
-pub use desk::{Answer, Desk, FarFolder, Question};
+pub use desk::{Answer, Desk, FarFolder, Question, WhichKey};
 pub use documents::{Document, DocumentLine, DocumentLink, DocumentLinkInfo, FrameKeys, Here, Right, Writer};
 pub use folder::ServiceFolder;
 pub use held::HeldFile;

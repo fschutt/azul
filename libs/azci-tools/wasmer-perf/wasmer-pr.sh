@@ -14,6 +14,7 @@
 #   checks     cargo check for x86_64-pc-windows-msvc (also with --tests: the tests compile for Windows, they are not run) and wasm32-unknown-unknown of the first package, with its default features (informational)
 # Nothing is kept or uploaded. cargo-deny and the Tests gate of Wasmer's own CI fail on upstream main as well; they are not run here.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/common.sh"
 wp_setup pr
@@ -74,9 +75,8 @@ if [ "${FULL_LINT:-0}" = 1 ]; then
   # What docs/CONTRIBUTING.md asks for: `make lint` (the parts that apply to Rust files: formatting and lint-packages; the yaml, C and toml checks are for files this branch does not touch).
   echo "=================== make lint-formatting and make lint-packages (FULL_LINT=1, LLVM 23 installed as the CI lint job does)"
   if [ ! -f "$T/dl/llvm.done" ]; then
-    wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-    sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
-    sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm-sh.log" 2>&1
+    get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"
+    sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm.log" 2>&1
     touch "$T/dl/llvm.done"
   fi
   export LLVM_SYS_231_PREFIX=/usr/lib/llvm-23

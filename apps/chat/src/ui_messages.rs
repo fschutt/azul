@@ -379,21 +379,26 @@ pub(crate) fn brief(m: &Message) -> String {
 }
 
 /// What a link of a text carries.
-struct WebLink(String);
+struct WebLink {
+    app: RefAny,
+    address: String,
+}
 
 extern "C" fn on_link(mut data: RefAny, _info: CallbackInfo) -> Update {
-    if let Some(link) = data.downcast_ref::<WebLink>() {
-        // only an address of the web is cut out of a text (`nav::runs`)
-        if let Ok(url) = azul::url::Url::parse(link.0.as_str()).into_result() {
-            let _opened = url.open();
-        }
+    let Some((mut app, address)) = data.downcast_ref::<WebLink>().map(|link| (link.app.clone(), link.address.clone())) else {
+        return Update::DoNothing;
+    };
+    let Err(why) = azul_appkit::files::open_link(&address) else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = app.downcast_mut::<ChatApp>() {
+        s.notice = why;
     }
-    Update::DoNothing
+    Update::RefreshDom
 }
 
 /// The text of a message: the mentions lit, the signs drawn, the web addresses to click.
 fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
-    let _ = app;
     let people = s.current_space().map(|sp| sp.people.as_slice()).unwrap_or_default();
     let runs = nav::runs(&m.text, people);
     let marked = |i: Option<usize>| i.and_then(|i| runs.get(i)).is_some_and(|run| !matches!(run, Run::Text(_)));
@@ -408,7 +413,7 @@ fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
                 text(link).with_css("color: inherit; text-decoration: underline; cursor: pointer;"),
                 link,
                 AccessibilityRole::Link,
-                RefAny::new(WebLink(link.to_string())),
+                RefAny::new(WebLink { app: app.clone(), address: link.to_string() }),
                 on_link,
             ),
         })

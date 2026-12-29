@@ -8,7 +8,7 @@
 //! replace_keeping}` is the one way: staged beside the name, synced, checked against what the name
 //! must still hold, renamed, the folder synced. This gate keeps the raw calls out of the four
 //! storage crates' shipped code: `fs::rename`, `fs::copy`, `File::create`, `fs::write` and a
-//! `.create(true)` / `.create_new(true)` open. The descriptor-relative primitives of `beneath.rs`
+//! `.create(true)` / `.create_new(true)` open. The descriptor-relative primitives of `libs/beneath`
 //! are where they live - `durable.rs` itself is inside the roots and has none: it is built on
 //! those primitives.
 //!
@@ -31,6 +31,10 @@ use azul_srcgate::{calls, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 const RAW: &str = "raw-write";
 
 const ROOTS: &[Root] = &[
+    Root {
+        dir: "libs/beneath/src",
+        min_files: 8,
+    },
     Root {
         dir: "libs/storage/src",
         min_files: 80,
@@ -113,7 +117,7 @@ const ALLOWED: &[Allow] = &[
     ),
     // ---- the one module of the descriptor-relative primitives ----
     Allow::exactly(
-        "libs/storage/src/beneath.rs",
+        "libs/beneath/src/root.rs",
         RAW,
         3,
         "the primitives durable.rs is built on: the path-based `create_new` of a system with no \
@@ -122,12 +126,12 @@ const ALLOWED: &[Allow] = &[
          renames of a system that is neither Unix nor Windows (Windows renames through win.rs)",
     ),
     Allow::exactly(
-        "libs/storage/src/win.rs",
+        "libs/beneath/src/win.rs",
         RAW,
         1,
-        "Windows: the rename beneath.rs asks for is MoveFileExW written through; a replace that \
+        "Windows: the rename root.rs asks for is MoveFileExW written through; a replace that \
          is refused for access (a read-only target) falls back to std's rename, which replaces \
-         it - the same primitive as beneath.rs, one call",
+         it - the same primitive as root.rs, one call",
     ),
     // ---- A. a file that IS a token: a lock, an append-only log, a marker ----
     Allow::exactly(
@@ -137,6 +141,13 @@ const ALLOWED: &[Allow] = &[
         "the lock file of a user's processes: opened (or made) to be flock'ed - the file is the \
          mutual exclusion, there is no content to put in place (moved down from azcloud-kit; \
          StateDir::lock takes it now, with no age: W13)",
+    ),
+    Allow::exactly(
+        "libs/appkit/src/one_program.rs",
+        RAW,
+        1,
+        "open: the lock file of the data folder of an app, opened through `durable::open_private` and locked as long as the app runs; it has \
+         no content",
     ),
     Allow::exactly(
         "libs/storage/src/docs.rs",
@@ -201,10 +212,11 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/storage/src/quarantine.rs",
         RAW,
-        1,
+        2,
         "Windows: the Zone.Identifier stream of a downloaded file - a named stream of that file, \
          not a file put in place (moved down from azcloud-kit, AzDrive's Open and Download mark \
-         too: AZ-W20)",
+         too: AZ-W20). And `save_received`, which writes the attachment of a mail at the name the \
+         person chose: in place, because macOS asks before an app makes a second file in Downloads",
     ),
     // ---- B. the test harness plays other actors on the disk on purpose ----
     Allow::exactly(

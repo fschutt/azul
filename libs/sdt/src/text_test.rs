@@ -66,6 +66,15 @@ fn the_words_of_a_machine_have_no_escape_no_line_break_and_no_mark_that_turns_te
 }
 
 #[test]
+fn the_lines_of_a_stranger_keep_their_ends_and_show_what_a_terminal_would_do() {
+    assert_eq!(visible_lines("a\n\tb\r\nc"), "a\n\tb\nc");
+    assert_eq!(visible_lines("\u{1b}[2J\u{7}\rover\u{9b}31m"), "\\u{1b}[2J\\u{7}\\u{d}over\\u{9b}31m");
+    assert_eq!(visible_lines("a\u{202e}gpj.exe"), "a\\u{202e}gpj.exe");
+    assert_eq!(visible_lines("Acme\\Shop: gr\u{f6}\u{df}e, \u{1f600}"), "Acme\\Shop: gr\u{f6}\u{df}e, \u{1f600}", "every other letter stays");
+    assert_eq!(visible_line("a\nb\tc"), "a\\u{a}b\\u{9}c", "a name begins no line of its own");
+}
+
+#[test]
 fn the_words_are_cut_between_two_words_at_the_most_bytes() {
     assert_eq!(plain_words("aaa bbb ccc", 100), "aaa bbb ccc");
     assert_eq!(plain_words("aaa bbb ccc", 11), "aaa bbb ccc");

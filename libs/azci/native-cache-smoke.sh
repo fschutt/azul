@@ -139,7 +139,7 @@ if [ -n "$OTHER" ]; then
 fi
 git checkout -q -f "$BASE"; case_of "the first commit again" green ' [1-9][0-9]* from the cache, 0 compiled and kept'
 # every file of the cache gets other bytes in its middle
-find "$WORK/cache" -path '*/blobs/*' -type f -print0 | while IFS= read -r -d '' f; do printf 'DAMAGED' | dd of="$f" bs=1 seek=$(($(stat -c %s "$f") / 2)) conv=notrunc 2> /dev/null; done
+find "$WORK/cache" -path '*/checked-blobs/*' -type f -print0 | while IFS= read -r -d '' f; do printf 'DAMAGED' | dd of="$f" bs=1 seek=$(($(stat -c %s "$f") / 2)) conv=notrunc 2> /dev/null; done
 case_of "every entry damaged" green ' 0 from the cache'
 case_of "after that" green ' [1-9][0-9]* from the cache, 0 compiled and kept'
 # two at once from an empty cache

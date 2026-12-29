@@ -121,7 +121,7 @@ The backup goes back into a scratch copy. Every table of it is read, what came b
 | `postgres` | a new database `azdrive_test_<time>_<random>` on the server of `--host` | `pg_restore`, `psql`, `createdb`, `dropdb` |
 | `mysql`, `mariadb` | the same, one for each database of the dump | `mysql` or `mariadb` |
 | `mongodb` | the same | `mongorestore`, `mongosh` |
-| `sqlite` | a file in the state folder | `sqlite3`, 3.37 or later for an SQL dump |
+| `sqlite` | a file in the state folder | `sqlite3`, 3.37 or later |
 | `redis` | a server of its own on a socket in the state folder, without a port | `redis-server`, `redis-cli` (or the ones of Valkey) |
 | a folder | a folder in the state folder | room for the folder |
 
@@ -301,6 +301,8 @@ azdrive get <remote> [<path|->] [--secret-file FILE] [--raw] [--force]
 ```
 
 Downloads an object. A sealed object is opened on this computer with the secret key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and the partial file is removed. With - the data goes to standard output. The path is written under a temporary name and renamed when everything checked out.
+
+With a secret key (--secret-file or AZDRIVE_SECRET_FILE) get takes sealed objects only, because everybody who writes to the storage can put another object under the name. Any other object ends the command with code 65. --raw writes the object as it is stored.
 
 When the path is left out, the file is named by the last part of the object name and lands in the current folder. An existing file is replaced only with --force.
 
@@ -646,7 +648,7 @@ azdrive restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--ov
 
 Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup. When the newest one is a copy of a damaged database, the command stops with exit 65 and names it and the last good one: give the name of the one to take.
 
-The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database.
+The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database. The database gets it from a second read, which is compared with the first: when the storage gives something else this time, the restore stops with exit 65 before the first difference.
 
 An existing target stays as it is: a database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A log beside a sqlite target that holds something (-wal, -journal) is refused with 73 as well: stop the program and move the log away, or sqlite plays it into the restored file. A database this command made is left as it is when the tool fails, and the message says so.
 
@@ -687,7 +689,7 @@ The folder is made beside the target under another name. Every file is compared 
 
 A target that is there is refused with exit 73. With --force the old folder is renamed to <name>.before-<time> and stays beside the new one until you remove it.
 
-Links, modes and times come back. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which belongs on the owner's computer.
+Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which belongs on the owner's computer.
 
 Flags:
 

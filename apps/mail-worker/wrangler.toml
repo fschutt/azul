@@ -1,8 +1,10 @@
 # The Email Worker on YOUR Cloudflare account: Email Routing -> "Send to a Worker" -> this one.
-# `npx wrangler deploy` from this folder; then set the secrets below with `npx wrangler secret put`.
+# README.md has the commands: scripts/workers/cloudflare.py uploads this folder and sets the secrets below.
 name = "azlin-mail-worker"
 main = "src/entry.js"
 compatibility_date = "2026-01-01"
+# Mail reaches it through Email Routing only: it has no address for browsers.
+workers_dev = false
 
 # The suite 5 module (src/azlin_drop.wasm) is built from libs/drop-wasm before each
 # deploy. It needs Rust with the wasm32-unknown-unknown target.

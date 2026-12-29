@@ -107,21 +107,6 @@ pub fn take_auto(args: Vec<String>) -> Result<(Option<Auto>, Vec<String>), Strin
     Ok((Some(Auto { seconds: secs, delay_ms, note: (!notes.is_empty()).then(|| notes.join("; ")) }), rest))
 }
 
-/// `+0100` / `-0530` as minutes; `None` for anything else.
-#[must_use]
-pub fn parse_utc_offset(text: &str) -> Option<i32> {
-    let (sign, digits) = match text.as_bytes().first()? {
-        b'+' => (1, &text[1..]),
-        b'-' => (-1, &text[1..]),
-        _ => return None,
-    };
-    if digits.len() != 4 || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let (hours, minutes): (i32, i32) = (digits[..2].parse().ok()?, digits[2..].parse().ok()?);
-    (hours <= 14 && minutes < 60).then_some(sign * (hours * 60 + minutes))
-}
-
 #[cfg(test)]
 #[path = "recorder_args_test.rs"]
 mod recorder_args_test;

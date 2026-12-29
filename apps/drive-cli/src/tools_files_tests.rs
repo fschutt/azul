@@ -337,8 +337,9 @@ fn the_prefix_of_the_login_is_put_in_front_and_taken_off_again() {
     assert!(w.bucket.join("team-1/backups/a").is_file());
     let ls = w.run(&["ls", "--recursive"], b"");
     assert_eq!(ls.out(), "backups/a\n", "the listing is relative to the prefix");
-    let get = w.run(&["get", "backups/a", "-"], b"");
-    assert_eq!(get.stdout, b"x");
+    // This login has a key, so an object that is not sealed is asked for with --raw.
+    let get = w.run(&["get", "backups/a", "-", "--raw"], b"");
+    assert_eq!(get.stdout, b"x", "{}", get.stderr);
 }
 
 #[test]

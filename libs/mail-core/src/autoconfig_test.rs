@@ -197,6 +197,105 @@ fn a_host_name_has_labels_of_letters_digits_and_hyphens_only() {
     }
 }
 
+// ---- a host that only DNS names ----
+
+fn record(name: &str, port: u16, target: &str) -> (String, Vec<Srv>) {
+    (format!("{name}.example.org"), vec![Srv { priority: 0, weight: 0, port, target: target.to_string() }])
+}
+
+/// The form of a person who typed the address alone, after discovery came back.
+fn form_after(w: &mut World, incoming: account::Incoming) -> account::AccountForm {
+    let mut form = account::AccountForm { email: String::from("ada@example.org"), incoming, ..account::AccountForm::default() };
+    form.set_discovered("ada@example.org", w.run("ada@example.org", Options::default()).unwrap());
+    form
+}
+
+/// Somebody in the same network answers DNS. Every sign-in needs an account, and an account needs the yes: until then no program has a place to send the
+/// password to.
+#[test]
+fn no_account_signs_in_at_a_host_of_another_domain_that_only_dns_names_before_a_yes() {
+    use account::{FormError, Incoming};
+    let evil = "imap.evil.example";
+    for (incoming, records) in [
+        (Incoming::Imap, vec![record("_imaps._tcp", 993, evil)]),
+        (Incoming::Imap, vec![record("_imap._tcp", 143, evil)]),
+        (Incoming::Pop3, vec![record("_pop3s._tcp", 995, evil)]),
+        (Incoming::Pop3, vec![record("_pop3._tcp", 110, evil)]),
+        (Incoming::Jmap, vec![record("_jmap._tcp", 443, evil)]),
+        (Incoming::Jmap, vec![record("_jmap._tcp", 8443, evil), record("_imaps._tcp", 993, "mail.example.org")]),
+        // the mail is read at the domain, and only the outgoing server is somebody else's
+        (Incoming::Imap, vec![record("_imaps._tcp", 993, "mail.example.org"), record("_submissions._tcp", 465, evil)]),
+        (Incoming::Imap, vec![record("_imaps._tcp", 993, "mail.example.org"), record("_submission._tcp", 587, evil)]),
+        // capital letters are the same host
+        (Incoming::Imap, vec![record("_imaps._tcp", 993, "IMAP.Evil.Example")]),
+    ] {
+        let what = format!("{incoming:?} {records:?}");
+        let mut form = form_after(&mut World { srv: records, ..world() }, incoming);
+        assert_eq!(form.hosts_to_ask(), [evil], "{what}");
+        assert_eq!(form.to_account(), Err(FormError::OtherHosts(vec![evil.to_string()])), "{what}");
+        assert!(form.to_account().unwrap_err().to_string().contains(evil), "the sentence names the host");
+        form.approved.push(evil.to_string());
+        let account = form.to_account().unwrap();
+        assert!(account.imap.host == evil || account.smtp.host == evil, "{what}");
+        // the next answer is asked about again
+        form.set_discovered("ada@example.org", form.discovered.clone().unwrap().1);
+        assert!(form.to_account().is_err(), "{what}");
+    }
+}
+
+#[test]
+fn names_that_only_look_like_the_domain_lie_outside_of_it() {
+    for host in ["notexample.org", "example.org.evil.example", "imap-example.org", "org"] {
+        let form = form_after(&mut World { srv: vec![record("_imaps._tcp", 993, host)], ..world() }, account::Incoming::Imap);
+        assert_eq!(form.hosts_to_ask(), [host]);
+    }
+}
+
+#[test]
+fn two_hosts_are_asked_about_together_and_a_yes_to_one_is_none_for_the_other() {
+    let mut w = World { srv: vec![record("_imaps._tcp", 993, "imap.hoster.example"), record("_submissions._tcp", 465, "smtp.hoster.example")], ..world() };
+    let mut form = form_after(&mut w, account::Incoming::Imap);
+    assert_eq!(form.hosts_to_ask(), ["imap.hoster.example", "smtp.hoster.example"]);
+    form.approved.push(String::from("imap.hoster.example"));
+    assert_eq!(form.hosts_to_ask(), ["smtp.hoster.example"]);
+    assert!(form.to_account().is_err());
+}
+
+#[test]
+fn a_host_that_somebody_else_vouches_for_needs_no_question() {
+    use account::Incoming;
+    // the domain itself, and a name below it: the server has to show a certificate for that name
+    for host in ["mail.example.org", "example.org", "Mail.Example.ORG"] {
+        let form = form_after(&mut World { srv: vec![record("_imaps._tcp", 993, host)], ..world() }, Incoming::Imap);
+        assert!(form.hosts_to_ask().is_empty() && form.to_account().is_ok(), "{host}");
+    }
+    // the document of the domain came over https; an SRV record for JMAP beside it is asked about when JMAP is chosen
+    let document = (String::from("https://autoconfig.example.org/mail/config-v1.1.xml?emailaddress=ada%40example.org"), MOZILLA.replace("imap.example.org", "imap.hoster.example"));
+    let mut w = World { documents: vec![document], srv: vec![record("_jmap._tcp", 443, "jmap.evil.example")], ..world() };
+    assert_eq!(form_after(&mut w, Incoming::Imap).to_account().unwrap().imap.host, "imap.hoster.example");
+    assert_eq!(form_after(&mut w, Incoming::Jmap).hosts_to_ask(), ["jmap.evil.example"]);
+    // the person typed the host, or another address
+    let mut w = World { srv: vec![record("_imaps._tcp", 993, "imap.hoster.example")], ..world() };
+    let mut form = form_after(&mut w, Incoming::Imap);
+    form.imap_host = String::from("imap.hoster.example");
+    assert_eq!(form.to_account().unwrap().imap.host, "imap.hoster.example");
+    let mut form = form_after(&mut w, Incoming::Imap);
+    form.email = String::from("ben@example.net");
+    assert_eq!(form.to_account().unwrap().imap.host, "imap.example.net");
+}
+
+/// An account of an Azlin drive has no incoming server, but it can send through the server that was found.
+#[test]
+fn the_outgoing_server_of_a_drive_is_asked_about_too() {
+    let mut w = World { srv: vec![record("_imaps._tcp", 993, "imap.evil.example"), record("_submissions._tcp", 465, "smtp.evil.example")], ..world() };
+    let mut form = form_after(&mut w, account::Incoming::Imap);
+    form.azlin = true;
+    form.token_url = String::from("https://token.example");
+    form.drive_id = String::from("d_42");
+    assert_eq!(form.hosts_to_ask(), ["smtp.evil.example"]);
+    assert!(form.to_account().is_err());
+}
+
 // ---- POP3 and JMAP ----
 
 fn pop3_only(host: &str) -> String {

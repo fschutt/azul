@@ -5378,8 +5378,8 @@ unsafe extern "system" fn window_proc(
                                     composed = comp_str;
                                     log_trace!(
                                         LogCategory::Input,
-                                        "IME Composition: {:?}",
-                                        window.ime_composition
+                                        "IME Composition: letters={:?}",
+                                        window.ime_composition.as_ref().map(|composed| composed.chars().count())
                                     );
                                 }
                             }
@@ -6263,16 +6263,7 @@ fn encode_ascii(s: &str) -> Vec<u8> {
 
 /// Load a DLL by name, returns None if loading fails
 fn load_dll(name: &str) -> Option<HINSTANCE> {
-    use winapi::um::libloaderapi::LoadLibraryA;
-
-    let mut dll_name = encode_ascii(name);
-    let handle = unsafe { LoadLibraryA(dll_name.as_mut_ptr() as *const i8) };
-
-    if handle.is_null() {
-        None
-    } else {
-        Some(handle as *mut c_void)
-    }
+    azul_core::system_dll::load(name).ok().map(core::ptr::NonNull::as_ptr)
 }
 
 /// Returns a default PIXELFORMATDESCRIPTOR for OpenGL context creation

@@ -446,12 +446,11 @@ fn camera_session(
         request: CaptureRequest {
             index,
             facing,
-            window: 0,
+            source: azul_core::screencap::ScreenCaptureSource::PrimaryDisplay,
             width: 0,
             height: 0,
             fps,
             exclude_self: false,
-            display_id: 0,
             show_cursor: true,
             exclude: super::capture_common::Exclusions::NONE,
             format,

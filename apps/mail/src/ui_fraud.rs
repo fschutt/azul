@@ -459,8 +459,7 @@ fn clicked(mut data: RefAny, mut info: CallbackInfo, only_show: bool) -> Update 
         }
         match asks(s, &text, &href) {
             Question::No if !only_show => {
-                open_web(&href);
-                Update::DoNothing
+                open_web(s, &href)
             }
             question => {
                 s.ask = Some(Ask::Link { href, question });
@@ -478,13 +477,21 @@ fn asks(s: &mut MailApp, text: &str, href: &str) -> Question {
     phish::question(text, href, &look, &around)
 }
 
-/// Opens a web address in the browser: one that [`phish::is_web`] read, so that it goes where it was said to go.
-pub(crate) fn open_web(href: &str) {
+/// Opens a web address in the browser: one that [`phish::is_web`] read, so that it goes where it was said to go. The notice says why
+/// when it did not open.
+pub(crate) fn open_web(s: &mut MailApp, href: &str) -> Update {
     if !phish::is_web(href) {
-        return;
+        return Update::DoNothing;
     }
-    let opened = azul::url::Url::parse(href).into_result().is_ok_and(|url| url.open());
-    println!("AZMAIL_LINK_OPENED {opened}");
+    let opened = azul_appkit::files::open_link(href);
+    println!("AZMAIL_LINK_OPENED {}", opened.is_ok());
+    match opened {
+        Ok(()) => Update::DoNothing,
+        Err(why) => {
+            s.notice = why;
+            Update::RefreshDom
+        }
+    }
 }
 
 /// The title and the text of the question about a link: where it goes, why it asks, and its whole address.

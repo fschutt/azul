@@ -29,16 +29,16 @@ fn a_windows_window_hosts_its_web_views_in_webview2() {
 }
 
 #[test]
-fn a_missing_loader_says_the_app_ships_it_next_to_the_program() {
+fn a_missing_loader_says_in_which_folder_the_app_ships_it() {
     let reason = unavailable_reason(&WebView2::LoaderMissing(DlError::LibraryNotFound {
         name: WEBVIEW2_LOADER.to_string(),
         tried: vec![WEBVIEW2_LOADER.to_string()],
-        suggestion: "LoadLibraryW failed".to_string(),
+        suggestion: "LoadLibraryExW failed".to_string(),
     }))
     .expect("missing");
     assert!(reason.contains(WEBVIEW2_LOADER), "{reason}");
-    assert!(reason.contains("next to the program"), "{reason}");
-    assert!(!reason.contains("LoadLibraryW"), "{reason}");
+    assert!(reason.contains("in the folder webview2 next to the program"), "{reason}");
+    assert!(!reason.contains("LoadLibraryExW"), "{reason}");
 }
 
 #[test]

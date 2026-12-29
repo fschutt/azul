@@ -20,7 +20,7 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
   sudo apt-get update -qq || true
   sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev xvfb libgl1-mesa-dri fonts-dejavu-core x11-apps imagemagick tesseract-ocr
-  python3 -m pip install --quiet --user tomli || true
+  python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet --user tomli==2.2.1 || exit 1
 fi
 
 mkdir -p demo-out/libs demo-out/apps demo-out/results

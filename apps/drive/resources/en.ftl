@@ -1199,8 +1199,6 @@ azdrive-presence-name-what = You are about to { $action }. Because this computer
 azdrive-presence-name-label = Enter drive name: { $name }
 azdrive-presence-name-wrong = Incorrect drive name; no changes were made.
 azdrive-presence-name-confirm = Confirm
-azdrive-os-cannot-open = The system could not open { $path }.
-azdrive-os-not-a-url = { $url } is not a URL: { $detail }
 azdrive-list-folder-failed = Could not open the folder:
 azdrive-deleted-for-good = { $count ->
         [one] Deleted one item for good.

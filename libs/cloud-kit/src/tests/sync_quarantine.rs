@@ -1,8 +1,8 @@
-//! Quarantine marks on other people's files.
+//! The system's mark "from the internet". Which file gets it: `sync_made_here.rs`.
 
 use azul_storage::testing::TempDir;
 
-use crate::sync::quarantine::{is_marked, macos_value, mark, supported, OwnDevices, Writers};
+use crate::sync::quarantine::{is_marked, macos_value, mark, supported};
 
 #[test]
 fn a_file_marked_carries_the_systems_mark_where_the_system_has_one() {
@@ -18,11 +18,4 @@ fn a_file_marked_carries_the_systems_mark_where_the_system_has_one() {
 #[test]
 fn the_macos_value_names_a_download_its_time_and_the_agent() {
     assert_eq!(macos_value(0x68fa_0000, "ev"), "0081;68fa0000;AzDrive;ev");
-}
-
-#[test]
-fn only_other_peoples_devices_need_the_mark() {
-    let own = OwnDevices(vec![String::from("laptop"), String::from("desk")]);
-    assert!(own.is_own("desk"));
-    assert!(!own.is_own("stranger"));
 }

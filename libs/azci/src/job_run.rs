@@ -42,6 +42,7 @@ use crate::{
     own_end::{BoxEnd, Limit, NoAnswer},
     own_lane,
     own_size::Size,
+    package::{FromRegistry, Package},
     processor::{Emulation, Machine, Runs},
     runner, secrets,
     shell::{self, Shell},
@@ -155,6 +156,8 @@ pub struct Plan {
     /// The architecture `RUNNER_ARCH` says in the steps.
     pub arch: Arch,
     pub job_env: Vec<(String, String)>,
+    /// `env: AZCI_MEMORY` of the workflow or of the job, in megabytes.
+    pub memory_mb: Option<u64>,
     pub steps: Vec<Planned>,
     /// Lines for what could not be resolved.
     pub unresolved: Vec<String>,
@@ -583,7 +586,8 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
         };
         steps.push(Planned { number, label, raw: raw_index, guess, act, source: Some(Rc::new((*step).clone())) });
     }
-    Ok(Plan { image: job.image.clone(), arch: export::runner_arch(job), job_env, steps, unresolved, unknown, root: root.to_path_buf() })
+    let memory_mb = crate::job_memory::asked_in(&job_env)?;
+    Ok(Plan { image: job.image.clone(), arch: export::runner_arch(job), job_env, memory_mb, steps, unresolved, unknown, root: root.to_path_buf() })
 }
 
 /// What is done with a step whose texts are filled in. `root` is the checkout, `listing` the folder whose files a `hashFiles` reads.
@@ -1128,13 +1132,6 @@ pub(crate) fn withheld(name: &str) -> bool {
     ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY"].iter().any(|w| upper.contains(w))
 }
 
-/// The names of the variables that reach a step of the native lane, and the beginnings of names that do ([`STEP_PREFIXES`]). The
-/// job sets the rest in the wrapper script of the step (`env:` of the workflow), and this machine names more in [`KEEP_VARIABLE`].
-static STEP_NAMES: [&str; 21] = [
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "CI", "PWD", "CARGO_HOME",
-    "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "SDKROOT", "DEVELOPER_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
-];
-static STEP_PREFIXES: [&str; 5] = ["LC_", "GITHUB_", "RUNNER_", "AZCI_", "XDG_"];
 /// The variable of this machine that lists more names (separated by commas) that reach the steps, also a name that looks like a secret.
 pub static KEEP_VARIABLE: &str = "AZCI_STEP_KEEP";
 
@@ -1143,14 +1140,10 @@ fn is_kept(name: &str, keep: Option<&str>) -> bool {
     keep.is_some_and(|list| list.split(',').map(str::trim).any(|kept| !kept.is_empty() && kept.eq_ignore_ascii_case(name)))
 }
 
-/// Whether a variable reaches a step of the native lane: a name of the list or one that this machine keeps ([`KEEP_VARIABLE`], in `keep`),
-/// and a name of the list only when it looks like no secret ([`withheld`]).
+/// Whether a variable reaches a step of the native lane: a name of the list ([`crate::step_names`]) that looks like no secret ([`withheld`]), or one
+/// that this machine keeps ([`KEEP_VARIABLE`], in `keep`). The job sets the rest in the wrapper script of the step (`env:` of the workflow).
 pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
-    if is_kept(name, keep) {
-        return true;
-    }
-    let upper = name.to_ascii_uppercase();
-    !withheld(name) && (STEP_NAMES.contains(&upper.as_str()) || STEP_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)))
+    is_kept(name, keep) || (!withheld(name) && crate::step_names::has(name))
 }
 
 /// The variable that names the wrapper of rustc. The compile cache of azci is such a wrapper (`RUSTC_WRAPPER=azci`), so the steps of a job that
@@ -1190,7 +1183,7 @@ pub(crate) fn member_environment(vars: Vec<(String, String)>) -> Vec<(String, St
 pub(crate) fn left_out_text(left: &[String]) -> String {
     let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
     let more = if left.len() > 8 { format!(" and {} more", left.len() - 8) } else { String::new() };
-    let list = "the steps of this job get the variables of the list (PATH, HOME, GITHUB_*, RUNNER_* and a few more)";
+    let list = "the steps of this job get the variables of the list (PATH, HOME, those of GitHub and a few more)";
     format!("AzCI: {list}; left out: {shown}{more}. A step reads one of them when the workflow sets it in env:, or when {KEEP_VARIABLE} names it on this machine")
 }
 
@@ -1801,7 +1794,7 @@ pub(crate) fn kind_of(interpreter: &str) -> Shell {
 
 /// The Wasmer package that has a program the steps of the plan run, and the step that runs it first. A package named with
 /// `--use` is not added a second time.
-pub fn packages_wanted(plan: &Plan, named: &[String], tools: &[String]) -> Vec<(&'static str, usize)> {
+pub fn packages_wanted(plan: &Plan, named: &[Package], tools: &[String]) -> Vec<(&'static str, usize)> {
     const PACKAGES: [(&str, &str); 2] = [("python3", "python/python"), ("python", "python/python")];
     // the python of the tool store is the pinned one
     if tools.iter().any(|tool| tool == "python") {
@@ -1815,7 +1808,7 @@ pub fn packages_wanted(plan: &Plan, named: &[String], tools: &[String]) -> Vec<(
             let program = shell::program_base(&command.program);
             for (name, package) in PACKAGES {
                 let wanted = program == name || command.wrappers.iter().any(|w| w == name);
-                if wanted && !named.iter().any(|n| n == package) && !found.iter().any(|(p, _)| *p == package) {
+                if wanted && !named.iter().any(|named| matches!(named, Package::Registry(name) if name == package)) && !found.iter().any(|(p, _)| *p == package) {
                     found.push((package, step.number));
                 }
             }
@@ -2924,7 +2917,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 busted = step_plan::bust_names(&other["--bust-cache=".len()..])?;
                 forward.push(other.to_string());
             }
-            "--use" => like.packages.push(it.next().ok_or(USAGE)?.clone()),
+            "--use" => like.packages.push(Package::named(it.next().ok_or(USAGE)?)?),
             "--tool" => tool_names.push(it.next().ok_or(USAGE)?.clone()),
             // the very files that the machine which sent the job took: this one has them already
             "--tool-file" => tool_files.push(it.next().and_then(|text| tool_use::Used::parse(text)).ok_or("--tool-file: that is not a tool")?),
@@ -2974,7 +2967,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut keeper = None;
     let native_door = own_at.is_some() && crate::door_guest::native_has_one();
     if forge.is_none() && (!native || native_door) {
-        let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
+        let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
         let opening = crate::door_guest::Opening { store, root: &root, clone: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
         match crate::door_guest::Keeper::open(&opening, loaded.clone(), &secrets) {
@@ -3084,15 +3077,20 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         options.repository = tool_names.iter().any(|tool| tool == "git").then(|| root.clone());
         options.tools.clone_from(&tool_names);
         // a package of the command line stands for the tool of its name: `--use gh.webc`
-        options.tools.extend(like.packages.iter().filter_map(|package| Some(Path::new(package).file_stem()?.to_str()?.to_string())));
-        for (package, step) in packages_wanted(&plan, &like.packages, &tool_names) {
-            crate::say(&format!("package {package} added: step {step} runs a program that it has"));
-            like.packages.push(package.to_string());
+        options.tools.extend(like.packages.iter().filter_map(|package| package.tool().map(str::to_string)));
+        for (name, step) in packages_wanted(&plan, &like.packages, &tool_names) {
+            match FromRegistry::here() {
+                FromRegistry::Open => {
+                    crate::say(&format!("package {name} added: step {step} runs a program that it has"));
+                    like.packages.push(Package::Registry(name.to_string()));
+                }
+                FromRegistry::Closed => crate::say(&format!("step {step} runs a program of the package {name}, which only the registry of Wasmer has: --tool python brings the one of the tool store")),
+            }
         }
         crate::github::add(&mut like.variables, &root);
         like.variables.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
-        // `env: AZCI_MEMORY` of the workflow or of the job is for the supervisor of each step, which does not read the script
-        like.variables.extend(plan.job_env.iter().filter(|(name, _)| name == crate::job_memory::JOB_VARIABLE).cloned());
+        // for the supervisor of each step, which does not read the script
+        like.memory_mb = plan.memory_mb;
         // the files of GITHUB_ENV and GITHUB_OUTPUT are in the folder of the job, where the steps after a step find them
         like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
         like.tools = if tool_files.is_empty() {
@@ -3106,7 +3104,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             tool_files
         };
-        options.unready = match runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like) {
+        options.unready = match runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer)?, &like) {
             Ok(()) => None,
             Err(runner::Unready::Full(full, preparing)) => Some((full, preparing)),
             Err(runner::Unready::Failed(why)) => return Err(why),
@@ -3116,7 +3114,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
-        let engine = crate::engine::select_for(like.engine, &like.tools, runner::announced(store)?, store)?;
+        let engine = crate::engine::select_for(like.engine, &like.tools, runner::announced(store)?)?;
         let join = |keeper: &mut crate::door_guest::Keeper| -> Result<(crate::services::Running, crate::services::Loopback), String> {
             // the programs of a step reach each other on localhost, and the services
             let loopback = crate::services::Loopback::new()?;

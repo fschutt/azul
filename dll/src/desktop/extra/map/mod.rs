@@ -59,6 +59,18 @@ pub fn decode_mvt_tile(
     ))
 }
 
+/// What became of the bytes of a tile.
+#[cfg(feature = "map-tiles")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tile {
+    /// It is on the map.
+    Drawn,
+    /// Its bytes are no tile: the map was told.
+    NotReadable,
+    /// The map let go of the job on the way.
+    LetGo,
+}
+
 /// Background worker thread that fetches, decodes, styles, and rasterizes a single map tile.
 ///
 /// - Resolves tile bytes from in-memory cache (restyle), fresh disk cache, or HTTP GET (showing
@@ -79,7 +91,7 @@ pub extern "C" fn tile_fetch_worker(
         http::{HttpRequestConfig, HttpResponse, OptionHttpClient},
         thread::{ThreadReceiveMsg, ThreadWriteBackMsg, WriteBackCallback},
         widgets::map::{
-            disk_cache::{cache_policy, unix_now, TileDiskCache},
+            disk_cache::{cache_policy, unix_now, CachePolicy, TileDiskCache},
             draw_tile_svg, map_tile_writeback, DrawnTile, TileFetchInit,
             TileReadyMsg,
         },
@@ -162,17 +174,16 @@ pub extern "C" fn tile_fetch_worker(
         send_back(sender, AzString::from(why), Vec::new(), None);
     };
 
-    // Decode, style and draw `bytes`, and send the drawing back; `false` when
-    // the map let go of the job on the way.
+    // Decode, style and draw `bytes`, and send the drawing back.
     let finish = |sender: &mut azul_layout::thread::ThreadSender,
                       cancelled: &mut dyn FnMut() -> bool,
                       bytes: Vec<u8>,
                       give_back: bool,
                       source: &str,
                       fetch_ms: f64|
-     -> bool {
+     -> Tile {
         if cancelled() {
-            return false;
+            return Tile::LetGo;
         }
         let returned = if give_back { bytes.clone() } else { Vec::new() };
         let payload_len = bytes.len();
@@ -200,13 +211,13 @@ pub extern "C" fn tile_fetch_worker(
                     returned,
                     None,
                 );
-                return true;
+                return Tile::NotReadable;
             }
         };
         let decode_ms = millis(decode_started);
         // The draw (the rasterisation) is the most expensive step of all.
         if cancelled() {
-            return false;
+            return Tile::LetGo;
         }
         let draw_started = std::time::Instant::now();
         let drawn = draw_tile_svg(&svg);
@@ -225,7 +236,13 @@ pub extern "C" fn tile_fetch_worker(
             );
         }
         send_back(sender, AzString::from(""), returned, Some(drawn));
-        true
+        Tile::Drawn
+    };
+
+    // A tile from the network goes into the folder after it was drawn: one that ends the app must not be there at the next start.
+    let keep = |tile: Tile, resp: &HttpResponse, policy: &CachePolicy| match (tile, &disk) {
+        (Tile::Drawn, Some(disk)) => disk.store(&url, resp.body.as_ref(), policy),
+        (Tile::Drawn, None) | (Tile::NotReadable | Tile::LetGo, _) => {}
     };
 
     // A restyle: the geometry is in hand, only the palette changed.
@@ -284,15 +301,10 @@ pub extern "C" fn tile_fetch_worker(
         // Stale on disk: shown at once, then asked about.
         Some(found) => {
             let validators = found.revalidation_headers();
-            if !finish(
-                &mut sender,
-                &mut cancelled,
-                found.bytes,
-                true,
-                "stale",
-                millis(fetch_started),
-            ) {
-                return;
+            match finish(&mut sender, &mut cancelled, found.bytes, true, "stale", millis(fetch_started)) {
+                Tile::LetGo => return,
+                // one that cannot be read is asked for again as well
+                Tile::Drawn | Tile::NotReadable => {}
             }
             let asked = std::time::Instant::now();
             match get(&validators) {
@@ -309,11 +321,10 @@ pub extern "C" fn tile_fetch_worker(
                     }
                 }
                 Ok(resp) if is_tile(&resp) => {
-                    if let Some(disk) = &disk {
-                        disk.store(&url, resp.body.as_ref(), &policy_of(&resp));
-                    }
+                    let policy = policy_of(&resp);
                     let body = resp.body.as_ref().to_vec();
-                    finish(&mut sender, &mut cancelled, body, true, "net", millis(asked));
+                    let tile = finish(&mut sender, &mut cancelled, body, true, "net", millis(asked));
+                    keep(tile, &resp, &policy);
                 }
                 // An error answer or no network: the stale tile stays shown.
                 Ok(resp) => {
@@ -337,9 +348,7 @@ pub extern "C" fn tile_fetch_worker(
         }
         None => match get(&[]) {
             Ok(resp) if is_tile(&resp) => {
-                if let Some(disk) = &disk {
-                    disk.store(&url, resp.body.as_ref(), &policy_of(&resp));
-                }
+                let policy = policy_of(&resp);
                 if dbg {
                     eprintln!(
                         "[map] worker fetched tile=({z},{x},{y}) {} bytes",
@@ -347,14 +356,8 @@ pub extern "C" fn tile_fetch_worker(
                     );
                 }
                 let body = resp.body.as_ref().to_vec();
-                finish(
-                    &mut sender,
-                    &mut cancelled,
-                    body,
-                    true,
-                    "net",
-                    millis(fetch_started),
-                );
+                let tile = finish(&mut sender, &mut cancelled, body, true, "net", millis(fetch_started));
+                keep(tile, &resp, &policy);
             }
             Ok(resp) => fail(
                 &mut sender,

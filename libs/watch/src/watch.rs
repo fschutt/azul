@@ -197,6 +197,8 @@ pub struct Watch {
     read_ms: Vec<u64>,
     stamps: Vec<Option<files::Stamp>>,
     dirty: BTreeSet<usize>,
+    /// Places that changed a moment ago. They are read once more with the next look: see [`files::Stamp`].
+    once_more: BTreeSet<usize>,
     /// Places that were read again: a folder in them may be new.
     relisten: BTreeSet<usize>,
     ports: BTreeMap<Item, (Mark, Option<u64>)>,
@@ -272,12 +274,17 @@ impl Watch {
         // Later than the start before, also when the clock was set back; and later than all before when the folder is gone, by the clock.
         let last: Option<Began> = read_json(&own.join(BEGAN));
         let boot = last.map_or(now, |last| now.max(last.boot.saturating_add(1)));
+        // The stamps come before the content: a file that changes in between then has another stamp at the first look.
+        let stamps: Vec<Option<files::Stamp>> = places.iter().map(|place| files::stamp(&place.path)).collect();
+        let clock = crate::now_ms();
+        let once_more = stamps.iter().enumerate().filter(|(_, stamp)| stamp.is_some_and(|stamp| files::is_fresh(&stamp, clock))).map(|(at, _)| at).collect();
         let mut watch = Watch {
             first_any_port: proc.first_any_port(),
             found: places.iter().map(files::look).collect(),
             read_ms: vec![now; places.len()],
-            stamps: places.iter().map(|place| files::stamp(&place.path)).collect(),
+            stamps,
             dirty: BTreeSet::new(),
+            once_more,
             relisten: BTreeSet::new(),
             ports: BTreeMap::new(),
             sockets: BTreeMap::new(),
@@ -479,12 +486,14 @@ impl Watch {
     /// One look: what the kernel does not say by itself.
     pub fn look(&mut self, now: u64) -> Vec<Alert> {
         self.look_slowly(now);
+        self.dirty.append(&mut self.once_more);
         // a place that was not there, or whose folder this account may not listen to
         for (at, place) in self.places.iter().enumerate() {
             let stamp = files::stamp(&place.path);
             if stamp != self.stamps[at] {
                 self.stamps[at] = stamp;
                 self.dirty.insert(at);
+                self.once_more.insert(at);
             }
         }
         self.read_dirty(now);

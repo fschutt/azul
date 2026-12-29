@@ -6,7 +6,6 @@ use std::path::Path;
 
 use crate::{
     recorder::Deps,
-    recorder_args::parse_utc_offset,
     recorder_azul::AzulFactory,
     recorder_clock::{Clock, SessionClock},
     recorder_host::{Facts, RecorderHost},
@@ -30,16 +29,10 @@ pub fn real_deps() -> Deps {
     }
 }
 
-/// The local time's offset from UTC in minutes: what `date +%z` says (`+0100`), once, at the start; 0 where there
-/// is no `date` (the sessions are then named by UTC).
+/// The local time's offset from UTC in minutes, at this moment.
 #[must_use]
 pub fn local_utc_offset_minutes() -> i32 {
-    std::process::Command::new("date")
-        .arg("+%z")
-        .output()
-        .ok()
-        .and_then(|out| parse_utc_offset(String::from_utf8_lossy(&out.stdout).trim()))
-        .unwrap_or(0)
+    chrono::Local::now().offset().local_minus_utc() / 60
 }
 
 /// A recorder host for `settings`: the recordings go to `recordings` unless the settings name a folder, the

@@ -66,7 +66,7 @@ impl Server {
             programs: vec![self.root.0.join("usr/bin/azci")],
             key_files: Vec::new(),
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
-            left: vec![left::Place { folder: self.root.0.join("left"), owner: std::os::unix::fs::MetadataExt::uid(&fs::metadata(&self.root.0).unwrap()) }],
+            left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
             services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
             version: "0.2.0+gabc".to_string(),
             account: 0,
@@ -111,6 +111,29 @@ fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
     assert_eq!(sentences(&alerts), ["critical added"]);
     assert_eq!((alerts[0].number, alerts[0].server.as_str()), (3, id(&server.net.one).to_string().as_str()));
     assert!(server.net.desk_one().own_folder().join("kept").read_dir().unwrap().count() >= 2);
+}
+
+#[test]
+fn a_second_change_with_the_same_size_and_the_same_time_is_seen_with_the_next_look() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let at = watch.places.iter().position(|place| place.holds == Holds::Files(Kind::Program)).unwrap();
+    // the stamp that the watch holds becomes the one of the new file, as with a kernel that gives both writes the same time
+    let write_in_the_same_step = |watch: &mut Watch, text: &str| {
+        server.root.write("usr/bin/azci", text);
+        watch.stamps[at] = files::stamp(&watch.places[at].path);
+    };
+    let is_read = |watch: &Watch, text: &str| watch.found[at].0.values().next().and_then(Mark::digest) == Some(crate::digest(text.as_bytes()).as_str());
+    write_in_the_same_step(&mut watch, "program two");
+    assert_eq!(sentences(&watch.look(NOW + 500)), ["critical changed"], "right after the start");
+    // what follows within a few minutes is told later, so the content that was read is compared here
+    server.root.write("usr/bin/azci", "program of evil");
+    watch.look(NOW + 1_000);
+    assert!(is_read(&watch, "program of evil"));
+    write_in_the_same_step(&mut watch, "program of good");
+    watch.look(NOW + 1_500);
+    assert!(is_read(&watch, "program of good"), "right after a look that saw a change");
+    assert!(watch.once_more.is_empty(), "once more, and then the stamp is enough");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Native Windows system style discovery via `LoadLibraryA` / `GetProcAddress` and direct
+//! Native Windows system style discovery via `azul_core::system_dll` / `GetProcAddress` and direct
 //! registry/locale Win32 calls (`RegGetValueW`, `GetUserDefaultLocaleName`, no child processes).
 //!
 //! Queries `User32.dll` for system metrics, colors, and input timing, then frees loaded handles.
@@ -21,7 +21,6 @@ use azul_css::{
 // kernel32 functions (always linked on Windows)
 
 extern "system" {
-    fn LoadLibraryA(name: *const u8) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn FreeLibrary(module: *mut c_void) -> i32;
 }
@@ -72,10 +71,7 @@ struct User32 {
 impl User32 {
     fn load() -> Option<Self> {
         unsafe {
-            let h = LoadLibraryA(b"User32.dll\0".as_ptr());
-            if h.is_null() {
-                return None;
-            }
+            let h = azul_core::system_dll::load("user32.dll").ok()?.as_ptr();
 
             macro_rules! sym {
                 ($name:ident, $ty:ty) => {{
@@ -121,7 +117,7 @@ fn color_from_sys(u32: &FnGetSysColor, index: i32) -> ColorU {
 
 // Public entry point
 
-/// Discover Windows system style via LoadLibrary.
+/// Discover Windows system style; the libraries are loaded at run time.
 ///
 /// Falls back to `defaults::windows_11_light()` if any DLL fails to load.
 pub(crate) fn discover(known_languages: &[azul_css::system::SystemLanguage]) -> azul_css::system::SystemStyle {
@@ -364,13 +360,10 @@ const MUI_LANGUAGE_NAME: u32 = 0x8;
 const UI_LANGUAGES_MAX: usize = 1024;
 
 /// A library of the system loaded for one read (like [`User32`]), with one function out of it.
-fn load_symbol(library: &[u8], symbol: &[u8]) -> Option<(*mut c_void, *mut c_void)> {
-    // SAFETY: both names are NUL-terminated byte strings; the handle is freed by the caller.
+fn load_symbol(library: &str, symbol: &[u8]) -> Option<(*mut c_void, *mut c_void)> {
+    // SAFETY: the name of the function ends with a zero; the handle is freed by the caller.
     unsafe {
-        let handle = LoadLibraryA(library.as_ptr());
-        if handle.is_null() {
-            return None;
-        }
+        let handle = azul_core::system_dll::load(library).ok()?.as_ptr();
         let address = GetProcAddress(handle, symbol.as_ptr());
         if address.is_null() {
             FreeLibrary(handle);
@@ -382,7 +375,7 @@ fn load_symbol(library: &[u8], symbol: &[u8]) -> Option<(*mut c_void, *mut c_voi
 
 /// One registry value of `hive` + `subkey`: its type and its bytes.
 fn registry_value(hive: isize, subkey: &str, name: &str) -> Option<(u32, Vec<u8>)> {
-    let (handle, address) = load_symbol(b"advapi32.dll\0", b"RegGetValueW\0")?;
+    let (handle, address) = load_symbol("advapi32.dll", b"RegGetValueW\0")?;
     // SAFETY: `address` is RegGetValueW of the loaded advapi32 (the signature is Microsoft's), the
     // strings are NUL-terminated UTF-16, the buffer has the size passed with it.
     let read = unsafe {
@@ -403,7 +396,7 @@ fn registry_value(hive: isize, subkey: &str, name: &str) -> Option<(u32, Vec<u8>
         );
         (status == 0).then(|| (value_type, buffer[..(size as usize).min(REG_READ_MAX)].to_vec()))
     };
-    // SAFETY: the handle came from LoadLibraryA above; nothing uses the function after this.
+    // SAFETY: the handle came from the load above; nothing uses the function after this.
     unsafe {
         FreeLibrary(handle);
     }
@@ -435,7 +428,7 @@ fn native_reg_query(key: &str, names: &[&str]) -> Result<String, ()> {
 
 /// The user's locale name (`de-DE`): what `(Get-Culture).Name` of PowerShell answers.
 fn user_locale_name() -> Option<String> {
-    let (handle, address) = load_symbol(b"kernel32.dll\0", b"GetUserDefaultLocaleName\0")?;
+    let (handle, address) = load_symbol("kernel32.dll", b"GetUserDefaultLocaleName\0")?;
     // SAFETY: `address` is GetUserDefaultLocaleName (the signature is Microsoft's); the buffer has the
     // length passed with it.
     let name = unsafe {
@@ -445,7 +438,7 @@ fn user_locale_name() -> Option<String> {
         // The count includes the terminating NUL.
         (length > 1).then(|| String::from_utf16_lossy(&buffer[..(length as usize - 1).min(LOCALE_NAME_MAX_LENGTH)]))
     };
-    // SAFETY: the handle came from LoadLibraryA above.
+    // SAFETY: the handle came from the load above.
     unsafe {
         FreeLibrary(handle);
     }
@@ -457,7 +450,7 @@ fn user_locale_name() -> Option<String> {
 /// resources are in, which is not the regional format (`user_locale_name`): a person may read English and have
 /// German dates.
 fn preferred_ui_language() -> Option<String> {
-    let (handle, address) = load_symbol(b"kernel32.dll\0", b"GetUserPreferredUILanguages\0")?;
+    let (handle, address) = load_symbol("kernel32.dll", b"GetUserPreferredUILanguages\0")?;
     // SAFETY: `address` is GetUserPreferredUILanguages (the signature is Microsoft's): the first call
     // asks for the size of the list in UTF-16 units (a null buffer), the second fills a buffer of that
     // size, which is a list of NUL-terminated names ended by one more NUL.
@@ -479,7 +472,7 @@ fn preferred_ui_language() -> Option<String> {
             None
         }
     };
-    // SAFETY: the handle came from LoadLibraryA above.
+    // SAFETY: the handle came from the load above.
     unsafe {
         FreeLibrary(handle);
     }

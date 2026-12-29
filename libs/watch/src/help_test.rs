@@ -99,3 +99,15 @@ pub fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
+
+/// The number of the account whose folder this is.
+#[cfg(unix)]
+pub fn owner_of(path: &Path) -> u32 {
+    std::os::unix::fs::MetadataExt::uid(&fs::metadata(path).unwrap())
+}
+
+/// Windows has no such number, and the watch reads no owner there.
+#[cfg(not(unix))]
+pub fn owner_of(_: &Path) -> u32 {
+    0
+}

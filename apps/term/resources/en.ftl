@@ -25,7 +25,6 @@ azterm-find-older = Earlier match
 azterm-find-newer = Later match
 azterm-find-close = Close search
 azterm-link-not-here = { $url } is on another machine and cannot be opened here.
-azterm-link-not-opened = { $url } could not be opened.
 azterm-no-tab = No tab is open
 azterm-menu-shell = Shell
 azterm-menu-new-tab = New Tab

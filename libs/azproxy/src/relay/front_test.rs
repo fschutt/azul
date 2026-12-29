@@ -622,8 +622,11 @@ fn an_app_of_a_site_that_is_read_only_stays_read_only() {
         assert_eq!((said[0], u16::from_le_bytes([said[1], said[2]])), (0xFF, 1142), "{text}");
     }
     app.send(COM_QUIT, b"");
-    App::new(&rig.front).connection();
+    // It stays until the count is taken: when it leaves, the connection is reset for the one after it, and READ ONLY is said once more.
+    let mut next = App::new(&rig.front);
+    next.connection();
     assert_eq!(set(), 1, "after the reset between two connections of the app");
+    drop(next);
 }
 
 /// Security review of 978f180c9f, row 8: clients without the password took every place, and the app got none.

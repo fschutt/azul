@@ -1,7 +1,7 @@
 use crate::{
     key::{
         check_path_key, check_path_key_on, check_path_prefix, folder_trail, last_segment,
-        parent_prefix, safe_file_name, without_twins, without_twins_keeping, System,
+        local_file_name_on, parent_prefix, safe_file_name, without_twins, without_twins_keeping, System,
     },
     DriveError,
 };
@@ -98,6 +98,27 @@ fn the_folder_trail_lists_every_folder_down_to_the_prefix() {
             ("inbox".to_string(), "mail/inbox/".to_string()),
         ]
     );
+}
+
+/// Hostile act: a member names an object so that `C:` stands where the name of the file goes. Windows then leaves the folder.
+#[test]
+fn a_download_into_a_folder_gets_a_name_that_stays_in_it() {
+    for (key, here) in [
+        ("x/C:evil.exe", "C_evil.exe"),
+        ("x/notes.txt:hidden", "notes.txt_hidden"),
+        ("x/NUL.txt", "_NUL.txt"),
+        ("x/a?b", "a_b"),
+        ("x/report.pdf", "report.pdf"),
+    ] {
+        assert_eq!(local_file_name_on(key, System::Windows).as_deref(), Some(here), "{key}");
+    }
+    for system in System::ALL {
+        for key in ["x/a\\..\\b", "x/..", "x/.", "x/a\0b"] {
+            let name = local_file_name_on(key, system);
+            assert!(name.as_deref().is_none_or(|name| !name.contains(['\\', '\0']) && !name.starts_with("..")), "{system:?}, {key:?}: {name:?}");
+        }
+    }
+    assert_eq!(local_file_name_on("x/at 10:30.sql", System::Linux).as_deref(), Some("at 10:30.sql"), "a name that is fine here stays");
 }
 
 #[test]

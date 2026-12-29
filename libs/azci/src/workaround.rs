@@ -643,8 +643,7 @@ impl Facts {
     fn manifest(&self) -> Option<&toml::Table> {
         self.manifest
             .get_or_init(|| {
-                let file = self.root.as_ref()?.join("Cargo.toml");
-                crate::fsio::read_text_capped(&file, LARGEST_MANIFEST).ok()?.parse::<toml::Table>().ok()
+                crate::step_read::text_inside(self.root.as_ref()?, "Cargo.toml", LARGEST_MANIFEST)?.parse::<toml::Table>().ok()
             })
             .as_ref()
     }
@@ -701,12 +700,7 @@ impl Facts {
                 return given.clone();
             }
             let Some(root) = &self.root else { return BTreeSet::new() };
-            let file = root.join("Cargo.lock");
-            match fs::metadata(&file) {
-                Ok(m) if m.len() <= 32 << 20 => {}
-                _ => return BTreeSet::new(),
-            }
-            let text = fs::read_to_string(&file).unwrap_or_default();
+            let text = crate::step_read::text_inside(root, "Cargo.lock", 32 << 20).unwrap_or_default();
             text.lines()
                 .filter_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"'))
                 .map(str::to_string)

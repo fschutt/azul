@@ -1024,10 +1024,10 @@ reviewed = ["0.1.10:a94c834e7ac64be4f714939e2f3e40750557e0597179298b7a33dc61a990
 
 [crate."ext-php-rs"]  # build-script
 allow = true
-risk = "low"
+risk = "high"
 review = "audited"
-reason = "runs php/php-config to find Zend headers, compiles wrapper.c, bindgens; downloads PHP devel pack on Windows"
-reviewed = ["0.15.15:023c2ec3129a33c687d686287cf3c628c5270fb52c5fb36168cd94dda41259b6"]
+reason = "runs php and php-config to find the Zend headers, compiles wrapper.c, bindgens. On Windows windows_build.rs downloads the PHP devel pack over https from windows.php.net or downloads.php.net and unpacks it into OUT_DIR, with no SHA-256: only a build with the feature php-extension on Windows does this"
+reviewed = ["0.15.15:79839da7f462ffdca1ebffa7b80569051ead35e92864fdc8612d21b30d1a399a"]
 
 [crate."ext-php-rs-bindgen"]  # build-script
 allow = true
@@ -1194,8 +1194,8 @@ reviewed = ["0.8.12:abb91802cb404cd1de46270f4b278856419dbc84d510b48ffa09d59b13a3
 allow = true
 risk = "low"
 review = "audited"
-reason = "0.14 probes rustc >= 1.41 via version_check for cfg(relaxed_coherence); 0.12/0.13 have no build code"
-reviewed = ["0.14.7:420bf749af19079a86c6261d5133f305fd4b935a8ce6188e0de2050df20c9087"]
+reason = "0.14 probes rustc >= 1.41 via version_check for cfg(relaxed_coherence) and is linked into the build script of azul-dll (sha2). 0.12, 0.13 and 1.4 have no build code; the gate asks for them too, because it follows build dependencies by name. They are no_std libraries of array types, searched for files, environment, network and processes (none), not read line by line"
+reviewed = ["0.12.4:c6f32892d39b9698872a2c406e7a390054d2124ba5b97807f535ca51b43c2246", "0.13.3:a2ac3cd36ee67b7d8f29842b596029492fb8c716fd7af94ae2e6d43cdd04bf23", "0.14.7:420bf749af19079a86c6261d5133f305fd4b935a8ce6188e0de2050df20c9087", "1.4.5:7e81a12d419a157764a0769b93c2cb1b0aa5ac74aa93c29eef8e06b00fd134ae"]
 
 [crate."getrandom"]  # build-dependency/build-script
 allow = true
@@ -2364,7 +2364,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "spawns the host Python interpreter to introspect ABI/lib config, writes it to OUT_DIR"
-reviewed = ["0.27.2:b0a9b02ad688f5ff15793ffd16314a282e7155e6c352f217d51d4529faa3e9ed"]
+reviewed = ["0.27.2:390bfd339609406f489cc045aaf1d346aa11e1b638f9928d77e8c9e7e45c4ecc"]
 
 [crate."pyo3-ffi"]  # build-script
 allow = true
@@ -2693,7 +2693,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.3.0:34f6bc34bf4092ef405c4d06e81e8a22c869f8d124ec9c2a63834db466d2b6de", "2.0.1:72791aecbc2d9a995618972a8625819c644e401474ee9f808cc7997946d0bb34"]
+reviewed = ["1.3.0:eccfe49c69319212a059cf1bb881655e44261a49a839ccaaa8672925ec1f9288", "2.0.1:7dc696187cb54a1fbbe117afeddb64007c5caba55b024636b3ccb771457aa43a"]
 
 [crate."signal-hook"]  # build-script
 allow = true
@@ -2771,6 +2771,13 @@ risk = "low"
 review = "audited"
 reason = "derives the error type of rPGP (AzMail): syn, quote and heck only; searched for file, network, process and environment use: none; not read in full"
 reviewed = ["0.9.2:463563fe79161ec81d681c4671c73afa709bc9a39b34511a3db8305a5c07dc66"]
+
+[crate."spez"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "the macro spez! of n0-error (iroh): writes one trait impl per match arm from the tokens it gets; no file, environment, process or network access"
+reviewed = ["0.1.2:7517e77b74f735fe70b7eff48e3f96c1c2b2cdcc33891f70df7fd4a9423450ef"]
 
 [crate."spin"]  # build-dependency
 allow = true
@@ -3470,7 +3477,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.6.4:051ee50025bdfb03845c069fb78c90766d7505a64c70d8a7ec26e554f9c318e6"]
+reviewed = ["0.6.4:3efeff1dbb35891327dbed9bcfbd38ed22d2266225b4a876f7198fe3dfcfad60"]
 
 [crate."ws_stream_wasm"]  # build-script
 allow = true
@@ -3568,7 +3575,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.5:ac0361f62514a307bd4d539366b064195d2031308d72770f3b23770c28c8fc9f"]
+reviewed = ["0.2.5:12ef36cd38154220d080876c26b36231292ebdbd8fbcc76182eea6aad600026c"]
 
 [crate."zerovec"]  # build-dependency
 allow = true

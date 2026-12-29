@@ -37,8 +37,10 @@ use super::{
     util::{hex, s, unhex},
 };
 
-/// The most bytes of the body of a job.
-const MAX_BODY_BYTES: usize = MAX_COMMAND_BYTES * 2 + 8192;
+/// The most bytes of the text of a job. It is JSON, where a line break or a quote of the command has two bytes.
+const MAX_SPEC_BYTES: usize = MAX_COMMAND_BYTES * 2 + 8192;
+/// The most bytes of the body of a job, which has that text as a text of its own: `\"` has four bytes there.
+const MAX_BODY_BYTES: usize = MAX_SPEC_BYTES * 2 + 8192;
 /// The most bytes of the body of a message about a job.
 const MAX_CONTROL_BYTES: usize = 4096;
 
@@ -141,8 +143,8 @@ pub fn open(envelope: &Value, member: &Member, keys_hex: &str, me: &str, now: u6
     if !valid_id(&body.tree) {
         return Err("the tree of the job is not a sha384".to_string());
     }
-    if body.spec.len() > MAX_COMMAND_BYTES + 4096 {
-        return Err(format!("the job's spec is over {MAX_COMMAND_BYTES} bytes"));
+    if body.spec.len() > MAX_SPEC_BYTES {
+        return Err(format!("the job's spec is over {MAX_SPEC_BYTES} bytes"));
     }
     check_when("job", &body.nonce, body.issued, body.expires, now)?;
     Ok(body)

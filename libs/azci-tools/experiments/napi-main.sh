@@ -6,6 +6,7 @@
 # virtual-fs, build 2 also sets those two versions to what the 7.6.0 tree asks for (and says so). The build is not --locked: the lock file must change.
 # Only the engine, the node package and the npm registry (pnpm install) are used. Nothing is kept. Output is capped before it is written.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 BUGS="$HERE/../wasmer-bugs"
@@ -77,8 +78,7 @@ echo "napi main build: ${BUILT:-0} (0 = did not build)"
 cd "$REPO"
 
 echo "=================== the node package and the cases"
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$T/node.webc" \
-  "$(python3 -I -c 'import json, sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"))' "$BUGS/../tools.json")"
+get "$T/node.webc" "$(python3 -I -c 'import json, sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"))' "$BUGS/../tools.json")"
 cp "$BUGS/napi-worker.js" "$BUGS/napi-busy-worker.js" "$T/w/"
 
 cases() { # cases <label> <wasmer>

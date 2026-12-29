@@ -263,6 +263,9 @@ which start the program themselves and see how it ends.",
 key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and the \
 partial file is removed. With - the data goes to standard output. The path is written under a \
 temporary name and renamed when everything checked out.\n\n\
+With a secret key (--secret-file or AZDRIVE_SECRET_FILE) get takes sealed objects only, because everybody who writes to \
+the storage can put another object under the name. Any other object ends the command with code 65. --raw writes the \
+object as it is stored.\n\n\
 When the path is left out, the file is named by the last part of the object name and lands in the \
 current folder. An existing file is replaced only with --force.",
         flags: &[
@@ -656,7 +659,8 @@ sqlite file and a redis dump.rdb are written as files. <backup> is an object nam
 a set name for its newest backup. When the newest one is a copy of a damaged database, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
-checks out reaches a database.\n\n\
+checks out reaches a database. The database gets it from a second read, which is compared with the first: when the storage \
+gives something else this time, the restore stops with exit 65 before the first difference.\n\n\
 An existing target stays as it is: a database or file that is there is refused with exit 73. To \
 restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes \
 into a new database or new file only. A log beside a sqlite target that holds something (-wal, -journal) is refused with 73 as well: \
@@ -752,7 +756,8 @@ then the finished folder is renamed. A restore that fails (a damaged backup, a f
 own half and leaves the target as it was.\n\n\
 A target that is there is refused with exit 73. With --force the old folder is renamed to \
 <name>.before-<time> and stays beside the new one until you remove it.\n\n\
-Links, modes and times come back. The owners and groups come back by their names when root restores; for every other user the \
+Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: \
+what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the \
 files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which \
 belongs on the owner's computer.",
         flags: &[

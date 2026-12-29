@@ -15,6 +15,7 @@
 //! `COMPLETED`, `CATEGORIES`, `RRULE` when a to-do's repeat can hold it. What cannot be read
 //! is said, one sentence each; the rest of the file is still read.
 
+use azul_storage::file_name::FileName;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::{
@@ -290,25 +291,10 @@ pub fn read(
     out
 }
 
-/// The export's file name for the list `name`: `Work.ics` (a character a file name cannot
-/// hold becomes `_`; no name: `Tasks.ics`).
+/// The file name of an export of the list `name`: `Work.ics`.
 #[must_use]
 pub fn file_name_for(name: &str) -> String {
-    let name = name.trim();
-    if name.is_empty() {
-        return String::from("Tasks.ics");
-    }
-    let safe: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    format!("{safe}.ics")
+    FileName::of_title(name, "Tasks", "ics").into()
 }
 
 #[cfg(test)]

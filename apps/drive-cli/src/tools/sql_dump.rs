@@ -10,9 +10,11 @@
 //! This reads the dumps of mysqldump and mariadb-dump. It is no wall against a dump that somebody
 //! forged: `DELETE FROM other.t` is SQL like any other, and only the rights of the database user stop it. What
 //! this does refuse are forms that mysqldump never writes and that would lead the lines behind them into
-//! another database. Two other things are walls. The client runs with
-//! `--binary-mode`, so no line of a dump is a command of the client (`\!` starts a shell). And a restore
-//! test refuses a user that reaches other databases ([`super::proof`]). `--one-database` of the client
+//! another database, and `LOAD DATA`, which asks for a file. Three other things are walls. The client runs with
+//! `--binary-mode`, so no line of a dump is a command of the client (`\!` starts a shell). It runs with
+//! `--local-infile=0`, so it sends no file of this computer to the server, also when the statement stands
+//! behind another one in the same line, where this does not see it. And a restore and its
+//! test refuse a user that reaches other databases ([`super::proof`]). `--one-database` of the client
 //! is not used: with `--binary-mode` it does not see `USE`, and lets every statement through.
 
 use std::io::{self, Write};
@@ -23,6 +25,8 @@ const LOOK: usize = 8192;
 const DATABASES_MAX: usize = 10_000;
 
 static LOST: &str = "a statement of the dump does not end the way mysqldump ends it";
+static ASKS_FOR_A_FILE: &str =
+    "the dump asks for a file (LOAD DATA). mysqldump writes no such statement, so somebody else wrote this backup or changed it";
 
 /// What happens to the lines that name a database.
 pub enum Mode {
@@ -398,7 +402,11 @@ impl<W: Write> SqlLines<W> {
 
     /// What happens to the statement that starts with this line, and the line as it goes on.
     fn judge(&mut self, words: &str, mut line: Vec<u8>) -> io::Result<(Fate, Vec<u8>)> {
-        if !self.routine() && first_word(words) == "USE" {
+        let first = first_word(words);
+        if first == "LOAD" {
+            return self.refuse(ASKS_FOR_A_FILE).map(|()| (Fate::Drop, Vec::new()));
+        }
+        if !self.routine() && first == "USE" {
             return self.use_database(words);
         }
         if self.skip_database {

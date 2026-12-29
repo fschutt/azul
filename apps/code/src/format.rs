@@ -1,11 +1,17 @@
-//! Format a file: the formatter of its language (`rustfmt`, `gofmt`) given the text on its standard input, its
-//! standard output taken as the new text. Plain Rust, no window in it: which program a file gets, the edition a
-//! Rust file is formatted for, and the one edit that turns the old lines into the new ones (the lines that do not
-//! change are left alone, so the caret, the undo history and the colours stay where they are).
+//! Format a file: which formatter its language has, the edition a Rust file is formatted for, and the one edit that turns the old lines into the new ones (the
+//! lines that do not change are left alone, so the caret, the undo history and the colours stay where they are). Plain Rust, no window in it.
+//!
+//! The formatter itself is run by [`azlin_foreign_folder::formatter`], in a folder of ours: a project can name the program that `rustfmt` starts.
 
-use std::path::{Path, PathBuf};
+use std::{path::Path, time::Duration};
+
+use azlin_foreign_folder::formatter::Tool;
 
 use crate::buffer::{Edit, Pos};
+
+/// The time that a formatter has, and the most bytes that it may print.
+pub const TIME: Duration = Duration::from_secs(30);
+pub const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 
 /// The most bytes of a `Cargo.toml` read to find the edition.
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
@@ -13,31 +19,14 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// The edition when no manifest names one.
 pub const DEFAULT_EDITION: &str = "2021";
 
-/// What to run for a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
-    pub program: String,
-    pub args: Vec<String>,
-    /// The folder it runs in (where `rustfmt.toml` is looked for).
-    pub folder: PathBuf,
-}
-
 /// The formatter for `file` (a path on disk), by its extension: `rustfmt` for Rust, `gofmt` for Go; `None` for a
 /// language that has none here.
 #[must_use]
-pub fn plan_for(file: &Path) -> Option<Plan> {
-    let folder = file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+pub fn tool_for(file: &Path) -> Option<Tool> {
     let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)?;
     match ext.as_str() {
-        "rs" => Some(Plan {
-            program: "rustfmt".to_string(),
-            // No `--config-path`: given a folder without a rustfmt.toml it stops with "unable to find a config file". Text
-            // on the standard input is formatted with the config found from the current folder upward, and the process
-            // runs in the file's folder.
-            args: vec!["--edition".to_string(), rust_edition(file)],
-            folder,
-        }),
-        "go" => Some(Plan { program: "gofmt".to_string(), args: Vec::new(), folder }),
+        "rs" => Some(Tool::Rust { edition: rust_edition(file) }),
+        "go" => Some(Tool::Go),
         _ => None,
     }
 }

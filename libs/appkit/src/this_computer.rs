@@ -2,6 +2,8 @@
 //!
 //! One place for every app: a Mac is no PC, and nobody calls a Linux machine one either.
 
+use azul_storage::key::System;
+
 /// The kind of computer, as its owner calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Computer {
@@ -19,14 +21,13 @@ impl Computer {
     /// The kind of computer this program was built for.
     #[must_use]
     pub const fn here() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Mac
-        } else if cfg!(target_os = "windows") {
-            Self::Pc
-        } else if cfg!(any(target_os = "android", target_os = "ios")) {
-            Self::Device
-        } else {
-            Self::Other
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return Self::Device;
+        }
+        match System::here() {
+            System::Macos => Self::Mac,
+            System::Windows => Self::Pc,
+            System::Linux => Self::Other,
         }
     }
 

@@ -183,6 +183,82 @@ fn a_build_folder_that_azproxy_did_not_write_is_never_removed() {
     assert!(repo.path().join(".azproxy/build/mine.txt").is_file());
 }
 
+/// The repository `fixture` in a folder, and beside it `ann`, a folder of the person with two files.
+#[cfg(unix)]
+fn beside_ann(what: &str) -> (azul_storage::testing::TempDir, PathBuf, PathBuf) {
+    let dir = fixture(what, &[("repo/index.php", "<?php mysqli_query($c, \"SELECT a FROM t WHERE b = 1\");"), ("ann/own", "of Ann"), ("ann/browser/photo", "of Ann")]);
+    let (repo, ann) = (dir.path().join("repo"), dir.path().join("ann"));
+    (dir, repo, ann)
+}
+
+#[cfg(unix)]
+#[track_caller]
+fn ann_is_as_she_was(ann: &Path) {
+    let files: Vec<String> = walk::walk(ann, WalkLimits::default()).unwrap().files.into_iter().map(|file| file.path).collect();
+    assert_eq!(files, ["browser/photo", "own"]);
+    for file in &files {
+        assert_eq!(fs::read_to_string(ann.join(file)).unwrap(), "of Ann", "{file}");
+    }
+}
+
+/// A repository brings `.azproxy` as a link to a folder of the person, or a folder in it.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_a_folder_is_refused_by_its_name() {
+    for name in [".azproxy", ".azproxy/relay", ".azproxy/build"] {
+        let (_dir, repo, ann) = beside_ann("pkg-link-folder");
+        if name != ".azproxy" {
+            fs::create_dir(repo.join(".azproxy")).unwrap();
+        }
+        std::os::unix::fs::symlink(&ann, repo.join(name)).unwrap();
+        let failure = prepare(&request(&repo, None, &[], SqlMode::Text)).unwrap_err();
+        assert_eq!((failure.exit, failure.code.as_str()), (exit::REFUSED, "folder-link"), "{name}: {}", failure.message);
+        assert!(failure.message.contains(&repo.join(name).display().to_string()) && failure.message.lines().count() == 1, "{}", failure.message);
+        ann_is_as_she_was(&ann);
+    }
+}
+
+/// A repository brings links with the names of the files that are written.
+#[cfg(unix)]
+#[test]
+fn a_link_with_the_name_of_a_file_is_replaced_and_its_target_stays() {
+    let files = [".gitignore", "report.txt", "php-review.md", "azproxy.generated.json", "relay/migration.md", "relay/mode.toml", "relay/statements.toml", "relay/statements.text.toml"];
+    let (_dir, repo, ann) = beside_ann("pkg-link-file");
+    fs::create_dir_all(repo.join(".azproxy/relay")).unwrap();
+    for (number, name) in files.iter().enumerate() {
+        // a file that is there, and one that would be made
+        let to = if number % 2 == 0 { ann.join("own") } else { ann.join(format!("new-{number}")) };
+        std::os::unix::fs::symlink(to, repo.join(".azproxy").join(name)).unwrap();
+    }
+    let outcome = prepare(&request(&repo, None, &[], SqlMode::Text));
+    ann_is_as_she_was(&ann);
+    // what the last run detected is read as well, so that one is a refusal
+    assert_eq!(outcome.unwrap_err().code, "folder-link");
+    fs::remove_file(repo.join(".azproxy/azproxy.generated.json")).unwrap();
+    prepare(&request(&repo, None, &[], SqlMode::Text)).unwrap();
+    ann_is_as_she_was(&ann);
+    for name in files.iter().filter(|name| **name != "php-review.md") {
+        assert!(fs::symlink_metadata(repo.join(".azproxy").join(name)).unwrap().is_file(), "{name}");
+    }
+}
+
+/// The names in a repository are chosen by its authors. In a report no character of them is a command for the terminal.
+#[cfg(unix)]
+#[test]
+fn a_name_in_the_repository_gives_no_command_to_the_terminal() {
+    let key = ["sk_", "live_", "4eC39HqLyjWDarjtT1zdp7dcAAAA"].concat();
+    let config = format!("<?php $key = '{key}';");
+    let repo = fixture("pkg-control", &[("index.php", "<?php echo 1;"), ("a\u{202e}b.php", &config), ("c\u{1b}[2J\nrm -rf x.php", &config)]);
+    let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+    let text = report::text(&outcome);
+    let is_plain = |text: &str| !text.chars().any(|c| c != '\n' && (c.is_control() || c == '\u{202e}'));
+    assert!(is_plain(&text) && text.contains("a\\u{202e}b.php:1"), "{text}");
+    assert!(text.contains("c\\u{1b}[2J\\u{a}rm -rf x.php: left out, a control character in the name"), "{text}");
+    for file in ["report.txt", "relay/migration.md"] {
+        assert!(is_plain(&fs::read_to_string(outcome.out_dir.join(file)).unwrap()), "{file}");
+    }
+}
+
 #[test]
 fn a_repository_that_is_no_php_site_is_refused_with_the_templates() {
     let repo = fixture("pkg-repo-static", &[("index.html", "<p>")]);

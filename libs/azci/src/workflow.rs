@@ -362,7 +362,7 @@ pub struct Options {
 /// The options for a file of a checkout: the root is the folder above `.github`, if there is
 /// one. A file elsewhere has no root, and its local actions are reported as missing.
 pub fn options_near(file: &Path) -> Options {
-    let start = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let start = in_its_folder(file);
     let root = start
         .ancestors()
         .skip(1)
@@ -779,7 +779,7 @@ impl Reader<'_> {
         }
         let mut found = None;
         for name in ["action.yml", "action.yaml"] {
-            if let Ok(text) = crate::fsio::read_text_capped(&root.join(relative).join(name), LARGEST_FILE) {
+            if let Some(text) = crate::step_read::text_inside(&root, &relative.join(name).to_string_lossy(), LARGEST_FILE) {
                 found = Some(text);
                 break;
             }
@@ -1420,6 +1420,22 @@ fn unique_id(jobs: &[Job], id: String) -> String {
     }
 }
 
+/// Whether the name `path` stands in the checkout `root`, and the file behind it does not. Example: `.github/workflows/ci.yml -> /home/me/.netrc`,
+/// whose lines would come back in the message that says why it is no workflow.
+fn leads_out(root: &Path, path: &Path) -> bool {
+    let (Ok(root), Ok(real)) = (root.canonicalize(), path.canonicalize()) else { return false };
+    in_its_folder(path).starts_with(&root) && !real.starts_with(&root)
+}
+
+/// The path with the links of its folders followed, and not the one that may stand at its end.
+fn in_its_folder(path: &Path) -> PathBuf {
+    let folder = path.parent().map(|folder| if folder.as_os_str().is_empty() { Path::new(".") } else { folder });
+    match (folder.and_then(|folder| folder.canonicalize().ok()), path.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Reads the file at `path`. A file that is too large is refused before it is read.
 pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
     read_path(path, options, true)
@@ -1427,6 +1443,9 @@ pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
 
 fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, String> {
     let name = path.display().to_string();
+    if options.root.as_deref().is_some_and(|root| leads_out(root, path)) {
+        return Err(format!("{name}: a link that leads out of the checkout is no workflow of it"));
+    }
     let text = crate::fsio::read_text_capped_as(path, &name, LARGEST_FILE)?;
     let short = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
     read_inner(&text, &short, options, top)
@@ -1441,11 +1460,11 @@ pub fn is_workflow_path(path: &str) -> bool {
 }
 
 /// The workflow files of a checkout, by name: those of the first folder that has any. A repository that lives on two forges has the same jobs
-/// in two folders, and they run once.
+/// in two folders, and they run once. A link that leads out of the checkout is no workflow of it.
 pub fn find(root: &Path) -> Vec<std::path::PathBuf> {
     let within = |folder: &&str| {
         let files = fs::read_dir(root.join(folder)).into_iter().flatten().flatten().map(|entry| entry.path());
-        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml")).collect();
+        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml") && !leads_out(root, path)).collect();
         found.sort();
         found
     };

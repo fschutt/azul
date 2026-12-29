@@ -3936,7 +3936,7 @@ azworkspace-forget-key-unknown = Your computer did not say whether the key was r
 azworkspace-forget-mark-left = The key could not be removed, and the list of the accounts could not be written. The next start removes the files of this account.
 azworkspace-login-signed-out = Signed out
 azworkspace-login-reason = log in
-azworkspace-login-reason-create = create a new account
+azworkspace-login-reason-create = create an account
 azworkspace-login-asks-person = Your computer will now ask for your finger or password.
 azworkspace-person-title = Confirm your identity
 azworkspace-person-reason = show or change a password or secret
@@ -4377,7 +4377,7 @@ azworkspace-pageconnect-network = { $name } ({ $count ->
     [one] 1 server
    *[other] { $count } servers
 })
-azworkspace-pageconnect-no-target = No server yet.
+azworkspace-pageconnect-no-target = No server yet
 azworkspace-pageconnect-source = Source
 azworkspace-pageconnect-source-placeholder = Folder, website file (.sdt) or link
 azworkspace-pageconnect-source-missing = Enter the folder, the file or the link of the website.
@@ -5012,7 +5012,7 @@ azworkspace-ask-mode-go = Change
 azworkspace-ask-link-title = Remove share link
 azworkspace-ask-link = The link to { $page } stops working.
 azworkspace-ask-link-go = Remove
-azworkspace-ask-own-key-title = Make a new key?
+azworkspace-ask-own-key-title = Make new key?
 azworkspace-ask-own-key = Azlin stops using your own key for this server. If the server only knows your key, add the new one there.
 azworkspace-ask-setup-title = Restart setup
 azworkspace-ask-setup = The answers of the setup are cleared. Servers and domains stay.

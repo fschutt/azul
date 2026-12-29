@@ -18,6 +18,7 @@
 #   A2  node a builds that commit: the entry c pushed is there
 # Prints SSH lines: seconds, hits (by where they came from), misses, bytes in the stores.
 set -u
+test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
 OUT="$PWD/target/out"
 W="${RUNNER_TEMP:-$HOME}/azci-cachessh"
 mkdir -p "$OUT" "$W"
@@ -36,6 +37,11 @@ export AZCI_HOME="$W/home"
 mkdir -p "$W/nomaster" ~/.ssh
 echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
 export AZCI_MASTER_URL="$W/nomaster"
+# both ends take each other's entries without a pool list: this end reads $AZCI_HOME, a session of sshd the folder of the user
+for folder in "$AZCI_HOME" "$HOME/.local/share/azci"; do
+  mkdir -p "$folder"
+  printf '[cache]\npeer_trust = "owner"\n' > "$folder/ci.toml"
+done
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"
 cat "$W/key.pub" >> ~/.ssh/authorized_keys
 chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
