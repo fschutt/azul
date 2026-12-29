@@ -25,6 +25,7 @@ use azul_storage::{
 
 use crate::{
     jobs::Outcome,
+    l10n::Text,
     model::Settings,
     sync_jobs::{self, PassProgress, SyncChange, SyncJob, SyncOutcome, SyncWork},
     sync_store::SyncStore,
