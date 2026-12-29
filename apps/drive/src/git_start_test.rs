@@ -6,7 +6,7 @@ use azcloud_kit::sync::session::SyncSetup;
 use azlin_foreign_folder::{
     changes::Limits,
     hostile::{self, Bed},
-    start::IN_A_TERMINAL,
+    start::{NoStart, IN_A_TERMINAL},
 };
 use azul_forge::model::ForgeKind;
 
@@ -113,8 +113,16 @@ fn a_typed_word_that_the_folder_gives_a_meaning_is_refused() {
     assert!(std::fs::remove_file(&marker).is_ok(), "git itself starts the alias");
     assert!(!runs(&bed, &top, "git st", Words::Typed));
     assert!(!marker.exists());
-    assert_eq!(may_start(&top, &[], "git st", Words::Typed), Err(NoGit::Alias(String::from("st"))));
+    let Outcome::Git(line) = typed("git", "st") else { panic!("these words are the person's") };
+    for line in ["git st", "ls && git st", line.as_str()] {
+        let why = may_start(&top, &[], line, Words::Typed);
+        assert!(matches!(&why, Err(NoGit::Repository(NoStart::Names { setting, .. })) if setting == "alias.st"), "{line}: {why:?}");
+    }
     assert_eq!(may_start(&top, &[], "git status", Words::Typed), Ok(()), "a word of git itself comes first");
+    // nobody has looked at the settings there
+    assert_eq!(may_start(&top, &[], "cd part && git status", Words::Typed), Err(NoGit::AnotherFolder));
+    let why = may_start(&top, &[], "git --git-dir=part/.git status", Words::Typed);
+    assert!(matches!(&why, Err(NoGit::Repository(NoStart::Command(_)))), "{why:?}");
 }
 
 #[test]

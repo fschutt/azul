@@ -65,7 +65,7 @@ use azul_termkit::{
 use crate::{
     actions::{self, Action},
     browse::{self, Place},
-    command_line::{self, invocation, needs_terminal, resolve_cd, shell_line, starts_git, CdTarget, Platform, ShellLine},
+    command_line::{self, git_calls, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Platform, ShellLine},
     git_start::Words,
     look::themed,
     ui_git, with_state, DriveState, HOME_ID,
@@ -284,7 +284,7 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
         });
         return;
     }
-    if starts_git(line) {
+    if !git_calls(line).is_empty() {
         ui_git::request_start(info, app, s, cwd, line, words);
         return;
     }

@@ -9,8 +9,12 @@ use crate::{
 
 /// A person with these settings and no others.
 fn before(bed: &Bed, repository: &Repository) -> Result<Before, NoStart> {
+    before_words(bed, repository, Words::Ours)
+}
+
+fn before_words(bed: &Bed, repository: &Repository, words: Words<'_>) -> Result<Before, NoStart> {
     let nothing = |_: &str| None;
-    repository.before_git_of(&Person { home: Some(bed.path().join("home")), variable: &nothing, machine: Vec::new() })
+    repository.before_git_of(&Person { home: Some(bed.path().join("home")), variable: &nothing, machine: Vec::new() }, words)
 }
 
 fn open(at: &Path) -> Repository {
@@ -56,6 +60,41 @@ fn git_is_not_started_where_the_settings_name_a_program() {
     assert_eq!([of("clean"), of("process"), of("attributes"), of("include")], ["filter.x.clean", "filter.x.process", "filter.x.clean", "include.path"]);
     assert_eq!([of("lazy"), of("submodule"), of("fsmonitor")], ["core.sshcommand", "started", "started"]);
     assert!(of("another name").ends_with("is in no git repository") && of("files in itself").ends_with("is in no git repository"), "{said:?}");
+}
+
+/// Words of ours never meet an alias or a submodule. Those of the person do.
+#[cfg(unix)]
+#[test]
+fn a_typed_command_starts_no_program_that_the_folder_names() {
+    let bed = Bed::new();
+    for act in hostile::repositories(&bed) {
+        let found = Repository::around(&act.folder).map_err(NoStart::Place).and_then(|repository| before_words(&bed, &repository, Words::Typed("status")));
+        if let Ok(before) = found {
+            act.set();
+            git(&bed, &before, &["status", "--short"]);
+        }
+        assert!(!act.started(), "{}", act.name);
+    }
+
+    // the checkout has it in the index, and no `.gitmodules` says so
+    let around = open(&bed.path().join("around"));
+    fs::remove_file(bed.path().join("around/.gitmodules")).unwrap();
+    assert_eq!(before_words(&bed, &around, Words::Typed("status")), Err(NoStart::Submodule("part".to_string())));
+
+    let top = bed.repository("alias", &[("a", "")]);
+    let (program, marker) = bed.program("alias", "");
+    bed.git(&top, &["config", "alias.st", &format!("!{}", program.display())]);
+    bed.git(&top, &["st"]);
+    assert!(fs::remove_file(&marker).is_ok(), "git starts the program of the alias");
+    let typed = |command: &str| before_words(&bed, &open(&top), Words::Typed(command)).map(|_| ());
+    assert!(matches!(typed("st"), Err(NoStart::Names { setting, .. }) if setting == "alias.st"));
+    assert_eq!(typed("status"), Ok(()));
+    for word in ["--git-dir=part/.git", "-C", "submodule"] {
+        assert_eq!(typed(word), Err(NoStart::Command(word.to_string())));
+    }
+    // the same alias of the person is hers
+    write(&bed.path(), "home/.gitconfig", &format!("[alias]\n\tst = !{}\n", program.display()));
+    assert_eq!(typed("st"), Ok(()));
 }
 
 #[cfg(unix)]

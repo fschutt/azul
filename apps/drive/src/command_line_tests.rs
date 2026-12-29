@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::command_line::{
-    env_of, invocation, needs_terminal, resolve_cd, shell_line, shell_quote, starts_git, CdTarget, Invocation, Platform, ShellLine,
+    env_of, git_calls, invocation, needs_terminal, resolve_cd, leaves_the_folder, shell_line, shell_quote, CdTarget, Invocation, Platform, ShellLine,
 };
 
 fn run(line: &str) -> ShellLine {
@@ -150,11 +150,13 @@ fn full_screen_programs_are_named_before_they_run() {
 #[test]
 fn a_line_that_starts_git_is_known() {
     for line in ["git status", "GIT_DIR=x git log", "sudo -u mia /usr/bin/git fetch", "cd sub && git pull", "echo $(git describe)", "C:\\Git\\git.exe status"] {
-        assert!(starts_git(line), "{line}");
+        assert_eq!(git_calls(line).len(), 1, "{line}");
     }
     for line in ["ls", "cat git/readme.txt", "echo git", "gitk", "man git"] {
-        assert!(!starts_git(line), "{line}");
+        assert!(git_calls(line).is_empty(), "{line}");
     }
+    assert_eq!(git_calls("sudo git fetch --all && git log"), [vec!["fetch", "--all"], vec!["log"]]);
+    assert!(leaves_the_folder("cd sub && git pull") && !leaves_the_folder("git pull && ls sub"));
 }
 
 /// A branch name in a switch's command line is one word for the shell, whatever it holds
