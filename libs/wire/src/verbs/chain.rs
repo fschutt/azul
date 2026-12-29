@@ -116,6 +116,7 @@ header! {
     SignedHead {
         1 must seq: ChainSeq,
         2 must hash: Hash48,
+        /// The newest restore that brought back the metadata. A `restore_as_of` does not count here: its record has no row for a chain.
         3 must restores: RestoreEpoch,
         4 must signed: LeaderTime,
         5 must signer: SignerId,

@@ -4,7 +4,7 @@
 mod chain;
 mod devices;
 mod durability;
-mod heads;
+pub mod heads;
 mod links;
 mod logs;
 mod region;

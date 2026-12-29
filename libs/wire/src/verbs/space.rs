@@ -2,17 +2,18 @@
 //! `restore_as_of`, `retention_set`.
 
 use azlin_contract::native::Verb;
-use azlin_regbase::{DeviceId, Domain, LeaderTime, SpaceId};
-use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_regbase::{DeviceId, LeaderTime, SpaceId};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 
 use crate::{
+    bad::Bad,
     body::BodyLength,
     head::Header,
     ids::{HeadHash, HeadNumber},
     limits::{HEADS_MOST, HEAD_MOST},
     question::{Answer, Ask},
-    values::{HeadBytes, HeadCount, List, Setting, Signatures},
-    verbs::data::Rest,
+    values::{HeadBytes, HeadCount, List, Setting},
+    verbs::data::{Rest, RestoredRow, SignedRestore, Survived},
 };
 
 // ---- head_get ----
@@ -217,58 +218,96 @@ impl Answer for HeadHistoryAnswer {
 
 // ---- restore_as_of ----
 
-/// What is signed in front of the bytes of a [`RestoreOrder`].
-pub const RESTORE_ORDER_V1: Domain = Domain::new("azlin-restore-order-v1");
-
 header! {
-    /// Brings back what a space was at a time. Only the operator can order this. The bytes of the order, as [`Header::encode`] writes them, are what the
-    /// key signs that signs the map of the cluster, under [`RESTORE_ORDER_V1`].
-    RestoreOrder {
-        1 must space: SpaceId,
-        2 must to: LeaderTime,
-        /// The head that is there now. The order counts only while it still is, otherwise the answer is `conflict`. So nobody can use an old order a
-        /// second time.
-        3 must head: Expected,
-    }
-}
-
-header! {
-    /// Restores a space as it was at a time. The files of today are not lost: the space gets a new head with the old value, and the heads between stay
-    /// in the history. The devices take the new head only with the signed record of the restore ([`crate::verbs::Wanted::Restore`]).
+    /// Sets the files of a space back to those of a former head. Only the operator can do this: the body is the signed record of the restore, a
+    /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
+    ///
+    /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
+    /// `head_history`, makes a restore with the next number and the one row "the log of this space ends with that entry", and signs it with the key that
+    /// signs the map. An old record cannot be used a second time, because its number is taken.
+    ///
+    /// The node changes nothing before all of this is true:
+    /// - The key signs the map, and the record has one row, the entry that the head `from` names. Otherwise the answer is `bad_request`.
+    /// - The head `from` is still kept, otherwise `not_found` with [`crate::refuse::Missing::Head`].
+    /// - The number is the next one of all restores of the storage, otherwise `conflict` with [`crate::refuse::Lost::Restore`].
+    /// - The head `now` is the one that is there, otherwise `conflict` with [`crate::refuse::Lost::Head`].
+    ///
+    /// The new head of this space has the number of the record in `restores`, and no other head changes. The signed head of a chain does not take the
+    /// number either, because the record has no row for one: the list of the members never goes back with this verb. Otherwise somebody who was
+    /// removed would be a member again.
     ///
     /// An owner who wants yesterday's files back does not need this. His device reads the old value with `head_history` and writes an ordinary new
     /// head.
     RestoreAsOf {
-        1 must order: RestoreOrder,
-        2 must signatures: Signatures,
+        1 must space: SpaceId,
+        /// The head that is there now, and its hash.
+        2 must now: HeadNumber,
+        3 must hash: HeadHash,
+        /// The former head whose files come back.
+        4 must from: HeadNumber,
     }
 }
 
-choice! {
-    /// What became of a restore.
-    #[derive(Copy)]
-    Restored {
-        /// The space has a new head, with the value of the head `from`. `restores` is the number of this restore, whose signed record has a row for
-        /// the space.
-        1 Now { number: HeadNumber, hash: HeadHash, from: HeadNumber, restores: RestoreEpoch, time: LeaderTime },
-        /// The space had no head at that time.
-        2 BeforeTheFirst { first: LeaderTime },
-        /// The heads of that time were deleted. The oldest one that is there is of this time.
-        3 TooLongAgo { oldest: LeaderTime },
-        /// Nobody has written a head yet.
-        4 NoHead,
+/// The last entry of the log of a space after a restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestoredEntry {
+    pub number: HeadNumber,
+    /// The hash of the opened entry, not the one in a head.
+    pub hash: Hash48,
+}
+
+impl RestoreAsOf {
+    /// The entry with which the log of the space is to end, out of the body. `azctl` looks here before it sends the question, and the node before it
+    /// changes anything; the node compares the entry with the one that the head `from` names.
+    ///
+    /// # Errors
+    ///
+    /// [`Bad::NotAllowed`] for a record that has more than this one row, or another one: one of a chain, of another space, or of an empty log.
+    pub fn entry(&self, record: &SignedRestore) -> Result<RestoredEntry, Bad> {
+        let one_row = record.rows.get() == 1;
+        match record.shown.as_slice() {
+            [RestoredRow {
+                row:
+                    Survived::SpaceLog {
+                        space,
+                        number,
+                        hash,
+                    },
+                ..
+            }] if one_row && *space == self.space => Ok(RestoredEntry {
+                number: *number,
+                hash: *hash,
+            }),
+            _ => Err(Bad::NotAllowed { field: "shown" }),
+        }
     }
 }
 
 header! {
+    /// The number and the hash of the new head. Its value is that of the head `from`. Whoever lost this answer finds the head with `head_history`: the
+    /// number of his record stands beside it.
     RestoreAsOfAnswer {
-        1 must outcome: Restored,
+        1 must number: HeadNumber,
+        2 must hash: HeadHash,
+        3 must time: LeaderTime,
     }
 }
 
 impl Ask for RestoreAsOf {
     const VERB: Verb = Verb::RestoreAsOf;
     type Answer = RestoreAsOfAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(SignedRestore::MOST)
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        if self.from < self.now {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "from" })
+        }
+    }
 }
 
 impl Answer for RestoreAsOfAnswer {}

@@ -270,7 +270,7 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `object_get` for [`Wanted::Restore`]: the record of a restore, and those of its rows that belong to the space that was
+    /// The body of the answer to `object_get` for [`Wanted::Restore`], and of the question `restore_as_of`: the record of a restore, and those of its rows that belong to the space that was
     /// asked for. The number, the time, the count of the rows and the root are what is signed, under `azlin_chain::RESTORE_RECORD_V1`.
     ///
     /// Example: the storage burnt down on Friday, and the newest copy is of Thursday. A device has seen the entry 10 of a log that ends with 6 now. It

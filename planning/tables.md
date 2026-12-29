@@ -269,7 +269,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | Cancel | `cancel` question | 1 upload: 16 bytes | 19 |
 | CancelAnswer | `cancel` answer | 1 outcome: (1 Now / 2 NotThere / 3 Committed) | 3 |
 | ClientTooOld | `client_too_old` refusal | 1 smallest: [0 to 65535, 0 to 65535, 0 to 65535] | 12 |
-| Conflict | `conflict` refusal | 1 with: (1 Head: head (1 Never: restores number / 2 At: number number from 1, hash 48 bytes, restores number) / 2 Version: version number from 1 / 3 NoObject / 4 KeyEpoch: epoch 1 to 4294967295 / 5 Entry: seq number, hash 48 bytes) | 74 |
+| Conflict | `conflict` refusal | 1 with: (1 Head: head (1 Never: restores number / 2 At: number number from 1, hash 48 bytes, restores number) / 2 Version: version number from 1 / 3 NoObject / 4 KeyEpoch: epoch 1 to 4294967295 / 5 Entry: seq number, hash 48 bytes / 6 Restore: newest number) | 74 |
 | Delete | `delete` question | 1 space: 16 bytes | 19 |
 | DeleteAnswer | `delete` answer | none | 1 |
 | DeleteBody | `delete` body | 1 names: 1 to 1000 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] | 164005 |
@@ -343,7 +343,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | MapStale | `map_stale` refusal | 1 epoch: number from 1 | 11 |
 | MemberAssert | `member_assert` question | none | 1 |
 | MemberAssertAnswer | `member_assert` answer | 1 until: 0 to 253402300799 | 11 |
-| NotFound | `not_found` refusal | 1 what: (1 Space / 2 Object / 3 Upload / 4 Link / 5 Request / 6 Person / 7 Group / 8 Log / 9 Restore) | 3 |
+| NotFound | `not_found` refusal | 1 what: (1 Space / 2 Object / 3 Upload / 4 Link / 5 Request / 6 Person / 7 Group / 8 Log / 9 Restore / 10 Head) | 3 |
 | NotReady | `not_ready` refusal | 1 wait: 1 to 3600000 | 7 |
 | NotSealed | `not_sealed` refusal | 1 why: (1 BadMagic / 2 OtherVersion / 3 BadClass / 4 Sizes / 5 NotRandom / 6 TooShort) | 3 |
 | ObjectGet | `object_get` question | 1 space: 16 bytes; 2 object: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes / 4 Restore: number number); 3 from: 0 to 4259840; 4 much: (1 ToTheEnd / 2 Bytes: count 1 to 4259840) | 198 |
@@ -381,9 +381,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RequestRevokeAnswer | `request_revoke` answer | 1 outcome: (1 Now / 2 Already) | 3 |
 | RequestUpload | `request_upload` question | 1 request: 16 bytes; 2 drop: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes | 78 |
 | RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now / 2 Already / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender) | 3 |
-| RestoreAsOf | `restore_as_of` question | 1 order: {1 space: 16 bytes; 2 to: 0 to 253402300799; 3 head: (1 Never / 2 Head: number number from 1, hash 48 bytes)}; 2 signatures: 1 to 7168 bytes | 7265 |
-| RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 Now: number number from 1, hash 48 bytes, from number from 1, restores number, time 0 to 253402300799 / 2 BeforeTheFirst: first 0 to 253402300799 / 3 TooLongAgo: oldest 0 to 253402300799 / 4 NoHead) | 90 |
-| RestoreOrder | `restore_as_of` body | 1 space: 16 bytes; 2 to: 0 to 253402300799; 3 head: (1 Never / 2 Head: number number from 1, hash 48 bytes) | 91 |
+| RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 now: number from 1; 3 hash: 48 bytes; 4 from: number from 1 | 90 |
+| RestoreAsOfAnswer | `restore_as_of` answer | 1 number: number from 1; 2 hash: 48 bytes; 3 time: 0 to 253402300799 | 72 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes; 2 keep: (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365) | 21 |
 | RetentionSetAnswer | `retention_set` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 Already / 3 NotInThePlan: longest (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365)) | 13 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node) | 9 |
@@ -392,7 +391,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | ShardForwardAnswer | `shard_forward` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
 | ShardPut | `shard_put` question | 1 token: 1 to 1024 bytes; 2 map: number from 1; 3 shard: {1 stripe: 16 bytes; 2 place: 0 to 31; 3 length: 1 to 4194304; 4 hash: 32 bytes; 5 stripe_length: 1 to 4194304; 6 stripe_hash: 32 bytes} | 1144 |
 | ShardPutAnswer | `shard_put` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
-| SignedRestore | `object_get` body | 1 number: number; 2 time: 0 to 253402300799; 3 rows: 0 to 4294967296; 4 root: 48 bytes; 5 signed: 1 to 4 times [{1 key: 48 bytes; 2 signatures: 1 to 7168 bytes}]; 6 shown: 0 to 3 times [{1 row: (1 TeamLog: account 16 bytes, seq number, hash 48 bytes / 2 SpaceChain: space 16 bytes, seq number, hash 48 bytes / 3 SpaceLog: space 16 bytes, number number from 1, hash 48 bytes / 4 EmptyLog: space 16 bytes); 2 place: 0 to 4294967295; 3 path: 0 to 64 times [48 bytes]}] | 38849 |
+| SignedRestore | `object_get` body, `restore_as_of` body | 1 number: number; 2 time: 0 to 253402300799; 3 rows: 0 to 4294967296; 4 root: 48 bytes; 5 signed: 1 to 4 times [{1 key: 48 bytes; 2 signatures: 1 to 7168 bytes}]; 6 shown: 0 to 3 times [{1 row: (1 TeamLog: account 16 bytes, seq number, hash 48 bytes / 2 SpaceChain: space 16 bytes, seq number, hash 48 bytes / 3 SpaceLog: space 16 bytes, number number from 1, hash 48 bytes / 4 EmptyLog: space 16 bytes); 2 place: 0 to 4294967295; 3 path: 0 to 64 times [48 bytes]}] | 38849 |
 | SpaceChainGet | `space_chain_get` question | 1 space: 16 bytes; 2 from: number; 3 most: 1 to 256 | 33 |
 | SpaceChange | `space_create` body | 1 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 device: 16 bytes; 2 signatures: 1 to 7168 bytes}]}; 2 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 envelope: 1 to 8192 bytes}] | 8378625 |
 | SpaceCreate | `space_create` question | 1 space: 16 bytes | 19 |

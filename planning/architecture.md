@@ -867,6 +867,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
     none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
+  - `restore_as_of` is the operator's alone. Its body is the signed record of the restore, with one row: the last entry of
+    the log of this space. The list of the members has no row, so nobody who was removed is a member again. The node
+    checks the record against the former head that the question names, before it changes anything.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
