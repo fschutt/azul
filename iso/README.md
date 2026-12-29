@@ -25,13 +25,12 @@ crates/azlin-token   the token server's logic (native and Worker): drives, token
 crates/azlin-tax     the books: VAT, OSS, jurisdictions, the SKR04 ledger, year-end, ELSTER and DATEV files
 crates/azinit        the node: init (PID 1) and s3d (map, store, meta, ingest, pg, gc, offsite, burn-in, s3, status)
 crates/azctl         the operator tool: ctl (every command), the native token server, the local stack, the test suites
-crates/azlin-client  what AzDrive links: signup, credentials, S3 with failover, CAS, parallel transfers, iroh
 crates/azlin-pair    pairing a phone with a computer and the phone's approvals
 azworker/            the Cloudflare Workers: token/ (the production token server), watcher/ (paging, status page)
-image/               the image build: Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf
+image/               the image build: Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf (the boot menu), menu.sh
 kernel/              config fragments per arch, profiles/ (one per hardware model), drivers.toml, probes/
 schema/              control.sql (the control plane's tables), tax.sql (the books'), migrations/
-scripts/             gen_commands_md.py (docs/COMMANDS.md from --help), supply-chain/ checks
+scripts/             gen_commands_md.py (docs/COMMANDS.md from --help), read_screen.py (what a server shows without a serial port), supply-chain/ checks
 supply-chain/        cargo-vet's audits and exemptions
 tests/               chaos-catalogue.sh (a chaos catalogue in shares), s3tests-subset.txt
 fixtures/            recorded provider and Cloudflare answers for `azctl test providers`
@@ -80,7 +79,7 @@ kernel CVEs. Every suite runs locally.
 ```
 
 `azctl dev up --processes --preset stage0` starts the storage and its services alone (`--vms` boots the image in
-QEMU from `out/`). Without a preset or a one-node 4+2 layout, `dev up` still starts the older block store. The
+QEMU from `out/`). Without a preset it starts three servers on the cluster map, and one of them may fail. The
 control database is azctl's built-in stand-in for Turso unless `AZLIN_DEV_DB=sqld`. State lives in `dev/state/`.
 AzCtl's Local page does the same with buttons. More: [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md),
 [../local/README.md](../local/README.md), the whole product with AzDrive: [docs/FULLSIM.md](docs/FULLSIM.md).

@@ -28,9 +28,6 @@ audit-as-crates-io = false
 [policy.azinit]
 audit-as-crates-io = false
 
-[policy.azlin-client]
-audit-as-crates-io = false
-
 [policy.azlin-compress]
 audit-as-crates-io = false
 

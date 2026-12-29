@@ -83,6 +83,62 @@ fn x_ar4_9_a_vm_node_of_the_stack_records_its_own_overrides() {
     assert_eq!(toml.bind, None);
 }
 
+/// Two processes of one computer need two ports, and a client finds a node again after its restart only
+/// when the port is the same. A VM listens where a server does, and no port of this computer leads there.
+#[test]
+fn each_process_node_has_its_own_udp_port_on_this_computer_and_a_vm_the_servers() {
+    let first = port(crate::localcfg::NODE_NATIVE_PORT);
+    for idx in [0, 1, 11] {
+        let (native, here) = native_of(false, idx);
+        assert_eq!(here, Some(first + idx));
+        assert_eq!(
+            native.port,
+            first + idx,
+            "never 0: the system would pick one"
+        );
+        let ListenAddress::Only(address) = native.address else {
+            panic!("it listens on every address of the computer");
+        };
+        assert!(address.is_loopback(), "{address}");
+    }
+    let (native, here) = native_of(true, 1);
+    assert_eq!(native.address, ListenAddress::Every);
+    assert_eq!(native.port, azlin_proto::node_toml::NATIVE_PORT);
+    assert_eq!(here, None);
+}
+
+/// The keys that a node trusts reach its node.toml before it starts, and nothing else there changes. A
+/// node without the door gets none.
+#[test]
+fn the_keys_a_node_trusts_are_in_its_node_toml_before_it_starts() {
+    use azlin_proto::node_toml::{AnchorKey, IdentityAnchor};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("node.toml");
+    let read = || NodeToml::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let trusted = |byte: u8| AnchorsToml {
+        identity: vec![IdentityAnchor {
+            group: 0,
+            key: AnchorKey::new(vec![byte; 32]).unwrap(),
+            from: azlin_proto::units::UnixSecs::new(1_790_000_000),
+            until: None,
+        }],
+        ..AnchorsToml::default()
+    };
+    let mut with_a_door = production();
+    with_a_door.native = Some(native_of(false, 0).0);
+    std::fs::write(&path, with_a_door.to_toml()).unwrap();
+    for anchors in [trusted(1), trusted(2), AnchorsToml::default()] {
+        before_the_start(&path, &anchors, Some(1 << 30)).unwrap();
+        let mut expected = with_a_door.clone();
+        expected.dev.disk_total_bytes = Some(azlin_proto::units::ByteSize::new(1 << 30));
+        expected.native.as_mut().unwrap().anchors = anchors;
+        assert_eq!(read().to_toml(), expected.to_toml());
+    }
+    std::fs::write(&path, production().to_toml()).unwrap();
+    before_the_start(&path, &trusted(1), None).unwrap();
+    assert_eq!(read().native, None, "no door was opened by the way");
+}
+
 /// X-AR4-13: the control plane's engine and the dev Intervals are the stack's, no node reports
 /// them, and no flag named them: every dev.json lists them, and the flags and variables the nodes
 /// were started with join the node.toml's rows in the table's order.

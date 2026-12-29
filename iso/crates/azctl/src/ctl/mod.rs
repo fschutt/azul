@@ -3515,17 +3515,20 @@ pub enum DevCmd {
         /// nodes, the layout and the disks; one this machine's memory cannot hold is refused.
         #[arg(long)]
         preset: Option<String>,
-        /// Default: as many as the layout has slots.
+        /// Default: 3 servers on the cluster map. With a layout of the block store: as many as it has
+        /// slots.
         #[arg(long)]
         nodes: Option<u32>,
-        /// Default: 2+1.
+        /// Default: 4+2, the one layout of the cluster map. Another one, such as 2+1, starts the older
+        /// block store.
         #[arg(long)]
         layout: Option<String>,
         #[arg(long)]
         no_token: bool,
         #[arg(long)]
         fast_raft: bool,
-        /// Default: 2.
+        /// Default: 2; for one or two servers on the cluster map 6 or 3, so that no two pieces of a
+        /// chunk share a disk.
         #[arg(long)]
         disks_per_node: Option<u32>,
         /// Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests.
@@ -3852,12 +3855,6 @@ pub enum TestCmd {
     Cli {
         #[arg(long)]
         no_up: bool,
-    },
-    /// The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`).
-    Client {
-        /// Also run the "S3 over iroh" test (needs `azinit` and the crate built with the `iroh` feature).
-        #[arg(long)]
-        iroh: bool,
     },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
@@ -6019,45 +6016,6 @@ async fn run(
                 }
                 return Ok(code);
             }
-            TestCmd::Client { iroh } => {
-                let d = dev::load_dev().map_err(|_| {
-                    anyhow::anyhow!(
-                        "no running environment: `azctl dev up --processes` (or `--vms`) first"
-                    )
-                })?;
-                let iso = build::iso_dir()?;
-                let mut cmd = crate::ctx::command("cargo");
-                cmd.current_dir(&iso)
-                    .args(["test", "-p", "azlin-client"])
-                    .env("AZLIN_TOKEN_URL", &d.token_url)
-                    .env("CARGO_INCREMENTAL", "0");
-                if iroh {
-                    cmd.args(["--features", "iroh"]);
-                    // the first node's iroh id is its Ed25519 identity (sign_pubkey), reported by /admin/status
-                    let ops = ops_for(&cfg, dev::DEV_ENV).await?;
-                    if let Some(n) = ops.ctl.nodes(None).await?.first() {
-                        // the iroh tests need the node's id: a status that does not read stops
-                        // here, not in a test that dials nothing
-                        let v = ops
-                            .node_status(n)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("{}: {e}", n.name))?;
-                        if let Some(id) = &v.iroh_id {
-                            cmd.env("AZLIN_IROH_NODE", id);
-                        }
-                        // the bound UDP socket, so the test dials directly instead of through discovery
-                        if let Some(a) = v.iroh_addrs.iter().find(|x| x.contains('.')) {
-                            let port = a.rsplit(':').next().unwrap_or("0");
-                            cmd.env("AZLIN_IROH_ADDR", format!("127.0.0.1:{port}"));
-                        }
-                    }
-                }
-                cmd.args(["--", "--ignored", "--nocapture", "--test-threads", "2"]);
-                let st = cmd.status()?;
-                let code = if st.success() { 0 } else { 1 };
-                record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
-                return Ok(code);
-            }
             TestCmd::Purchase { quick } => {
                 let view = testing::dev_helpers::DevView::load().map_err(|_| {
                     anyhow::anyhow!(
@@ -6121,17 +6079,15 @@ async fn run(
                     dev::down(true).await?;
                 } else {
                     let view = testing::dev_helpers::DevView::load()?;
-                    let stage0 = dev::block_layout(&up(
-                        view.dev.nodes.len() as u32,
-                        &view.dev.layout,
-                        view.dev.disks_per_node,
-                    ))
-                    .map(|(_, _, _, stage0)| stage0)
-                    .unwrap_or(false);
-                    suites.push(if stage0 {
-                        testing::cli::run_stage0(&view).await
-                    } else {
-                        testing::cli::run(&view).await
+                    let servers = view.dev.nodes.len();
+                    suites.push(match view.dev.store_kind() {
+                        devsim::StoreKind::V1 if servers == 1 => {
+                            testing::cli::run_stage0(&view).await
+                        }
+                        devsim::StoreKind::V1 => anyhow::bail!(
+                            "{servers} servers on the cluster map run, and this suite has commands for one server (`dev up --preset stage0`) or for a block (`dev up --layout 2+1`)"
+                        ),
+                        devsim::StoreKind::Block => testing::cli::run(&view).await,
                     });
                 }
                 let code = testing::summary(&suites);

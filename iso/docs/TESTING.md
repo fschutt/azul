@@ -12,7 +12,8 @@ drills, the soak, the production canary) are in [STORAGE-TESTS.md](STORAGE-TESTS
 are in [../STATUS.md](../STATUS.md). This file lists every suite, and the block store's chaos catalogue.
 Most suites run against either store: `--no-up` against a stage-0 environment
 (`azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12`; `--preset stage0` is the same
-with 1 GiB directory disks), or their own `dev up`, which is the block store unless told otherwise.
+with 1 GiB directory disks), or an environment of their own, which is the block store for the suites that were
+not moved to the cluster map yet. A plain `azctl dev up` starts three servers on the map.
 
 ## The whole local stack: AzCtl's Local stack card, or `azctl dev stack`
 
@@ -84,13 +85,13 @@ The full-flow round, by hand (the Mac as processes, the Linux PC also with `--vm
 | `azctl test soak --minutes 240` | hours of random faults under a checker of every acknowledged object ([STORAGE-TESTS.md](STORAGE-TESTS.md) §5) | a running environment, or its own stage 0 |
 | `cargo +nightly fuzz run <target>` in `fuzz/` | SigV4, S3 XML, needles, Hrana, node.toml, credentials, SHA256SUMS, dates, vouchers | nightly Rust, cargo-fuzz |
 | `azctl test kernel [--profile qemu-x86-v1-virtio]` | boots the image of the VM profile's arch in QEMU: image size, config as specified, DHCP, data disk, s3d, a clean power-off; `--keep` leaves the console log under `dev/state/kernel-test/` | `azctl build --kernels --images`, QEMU |
+| `python3 scripts/read_screen.py --work ~/.cache/azlin/build/work out/images/<image> ...` | starts the disk image and the ISO in machines with a screen and **no serial port** (x86 by BIOS and by UEFI, ARM64 by UEFI with virtio's graphics card, once with ACPI tables and once with a device tree only), without settings, with and without a network, and reads the picture of the screen: the boot loader's sentence, the server's page, what it waits for | `azctl build --kernels --images`, QEMU with its UEFI firmware, zstd |
 | `azctl test providers` | the commands that call a provider type's API, and Cloudflare's, against `fixtures/` (never the live APIs) | nothing more |
 | `azctl test differential --ops 10000` | the same random operations against our cluster, `s3s-fs` and MinIO with a list of known differences | `azctl build fetch --only s3s-fs,minio` |
-| `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` (pytest) | Python, `AZLIN_TEST_HOOKS` builds |
+| `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` (pytest) | Python, an azctl built with the feature `dev` |
 | `azctl test overflow` | the remote-s3 overflow block against `s3s-fs`, `bucket move` both ways, remote reconciliation | `s3s-fs` |
 | `azctl test warp --duration 5m` | MinIO's warp benchmark | `azctl build fetch --only warp` |
 | `azctl test gui [--only azcloud]` | the azul apps' own suites against the cluster: the token API as the apps use it, azcloud (files, folder and `.azlin` sync, S3 over iroh), AzMail's Azlin account | `../azul` built (its apps and `apps/drive-cli`) |
-| `azctl test client [--iroh]` | the AzDrive client crate (`crates/azlin-client`): signup, put/get/list/delete, CAS, a 23 MiB multipart + parallel-range object, failover to a direct node URL, the iroh round trip (`--iroh`, builds with the feature) against the running environment (`dev up --processes` or `--vms`) | a running environment |
 
 ## Watching the storage grow on this computer
 

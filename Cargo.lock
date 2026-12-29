@@ -1312,6 +1312,8 @@ dependencies = [
 name = "azlin-client"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
@@ -1319,6 +1321,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-regbase",
+ "azlin-seams",
  "azlin-sync-node",
  "azlin-testroom",
  "azlin-tls",

@@ -9,7 +9,7 @@
 # WHY THIS FILE IS NEARLY EMPTY, AND SHOULD STAY THAT WAY. The floor only makes trouble for
 # crates this project publishes itself, where the publish and the lockfile bump are the same
 # change by the same person. The iso tree has none of those: azlin-proto, azlin-token, azlin-tax,
-# azinit, azctl and azlin-client are PATH dependencies inside this workspace, never resolved from
+# azinit and azctl are PATH dependencies inside this workspace, never resolved from
 # crates.io, so the floor never looks at them. Every other crate here is third-party.
 #
 # A third-party crate does NOT belong in this file. If a third-party bump is urgent enough to

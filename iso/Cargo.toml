@@ -6,7 +6,6 @@ members = [
     "crates/azlin-tax",
     "crates/azinit",
     "crates/azctl",
-    "crates/azlin-client",
     "crates/azlin-pair",
     "crates/azlin-registry",
     "crates/azlin-metabatch",
@@ -76,6 +75,7 @@ azlin-creds = { path = "../libs/creds" }
 # The protocol azlin/1 between a storage server and its clients: the fields of each question and answer, and what they speak of
 # (packs, the heads of a space, an answer that can say "not known").
 azlin-wire = { path = "../libs/wire" }
+azlin-client = { path = "../libs/storage-client" }
 azlin-content = { path = "../libs/content" }
 azlin-sync-node = { path = "../libs/sync-node" }
 azlin-known = { path = "../libs/known" }

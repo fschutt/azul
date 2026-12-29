@@ -1544,7 +1544,6 @@ Commands:
   overflow      The overflow block (remote-s3 against s3s-fs as the object storage's stand-in) and bucket move
   providers     The commands that call a provider's API, against the recorded fixtures (no live API)
   cli           Every operator command against the dev environment: exit codes and a line of output each
-  client        The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
   kernel        Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
 
 Options:
@@ -1793,21 +1792,6 @@ azctl test cli [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --no-up      
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
-```
-
-#### `azctl test client`
-
-The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
-
-```
-azctl test client [OPTIONS]
-
-Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --iroh       Also run the "S3 over iroh" test (needs `azinit` and the crate built with the `iroh` feature)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help

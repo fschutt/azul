@@ -411,6 +411,7 @@ pub fn report_panics(root: &Path) {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_string(),
                 Err(e) => format!("(the record does not read: {e})"),
             };
+            super::status::note_fault(&format!("the start program of this server crashed: {text}"));
             crate::initwarn!(
                 "an earlier run of init panicked (boot {}): {text}",
                 boot_of_name(&d).unwrap_or("?")
