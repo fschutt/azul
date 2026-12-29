@@ -9,7 +9,7 @@ fn added(kind: Kind, name: &str, cause: Cause) -> What {
 fn what_nobody_announced_is_critical_and_what_is_explained_is_a_note() {
     assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::NotSaid).weight(), Weight::Critical);
     assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::NotKnown).weight(), Weight::Critical);
-    assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::Job).weight(), Weight::Note);
+    assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::Job { name: "12".into() }).weight(), Weight::Note);
     assert_eq!(added(Kind::Program, "/x", Cause::Release { version: "1".into() }).weight(), Weight::Note);
 }
 

@@ -111,6 +111,7 @@ impl Room {
             What::Changed { item, was, is, .. } => Room::of_item(item.kind, is_of_root(was) || is_of_root(is)),
             What::Removed { item, was, .. } => Room::of_item(item.kind, is_of_root(was)),
             What::Back { item } => Room::of_item(item.kind, false),
+            What::PortsOfJob { .. } => Room::PortOfAccount,
             What::Child { .. } => Room::Child,
             What::Refused { .. } => Room::Refused,
             What::Touched { .. } => Room::Touched,

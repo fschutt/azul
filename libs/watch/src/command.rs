@@ -155,6 +155,7 @@ fn show(kept: &Kept) -> Vec<String> {
         What::Changed { was, is, .. } => (Some(was), Some(is)),
         What::Removed { was, .. } => (Some(was), None),
         What::Back { .. }
+        | What::PortsOfJob { .. }
         | What::Child { .. }
         | What::Refused { .. }
         | What::Hole { .. }

@@ -50,8 +50,8 @@ pub enum Cause {
     WentBack,
     /// The package manager says that the file is its own and unchanged. Root can forge that.
     Package { name: String },
-    /// A job of azci on this server.
-    Job,
+    /// A job of azci on this server. `name` is empty when it could not be seen which one.
+    Job { name: String },
     #[serde(other)]
     NotKnown,
 }
@@ -189,6 +189,8 @@ pub enum What {
     /// The server has an item that is missing in its approved state, for example a new open port.
     Added { item: Item, is: Mark, cause: Cause },
     Changed { item: Item, was: Mark, is: Mark, cause: Cause },
+    /// A job opened ports. One alert for all of them, and how many: a job can open any number.
+    PortsOfJob { name: String },
     Removed { item: Item, was: Mark, cause: Cause },
     /// An item that was reported is back in its approved state.
     Back { item: Item },
@@ -257,7 +259,7 @@ impl What {
                 },
             },
             What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
-            What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
+            What::PortsOfJob { .. } | What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
         }
     }
 
@@ -267,6 +269,7 @@ impl What {
         match self {
             What::Added { .. } => "added",
             What::Changed { .. } => "changed",
+            What::PortsOfJob { .. } => "ports-of-job",
             What::Removed { .. } => "removed",
             What::Back { .. } => "back",
             What::Child { .. } => "child",
@@ -300,6 +303,7 @@ impl What {
         match self {
             What::Added { item, cause, .. } => format!("new {}: {}{}", item.kind.word(), item.name, of(cause)),
             What::Changed { item, cause, .. } => format!("{} changed: {}{}", item.kind.word(), item.name, of(cause)),
+            What::PortsOfJob { name } => format!("{} opened ports", job(name)),
             What::Removed { item, cause, .. } => format!("{} gone: {}{}", item.kind.word(), item.name, of(cause)),
             What::Back { item } => format!("{} is as signed again: {}", item.kind.word(), item.name),
             What::Child { service, program, process } => format!("{service} started a program it never starts: {program} (process {process})"),
@@ -341,6 +345,7 @@ impl What {
             What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } | What::UnknownStart { server, .. } => Some(server),
             What::Added { .. }
             | What::Changed { .. }
+            | What::PortsOfJob { .. }
             | What::Removed { .. }
             | What::Back { .. }
             | What::Child { .. }
@@ -366,9 +371,13 @@ impl What {
 
 const fn explained(cause: &Cause) -> Option<Weight> {
     match cause {
-        Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job => Some(Weight::Note),
+        Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job { .. } => Some(Weight::Note),
         Cause::NotSaid | Cause::NotKnown => None,
     }
+}
+
+fn job(name: &str) -> String {
+    if name.is_empty() { "a job of azci".to_string() } else { format!("job {name} of azci") }
 }
 
 fn of(cause: &Cause) -> String {
@@ -378,7 +387,7 @@ fn of(cause: &Cause) -> String {
         Cause::Expected { number } => format!(" (announced by the owner, number {number})"),
         Cause::Package { name } => format!(" (package {name})"),
         Cause::WentBack => " (the update went back)".to_string(),
-        Cause::Job => " (a job of azci)".to_string(),
+        Cause::Job { name } => format!(" ({})", job(name)),
     }
 }
 

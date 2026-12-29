@@ -124,6 +124,16 @@ impl Service {
     }
 }
 
+/// What the words of a process say about a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Runs {
+    /// It runs the job with this name.
+    Job { name: String },
+    /// It belongs to a job, and a process above it has the name.
+    PartOfJob,
+    Other,
+}
+
 /// What the program knows that uses the watch.
 pub trait Host: Send {
     /// The version of a release that the owner signed and that has a program with this digest.
@@ -133,7 +143,7 @@ pub trait Host: Send {
     fn refusals(&self) -> Vec<(Wall, u64)>;
 
     /// Whether the words of a process say that it runs a job: a port below it is no surprise.
-    fn is_job(&self, words: &str) -> bool;
+    fn runs(&self, words: &str) -> Runs;
 
     /// Whether the words of a process say that it is a program which the owner named in the settings of this service, for example the script that writes a
     /// DNS record. It is no surprise below the service, and neither is what it starts itself.
@@ -1103,8 +1113,10 @@ impl Watch {
                 return signed;
             }
         }
+        if let Some(name) = self.job_of_port(item, is) {
+            return Cause::Job { name };
+        }
         match item.kind {
-            Kind::Port if self.is_port_of_job(item, is) => Cause::Job,
             Kind::Service | Kind::Timer | Kind::Cron | Kind::Login | Kind::Sshd | Kind::Sudo | Kind::Setuid => {
                 let path = Path::new(&item.name);
                 let path = match is {
@@ -1125,16 +1137,22 @@ impl Watch {
         self.proc.holder(*self.sockets.get(item)?, &self.processes, account)
     }
 
-    fn is_port_of_job(&self, item: &Item, is: Option<&Mark>) -> bool {
+    /// The job that has a port open: the outermost one above the process. A job can start one more job inside of it, with any name.
+    fn job_of_port(&self, item: &Item, is: Option<&Mark>) -> Option<String> {
         let mut at = self.holder(item, is).and_then(|id| self.processes.get(&id));
+        let mut found = None;
         for _ in 0..64 {
-            match at {
-                Some(process) if process.account == self.setup.account && self.setup.host.is_job(&process.words) => return true,
-                Some(process) => at = self.processes.get(&process.parent),
-                None => return false,
+            let Some(process) = at else { break };
+            if process.account == self.setup.account {
+                match self.setup.host.runs(&process.words) {
+                    Runs::Job { name } => found = Some(crate::cut(&name, 40).to_string()),
+                    Runs::PartOfJob => found = found.or_else(|| Some(String::new())),
+                    Runs::Other => {}
+                }
             }
+            at = self.processes.get(&process.parent);
         }
-        false
+        found
     }
 
     fn alerts(&mut self, news: Vec<News>, now: u64) -> Vec<Alert> {
@@ -1178,6 +1196,7 @@ impl Watch {
             }
             What::Added { item, is, .. } | What::Changed { item, is, .. } => self.holder(item, Some(is)).into_iter().collect(),
             What::Removed { .. }
+            | What::PortsOfJob { .. }
             | What::Back { .. }
             | What::Refused { .. }
             | What::Touched { .. }

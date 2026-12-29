@@ -14,8 +14,25 @@ use crate::{
 pub const QUIET_MS: u64 = 60_000;
 /// How many names of one group are told one by one in the quiet time. A program can give itself another name with each look.
 const NAMES: usize = 20;
-/// How many items can stand as told at the same time. What an account changes beyond that is told as one sum.
+/// How many items can stand as told at the same time: so many that weigh more than a note, and so many notes. What an account changes beyond that is told as
+/// one sum. Example: an account opens 64 ports that only this server reaches, which are notes, and then one that everybody reaches. That one has a place.
 static ONE_BY_ONE: Shares = Shares { root: 4_096, account: 64, accounts: 1_024 };
+
+/// Whose items have a place, and whether these are notes.
+#[derive(Default)]
+struct Places(BTreeMap<(Whose, bool), usize>);
+
+impl Places {
+    /// Takes a place, when there is one.
+    fn take(&mut self, whose: Whose, weight: Weight) -> bool {
+        let is_note = weight == Weight::Note;
+        let of_accounts: usize = self.0.iter().filter(|((of, note), _)| *of != Whose::Root && *note == is_note).map(|(_, taken)| taken).sum();
+        let taken = self.0.entry((whose, is_note)).or_default();
+        let is_free = *taken < ONE_BY_ONE.of(whose) && (whose == Whose::Root || of_accounts < ONE_BY_ONE.accounts);
+        *taken += usize::from(is_free);
+        is_free
+    }
+}
 
 /// How an item stood when it was told last.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +51,8 @@ enum Way {
     Alone,
     /// Its account had no place left: it is only counted in the sum.
     InSum,
+    /// With the other ports of its job. It takes no place.
+    OfJob,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,19 +127,26 @@ fn not_all(list: List, whose: Whose, count: u64) -> News {
 #[serde(from = "Vec<(Item, Entry)>", into = "Vec<(Item, Entry)>")]
 pub struct Told {
     entries: BTreeMap<Item, Entry>,
-    sums: Sums<Whose>,
+    /// Each weight has a sum of its own: a critical one never waits behind a sum of notes.
+    sums: Sums<(Whose, Weight)>,
+    /// The ports of each job.
+    jobs: Sums<String>,
 }
 
 impl From<Vec<(Item, Entry)>> for Told {
     fn from(list: Vec<(Item, Entry)>) -> Told {
-        Told { entries: list.into_iter().collect(), sums: Sums::default() }
+        Told { entries: list.into_iter().collect(), sums: Sums::default(), jobs: Sums::default() }
     }
 }
 
 impl From<Told> for Vec<(Item, Entry)> {
     /// What was only counted is left out: after a new start it is counted and told again.
     fn from(told: Told) -> Vec<(Item, Entry)> {
-        told.entries.into_iter().filter(|(_, entry)| entry.way == Way::Alone).collect()
+        let is_told = |way: Way| match way {
+            Way::Alone | Way::OfJob => true,
+            Way::InSum => false,
+        };
+        told.entries.into_iter().filter(|(_, entry)| is_told(entry.way)).collect()
     }
 }
 
@@ -135,7 +161,7 @@ impl Told {
     /// Whether something waits to be told later.
     #[must_use]
     pub fn waits(&self) -> bool {
-        self.entries.values().any(|entry| entry.waits.is_some()) || self.sums.wait()
+        self.entries.values().any(|entry| entry.waits.is_some()) || self.sums.wait() || self.jobs.wait()
     }
 
     /// What is new in `items` against `wanted`. `explain` says where a change comes from; it is asked once for each. `may_be_there` says whether an item
@@ -143,9 +169,9 @@ impl Told {
     pub fn judge(&mut self, items: &Items, wanted: &Items, now_ms: u64, may_be_there: &dyn Fn(&Item, &Mark) -> bool, explain: &mut dyn FnMut(&Item, Option<&Mark>) -> Cause) -> Vec<News> {
         let mut out = Vec::new();
         let differences: BTreeMap<&Item, (Option<&Mark>, Option<&Mark>)> = items.against(wanted).into_iter().map(|(item, was, is)| (item, (was, is))).collect();
-        let mut alone: BTreeMap<Whose, usize> = BTreeMap::new();
+        let mut places = Places::default();
         for entry in self.entries.values().filter(|entry| entry.way == Way::Alone) {
-            *alone.entry(entry.whose).or_default() += 1;
+            *places.0.entry((entry.whose, entry.weight == Weight::Note)).or_default() += 1;
         }
         for (item, (was, is)) in &differences {
             if is.is_none() && was.is_some_and(|was| may_be_there(item, was)) {
@@ -156,15 +182,20 @@ impl Told {
                 continue;
             }
             let cause = explain(item, *is);
+            // root comes first in the order, so what was or is a thing of root is one of root
+            let whose = [was, is].into_iter().flatten().map(|mark| item.whose(mark)).min().unwrap_or(Whose::Root);
+            if let Cause::Job { name } = cause {
+                self.jobs.count(name, Weight::Note);
+                self.entries.insert((*item).clone(), Entry { stood: stands, waits: None, weight: Weight::Note, at_ms: now_ms, times: 0, whose, way: Way::OfJob });
+                continue;
+            }
             let what = match (was, is) {
                 (Some(was), Some(is)) => What::Changed { item: (*item).clone(), was: (*was).clone(), is: (*is).clone(), cause },
                 (None, Some(is)) => What::Added { item: (*item).clone(), is: (*is).clone(), cause },
                 (Some(was), None) => What::Removed { item: (*item).clone(), was: (*was).clone(), cause },
                 (None, None) => continue,
             };
-            // root comes first in the order, so what was or is a thing of root is one of root
-            let whose = [was, is].into_iter().flatten().map(|mark| item.whose(mark)).min().unwrap_or(Whose::Root);
-            out.extend(self.tell(item, stands, what, whose, &mut alone, now_ms));
+            out.extend(self.tell(item, stands, what, whose, &mut places, now_ms));
         }
         let is_back = |item: &Item, entry: &Entry| {
             entry.way == Way::Alone
@@ -178,13 +209,14 @@ impl Told {
         let back: Vec<(Item, Whose)> = self.entries.iter().filter(|(item, entry)| is_back(item, entry)).map(|(item, entry)| (item.clone(), entry.whose)).collect();
         for (item, whose) in back {
             let what = What::Back { item: item.clone() };
-            out.extend(self.tell(&item, Stood::AsWanted, what, whose, &mut alone, now_ms));
+            out.extend(self.tell(&item, Stood::AsWanted, what, whose, &mut places, now_ms));
         }
         self.entries.retain(|item, entry| match entry.way {
             Way::Alone => entry.stood != Stood::AsWanted || differences.contains_key(item) || now_ms.saturating_sub(entry.at_ms) < QUIET_MS,
-            Way::InSum => differences.contains_key(item),
+            Way::InSum | Way::OfJob => differences.contains_key(item),
         });
-        out.extend(self.sums.due(now_ms).into_iter().map(|(whose, count, weight)| not_all(List::Changes { weight }, whose, count)));
+        out.extend(self.sums.due(now_ms).into_iter().map(|((whose, _), count, weight)| not_all(List::Changes { weight }, whose, count)));
+        out.extend(self.jobs.due(now_ms).into_iter().map(|(name, count, _)| News { what: What::PortsOfJob { name }, times: u32::try_from(count).unwrap_or(u32::MAX) }));
         out
     }
 
@@ -206,25 +238,22 @@ impl Told {
     }
 
     /// Tells it, or keeps it until the quiet time is over. What weighs more than the last one never waits. Without a place for its account it is counted.
-    /// `alone` has the places that are taken.
-    fn tell(&mut self, item: &Item, stands: Stood, what: What, whose: Whose, alone: &mut BTreeMap<Whose, usize>, now_ms: u64) -> Option<News> {
+    /// `places` has the ones that are taken.
+    fn tell(&mut self, item: &Item, stands: Stood, what: What, whose: Whose, places: &mut Places, now_ms: u64) -> Option<News> {
         let weight = what.weight();
-        let is_in_sum = match self.entries.get(item).map(|entry| entry.way) {
-            Some(Way::Alone) => false,
-            Some(Way::InSum) => true,
-            None => {
-                let taken = alone.get(&whose).copied().unwrap_or(0);
-                let of_accounts: usize = alone.iter().filter(|(whose, _)| **whose != Whose::Root).map(|(_, taken)| taken).sum();
-                taken >= ONE_BY_ONE.of(whose) || whose != Whose::Root && of_accounts >= ONE_BY_ONE.accounts
-            }
+        let has_place = match self.entries.get(item).map(|entry| (entry.way, entry.weight)) {
+            Some((Way::Alone, _)) => true,
+            Some((Way::InSum, held)) if weight <= held => false,
+            // it weighs more now, or its job does not explain it any more
+            Some((Way::InSum | Way::OfJob, _)) | None => places.take(whose, weight),
         };
-        if is_in_sum {
-            self.sums.count(whose, weight);
+        if !has_place {
+            self.sums.count((whose, weight), weight);
             self.entries.insert(item.clone(), Entry { stood: stands, waits: None, weight, at_ms: now_ms, times: 0, whose, way: Way::InSum });
             return None;
         }
         let mut times = 1;
-        if let Some(entry) = self.entries.get_mut(item) {
+        if let Some(entry) = self.entries.get_mut(item).filter(|entry| entry.way == Way::Alone) {
             if entry.waits.as_ref() != Some(&stands) {
                 entry.times = entry.times.saturating_add(1);
             }
@@ -233,8 +262,6 @@ impl Told {
                 return None;
             }
             times = entry.times;
-        } else {
-            *alone.entry(whose).or_default() += 1;
         }
         self.entries.insert(item.clone(), Entry { stood: stands, waits: None, weight, at_ms: now_ms, times: 0, whose, way: Way::Alone });
         Some(News { what, times: times.max(1) })

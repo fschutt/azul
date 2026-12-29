@@ -15,8 +15,9 @@ fn only_a_word_of_its_own_says_that_a_process_runs_a_job() {
     let _ = super::super::members::found(&home, &owner, &identity, "one", "main").unwrap();
     let network = Arc::new(Network::open(&home).unwrap().unwrap());
     let azci = Azci { home, store: folder.to_path_buf(), network };
-    assert!(azci.is_job("/x/azci __supervise 12"));
-    assert!(!azci.is_job("/x/evil__supervise") && !azci.is_job("azci __serve"));
+    assert_eq!(azci.runs("/x/azci __supervise 12"), Runs::Job { name: "12".into() });
+    assert_eq!((azci.runs("/x/azci __box /x/box.json"), azci.runs("azci __supervise")), (Runs::PartOfJob, Runs::PartOfJob));
+    assert_eq!((azci.runs("/x/evil__supervise 12"), azci.runs("azci __serve")), (Runs::Other, Runs::Other));
     assert_eq!(azci.vouches(&folder.join("nothing"), "00"), None);
 }
 

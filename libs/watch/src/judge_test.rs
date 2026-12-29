@@ -48,6 +48,50 @@ fn an_account_with_too_many_changes_gets_one_sum_and_root_is_told_alone() {
     assert!(!told.waits());
 }
 
+/// A job of the account opens 200 ports on purpose, and then somebody else with the same account opens one.
+#[test]
+fn the_ports_of_a_job_are_one_line_and_a_port_that_nobody_explains_is_told_at_once_by_name() {
+    let (mut told, nothing) = (Told::default(), Items::default());
+    let look = |told: &mut Told, open: &Items, now: u64| {
+        told.judge(open, &nothing, now, &|_, _| false, &mut |item, _| if *item == port(4_444) { Cause::NotSaid } else { Cause::Job { name: "12".into() } })
+    };
+    let of_job = |times: u32| News { what: What::PortsOfJob { name: "12".into() }, times };
+    let mut open = ports(10_000, 1);
+    assert_eq!(look(&mut told, &open, NOW), vec![of_job(1)]);
+    open.0.extend(ports(10_000, 200).0);
+    assert_eq!(look(&mut told, &open, NOW + 500), vec![]);
+    open.put(port(4_444), Mark::Open { by: 1_001 });
+    let news = look(&mut told, &open, NOW + 1_000);
+    assert!(matches!(&news[..], [News { what: What::Added { item, cause: Cause::NotSaid, .. }, .. }] if *item == port(4_444)), "{news:?}");
+    assert_eq!(look(&mut told, &open, NOW + QUIET_MS), vec![of_job(199)]);
+    // what was told of a job is known after a new start, and its end is not told
+    let mut read: Told = serde_json::from_str(&serde_json::to_string(&told).unwrap()).unwrap();
+    assert_eq!(look(&mut read, &open, NOW + 3 * QUIET_MS), vec![]);
+    let mut only = Items::default();
+    only.put(port(4_444), Mark::Open { by: 1_001 });
+    assert_eq!(look(&mut read, &only, NOW + 4 * QUIET_MS), vec![]);
+    assert!(!read.waits());
+}
+
+/// The same with ports that only this server reaches: nobody explains them, and they are notes.
+#[test]
+fn notes_of_an_account_take_no_place_from_what_weighs_more_and_no_sum_waits_behind_theirs() {
+    let (mut told, nothing) = (Told::default(), Items::default());
+    let of = Whose::of(1_001);
+    let most = ONE_BY_ONE.of(of);
+    let here = |count: usize| Items((0..count).map(|number| (Item::new(Kind::Port, format!("tcp 127.0.0.1:{}", 1_024 + number)), Mark::Open { by: 1_001 })).collect());
+    let mut open = here(most + 3);
+    let news = judge(&mut told, &open, &nothing, NOW);
+    assert_eq!((news.len(), &news[most]), (most + 1, &not_all(List::Changes { weight: Weight::Note }, of, 3)));
+    // one that everybody reaches has a place
+    open.0.extend(ports(4_444, 1).0);
+    assert!(matches!(&judge(&mut told, &open, &nothing, NOW + 500)[..], [News { what: What::Added { item, .. }, .. }] if *item == port(4_444)));
+    // and when those have no place left either, their sum comes at once
+    open.0.extend(ports(10_000, most).0);
+    let news = judge(&mut told, &open, &nothing, NOW + 1_000);
+    assert_eq!((news.len(), &news[most - 1]), (most, &News { what: sum(1), times: 1 }));
+}
+
 #[test]
 fn an_account_that_opens_other_ports_with_each_look_gets_one_sum_in_a_minute() {
     let (mut told, nothing) = (Told::default(), Items::default());

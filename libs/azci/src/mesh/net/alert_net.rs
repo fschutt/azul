@@ -23,7 +23,7 @@ use azlin_watch::{
     packages,
     prompt::prompt,
     tell::Line,
-    watch::{self, Connects, Depth, Host, Service, Setup},
+    watch::{self, Connects, Depth, Host, Runs, Service, Setup},
 };
 use azul_crypto::{
     hash::{HashAlg, Hasher},
@@ -67,8 +67,9 @@ const HOOK_TIME: Duration = Duration::from_secs(120);
 /// The programs that the listener starts itself. What a job starts is below a process of azci.
 // git: a name that the watch compares running processes with
 static STARTS: [&str; 7] = ["systemctl", "systemd-run", "loginctl", "nice", "tar", "git", "ps"];
-/// The processes of azci below which a job runs.
-static JOB_WORDS: [&str; 2] = ["__supervise", "__box"];
+/// The processes of azci below which a job runs: the first word is followed by the code of the job.
+static JOB_WORD: &str = "__supervise";
+static BOX_WORD: &str = crate::own_jail::WORD;
 
 /// The folder of the watch.
 fn desk_of(home: &Home, own: &Id, network: Arc<Network>) -> Result<Desk, String> {
@@ -206,8 +207,13 @@ impl Host for Azci {
         Vec::new()
     }
 
-    fn is_job(&self, words: &str) -> bool {
-        words.split(' ').any(|word| JOB_WORDS.contains(&word))
+    fn runs(&self, words: &str) -> Runs {
+        let mut words = words.split(' ');
+        match words.find(|word| [JOB_WORD, BOX_WORD].contains(word)) {
+            Some(word) if word == JOB_WORD => words.next().map_or(Runs::PartOfJob, |code| Runs::Job { name: code.to_string() }),
+            Some(_) => Runs::PartOfJob,
+            None => Runs::Other,
+        }
     }
 }
 

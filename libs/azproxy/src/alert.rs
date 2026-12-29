@@ -170,7 +170,7 @@ mod here {
         lookout::{Fetch, Own, Page},
         packages,
         tell::Line,
-        watch::{self, Connects, Depth, Host, Service, Setup},
+        watch::{self, Connects, Depth, Host, Runs, Service, Setup},
     };
 
     use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
@@ -300,8 +300,8 @@ mod here {
             all.map(|count| (Wall::Runner, count)).into_iter().collect()
         }
 
-        fn is_job(&self, _: &str) -> bool {
-            false
+        fn runs(&self, _: &str) -> Runs {
+            Runs::Other
         }
 
         fn is_named(&self, service: &Service, words: &str) -> bool {

@@ -23,8 +23,12 @@ impl Host for Test {
     fn refusals(&self) -> Vec<(Wall, u64)> {
         self.refused.lock().unwrap().clone()
     }
-    fn is_job(&self, words: &str) -> bool {
-        words.contains("__job")
+    fn runs(&self, words: &str) -> Runs {
+        match words.split_once("__job ") {
+            Some((_, name)) => Runs::Job { name: name.to_string() },
+            None if words.contains("__box") => Runs::PartOfJob,
+            None => Runs::Other,
+        }
     }
     fn is_named(&self, service: &Service, words: &str) -> bool {
         service.program == "azproxy" && words.contains("/opt/hook.sh present ")
@@ -158,6 +162,26 @@ fn one_account_from_two_addresses_in_the_same_minute_is_told_twice() {
     assert_eq!(told, ["sign-in: felix from 203.0.113.5", "sign-in: felix from 2001:db8::7"]);
     let later = looks(&mut watch, NOW + 60_000, 2);
     assert_eq!(later.iter().map(|alert| (alert.what.sentence(), alert.times)).collect::<Vec<_>>(), [("sign-in: felix from 203.0.113.5".to_string(), 1)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    for (id, name, parent, words) in [(300, "azci", 1, "azci __job 7"), (301, "azci", 300, "azci __box x.json"), (302, "azci", 301, "azci __job other"), (303, "node", 302, "node serve")] {
+        server.process_of(0, id, name, parent, words);
+    }
+    fs::create_dir_all(server.proc.0.join("303/fd")).unwrap();
+    for (handle, port) in [(3, 8_080), (4, 8_081)] {
+        std::os::unix::fs::symlink(format!("socket:[{port}]"), server.proc.0.join(format!("303/fd/{handle}"))).unwrap();
+    }
+    server.listen(&[8_080, 8_081]);
+    let alerts = looks(&mut watch, NOW, 1);
+    assert_eq!(alerts.iter().map(|alert| (alert.what.sentence(), alert.times, alert.weight())).collect::<Vec<_>>(), [("job 7 of azci opened ports".to_string(), 2, Weight::Note)]);
+    // a port of a process outside of the job
+    server.listen(&[8_080, 8_081, 4_444]);
+    assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical added"]);
 }
 
 #[test]

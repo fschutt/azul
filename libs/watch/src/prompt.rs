@@ -64,6 +64,7 @@ const fn task(what: &What) -> &'static str {
         What::UnknownStart { .. }
         | What::Added { .. }
         | What::Changed { .. }
+        | What::PortsOfJob { .. }
         | What::Removed { .. }
         | What::Back { .. }
         | What::Touched { .. }
@@ -101,6 +102,7 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         What::Changed { was, is, .. } => data.extend([format!("was: {}", was.line()), format!("is: {}", is.line())]),
         What::Removed { was, .. } => data.push(format!("was: {}", was.line())),
         What::Back { .. }
+        | What::PortsOfJob { .. }
         | What::Child { .. }
         | What::Refused { .. }
         | What::Hole { .. }
