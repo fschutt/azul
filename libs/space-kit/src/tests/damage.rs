@@ -324,7 +324,7 @@ fn whoever_signs_entries_that_do_not_follow_is_taken_out() {
     let drive = office.drive();
     let loose = |service: &Service| {
         let people = office.people();
-        people_test::write(&drive, &people, &service.inner.me.keys, 1, now(), &"ab".repeat(32), &PeopleOp::Withdraw { invite: "cd".repeat(16) });
+        people_test::write(&drive, &people, &service.inner.me.keys, 1, now(), &"ab".repeat(48), &PeopleOp::Withdraw { invite: "cd".repeat(16) });
     };
     loose(&office.anna);
     office.owner.invite_member("carla").unwrap();
@@ -349,7 +349,7 @@ fn whoever_signs_entries_of_a_chain_that_do_not_follow_is_taken_out() {
     let space = office.owner.space("books", false).unwrap();
     for _ in 0..2 {
         let (chain, people) = space.with_chain(|chain, people| Ok((chain.clone(), people.next))).unwrap();
-        chain_test::write(&drive, &chain, &office.ben.inner.me.keys, people, now(), &"ab".repeat(32), &ChainOp::Seen);
+        chain_test::write(&drive, &chain, &office.ben.inner.me.keys, people, now(), &"ab".repeat(48), &ChainOp::Seen);
     }
     assert!(matches!(space.grant("anna", Role::Viewer), Err(DriveError::Corrupt { .. })));
     assert_eq!(space.drive().unwrap().get("a.txt").unwrap(), b"one");

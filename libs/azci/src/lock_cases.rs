@@ -5,7 +5,7 @@
 //! so a missing answer for Windows shows up on a Mac too. They are in `lock_linux.rs`, `lock_windows.rs` and `lock_mac.rs`.
 //!
 //! A virtual machine for each job is an extra lock. Many rented servers cannot run one. Jobs run there all the same, and azci names what the
-//! missing lock would have stopped. It is different when a lock of the box fails on a machine: then its native jobs wait until that is mended
+//! missing lock would have stopped. It is different when a lock of the box fails on a machine: then its native jobs wait until that is fixed
 //! ([`start`]).
 //!
 //! An answer is only a claim until it was tested: each case has tests ([`Case::acts`]) that try the forbidden thing from inside the box
@@ -164,7 +164,7 @@ pub enum Up {
     /// It is there, and this machine has not tested it yet with this version of azci. Jobs run, and azci says so. For a network that demands
     /// all three locks it counts as missing.
     Untried,
-    /// A test got through it. Jobs that need it wait until it is mended.
+    /// A test got through it. Jobs that need it wait until it is fixed.
     Fault,
 }
 

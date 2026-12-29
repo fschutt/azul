@@ -123,7 +123,7 @@ fn account_store(root: &DriveFolder, account_id: &str) -> MailStore {
     MailStore::new(account::account_dir(root, account_id))
 }
 
-/// The account's sorting rules. No file is no rules. A file that cannot be used says why, and nothing runs until it is mended.
+/// The account's sorting rules. No file is no rules. A file that cannot be used says why, and nothing runs until it is fixed.
 ///
 /// # Errors
 ///

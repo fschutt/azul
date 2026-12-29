@@ -5,12 +5,12 @@
 
 It reads the sources of tools.json (the release of each tool and of each library that is built into it) and tools-age.json, which says what an address
 cannot: where a project keeps its releases, which line of versions we follow, its name in the database of advisories (NVD), and which advisory a patch of
-ours mends or does not concern the version that we have. For each version it asks two things:
+ours fixes or does not concern the version that we have. For each version it asks two things:
   BEHIND     a newer version of the same line has been out for more than --days
-  ADVISORY   NVD names an advisory with --score or more for this version, and no patch of the row mends it
-  LINE ENDS  the makers do not mend this line of versions any more
+  ADVISORY   NVD names an advisory with --score or more for this version, and no patch of the row fixes it
+  LINE ENDS  the makers do not fix this line of versions any more
   UNKNOWN    a question had no answer, or a tool has no address to ask: this is no "all right"
-It does not see an advisory that NVD has not tied to a version yet (weeks can pass), nor what a project mends without an advisory: for a program that talks to
+It does not see an advisory that NVD has not tied to a version yet (weeks can pass), nor what a project fixes without an advisory: for a program that talks to
 strangers, look into its git too.
 Both sites are public; nothing of ours goes there but the names and versions. NVD answers five questions in 30 seconds, so a whole run takes about fifteen
 minutes. Exit codes: 0 it ran to its end, whatever it found (with --strict: 1 when it found something); 2 wrong use, or a file that cannot be read.
@@ -173,12 +173,12 @@ def advisories(project, least):
     return sorted(out, key=lambda one: (one[0] is None, -(one[0] or 0), one[1]))
 
 
-def mended(tools, table):
+def patched(tools, table):
     """{(tool, advisory)} whose patch is in the row today: an entry whose patch is gone counts for nothing. And {(project, version, advisory)} of
-    those that NVD names for a version that has the mend already."""
+    those that NVD names for a version that has the fix already."""
     patches = {t["name"]: {p["file"].rsplit("/", 1)[-1] for p in t.get("patches", []) + t.get("build_patches", [])} for t in tools}
     in_release = {(e["project"], e["version"], e["id"]) for e in table["in_release"]}
-    return {(e["tool"], e["id"]) for e in table["mended"] if e["patch"] in patches.get(e["tool"], ())} | in_release
+    return {(e["tool"], e["id"]) for e in table["fixed"] if e["patch"] in patches.get(e["tool"], ())} | in_release
 
 
 def judge(project, fixed, today, days, least):
@@ -229,7 +229,7 @@ def main(argv=None):
         print(f"tools_age: {type(why).__name__}: {why}", file=sys.stderr)
         return 2
     lines = [("UNKNOWN", line) for line in unknown]
-    fixed, today = mended(tools, table), datetime.date.today()
+    fixed, today = patched(tools, table), datetime.date.today()
     for project in (found[key] for key in sorted(found)):
         lines += judge(project, fixed, today, args.days, args.score)
     no_end = sorted({f"{p['name']} {p['line']}" for p in found.values() if "line" in p and "line_ends" not in p})

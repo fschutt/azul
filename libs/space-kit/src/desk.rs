@@ -591,7 +591,7 @@ impl Drive for FarFolder {
             Some("n/") => Question::Snapshots,
             Some("h/") => Question::Notes,
             // The two signed lists are read place by place; what a member's device finds behind a gap by listing
-            // them, to mend it, a guest does not see.
+            // them, to fix it, a guest does not see.
             None if self.is_of_lists(&request.prefix) => return Ok(ListPage { folders: Vec::new(), objects: Vec::new(), next: None }),
             _ => return Err(denied("a guest lists nothing else")),
         };

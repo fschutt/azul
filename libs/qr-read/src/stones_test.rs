@@ -1,5 +1,5 @@
 use super::{find, Crossing, Line};
-use crate::{picture::Picture, STONES_MAX};
+use crate::{geometry::Point, picture::Picture, stones::Stone, STONES_MAX};
 
 fn crossings(line: &str) -> Vec<Crossing> {
     let marks: Vec<u8> = line.bytes().map(|b| u8::from(b == b'#')).chain([0]).collect();
@@ -43,6 +43,19 @@ fn a_mark_is_found_once_with_its_corners_and_its_middle() {
     corners.sort_unstable();
     assert_eq!(corners, [(5, 5), (5, 25), (25, 5), (25, 25)]);
     assert_eq!((stones[0].center.x, stones[0].center.y), (15, 15));
+}
+
+/// The corners of a mark of three pixels a module as they were seen in a picture of the camera, two of them a pixel off. The two other
+/// marks of the code are 42 modules away.
+#[test]
+fn a_corner_that_is_a_pixel_off_does_not_move_the_far_end_of_the_code() {
+    let stone = Stone::with_corners([(106, 266), (106, 246), (127, 246), (126, 267)].map(|(x, y)| Point { x, y })).expect("a mark");
+    assert_eq!((stone.center.x, stone.center.y), (116, 256));
+    for (x, y) in [(242, 256), (116, 383)] {
+        let (right, below) = stone.straight(Point { x, y });
+        let (near, far) = (right.abs().min(below.abs()), right.abs().max(below.abs()));
+        assert!(near < 1.5 && (far - 42.0).abs() < 1.5, "({x}, {y}) is {right} to the right and {below} below");
+    }
 }
 
 #[test]

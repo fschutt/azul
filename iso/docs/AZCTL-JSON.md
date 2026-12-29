@@ -1175,7 +1175,7 @@ What the local settings resolve to on this computer (AzCtl's Settings > Local te
  "items":[{"tool":"azinit","used":{"path":"/src/azul-apps/iso/target/debug/azinit","source":"repo_debug","found":true},
            "candidates":[{"path":"/src/azul-apps/target/release/azinit","source":"beside_program","found":false},
                          {"path":"/src/azul-apps/iso/target/debug/azinit","source":"repo_debug","found":true}],
-           "version":"azinit 0.1.0","need":"processes"}],
+           "version":"azinit dev","need":"processes"}],
  "problems":[{"field":"services.relay.port","message":"port 9001 is kept for the servers' S3 ports"}],
  "vm_profiles":["qemu-arm64-v80-virtio","qemu-x86-v1-virtio"]}
 ```

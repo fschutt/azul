@@ -602,7 +602,7 @@ pub fn with_value(text: &str, table: &str, key: &str, value: &str) -> String {
 pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), String> {
     let path = file(store);
     crate::fsio::locked(&path, || {
-        let before = text_in(&store.root).map_err(|why| format!("{why}; nothing was written: mend this file or move it away first"))?.unwrap_or_default();
+        let before = text_in(&store.root).map_err(|why| format!("{why}; nothing was written: fix this file or move it away first"))?.unwrap_or_default();
         let after = with_value(&before, table, key, value);
         if after.parse::<toml::Table>().is_err() {
             return Err(format!("{} would not be TOML after the change; nothing was written", path.display()));

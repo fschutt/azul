@@ -11,8 +11,8 @@ use std::{
 
 use azlin_together::{
     invite::Invite,
-    doc_sync::{merge3, Cursor, Kind, Owner, Refused, Replica, Reread, Spot, Standing, Unsent},
-    Report, Right,
+    doc_sync::{merge3, Basis, Cursor, Kind, Owner, Refused, Replica, Reread, Spot, Standing, Unsent},
+    DocumentLinkInfo, Maker, Report, Right,
 };
 use azul::{
     vec::{RichBlockVec, RichRunVec},
@@ -75,6 +75,56 @@ pub enum Says {
     ReadOnly,
     /// It goes to the others.
     Live,
+}
+
+/// What the text in the window goes back to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The saved changes: this device has read them itself.
+    Changes,
+    /// A copy that `from` made. This device has not compared it with the saved changes yet, and has read so much of them until now (0 to 99).
+    Copy { from: Maker, percent: u8 },
+}
+
+/// Until when the links of one right open the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Links {
+    /// There is no such link, or the last one has come to its end.
+    Missing,
+    /// The last one ends then (seconds since 1970).
+    Until(u64),
+    /// At least one has no end: it opens the document until somebody turns it off.
+    UntilTurnedOff,
+    /// They were turned off here, and the folder does not have that yet: they still open the document.
+    Ending,
+}
+
+/// The links that allow `right` among `all`. `now` in milliseconds since 1970.
+fn links_to(all: &[DocumentLinkInfo], right: Right, now: u64) -> Links {
+    let mut out = Links::Missing;
+    for until in all.iter().filter(|link| link.right == right).map(|link| link.until) {
+        out = match out {
+            Links::UntilTurnedOff | Links::Ending => out,
+            _ if until == 0 => Links::UntilTurnedOff,
+            _ if until <= now / 1_000 => out,
+            Links::Until(last) => Links::Until(last.max(until)),
+            Links::Missing => Links::Until(until),
+        };
+    }
+    out
+}
+
+/// How much of `lines` was read, in percent. Never 100: then nobody asks.
+fn percent(read: u64, lines: u64) -> u8 {
+    u8::try_from(read.saturating_mul(100) / lines.max(1)).map_or(99, |all| all.min(99))
+}
+
+/// What the window says beside the text and the people. When it is something else, the window is built again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Told {
+    says: Says,
+    source: Source,
+    links: [Links; 3],
 }
 
 /// What became of a change of the person.
@@ -166,6 +216,19 @@ pub enum Trouble {
     NoLink,
     /// What they wrote is not in the document, and lies there.
     LeftBehind(PathBuf),
+    /// The window showed the copy of somebody, and that had other text than the saved changes. The document shows these now.
+    CopyDiffers(Maker),
+    /// The same, and some of the copy's text is not in the document: the copy lies there.
+    CopyLeftBehind { from: Maker, at: PathBuf },
+}
+
+/// Whose text it is that is not in the document and lies beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TextOf {
+    /// The person's, or it was in the document before.
+    Person,
+    /// Of a copy that this device had not compared yet.
+    Copy(Maker),
 }
 
 /// What became of a link that was wanted.
@@ -197,7 +260,7 @@ pub struct LiveDoc {
     /// The steps could not be kept: before this time (ms) nobody tries to note a file.
     note_at: u64,
     /// Texts that are not in the document and have no other place yet: the disk did not take them. It is tried again at this time (ms).
-    waits: Vec<RichTextDoc>,
+    waits: Vec<(RichTextDoc, TextOf)>,
     waits_at: u64,
     /// Whether the last text that the steps had could be noted.
     texts_are: OnDisk,
@@ -206,6 +269,8 @@ pub struct LiveDoc {
     is_apart: bool,
     /// The window does not say so yet.
     pub(crate) is_news: bool,
+    /// What the window said when it was built last.
+    told: Option<Told>,
     /// It was opened, and perhaps the program's file does not say yet what it was made from: that is looked at from this time on (ms).
     pub(crate) mark_at: Option<u64>,
     /// When the links that are to end were asked for last (ms), and those that ended.
@@ -244,7 +309,7 @@ impl LiveDoc {
             // What was only in the damaged copy may be in the program's file, and nobody else has it.
             kept.forget_texts()?;
         }
-        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, waits: Vec::new(), waits_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, mark_at: None, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
+        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, waits: Vec::new(), waits_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, told: None, mark_at: None, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -415,6 +480,11 @@ impl LiveDoc {
 
     /// This text is not in the document: it is written beside it, once, and the person is told where.
     fn put_beside(&mut self, text: &RichTextDoc) -> OnDisk {
+        self.put_text_beside(text, &TextOf::Person)
+    }
+
+    /// The same. `of` says what the person is told of it.
+    fn put_text_beside(&mut self, text: &RichTextDoc, of: &TextOf) -> OnDisk {
         let markdown = text.to_markdown();
         let (at, new) = self.place_beside(markdown.as_str());
         if at.exists() {
@@ -429,7 +499,10 @@ impl LiveDoc {
         };
         match write() {
             Ok(()) => {
-                self.troubles.push(Trouble::LeftBehind(at));
+                self.troubles.push(match of {
+                    TextOf::Person => Trouble::LeftBehind(at),
+                    TextOf::Copy(from) => Trouble::CopyLeftBehind { from: from.clone(), at },
+                });
                 OnDisk::Yes
             }
             Err(_) => OnDisk::No,
@@ -438,8 +511,12 @@ impl LiveDoc {
 
     /// The same, now or as soon as the disk takes it. Until then the window says that something is not kept.
     fn beside_soon(&mut self, text: &RichTextDoc) {
-        if self.put_beside(text) == OnDisk::No && !self.waits.contains(text) {
-            self.waits.push(text.clone());
+        self.text_beside_soon(text, TextOf::Person);
+    }
+
+    fn text_beside_soon(&mut self, text: &RichTextDoc, of: TextOf) {
+        if self.put_text_beside(text, &of) == OnDisk::No && !self.waits.iter().any(|(waits, _)| waits == text) {
+            self.waits.push((text.clone(), of));
         }
     }
 
@@ -449,8 +526,26 @@ impl LiveDoc {
             return;
         }
         self.waits_at = now + STOP_AGAIN_MS;
-        for text in std::mem::take(&mut self.waits) {
-            self.beside_soon(&text);
+        for (text, of) in std::mem::take(&mut self.waits) {
+            self.text_beside_soon(&text, of);
+        }
+    }
+
+    /// The saved changes were read once more, and the document is another one now: what is not in it any more lies beside it.
+    ///
+    /// Example: Ben opened the document with the copy that Cleo made, and Cleo's copy had a sentence that nobody has written. Ben's window loses this
+    /// sentence, and Ben hears why.
+    fn was_read_again(&mut self, reread: &Reread) {
+        let (was, is) = (from_node(&reread.was).doc, from_node(&reread.is).doc);
+        let of = match reread.basis {
+            // The signed lists have another history, and some lines do not count any more.
+            Basis::Log => TextOf::Person,
+            Basis::Copy { by, .. } => TextOf::Copy(self.live.together.maker(by)),
+        };
+        if lacks(&is, &was) {
+            self.text_beside_soon(&was, of);
+        } else if let (TextOf::Copy(from), true) = (of, was != is) {
+            self.troubles.push(Trouble::CopyDiffers(from));
         }
     }
 
@@ -548,6 +643,34 @@ impl LiveDoc {
             Standing::NeedsNewerApp(_) => Says::ReadOnly,
             _ => Says::Live,
         }
+    }
+
+    /// Whether the text is what the saved changes say, as far as this device knows, or the copy of somebody.
+    #[must_use]
+    pub fn source(&self) -> Source {
+        match self.live.together.basis() {
+            Basis::Log => Source::Changes,
+            Basis::Copy { by, read, lines } => Source::Copy { from: self.live.together.maker(by), percent: percent(read, lines) },
+        }
+    }
+
+    /// The links that allow `right`, whoever made them. `now` in milliseconds since 1970.
+    #[must_use]
+    pub fn links(&self, right: Right, now: u64) -> Links {
+        match links_to(self.live.together.links(), right, now) {
+            Links::Missing => Links::Missing,
+            _ if self.kept.stops.contains(&right) => Links::Ending,
+            links => links,
+        }
+    }
+
+    /// Whether the window has to say something else than when this was asked last.
+    pub(crate) fn tells_news(&mut self, now: u64) -> bool {
+        let links = [Right::Read, Right::Comment, Right::Edit].map(|right| self.links(right, now));
+        let told = Some(Told { says: self.says(), source: self.source(), links });
+        let is_new = self.told != told;
+        self.told = told;
+        is_new
     }
 
     /// The window is built from the editor's state as the app has it now.
@@ -835,12 +958,8 @@ impl LiveDoc {
         let report = self.live.pump(now);
         let changed = self.show_texts(now) || report.changed;
         self.tidy(now);
-        if let Some(Reread { was, is }) = self.live.together.take_reread() {
-            // By another history of the signed lists some of it is not there any more.
-            let (was, is) = (from_node(&was).doc, from_node(&is).doc);
-            if lacks(&is, &was) {
-                self.beside_soon(&was);
-            }
+        if let Some(reread) = self.live.together.take_reread() {
+            self.was_read_again(&reread);
         }
         self.put_waiting(now);
         self.report = Some(report);

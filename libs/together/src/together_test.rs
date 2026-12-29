@@ -221,6 +221,24 @@ fn two_members_type_at_once_and_each_undoes_only_their_own() {
 }
 
 #[test]
+fn a_window_can_say_whose_copy_it_shows_and_which_links_are_open() {
+    let mut w = World::new();
+    let (anna, ben) = members(&w, SpaceRole::Editor);
+    let (a, b) = (w.add(on_drive(&anna), "a"), w.add(on_drive(&ben), "b"));
+    w.until("both are there", |w| !w.it(a).others().is_empty() && !w.it(b).others().is_empty());
+    let (her, him) = (w.it(a).me().unwrap(), w.it(b).me().unwrap());
+    let makers = [her, him, Person([9; 16])].map(|person| w.it(a).maker(person));
+    assert_eq!(makers, [Maker::Me, Maker::Member("Ben".into()), Maker::Unknown]);
+    assert_eq!(w.it(a).links(), []);
+    let until = 4_000_000_000;
+    w.it(a).change_rights(move |doc| doc.make_link(Right::Comment, until).map(|_| ()));
+    w.until("the link is in the list", |w| w.it(a).links().iter().any(|link| (link.right, link.until) == (Right::Comment, until)));
+    let id = w.it(a).links()[0].id.clone();
+    w.it(a).change_rights(move |doc| doc.stop_link(&id));
+    w.until("it is stopped", |w| w.it(a).links().is_empty());
+}
+
+#[test]
 fn offline_and_killed_loses_nothing_and_a_reader_and_whoever_is_put_out_change_nothing() {
     let mut w = World::new();
     let (anna, ben) = members(&w, SpaceRole::Editor);

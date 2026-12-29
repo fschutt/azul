@@ -46,6 +46,8 @@ pub enum Door {
     Claim,
     /// Carry out one order.
     Order,
+    /// Say whether the program is there.
+    IsThere,
 }
 
 impl Command {
@@ -76,6 +78,12 @@ impl Command {
         Command { name: S::NAME, login, door: Door::Order }
     }
 
+    /// Asks whether the program is there and can be started. Everybody may look into its folder, so this needs no `sudo`.
+    #[must_use]
+    pub fn is_there<S: OrderSet>() -> Command {
+        Command { name: S::NAME, login: Login::Root, door: Door::IsThere }
+    }
+
     /// What it is for.
     #[must_use]
     pub fn door(&self) -> Door {
@@ -98,6 +106,7 @@ impl Command {
             }
             Door::Claim => format!("{sudo}{copied} claim"),
             Door::Order => format!("{sudo}{program} order"),
+            Door::IsThere => format!("test -x {program} && echo there || echo missing"),
         }
     }
 }
@@ -172,12 +181,34 @@ pub fn machine<S: OrderSet, W: Way>(way: &W) -> MachineIs<W::Error> {
         Reached::Ran { .. } | Reached::Broke(_) => return MachineIs::NotKnown,
         Reached::NotStarted(why) => return MachineIs::NotStarted(why),
     };
-    // the answer is the last line: a `.bashrc` can print a greeting before it
-    match String::from_utf8_lossy(&printed).lines().map(str::trim).rfind(|line| !line.is_empty()) {
+    match last_line(&printed).as_deref() {
         Some("Linux x86_64") => MachineIs::Linux(Processor::X86_64),
         Some("Linux aarch64") => MachineIs::Linux(Processor::Aarch64),
         Some(_) => MachineIs::Other,
         None => MachineIs::NotKnown,
+    }
+}
+
+/// The answer of a command: a `.bashrc` can print a greeting before it.
+fn last_line(printed: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(printed).lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_string)
+}
+
+/// Whether the program is on a machine.
+enum There {
+    Yes,
+    No,
+    NotKnown,
+}
+
+fn there<S: OrderSet, W: Way>(way: &W) -> There {
+    match way.start(Command::is_there::<S>(), Zeroizing::new(Vec::new())) {
+        Reached::Ran { code: 0, printed } => match last_line(&printed).as_deref() {
+            Some("there") => There::Yes,
+            Some("missing") => There::No,
+            Some(_) | None => There::NotKnown,
+        },
+        Reached::Ran { .. } | Reached::NotStarted(_) | Reached::Broke(_) => There::NotKnown,
     }
 }
 
@@ -262,6 +293,12 @@ impl<W: Way> Sender<'_, W> {
                 (Ok(ended), _) => Sent::Ended(ended),
                 // what a shell ends with when there is no such program, or none that starts here
                 (Err(NoAnswer::None), 126 | 127) => Sent::NoProgram,
+                (Err(not), 0) => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
+                // `sudo` ends with 1 when there is no such program, and with 1 when it wants a password. So the machine is asked
+                (Err(not @ NoAnswer::None), _) => match there::<S, W>(self.way) {
+                    There::No => Sent::NoProgram,
+                    There::Yes | There::NotKnown => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
+                },
                 (Err(not), _) => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
             },
             Reached::NotStarted(why) => Sent::NotStarted(why),

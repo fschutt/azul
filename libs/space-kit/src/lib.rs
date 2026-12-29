@@ -18,7 +18,7 @@
 //! | [`desk`] | a document's folder, served by the device it lies on to somebody with a link |
 //! | [`held`] | files whose sender may not send any more: a manager decides |
 //! | `people`, `chain` | the signed logs that say who is a member and who has which role |
-//! | `places` | what the two have in common: numbered files, what is passed over, how a damaged log is mended |
+//! | `places` | what the two have in common: numbered files, what is passed over, how a damaged log is fixed |
 //! | `uploads` | files from members that do not read, and from visitors of a link |
 //!
 //! # Who can read what

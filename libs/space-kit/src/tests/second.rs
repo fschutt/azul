@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-use azlin_seams::hash32;
+use azlin_seams::hash48;
 use azul_storage::{ops::list_all, Limit, ListPage, ObjectInfo};
 
 use super::*;
@@ -504,14 +504,14 @@ fn a_manager_does_not_write_a_log_anew() {
     }
     let log = lab.books.log("web").unwrap();
     let bucket = &lab.books.bucket;
-    let hash = |bytes: &[u8]| hash32("azlin-space-kit place of a log v2", &[bytes]);
+    let hash = |bytes: &[u8]| hash48("azlin-space-kit place of a log v2", &[bytes]);
     let right = hash(&bucket.get(&key(&log, 1)).unwrap());
     for number in 1..=log.end().unwrap() {
         bucket.delete(&key(&log, number)).unwrap();
     }
     let (moment, epoch) = (lab.books.moment().unwrap(), lab.books.stamp().unwrap().epoch);
     let tries = (1..).find(|_| {
-        put_line(&log, &carl, epoch, &moment, 1, &"00".repeat(32), "of carl alone");
+        put_line(&log, &carl, epoch, &moment, 1, &"00".repeat(48), "of carl alone");
         hash(&bucket.get(&key(&log, 1)).unwrap()).as_bytes() < right.as_bytes()
     });
     let mut seen = Vec::new();

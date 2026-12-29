@@ -44,7 +44,7 @@ class Since(unittest.TestCase):
         self.assertIn("only the last commit is judged", said)
         self.assertEqual(self.note.read_text().strip(), head)
 
-    def test_a_red_place_stays_red_until_it_is_mended(self):
+    def test_a_red_place_stays_red_until_it_is_fixed(self):
         self.commit("a.sh", GOOD)
         self.assertEqual(self.gate()[0], 0)
         green = self.note.read_text()
@@ -55,9 +55,9 @@ class Since(unittest.TestCase):
         self.assertEqual(code, 1, said)
         self.assertIn("b.sh:2: or-true", said)
         self.assertEqual(self.note.read_text(), green)
-        mended = self.commit("b.sh", GOOD)
+        fixed = self.commit("b.sh", GOOD)
         self.assertEqual(self.gate()[0], 0)
-        self.assertEqual(self.note.read_text().strip(), mended)
+        self.assertEqual(self.note.read_text().strip(), fixed)
 
     def test_a_checkout_without_the_older_commits_fetches_the_one_it_needs(self):
         self.commit("a.sh", GOOD)

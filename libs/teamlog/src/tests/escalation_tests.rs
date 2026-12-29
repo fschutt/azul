@@ -19,7 +19,7 @@ use azlin_chain::{
 };
 use azlin_policy::{ExternalSharing, PolicyPatch};
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, ChainSeq, Domain, FakeScheme, Hash32, RestoreEpoch, Span,
+    signing_input, AccountId, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, RestoreEpoch, Span,
 };
 
 use super::kit::{account, at, device, group, hash, member};
@@ -268,7 +268,7 @@ fn the_fake_decoder_decodes_what_was_registered_and_nothing_else() {
     let entry = DecodedEntry {
         account: account(),
         seq: ChainSeq::MIN,
-        prev: Hash32::ZERO,
+        prev: Hash48::ZERO,
         at: at(10),
         epoch: RestoreEpoch::ZERO,
         signer: Signer::Device(device(1)),

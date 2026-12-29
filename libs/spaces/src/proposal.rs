@@ -22,7 +22,7 @@
 use azlin_chain::ChainRefusal;
 use azlin_keys::DirectoryError;
 use azlin_seams::{
-    hash32, max_sig_len, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash32,
+    hash48, max_sig_len, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash48,
     RestoreEpoch, SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyAt,
 };
 
@@ -39,7 +39,7 @@ use crate::ops::SpaceOp;
 /// Caller: the glue that builds and checks the preimage (CHAIN-GLUE), the tests.
 pub const SPACE_CHAIN_DOMAIN: Domain = Domain::new("azlin-space-chain-v1");
 
-/// The hash domain of [`entry_hash`] (a BLAKE3 `derive_key` context, never a signature domain; drift row
+/// The hash domain of [`entry_hash`] (a domain string of a hash, never a signature domain; drift row
 /// X-DELTA-W1S16B-13).
 ///
 /// Implements planning/architecture.md section 5.9 (hash-chained entries).
@@ -63,15 +63,15 @@ pub const COSIGS_MAX: usize = 16;
 /// Caller: `verify_entry`.
 pub const PREIMAGE_MAX: ByteCount = ByteCount::kib(16);
 
-/// The hash of an entry: BLAKE3 under [`ENTRY_HASH_DOMAIN`] of its preimage. A copy whose `hash` is
+/// The hash of an entry: SHA-384 under [`ENTRY_HASH_DOMAIN`] of its preimage. A copy whose `hash` is
 /// not this is corrupt and is fetched again from another voter.
 ///
 /// Implements planning/architecture.md section 5.9 ("an entry that fails its hash or signature check is
 /// fetched again from another voter").
 ///
 /// Caller: `verify_entry`, `SpaceEntry::is_intact`, the glue that builds an entry (CHAIN-GLUE).
-pub fn entry_hash(preimage: &[u8]) -> Hash32 {
-    hash32(ENTRY_HASH_DOMAIN, &[preimage])
+pub fn entry_hash(preimage: &[u8]) -> Hash48 {
+    hash48(ENTRY_HASH_DOMAIN, &[preimage])
 }
 
 /// A cosignature: a further device's signature over the same preimage (the admin quorum of an override).
@@ -101,9 +101,9 @@ pub struct SpaceEntry {
     /// The position the entry claims.
     pub seq: ChainSeq,
     /// The hash of the entry before it; zero for the `space_create`.
-    pub prev: Hash32,
+    pub prev: Hash48,
     /// The hash of the entry: `entry_hash` of the preimage.
-    pub hash: Hash32,
+    pub hash: Hash48,
     /// The restore epoch the entry was written in.
     pub epoch: RestoreEpoch,
     /// The device that signed.

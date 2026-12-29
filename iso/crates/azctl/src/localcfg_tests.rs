@@ -147,10 +147,33 @@ fn the_presets_start_from_the_defaults_table_and_a_setting_changes_one() {
 }
 
 #[test]
-fn the_cluster_preset_runs_on_the_cluster_map_and_only_custom_on_the_block_store() {
+fn only_the_single_preset_runs_on_the_block_store() {
+    assert_eq!(StoreKind::default(), StoreKind::V1);
     assert_eq!(Preset::Cluster.store(), StoreKind::V1);
     assert_eq!(Preset::Stage0.store(), StoreKind::V1);
     assert_eq!(Preset::Single.store(), StoreKind::Block);
+}
+
+/// A chunk is six pieces and no two of them lie on one disk: a single server needs six disks, each of two
+/// servers three. With one disk less the shape is refused.
+#[test]
+fn few_servers_get_as_many_disks_as_the_pieces_of_a_chunk_need() {
+    for (servers, disks) in [(1, 6), (2, 3), (3, 2), (6, 2), (12, 2)] {
+        assert_eq!(disks_for(servers), disks, "{servers} servers");
+    }
+    let with = |servers, disks_per_server| {
+        let shape = Shape {
+            servers,
+            disks_per_server,
+            k: K,
+            m: M,
+        };
+        shape.check(StoreKind::V1)
+    };
+    for (servers, disks) in [(1, 6), (2, 3), (3, 2)] {
+        assert!(with(servers, disks).is_ok(), "{servers} servers");
+        assert!(with(servers, disks - 1).is_err(), "{servers} servers");
+    }
 }
 
 #[test]

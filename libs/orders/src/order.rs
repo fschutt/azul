@@ -2,12 +2,12 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{frame, Digest, Number, ServerId};
+use crate::{frame, Digest, Number, Release, ServerId};
 
 /// The list of orders of one program: an enum with a variant for each order. The program and the app use the same type.
 ///
 /// ```
-/// use azlin_orders::OrderSet;
+/// use azlin_orders::{OrderSet, Release};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -29,6 +29,7 @@ use crate::{frame, Digest, Number, ServerId};
 /// impl OrderSet for Orders {
 ///     const NAME: &'static str = "door";
 ///     const VERSION: u32 = 1;
+///     const RELEASE: Release = Release::read("1.4.2").unwrap();
 ///     type Done = Done;
 ///     type No = No;
 ///
@@ -44,6 +45,9 @@ pub trait OrderSet: Serialize + DeserializeOwned {
     const NAME: &'static str;
     /// Goes up with every change of an order, a result or a reason. Two versions do not talk to each other, except about a new program.
     const VERSION: u32;
+    /// The version of the program that this list was built with, for example `Release::read(env!("CARGO_PKG_VERSION")).unwrap()`. An app replaces an
+    /// older program on a machine, also when both have the same orders. So it goes up with every change that has to reach the machines.
+    const RELEASE: Release;
     /// What an order that was carried out answers.
     type Done: Serialize + DeserializeOwned;
     /// Why this program did not carry an order out. What all programs have in common is in [`crate::Refusal`].

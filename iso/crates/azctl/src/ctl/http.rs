@@ -24,7 +24,7 @@ pub fn builder(timeout: Duration) -> reqwest::ClientBuilder {
         .timeout(timeout)
         .connect_timeout(CONNECT_TIMEOUT.min(timeout))
         .pool_max_idle_per_host(16)
-        .user_agent(format!("azctl/{}", azlin_proto::version()))
+        .user_agent(format!("azctl/{}", crate::VERSION))
 }
 
 /// A client with azctl's defaults and `timeout`.

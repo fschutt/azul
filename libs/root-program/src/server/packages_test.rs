@@ -46,13 +46,13 @@ fn well() -> Answered {
 fn whether_the_package_is_there_decides_and_not_how_a_step_ended() {
     // the system fetches its lists itself at this moment, so the first step fails
     let busy = debian(Stands::Missing, &[("update", Answered::Badly), ("install", well())]);
-    assert_eq!((install(&busy, "nftables"), busy.steps.borrow().len()), (Ok(()), 0));
+    assert_eq!((install(&busy, "nftables"), busy.steps.borrow().len()), (Ok(Came::Installed), 0));
     // the answer of the second step was lost
     let lost = debian(Stands::Missing, &[("update", well()), ("install", Answered::NoAnswer)]);
-    assert_eq!(install(&lost, "nftables"), Ok(()));
+    assert_eq!(install(&lost, "nftables"), Ok(Came::Installed));
     // old lists: the first try finds no such file, the second one has the new lists
     let again = debian(Stands::Missing, &[("update", Answered::Badly), ("install", Answered::Badly), ("update", well()), ("install", well())]);
-    assert_eq!((install(&again, "nftables"), again.steps.borrow().len()), (Ok(()), 0));
+    assert_eq!((install(&again, "nftables"), again.steps.borrow().len()), (Ok(Came::Installed), 0));
 }
 
 #[test]
@@ -60,5 +60,5 @@ fn two_tries_are_enough_and_another_system_is_left_alone() {
     let never = [("update", well()), ("install", Answered::Badly), ("update", well()), ("install", Answered::Badly)];
     assert_eq!(install(&debian(Stands::Missing, &never), "nftables"), Err(NoPackage::Refused));
     assert_eq!(install(&debian(Stands::NotKnown, &[]), "nftables"), Err(NoPackage::OtherSystem));
-    assert_eq!(install(&debian(Stands::Installed, &[]), "nftables"), Ok(()));
+    assert_eq!(install(&debian(Stands::Installed, &[]), "nftables"), Ok(Came::WasThere));
 }

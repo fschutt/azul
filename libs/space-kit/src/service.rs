@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{AccountId, DeviceId, Hash32, MemberId, SpaceId};
+use azlin_seams::{AccountId, DeviceId, Hash48, MemberId, SpaceId};
 use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, recovery_code};
 use azul_storage::{
     keyring::{KeyringError, KeyringStore},
@@ -125,14 +125,14 @@ pub(crate) struct Inner {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Work {
     /// To put back on the drive what is damaged or gone in the list of the members.
-    MendMembers,
+    FixMembers,
     /// The same in the signed entries of a space: its members and keys.
-    MendSpace {
+    FixSpace {
         /// The space.
         space: String,
     },
     /// The same in a log.
-    MendLog {
+    FixLog {
         /// The space.
         space: String,
         /// The log.
@@ -499,7 +499,7 @@ fn open_name(names: &[u8; 32], member: &MemberId, sealed: &str) -> Result<String
 
 /// The remembered head `(number, hash)` is the one that the log has at that number: `found`, as it was
 /// computed from the places up to there.
-pub(crate) fn check_pin(what: &str, pin: &(u64, String), found: Option<Hash32>) -> Result<()> {
+pub(crate) fn check_pin(what: &str, pin: &(u64, String), found: Option<Hash48>) -> Result<()> {
     match found {
         Some(hash) if hex(hash.as_bytes()) == pin.1 => Ok(()),
         _ => Err(corrupt(
@@ -587,7 +587,7 @@ impl Service {
             return Err(denied("this device is still in the account"));
         }
         // If the list has two histories, the device may still be a member in the other one, so it keeps its keys until an owner has decided.
-        people.is_mended()?;
+        people.is_fixed()?;
         if people.is_forked() {
             return Err(conflict(String::from("the list of the account, which has two histories")));
         }
@@ -667,7 +667,7 @@ impl Service {
 
     fn over(host: Host, me: Me, people: People) -> Result<Service> {
         let service = Service { inner: Arc::new(Inner { host, me, people: Mutex::new(people), checked: Mutex::new(None), unfinished: Mutex::default() }) };
-        service.inner.note(Work::MendMembers, &service.inner.lock().is_mended());
+        service.inner.note(Work::FixMembers, &service.inner.lock().is_fixed());
         service.inner.remember_people()?;
         Ok(service)
     }
@@ -1472,7 +1472,7 @@ impl Inner {
             if people.refresh(self.host.drive.as_ref())? {
                 self.remember(&people)?;
             }
-            self.note(Work::MendMembers, &people.is_mended());
+            self.note(Work::FixMembers, &people.is_fixed());
             *checked = Some(Instant::now());
         }
         if !people.is_active(&self.me.keys.id, people.next) {
@@ -1518,7 +1518,7 @@ impl Inner {
         Ok(load_seen(&self.host)?.spaces.get(&hex(space.as_bytes())).cloned())
     }
 
-    pub(crate) fn remember_space(&self, space: &SpaceId, seq: u64, head: &Hash32) -> Result<()> {
+    pub(crate) fn remember_space(&self, space: &SpaceId, seq: u64, head: &Hash48) -> Result<()> {
         let (space, pin) = (hex(space.as_bytes()), (seq, hex(head.as_bytes())));
         change_seen(&self.host, |seen| {
             if seen.spaces.get(&space).is_none_or(|have| have.0 <= pin.0) {

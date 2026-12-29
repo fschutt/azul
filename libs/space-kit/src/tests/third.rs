@@ -225,7 +225,7 @@ fn a_removed_owner_stays_out_whoever_goes_on_with_his_history() {
 }
 
 /// Writes `what` at the next place until the hash there is lower than `than`.
-fn lower(lab: &Lab, by: &Service, than: azlin_seams::Hash32, what: &PeopleOp) -> u64 {
+fn lower(lab: &Lab, by: &Service, than: azlin_seams::Hash48, what: &PeopleOp) -> u64 {
     let people = lab.on_drive();
     (1..).find(|back| {
         append_at(&lab.drive(), &people, &by.inner.me.keys, now() - back, what.clone());

@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_keys::DirectoryError;
 use azlin_policy::Policy;
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, AccountRole, ChainSeq, DeviceDirectory, DeviceId, Epoch, GroupId, Hash32,
+    signing_input, AccountId, AccountKind, AccountRole, ChainSeq, DeviceDirectory, DeviceId, Epoch, GroupId, Hash48,
     KeyId, MemberId, MemberKind, MixedVerifier, RestoreEpoch, SpaceId, UnixTime, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
@@ -54,7 +54,7 @@ use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     names::{Carried, NameRule},
     people::{Device, People, PeopleOp, Rank},
-    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Fixed, Places, Settles, Side, Step, Two, Unfixed, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -232,9 +232,9 @@ pub(crate) struct Done {
 pub(crate) struct Chain {
     pub(crate) space: SpaceId,
     pub(crate) next: u64,
-    pub(crate) head: Hash32,
+    pub(crate) head: Hash48,
     /// The hash after each place, as it was checked.
-    hashes: Vec<Hash32>,
+    hashes: Vec<Hash48>,
     /// The places that were passed over, and those whose entry was refused.
     passed: BTreeSet<u64>,
     refused: BTreeSet<u64>,
@@ -243,19 +243,19 @@ pub(crate) struct Chain {
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
     fork: Option<Fork>,
     /// What the drive did not take back when this device compared the chain with it. It adds nothing then, either.
-    unmended: Option<Unmended>,
+    unfixed: Option<Unfixed>,
     /// The file behind the last entry that made this device compare the whole chain with the drive.
     doubted: Option<String>,
     /// The copies of this device, and whether it had some.
     kept: Kept,
     pub(crate) was_known: bool,
     /// The hash of the first entry: what the people log calls this space.
-    pub(crate) first: Hash32,
+    pub(crate) first: Hash48,
     last_people: u64,
     state: SpaceState,
     /// The number and the hash before for the next entry the rules of azlin-spaces see. They number
     /// their own entries and know nothing of `sealed` and `seen`.
-    rules: (u64, Hash32),
+    rules: (u64, Hash48),
     /// The time they were told last: theirs never goes back, and the clocks of two devices may.
     rules_at: u64,
     /// The public key that uploads are sealed to, per epoch: signed with the epoch's entry.
@@ -307,7 +307,7 @@ pub(crate) struct Accepted {
     /// The places that are gone, each from and to.
     pub(crate) gone: Vec<(u64, u64)>,
     /// The running hash after it.
-    pub(crate) hash: Hash32,
+    pub(crate) hash: Hash48,
 }
 
 /// How much a role may do, to compare two.
@@ -477,7 +477,7 @@ fn parse_entry(key: &str, bytes: &[u8]) -> Result<(Entry, Vec<u8>, Body<serde_js
 }
 
 /// The hash of the entry in these bytes.
-fn hash_in(key: &str, bytes: &[u8]) -> Option<Hash32> {
+fn hash_in(key: &str, bytes: &[u8]) -> Option<Hash48> {
     let (_, raw, _) = parse_entry(key, bytes).ok()?;
     Some(entry_hash(&signing_input(&SPACE_CHAIN_DOMAIN, &raw)))
 }
@@ -495,7 +495,7 @@ impl Places for Chain {
         place < self.next && !self.passed.contains(&place) && !self.refused.contains(&place)
     }
 
-    fn hash_after(&self, place: u64) -> Option<Hash32> {
+    fn hash_after(&self, place: u64) -> Option<Hash48> {
         self.head_as_of(place + 1)
     }
 
@@ -516,7 +516,7 @@ impl Places for Chain {
             self.passed.remove(&self.next);
             self.hashes.pop();
         }
-        self.head = self.hashes.last().copied().unwrap_or(Hash32::ZERO);
+        self.head = self.hashes.last().copied().unwrap_or(Hash48::ZERO);
     }
 }
 
@@ -529,20 +529,20 @@ impl Chain {
         Chain {
             space,
             next: 0,
-            head: Hash32::ZERO,
+            head: Hash48::ZERO,
             hashes: Vec::new(),
             passed: BTreeSet::new(),
             refused: BTreeSet::new(),
             behind: None,
             fork: None,
-            unmended: None,
+            unfixed: None,
             doubted: None,
             kept: Kept::default(),
             was_known: false,
-            first: Hash32::ZERO,
+            first: Hash48::ZERO,
             last_people: 0,
             state: SpaceState::new(space, account),
-            rules: (0, Hash32::ZERO),
+            rules: (0, Hash48::ZERO),
             rules_at: 0,
             uploads: BTreeMap::new(),
             epoch_people: 0,
@@ -567,7 +567,7 @@ impl Chain {
     }
 
     /// The chain of `space`, read and checked. `None` when it is not there, or is another one than that which begins with the entry `first`.
-    pub(crate) fn load(drive: &dyn Drive, people: &mut People, space: SpaceId, first: &Hash32) -> Result<Option<Chain>> {
+    pub(crate) fn load(drive: &dyn Drive, people: &mut People, space: SpaceId, first: &Hash48) -> Result<Option<Chain>> {
         let key = Chain::key_of(&space, 0);
         let is_first = |bytes: &Vec<u8>| hash_in(&key, bytes) == Some(*first);
         let there = places::place(drive, &key, RECORD_LIMIT)?;
@@ -578,7 +578,7 @@ impl Chain {
             chain.back(passed);
             // When the list of people is another one than it was, some of it does not hold any more.
             places::forget_behind(&hex(space.as_bytes()), &chain, &people.kept)?;
-            chain.mend(drive, people)?;
+            chain.fix(drive, people)?;
             chain.refresh(drive, people)?;
         } else {
             if !there.is_some_and(|there| is_first(&there)) {
@@ -617,12 +617,12 @@ impl Chain {
     }
 
     /// `Ok` when the drive has what this device has read, as far as that was compared.
-    pub(crate) fn is_mended(&self) -> Result<()> {
-        places::is_mended(self.unmended.as_ref())
+    pub(crate) fn is_fixed(&self) -> Result<()> {
+        places::is_fixed(self.unfixed.as_ref())
     }
 
-    /// Compares what this device has read with the drive ([`places::mend`]).
-    fn mend(&mut self, drive: &dyn Drive, people: &mut People) -> Result<()> {
+    /// Compares what this device has read with the drive ([`places::fix`]).
+    fn fix(&mut self, drive: &dyn Drive, people: &mut People) -> Result<()> {
         let start = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
         let people = std::cell::RefCell::new(people);
         let mut judge = |chain: &mut Chain, bytes: &[u8]| chain.judge(drive, &mut people.borrow_mut(), bytes);
@@ -635,13 +635,13 @@ impl Chain {
             }
             Chain::words(two, &people.borrow())
         };
-        let mended = places::mend(&of, (&start, self), drive, &self.kept, &mut judge, &says)?;
-        (self.fork, self.unmended) = (None, None);
-        match mended {
-            Mended::Whole => {}
-            Mended::Refused(left) => self.unmended = Some(left),
-            Mended::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
-            Mended::Open(fork) => self.fork = Some(fork),
+        let fixed = places::fix(&of, (&start, self), drive, &self.kept, &mut judge, &says)?;
+        (self.fork, self.unfixed) = (None, None);
+        match fixed {
+            Fixed::Whole => {}
+            Fixed::Refused(left) => self.unfixed = Some(left),
+            Fixed::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
+            Fixed::Open(fork) => self.fork = Some(fork),
         }
         Ok(())
     }
@@ -689,7 +689,7 @@ impl Chain {
             key: own.epoch(),
             has_first: false,
             grade: u8::from(own.lost > two.first || own.doors.keys().any(|link| own.door_ended(link, own.next) && !two.before.door_ended(link, two.first))),
-            hash: Hash32::ZERO,
+            hash: Hash48::ZERO,
         };
         [side(&mine, two.mine, &theirs), side(&theirs, two.theirs, &mine)]
     }
@@ -743,9 +743,9 @@ impl Chain {
     pub(crate) fn refresh(&mut self, drive: &dyn Drive, people: &mut People) -> Result<bool> {
         self.follow_other_windows(drive, people)?;
         let mut grew = false;
-        if self.unmended.as_ref().is_some_and(Unmended::is_due) {
+        if self.unfixed.as_ref().is_some_and(Unfixed::is_due) {
             let head = self.head;
-            self.mend(drive, people)?;
+            self.fix(drive, people)?;
             grew = self.head != head;
         }
         if let Some(fork) = &self.fork {
@@ -765,7 +765,7 @@ impl Chain {
         if doubted.is_some() && doubted != self.doubted {
             self.doubted = doubted;
             let next = self.next;
-            self.mend(drive, people)?;
+            self.fix(drive, people)?;
             if self.next != next {
                 grew |= self.read_on(drive, people)?;
             }
@@ -837,7 +837,7 @@ impl Chain {
         }
         if body.people > people.next {
             let id = id16(&key, &body.by).map(DeviceId::from_bytes);
-            if unhex::<32>(&key, &body.prev).ok() != Some(*self.head.as_bytes()) {
+            if unhex::<48>(&key, &body.prev).ok() != Some(*self.head.as_bytes()) {
                 return Ok(Step::Passed);
             }
             // Whoever is out stays out. Anybody else could be let in, or get a rank, with what is still to come.
@@ -860,7 +860,7 @@ impl Chain {
     }
 
     /// The hash of the newest entry when the chain had `len` entries.
-    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash32> {
+    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash48> {
         self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
     }
 
@@ -887,7 +887,7 @@ impl Chain {
             return None;
         }
         let hash = entry_hash(&signing_input(&SPACE_CHAIN_DOMAIN, &raw));
-        Some(Loose { by: signer, prev: Hash32::from_bytes(unhex::<32>(&key, &body.prev).ok()?), hash })
+        Some(Loose { by: signer, prev: Hash48::from_bytes(unhex::<48>(&key, &body.prev).ok()?), hash })
     }
 
     /// Takes the entry of the next place, as of the people log that it names, which is there. An error: it is none for this place, and nothing was
@@ -901,7 +901,7 @@ impl Chain {
         if body.people > people.next || body.people < self.last_people {
             return Err(corrupt(&key, "it was signed against another state of the account"));
         }
-        if unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
+        if unhex::<48>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let preimage = signing_input(&SPACE_CHAIN_DOMAIN, &raw);
@@ -941,7 +941,7 @@ impl Chain {
         key: &str,
         what: &ChainOp,
         at: u64,
-        (signer, sig, preimage, hash): (DeviceId, Vec<u8>, Vec<u8>, Hash32),
+        (signer, sig, preimage, hash): (DeviceId, Vec<u8>, Vec<u8>, Hash48),
         who: &SignerFacts,
         view: &View<'_>,
     ) -> Result<()> {
@@ -1026,7 +1026,7 @@ impl Chain {
                 }
             }
             ChainOp::Accept { log, number, hash, gone } => {
-                let hash = Hash32::from_bytes(unhex::<32>(key, hash).unwrap_or_default());
+                let hash = Hash48::from_bytes(unhex::<48>(key, hash).unwrap_or([0; 48]));
                 self.accepted.insert(log.clone(), Accepted { seq: self.next, number: *number, hash, gone: gone.clone() });
             }
             ChainOp::Never { files } => {
@@ -1091,13 +1091,13 @@ impl Chain {
                     last = *to;
                     fits
                 });
-                if unhex::<16>(key, log).is_err() || unhex::<32>(key, hash).is_err() || *number == 0 || is_older || !is_right || gone.len() > HOLES_MAX {
+                if unhex::<16>(key, log).is_err() || unhex::<48>(key, hash).is_err() || *number == 0 || is_older || !is_right || gone.len() > HOLES_MAX {
                     return Err(corrupt(key, "it takes a log as nobody does"));
                 }
                 Ok(())
             }
             ChainOp::Never { files } if who.account_role == AccountRole::Owner || self.role(&who.member).is_some_and(shares) => {
-                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<32>(key, file).is_err()) {
+                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<48>(key, file).is_err()) {
                     return Err(corrupt(key, "it names files as nobody does"));
                 }
                 Ok(())
@@ -1238,15 +1238,15 @@ impl Chain {
                 return Err(places::cut_short(&self.key(self.next), &device));
             }
             if self.next > 0 {
-                if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
+                if self.fork.is_some() || self.unfixed.is_some() || !places::is_whole(self, drive, &self.kept)? {
                     let next = self.next;
-                    self.mend(drive, people)?;
+                    self.fix(drive, people)?;
                     if self.next != next {
                         continue;
                     }
                 }
                 // Behind a hole nobody else would read it.
-                self.is_mended()?;
+                self.is_fixed()?;
                 let mine = people.devices.get(&keys.id).map_or(0, |device| self.weight(people, &device.member));
                 if let Some(fork) = self.fork.take() {
                     if !self.settles(&fork, people, keys) {
@@ -1256,8 +1256,8 @@ impl Chain {
                     }
                     // With what he adds now this history has the word of a manager, and the other one has none.
                     if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
-                        (self.fork, self.unmended) = (Some(fork), Some(left));
-                        return self.is_mended().map(|()| Added::Done);
+                        (self.fork, self.unfixed) = (Some(fork), Some(left));
+                        return self.is_fixed().map(|()| Added::Done);
                     }
                     self.read_on(drive, people)?;
                 }
@@ -1388,7 +1388,7 @@ impl Chain {
     /// index under a key of its own. When the two folders come together, the list of Anna holds, and the index that lies there can be the one of Ben.
     pub(crate) fn keys_that_gave_way(&self, people: &People) -> Vec<GaveWay> {
         // (While it is open which history holds, no entry is added, and so no index is taken over.)
-        if self.fork.is_some() || self.unmended.is_some() {
+        if self.fork.is_some() || self.unfixed.is_some() {
             return Vec::new();
         }
         let named = self.named_keys();
@@ -1410,7 +1410,7 @@ impl Chain {
     /// All keys that the histories of this list which gave way gave the space, whoever signed them, each with its epoch. An index under one of them is
     /// not the index of this space, unless it can be taken over ([`Chain::keys_that_gave_way`]).
     pub(crate) fn keys_of_other_histories(&self) -> Vec<(u32, [u8; 32])> {
-        if self.fork.is_some() || self.unmended.is_some() {
+        if self.fork.is_some() || self.unfixed.is_some() {
             return Vec::new();
         }
         let named = self.named_keys();
@@ -1436,7 +1436,7 @@ impl Chain {
     /// another one from 5 entries on.
     pub(crate) fn keys_of_document(&self, doc: &str) -> Vec<(u64, KeyName)> {
         let mut out: Vec<(u64, KeyName)> = Vec::new();
-        let mut name = KeyName { space_key: [0; 32], ended: [0; 32] };
+        let mut name = KeyName { space_key: [0; 32], ended: [0; 48] };
         // The links to it that have not ended, each with who made it.
         let mut links: BTreeMap<&str, String> = BTreeMap::new();
         for done in &self.done {

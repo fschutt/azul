@@ -111,9 +111,9 @@
 14 iso/crates/azctl/src/ctl/build.rs
 6 iso/crates/azctl/src/ctl/config.rs
 4 iso/crates/azctl/src/ctl/control.rs
-13 iso/crates/azctl/src/ctl/dev.rs
+12 iso/crates/azctl/src/ctl/dev.rs
 6 iso/crates/azctl/src/ctl/devenv.rs
-64 iso/crates/azctl/src/ctl/env.rs
+63 iso/crates/azctl/src/ctl/env.rs
 1 iso/crates/azctl/src/ctl/eric.rs
 4 iso/crates/azctl/src/ctl/keychain.rs
 3 iso/crates/azctl/src/ctl/localrun.rs
@@ -137,6 +137,7 @@
 1 iso/crates/azinit/src/s3d/mod.rs
 2 iso/crates/azinit/src/s3d/upgrade.rs
 1 iso/crates/azinit/src/util/logging.rs
+1 iso/crates/azlin-proto/src/lib.rs | read while compiling: azctl build hands the image's release number to the compiler, no running program reads it
 1 iso/crates/azlin-proto/src/mutants.rs
 1 iso/crates/azlin-proto/src/pins.rs
 1 iso/crates/azlin-proto/src/pins/gate/kit/judgement.rs

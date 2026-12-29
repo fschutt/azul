@@ -2,10 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, OrderSet, SecretText};
+use crate::{Attached, Digest, OrderSet, Release, SecretText};
 #[cfg(unix)]
 pub use {
-    wire::{wire, Line, Wire},
+    wire::{wire, Line, Program, Wire},
     work::{owned, ToyWork, LIMIT, RULE},
 };
 
@@ -55,6 +55,7 @@ pub enum ToyNo {
 impl OrderSet for Toy {
     const NAME: &'static str = "toy";
     const VERSION: u32 = 7;
+    const RELEASE: Release = Release::read("0.0.2").unwrap();
     type Done = ToyDone;
     type No = ToyNo;
 
@@ -126,7 +127,6 @@ mod work {
 
     impl Work for ToyWork {
         type Orders = Toy;
-        const VERSION: &'static str = "0.0.1";
         const FILE_MOST: u64 = 1000;
 
         fn rights(order: &Toy) -> &'static [Right] {

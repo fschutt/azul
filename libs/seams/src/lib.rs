@@ -10,8 +10,8 @@
 //! | item | what | module |
 //! |---|---|---|
 //! | `Stamp` | the metadata group's leader stamp: an alias of `UnixTime` (section 2.4) | this file |
-//! | `Hash32`, `hash32` | a 32-byte BLAKE3 value, hashed under a domain string; strict hex | [`hash`] |
-//! | `Digest`, `HashVersion`, `digest`, `DigestWriter` | a digest with its version: BLAKE3 32 bytes (version 1) or SHA-384 48 bytes (version 2) | [`hash`] |
+//! | `Hash48`, `hash48`, `Hash48Writer` | the hash of something public (an entry, a head, a state): SHA-384, 48 bytes, under a domain string; strict hex | [`hash`] |
+//! | `Hash32`, `hash32` | the hash of a secret: BLAKE3, 32 bytes, under a domain string; strict hex. It is no id | [`hash`] |
 //! | `ByteCount` | the one size type: checked arithmetic, `kib`/`mib`/`gib` | [`bytes`] |
 //! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `SetVerifier`, `sign_set`, `max_sig_len`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
 //! | `MixedVerifier`, `SignerKey` | the verifier of a composition that reads Ed25519 keys and signature sets of suite 3, and the key a signer signs with | [`mixed`] |
@@ -33,11 +33,11 @@
 //! No unsafe code, no clock, file, network or thread: a pure library whose I/O is a parameter.
 //!
 //! ```
-//! use azlin_seams::{hash32, ByteCount, Stamp, UnixTime};
+//! use azlin_seams::{hash48, ByteCount, Stamp, UnixTime};
 //!
-//! let digest = hash32("example-domain-v1", &[b"a", b"bc"]);
-//! assert_eq!(digest.to_string().len(), 64);
-//! assert_ne!(digest, hash32("example-domain-v1", &[b"ab", b"c"])); // the parts are length-framed
+//! let hash = hash48("example-domain-v1", &[b"a", b"bc"]);
+//! assert_eq!(hash.to_string().len(), 96);
+//! assert_ne!(hash, hash48("example-domain-v1", &[b"ab", b"c"])); // the parts are length-framed
 //! assert_eq!(ByteCount::kib(4).get(), 4096);
 //! let stamp: Stamp = UnixTime::from_secs(5);
 //! assert_eq!(stamp.as_secs(), 5);
@@ -83,8 +83,8 @@ pub use azlin_keys::{
 };
 
 pub use bytes::ByteCount;
+pub use hash::{hash32, hash48, Hash32, Hash48, Hash48Writer};
 pub use mixed::{MixedVerifier, SignerKey};
-pub use hash::{digest, hash32, Digest, DigestError, DigestWriter, Hash32, HashVersion};
 pub use verify::{
     max_sig_len, sign_set, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg, SignatureVerifier,
     VerifyError, SET_DOMAIN,

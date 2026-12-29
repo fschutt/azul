@@ -158,8 +158,9 @@ round (section 3.1) runs everything again.
 ### 2.2 The block store
 
 The first layout, before storage v1: blocks of 3 or 6 servers, one piece per server. Proven on the process
-stack; **not the production layout**. It is still the default of `azctl dev up` without a preset or a
-one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the suites run on the map (ST-09).
+stack; **not the production layout**. `azctl dev up` starts the cluster map unless the preset `single` or a
+layout such as `--layout 2+1` asks for this one; some suites and `local/up.sh` without `--stage0` still do. It goes
+once the suites run on the map (ST-09).
 
 ### 2.3 Node image, kernel, init
 
@@ -168,7 +169,7 @@ one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the s
 | `azinit` as PID 1 (mounts, network, SNTP, disks, watchdog, supervises `s3d`, logs to Turso) | proven in QEMU |
 | The node firewall (nftables, applied by init) | on by default; a release build refuses it off and refuses an empty `admin_from` |
 | The admin API: TLS only, its certificate the node's own Ed25519 identity, which azctl takes only from the node's signed `nodes` row (no CA); a bearer token that lives 90 days and that azctl renews by itself (B01) | built, not run against a node |
-| Hardware profiles (`qemu-arm64-v80-virtio`, `qemu-x86-v1-virtio`; drafts `kvm-x86-v3-virtio`, `t640-x86-v4-xfs12disk`), one image per arch | the VM profiles confirmed; the T640 profile is a draft from the vendor's specification until a capture on the rented server |
+| Hardware profiles (`qemu-arm64-v80-virtio`, `qemu-x86-v1-virtio`, `kvm-arm64-v82-virtio`; drafts `kvm-x86-v3-virtio`, `t640-x86-v4-xfs12disk`), one image per arch, each with a disk image and an ISO | the VM profiles confirmed; the ARM64 profile was read on a rented server, on which no image has been started yet; the T640 profile is a draft from the vendor's specification until a capture on the rented server |
 | Signed upgrades: A/B slots on the ESP, `kexec_file_load`, the release floor enforced by init and s3d, crash-loop rollback | proven in process mode (the node re-executes itself); the real kexec has not run |
 | Release images stored in Turso, pulled by the nodes, signed on the owner's computer only | built; a production image cannot be signed yet (the Developer ID, M01) and none goes live without a paired phone's approval, which needs the phone app (M02, ST-31) |
 
@@ -220,8 +221,8 @@ focus is a system that works, is secure and keeps its backups.
 3. **The VM drills on the Linux PC** (ST-12, [VM-DRILLS.md](docs/VM-DRILLS.md)): `local/vm-drills.sh` runs the
    pulled disk, EIO, throttle, latency, stage 1' with three VMs, netem, datacenter loss, the upgrade gate, the
    restore as of a time, and the x86 image booted as the T640.
-4. **Delete the block store** (ST-09): make stage 0 the default of `azctl dev up` and `local/up.sh`, move the
-   remaining suites onto the map, then remove the block code (architecture.md §9.1).
+4. **Delete the block store** (ST-09): make the cluster map the default of `local/up.sh` (it is that of
+   `azctl dev up`), move the remaining suites onto the map, then remove the block code (architecture.md §9.1).
 5. **Payments:** each adapter, and the pay site's Stripe card page (`crates/azlin-token/pages/`), against its
    provider's test mode once the accounts exist ([PRICES.md](docs/PRICES.md) §13); renewal in
    AzDrive (azul).

@@ -256,6 +256,32 @@ ordering. Steps 3-12 need units S4, S8 and S12.
        Clean up: cancel the scratch server, `azctl account delete <drill account id>`, the local *.bin files. Write the date and
        the outputs of c and of both e runs into the operator log.
 
+## What the screen of a server says
+
+Every server of ours has a page on its screen: at the rack, in the provider's web console, in iDRAC or iLO. It
+is there with every image (x86 and ARM64, the disk image and the ISO, started by a BIOS or by UEFI) and needs
+no settings. First the boot loader says `Azlin Storage 0.3.2 is starting`, then the page stands above the
+server's log lines:
+
+```text
+ Azlin Storage 0.3.2 (x86-64)
+ Name:     not set up yet
+ Address:  no address yet, trying
+ Now:      waiting for its settings, for 1 min 35 s
+ Needs:    a file with its settings, on one of its disks or from the provider
+ To do:    Set this server up in AzCtl on your computer. It looks for its settings again
+           and again and needs no restart. Check the network cable, and that this network
+           gives out addresses (DHCP).
+```
+
+- The seconds behind `Now:` go on every second. **Seconds that stand still are a server that hangs**: restart it.
+- `Fault:` is a crash of this server from before this start. It stays until the next start. `Warning:` is the newest
+  warning of the log, with its age.
+- The same log lines go to every serial port the server has (serial-over-LAN too). A port that nobody reads
+  holds nothing up.
+- A dark screen is a fault of the image, not of the server: `python3 scripts/read_screen.py` starts an image in
+  machines with a screen and no serial port and reads what is on it.
+
 ## Hard reset of a node
 
 When AzCtl cannot reach a node over `wg0` (the overlay is broken, the node's keys are lost, the boot disk is

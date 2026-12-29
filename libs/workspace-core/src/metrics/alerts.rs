@@ -18,7 +18,7 @@
 //!
 //! What a person sees are not the alerts but the [`Incident`]s: alerts with one cause are one line and one notification. A server that does
 //! not answer takes everything else that is on it into its line; four closed ports of one server are one line. A [`Silence`] is laid over the
-//! line and always has an end: a time, or that it is mended. When the time is over and the thing is still wrong, it is told again.
+//! line and always has an end: a time, or that it is fixed. When the time is over and the thing is still wrong, it is told again.
 //!
 //! Nothing here sends anything anywhere; the app decides what to do with an [`Event`] that wants a notification.
 
@@ -206,8 +206,8 @@ impl Active {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum End {
     At(Time),
-    /// When what it is laid over is mended.
-    Mended,
+    /// When what it is laid over is fixed.
+    Fixed,
 }
 
 /// What a silence is laid over.
@@ -217,7 +217,7 @@ pub enum Covers {
     Alerts(Vec<AlertId>),
     /// Everything on this server, while it does not answer.
     Server(String),
-    /// This line of the check list, which no rule watches. The look that finds it knows when it is mended ([`mend_checks`]).
+    /// This line of the check list, which no rule watches. The look that finds it knows when it is fixed ([`fix_checks`]).
     Check(String),
 }
 
@@ -230,8 +230,8 @@ impl Covers {
         }
     }
 
-    /// Whether all of it is mended: nothing of it is wrong any more.
-    fn is_mended(&self, active: &[Active]) -> bool {
+    /// Whether all of it is fixed: nothing of it is wrong any more.
+    fn is_fixed(&self, active: &[Active]) -> bool {
         let is_wrong = |one: &&Active| one.phase != Phase::Pending;
         match self {
             Covers::Alerts(ids) => !active.iter().filter(is_wrong).any(|one| ids.iter().any(|id| one.is(id))),
@@ -255,7 +255,7 @@ impl Silence {
     fn is_over(&self, active: &[Active], now: Time) -> bool {
         match self.end {
             End::At(at) => now >= at,
-            End::Mended => self.covers.is_mended(active),
+            End::Fixed => self.covers.is_fixed(active),
         }
     }
 }
@@ -533,7 +533,7 @@ pub fn silence(state: &mut AlertState, about: About, covers: Covers, end: End, n
     let (least, most) = SILENCE_SECONDS;
     let end = match end {
         End::At(at) => End::At(at.clamp(now + least, now + most)),
-        End::Mended => End::Mended,
+        End::Fixed => End::Fixed,
     };
     state.quiet.push(Silence { about: about.clone(), covers, from: now, end });
     note(state, now, about, What::Silenced(end));
@@ -559,10 +559,10 @@ pub fn is_check_silenced(state: &AlertState, id: &str, now: Time) -> bool {
     state.quiet.iter().any(|silence| matches!(&silence.covers, Covers::Check(covered) if covered == id) && !silence.is_over(&state.active, now))
 }
 
-/// Ends the silences "until it is mended" over lines of the check list that are not there any more.
-pub fn mend_checks(state: &mut AlertState, is_there: &dyn Fn(&str) -> bool) {
+/// Ends the silences "until it is fixed" over lines of the check list that are not there any more.
+pub fn fix_checks(state: &mut AlertState, is_there: &dyn Fn(&str) -> bool) {
     state.quiet.retain(|silence| match (&silence.covers, silence.end) {
-        (Covers::Check(id), End::Mended) => is_there(id),
+        (Covers::Check(id), End::Fixed) => is_there(id),
         (Covers::Check(_), End::At(_)) | (Covers::Alerts(_) | Covers::Server(_), _) => true,
     });
 }

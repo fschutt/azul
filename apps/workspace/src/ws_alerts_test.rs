@@ -115,9 +115,9 @@ fn a_server_that_does_not_answer_is_one_line_with_everything_that_hangs_on_it() 
     assert!(says(&open, "The disk / on Mail server is 88 % full."), "{:?}", texts(&open));
 }
 
-/// The story of the task: it fires, is silenced for an hour, comes back, is mended, and is in the history.
+/// The story of the task: it fires, is silenced for an hour, comes back, is fixed, and is in the history.
 #[test]
-fn an_alert_is_silenced_for_an_hour_comes_back_is_mended_and_is_in_the_history() {
+fn an_alert_is_silenced_for_an_hour_comes_back_is_fixed_and_is_in_the_history() {
     let _words = crate::l10n::in_english();
     let mut m = manager_in("monitor-alerts");
     let id = row(&m, "disk-85");
@@ -132,7 +132,7 @@ fn an_alert_is_silenced_for_an_hour_comes_back_is_mended_and_is_in_the_history()
     let back = page_of(&m);
     assert!(has_id(&back, &id) && says(&back, "Active (2)") && !has_id(&back, "workspace-alerts-quiet"), "{:?}", texts(&back));
 
-    ws_monitor_scenes::apply(&mut m.ws, "monitor-disk-mended");
+    ws_monitor_scenes::apply(&mut m.ws, "monitor-disk-fixed");
     assert!(!has_id(&page_of(&m), &id));
     press(&mut m, MonitorAct::Fold(Part::History));
     let story: Vec<What> = m.ws.monitor.engine.alerts.log.iter().filter(|c| matches!(&c.about, About::Alert(one) if one.rule == "disk-85" && one.key == key)).map(|c| c.what).collect();
@@ -147,7 +147,7 @@ fn an_alert_is_silenced_for_an_hour_comes_back_is_mended_and_is_in_the_history()
 fn a_silence_can_be_ended_before_its_time() {
     let _words = crate::l10n::in_english();
     let mut m = manager_in("monitor-alerts");
-    let covers = hush_line(&mut m, "cert-14", HowLong::Mended);
+    let covers = hush_line(&mut m, "cert-14", HowLong::Fixed);
     assert_eq!(firing(&m).len(), 1);
     press(&mut m, MonitorAct::Fold(Part::Quiet));
     assert!(says(&page_of(&m), "until fixed"));

@@ -265,7 +265,7 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
     Ok(())
 }
 
-/// Many holes of one program at once are one alert: a program that is behind has one mend for all of them.
+/// Many holes of one program at once are one alert: a program that is behind has one fix for all of them.
 fn together(all: Vec<Said>) -> Vec<Said> {
     let count = all.len();
     if count <= ONE_BY_ONE {
@@ -275,7 +275,7 @@ fn together(all: Vec<Said>) -> Vec<Said> {
     let is_any_sure = all.iter().any(|(what, _)| matches!(what, What::Hole { is_sure: true, .. }));
     let first = all.into_iter().next().map(|(what, _)| what);
     let Some(What::Hole { program, version, id, .. }) = first else { return Vec::new() };
-    vec![(What::Hole { program, version, id: format!("{id} and {} more", count - 1), is_sure: is_any_sure, mended: None }, words)]
+    vec![(What::Hole { program, version, id: format!("{id} and {} more", count - 1), is_sure: is_any_sure, fixed: None }, words)]
 }
 
 fn key(program: &str, version: &str, id: &str) -> String {
@@ -284,8 +284,8 @@ fn key(program: &str, version: &str, id: &str) -> String {
 
 impl Memory {
     fn tell(&mut self, program: &str, version: &str, hole: Hole) -> Option<Said> {
-        let Hole { id, touches, mended, words } = hole;
-        self.told.insert(key(program, version, &id)).then(|| (What::Hole { program: program.to_string(), version: version.to_string(), id, is_sure: touches == Touches::Yes, mended }, words))
+        let Hole { id, touches, fixed, words } = hole;
+        self.told.insert(key(program, version, &id)).then(|| (What::Hole { program: program.to_string(), version: version.to_string(), id, is_sure: touches == Touches::Yes, fixed }, words))
     }
 
     /// Notes that a source answered, or tells once that it has not for too long.

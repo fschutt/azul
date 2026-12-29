@@ -44,21 +44,29 @@ fn neighbours(stones: &[Stone], corner: usize) -> Vec<(usize, usize)> {
     /// How far beside the straight line a neighbour may lie.
     const ASIDE: f64 = 0.2;
 
+    /// How much shorter the shorter one is: 0 for two that are the same, near 1 for a short one and a long one.
+    fn uneven(one: f64, other: f64) -> f64 {
+        1.0 - one.min(other) / one.max(other)
+    }
+
     let (mut below, mut beside) = (Vec::new(), Vec::new());
     for (i, other) in stones.iter().enumerate().filter(|(i, _)| *i != corner) {
         let (u, v) = stones[corner].lies.unmap(other.center);
         let (u, v) = ((u - 3.5).abs(), (v - 3.5).abs());
+        let (right, down) = stones[corner].straight(other.center);
         if u < ASIDE * v {
-            below.push((i, v));
+            below.push((i, v, down.abs()));
         }
         if v < ASIDE * u {
-            beside.push((i, u));
+            beside.push((i, u, right.abs()));
         }
     }
+    // The two sides are compared as the mark's view has them and as they are counted straight, and the better answer is taken: the view is
+    // right for a code that is seen from the side, the straight count for a code so far away that its marks are a few pixels.
     let mut pairs: Vec<(f64, usize, usize)> = below
         .iter()
-        .flat_map(|(a, down)| beside.iter().map(move |(b, right)| (1.0 - down.min(*right) / down.max(*right), *a, *b)))
-        .filter(|(uneven, ..)| *uneven < UNEVEN)
+        .flat_map(|(a, v, down)| beside.iter().map(move |(b, u, right)| (uneven(*v, *u).min(uneven(*down, *right)), *a, *b)))
+        .filter(|(off, ..)| *off < UNEVEN)
         .collect();
     pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
     pairs.into_iter().map(|(_, a, b)| (a, b)).collect()
@@ -113,7 +121,10 @@ fn version_between(picture: &Picture, a: &Stone, corner: &Stone, c: &Stone) -> O
         let marks: Vec<u8> = walk(middle, to).map(|p| picture.mark_near(p)).collect();
         picture.pay(marks.len()).then(|| marks.windows(2).filter(|w| w[0] != w[1]).count())
     };
-    let changes = changes(to_c)?.max(changes(to_a)?);
+    let lines = [changes(to_c)?, changes(to_a)?];
+    // From mark to mark there are four changes for each version, and four more. A line that strayed into the row beside it has some too many
+    // or too few, so one with a multiple of four, eight at least, is believed before it.
+    let changes = lines.iter().filter(|n| **n >= 8 && **n % 4 == 0).max().or(lines.iter().max())?;
     let version = (changes + 13).checked_sub(15)? / 4;
     Version::new(version)
 }

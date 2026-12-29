@@ -14,7 +14,7 @@ use azlin_chain::{
     Alarm, ChainId, ChainRefusal, Head, PinVerdict, RefusalClass, RestoreRecord, SignedHead,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{hash32, AccountId, ChainSeq, Hash32, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{hash32, AccountId, ChainSeq, Hash32, Hash48, RestoreEpoch, SpaceId, Stamp};
 
 use crate::config::{
     Config, Defect, FaultRates, LeaderVariant, DRAIN_ROUNDS, MAX_ALARMS, MAX_RESTORES,
@@ -83,7 +83,7 @@ pub(crate) enum Msg {
     /// The leader answers a proposal.
     Ack {
         /// The id of the proposal.
-        id: Hash32,
+        id: Hash48,
         /// The answer.
         result: AckResult,
     },
@@ -273,10 +273,10 @@ pub(crate) struct Delta {
     pub(crate) meets: Vec<MeetEvent>,
     pub(crate) attacks: Vec<AttackEvent>,
     pub(crate) refusals: Vec<RefusalEvent>,
-    pub(crate) heads_signed: Vec<(ChainId, ChainSeq, Hash32, RestoreEpoch)>,
-    pub(crate) heads_sent: Vec<(ChainId, ChainSeq, Hash32, RestoreEpoch)>,
+    pub(crate) heads_signed: Vec<(ChainId, ChainSeq, Hash48, RestoreEpoch)>,
+    pub(crate) heads_sent: Vec<(ChainId, ChainSeq, Hash48, RestoreEpoch)>,
     pub(crate) stamps: Vec<StampEvent>,
-    pub(crate) acks: Vec<(ChainId, ChainSeq, Hash32)>,
+    pub(crate) acks: Vec<(ChainId, ChainSeq, Hash48)>,
     pub(crate) leader_restarted: bool,
     pub(crate) device_restarts: Vec<DeviceRestart>,
     pub(crate) leader_restore: Option<(RestoreEpoch, RestoreEpoch)>,
@@ -323,14 +323,14 @@ pub(crate) struct DeviceRestart {
 /// What the world remembers independently of the crates.
 #[derive(Clone, Debug)]
 pub(crate) struct Ledger {
-    pub(crate) signed: BTreeSet<(ChainId, ChainSeq, Hash32)>,
-    pub(crate) honest_heads: BTreeMap<(ChainId, ChainSeq, RestoreEpoch), Hash32>,
+    pub(crate) signed: BTreeSet<(ChainId, ChainSeq, Hash48)>,
+    pub(crate) honest_heads: BTreeMap<(ChainId, ChainSeq, RestoreEpoch), Hash48>,
     pub(crate) head_log: VecDeque<SignedHead>,
     pub(crate) entry_log: VecDeque<OpaqueEntry>,
-    pub(crate) operator_records: BTreeMap<Hash32, RestoreRecord>,
+    pub(crate) operator_records: BTreeMap<Hash48, RestoreRecord>,
     pub(crate) record_log: Vec<RestoreRecord>,
-    pub(crate) record_positions: BTreeSet<(ChainId, ChainSeq, Hash32)>,
-    pub(crate) acked: BTreeMap<(ChainId, ChainSeq), (Hash32, RestoreEpoch)>,
+    pub(crate) record_positions: BTreeSet<(ChainId, ChainSeq, Hash48)>,
+    pub(crate) acked: BTreeMap<(ChainId, ChainSeq), (Hash48, RestoreEpoch)>,
     pub(crate) watermark: BTreeMap<(usize, ChainId), ChainSeq>,
     pub(crate) max_pinned_epoch: BTreeMap<(usize, ChainId), RestoreEpoch>,
     pub(crate) floor: BTreeMap<usize, RestoreEpoch>,
@@ -347,11 +347,11 @@ pub(crate) struct Ledger {
     pub(crate) restores: usize,
     pub(crate) restore_refused_exhausted: u64,
     pub(crate) restore_refused_older: u64,
-    pub(crate) resend_refusals: Vec<(Hash32, String)>,
+    pub(crate) resend_refusals: Vec<(Hash48, String)>,
     /// For an entry that stands in the leader's chain because a device sent another one again: the
     /// hash of the entry it was sent for. An entry that was sent again twice (a second restore lost
     /// the first copy) leads back to the first one.
-    pub(crate) resent_as: BTreeMap<Hash32, Hash32>,
+    pub(crate) resent_as: BTreeMap<Hash48, Hash48>,
     pub(crate) first_restore_step: Option<u32>,
     pub(crate) leader_older_seen: BTreeSet<(usize, ChainId)>,
 }
@@ -395,7 +395,7 @@ pub(crate) struct HeldBeyond {
     pub(crate) dev: usize,
     pub(crate) chain: ChainId,
     pub(crate) payload: u16,
-    pub(crate) original: Hash32,
+    pub(crate) original: Hash48,
     pub(crate) epoch: RestoreEpoch,
 }
 
@@ -485,7 +485,7 @@ fn short_chain(id: &ChainId) -> String {
 }
 
 /// A hash in a few characters, for the state dump.
-fn short_hash(hash: &Hash32) -> String {
+fn short_hash(hash: &Hash48) -> String {
     hash.as_bytes()
         .iter()
         .take(4)
@@ -1487,7 +1487,11 @@ impl World {
                 self.restart_node(0, false);
             }
             for dev in 0..self.devices.len() {
-                if self.devices.get(dev).is_some_and(|d| d.up && d.wal.is_gone()) {
+                if self
+                    .devices
+                    .get(dev)
+                    .is_some_and(|d| d.up && d.wal.is_gone())
+                {
                     self.crash_node(dev + 1);
                 }
                 if !self.devices.get(dev).is_some_and(|d| d.up) {
@@ -1609,7 +1613,9 @@ impl World {
             out.push(format!(
                 "  leader {}: head {} entries {} newest stamp +{} checkpoints {}",
                 short_chain(id),
-                lc.chain.head().map_or(String::from("-"), |h| h.seq.to_string()),
+                lc.chain
+                    .head()
+                    .map_or(String::from("-"), |h| h.seq.to_string()),
                 lc.chain.entries().len(),
                 lc.chain
                     .last_at()
@@ -1635,9 +1641,16 @@ impl World {
             for id in &dev.chain_ids {
                 let pin = match (dev.pin.head(id), dev.pin.signed_head(id)) {
                     (Some(head), Some(signed)) => {
-                        format!("{}/{} signed in epoch {}", head.seq, short_hash(&head.hash), signed.epoch)
+                        format!(
+                            "{}/{} signed in epoch {}",
+                            head.seq,
+                            short_hash(&head.hash),
+                            signed.epoch
+                        )
                     }
-                    (Some(head), None) => format!("{}/{} anchored", head.seq, short_hash(&head.hash)),
+                    (Some(head), None) => {
+                        format!("{}/{} anchored", head.seq, short_hash(&head.hash))
+                    }
                     (None, _) => String::from("-"),
                 };
                 let copy = dev.copies.get(id).map_or(String::from("-"), |c| {
@@ -1647,7 +1660,11 @@ impl World {
                         c.epoch()
                     )
                 });
-                out.push(format!("  device {} {}: pin {pin} copy {copy}", dev.idx, short_chain(id)));
+                out.push(format!(
+                    "  device {} {}: pin {pin} copy {copy}",
+                    dev.idx,
+                    short_chain(id)
+                ));
             }
         }
         for node in 0..self.node_count() {

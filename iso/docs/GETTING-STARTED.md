@@ -42,8 +42,13 @@ WebDAV stand-in (on a thread of `azctl mock-host`) on `:8797` as the off-site ta
 ./target/debug/azctl dev down --wipe               # stop and delete iso/dev/state
 ```
 
-**The block store** (the older layout, still `dev up`'s default): `./target/debug/azctl dev up --processes`
-starts three nodes as one 2+1 block; `--layout 4+2 --nodes 6` makes a 4+2 block.
+**Three servers** (what `dev up` starts without a preset): `./target/debug/azctl dev up --processes` starts three
+servers with two disks each on the cluster map. Every chunk lies as 4+2 pieces over the six disks, so one server
+may fail. `--nodes N` starts another number. Each node also answers `azlin/1` over UDP on `127.0.0.1:12611`, the
+second on `:12612`, and so on; `dev/state/dev.json` has the address and the id of its key.
+
+**The block store** (the older layout, until it is removed): `./target/debug/azctl dev up --processes --layout 2+1`
+starts three nodes as one 2+1 block.
 
 Flags worth knowing: `--vms` (one QEMU per node from `iso/out/`, `azctl build --kernels --images` first;
 `--target` picks the kernel), `--fault-proxy` (partitions and latency through `azctl proxy`),

@@ -173,7 +173,7 @@ fn the_flap_guard_lets_a_later_alert_notify_again() {
     assert_eq!(notified, 2, "the second fire is an hour after the first");
 }
 
-/// The way of one alert that the owner asked for: it fires, is silenced for an hour, comes back and tells again, is mended, and all of it is
+/// The way of one alert that the owner asked for: it fires, is silenced for an hour, comes back and tells again, is fixed, and all of it is
 /// in the history.
 #[test]
 fn an_alert_that_is_silenced_for_an_hour_comes_back_and_is_told_again() {
@@ -199,13 +199,13 @@ fn an_alert_that_is_silenced_for_an_hour_comes_back_and_is_told_again() {
 }
 
 #[test]
-fn a_silence_until_it_is_mended_ends_with_the_alert_and_the_next_one_is_told() {
+fn a_silence_until_it_is_fixed_ends_with_the_alert_and_the_next_one_is_told() {
     let rules = vec![disk_rule()];
     let k = disk("a");
     let mut store = Store::standard();
     at(&mut store, &k, 0, 90.0);
     let (mut state, _) = step(&store, &rules, &AlertState::default(), 0);
-    hush(&mut state, &rules, End::Mended, NOW);
+    hush(&mut state, &rules, End::Fixed, NOW);
     let mut told = Vec::new();
     // wrong for two hours, fine for one, wrong again
     for m in 1..200u64 {
@@ -226,7 +226,7 @@ fn a_silence_hides_what_it_was_laid_over_and_lets_a_worse_thing_through() {
     fill(&mut store, &a, Kind::Gauge, NOW, 30, |_| 90.0);
     fill(&mut store, &b, Kind::Gauge, NOW, 30, |_| 50.0);
     let (mut state, _) = step(&store, &rules, &AlertState::default(), 0);
-    hush(&mut state, &rules, End::Mended, NOW);
+    hush(&mut state, &rules, End::Fixed, NOW);
     assert!(lines(&state, &rules, NOW).is_empty());
     for m in 1..12 {
         at(&mut store, &a, m, 97.0);
@@ -238,7 +238,7 @@ fn a_silence_hides_what_it_was_laid_over_and_lets_a_worse_thing_through() {
     assert_eq!(lines(&state, &rules, NOW + 660).len(), 2);
     // the other way round: silencing the worse one does not bring up the milder one
     let mut state = state;
-    hush(&mut state, &rules, End::Mended, NOW + 660);
+    hush(&mut state, &rules, End::Fixed, NOW + 660);
     assert!(lines(&state, &rules, NOW + 660).iter().all(|line| line.first.key == b));
 }
 
@@ -249,9 +249,9 @@ fn the_silences_are_capped_in_number_and_in_time_and_one_takes_the_place_of_anot
     let about = |i: usize| About::Alert(id(i));
     let over = |i: usize| Covers::Alerts(vec![id(i)]);
     for i in 0..SILENCES_MAX {
-        silence(&mut state, about(i), over(i), End::Mended, NOW).unwrap();
+        silence(&mut state, about(i), over(i), End::Fixed, NOW).unwrap();
     }
-    assert_eq!(silence(&mut state, about(99), over(99), End::Mended, NOW).unwrap_err().key, "azworkspace-monitor-limit-silences");
+    assert_eq!(silence(&mut state, about(99), over(99), End::Fixed, NOW).unwrap_err().key, "azworkspace-monitor-limit-silences");
     silence(&mut state, about(0), over(0), End::At(u64::MAX), NOW).unwrap();
     assert_eq!(state.quiet.len(), SILENCES_MAX, "a new end for the same thing is no second silence");
     assert_eq!(state.quiet.last().unwrap().end, End::At(NOW + SILENCE_SECONDS.1));
@@ -270,7 +270,7 @@ fn who_ends_a_silence_sees_the_line_again_and_is_not_told() {
     let mut store = Store::standard();
     at(&mut store, &disk("a"), 0, 90.0);
     let (mut state, _) = step(&store, &rules, &AlertState::default(), 0);
-    hush(&mut state, &rules, End::Mended, NOW);
+    hush(&mut state, &rules, End::Fixed, NOW);
     let covers = state.quiet[0].covers.clone();
     unsilence(&mut state, &covers, NOW + 60);
     assert_eq!(lines(&state, &rules, NOW + 60).len(), 1);
@@ -279,7 +279,7 @@ fn who_ends_a_silence_sees_the_line_again_and_is_not_told() {
     assert!(events.is_empty());
 }
 
-/// A look finds things that no rule watches. They can be silenced too, and "until it is mended" ends when the look finds them no more.
+/// A look finds things that no rule watches. They can be silenced too, and "until it is fixed" ends when the look finds them no more.
 #[test]
 fn a_line_that_no_rule_watches_can_be_silenced() {
     let mut state = AlertState::default();
@@ -287,15 +287,15 @@ fn a_line_that_no_rule_watches_can_be_silenced() {
         let about = About::Check { id: id.to_string(), source: "Mail server".to_string(), words: Words::new("azworkspace-check-disk-full") };
         silence(state, about, Covers::Check(id.to_string()), end, NOW).unwrap();
     };
-    hush(&mut state, "server:a:disk", End::Mended);
+    hush(&mut state, "server:a:disk", End::Fixed);
     hush(&mut state, "server:a:tools", End::At(NOW + HOUR));
     assert!(is_check_silenced(&state, "server:a:disk", NOW + 9 * HOUR) && is_check_silenced(&state, "server:a:tools", NOW));
     assert!(!is_check_silenced(&state, "server:a:tools", NOW + HOUR) && !is_check_silenced(&state, "server:b:disk", NOW));
     let mut state = evaluate(&Store::standard(), &[], &Places::default(), &state, NOW + HOUR).0;
     assert_eq!(state.quiet.len(), 1, "the hour is over");
-    mend_checks(&mut state, &|id| id == "server:a:disk");
+    fix_checks(&mut state, &|id| id == "server:a:disk");
     assert_eq!(state.quiet.len(), 1, "it is still there");
-    mend_checks(&mut state, &|_| false);
+    fix_checks(&mut state, &|_| false);
     assert!(state.quiet.is_empty());
 }
 
@@ -322,7 +322,7 @@ fn a_server_that_does_not_answer_takes_everything_on_it_into_one_line() {
     assert_eq!((shown.len(), server.first.rule.as_str(), server.more.len()), (2, "server-down", 5));
     assert_eq!(server.covers, Covers::Server("a".to_string()));
     let (about, covers) = (About::Alert(server.first.id()), server.covers.clone());
-    silence(&mut state, about, covers, End::Mended, NOW).unwrap();
+    silence(&mut state, about, covers, End::Fixed, NOW).unwrap();
     let shown = incidents(&state, &rules, &places, NOW, Speech::PLAIN);
     assert_eq!(shown.iter().map(|line| line.first.key.label("page")).collect::<Vec<_>>(), [Some("shop.example.org")]);
     // the server is back, and a port stays closed: that is a thing of its own now
@@ -381,7 +381,7 @@ fn what_was_taken_out_takes_its_alerts_and_silences_with_it() {
         at(&mut store, &disk(server), 0, 90.0);
     }
     let (mut state, _) = step(&store, &rules, &AlertState::default(), 0);
-    hush(&mut state, &rules, End::Mended, NOW);
+    hush(&mut state, &rules, End::Fixed, NOW);
     let About::Alert(about) = &state.quiet[0].about else { panic!("it is about an alert") };
     let hushed = about.key.label("server").unwrap().to_string();
     forget(&mut state, "server", &hushed);
@@ -468,7 +468,7 @@ fn the_same_inputs_always_give_the_same_answer() {
     assert_eq!(one, two);
     // and what is saved and loaded gives the same next step
     let mut state = one.0;
-    hush(&mut state, &rules, End::Mended, NOW);
+    hush(&mut state, &rules, End::Fixed, NOW);
     let saved: AlertState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert_eq!(saved, state);
     assert_eq!(step(&store, &rules, &saved, 1).0, step(&store, &rules, &state, 1).0);
@@ -541,7 +541,7 @@ fn the_history_is_capped_and_keeps_the_newest() {
     let mut state = AlertState::default();
     let about = AlertId { rule: "r".to_string(), key: disk("a") };
     for i in 0..(HISTORY_MAX + 50) {
-        silence(&mut state, About::Alert(about.clone()), Covers::Alerts(vec![about.clone()]), End::Mended, i as u64).unwrap();
+        silence(&mut state, About::Alert(about.clone()), Covers::Alerts(vec![about.clone()]), End::Fixed, i as u64).unwrap();
     }
     assert_eq!(state.log.len(), HISTORY_MAX);
     assert_eq!(state.log.last().unwrap().t as usize, HISTORY_MAX + 49);

@@ -184,8 +184,16 @@ pub(super) fn settle(file: &PlannedFile, plan: &Plan, failed: &[(String, DriveEr
     let config = inside(&coming.folder, "config");
     let text = coming.layout.text_of(Of::folder(&coming.folder));
     match target.put_if(&config, text.as_bytes(), &Precondition::Absent) {
-        // one of ours from a copy that was stopped: `before` has looked
-        Ok(_) | Err(DriveError::Conflict { .. }) => Ok(()),
+        Ok(_) => Ok(()),
+        // Ours from a copy that was stopped has the same bytes. git would obey any other one as soon as `HEAD` is there.
+        Err(DriveError::Conflict { .. }) => {
+            let lies_here = target.get_range(&config, ByteRange::new(0, Some(text.len() as u64)))?;
+            if lies_here == text.as_bytes() {
+                Ok(())
+            } else {
+                Err(DriveError::Unsupported(incoming::Stays::LiesHere(String::from("config")).to_string()))
+            }
+        }
         Err(why) => Err(why),
     }
 }
