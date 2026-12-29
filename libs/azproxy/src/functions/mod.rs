@@ -1,6 +1,7 @@
-//! Server functions: functions of a PHP site that stay on the server and that its pages call as if they were local. `azproxy.json` names
+//! Server functions: functions of a site that stay on the server and that its pages call as if they were local. `azproxy.json` names
 //! them (`server_functions`): what each takes and gives, who may call it, which hosts it reaches and how much time and memory it has. A
-//! price, a payment, a mail with a password, a write that needs a check live there.
+//! price, a payment, a mail with a password, a write that needs a check live there. Their code is the PHP of the site, or a WebAssembly
+//! program that the site brings; nothing of this module depends on which.
 //!
 //! **The browser belongs to the visitor, so a call may hold anything.** [`Functions::call`] is the one way in, for the line of a page and for
 //! `POST /_azl/fn/NAME` ([`route`]) alike: the function is known, this visitor may call it, he calls it no more often than allowed, the

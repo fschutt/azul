@@ -171,3 +171,45 @@ fn a_server_without_a_runner_says_so_once_and_calls_get_an_answer() {
     assert_eq!(answer, Err(super::super::CallError::Away));
     assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Failed);
 }
+
+/// A site of files without `[run]` whose functions are in a program that it brings. `at` is where the package has it.
+fn with_a_program(dir: &TempDir, number: u64, at: &str) -> Site {
+    let text = format!(
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"Pay\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n\
+         [[site.web.server_functions]]\nname = \"cart.count\"\ncode = \"files/server/pay.wasm::cart_count\"\nwho = [\"anon\"]\n\
+         [[site.web.server_functions]]\nname = \"pay.begin\"\ncode = \"files/server/pay.wasm::pay_begin\"\nreach = [\"https://api.pay.test\"]\nenv = {{ PAY_KEY = \"${{secret:PAY_SECRET}}\" }}\n"
+    );
+    let keys = keyset();
+    let files: [(&str, &[u8]); 2] = [("index.html", b"<p>hello"), (at, b"\0asm\x01\0\0\0")];
+    let (bytes, _) = container_with(&keys, &text, SITE, number, &files);
+    let folder = store(dir).versions_dir().join(format!("{number}-test"));
+    crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
+    Site::load(&folder).unwrap()
+}
+
+#[test]
+fn a_site_of_files_announces_the_functions_of_its_program_each_with_its_own_variables() {
+    let dir = TempDir::new("fn-service");
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "_azl/server/functions.wasm"))));
+    let mut service = Service::default();
+    assert_eq!(look(&mut service, &store, &shared, 1000), (false, Vec::new()));
+    let told = runner.take();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let set = FunctionSet::from_json(&told[0].1.to_string()).unwrap();
+    assert_eq!(set.runtime, Runtime::OfTheSite { module: "_azl/server/functions.wasm".to_string(), called: "server/pay.wasm".to_string() });
+    // The function without `env` has none, and nothing is for all of them.
+    let env: Vec<(&str, usize)> = set.functions.iter().map(|function| (function.name.as_str(), function.env.len())).collect();
+    assert_eq!((env, set.env.len()), (vec![("cart.count", 0), ("pay.begin", 1)], 0));
+    assert_eq!(set.secrets.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["PAY_SECRET"]);
+    assert!(shared.functions().unwrap().any());
+}
+
+#[test]
+fn a_module_that_everybody_could_download_is_refused() {
+    let dir = TempDir::new("fn-service");
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "server/pay.wasm"))));
+    let mut service = Service::default();
+    let (_, lines) = look(&mut service, &store, &shared, 1000);
+    assert!(lines.len() == 1 && lines[0].contains("server/pay.wasm") && lines[0].contains("everybody can download"), "{lines:?}");
+    assert!(runner.take().iter().all(|(path, _)| path != "/v1/functions"), "nothing of it is started");
+}

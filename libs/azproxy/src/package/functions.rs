@@ -1,6 +1,9 @@
 //! The server functions of a folder that is packaged ([`crate::packager::package_folder`]): the PHP files are read, the file that loads the
 //! functions is made for the package, and for a site whose pages run in the browser the browser's half is written into `.azproxy/browser/`.
 //!
+//! The functions may be in a WebAssembly program that the site brings instead ([`variables`]). It is packaged as it is, and a variable that it
+//! asks for and that no function has in its `env` is named: a call that needs it would fail.
+//!
 //! A function that has to stay on the server and is in no entry of `server_functions` is proposed: the entry is written into `azproxy.json`
 //! with the reason under the key `proposed`, and the packaging stops there. A person reads it, corrects it and removes the key; nothing is
 //! trusted before that.
@@ -13,7 +16,7 @@ use azlin_sdt::{
     pack::FUNCTIONS_BOOT,
     sitefile,
     sitemeta::SiteMeta,
-    sitemeta_web::Runs,
+    sitemeta_web::{CodeProgram, Runs, ServerFunction, MODULE_MOST_BYTES},
 };
 
 use crate::repofolder::{Readers, RepoFolder};
@@ -23,6 +26,8 @@ use super::{
     split::{split, Problem},
     walk::OUT_DIR,
 };
+
+mod variables;
 
 /// The most PHP files of a site, the most bytes of one, and of all together.
 const MOST_FILES: usize = 50_000;
@@ -129,20 +134,29 @@ fn with_entries(text: &str, proposals: &[Proposal]) -> Result<String, Failure> {
 ///
 /// A refusal (2) that names what is wrong with the functions, or that entries were proposed and wait for a person; (74) for the disk.
 pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
-    let Some(php) = &meta.web.php else { return Ok(Halves::default()) };
-    let browser = php.runs == Runs::Browser || meta.web.pages.iter().any(|page| page.runs == Some(Runs::Browser));
-    if meta.web.functions.is_empty() && !browser {
-        return Ok(Halves::default());
+    let root = if meta.package.root == "." { folder.to_path_buf() } else { folder.join(&meta.package.root) };
+    // The ones whose code is PHP, and what is to be said about a program of the site.
+    let (functions, notes): (&[ServerFunction], Vec<String>) = match meta.web.program() {
+        None | Some(CodeProgram::Php) => (&meta.web.functions, Vec::new()),
+        Some(CodeProgram::Module(file)) => (&[], missing_variables(&root, file, &meta.web.functions)?),
+    };
+    let browser = meta.web.php.as_ref().is_some_and(|php| php.runs == Runs::Browser || meta.web.pages.iter().any(|page| page.runs == Some(Runs::Browser)));
+    if functions.is_empty() && !browser {
+        return Ok(Halves { own: Vec::new(), notes });
     }
     let waiting: Vec<&str> = meta.web.functions.iter().filter(|function| function.proposed.is_some()).map(|function| function.name.as_str()).collect();
     if !waiting.is_empty() {
         return Err(refuse(format!("{} in server_functions of {} wait for you ({}): read each entry, correct its input, output and reach, then remove its line \"proposed\", or the whole entry", waiting.len(), sitefile::FILE, waiting.join(", "))));
     }
-    let root = if meta.package.root == "." { folder.to_path_buf() } else { folder.join(&meta.package.root) };
     let files = php_files(&root)?;
     let secrets = secret_names(meta);
     if browser {
-        let proposals = propose(&files, &meta.web.functions, &secrets);
+        let proposals = propose(&files, functions, &secrets);
+        if let (false, Some(CodeProgram::Module(file))) = (proposals.is_empty(), meta.web.program()) {
+            // One program has all functions of a site, so an entry for one of PHP would be refused at the next run.
+            let list: Vec<String> = proposals.iter().take(MOST_SHOWN).map(|proposal| format!("{}: {}", proposal.name, proposal.because)).collect();
+            return Err(refuse(format!("{} functions of the PHP of this site have to stay on the server, and its server functions are in {file}: write them there and call them from the page:\n  {}", proposals.len(), list.join("\n  "))));
+        }
         if !proposals.is_empty() {
             let site = RepoFolder::open(folder)?;
             let list: Vec<String> = proposals.iter().take(MOST_SHOWN).map(|proposal| format!("{}: {}", proposal.name, proposal.because)).collect();
@@ -157,15 +171,28 @@ pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
             )));
         }
     }
-    let made = split(&files, &meta.web.functions, &secrets, browser);
+    let made = split(&files, functions, &secrets, browser);
     if !made.problems.is_empty() {
         return Err(refuse(format!("the server functions of this site cannot be packaged:\n  {}", sentence(&made.problems))));
     }
     if browser {
         write_browser(folder, &made.browser)?;
     }
-    let own = if meta.web.functions.is_empty() { Vec::new() } else { vec![(FUNCTIONS_BOOT.to_string(), made.boot.into_bytes())] };
-    Ok(Halves { own, notes: made.notes })
+    let own = if functions.is_empty() { Vec::new() } else { vec![(FUNCTIONS_BOOT.to_string(), made.boot.into_bytes())] };
+    Ok(Halves { own, notes: notes.into_iter().chain(made.notes).collect() })
+}
+
+/// A sentence for each variable that the program `file` of the site asks for and that none of its `functions` has. Nothing is said about a file that is
+/// not there or that is none that can run: the packager refuses it with its reason.
+fn missing_variables(root: &Path, file: &str, functions: &[ServerFunction]) -> Result<Vec<String>, Failure> {
+    let path = root.join(file.strip_prefix("files/").unwrap_or(file));
+    let is_small = fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file() && entry.len() <= MODULE_MOST_BYTES);
+    if !is_small {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&path).map_err(|error| io(&path, &error))?;
+    let has = |name: &str| functions.iter().any(|function| function.env.iter().any(|(own, _)| own == name));
+    Ok(variables::asked_for(&bytes).into_iter().filter(|name| !has(name)).map(|name| format!("{file} asks for the variable {name}, and no function has it in its env in {}: a call that needs it fails", sitefile::FILE)).collect())
 }
 
 /// Writes the browser's half anew. The folder is this program's own: it is made here and nothing else is in it.

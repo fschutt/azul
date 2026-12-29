@@ -114,3 +114,30 @@ fn the_half_for_the_browser_is_never_written_through_a_link() {
     assert!(is_whole() && out.join("browser/index.php").is_file());
     assert!(fs::symlink_metadata(out.join("browser")).unwrap().is_dir(), "the link gave its place to a folder");
 }
+
+/// A site of files whose functions are in a program that it brings.
+fn with_a_program(dir: &TempDir, env: &serde_json::Value, program: &[u8]) {
+    fs::create_dir_all(dir.path().join("public/server")).unwrap();
+    fs::write(dir.path().join("public/index.html"), "<p>hello").unwrap();
+    fs::write(dir.path().join("public/server/pay.wasm"), program).unwrap();
+    let file = serde_json::json!({
+        "format": 3,
+        "kind": "static",
+        "site": { "name": "Pay", "hosts": ["pay.example.test"] },
+        "package": { "root": "public" },
+        "server_functions": [{ "name": "checkout.begin", "code": "files/server/pay.wasm::checkout_begin", "who": ["anon"], "env": env }],
+    });
+    fs::write(dir.path().join("azproxy.json"), file.to_string()).unwrap();
+}
+
+#[test]
+fn the_packaging_names_a_variable_that_the_program_asks_for_and_no_function_has() {
+    let dir = TempDir::new("pkg-fn");
+    with_a_program(&dir, &serde_json::json!({ "PAY_KEY": "${secret:PAY_KEY}" }), &variables::tests::program(&["PAY_KEY", "PAY_ADDRESS"]));
+    let halves = look(&dir).unwrap();
+    assert!(halves.own.is_empty(), "the loader is for PHP");
+    let [note] = halves.notes.as_slice() else { panic!("{:?}", halves.notes) };
+    assert!(note.contains("PAY_ADDRESS") && note.contains("files/server/pay.wasm") && !note.contains("PAY_KEY"), "{note}");
+    with_a_program(&dir, &serde_json::json!({ "PAY_KEY": "${secret:PAY_KEY}", "PAY_ADDRESS": "pay@example.test" }), &variables::tests::program(&["PAY_KEY", "PAY_ADDRESS"]));
+    assert_eq!(look(&dir).unwrap().notes, Vec::<String>::new());
+}

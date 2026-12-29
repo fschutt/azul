@@ -8,13 +8,15 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use azlin_sdt::{
+    pack::FUNCTIONS_MODULE,
+    sitemeta::SiteMeta,
     sitemeta_run::{MountSource, Program},
-    sitemeta_web::{Code, ServerFunction},
+    sitemeta_web::{Code, CodeProgram, ServerFunction},
 };
 use azrun::{
     bridge::{self, Link},
     functions::{
-        set::{self, FunctionSet},
+        set::{self, FunctionSet, Runtime},
         GUEST_TREE,
     },
 };
@@ -63,15 +65,50 @@ fn functions_of(site: &Site) -> &[ServerFunction] {
     site.meta.as_ref().map_or(&[], |meta| meta.web.functions.as_slice())
 }
 
+/// The secrets that the functions of a version may see: all of `[run]` for PHP, and for a program of the site the ones that its functions name.
+fn secret_names(meta: &SiteMeta) -> Vec<String> {
+    match meta.web.program() {
+        None => Vec::new(),
+        Some(CodeProgram::Php) => meta.run.as_ref().map(|run| run.secrets.clone()).unwrap_or_default(),
+        Some(CodeProgram::Module(_)) => {
+            let mut names: Vec<String> = meta.web.functions.iter().flat_map(ServerFunction::secrets).collect();
+            names.sort();
+            names.dedup();
+            names
+        }
+    }
+}
+
+/// What runs the functions of a version, the folder in which they find its files, and the variables that all of them share.
+fn runtime_of(meta: &SiteMeta, tree: &Path) -> Result<(Runtime, String, Vec<(String, String)>), String> {
+    match meta.web.program() {
+        None => Err("this version has no server functions".to_string()),
+        Some(CodeProgram::Php) => {
+            let run = meta.run.as_ref().ok_or("the site has no run in azproxy.json, which names the PHP for its functions")?;
+            let Program::Package { sha256, .. } = &run.program else { return Err("run.runtime of azproxy.json names the PHP for the functions of the site".to_string()) };
+            if !tree.join(set::BOOT_FILE).is_file() {
+                return Err("this version was packaged without the file that loads its functions: package it again with this azproxy".to_string());
+            }
+            let guest = run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or_else(|| GUEST_TREE.to_string(), |mount| mount.guest.clone());
+            Ok((Runtime::FromTools { sha256: sha256.clone(), program: "php".to_string(), command: Vec::new() }, guest, run.env.clone()))
+        }
+        Some(CodeProgram::Module(file)) => {
+            // The packager puts it into the folder of the proxy. A package that has it only at its own path gives it to every visitor.
+            let module = FUNCTIONS_MODULE.trim_start_matches('/');
+            if !tree.join(module).is_file() {
+                return Err(format!("this version has the program of its functions, {file}, where everybody can download it, or not at all: package it again with this azproxy"));
+            }
+            let called = file.strip_prefix("files/").unwrap_or(file).to_string();
+            Ok((Runtime::OfTheSite { module: module.to_string(), called }, GUEST_TREE.to_string(), Vec::new()))
+        }
+    }
+}
+
 /// The announcement of a version.
 fn set_of(site: &Site, host: &str, live: bool, secrets: Vec<(String, String)>, relay: Option<azrun::plan::RelayLink>, reach_socket: Option<&Path>) -> Result<FunctionSet, String> {
-    let run = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).ok_or("the site has no run in azproxy.json, which names the PHP for its functions")?;
-    let Program::Package { sha256, .. } = &run.program else { return Err("run.runtime of azproxy.json names the PHP for the functions of the site".to_string()) };
+    let meta = site.meta.as_ref().ok_or("this version has no azproxy.json")?;
     let tree = site.dir().join("tree");
-    if !tree.join(set::BOOT_FILE).is_file() {
-        return Err("this version was packaged without the file that loads its functions: package it again with this azproxy".to_string());
-    }
-    let guest = run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or_else(|| GUEST_TREE.to_string(), |mount| mount.guest.clone());
+    let (runtime, guest, env) = runtime_of(meta, &tree)?;
     let functions = functions_of(site)
         .iter()
         .map(|function| set::Function {
@@ -79,12 +116,14 @@ fn set_of(site: &Site, host: &str, live: bool, secrets: Vec<(String, String)>, r
             code: match &function.code {
                 Code::Method { class, method } => set::Code::Method { class: class.clone(), method: method.clone() },
                 Code::Function(name) => set::Code::Function(name.clone()),
+                Code::Module { function, .. } => set::Code::Module(function.clone()),
             },
             hook: function.hook.is_some(),
             reach: function.reach.iter().map(|reach| (reach.host.clone(), reach.port)).collect(),
             time_ms: function.limits.time_ms,
             memory_bytes: function.limits.memory_bytes,
             output_bytes: usize::try_from(function.limits.output_bytes).unwrap_or(usize::MAX),
+            env: function.env.clone(),
         })
         .collect();
     Ok(FunctionSet {
@@ -92,10 +131,8 @@ fn set_of(site: &Site, host: &str, live: bool, secrets: Vec<(String, String)>, r
         version: site.version,
         tree,
         guest,
-        runtime: sha256.clone(),
-        program: "php".to_string(),
-        command: Vec::new(),
-        env: run.env.clone(),
+        runtime,
+        env,
         secrets,
         relay,
         reach_socket: reach_socket.map(Path::to_path_buf),
@@ -107,7 +144,7 @@ fn set_of(site: &Site, host: &str, live: bool, secrets: Vec<(String, String)>, r
 impl Service {
     /// The versions whose functions are kept now: the ones visitors are shown, and for a while the ones before.
     fn versions(&mut self, shared: &Shared, now: u64) {
-        let current: Vec<Arc<Site>> = app::shown(shared, now).into_iter().filter(|site| !functions_of(site).is_empty()).collect();
+        let current: Vec<Arc<Site>> = app::shown_with(shared, now, &|site| !functions_of(site).is_empty());
         for shown in &mut self.shown {
             let here = current.iter().any(|site| site.root == shown.site.root);
             shown.until = if here { None } else { shown.until.or(Some(now + GRACE_SECONDS)) };
@@ -210,7 +247,7 @@ impl Service {
                 bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
                 self.laid.insert(site.version, site.root);
             }
-            let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
+            let names = site.meta.as_deref().map(secret_names).unwrap_or_default();
             let secrets = app::secrets_of(store.proxy_root(), host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)).map_err(|why| why.words(host))?;
             let set = set_of(site, host, is_live, secrets, relay.clone(), self.door.as_ref().map(Door::socket))?;
             let told = (set.id(), is_live);
