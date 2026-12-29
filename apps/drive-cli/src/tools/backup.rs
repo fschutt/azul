@@ -1432,6 +1432,7 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let mut files = None;
     // What was unreadable when a folder was backed up. The backup is sound and lacks it.
     let mut missing: Vec<String> = Vec::new();
+    let mut lacks = None;
     if let Some(checked) = checked.as_ref().filter(|_| report.meta.kind == dir_backup::KIND) {
         let (opened, content) = dir_restore::verify_content(drive, checked, &secret, "backup verify")?;
         let more = content.bad_count - content.bad.len() as u64;
@@ -1442,14 +1443,15 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         report.ok = report.problems.is_empty();
         files = Some((content.files, content.bytes, opened.list.packs.len()));
         missing = opened.list.entries.iter().filter(|e| !e.error.is_empty()).map(|e| e.path.shown()).collect();
+        lacks = dir_restore::what_is_missing(opened.list.head.commands, &missing, &[]);
     }
     let proof = match &checked {
         Some(checked) if report.ok && cx.parsed.has("restore-test") => Some(proof::run(cx, drive, checked, &secret)?),
         _ => None,
     };
     if cx.settings.json {
-        let mut value = json!({ "ok": report.ok && missing.is_empty(), "command": "backup verify", "report": report });
-        if !missing.is_empty() {
+        let mut value = json!({ "ok": report.ok && lacks.is_none(), "command": "backup verify", "report": report });
+        if lacks.is_some() {
             value["code"] = json!("incomplete");
             value["missing"] = json!(missing);
         }
@@ -1482,23 +1484,12 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             }
         }
     }
-    if report.ok && missing.is_empty() {
-        return Ok(());
-    }
     if report.ok {
-        if cx.settings.json {
-            return Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, ""));
-        }
-        let more = if missing.len() > 20 { format!(" and {} more", missing.len() - 20) } else { String::new() };
-        return Err(Failure::new(
-            exit::INCOMPLETE,
-            "incomplete",
-            format!(
-                "backup verify: what is in the backup is sound. {} thing(s) could not be read when it was made and are missing from it: {}{more}",
-                missing.len(),
-                missing.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
-            ),
-        ));
+        return match lacks {
+            None => Ok(()),
+            Some(_) if cx.settings.json => Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, "")),
+            Some(lacks) => Err(Failure::new(exit::INCOMPLETE, "incomplete", format!("backup verify: what is in the backup is sound. {lacks}"))),
+        };
     }
     if !cx.settings.json {
         for problem in &report.problems {

@@ -515,8 +515,8 @@ fn whole(cx: &Ctx<'_, '_>, commands: Commands, left_out: &[String], links_missin
     }
 }
 
-/// What the restored folder lacks, in a sentence for each kind. `None` when it is whole.
-fn what_is_missing(commands: Commands, left_out: &[String], links_missing: &[String]) -> Option<String> {
+/// What a restored folder lacks, in a sentence for each kind. `None` when it is whole.
+pub(super) fn what_is_missing(commands: Commands, left_out: &[String], links_missing: &[String]) -> Option<String> {
     let without = match commands {
         Commands::Done => None,
         Commands::Refused => Some(

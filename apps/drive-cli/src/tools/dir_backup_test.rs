@@ -837,7 +837,7 @@ fn a_backup_that_lacks_files_never_takes_the_place_of_a_whole_one() {
     // A check says that the newest one lacks something.
     let out = w.run(&["backup", "verify", "www", "--restore-test"], b"");
     assert_eq!(out.code, 3, "{}", out.stderr);
-    assert!(out.stderr.contains("are missing from it: conf/secret.ini"), "{}", out.stderr);
+    assert!(out.stderr.contains("so they are missing: conf/secret.ini"), "{}", out.stderr);
     let v = w.run(&["backup", "verify", "www", "--json"], b"").json();
     assert_eq!((v["ok"].as_bool(), &v["missing"]), (Some(false), &serde_json::json!(["conf/secret.ini"])));
     let status = fs::read_to_string(w.path("state/status/www.json")).unwrap();
@@ -863,6 +863,8 @@ fn a_backup_without_its_commands_takes_the_place_of_no_other() {
     let back = restore_to(&mut w, "back", &[]);
     assert_eq!(back.code, 3, "{}", back.stderr);
     assert!(back.stderr.contains("made without its --pre and --post"), "{}", back.stderr);
+    let check = w.run(&["backup", "verify", "www"], b"");
+    assert_eq!(check.code, 3, "{}", check.stderr);
     let list = w.run(&["backup", "list", "www"], b"").out();
     assert_eq!(list.matches("made without --pre and --post").count(), 1, "{list}");
     w.clock.advance(DAY);
