@@ -39,11 +39,15 @@ use crate::{
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs,
-    own_box::{self, By},
+    own_box::{self, By, Leaves},
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
+    own_leave::Leave,
     own_limits,
     own_size::Size,
-    private, processor, runner,
+    own_sources::Whose,
+    private, processor,
+    refusal::Refusal,
+    runner,
     standing::KeptFor,
     system,
     tool_version::{self, Ours, Program},
@@ -330,8 +334,48 @@ fn is_name(name: &str) -> bool {
 /// decides no result of another. No job can name it, because a name has no `+`.
 fn place_of_member(sender: &str) -> String {
     let id = crate::cache::id_of(azul_crypto::hash::HashRole::Id, &[b"the place of a member\0", sender.as_bytes()]);
-    format!("by+{}", &id[id.len() - 24..])
+    format!("{OF_A_MEMBER}{}", &id[id.len() - 24..])
 }
+
+/// How the name of a member's place begins.
+const OF_A_MEMBER: &str = "by+";
+
+/// Whose place it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner<'a> {
+    Person,
+    /// The name that all places of this member have, one in the folder of each repository.
+    Member(&'a str),
+}
+
+fn owner_of(place: &Path) -> Owner<'_> {
+    match place.file_name().and_then(|name| name.to_str()) {
+        Some(name) if name.starts_with(OF_A_MEMBER) => Owner::Member(name),
+        Some(_) | None => Owner::Person,
+    }
+}
+
+/// What the jobs of one member for one repository left for the next one of his: what cargo fetched, and what was compiled. The folder lies beside their
+/// place and goes with it. No other job reads it, and his jobs read nothing of the person's: the first one fetches and compiles everything itself.
+#[derive(Debug)]
+pub struct Leftovers(PathBuf);
+
+impl Leftovers {
+    pub fn cargo(&self) -> PathBuf {
+        self.0.join("cargo")
+    }
+
+    pub fn cache(&self) -> PathBuf {
+        self.0.join("cache")
+    }
+}
+
+/// The folder of [`Leftovers`] beside a place. No place has such a name, because a name has no dot.
+fn leftovers_of(place: &Path) -> PathBuf {
+    place.with_extension(LEFTOVERS)
+}
+
+const LEFTOVERS: &str = "left";
 
 /// The place that the variables of a job name.
 pub fn place_of(env: &[(String, String)]) -> Result<String, String> {
@@ -505,18 +549,28 @@ impl Place {
             say(&format!("the place {} is made anew: {why}", dir.display()));
             remove_tree(dir).and_then(|()| prepare(dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         }
-        place.used(root, say);
+        // drop: a job of the person starts all the same, and the look at the disk before its box says what is missing for it
+        let _ = place.room(root, 0, say);
         Ok(place)
     }
 
-    /// Takes the place of the commands that the member `sender` sends for `repo`. No job of this machine reads it. Its files are those of the job before
-    /// until [`Place::fill`].
-    pub fn of_member(root: &Path, sender: &str, repo: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
-        Place::hold(root, repo, &place_of_member(sender), wait, stop, say)
+    /// Takes the place of the commands that the member `sender` sends for `repo`, and what they left. No job of this machine reads either. Its files are
+    /// those of the job before until [`Place::fill`].
+    pub fn of_member(root: &Path, sender: &str, repo: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<(Place, Leftovers), String> {
+        let place = Place::hold(root, repo, &place_of_member(sender), wait, stop, say)?;
+        let leftovers = Leftovers(leftovers_of(&place.dir));
+        Ok((place, leftovers))
     }
 
-    /// Moves the files of `from`, which another member sent for `repo`, into the place.
+    /// Moves the files of `from`, which another member sent for `repo`, into the place. Without room for them they stay where they are, and the error is
+    /// the reason.
     pub fn fill(&self, root: &Path, from: &Path, repo: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+        // the sender reads the log of the job, and what goes here are places of other repositories
+        self.room(root, bytes_of(from), &mut |line| eprintln!("AzCI: {line}")).map_err(String::from)?;
+        self.take_files(from, repo, say)
+    }
+
+    fn take_files(&self, from: &Path, repo: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
         let dir = &self.dir;
         let below = walked(dir).below;
         if below != Below::Open {
@@ -538,18 +592,16 @@ impl Place {
         })?;
         let kept = if kept.is_empty() { "nothing".to_string() } else { kept.join(", ") };
         say(&format!("the place {} has the files of the sender; kept from the jobs before: {kept}", dir.file_name().unwrap_or_default().display()));
-        // the sender reads the log of the job, and what goes here are places of other repositories
-        self.used(root, &mut |line| eprintln!("AzCI: {line}"));
         Ok(())
     }
 
-    /// Notes that the place was used, and removes the build folders of others when the disk has no room.
-    fn used(&self, root: &Path, say: &mut dyn FnMut(&str)) {
+    /// Notes that the place was used, and makes room for its job, which brings `more` bytes. An error: there is not enough.
+    fn room(&self, root: &Path, more: u64, say: &mut dyn FnMut(&str)) -> Result<(), Refusal> {
         // drop: without the note the place counts as used at its last note, so it goes a little earlier when the disk is full
         let _ = private::write(&used_file(&self.dir), "");
-        for line in make_room(&root.join(PLACES), &self.dir, Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))) {
-            say(&line);
-        }
+        let (said, missing) = make_room(&root.join(PLACES), &self.dir, Room::here(root).places.saturating_sub(more), Short::of(system::disk_kb(root), system::inodes(root)));
+        said.iter().for_each(|line| say(line));
+        missing.refusal()
     }
 
     /// The box `name` writes in the place from now on: whoever takes the place next looks whether it is gone.
@@ -601,7 +653,7 @@ impl Place {
 
 /// The clone of the person that a commit is taken from.
 struct Source {
-    /// The folder with its objects.
+    /// The folder with its objects, by its full path without links: the box of the job has them at the same path that the place names.
     common: PathBuf,
     /// The address of its origin.
     url: String,
@@ -617,7 +669,8 @@ impl Source {
     fn of(from: &Path, sha: &str) -> Result<Source, String> {
         let clone = git::Repository::at(from)?;
         clone.out(&["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
-        Ok(Source { url: address_of(&clone)?, common: clone.common })
+        let common = fs::canonicalize(&clone.common).map_err(|e| io_error(&clone.common, &e))?;
+        Ok(Source { url: address_of(&clone)?, common })
     }
 }
 
@@ -931,17 +984,31 @@ impl Room {
     }
 }
 
-/// The places below `places`: each with its folder, all that is in it and when it was last used, the oldest first.
+/// The places below `places`: each with its folder, all that is in it and when it was last used, the oldest first. What the jobs of a member left counts
+/// with their place, also when the place itself is gone.
 fn all_places(places: &Path) -> Vec<(std::time::SystemTime, PathBuf, Held)> {
     let folders = |at: &Path| fs::read_dir(at).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())).collect::<Vec<_>>();
     let mut found = Vec::new();
-    for dir in folders(places).iter().flat_map(|repo| folders(repo)) {
+    let place_of = |folder: PathBuf| if folder.extension().is_some_and(|end| end == LEFTOVERS) { folder.with_extension("") } else { folder };
+    for dir in folders(places).iter().flat_map(|repo| folders(repo)).map(place_of).collect::<std::collections::BTreeSet<PathBuf>>() {
         let used = fs::metadata(used_file(&dir)).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        let held = walked(&dir);
+        let held = held_by(&dir);
         found.push((used, dir, held));
     }
     found.sort_by(|one, other| (one.0, &one.1).cmp(&(other.0, &other.1)));
     found
+}
+
+/// All that is in a place, with what the jobs of its member left beside it.
+fn held_by(place: &Path) -> Held {
+    let own = walked(place);
+    match owner_of(place) {
+        Owner::Person => own,
+        Owner::Member(_) => {
+            let left = walked(&leftovers_of(place));
+            Held { bytes: own.bytes.saturating_add(left.bytes), files: own.files.saturating_add(left.files), below: own.below.max(left.below) }
+        }
+    }
 }
 
 /// The lock beside a place: whoever has it has the place.
@@ -986,23 +1053,76 @@ impl Short {
     fn less(self, held: &Held) -> Short {
         Short { bytes: self.bytes.saturating_sub(held.bytes), files: self.files.saturating_sub(held.files) }
     }
+
+    /// The same, when all places together have `sum` bytes and may have `most`.
+    fn over(self, sum: u64, most: u64) -> Short {
+        Short { bytes: self.bytes.max(sum.saturating_sub(most)), files: self.files }
+    }
+
+    fn refusal(self) -> Result<(), Refusal> {
+        if self == Short::OF_NOTHING { Ok(()) } else { Err(Refusal::NoRoom { bytes: self.bytes, files: self.files }) }
+    }
 }
 
-/// Removes places until all of them together are within `most`: of those that no job has, the one used longest ago first, and one that cannot be counted
-/// before all. A place goes whole: a job can leave its files anywhere in it. Of `own`, which the caller holds and has just put in order, the build folders go,
-/// last. The others also go while the disk is `short` of something. What it did, for the log.
-fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> Vec<String> {
-    let mut all = all_places(places);
-    let mut sum = all.iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
-    all.sort_by_key(|(used, dir, held)| (dir == own, held.below != Below::Uncounted, *used));
-    let mut said = Vec::new();
-    for (_, dir, held) in all {
-        let uncounted = held.below == Below::Uncounted;
-        if sum <= most && (short == Short::OF_NOTHING || dir == own) && !uncounted {
-            break;
+/// When a place goes to make room for a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    First,
+    Second,
+    Last,
+}
+
+/// When the place `place` goes for the job that has the place `own`; `None`: never. A job of the person takes the place that was used longest ago, whoever
+/// used it, and the build folders of its own place last. A job of another member first takes what the jobs of this member left, in the other repositories
+/// and then in its own place, and after that what other members left. The places of the person never go for it: whoever may send jobs cannot make this
+/// machine forget what the person compiled.
+fn turn_of(own: &Path, place: &Path) -> Option<Turn> {
+    match (owner_of(own), owner_of(place)) {
+        (Owner::Person, Owner::Person | Owner::Member(_)) => Some(if place == own { Turn::Last } else { Turn::First }),
+        (Owner::Member(_), Owner::Person) => None,
+        (Owner::Member(one), Owner::Member(other)) if one == other => Some(if place == own { Turn::Second } else { Turn::First }),
+        (Owner::Member(_), Owner::Member(_)) => Some(Turn::Last),
+    }
+}
+
+/// Whether the machine has room for a job of another member once everything is gone that may go for it. It is asked before a file of the job is taken, and
+/// nothing is removed yet.
+pub fn room_for_a_member(root: &Path) -> Result<(), Refusal> {
+    without_members(&root.join(PLACES), Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))).refusal()
+}
+
+fn without_members(places: &Path, most: u64, short: Short) -> Short {
+    let (mut of_the_person, mut short) = (0u64, short);
+    for (_, dir, held) in all_places(places) {
+        match owner_of(&dir) {
+            Owner::Person => of_the_person = of_the_person.saturating_add(held.bytes),
+            Owner::Member(_) => short = short.less(&held),
         }
-        let done = if dir == own {
-            marked(&dir).iter().try_for_each(|folder| remove_tree(folder)).map(|()| "the build folder of ")
+    }
+    short.over(of_the_person, most)
+}
+
+/// Removes places until all of them together are within `most` and the disk is `short` of nothing: in the order of [`turn_of`], of those with the same turn
+/// the one used longest ago first, and one that cannot be counted before all. One that a job has stays. A place goes whole, because a job can leave its files
+/// anywhere in it. Of `own`, which the caller holds, the build folders go and what the jobs of its member left; for a job of the person not because the disk is
+/// short, it would write them again. What it did, for the log, and what is missing still.
+fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> (Vec<String>, Short) {
+    let all = all_places(places);
+    let mut sum = all.iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
+    let by_the_person = owner_of(own) == Owner::Person;
+    let mut goes: Vec<_> = all.into_iter().filter_map(|(used, dir, held)| Some((turn_of(own, &dir)?, used, dir, held))).collect();
+    goes.sort_by_key(|(turn, used, _, held)| (*turn, held.below != Below::Uncounted, *used));
+    let mut said = Vec::new();
+    for (turn, _, dir, held) in goes {
+        let is_own = dir == own;
+        // the job of a member leaves such a place of another member to the next job of the person
+        let uncounted = held.below == Below::Uncounted && (by_the_person || turn != Turn::Last);
+        if sum <= most && (short == Short::OF_NOTHING || (is_own && by_the_person)) && !uncounted {
+            continue;
+        }
+        let done = if is_own {
+            let folders = marked(&dir).into_iter().chain((!by_the_person).then(|| leftovers_of(&dir)));
+            folders.map(|folder| remove_tree(&folder)).collect::<Result<(), String>>().map(|()| "what the jobs before built in ")
         } else {
             // the lock of a place that a job has stays with that job
             let Ok(Some(_held)) = crate::fsio::lock_file(&lock_file_of(&dir)) else { continue };
@@ -1010,7 +1130,7 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> Vec<Stri
             if fs::symlink_metadata(box_file(&dir)).is_ok() && crate::fsio::read_text_capped(&box_file(&dir), 4096).map_or(Left::Programs, |name| own_box::gone_from(name.trim())) == Left::Programs {
                 Err("the box of its last job does not end".to_string())
             } else {
-                remove_tree(&dir).map(|()| "")
+                remove_tree(&dir).and_then(|()| remove_tree(&leftovers_of(&dir))).map(|()| "")
             }
         };
         match done {
@@ -1024,13 +1144,16 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> Vec<Stri
                 } else {
                     "the disk has hardly room for more files".to_string()
                 };
-                (sum, short) = (sum.saturating_sub(held.bytes), short.less(&held));
-                said.push(format!("{what}{} is removed ({}): {why}", dir.display(), crate::textfmt::size(held.bytes)));
+                // the files of a place that stays are in it still
+                let stays = if is_own { held_by(&dir) } else { Held { bytes: 0, files: 0, below: Below::Open } };
+                let freed = Held { bytes: held.bytes.saturating_sub(stays.bytes), files: held.files.saturating_sub(stays.files), below: Below::Open };
+                (sum, short) = (sum.saturating_sub(freed.bytes), short.less(&freed));
+                said.push(format!("{what}{} is removed ({}): {why}", dir.display(), crate::textfmt::size(freed.bytes)));
             }
             Err(why) => said.push(format!("{} stays: {why}", dir.display())),
         }
     }
-    said
+    (said, short.over(sum, most))
 }
 
 /// The line for `azci check` on a machine where native jobs have run: what this lane may hold on the disk, and what it holds.
@@ -1278,9 +1401,9 @@ pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
 }
 
 /// Runs a step of a job in its box and says how it ended. Its process group is noted while it runs, so that a cancelled run ends it. What ended it, when
-/// that was not the step itself, stands in the log of the job.
-pub fn run_noted(job: &Job, sealed: &own_box::Sealed, step: own_box::Step, limit: Duration) -> BoxEnd {
-    let end = noted(job, |started| sealed.run(step, limit, started, &|| job.cancel_requested()));
+/// that was not the step itself, stands in the log of the job. A step whose `leave` is gone is ended like one of a cancelled job.
+pub fn run_noted(job: &Job, sealed: &own_box::Sealed, step: own_box::Step, limit: Duration, leave: &Leave) -> BoxEnd {
+    let end = leave.end(noted(job, |started| sealed.run(step, limit, started, &|| job.cancel_requested() || leave.is_gone())));
     if let Some(why) = end.stopped() {
         crate::ci_log::line(job, &why);
     }
@@ -1487,16 +1610,24 @@ fn of_the_default(clone: &Path, sha: &str) -> bool {
     git::out_in(clone, &["merge-base", "--is-ancestor", sha, &format!("refs/remotes/origin/{}", default_branch(clone))]).is_ok()
 }
 
+/// What a job leaves for the next ones: one of the default branch all that it fetched and compiled.
+fn leaves_of(is_default: bool) -> Leaves {
+    if is_default { Leaves::ForTheNext } else { Leaves::Nothing }
+}
+
 impl Own {
     /// `branch`: the run is for this one. `kept_for`: only a commit of the main branch leaves something for the next jobs. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
     #[allow(clippy::too_many_arguments)]
     pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules, kept_for: &KeptFor) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
-        let Admitted { repo, top: checkout, .. } = &let_in;
+        let Admitted { repo, top: checkout, common, .. } = &let_in;
         let line = in_its_box(repo, rules)?;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
-        let keeps = kept_for.is_main();
-        let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
+        let leaves = leaves_of(kept_for.is_main());
+        let name = place_of(&plan.job_env)? + match leaves {
+            Leaves::ForTheNext => "",
+            Leaves::Nothing => "-other",
+        };
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
         let entered = (|| -> Result<_, NotStarted> {
@@ -1508,7 +1639,9 @@ impl Own {
             }
             let limits = own_limits::Limits::here(line)?;
             note_size(&job, line.beside(limits))?;
-            let outside = own_box::Outside { by: own_box::By::Person, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+            let cache = cache_folder(&store.root).join(repo.replace('/', "--"));
+            let by = own_box::By::Person { repository: common, files: Whose::Azci, leaves, cache: &cache };
+            let outside = own_box::Outside { by, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, repo };
             place.note_box(&own_box::name_of(&job.dir))?;
             let emulation = emulation_of(plan, &place.dir)?;
             note_handlers(&job, &emulation);
@@ -1580,7 +1713,7 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
 pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &crate::door_guest::Keeper, boxes: &dyn own_box::Boxes) -> Result<(BoxEnd, Box<dyn own_box::Stands>), NotStarted> {
     let (command, machine) = (job.spec().command, processor::Machine::here());
     let emulation = match outside.by {
-        By::Person => processor::Emulation::of(std::iter::empty(), &crate::azci_json::of(outside.files)?.unwrap_or_default().emulate),
+        By::Person { .. } => processor::Emulation::of(std::iter::empty(), &crate::azci_json::of(outside.files)?.unwrap_or_default().emulate),
         By::Member { emulate, .. } => processor::Emulation::of(std::iter::empty(), emulate),
     };
     match machine.check_script(&command, outside.files, outside.below, &emulation) {
@@ -1594,7 +1727,7 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     note_handlers(job, &emulation);
     keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
     let packages = match outside.by {
-        By::Person => own_box::packages_in(std::iter::once(command.as_str())),
+        By::Person { .. } => own_box::packages_in(std::iter::once(command.as_str())),
         // a layer stays for days: the command of another member installs its packages into its box, and they go with it
         By::Member { .. } => Vec::new(),
     };
@@ -1602,7 +1735,7 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     let sealed = boxes.start(outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
     let vars = crate::environment::variables();
     let kept = match outside.by {
-        By::Person => {
+        By::Person { .. } => {
             let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), std::env::current_exe().ok().as_deref());
             if !left.is_empty() {
                 crate::ci_log::line(job, &job_run::left_out_text(&left));
@@ -1617,10 +1750,14 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
     more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
     match outside.by {
-        By::Person => {}
+        By::Person { .. } => {}
         By::Member { still, .. } => still()?,
     }
-    let end = sealed.command(job, &command, &merged(kept, &more, &[]), COMMAND_LIMIT)?;
+    let leave = match outside.by {
+        By::Person { .. } => Leave::of_the_person(),
+        By::Member { goes_on, .. } => Leave::of_a_member(goes_on),
+    };
+    let end = sealed.command(job, &command, &merged(kept, &more, &[]), COMMAND_LIMIT, &leave)?;
     if let (BoxEnd::Code(_), Some(foreign)) = (&end, machine.refused_in(&crate::stepwise::tail_of(&job.log_path()), outside.files, outside.below)) {
         crate::ci_log::line(job, &foreign.with_member(store));
     }
@@ -1645,7 +1782,9 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         let line = in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?;
         let limits = own_limits::Limits::here(line)?;
         note_size(job, line.beside(limits))?;
-        let outside = own_box::Outside { by: own_box::By::Person, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let cache = cache_folder(&store.root).join(repo.replace('/', "--"));
+        let by = own_box::By::Person { repository: common, files: Whose::Persons, leaves: leaves_of(head_of(top).is_ok_and(|head| of_the_default(common, &head))), cache: &cache };
+        let outside = own_box::Outside { by, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, repo };
         let (end, sealed) = in_a_box(store, job, &outside, &keeper, &own_box::OfThisMachine)?;
         // the next git of the person that looks into such a folder starts the programs that its settings name
         match strangers(top) {
@@ -1669,7 +1808,7 @@ fn told(job: &Job, ran: Result<BoxEnd, NotStarted>) -> native_linux::Done {
     });
     let printed = match &end {
         BoxEnd::NotStarted(why) => Printed::NotStarted(why.to_string()),
-        BoxEnd::Passed | BoxEnd::Limit(_) | BoxEnd::Code(_) | BoxEnd::NoAnswer(_) | BoxEnd::Signal(_) | BoxEnd::Cancelled => Printed::NotKnown,
+        BoxEnd::Passed | BoxEnd::Limit(_) | BoxEnd::Code(_) | BoxEnd::NoAnswer(_) | BoxEnd::Signal(_) | BoxEnd::Cancelled | BoxEnd::TakenBack(_) => Printed::NotKnown,
     };
     let done = |status, exit, signal, full| native_linux::Done { status, exit, signal, full, why: end.stopped().unwrap_or_default(), printed: printed.clone() };
     match &end {
@@ -1680,7 +1819,7 @@ fn told(job: &Job, ran: Result<BoxEnd, NotStarted>) -> native_linux::Done {
             done(Status::Failed, end.exit(), None, None)
         }
         BoxEnd::Signal(signal) => done(Status::Failed, None, Some(*signal), None),
-        BoxEnd::Cancelled => done(Status::Cancelled, None, None, None),
+        BoxEnd::Cancelled | BoxEnd::TakenBack(_) => done(Status::Cancelled, None, None, None),
     }
 }
 

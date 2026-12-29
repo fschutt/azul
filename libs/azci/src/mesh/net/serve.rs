@@ -1135,7 +1135,7 @@ impl Server {
         applied.takes_from(origin)?;
         if native_sent::is_ask(command) {
             let ask = native_sent::Ask::parse(command).map_err(Refusal::Unjudged)?;
-            return ask.admit(&applied, rights::native_of_members(&self.home)?, sender, &|repository| super::approved::find_in(&self.home, repository));
+            return ask.admit(&applied, rights::native_of_members(&self.home)?, sender, &|repository| super::approved::find_at(&self.home, &|| Ok(self.home.clone()), repository));
         }
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
@@ -1460,6 +1460,14 @@ impl Server {
         talk.say(&Said::Accepted).await.map_err(s)?;
         self.say(&format!("job from {}: {}", member.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));
         let not_begun = |why: String| Said::Failed { why, begun: Begun::No };
+        let room = {
+            let (exec, spec) = (self.exec.clone(), spec.clone());
+            saying(talk, tokio::task::spawn_blocking(move || exec.room(&spec))).await.map_err(s)?
+        };
+        if let Err(why) = room {
+            self.say(&format!("a job from {} does not start: {why}", member.name));
+            return talk.reply(&Said::NotAllowed { refusal: why.to_json(), begun: Begun::No }, &[]).await.map_err(s);
+        }
         let files = match saying(talk, self.take_files(&session.link, &job.tree, &spec)).await {
             Ok(files) => files,
             Err(why) => {
