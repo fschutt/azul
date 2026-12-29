@@ -30,6 +30,7 @@ import io
 import json
 import pathlib
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -46,23 +47,42 @@ import demo_apps  # noqa: E402
 import speech_engine  # noqa: E402  (the speech engine beside the apps that ship it)
 
 UNQUARANTINE = """#!/bin/bash
-# Double-click me - I live next to "{app}". I clear the macOS
-# download quarantine on that app, then open it.
-cd "$(dirname "$0")" || exit 1
-xattr -dr com.apple.quarantine . 2>/dev/null || true
-echo "Unquarantined {app} - opening..."
-exec open "./{app}"
+# Takes the mark "from the internet" from the app that came with this script, and opens it.
+# Every other file in this folder keeps its mark: macOS goes on asking before it opens one of them.
+set -euo pipefail
+cd "$(dirname "$0")"
+app={app}
+# the SHA-256 of each file of the app, as it was packed
+files() {{ cat <<'FILES'
+{files}
+FILES
+}}
+stop() {{ echo "$1 Unpack the download again, into an empty folder." >&2; exit 1; }}
+[ -d "$app" ] && [ ! -L "$app" ] || stop "$app is not here."
+there=$(find "$app" ! -type d | LC_ALL=C sort)
+[ "$there" = "$(files | cut -c67-)" ] || stop "$app has other files than the ones it was packed with."
+files | shasum -a 256 -c - >/dev/null 2>&1 || stop "$app is not the app that came with this script."
+xattr -dr com.apple.quarantine "$app"
+echo "Opening $app"
+exec open "$app"
 """
 
 README_MACOS = """## How to run the demos on macOS ("developer cannot be verified" error)
 
-macOS marks everything downloaded from the web as quarantined,
-so to run the demo programs, you will need to strip the com.apple.quarantine attribute first with:
+macOS marks everything downloaded from the web as quarantined. This takes the mark from the demo app,
+after it has checked that the app is the one of this download, and opens it:
 
     chmod +x ./unquarantine.sh
     ./unquarantine.sh
 
 """
+
+
+def unquarantine_script(app, sums):
+    """The script beside a macOS app. `sums`: {path in the archive: SHA-256} for every file of the app."""
+    lines = [f"{sums[path]}  ./{path}" for path in sorted(sums, key=lambda path: f"./{path}".encode())]
+    return UNQUARANTINE.format(app=shlex.quote(f"./{app}"), files="\n".join(lines))
+
 
 LIMITS = "libs/review-link/src/limits.rs"
 
@@ -127,10 +147,17 @@ def tar_desktop(app, col, src, dst, runtime=None, speech=None, azci=None):
     with open(dst, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as zipped, \
             tarfile.open(fileobj=zipped, mode="w", format=tarfile.GNU_FORMAT) as tar:
         if col.startswith("macos"):
+            bundle, sums = app["meta"].name() + ".app", {}
             with tarfile.open(packed, mode="r:gz") as made:
                 for info in made:
-                    tar.addfile(info, made.extractfile(info) if info.isreg() else None)
-            add_bytes(tar, "unquarantine.sh", UNQUARANTINE.format(app=app["meta"].name() + ".app").encode(), 0o755)
+                    path = info.name.removeprefix("./")
+                    if not (info.isreg() or info.isdir()) or not (path == bundle or path.startswith(bundle + "/")) or "\\" in path or "\n" in path:
+                        raise app_meta.MetaError(f"{packed.name}: {info.name!r} is no file of {bundle}, so unquarantine.sh could not check it")
+                    data = made.extractfile(info).read() if info.isreg() else None
+                    if data is not None:
+                        sums[path] = hashlib.sha256(data).hexdigest()
+                    tar.addfile(info, None if data is None else io.BytesIO(data))
+            add_bytes(tar, "unquarantine.sh", unquarantine_script(bundle, sums).encode(), 0o755)
             add_bytes(tar, "README-macOS.txt", README_MACOS.encode(), 0o644)
             return
         info = tar.gettarinfo(str(src), arcname=name)
