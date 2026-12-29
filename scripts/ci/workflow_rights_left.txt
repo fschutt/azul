@@ -81,7 +81,5 @@ release-reads-a-cache | .github/workflows/rust.yml | docs_pdf | the mend is writ
 release-reads-a-cache | .github/workflows/rust.yml | site_app_shots | the mend is written and waits for the owner, who alone changes these files (N814)
 release-takes-the-newest | .github/workflows/rust.yml | verify_install_windows | the mend is written and waits for the owner, who alone changes these files (N814)
 release-takes-the-newest | .github/workflows/rust9x.yml | build-rust9x-compiler | the mend is written and waits for the owner, who alone changes these files (N814)
-rights-for-all-jobs | .github/workflows/nightly.yml | - | the mend is written and waits for the owner, who alone changes these files (N814)
-rights-for-all-jobs | .github/workflows/push.yml | - | the mend is written and waits for the owner, who alone changes these files (N814)
 rights-for-all-jobs | .github/workflows/rust.yml | - | the mend is written and waits for the owner, who alone changes these files (N814)
 rights-for-all-jobs | .github/workflows/rust9x.yml | - | the mend is written and waits for the owner, who alone changes these files (N814)
