@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::{
-    azci_json::Ask,
+    azci_json::{tests::build, Ask},
     mesh::net::{
         keys::Owner,
         members::{Member, Network},
@@ -15,7 +15,7 @@ use crate::{
 static SITE: &str = "github.com/acme/site";
 
 fn approval(repository: &str, host: &str) -> Approval {
-    let text = json!({"version": 1, "network": {"allow": [host]}}).to_string();
+    let text = json!({"version": 1, "network": {"jobs": {"ci.yml": {"build": [host]}}}}).to_string();
     Approval::of(repository, "main", &"a".repeat(40), Some(&text)).unwrap()
 }
 
@@ -171,7 +171,7 @@ fn two_windows_that_save_one_after_the_other_change_only_what_each_of_them_shows
 fn a_record_that_would_be_too_large_is_not_saved_and_nothing_is_cut_off() {
     let net = net("large");
     let large = |repository: &str| {
-        let asks = (0..2500).map(|n| Ask::Allow { host: format!("host-{n}.example.com"), classical: false }).collect();
+        let asks = (0..1500).map(|n| Ask::Allow { who: build(), host: format!("host-{n}.example.com"), classical: false }).collect();
         Approval { asks, ..approval(repository, "a.example") }
     };
     let one = large(SITE);

@@ -339,10 +339,10 @@ impl Here for Bed {
         Ok(self.approved.borrow().clone())
     }
 
-    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken> {
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded<JobRules>, NotTaken> {
         let file = azci_json::of(root)?;
         let asks = self.approved.borrow().as_ref().map(|approval| approval.asks.clone()).unwrap_or_default();
-        Ok(Loaded { file: HasFile::Yes, rules: Rules::of(file.as_ref(), Met { counts: asks, waiting: BTreeSet::new() }, &Once::default()), repository: sent.repository.clone(), known: HasFile::Yes, ..Loaded::default() })
+        Ok(Loaded { file: HasFile::Yes, rules: Rules::of(file.as_ref(), Met { counts: asks, waiting: BTreeSet::new() }, &Once::default()), repository: sent.repository.clone(), known: HasFile::Yes, ..Loaded::default() }.of_job(&Who::Command))
     }
 
     fn boxes(&self) -> &dyn own_box::Boxes {
