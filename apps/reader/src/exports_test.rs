@@ -7,30 +7,6 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 #[test]
-fn a_name_stays_in_the_folder_and_keeps_its_extension() {
-    assert_eq!(file_name("Alice - Chapter I.pdf"), "Alice - Chapter I.pdf");
-    assert_eq!(file_name("alice.epub"), "alice.epub");
-    // separators and controls become underscores, a leading dot goes, the extension is kept
-    let cleaned = file_name("../../etc/passwd: the book\n.pdf");
-    assert!(!cleaned.contains('/') && !cleaned.contains('\\') && !cleaned.contains('\n'), "{cleaned}");
-    assert!(cleaned.ends_with(".pdf"), "{cleaned}");
-    assert!(!cleaned.starts_with('.'), "{cleaned}");
-}
-
-#[test]
-fn a_name_with_no_extension_or_a_strange_one_is_all_stem() {
-    assert_eq!(file_name("notes"), "notes");
-    // "a/b" after the last dot is no extension: the slash is cleaned out of the whole name
-    let cleaned = file_name("odd.a/b");
-    assert!(!cleaned.contains('/'), "{cleaned}");
-    // nothing left of a name: the stem of an empty title
-    assert_eq!(file_name(""), "book");
-    // a long extension is part of the stem, and the stem is cut at 80 characters
-    let long = file_name(&format!("{}.pdf", "x".repeat(300)));
-    assert!(long.chars().count() <= 80 + ".pdf".len(), "{}", long.chars().count());
-}
-
-#[test]
 fn only_a_phone_that_can_show_a_share_sheet_shares_the_others_ask_where_to_save() {
     assert!(by_share_sheet(true, true));
     assert!(!by_share_sheet(true, false), "a phone with no sheet has no other way: the dialog answers no");

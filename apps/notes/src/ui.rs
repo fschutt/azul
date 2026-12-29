@@ -37,6 +37,7 @@ use azul_appkit::{
     share::CopyAnswer,
     ui::{self as kit, AppSection},
 };
+use azul_storage::file_name::FileName;
 
 use crate::{
     arrive, editor, ids, jobs,
@@ -500,16 +501,6 @@ fn text_return(update: Update) -> OnTextInputReturn {
 /// The folder of the data root a phone's exports are written into.
 const EXPORTS_FOLDER: &str = "exports";
 
-/// A file name for an export of `title`.
-fn export_name(title: &str, extension: &str) -> String {
-    let base: String = title
-        .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' })
-        .collect();
-    let base = base.trim();
-    format!("{}.{extension}", if base.is_empty() { "note" } else { base })
-}
-
 /// The open note as a PDF (A4 at 96 dpi), through azul's paged pipeline;
 /// the state is let go before the render.
 pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
@@ -539,7 +530,7 @@ pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
                 look::TextSize::Medium.px_for(flora) - 1.0,
                 flora,
             ));
-        (export_name(note.display_title(), "pdf"), page)
+        (FileName::of_title(note.display_title(), "note", "pdf"), page)
     };
     let bytes = azul::pdf::Pdf::create()
         .from_dom_in_callback(*info, dom, 794.0, 1123.0)
@@ -552,16 +543,16 @@ pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
             Update::RefreshDom
         });
     }
-    export_bytes(data, info, name.as_str(), "application/pdf", bytes, "pdf")
+    export_bytes(data, info, &name, "application/pdf", bytes, "pdf")
 }
 
 /// The open note's file as it is on disk (front matter and Markdown).
 pub(crate) fn export_markdown(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
-    let mut file: Option<(String, Vec<u8>)> = None;
+    let mut file: Option<(FileName, Vec<u8>)> = None;
     let update = with_state(data, info, |s, info, _| {
         let _ = editor::sync(s, info);
         if let Some(note) = s.open_note() {
-            file = Some((export_name(note.display_title(), "md"), note.to_file().into_bytes()));
+            file = Some((FileName::of_title(note.display_title(), "note", "md"), note.to_file().into_bytes()));
         }
         Update::DoNothing
     });
@@ -574,12 +565,12 @@ pub(crate) fn export_markdown(data: &mut RefAny, info: &mut CallbackInfo) -> Upd
 /// The open note's words without any marks: the title, a blank line, then the text as the editor
 /// shows it (a checklist's boxes and a list's bullets are the text's own).
 pub(crate) fn export_text(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
-    let mut file: Option<(String, Vec<u8>)> = None;
+    let mut file: Option<(FileName, Vec<u8>)> = None;
     let update = with_state(data, info, |s, info, _| {
         let _ = editor::sync(s, info);
         if let Some(note) = s.open_note() {
             let text = note.doc.to_plain_text();
-            file = Some((export_name(note.display_title(), "txt"), text.as_str().as_bytes().to_vec()));
+            file = Some((FileName::of_title(note.display_title(), "note", "txt"), text.as_str().as_bytes().to_vec()));
         }
         Update::DoNothing
     });
@@ -594,11 +585,11 @@ pub(crate) fn export_text(data: &mut RefAny, info: &mut CallbackInfo) -> Update 
 /// written into `<data>/exports` and handed to the system's share sheet (`azul_appkit::handover`), from which the
 /// person saves it to Files, mails it or sends it on; where the platform has no sheet the status line says where
 /// the file is, and where the sheet could not be shown it says why.
-fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
+fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &FileName, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
     let len = bytes.len();
     if !azul_appkit::form::touch_platform() {
         let kind = kind.to_string();
-        azul_appkit::share::save_as(data, name, mime, bytes, move |app, _info, answer| {
+        azul_appkit::share::save_as(data, name.as_str(), mime, bytes, move |app, _info, answer| {
             if matches!(answer, CopyAnswer::Saved(_)) {
                 println!("AZNOTES_EXPORTED {kind} {len}");
             }
@@ -618,7 +609,7 @@ fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &s
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &bytes)) {
         Ok(()) => {
             println!("AZNOTES_EXPORTED {kind} {len} {}", path.display());
-            let handed = azul_appkit::handover::hand_file(info, &path, name);
+            let handed = azul_appkit::handover::hand_file(info, &path, name.as_str());
             println!("AZNOTES_SHARED {} {}", path.display(), handed.word());
             s.notice = match handed {
                 // the system's sheet is up: it says the rest
