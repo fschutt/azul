@@ -35,7 +35,7 @@ mod sys_windows;
 pub mod theirs;
 
 #[cfg(any(unix, windows))]
-pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, Over, Stopped, Time, Walk, Walked, Who};
+pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, NotWalked, Over, Stopped, Time, Walk, Walked, Who};
 #[cfg(any(unix, windows))]
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;
@@ -44,5 +44,5 @@ pub use theirs::Cleared;
 
 #[cfg(all(test, unix))]
 mod root_test;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod test_folder;

@@ -355,6 +355,8 @@ impl Foreign {
 
     /// Makes a link at `at` with this text. A file or a link of that name is replaced.
     ///
+    /// The text is not judged: it can lead out of the folder. No call here follows it, but a program that opens the path does.
+    ///
     /// # Errors
     ///
     /// [`Refused::Taken`] for a folder of that name, [`Refused::NotPossible`] where the system has no links.
@@ -413,6 +415,9 @@ impl Foreign {
 
     /// Copies one entry to the place `to` in the folder `target`: a file with its rights, a link as a link, a folder without what is in it.
     /// The folders on the way are made. For a tree, call it for each entry of a [`Walk`].
+    ///
+    /// A link keeps its text, also one that leads out of the folder. So the copy is as little trusted as the source: open it as a [`Foreign`] too,
+    /// and give its path to no program that follows links.
     ///
     /// # Errors
     ///
@@ -562,7 +567,7 @@ impl Place<'_> {
     fn into_place<T>(&self, part: &OsStr, made: Result<T, Refused>) -> Result<T, Refused> {
         let done = made.and_then(|made| self.folder.rename(part, &self.folder, self.name).map(|()| made));
         if done.is_err() {
-            // the first error is the one that the caller needs; the rest of the file has a name of its own and is in nobody's way
+            // drop: the first error is the one that the caller needs; the rest of the file has a name of its own and is in nobody's way
             let _ = self.folder.remove_file(part);
         }
         done
@@ -587,10 +592,31 @@ pub struct Walk {
     git: Git,
 }
 
+/// An entry that a walk does not go into. Its text is one line for the person, whatever the name holds:
+/// `"results/aux.txt" is left out: ...`.
+#[derive(Debug)]
+pub struct NotWalked {
+    /// The place below the folder, for a message.
+    pub at: String,
+    pub why: LeftOut,
+}
+
+impl fmt::Display for NotWalked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} is left out: ", self.at)?;
+        match &self.why {
+            LeftOut::Name(why) => why.fmt(f),
+            LeftOut::Unreadable(error) => error.fmt(f),
+            LeftOut::TooDeep => write!(f, "it lies in more than {DEEPEST} folders"),
+        }
+    }
+}
+
 /// Why an entry is not walked.
 #[derive(Debug)]
 pub enum LeftOut {
-    /// Its name is no path here: a `.git`, or a name that this system reads as something else.
+    /// Its name is no path here: a `.git`, or a name that this system reads as something else, for example `aux.txt` or `end.` on Windows.
+    /// No new file gets such a name. One that is there goes away with the folder it is in, by [`Foreign::clear`].
     Name(WhyNot),
     /// It cannot be looked at, or the folder cannot be read.
     Unreadable(io::Error),
@@ -602,27 +628,28 @@ pub enum LeftOut {
 #[derive(Debug)]
 pub enum Walked {
     Entry(Rel, Stat),
-    /// This entry is left out, and everything in it. The text is for a message.
-    LeftOut(String, LeftOut),
+    /// This entry is left out, and everything in it. Whoever copies results out shows its line.
+    LeftOut(NotWalked),
     /// There are more entries than were asked for. The walk ends here.
     TooMany,
 }
 
 impl Walk {
     fn next_step(&mut self) -> Option<Walked> {
+        let left_out = |at: String, why| Walked::LeftOut(NotWalked { at, why });
         let (walked, enters) = match self.steps.step()? {
             theirs::Step::TooMany => (Walked::TooMany, true),
-            theirs::Step::TooDeep(path) => (Walked::LeftOut(path.to_string_lossy().into_owned(), LeftOut::TooDeep), true),
-            theirs::Step::Unreadable(path, error) => (Walked::LeftOut(path.to_string_lossy().into_owned(), LeftOut::Unreadable(error)), true),
+            theirs::Step::TooDeep(path) => (left_out(path.to_string_lossy().into_owned(), LeftOut::TooDeep), true),
+            theirs::Step::Unreadable(path, error) => (left_out(path.to_string_lossy().into_owned(), LeftOut::Unreadable(error)), true),
             theirs::Step::Entry(entry) => {
                 let shown = || entry.path.to_string_lossy().into_owned();
                 match read(entry.path.as_os_str(), System::here(), self.git) {
-                    Err(no) => (Walked::LeftOut(no.path, LeftOut::Name(no.why)), false),
+                    Err(no) => (left_out(no.path, LeftOut::Name(no.why)), false),
                     Ok(at) if self.git == Git::Allowed => (Walked::Entry(at, entry.stat), true),
                     Ok(at) => match is_git_of(entry.folder, &entry.stat) {
                         Ok(false) => (Walked::Entry(at, entry.stat), true),
-                        Ok(true) => (Walked::LeftOut(shown(), LeftOut::Name(WhyNot::Git)), false),
-                        Err(refused) => (Walked::LeftOut(shown(), LeftOut::Unreadable(refused.into())), false),
+                        Ok(true) => (left_out(shown(), LeftOut::Name(WhyNot::Git)), false),
+                        Err(refused) => (left_out(shown(), LeftOut::Unreadable(refused.into())), false),
                     },
                 }
             }
