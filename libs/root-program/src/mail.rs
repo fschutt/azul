@@ -12,6 +12,9 @@ pub enum Order {
     AddMailbox { address: Address, password: NewPassword },
     /// Gives a mailbox a new password that the server makes, and ends what was signed in with the old one.
     NewPassword { address: Address, others: Others },
+    /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before. All programs that read or send
+    /// mail here sign in again.
+    NewAdministrator,
 }
 
 /// What a new password does to the other ways into the mailbox: app passwords, API keys and passkeys.
@@ -106,6 +109,7 @@ impl Order {
         match self {
             Order::AddMailbox { .. } => "mail-add-mailbox",
             Order::NewPassword { .. } => "mail-new-password",
+            Order::NewAdministrator => "mail-new-administrator",
         }
     }
 }
@@ -115,6 +119,7 @@ impl Order {
 pub enum Done {
     Added(Password),
     Renewed(Renewed),
+    NewAdministrator,
 }
 
 /// What a new password did. The password is in force in any case, also when another part could not be done.
@@ -196,6 +201,12 @@ pub enum No {
     Refused,
     /// The system gives no random bytes for a password.
     NoRandom,
+    /// The files with the password of its administrator could not be written.
+    NotWritten,
+    /// It did not start again.
+    NotStarted,
+    /// Its administrator has a new password. The key of its tokens is the old one, so a sign-in from before can be good for another hour.
+    OldTokens,
     /// The password from the order is empty, very long, or has a character in it that no keyboard types, for example the end of a line.
     NoPassword,
     /// The password could not be written down for the program that copies the mail into the drive, so no mailbox was made.

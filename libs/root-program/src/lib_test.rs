@@ -16,6 +16,7 @@ fn an_order_has_this_form_on_the_way() {
             Order::Mail(mail::Order::NewPassword { address: "anna@example.org".to_string().try_into().unwrap(), others: mail::Others::End }),
             r#"{"mail":{"new-password":{"address":"anna@example.org","others":"end"}}}"#,
         ),
+        (Order::Mail(mail::Order::NewAdministrator), r#"{"mail":"new-administrator"}"#),
     ] {
         assert_eq!(serde_json::to_string(&order).unwrap(), json);
         assert_eq!(serde_json::from_str::<Order>(json).unwrap(), order);

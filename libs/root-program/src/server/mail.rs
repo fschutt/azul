@@ -10,12 +10,14 @@
 //!   -> x:Account/set { create: { new: { name: "anna", ... } } }
 //! ```
 
+mod administrator;
 mod link;
 mod password;
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azlin_known::Read;
@@ -30,6 +32,7 @@ use zeroize::Zeroizing;
 
 pub use self::link::Posted;
 use self::link::{administration, ask_the_kernel, Link};
+use super::system::System;
 use crate::mail::{Address, Done, DriveCopy, NewPassword, No, Order, Password};
 
 /// The account that the mail server runs as.
@@ -50,6 +53,11 @@ const RANDOM: usize = 24;
 pub trait MailServer {
     /// Sends one request to its administration, signed in with `login` (`Basic ...`). `user` is the account that has to be at the other end.
     fn post(&self, user: u32, login: &str, body: &[u8]) -> Posted;
+
+    /// A moment until it is asked again, while it starts.
+    fn wait(&self) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// The one that listens on this machine.
@@ -276,14 +284,14 @@ impl<'a> Administered<'a> {
         }
     }
 
-    /// Makes or changes one account. `name` is its name in the request.
-    fn set(&self, name: &str, what: impl Serialize) -> Changed {
-        let body = match body(ADMINISTRATION, [("x:Account/set", what, "s")]) {
+    /// Makes or changes one object with a call like `x:Account/set`. `name` is its name in the request.
+    fn set(&self, call: &'static str, name: &str, what: impl Serialize) -> Changed {
+        let body = match body(ADMINISTRATION, [(call, what, "s")]) {
             Ok(body) => body,
             Err(no) => return Changed::No(no),
         };
         match self.server.post(self.user, &self.login, &body) {
-            Posted::Answer(answer) => match Answers::read(&answer).and_then(|mut answers| answers.take::<Changes>("x:Account/set", "s")) {
+            Posted::Answer(answer) => match Answers::read(&answer).and_then(|mut answers| answers.take::<Changes>(call, "s")) {
                 Ok(changes) => changes.of(name),
                 Err(_) => Changed::NotKnown,
             },
@@ -319,12 +327,16 @@ impl<'a> Administered<'a> {
     }
 }
 
+fn random<const N: usize>(rng: &mut dyn Rng) -> Result<Zeroizing<[u8; N]>, No> {
+    let mut random = Zeroizing::new([0_u8; N]);
+    rng.fill(&mut *random).map_err(|_| No::NoRandom)?;
+    Ok(random)
+}
+
 /// A new password: 48 letters and digits.
 fn made(rng: &mut dyn Rng) -> Result<SecretText, No> {
-    let mut random = Zeroizing::new([0_u8; RANDOM]);
-    rng.fill(&mut *random).map_err(|_| No::NoRandom)?;
     let mut text = String::with_capacity(2 * RANDOM);
-    for byte in random.iter() {
+    for byte in random::<RANDOM>(rng)?.iter() {
         for half in [byte >> 4, byte & 15] {
             text.push(char::from(b"0123456789abcdef"[usize::from(half)]));
         }
@@ -389,7 +401,7 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
         DriveCopy::NotWritten => return Carried::No(No::NotStored),
     }
     let user = User::User { name: address.local(), domain: &domain, credentials: Credentials { first: Credential::Password { secret: password.expose() } } };
-    match mail.set("new", Create { create: BTreeMap::from([("new", user)]) }) {
+    match mail.set("x:Account/set", "new", Create { create: BTreeMap::from([("new", user)]) }) {
         Changed::Made => Carried::Done(Done::Added(says)),
         Changed::No(why) => match place.remove(&file) {
             Ok(()) => Carried::No(why),
@@ -404,16 +416,17 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
 #[must_use]
 pub fn rights(order: &Order) -> &'static [Right] {
     match order {
-        // the file with the password belongs to the program that reads it
-        Order::AddMailbox { .. } | Order::NewPassword { .. } => &[Right::Files],
+        // a file with a password belongs to the program that reads it, or to its group
+        Order::AddMailbox { .. } | Order::NewPassword { .. } | Order::NewAdministrator => &[Right::Files],
     }
 }
 
 /// Carries the order out.
-pub fn carry_out(order: Order, server: &dyn MailServer, place: &Place, rng: &mut dyn Rng) -> Carried<Done, No> {
+pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, place: &Place, rng: &mut dyn Rng) -> Carried<Done, No> {
     match order {
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
+        Order::NewAdministrator => administrator::renew(server, system, place, rng),
     }
 }
 

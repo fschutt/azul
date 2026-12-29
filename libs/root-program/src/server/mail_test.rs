@@ -17,6 +17,8 @@ use crate::{server::bed::Bed, No as RootNo, Order as RootOrder};
 const MAIL: u32 = 998;
 const ANNA: &str = "/etc/azlin/mailboxes/anna@example.org.secret";
 const ENV: &str = "STALWART_URL=http://127.0.0.1:8080\nSTALWART_USER=admin\nSTALWART_PASSWORD=0123456789abcdef0123456789abcdef\n";
+/// The password in it.
+pub(super) const PASSWORD: &str = "0123456789abcdef0123456789abcdef";
 
 /// How the mail server takes a new mailbox.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,10 +91,10 @@ pub(super) fn with(bed: &Bed, server: Box<dyn MailServer>) {
     accounts(bed, true);
 }
 
-/// The files of a test belong to the one who runs it, so the program that copies the mail has that number here.
+/// The files of a test belong to the one who runs it, so the program that copies the mail has that number here, and the mail server that group.
 fn accounts(bed: &Bed, with_copy: bool) {
     let own = fs::metadata(bed.owned.bed.at("/etc")).unwrap();
-    let mut text = format!("root:x:0:0:root:/root:/bin/bash\n{MAIL_USER}:x:{MAIL}:{MAIL}::/var/lib/stalwart:/usr/sbin/nologin\n");
+    let mut text = format!("root:x:0:0:root:/root:/bin/bash\n{MAIL_USER}:x:{MAIL}:{}::/var/lib/stalwart:/usr/sbin/nologin\n", own.gid());
     if with_copy {
         text.push_str(&format!("{COPY_USER}:x:{}:{}::/:/usr/sbin/nologin\n", kernel::user(), own.gid()));
     }

@@ -16,6 +16,7 @@ azlin-orders = { path = "../orders" }
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
+azlin-crypto = { path = "../crypto" }
 azlin-known = { path = "../known" }
 azlin-run-program = { path = "../run-program" }
 base64 = "0.22"

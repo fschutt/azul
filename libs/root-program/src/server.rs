@@ -263,7 +263,7 @@ impl Work for Root {
                 Err(no @ (UpdatesNo::OtherSystem | UpdatesNo::NotWritten)) => Carried::No(no.into()),
                 Err(no @ (UpdatesNo::NotInstalled | UpdatesNo::NotOn)) => Carried::Stopped { why: no.into(), left: Left::Changed },
             },
-            Order::Mail(order) => match mail::carry_out(order, &*self.mail, desk.place(), &mut OsRng) {
+            Order::Mail(order) => match mail::carry_out(order, &*self.mail, &*self.system, desk.place(), &mut OsRng) {
                 Carried::Done(done) => Carried::Done(Done::Mail(done)),
                 Carried::No(no) => Carried::No(No::Mail(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },

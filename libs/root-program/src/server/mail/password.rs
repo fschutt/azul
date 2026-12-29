@@ -180,7 +180,7 @@ pub(super) fn renew(server: &dyn MailServer, place: &Place, address: &Address, o
     let id = mailbox.id.as_str();
     // This number is only for the person to read. Whether a program is still signed in is asked again after the change.
     let had = mail.programs(id).map_or(0, |programs| programs.len());
-    match mail.set(id, Update { update: BTreeMap::from([(id, mailbox.with(password.expose(), others))]) }) {
+    match mail.set("x:Account/set", id, Update { update: BTreeMap::from([(id, mailbox.with(password.expose(), others))]) }) {
         Changed::Made => {}
         Changed::No(no) => return Carried::No(no),
         Changed::NotKnown => return Carried::NotSeen,
