@@ -1101,8 +1101,10 @@ pub struct RepackReport {
     pub packs_written: usize,
     /// File versions moved (a copy named twice counts once).
     pub files_moved: usize,
-    /// Versions whose record did not check out: left where they are.
+    /// Versions whose record or whose pack did not check out: left where they are.
     pub files_damaged: usize,
+    /// The first of their paths, at most [`ReencryptState::NAMED_DAMAGED`](crate::rotation::ReencryptState::NAMED_DAMAGED).
+    pub damaged_paths: Vec<String>,
     /// Packs none of whose files the index names any more (retired without a read).
     pub packs_emptied: usize,
     /// The bucket bytes of the packs read.
@@ -1110,6 +1112,25 @@ pub struct RepackReport {
     /// The bucket bytes of the packs written.
     pub bytes_after: u64,
 }
+
+impl RepackReport {
+    fn damaged(&mut self, path: &str) {
+        self.files_damaged += 1;
+        if self.damaged_paths.len() < crate::rotation::ReencryptState::NAMED_DAMAGED {
+            self.damaged_paths.push(path.to_string());
+        }
+    }
+}
+
+/// The content of a pack.
+enum PackBody {
+    Open(Zeroizing<Vec<u8>>),
+    /// It is not there, or no entry that names it opens it.
+    Damaged,
+}
+
+/// How many of the entries that name a pack are asked for its key. All of them hold the same one, unless somebody wrote a wrong entry.
+const PACK_KEYS_TRIED: usize = 16;
 
 /// What the index names of the drive's packs ([`EncryptedDrive::pack_summary`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1763,12 +1784,50 @@ impl<D: Drive> EncryptedDrive<D> {
         Ok(report)
     }
 
+    /// The content of a pack. An entry with a wrong key or a wrong size does not hide it: the next entry is asked. So one bad entry, written on purpose,
+    /// does not keep the files of the others under the old key of the drive (S0455).
+    ///
+    /// # Errors
+    ///
+    /// The bucket did not answer.
+    fn open_pack(&self, pack_use: &PackUse) -> Result<PackBody, DriveError> {
+        let id = pack_use.pack.id;
+        let bytes = match PACKED_LIMIT.read_from(&self.inner, &id.bucket_key()) {
+            Ok(bytes) => bytes,
+            Err(DriveError::NotFound { .. } | DriveError::Corrupt { .. }) => return Ok(PackBody::Damaged),
+            Err(e) => return Err(e),
+        };
+        let mut tried = Vec::new();
+        let entries = pack_use.versions.values().flat_map(|(_, paths)| paths.iter().map(|(_, entry)| entry));
+        for object in entries.filter_map(|entry| entry.object.as_ref()) {
+            let Some(packed) = &object.packed else {
+                continue;
+            };
+            let way = (&object.wrapped_key, packed.pack.plaintext_size);
+            if tried.contains(&way) {
+                continue;
+            }
+            if tried.len() == PACK_KEYS_TRIED {
+                break;
+            }
+            tried.push(way);
+            let body = self
+                .unwrap_file_key(way.0, &id)
+                .and_then(|key| azl1::decrypt_expecting(&bytes, &id, &key, Some(way.1)));
+            if let Ok(body) = body {
+                return Ok(PackBody::Open(Zeroizing::new(body)));
+            }
+        }
+        Ok(PackBody::Damaged)
+    }
+
     fn repack_selected(&self, selected: Vec<PackUse>, now: u64) -> Result<RepackReport, DriveError> {
         let mut report = RepackReport::default();
         if selected.is_empty() {
             return Ok(report);
         }
         let old: HashSet<ObjectId> = selected.iter().map(|u| u.pack.id).collect();
+        let mut left: HashSet<ObjectId> = HashSet::new();
         let mut pending: Vec<Member> = Vec::new();
         let mut pending_bytes = 0u64;
         let flush = |pending: Vec<Member>, report: &mut RepackReport| -> Result<(), DriveError> {
@@ -1792,25 +1851,16 @@ impl<D: Drive> EncryptedDrive<D> {
         };
         for pack_use in &selected {
             let pack = &pack_use.pack;
-            let Some((_, (_, paths))) = pack_use.versions.iter().next() else {
-                continue;
+            let body = match self.open_pack(pack_use)? {
+                PackBody::Open(body) => body,
+                PackBody::Damaged => {
+                    left.insert(pack.id);
+                    for (_, paths) in pack_use.versions.values() {
+                        report.damaged(paths.first().map_or("", |(path, _)| path.as_str()));
+                    }
+                    continue;
+                }
             };
-            let Some((first_path, first_entry)) = paths.first() else {
-                continue;
-            };
-            let Some(wrapped) = first_entry.object.as_ref().map(|o| o.wrapped_key.clone()) else {
-                continue;
-            };
-            let file_key = self
-                .unwrap_file_key(&wrapped, &pack.id)
-                .map_err(|e| e.for_key(first_path))?;
-            let bytes = PACKED_LIMIT
-                .read_from(&self.inner, &pack.id.bucket_key())
-                .map_err(|e| read_error(ReadError::Drive(e), first_path))?;
-            let body = Zeroizing::new(
-                azl1::decrypt_expecting(&bytes, &pack.id, &file_key, Some(pack.plaintext_size))
-                    .map_err(|e| e.for_key(first_path))?,
-            );
             report.packs_read += 1;
             report.bytes_before += pack.object_len;
             for (version, (at, paths)) in &pack_use.versions {
@@ -1822,12 +1872,12 @@ impl<D: Drive> EncryptedDrive<D> {
                 };
                 let end = at.offset.checked_add(at.length).filter(|end| *end <= body.len() as u64);
                 let Some(end) = end else {
-                    report.files_damaged += 1;
+                    report.damaged(path);
                     continue;
                 };
                 let record = &body[at.offset as usize..end as usize];
                 if decode_record(record, entry.size, &object.blake3, path).is_err() {
-                    report.files_damaged += 1;
+                    report.damaged(path);
                     continue;
                 }
                 let targets = paths
@@ -1856,7 +1906,7 @@ impl<D: Drive> EncryptedDrive<D> {
             }
         }
         flush(pending, &mut report)?;
-        let retired: Vec<ObjectId> = old.into_iter().collect();
+        let retired: Vec<ObjectId> = old.into_iter().filter(|id| !left.contains(id)).collect();
         self.packs.journal.retire(&retired, now)?;
         Ok(report)
     }
