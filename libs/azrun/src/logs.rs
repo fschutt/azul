@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::limits::Limits;
+use crate::{limits::Limits, refusals::Refusals};
 
 /// The secrets shorter than this are not looked for in a line (a short word would cut up every line).
 pub(crate) const MIN_SECRET_BYTES: usize = 6;
@@ -70,6 +70,8 @@ pub struct Logs {
     file_bytes: u64,
     files: usize,
     inner: Mutex<Inner>,
+    /// What the kernel refused the engines of the site.
+    pub refusals: Refusals,
 }
 
 impl Logs {
@@ -85,7 +87,7 @@ impl Logs {
                 }
             }
         }
-        Arc::new(Logs { dir, ring_lines: limits.log_ring_lines, line_bytes: limits.log_line_bytes, file_bytes: limits.log_file_bytes, files: limits.log_files.max(1), inner: Mutex::new(inner) })
+        Arc::new(Logs { dir, ring_lines: limits.log_ring_lines, line_bytes: limits.log_line_bytes, file_bytes: limits.log_file_bytes, files: limits.log_files.max(1), inner: Mutex::new(inner), refusals: Refusals::default() })
     }
 
     /// Writes one line: `TIME KIND TEXT`. A line over the cap is cut and says so; a newline in the text ends it.

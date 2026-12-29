@@ -1,7 +1,7 @@
 use super::*;
 
 fn door(host: &str, port: u16) -> Door {
-    Door { host: host.to_string(), port, socket: "/nowhere".into(), hello: None }
+    Door { host: host.to_string(), port }
 }
 
 #[test]
@@ -15,7 +15,7 @@ fn a_door_has_an_address_of_its_own_and_two_ports_of_one_host_share_it() {
 fn a_name_that_is_no_door_has_no_address_and_an_address_that_is_none_no_way() {
     let tasks = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     tasks.block_on(async {
-        let doors = Doors::new(tokio::runtime::Handle::current());
+        let doors = Doors::new(tokio::runtime::Handle::current(), UnixStream::pair().unwrap().0);
         doors.add([door("api.stripe.com", 443)]);
         assert_eq!(doors.resolve("API.stripe.com.", None, None).await.unwrap(), ["192.0.2.1".parse::<IpAddr>().unwrap()]);
         for name in ["evil.example", "stripe.com", "localhost", "169.254.169.254", ""] {

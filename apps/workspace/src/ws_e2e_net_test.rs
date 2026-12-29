@@ -32,7 +32,7 @@ fn no_scene_name_is_there_twice() {
 
 #[test]
 fn the_scenes_of_the_pages_are_on_the_pages_section_with_the_company_site_open() {
-    for name in ["net-pages", "net-page-detail", "net-sheet-deploy", "net-sheet-folder-pages", "net-sheet-folder-new", "net-sheet-folder-wordpress", "net-sheet-rollout", "net-sheet-rollback", "net-sheet-preview", "net-sheet-preview-links", "net-networks", "net-sheet-network-new", "net-sheet-network-add"] {
+    for name in ["net-pages", "net-page-detail", "net-sheet-deploy", "net-sheet-folder-pages", "net-sheet-folder-new", "net-sheet-folder-wordpress", "net-sheet-rollout", "net-sheet-rollback", "net-sheet-preview", "net-sheet-preview-links"] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(state(&ws)["section"], "pages", "{name}");
@@ -76,7 +76,8 @@ fn the_networks_scenes_show_the_tab_of_the_networks() {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(ws.view(), View::Networks, "{name}");
-        assert_eq!(state(&ws)["view"], "networks");
+        assert_eq!((&state(&ws)["section"], &state(&ws)["view"]), (&"servers".into(), &"networks".into()), "{name}");
+        assert_eq!(state(&ws)["networks"], 3, "{name}: two networks of pages and the mesh");
     }
 }
 

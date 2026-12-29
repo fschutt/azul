@@ -3676,8 +3676,9 @@ pub struct BorderInfo {
 /// border-top-width: medium` drew nothing at all (WPT
 /// border-top-width-medium).
 ///
-/// An SVG shape is left as declared: its border slots carry `stroke` and
-/// `stroke-width`, which have no style (see `svg_stroke_for`).
+/// SVG shapes store `stroke` and `stroke-width` in the border color and border width. They are
+/// returned as declared, because a stroke has no border style that could change them (see
+/// `svg_stroke_for`). Only `stroke: currentcolor` is replaced by the text color of the shape.
 #[must_use]
 pub fn get_border_info(
     styled_dom: &StyledDom,
@@ -3698,10 +3699,19 @@ pub fn get_border_info(
 
     let mut info = declared_border_info(styled_dom, node_id, node_state);
     let node_data = &styled_dom.node_data.as_container()[node_id];
+    let cache = &styled_dom.css_property_cache.ptr;
     if node_data.get_svg_data().is_some() {
+        // The CSS parser stores `stroke: currentcolor` as `Initial`, because `currentcolor` is the
+        // initial value of a border color. Replace it with the text color here. For a shape without
+        // a `stroke`, `declared` is `None`, and the shape is drawn without an outline.
+        let declared = cache.get_border_top_color(node_data, &node_id, node_state);
+        if matches!(declared, Some(CssPropertyValue::Initial)) {
+            info.colors.top = Some(CssPropertyValue::Exact(StyleBorderTopColor {
+                inner: get_used_text_color(styled_dom, node_id, node_state),
+            }));
+        }
         return info;
     }
-    let cache = &styled_dom.css_property_cache.ptr;
     let mut current_color: Option<ColorU> = None;
 
     macro_rules! used_side {

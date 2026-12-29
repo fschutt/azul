@@ -531,6 +531,9 @@ impl LayoutWindow {
     /// The caret's text block, when it lies inside `scope`: its ELEMENT owns
     /// the runs the caret's cluster ids index, so typing, Backspace/Delete,
     /// paste and the undo snapshots all splice that element's content.
+    /// An inline `scope` belongs to the text of the block around it: in
+    /// `<p>Name: <span contenteditable>Bob</span></p>`, the caret after `Bob`
+    /// is a position in the text of the `<p>`, so the `<p>` is returned.
     /// Otherwise `scope` itself (a flat editable is its own block).
     ///
     /// `None` - no edit - for a caret in an ANONYMOUS block inside `scope`:
@@ -549,12 +552,29 @@ impl LayoutWindow {
         let scope_node = scope.node.into_crate_internal()?;
         let in_scope = caret.filter(|block| {
             block.dom() == scope.dom
-                && self.node_is_self_or_descendant(scope.dom, block.first_node(), scope_node)
+                && (self.node_is_self_or_descendant(scope.dom, block.first_node(), scope_node)
+                    || self.is_part_of_a_line_of(scope, *block))
         });
         match in_scope {
             Some(block) => block.element(),
             None => Some(scope_node),
         }
+    }
+
+    /// Whether `scope` is an inline element inside `block`, like the `<span contenteditable>` in
+    /// `<p>Name: <span contenteditable>Bob</span></p>`. If `scope` is a text node, the editable element
+    /// around it is checked instead.
+    fn is_part_of_a_line_of(&self, scope: DomNodeId, block: TextBlock) -> bool {
+        let is_a_text = scope.node.into_crate_internal().is_some_and(|node| {
+            self.layout_results
+                .get(&scope.dom)
+                .and_then(|result| result.styled_dom.node_data.as_ref().get(node.index()))
+                .is_some_and(|data| matches!(data.get_node_type(), azul_core::dom::NodeType::Text(_)))
+        });
+        let inline = if is_a_text { self.find_contenteditable_host(scope).map(EditHost::dom_node) } else { Some(scope) };
+        inline.is_some_and(|inline| {
+            inline.node.into_crate_internal() != block.element() && self.text_block_of(inline) == Some(block)
+        })
     }
 
     /// THE resolver: the text block that holds `node`'s text.

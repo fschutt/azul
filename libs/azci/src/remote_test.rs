@@ -18,12 +18,12 @@ fn job_in(name: &str) -> Held<Job> {
 
 #[test]
 fn a_record_keeps_its_words_on_one_line_each() {
-    let record = Record { node: "box".to_string(), job: Some("abc-defg-hij".to_string()), out: Some("dist/out dir".to_string()), note: "box does not answer\nand more".to_string(), late: Some(Late::Stopped { at_ms: 7 }) };
+    let record = Record { node: "box".to_string(), next: Some("other".to_string()), job: Some("abc-defg-hij".to_string()), log_from: 71, out: Some("dist/out dir".to_string()), note: "box does not answer\nand more".to_string(), late: Some(Late::Stopped { at_ms: 7 }) };
     let text = record.to_text();
-    assert_eq!(text.lines().count(), 5, "{text}");
+    assert_eq!(text.lines().count(), 7, "{text}");
     let back = Record::parse(&text).unwrap();
-    assert_eq!((back.node.as_str(), back.job.as_deref(), back.out.as_deref()), ("box", Some("abc-defg-hij"), Some("dist/out dir")));
-    assert_eq!((back.note.as_str(), back.late), ("box does not answer and more", record.late));
+    assert_eq!((back.node.as_str(), back.next.as_deref(), back.job.as_deref(), back.out.as_deref()), ("box", Some("other"), Some("abc-defg-hij"), Some("dist/out dir")));
+    assert_eq!((back.note.as_str(), back.late, back.log_from), ("box does not answer and more", record.late, 71));
     // a job that was not started on the box has no code, and the record needs no other word
     let bare = Record::parse("node=box\n").unwrap();
     assert_eq!((bare.job, bare.out, bare.note.as_str()), (None, None, ""));
@@ -82,12 +82,12 @@ fn a_job_for_a_member_is_a_copy_of_the_checkout_with_its_list_and_its_record() {
     let kept = scratch("prepare");
     let store = Store { root: kept.to_path_buf() };
     let out = scratch("prepare-out");
-    let job = prepare(&store, "box", &Spec { command: "make".to_string(), ..Spec::default() }, Some(&out), &checkout).unwrap();
+    let job = prepare(&store, Goes { node: "box", next: Some("other") }, &Spec { command: "make".to_string(), ..Spec::default() }, Some(&out), &checkout).unwrap();
     assert_eq!(fs::read_to_string(job.work().join("src/b.txt")).unwrap(), "two");
     assert!(!job.work().join("untracked.txt").exists(), "the files git knows, as for any job");
     assert_eq!(sent(&job), vec!["a.txt".to_string(), "src/b.txt".to_string()]);
     let record = read(&job).unwrap();
-    assert_eq!((record.node.as_str(), record.job, record.out), ("box", None, Some(out.display().to_string())));
+    assert_eq!((record.node.as_str(), record.next.as_deref(), record.job, record.out), ("box", Some("other"), None, Some(out.display().to_string())));
     assert_eq!(job.state().status, Status::Preparing);
 }
 

@@ -94,7 +94,7 @@ impl Renderer {
     }
 
     /// Looks until `stop` is set.
-    pub fn run(mut self, stop: &AtomicBool) {
+    pub fn run(&mut self, stop: &AtomicBool) {
         while !stop.load(Ordering::SeqCst) {
             self.look();
             thread::sleep(STEP);

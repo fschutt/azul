@@ -1,7 +1,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{args, help, home::ProxyRecord};
+use crate::{args, help, home::ProxyRecord, outcome};
 
 fn home_with(names: &[&str]) -> (TempDir, Home) {
     let dir = TempDir::new("azproxy-networks");

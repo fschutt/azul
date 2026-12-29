@@ -1,5 +1,5 @@
 # The system calls that a program in the box of a native job may make: name, number on x86-64, number on ARM64. What is not here does not exist there (ENOSYS).
-# Taken from the list of podman 4.9.3 (Apache-2.0) without what the box has no use for: own_filter_test.rs names it.
+# Taken from the list of podman 4.9.3 (Apache-2.0) without what the box has no use for: `closed` names some of that, so that a refusal has a name.
 [open]
 accept 43 202
 accept4 288 242
@@ -156,7 +156,6 @@ pkey_free 331 290
 pkey_mprotect 329 288
 poll 7 -
 ppoll 271 73
-prctl 157 167
 pread64 17 67
 preadv 295 69
 preadv2 327 286
@@ -269,16 +268,18 @@ wait4 61 260
 waitid 247 95
 write 1 64
 writev 20 66
-# They look at their arguments: own_filter.rs.
+# Open for some arguments only; which ones is written in lib.rs (`asked`). Example: socket opens a local or an internet socket, and no raw one.
 [asked]
+prctl 157 167
 clone 56 220
 socket 41 198
 socketpair 53 199
 fallocate 285 47
 personality 135 92
 ioctl 16 29
-# They say yes and do nothing: the box has one user.
-[nothing]
+# Answered with "done" (0) without being carried out: chown answers 0 and leaves the owner as it is. The box has one user, and tools such as tar stop
+# when chown fails.
+[pretend]
 chown 92 -
 fchown 93 55
 fchownat 260 54
@@ -294,3 +295,59 @@ setresgid 119 149
 setresuid 117 147
 setreuid 113 145
 setuid 105 146
+[closed]
+unshare 272 97
+setns 308 268
+mount 165 40
+umount2 166 39
+pivot_root 155 41
+chroot 161 51
+fsopen 430 430
+fsconfig 431 431
+fsmount 432 432
+fspick 433 433
+open_tree 428 428
+move_mount 429 429
+mount_setattr 442 442
+clone3 435 435
+keyctl 250 219
+add_key 248 217
+request_key 249 218
+bpf 321 280
+perf_event_open 298 241
+userfaultfd 323 282
+open_by_handle_at 304 265
+name_to_handle_at 303 264
+io_uring_setup 425 425
+io_uring_enter 426 426
+io_uring_register 427 427
+init_module 175 105
+finit_module 313 273
+delete_module 176 106
+kexec_load 246 104
+kexec_file_load 320 294
+reboot 169 142
+swapon 167 224
+swapoff 168 225
+settimeofday 164 170
+clock_settime 227 112
+acct 163 89
+syslog 103 116
+sethostname 170 161
+setdomainname 171 162
+pidfd_getfd 438 438
+kcmp 312 272
+process_madvise 440 440
+mbind 237 235
+set_mempolicy 238 237
+get_mempolicy 239 236
+move_pages 279 239
+migrate_pages 256 238
+fanotify_init 300 262
+quotactl 179 60
+quotactl_fd 443 443
+iopl 172 -
+ioperm 173 -
+modify_ldt 154 -
+vhangup 153 58
+vmsplice 278 75

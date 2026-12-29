@@ -27,7 +27,7 @@ use azworkspace_core::{
     connect::{cert_args, deploy_args, trial_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, NO_PAIR, OWN_PAIR},
     secret_stores::Zeroizing,
     page_file::PushStep,
-    ssh::{HostKey, Output, SshTransport, Target},
+    ssh::{HostKey, KeyKind, Output, SshTransport, Target},
     stalwart_plan::Secret,
     words::{redact, Outcome, Words},
 };
@@ -235,6 +235,14 @@ impl WatchedSsh {
 impl SshTransport for WatchedSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
         self.inner.scan_host_key(host, port)
+    }
+
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        self.inner.scan_host_keys(host, port)
+    }
+
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
+        self.inner.scan_host_keys_of(host, port, kinds)
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {

@@ -53,7 +53,7 @@ fn chip_css(look: &TooltipLook, screen: LogicalSize) -> String {
     let (pad_x, pad_y) = ((look.padding_x - rule).max(0.0), (look.padding_y - rule).max(0.0));
     let widest = tooltip_text_width(screen.width, look.padding_x) + look.padding_x + look.padding_x;
     let mut css = format!(
-        "display: inline-block; box-sizing: border-box; max-width: {widest}px; padding: {pad_y}px {pad_x}px; \
+        "display: inline-block; vertical-align: top; box-sizing: border-box; max-width: {widest}px; padding: {pad_y}px {pad_x}px; \
          border-radius: {}px; background: {}; color: {}; font-size: {}px; font-family: system:ui; \
          white-space: pre-line; overflow-wrap: anywhere;",
         look.radius,

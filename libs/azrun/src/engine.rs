@@ -37,9 +37,18 @@ use crate::{
 pub enum Engine {
     /// Wasmer: `program` is the engine, `tools` the folder with the packages of the tools store (one file for each digest of
     /// `[run].runtime`, named by the hexadecimal digits), `compiler` is `cranelift`, `llvm` or `singlepass`.
-    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf },
+    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf, landlock: Landlock },
     /// A program of this machine, without a sandbox.
     Direct,
+}
+
+/// What the owner of the machine says about a kernel without Landlock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landlock {
+    /// No app starts there.
+    Needed,
+    /// Apps start all the same (`azrun serve --without-landlock`): every website of the machine is his own.
+    GoWithout,
 }
 
 /// A process to start.
@@ -73,11 +82,29 @@ pub static URL_NAME: &str = "DATABASE_URL";
 /// Whether the engine of this machine is built without the N-API (`napi-v8`): it is for ARM on Linux.
 const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
-/// Whether code outside of the sandbox of the engine may run on a kernel that keeps an app like this.
-fn may_leave_the_sandbox(kept: Kept) -> Result<(), String> {
+/// What the kernel keeps the apps of this engine to.
+pub(crate) fn kept(engine: &Engine) -> Kept {
+    match engine {
+        Engine::Direct => Kept::NotAsked,
+        Engine::Wasmer { landlock, .. } => match (Kept::of_landlock(crate::sys::landlock_version()), landlock) {
+            (Kept::EngineOnly, Landlock::GoWithout) => Kept::EngineAgreed,
+            (kept, Landlock::Needed | Landlock::GoWithout) => kept,
+        },
+    }
+}
+
+/// Whether an app may start where the kernel keeps it like this. The engine alone does not keep an app to its files: a package of the guest can name a
+/// folder of the machine, with the secrets of the other sites in it.
+///
+/// # Errors
+///
+/// What the server needs.
+pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
-        Kept::NotAsked | Kept::Files | Kept::FilesAndPorts => Ok(()),
-        Kept::EngineOnly => Err("the tool node runs only where the kernel keeps an app in its folders (Landlock, Linux 5.13 or newer): take the tool node-quickjs on this server".to_string()),
+        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts => Ok(()),
+        // Another system than Linux has no such walls: there a person tries a site of his own.
+        Kept::EngineOnly if !cfg!(target_os = "linux") => Ok(()),
+        Kept::EngineOnly => Err("no app starts on this server: it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on. On a machine whose websites are all your own: azrun serve --without-landlock".into()),
     }
 }
 
@@ -110,13 +137,7 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
     match needs {
         Needs::Nothing => {}
         Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
-        Needs::Napi => {
-            // Another system than Linux has no such walls: there a person tries a site of his own.
-            if cfg!(target_os = "linux") {
-                may_leave_the_sandbox(Kept::of_landlock(crate::sys::landlock_version()))?;
-            }
-            argv.push("--experimental-napi".to_string());
-        }
+        Needs::Napi => argv.push("--experimental-napi".to_string()),
     }
     Ok(argv)
 }
@@ -124,7 +145,7 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
 /// The line of the process that compiles the package of `plan` into the folder for all sites, and that folder: its program says its version, and
 /// nothing of the site is there but the name of the program. `None` for an app that brings its program itself, and for one without an engine.
 pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBuf)> {
-    let (Engine::Wasmer { program, tools, compiler, cache }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
+    let (Engine::Wasmer { program, tools, compiler, cache, .. }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
     let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
     let (store, package) = (compiled::store(cache), package_file(tools, sha256));
     let mut argv = first_words(program, compiler, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
@@ -234,7 +255,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             env.extend(hidden);
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
-        Engine::Wasmer { program, tools, compiler, cache } => {
+        Engine::Wasmer { program, tools, compiler, cache, .. } => {
             let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
             for mount in mounts {
                 argv.push("--volume".to_string());
@@ -395,6 +416,7 @@ fn base_env(run_dir: &Path) -> Vec<(String, String)> {
         ("HOME".to_string(), run_dir.display().to_string()),
         ("TMPDIR".to_string(), run_dir.join("tmp").display().to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
+        (azlin_service_parent::GUEST_ZONE.0.to_string(), azlin_service_parent::GUEST_ZONE.1.to_string()),
     ]
 }
 

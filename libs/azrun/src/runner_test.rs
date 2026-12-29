@@ -428,7 +428,7 @@ fn a_call_that_stops_a_version_that_drains_cuts_no_request_off() {
     let rig = rig(test_limits());
     let runner = runner(&rig);
     let first = live_version(&runner, &rig, 1, "");
-    let request = first.admit().unwrap();
+    let request = first.enter().unwrap();
     live_version(&runner, &rig, 2, "");
     wait_until("version 1 to drain", || first.state() == State::Draining);
     assert_eq!(runner.stop_version("blog.test", 1).unwrap()["state"], "draining");

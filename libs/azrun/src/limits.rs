@@ -170,6 +170,14 @@ impl Limits {
         (self.connections.saturating_sub(self.start_waiting) / self.instances.max(1)).max(1)
     }
 
+    /// The bodies of visitors that may come at the same moment: half of the connections of a site, so that whoever only reads has a place, and an
+    /// eighth of them from one address.
+    #[must_use]
+    pub fn bodies(&self) -> crate::bodies::Most {
+        let share = self.share_of_a_site();
+        crate::bodies::Most { of_a_site: (share / 2).max(1), of_an_address: (share / 8).max(1) }
+    }
+
     /// The seconds to wait before the restart that follows the `failures`-th failure in a row (1 for the first).
     #[must_use]
     pub fn restart_wait(&self, failures: usize) -> u64 {

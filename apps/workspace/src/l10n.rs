@@ -5,6 +5,8 @@
 
 use azul::prelude::AppConfig;
 use azul_appkit::l10n;
+#[cfg(test)]
+use azul::fluent::FluentLocalizerHandle;
 
 /// AzWorkspace's words in English.
 pub(crate) const EN: &str = include_str!("../resources/en.ftl");
@@ -33,4 +35,13 @@ pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
 #[must_use]
 pub(crate) fn in_english() -> l10n::FluentWordsGuard {
     l10n::keep(&sources())
+}
+
+/// Sets the language of the running test to English until its thread ends, so that a text is "Saved" and not the name of its translation.
+/// In the app, the engine does this around every callback and layout pass.
+#[cfg(test)]
+pub(crate) fn in_english_as_a_callback() {
+    if FluentLocalizerHandle::of_running_callback().into_option().is_none() {
+        std::mem::forget(in_english());
+    }
 }
