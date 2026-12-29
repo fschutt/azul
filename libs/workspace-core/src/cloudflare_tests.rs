@@ -9,7 +9,7 @@ use azul_storage::transport::{HttpCall, HttpReply, Method, Transport};
 use serde_json::{json, Value};
 
 use crate::{
-    cloudflare::{txt_text, CfRecord, Change, Cloudflare, Endpoints, COMMENT},
+    cloudflare::{txt_text, CfRecord, Change, Cloudflare, Endpoints, InTheWay, COMMENT},
     dns::Kind,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Role},
     dns_writer::{CloudflareWriter, DnsWriter, Handoff, RowsWriter, Wanted, WriterKind},
@@ -248,7 +248,7 @@ fn everything_new_goes_in_one_batch_with_the_shapes_cloudflare_documents() {
     let existing = json!([]);
     let stub = Stub::new(move |call| if call.method == Method::Get { ok(&existing) } else { ok(&json!({ "posts": [] })) });
     let wanted = Wanted::mail(&spec());
-    let written = client(&stub).apply("z1", &wanted.records, false).unwrap();
+    let written = client(&stub).apply("z1", &wanted.records, InTheWay::Leave).unwrap();
     assert_eq!(written.created.len(), wanted.records.len());
     let calls = stub.calls();
     let posts: Vec<&HttpCall> = calls.iter().filter(|c| c.method == Method::Post).collect();
@@ -321,21 +321,23 @@ fn nothing_to_do_is_no_call_that_writes() {
         })
         .collect();
     let stub = Stub::new(move |_| ok(&json!(existing)));
-    let written = client(&stub).apply("z1", &wanted.records, false).unwrap();
+    let written = client(&stub).apply("z1", &wanted.records, InTheWay::Leave).unwrap();
     assert_eq!(written.kept.len(), wanted.records.len());
     assert!(written.created.is_empty() && written.conflicts.is_empty());
     assert!(stub.calls().iter().all(|c| c.method == Method::Get), "a second run writes nothing");
 }
 
 #[test]
-fn a_conflict_is_left_alone_unless_the_user_says_replace_and_then_it_is_one_batch() {
+fn the_mail_exchanger_of_somebody_else_goes_only_with_a_move_of_the_mail_and_then_in_one_batch() {
     let mx = wanted_of(Role::MailExchanger);
     let theirs = json!([{ "id": "m2", "type": "MX", "name": "example.org", "content": "aspmx.l.google.com", "priority": 1, "ttl": 3600 }]);
     let stub = Stub::new(move |call| if call.method == Method::Get { ok(&theirs) } else { ok(&json!({})) });
-    let left = client(&stub).apply("z1", std::slice::from_ref(&mx), false).unwrap();
-    assert_eq!(left.conflicts, vec!["MX example.org"]);
+    for how in [InTheWay::Leave, InTheWay::Replace] {
+        let left = client(&stub).apply("z1", std::slice::from_ref(&mx), how).unwrap();
+        assert_eq!((left.held, left.replaced.len()), (vec!["MX example.org".to_string()], 0), "{how:?}: the mail stays at Google");
+    }
     assert!(stub.calls().iter().all(|c| c.method == Method::Get), "nothing was written, nothing was deleted");
-    let replaced = client(&stub).apply("z1", &[mx], true).unwrap();
+    let replaced = client(&stub).apply("z1", &[mx], InTheWay::ReplaceAndMoveMail).unwrap();
     assert_eq!(replaced.replaced, vec!["MX example.org"]);
     let batch = stub.calls().into_iter().find(|c| c.method == Method::Post).unwrap();
     let body: Value = serde_json::from_slice(&batch.body).unwrap();
@@ -358,7 +360,7 @@ fn a_long_plan_is_sent_in_batches_of_at_most_a_hundred_operations() {
         })
         .collect();
     let stub = Stub::new(|call| if call.method == Method::Get { ok(&json!([])) } else { ok(&json!({})) });
-    client(&stub).apply("z1", &many, false).unwrap();
+    client(&stub).apply("z1", &many, InTheWay::Leave).unwrap();
     let sizes: Vec<usize> =
         stub.calls().iter().filter(|c| c.method == Method::Post).map(|c| serde_json::from_slice::<Value>(&c.body).unwrap()["posts"].as_array().unwrap().len()).collect();
     assert_eq!(sizes, vec![100, 100, 50]);
@@ -391,11 +393,11 @@ fn the_three_writers_take_the_same_list_and_say_what_the_user_does_next() {
     // a zone that is not on this token, and one that is not active yet
     let none = Stub::new(|_| ok(&json!([])));
     let cf = client(&none);
-    let writer = CloudflareWriter { client: &cf, replace_conflicts: false };
+    let writer = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave };
     assert_eq!(writer.kind(), WriterKind::Cloudflare);
     assert_eq!(writer.write(&wanted).unwrap_err().key, "azworkspace-cf-no-zone");
     let pending = Stub::new(|_| ok(&json!([{ "id": "z1", "name": "example.org", "status": "pending", "name_servers": [] }])));
     let cf = client(&pending);
-    let error = CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap_err();
+    let error = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap_err();
     assert_eq!((error.key.as_str(), error.get("status")), ("azworkspace-cf-zone-pending", Some("pending")));
 }

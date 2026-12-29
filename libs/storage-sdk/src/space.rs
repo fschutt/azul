@@ -669,7 +669,7 @@ impl StorageSpace {
         let parts = self.parts()?;
         limits::text("the id of the held file", id.as_str(), limits::PATH_BYTES_MAX)?;
         let path = parts.on_kit("taking a held file in", |space| space.take_held(id.as_str()))?;
-        self.head(AzString::from(path))
+        self.head(AzString::from(path.as_str())).map_err(|error| taken_in(&path, &error))
     }
 
     /// Deletes the held file `id` for good.
@@ -783,4 +783,10 @@ impl StorageSpace {
         let folder = self.add_sync_folder(local_path, path, mode)?;
         folder.estimate()
     }
+}
+
+/// The error when a held file was taken in and the look at it failed. It says where the file is: a second call for the same id answers `NotFound`.
+pub(crate) fn taken_in(path: &str, error: &SyncError) -> SyncError {
+    let message = format!("The file is in the space, at \"{path}\". It cannot be shown now: {}", error.message.as_str());
+    SyncError { message: AzString::from(message), ..error.clone() }
 }

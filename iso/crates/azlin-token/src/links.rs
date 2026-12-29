@@ -207,12 +207,10 @@ async fn live_key<H: HttpPost>(
         expires_at,
         secret_sealed: &sealed,
     };
-    // none: a database from before generations, where the nodes take every row too
-    if let Some(masters) = svc.signers(now).await? {
-        if !rowsig::signed_by_any(&masters, &access_key_message(&fields), r.opt_str("sig").as_deref()) {
-            crate::log_err(&format!("access key {key}: its row carries no signature of a master this server holds"));
-            return Ok(None);
-        }
+    let masters = svc.signers(now).await?;
+    if !rowsig::signed_by_any(&masters, &access_key_message(&fields), r.opt_str("sig").as_deref()) {
+        crate::log_err(&format!("access key {key}: its row carries no signature of a master this server holds"));
+        return Ok(None);
     }
     Ok(Some((perms, expires_at)))
 }

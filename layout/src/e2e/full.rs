@@ -187,6 +187,8 @@ impl TargetHints {
 pub struct DebugRequest {
     pub request_id: u64,
     pub event: DebugEvent,
+    /// Who asks: a step of a test may reach less than a person (`e2e/reach.rs`).
+    pub asked_by: super::reach::AskedBy,
     pub window_id: Option<String>,
     pub wait_for_render: bool,
     /// Which DOM the op addresses. `None` = the root DOM (0), which is what
@@ -4724,8 +4726,8 @@ pub enum DebugEvent {
     },
     /// Close the project (its stylesheets leave the builder document).
     ProjectClose {
-        /// Whether it closes although Rust code typed into a component is in no file. Without it the answer is `would_replace` with the
-        /// names of these components then, and the project stays open.
+        /// Whether it closes although the window has something that is in no file as it is now. Without it the answer is
+        /// `would_replace` with the names of that (the document, the components), and the project stays open.
         #[serde(default)]
         replace: bool,
     },
@@ -6394,6 +6396,8 @@ pub struct E2eScratch {
     /// The `AzBuilder` project folder open in this window (the `project_*`
     /// ops, layout/src/e2e/project.rs).
     project: super::project::ProjectSession,
+    /// The source files that `resolve_function_pointers` has named here: what `open_file` opens for the page of `AzBuilder`.
+    named_sources: alloc::collections::BTreeSet<String>,
     /// The last debug-request announcement this window re-armed its poll for
     /// ([`take_debug_request_wake_for`]).
     #[cfg(feature = "std")]
@@ -6415,6 +6419,13 @@ fn scratch(
         .e2e_scratch
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What a request to this window may touch.
+#[cfg(feature = "std")]
+fn may_of(callback_info: &azul_layout::callbacks::CallbackInfo, asked_by: super::reach::AskedBy) -> super::reach::May {
+    let scenarios = callback_info.get_layout_window().settings.e2e.scenarios;
+    super::reach::May::of(asked_by, scenarios, scratch(callback_info).project.folder())
 }
 
 /// This window's frame report AS AN ASSERTION MUST READ IT — with a pending
@@ -7456,6 +7467,7 @@ pub fn queue_e2e_tests(tests: Vec<E2eTest>, frozen_clock: bool) -> mpsc::Receive
             snapshots: None,
             frozen_clock,
         },
+        asked_by: super::reach::AskedBy::Person,
         window_id: None,
         wait_for_render: false,
         dom_id: None,
@@ -7858,6 +7870,7 @@ const LIFECYCLE_EVENT_NAMES: &str = "paused, resumed, low_memory, will_terminate
 /// The open request a `simulate_open` step describes: the working copies are the files it names (they must exist), the links and
 /// texts ride along as items of their own.
 fn open_request_from_op(
+    may: &super::reach::May,
     action: Option<&str>,
     files: &[String],
     urls: &[String],
@@ -7877,7 +7890,9 @@ fn open_request_from_op(
     };
     let mut items = Vec::new();
     for path in files {
-        let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+        let place = may.place("simulate_open", path)?;
+        let path: &str = &place.to_string_lossy();
+        let meta = std::fs::metadata(&place).map_err(|e| format!("{path}: {e}"))?;
         if !meta.is_file() {
             return Err(format!("{path} is not a file"));
         }
@@ -7889,7 +7904,7 @@ fn open_request_from_op(
             AzString::from(name),
             AzString::from(kind),
             OptionU64::Some(meta.len()),
-            AzString::from(path.as_str()),
+            AzString::from(path),
             AzString::from(uri.unwrap_or("")),
             false,
         ));
@@ -8328,6 +8343,8 @@ pub fn handle_event_request(
     // an app op (a name no engine op has) gets only its own arguments.
     struct EventRequest {
         event: DebugEvent,
+        /// `"asked_by": "test"` marks a step of a test; without the key a person asks.
+        asked_by: super::reach::AskedBy,
         window_id: Option<String>,
         wait_for_render: bool,
         /// The DOM this op addresses; omitted = the root DOM (0).
@@ -8356,9 +8373,14 @@ pub fn handle_event_request(
             let dom_id = fields.remove("dom_id").and_then(|v| v.as_u64());
             let hints = TargetHints::take_from(&mut fields);
             let timeout_secs = fields.remove("timeout_secs").and_then(|v| v.as_u64());
+            let asked_by = match fields.remove("asked_by") {
+                None => super::reach::AskedBy::Person,
+                Some(who) => serde_json::from_value(who).map_err(|e| format!("asked_by: {e}"))?,
+            };
             let event = parse_debug_event(serde_json::Value::Object(fields))?;
             Ok(EventRequest {
                 event,
+                asked_by,
                 window_id,
                 wait_for_render,
                 dom_id,
@@ -8376,6 +8398,7 @@ pub fn handle_event_request(
             let request = DebugRequest {
                 request_id,
                 event: req.event,
+                asked_by: req.asked_by,
                 window_id: req.window_id,
                 wait_for_render: req.wait_for_render,
                 dom_id: req.dom_id,
@@ -8842,6 +8865,10 @@ pub fn evaluate_assertion(
         format!("[E2E] evaluate_assertion: op='{op}', params={params}"),
         None,
     );
+    let may = may_of(callback_info, super::reach::AskedBy::Test);
+    if let Err(why) = may.check(op) {
+        return AssertionResult::fail(why);
+    }
     let result = match op {
         "assert_text" => eval_assert_text(params, callback_info),
         "assert_exists" => eval_assert_exists(params, callback_info),
@@ -8856,7 +8883,7 @@ pub fn evaluate_assertion(
         "assert_above_keyboard" => eval_assert_above_keyboard(params, callback_info),
         "assert_caret" => eval_assert_caret(params, callback_info),
         "assert_tooltip" => eval_assert_tooltip(params, callback_info),
-        "assert_screenshot" => eval_assert_screenshot(params, callback_info),
+        "assert_screenshot" => eval_assert_screenshot(params, callback_info, &may),
         // Damage / frame-work / resource observability (see FrameReport)
         "assert_damage" => eval_assert_damage(params, callback_info),
         "assert_changed" => eval_assert_changed(params, callback_info),
@@ -10689,6 +10716,7 @@ const fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -
 fn eval_assert_screenshot(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
+    may: &super::reach::May,
 ) -> AssertionResult {
     if let Some(bad) = reject_unknown_params(
         "assert_screenshot",
@@ -10708,6 +10736,15 @@ fn eval_assert_screenshot(
             Some(s) if !s.is_empty() => s,
             _ => return AssertionResult::fail("assert_screenshot: missing 'reference' path"),
         };
+        let save_actual = params.get("save_actual").and_then(|v| v.as_str());
+        let placed = may.place("assert_screenshot", reference_path).and_then(|reference| {
+            let actual = save_actual.map(|path| may.place("assert_screenshot", path)).transpose()?;
+            Ok((reference, actual))
+        });
+        let (reference_file, actual_file) = match placed {
+            Ok(files) => files,
+            Err(why) => return AssertionResult::fail(why),
+        };
         let threshold = params
             .get("threshold")
             .and_then(serde_json::Value::as_u64)
@@ -10716,7 +10753,6 @@ fn eval_assert_screenshot(
             .get("max_diff_ratio")
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(0.0);
-        let save_actual = params.get("save_actual").and_then(|v| v.as_str());
 
         // Take a screenshot of the current frame
         let dom_id = ROOT_DOM_ID;
@@ -10748,11 +10784,11 @@ fn eval_assert_screenshot(
         }
 
         // Save the actual screenshot if requested
-        if let Some(actual_path) = save_actual {
-            drop(std::fs::write(actual_path, &png_bytes));
+        if let Some(actual) = &actual_file {
+            drop(std::fs::write(actual, &png_bytes));
         }
 
-        if let Ok(meta) = std::fs::metadata(reference_path) {
+        if let Ok(meta) = std::fs::metadata(&reference_file) {
             let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
             if let Err(message) = super::limits::check_artifact(
                 "assert_screenshot",
@@ -10764,7 +10800,7 @@ fn eval_assert_screenshot(
         }
 
         // Load and compare against reference
-        let ref_bytes = match std::fs::read(reference_path) {
+        let ref_bytes = match std::fs::read(&reference_file) {
             Ok(b) => b,
             Err(e) => {
                 // A MISSING REFERENCE IS A FAILURE.
@@ -10778,10 +10814,10 @@ fn eval_assert_screenshot(
                 // the PNG and re-run without the env var.
                 if e.kind() == std::io::ErrorKind::NotFound {
                     if e2e_record_mode(callback_info) {
-                        if let Some(parent) = std::path::Path::new(reference_path).parent() {
+                        if let Some(parent) = reference_file.parent() {
                             drop(std::fs::create_dir_all(parent));
                         }
-                        if let Err(we) = std::fs::write(reference_path, &png_bytes) {
+                        if let Err(we) = std::fs::write(&reference_file, &png_bytes) {
                             return AssertionResult::fail(format!(
                                 "assert_screenshot: reference not found and could not record \
                                  baseline: {we}"
@@ -11675,6 +11711,10 @@ fn e2e_hex_decode(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 #[path = "passkey_mock_test.rs"]
 mod passkey_mock_test;
+
+#[cfg(test)]
+#[path = "colour_values_test.rs"]
+mod colour_values_test;
 
 /// Applies one `{"op": "mock", "set": {...}}` step to the request mock store.
 fn apply_mock_set(set: &serde_json::Value) -> Result<(), String> {
@@ -17672,6 +17712,7 @@ fn resume_e2e_continuation_inner(
                         let req = DebugRequest {
                             request_id: process_debug_hub().mint_request_id(),
                             event: ev,
+                            asked_by: super::reach::AskedBy::Test,
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: None,
@@ -18374,6 +18415,7 @@ fn resume_e2e_continuation_inner(
                         let step_request = DebugRequest {
                             request_id: process_debug_hub().mint_request_id(),
                             event: debug_event,
+                            asked_by: super::reach::AskedBy::Test,
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: step_dom_id,
@@ -19908,14 +19950,14 @@ fn parse_json_to_default_value(
             serde_json::Value::String(text) => {
                 let hex = text.strip_prefix('#').unwrap_or(text.as_str());
                 if hex.len() >= 6 {
-                    let r = u8::from_str_radix(&hex[0..2], 16)
+                    let r = u8::from_str_radix(hex.get(0..2).unwrap_or_default(), 16)
                         .map_err(|_| format!("invalid color: {text}"))?;
-                    let g = u8::from_str_radix(&hex[2..4], 16)
+                    let g = u8::from_str_radix(hex.get(2..4).unwrap_or_default(), 16)
                         .map_err(|_| format!("invalid color: {text}"))?;
-                    let b = u8::from_str_radix(&hex[4..6], 16)
+                    let b = u8::from_str_radix(hex.get(4..6).unwrap_or_default(), 16)
                         .map_err(|_| format!("invalid color: {text}"))?;
                     let a = if hex.len() >= 8 {
-                        u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)
+                        u8::from_str_radix(hex.get(6..8).unwrap_or_default(), 16).unwrap_or(255)
                     } else {
                         255
                     };
@@ -20297,14 +20339,14 @@ fn parse_default_value(
             // Accept #rrggbb or #rrggbbaa hex strings
             let hex = value.strip_prefix('#').unwrap_or(value);
             if hex.len() == 6 || hex.len() == 8 {
-                let r = u8::from_str_radix(&hex[0..2], 16)
+                let r = u8::from_str_radix(hex.get(0..2).unwrap_or_default(), 16)
                     .map_err(|e| format!("invalid color: {e}"))?;
-                let g = u8::from_str_radix(&hex[2..4], 16)
+                let g = u8::from_str_radix(hex.get(2..4).unwrap_or_default(), 16)
                     .map_err(|e| format!("invalid color: {e}"))?;
-                let b = u8::from_str_radix(&hex[4..6], 16)
+                let b = u8::from_str_radix(hex.get(4..6).unwrap_or_default(), 16)
                     .map_err(|e| format!("invalid color: {e}"))?;
                 let a = if hex.len() == 8 {
-                    u8::from_str_radix(&hex[6..8], 16)
+                    u8::from_str_radix(hex.get(6..8).unwrap_or_default(), 16)
                         .map_err(|e| format!("invalid color: {e}"))?
                 } else {
                     255
@@ -20824,7 +20866,15 @@ pub fn process_debug_event(
     // process-global continuation.
     session: &mut E2eSession,
 ) -> bool {
-    let needs_update = serve_debug_event(request, callback_info, app_data, component_map, session);
+    // The one door of every op: what the page asks for, a step of a test, its setup.
+    let may = may_of(callback_info, request.asked_by);
+    let needs_update = match may.run(&request.event) {
+        Ok(()) => serve_debug_event(request, &may, callback_info, app_data, component_map, session),
+        Err(why) => {
+            send_err(request, why);
+            false
+        }
+    };
     // What the op answered with is what `print_response` shows next, in THIS window's session.
     if let Some(answered) = request
         .answered
@@ -20840,6 +20890,7 @@ pub fn process_debug_event(
 /// The op dispatcher behind [`process_debug_event`]: answers `request` through its channel.
 fn serve_debug_event(
     request: &DebugRequest,
+    may: &super::reach::May,
     callback_info: &mut azul_layout::callbacks::CallbackInfo,
     app_data: &mut azul_core::refany::RefAny,
     component_map: &Arc<Mutex<azul_core::xml::ComponentMap>>,
@@ -22322,6 +22373,13 @@ fn serve_debug_event(
             }
             #[cfg(feature = "cpurender")]
             {
+                let place = match may.place("capture_damage_png", path) {
+                    Ok(place) => place,
+                    Err(why) => {
+                        send_err(request, why);
+                        return needs_update;
+                    }
+                };
                 match capture_damage_png(callback_info, which.as_deref(), *crop) {
                     // Create the parent directory first. Scenarios write to
                     // `target/e2e/<name>.png`, which does not exist in a fresh
@@ -22333,7 +22391,7 @@ fn serve_debug_event(
                         // The folder the window's settings name for e2e output (`AZ_E2E_SHOT_DIR`, read once by the settings): handed DOWN, the
                         // library asks the process environment for nothing.
                         let fallback = callback_info.get_layout_window().settings.e2e.shot_dir.clone();
-                        match write_e2e_artifact(path, &png, fallback.as_deref()) {
+                        match write_e2e_artifact(&place.to_string_lossy(), &png, fallback.as_deref()) {
                             Ok(_) => send_ok(request, None, None),
                             Err(e) => send_err(
                                 request,
@@ -22852,7 +22910,14 @@ fn serve_debug_event(
                 share_request = share_request.with_title(title.as_str().into());
             }
             for file in files {
-                let mut item = ShareItem::file(file.as_str().into());
+                let place = match may.place("share", file) {
+                    Ok(place) => place,
+                    Err(why) => {
+                        send_err(request, why);
+                        return needs_update;
+                    }
+                };
+                let mut item = ShareItem::file(place.to_string_lossy().into_owned().into());
                 if let Some(mime) = mime {
                     item = item.with_mime(mime.as_str().into());
                 }
@@ -22893,6 +22958,7 @@ fn serve_debug_event(
             uri,
             launched_app,
         } => match open_request_from_op(
+            may,
             action.as_deref(),
             files,
             urls,
@@ -26714,6 +26780,9 @@ fn serve_debug_event(
                     addr_str.parse::<usize>().unwrap_or(0)
                 };
                 let info = resolve_function_pointer(address);
+                if let Some(source) = &info.source_file {
+                    scratch(callback_info).named_sources.insert(source.clone());
+                }
                 resolved.push(ResolvedFunctionPointer {
                     address: addr_str.clone(),
                     symbol_name: info.symbol_name,
@@ -27445,11 +27514,11 @@ fn serve_debug_event(
                 .and_then(|bg_str| {
                     let hex = bg_str.strip_prefix('#').unwrap_or(bg_str);
                     if hex.len() >= 6 {
-                        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                        let r = u8::from_str_radix(hex.get(0..2).unwrap_or_default(), 16).ok()?;
+                        let g = u8::from_str_radix(hex.get(2..4).unwrap_or_default(), 16).ok()?;
+                        let b = u8::from_str_radix(hex.get(4..6).unwrap_or_default(), 16).ok()?;
                         let a = if hex.len() >= 8 {
-                            u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)
+                            u8::from_str_radix(hex.get(6..8).unwrap_or_default(), 16).unwrap_or(255)
                         } else {
                             255
                         };
@@ -27691,6 +27760,11 @@ fn serve_debug_event(
         }
 
         DebugEvent::OpenFile { file, line } => {
+            let allowed = may.open_source(file, &scratch(callback_info).named_sources);
+            if let Err(why) = allowed {
+                send_err(request, why);
+                return needs_update;
+            }
             // The file opens in its default app, which is told no line number.
             let whole = std::path::absolute(file.as_str()).unwrap_or_else(|_| file.as_str().into());
             match azul_core::opener::open_file(&whole.to_string_lossy()) {
@@ -29933,6 +30007,7 @@ mod dom_id_envelope_tests {
         DebugRequest {
             request_id: 1,
             event: DebugEvent::GetState,
+            asked_by: super::super::reach::AskedBy::Person,
             window_id: None,
             wait_for_render: false,
             dom_id,
@@ -30223,6 +30298,7 @@ mod debug_routing_tests {
             DebugRequest {
                 request_id: id,
                 event: DebugEvent::GetState,
+                asked_by: super::super::reach::AskedBy::Person,
                 window_id: Some(String::from("azmail-compose-1")),
                 wait_for_render: false,
                 dom_id: None,

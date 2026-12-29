@@ -14,7 +14,7 @@ use azlin_sdt::{
     pack_checks::check_root_dir,
     pack_walk::{walk, Excludes},
     pattern::Pattern,
-    sitemeta::SiteMeta,
+    sitemeta::{SiteMeta, Source},
     sitemeta_run::Run,
     Limits,
 };
@@ -81,6 +81,53 @@ fn addresses(run: Option<&Run>, dir: &str) -> Vec<String> {
     dir.strip_prefix(&served).map(|inside| format!("/{inside}")).into_iter().collect()
 }
 
+/// Where the proxy itself sends the files of the folder `dir` of an app: below a prefix of `[routes] static`, whatever folder the app serves.
+fn sent_at(meta: &SiteMeta, dir: &str) -> Vec<String> {
+    // What lies above such a folder guards all of it.
+    let of = |prefix: &str, folder: &str| dir.strip_prefix(folder).map(|inside| format!("{prefix}{inside}")).or_else(|| folder.starts_with(dir).then(|| prefix.to_string()));
+    let of_route = |(prefix, from): (&str, &Source)| match from {
+        Source::Tree => of(prefix, prefix),
+        Source::Folder(folder) => of(prefix, &format!("/{folder}/")),
+        // Its files are in no package: see `kept_folders`.
+        Source::Mount(_) => None,
+    };
+    meta.routes.statics.iter().filter_map(|route| of_route((route.prefix.as_str(), &route.from))).collect()
+}
+
+/// A folder that may hold an `.htaccess`: on the disk, in the package, and where visitors find it.
+struct Place {
+    on_disk: PathBuf,
+    dir: String,
+    addresses: Vec<String>,
+}
+
+/// The folders of files that stay across versions and that the proxy sends itself (`"from": "mount:uploads"`). The app has them outside of its own files
+/// (`/data/uploads`), and their files come to the server in another way. On the old server they lay where their addresses say, below the folder that
+/// visitors saw, and the `.htaccess` in them guarded them there. `dirs`: the folders of the package.
+fn kept_folders(meta: &SiteMeta, run: &Run, root: &Path, dirs: &BTreeSet<&str>) -> Vec<Place> {
+    let served: Vec<String> = match served_folder(run) {
+        Some(served) => vec![format!("/{served}")],
+        // The command does not say which folder it serves: it may be each one.
+        None => dirs.iter().map(|dir| (*dir).to_string()).collect(),
+    };
+    let mut out = Vec::new();
+    for route in &meta.routes.statics {
+        let Source::Mount(_) = &route.from else { continue };
+        for served in &served {
+            let top = format!("{served}{}", route.prefix.trim_start_matches('/'));
+            let mut waiting = vec![(root.join(top.trim_start_matches('/')), String::new())];
+            while let Some((on_disk, below)) = waiting.pop() {
+                // One that cannot be read is told by the look at its `.htaccess`.
+                for entry in fs::read_dir(&on_disk).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+                    waiting.push((entry.path(), format!("{below}{}/", entry.file_name().to_string_lossy())));
+                }
+                out.push(Place { on_disk, dir: format!("{top}{below}"), addresses: vec![format!("{}{below}", route.prefix)] });
+            }
+        }
+    }
+    out
+}
+
 /// Whether `azproxy.json` keeps everybody out of all that begins with `address` (`/members/`), or lets only a preview link or a sign-in in.
 fn is_shut(meta: &SiteMeta, address: &str) -> bool {
     let closes = |text: &String| Pattern::parse(text).is_ok_and(|pattern| pattern.text().strip_suffix('*').is_some_and(|start| address.starts_with(start)));
@@ -93,7 +140,8 @@ fn refusal(what: &str, address: &str) -> Failure {
     Failure::new(exit::REFUSED, "pkg-closed", format!("{what} {place}. azproxy does not take over this protection, so everybody could open it. Write {rule} into azproxy.json, so that visitors sign in: {DOCS_URL}"))
 }
 
-/// Looks at the `.htaccess` of each folder that has something in the package of `folder`, and at the ones above them.
+/// Looks at the `.htaccess` of each folder that has something in the package of `folder`, at the ones above them, and at the ones of the folders that stay
+/// across versions.
 ///
 /// # Errors
 ///
@@ -109,16 +157,22 @@ pub fn look(folder: &Path, meta: &SiteMeta, limits: &Limits) -> Result<(), Failu
     let content = found.files.iter().map(|file| file.path.as_str()).filter(|path| meta.run.is_some() || !path.ends_with("/.htaccess"));
     let inside: BTreeSet<&str> = content.flat_map(|path| path.match_indices('/').map(|(at, _)| &path[..=at])).collect();
     // From the top down, as Apache reads them.
-    let mut places: Vec<(PathBuf, &str)> = root.ancestors().skip(1).take_while(|dir| dir.starts_with(folder)).map(|dir| (dir.to_path_buf(), "/")).collect();
+    let place = |on_disk: PathBuf, dir: &str| {
+        let mut addresses = addresses(meta.run.as_ref(), dir);
+        addresses.extend(meta.run.iter().flat_map(|_| sent_at(meta, dir)));
+        Place { on_disk, dir: dir.to_string(), addresses }
+    };
+    let mut places: Vec<Place> = root.ancestors().skip(1).take_while(|dir| dir.starts_with(folder)).map(|dir| place(dir.to_path_buf(), "/")).collect();
     places.reverse();
-    places.extend(inside.into_iter().map(|dir| (root.join(&dir[1..]), dir)));
+    places.extend(inside.iter().copied().map(|dir| place(root.join(&dir[1..]), dir)));
+    places.extend(meta.run.iter().flat_map(|run| kept_folders(meta, run, &root, &inside)));
     // The last file that closes the whole site, until one below it opens it again.
     let mut whole = None;
-    for (on_disk, dir) in places {
-        let Some(address) = addresses(meta.run.as_ref(), dir).into_iter().find(|address| !is_shut(meta, address)) else { continue };
+    for Place { on_disk, dir, addresses } in places {
+        let Some(address) = addresses.into_iter().find(|address| !is_shut(meta, address)) else { continue };
         let file = on_disk.join(FILE);
         let shown = file.strip_prefix(folder).unwrap_or(&file).display().to_string();
-        match Says::of(&file, &shown, dir) {
+        match Says::of(&file, &shown, &dir) {
             Says::Open if dir == "/" => whole = None,
             Says::Open | Says::Nothing => {}
             Says::SignIn(line) => return Err(refusal(&format!("{line} asks for a password for"), &address)),

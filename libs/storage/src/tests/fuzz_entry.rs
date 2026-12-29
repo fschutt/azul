@@ -113,7 +113,7 @@ pub(crate) fn tree_decode(data: &[u8]) {
 /// An S3 listing as a bucket answers it.
 pub(crate) fn list_xml(data: &[u8]) {
     if let Ok(xml) = std::str::from_utf8(data) {
-        let _ = crate::s3::parse_listing(xml);
+        let _ = crate::s3::parse_listing(xml, "");
     }
 }
 

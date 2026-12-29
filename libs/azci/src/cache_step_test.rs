@@ -959,10 +959,15 @@ fn the_step_command_writes_no_note_through_a_link_of_the_checkout() {
 fn a_changed_note_gives_no_entry_for_another_repository() {
     let (root, cache, home) = (checkout("forged-root"), folder("forged-cache"), folder("forged-home"));
     cache_trust::create_sign_key(&home.join("sign").join("cache-sign.key")).unwrap();
-    let env: Vec<(String, String)> = [("GITHUB_REPOSITORY", "acme/widgets".to_string()), ("GITHUB_EVENT_NAME", "pull_request".to_string()), ("AZCI_MESH_HOME", home.display().to_string())]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.clone()))
-        .collect();
+    let env: Vec<(String, String)> = [
+        ("GITHUB_REPOSITORY", "acme/widgets".to_string()),
+        ("GITHUB_EVENT_NAME", "pull_request".to_string()),
+        ("GITHUB_REF", "refs/pull/7/merge".to_string()),
+        ("AZCI_MESH_HOME", home.display().to_string()),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.clone()))
+    .collect();
     let root_text = root.display().to_string();
     let save_args = args(&["save", "codegen", "--root", root_text.as_str()]);
     assert_eq!(command(&cache, &env, &args(&["restore", "codegen", "--deps", "api.json", "--outputs", "gen", "--root", root_text.as_str()])).unwrap(), 0);
@@ -980,7 +985,9 @@ fn a_changed_note_gives_no_entry_for_another_repository() {
     fs::write(&note, &text).unwrap();
     assert_eq!(command(&cache, &env, &save_args).unwrap(), 0);
     let entries = store.list().unwrap();
-    assert_eq!(entries.iter().map(|e| (e.repo.as_str(), e.scope)).collect::<Vec<_>>(), [("acme/widgets", Scope::Pr)]);
+    // the entry is for this pull request alone, another one finds nothing under its own name
+    let of_this_one = format!("acme/widgets{OF_REF}{}", KeptFor::Pull("refs/pull/7/merge".to_string()).folder().display());
+    assert_eq!(entries.iter().map(|e| (e.repo.as_str(), e.scope)).collect::<Vec<_>>(), [(of_this_one.as_str(), Scope::Pr)]);
 }
 
 #[test]

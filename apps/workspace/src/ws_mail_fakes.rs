@@ -85,8 +85,8 @@ pub(crate) const IP_GOOD: &str = "203.0.113.7";
 pub(crate) const IP_NO_RDNS: &str = "203.0.113.8";
 /// Spamhaus lists the address and many mails bounce.
 pub(crate) const IP_LISTED: &str = "203.0.113.9";
-/// The reverse name does not give the address back, SpamCop refuses the question, and the server is
-/// too new for a rate.
+/// The reverse name does not give the address back, SpamCop refuses the question, the server is too
+/// new for a rate, and its DMARC reports cannot be read.
 pub(crate) const IP_UNSURE: &str = "203.0.113.10";
 /// The reverse name is fine, the lists are clear, and a part of the mail that passes DMARC is sent by
 /// another address.

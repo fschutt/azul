@@ -14,7 +14,7 @@
 //! also ES256 (a certificate for browsers is a classical one, whatever the proxy's own keys are). Both come from `azlin-crypto`
 //! (suite `compat-acme-es256`); this file names no primitive. The files that hold them have the mode 0600, are never printed and never
 //! logged. The owner's computer keeps one account key for each network and authority in `<home>/acme/`; every server of the network has
-//! the same key in `<state>/acme/account.key`, because the authority may ask any of them.
+//! the same key in a file of the same name in `<state>/acme/` ([`AccountName`]), because the authority may ask any of them.
 //!
 //! **What it does not do.** No wildcard over `http-01` (no authority offers it), no revocation, no account change, no `tls-alpn-01`: the
 //! handshake of that challenge names the host and not the token, so only the server that ordered can answer it, and the authority may
@@ -1042,6 +1042,46 @@ fn scope_ok(scope: &str) -> bool {
     !scope.is_empty() && scope.len() <= 64 && scope.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+/// The name of an account at an authority, `account-SCOPE-AUTHORITY`: whom it is for (a network, or one proxy) and the authority. Its files
+/// have this name on the owner's computer and on the servers, so a server that is in two networks keeps their accounts apart: with one for
+/// both, a server of the one network gets certificates for the websites of the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountName(String);
+
+impl AccountName {
+    const PREFIX: &'static str = "account-";
+    /// A scope of 64 bytes, a `-` and an authority of 120.
+    const REST_MAX: usize = 185;
+
+    /// # Errors
+    ///
+    /// A usage failure (64) for a scope that is no name, or a directory URL whose host is not a name.
+    pub fn of(scope: &str, directory: &str) -> Result<AccountName, Failure> {
+        if !scope_ok(scope) {
+            return Err(Failure::usage(format!("{:?} is not a name for an account key: letters, digits, - _ . and at most 64 bytes", words(scope))));
+        }
+        Ok(AccountName(format!("{}{scope}-{}", AccountName::PREFIX, directory_stem(directory)?)))
+    }
+
+    /// Reads the text of a site's `acme-account`. It becomes the name of a file, so a text with anything but a name in it is refused.
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for a text that is no such name.
+    pub fn parse(text: &str) -> Result<AccountName, Failure> {
+        let is_name = |rest: &str| !rest.is_empty() && rest.len() <= AccountName::REST_MAX && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        match text.strip_prefix(AccountName::PREFIX) {
+            Some(rest) if is_name(rest) => Ok(AccountName(text.to_string())),
+            Some(_) | None => Err(Failure::config("acme-account", format!("{:?} is not the name of an account at an authority", words(text)))),
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The file of the account key for a scope (the network, or the one proxy, that the certificate is for) and an authority:
 /// `<home>/acme/account-SCOPE-AUTHORITY.key`.
 ///
@@ -1049,10 +1089,7 @@ fn scope_ok(scope: &str) -> bool {
 ///
 /// A usage failure (64) for a scope that is no name, or a directory URL whose host is not a name.
 pub fn account_file(home: &Home, scope: &str, directory: &str) -> Result<PathBuf, Failure> {
-    if !scope_ok(scope) {
-        return Err(Failure::usage(format!("{:?} is not a name for an account key: letters, digits, - _ . and at most 64 bytes", words(scope))));
-    }
-    Ok(acme_dir(home).join(format!("account-{scope}-{}.key", directory_stem(directory)?)))
+    Ok(acme_dir(home).join(format!("{}.key", AccountName::of(scope, directory)?.as_str())))
 }
 
 /// The file that keeps the last certificate and its key for a host (the chain, then the key, mode 0600): what is put on the servers, and

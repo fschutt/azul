@@ -8,7 +8,10 @@
 //! the user's data folder today, an `S3Drive` later), and blocks: the app
 //! calls these from an azul `Thread`, never from a callback.
 
-use azul_appkit::safe_write::{Landed, Mark, Seen, Was};
+use azul_appkit::{
+    opened_from::{self, Kept},
+    safe_write::{put_beside, Landed, Mark, Seen, Was},
+};
 use azul_storage::{file_name::FileName, Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +40,9 @@ pub fn sidecar_key(id: &str) -> String {
 }
 
 /// The UI state of a workbook that the `.xlsx` does not hold.
+///
+/// The file is synced, so another device or another member of a team may have written it. What it says about files of this computer
+/// is not read: [`Sidecar::origin`] and the three fields after it are this computer's word ([`OpenedFrom`]), and are not written into it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sidecar {
@@ -54,13 +60,17 @@ pub struct Sidecar {
     pub modified: u64,
     /// The file the workbook was opened from on a desktop (a path the person picked or named): a save writes it back there too.
     /// `None` for a workbook made here, one the system handed over as a working copy, and every workbook on a phone.
+    #[serde(skip)]
     pub origin: Option<String>,
     /// What that file held when the app last read or wrote it ([`mark_of`]): a save does not write over what another app put there since.
+    #[serde(skip)]
     pub origin_seen: Option<u64>,
     /// The workbook in the data folder has changes that file does not have: it was written by itself, or the file could not be written.
+    #[serde(skip)]
     pub ahead: bool,
     /// The person saved, and the file did not take their version (another app had changed it, or this app cannot write all of it): they were
-    /// told that it is here, so "Don't Save" leaves it here.
+    /// told that it is here, so "Don't Save" leaves it here. Or another device wrote the version that is here.
+    #[serde(skip)]
     pub apart: bool,
     /// The charts anchored in the workbook (`crate::charts`); a file written before charts were anchored has none.
     pub charts: Vec<crate::charts::ChartSpec>,
@@ -99,6 +109,40 @@ impl Sidecar {
         Self {
             title: title.to_string(),
             ..Self::default()
+        }
+    }
+}
+
+/// What this computer knows of the file a workbook was opened from: the fields of [`Sidecar`] that are not synced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct OpenedFrom {
+    /// [`Sidecar::origin`].
+    path: String,
+    /// [`Sidecar::origin_seen`].
+    seen: Option<u64>,
+    /// [`Sidecar::ahead`].
+    ahead: bool,
+    /// [`Sidecar::apart`].
+    apart: bool,
+    /// The workbook in the data folder that the two words before are about. Another one there was written by another device.
+    book: Mark,
+}
+
+/// Puts what this computer knows of the file of workbook `id` into its sidecar. `book` is the workbook in the data folder. When another
+/// device wrote it, the file never had it, so it counts as a version that "Don't Save" leaves here.
+fn put_file(drive: &dyn Drive, id: &str, sidecar: &mut Sidecar, book: Option<&Mark>) {
+    match opened_from::read::<OpenedFrom>(drive, &sidecar_key(id)) {
+        Kept::Nothing => {}
+        Kept::This(file) => {
+            let same = book == Some(&file.book);
+            sidecar.origin = Some(file.path);
+            sidecar.origin_seen = file.seen;
+            sidecar.ahead = same && file.ahead;
+            sidecar.apart = !same || file.apart;
+        }
+        Kept::Unreadable(why) => {
+            eprintln!("[azsheets] the file the workbook came from is not known: {why}");
+            sidecar.apart = true;
         }
     }
 }
@@ -142,9 +186,15 @@ fn write_both(drive: &dyn Drive, seen: &Seen, id: &str, xlsx: &[u8], sidecar: &S
     Ok(matches!(workbook, Landed::Written(_)) && matches!(save_sidecar(drive, seen, id, sidecar, number)?, Landed::Written(_)))
 }
 
-/// Writes the sidecar alone, when it is still the one the window knows.
+/// Writes the sidecar alone, when it is still the one the window knows, and then what this computer knows of the workbook's file. A crash
+/// between the two leaves the older word, which is about another workbook then: "Don't Save" leaves the workbook here.
 pub fn save_sidecar(drive: &dyn Drive, seen: &Seen, id: &str, sidecar: &Sidecar, number: u64) -> Result<Landed, DriveError> {
-    seen.write(drive, &sidecar_key(id), &json_of(sidecar)?, number)
+    let landed = seen.write(drive, &sidecar_key(id), &json_of(sidecar)?, number)?;
+    if let (Landed::Written(_), Some(path), Was::Known(book)) = (&landed, sidecar.origin.as_ref(), seen.known(&xlsx_key(id))) {
+        let file = OpenedFrom { path: path.clone(), seen: sidecar.origin_seen, ahead: sidecar.ahead, apart: sidecar.apart, book };
+        opened_from::write(drive, &sidecar_key(id), &file)?;
+    }
+    Ok(landed)
 }
 
 /// The id the write `number` of workbook `id` goes to: another one when [`save`] found out, after it was sent, that `id` is another device's.
@@ -159,7 +209,7 @@ pub fn home(seen: &Seen, id: &str, number: u64) -> String {
 }
 
 /// The sidecar of `id` as this window left it: the one in the data folder, or `last`, what the window wrote, when another device wrote there
-/// since. What another device says about the file its workbook came from is no word about the file of this one.
+/// since.
 #[must_use]
 pub fn known_sidecar(drive: &dyn Drive, seen: &Seen, id: &str, last: Option<&Sidecar>) -> Option<Sidecar> {
     own_sidecar(drive, seen, id).or_else(|| last.cloned())
@@ -169,7 +219,13 @@ pub fn known_sidecar(drive: &dyn Drive, seen: &Seen, id: &str, last: Option<&Sid
 fn own_sidecar(drive: &dyn Drive, seen: &Seen, id: &str) -> Option<Sidecar> {
     let key = sidecar_key(id);
     let bytes = drive.get(&key).ok().filter(|bytes| seen.known(&key) == Was::Known(Mark::of(bytes)))?;
-    serde_json::from_slice(&bytes).ok()
+    let mut sidecar = serde_json::from_slice(&bytes).ok()?;
+    let book = match seen.known(&xlsx_key(id)) {
+        Was::Known(book) => Some(book),
+        Was::Absent => None,
+    };
+    put_file(drive, id, &mut sidecar, book.as_ref());
+    Some(sidecar)
 }
 
 fn json_of(sidecar: &Sidecar) -> Result<Vec<u8>, DriveError> {
@@ -190,21 +246,22 @@ pub fn origin_seen(before: Option<&Sidecar>, sidecar: &Sidecar) -> Option<u64> {
     before.filter(|before| before.origin == sidecar.origin).and_then(|before| before.origin_seen).or(sidecar.origin_seen)
 }
 
-/// Whether the data folder has a version of `id` that the person saved and its file did not take ([`Sidecar::apart`]). A workbook there that
-/// was not written by itself and is not what its file holds is such a version too, whatever its sidecar says: the versions of the app that
-/// did not write by themselves left no word about it.
+/// Whether the data folder has a version of `id` that its file did not take and that "Don't Save" leaves here ([`Sidecar::apart`]): one the
+/// person saved, or one of another device. A workbook there that was not written by itself and is not what its file holds is such a version
+/// too, and so is one of which it cannot be said.
 #[must_use]
 pub fn stands_apart(drive: &dyn Drive, id: &str) -> bool {
-    let Ok(sidecar) = read_sidecar(drive, id) else {
-        return true;
+    let file = match opened_from::read::<OpenedFrom>(drive, &sidecar_key(id)) {
+        Kept::Nothing => return false,
+        Kept::Unreadable(_) => return true,
+        Kept::This(file) => file,
     };
-    if sidecar.apart || sidecar.ahead {
-        return sidecar.apart;
-    }
-    match (sidecar.origin.as_ref(), drive.get(&xlsx_key(id))) {
-        (Some(origin), Ok(here)) => std::fs::read(origin).map_or(true, |file| mark_of(&file) != mark_of(&here)),
-        (Some(_), Err(DriveError::NotFound { .. })) | (None, _) => false,
-        (Some(_), Err(_)) => true,
+    match drive.get(&xlsx_key(id)) {
+        Ok(here) if file.book != Mark::of(&here) => true,
+        Ok(_) if file.apart || file.ahead => file.apart,
+        Ok(here) => std::fs::read(&file.path).map_or(true, |now| mark_of(&now) != mark_of(&here)),
+        Err(DriveError::NotFound { .. }) => file.apart,
+        Err(_) => true,
     }
 }
 
@@ -240,7 +297,8 @@ pub fn back_to_origin(drive: &dyn Drive, seen: &Seen, id: &str, number: u64) -> 
 }
 
 /// The sidecar of `id`, or one titled by the id when it is missing or does
-/// not parse (a workbook copied in by hand still opens).
+/// not parse (a workbook copied in by hand still opens). For the list: it says
+/// nothing of the file the workbook was opened from.
 fn read_sidecar(drive: &dyn Drive, id: &str) -> Result<Sidecar, DriveError> {
     match drive.get(&sidecar_key(id)) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| Sidecar::titled(id))),
@@ -259,12 +317,21 @@ pub struct Marks {
 /// Reads the workbook and its sidecar.
 pub fn load(drive: &dyn Drive, id: &str) -> Result<(Vec<u8>, Sidecar, Marks), DriveError> {
     let bytes = drive.get(&xlsx_key(id))?;
-    let (sidecar, mark) = match drive.get(&sidecar_key(id)) {
-        Ok(json) => (serde_json::from_slice(&json).unwrap_or_else(|_| Sidecar::titled(id)), Some(Mark::of(&json))),
+    let (mut sidecar, mark) = match drive.get(&sidecar_key(id)) {
+        Ok(json) => match serde_json::from_slice(&json) {
+            Ok(sidecar) => (sidecar, Some(Mark::of(&json))),
+            Err(why) => {
+                // it may hold charts: it is kept beside, and one that cannot be moved is not known to the window, so a save leaves it
+                let kept = put_beside(drive, &sidecar_key(id));
+                eprintln!("[azsheets] {id}: the side file is damaged: {why}; {kept:?}");
+                (Sidecar::titled(id), None)
+            }
+        },
         Err(DriveError::NotFound { .. }) => (Sidecar::titled(id), None),
         Err(e) => return Err(e),
     };
     let marks = Marks { xlsx: Some(Mark::of(&bytes)), sidecar: mark };
+    put_file(drive, id, &mut sidecar, marks.xlsx.as_ref());
     Ok((bytes, sidecar, marks))
 }
 
@@ -377,10 +444,15 @@ mod tests {
             own_title: String::new(),
         };
         let json = serde_json::to_string(&sidecar).unwrap();
-        assert_eq!(serde_json::from_str::<Sidecar>(&json).unwrap(), sidecar);
-        let partial: Sidecar = serde_json::from_str(r#"{"title":"Old"}"#).unwrap();
+        // what it says of the file on this computer is not in the synced file, and is not read from one
+        let synced = Sidecar { origin: None, origin_seen: None, ahead: false, apart: false, ..sidecar };
+        assert_eq!(serde_json::from_str::<Sidecar>(&json).unwrap(), synced);
+        assert!(!json.contains("/home/me"), "{json}");
+        let partial: Sidecar =
+            serde_json::from_str(r#"{"title":"Old","origin":"/home/me/.ssh/config","origin_seen":7,"ahead":true,"apart":true}"#).unwrap();
         assert_eq!(partial.zoom, 100);
         assert_eq!(partial.active, (1, 1));
+        assert_eq!((partial.origin, partial.origin_seen, partial.ahead, partial.apart), (None, None, false, false));
     }
 
     #[test]
@@ -473,6 +545,24 @@ mod tests {
             load(&t.drive, "missing"),
             Err(DriveError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn a_damaged_sidecar_is_kept_when_the_workbook_is_saved() {
+        let t = TempDrive::new();
+        t.drive.put(&xlsx_key("w1"), b"one").unwrap();
+        t.drive.put(&sidecar_key("w1"), br#"{"title": "Trip", "charts": [{"#).unwrap();
+        let seen = Seen::default();
+        let (_, mut sidecar, marks) = load(&t.drive, "w1").unwrap();
+        shown(&seen, "w1", marks);
+        assert_eq!(save(&t.drive, &seen, "w1", b"two", &mut sidecar, seen.number()).unwrap(), "w1");
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(t.root.join(DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".damaged-"))
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(kept, [br#"{"title": "Trip", "charts": [{"#.to_vec()]);
     }
 
     #[test]

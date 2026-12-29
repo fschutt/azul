@@ -9,8 +9,9 @@
 //! * `Host` names this computer: `localhost`, a name under it, or an IP address. A name on the internet
 //!   is refused, so a rebound name reaches nothing.
 //! * `Origin`, when the request has one (a browser adds it to every `POST` and to every request a
-//!   page makes to another site), names this computer as well. A server with a key demands more: the
-//!   very origin of the server, port included, so a page on another local port is refused too.
+//!   page makes to another site), is the page of this server, port included: a page on another local
+//!   port is refused too. A server with a key knows its port. One without a key compares with `Host`,
+//!   because `adb forward` can give the server of a phone another port on this computer.
 //! * With a key (`RemoteControlConfig::require_key`): the request carries the key made for this run, as
 //!   the cookie the first visit set, as the `X-Azul-Key` header (a script), or as `?key=` of a `GET`
 //!   (the address the app opens). The address with the key is answered with a redirect to the same
@@ -83,7 +84,7 @@ impl Guard {
         if let Some(origin) = header(request, "origin") {
             let fine = match &self.key {
                 Some(_) => origin_is(origin, self.port),
-                None => origin_is_local(origin),
+                None => origin_is_host(origin, header(request, "host")),
             };
             if !fine {
                 return Access::Refuse(REFUSED_ORIGIN);
@@ -92,16 +93,17 @@ impl Guard {
         let Some(key) = self.key.as_deref() else {
             return Access::Open;
         };
+        // The redirect goes to a path of this server: never `//host` or `/\host`, which a browser reads as another site.
+        let is_path = target.starts_with('/') && !target[1..].starts_with(['/', '\\']);
+        if method == "GET" && is_path && query_value(target, "key").is_some_and(|given| same_key(given, key)) {
+            // (also for a browser that has the cookie already: the link brings a person back to the page after its tab was closed)
+            return Access::Enter { to: without_key(target) };
+        }
         let held = header(request, "x-azul-key")
             .or_else(|| cookie(request, &self.cookie_name()))
             .is_some_and(|given| same_key(given, key));
         if held {
             return Access::Open;
-        }
-        // The redirect goes to a path of this server: never `//host` or `/\host`, which a browser reads as another site.
-        let is_path = target.starts_with('/') && !target[1..].starts_with(['/', '\\']);
-        if method == "GET" && is_path && query_value(target, "key").is_some_and(|given| same_key(given, key)) {
-            return Access::Enter { to: without_key(target) };
         }
         Access::Refuse(REFUSED_KEY)
     }
@@ -197,9 +199,9 @@ fn origin_authority(origin: &str) -> Option<&str> {
         .map(|rest| rest.split('/').next().unwrap_or(rest))
 }
 
-/// Whether an `Origin` names this computer (any port).
-fn origin_is_local(origin: &str) -> bool {
-    origin_authority(origin).is_some_and(|authority| is_local_host(host_of(authority)))
+/// Whether an `Origin` is what the browser calls this server in `Host`, which names this computer ([`Guard::judge`] has looked).
+fn origin_is_host(origin: &str, host: Option<&str>) -> bool {
+    origin_authority(origin).zip(host).is_some_and(|(authority, host)| authority.eq_ignore_ascii_case(host))
 }
 
 /// Whether an `Origin` is the server's own: this computer and `port`.

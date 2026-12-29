@@ -25,17 +25,17 @@ use azlin_sdt::{
     sitefile,
     treewalk::{walk, WalkLimits, LOOK_WALK},
 };
-use azul::{file::FilePath, prelude::{CallbackInfo, RefAny}};
+use azul::prelude::{CallbackInfo, RefAny};
 use azul_appkit::{
-    azlin_config,
     l10n::{t, t_args, Arg, Phrase, Text},
-    update, websites,
+    websites,
 };
 
 use crate::{
-    actions::{page_source, sibling_app, Action},
+    actions::{page_source, Action},
     jobs::Job,
     offers,
+    other_app::{azlin_dir, OtherApp},
     page_deploy::PageJob,
     spawn, ui_git, DriveState,
 };
@@ -151,11 +151,12 @@ impl LateLook {
     }
 }
 
-/// What the folder is. A project deeper in it makes no website of it: a folder of projects is none.
+/// What the folder is. A project deeper in it makes no website of it: a folder of projects is none. With an `azproxy.json` beside it the folder is one
+/// already, and the one project in it says how it is made: Sphinx keeps its pages in `source/`.
 pub(crate) fn look(folder: &Path) -> Look {
     let has_site_file = sitefile::present(folder);
     let at_the_top = match walk(folder, CAPS).map(|tree| recognise(&tree)) {
-        Ok(Recognised::Known(project)) if project.folder.is_empty() => Look::Site(project.framework),
+        Ok(Recognised::Known(project)) if project.folder.is_empty() || (has_site_file && project.framework != Framework::StaticHtml) => Look::Site(project.framework),
         Ok(Recognised::Several(projects)) if projects.iter().any(|project| project.folder.is_empty()) => Look::Unnamed,
         Ok(Recognised::Known(_) | Recognised::Several(_) | Recognised::None(_)) => Look::NoWebsite,
         Err(_) => Look::Unreadable,
@@ -359,15 +360,9 @@ pub(crate) fn deploy_label(s: &DriveState) -> String {
     }
 }
 
-/// The Azlin folder of this computer.
-fn azlin_dir() -> Option<PathBuf> {
-    let home = FilePath::get_home_dir().into_option().map(|path| PathBuf::from(path.inner.as_str()));
-    azlin_config::config_path(std::env::var(azlin_config::CONFIG_VAR).ok().as_deref(), home.as_deref()).as_deref().and_then(Path::parent).map(Path::to_path_buf)
-}
-
-/// The program of AzWorkspace: the one that is registered in the Azlin folder, else the one beside AzDrive.
+/// The program of AzWorkspace.
 fn program() -> Option<PathBuf> {
-    azlin_dir().and_then(|azlin| update::program_of(&azlin, update::MANAGER_KEY)).or_else(|| sibling_app("AzWorkspace"))
+    OtherApp::AzWorkspace.program()
 }
 
 /// Whether a folder can be handed to AzWorkspace here.

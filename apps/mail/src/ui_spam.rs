@@ -20,7 +20,7 @@ use azul_appkit::{
 use crate::{
     ids,
     spam::{Learned, Suggestion},
-    spam_run::{self, Looked, Row},
+    spam_run::{self, LeftOut, Looked, Row, SpamLimits},
     spawn_io, ui_backstage, ui_rules, with_app, ImapAction, ImapContext, IoJob, MailApp, SyncState,
 };
 
@@ -37,6 +37,8 @@ pub(crate) struct Page {
     pub(crate) unreadable: Option<String>,
     /// The suggestions that are left.
     pub(crate) rows: Vec<Row>,
+    /// What the look did not get to.
+    pub(crate) left_out: Vec<LeftOut>,
     /// Why the mail could not be looked at, or what a move needs.
     pub(crate) notice: String,
 }
@@ -49,6 +51,7 @@ impl Page {
             learned: Learned::default(),
             unreadable: None,
             rows: Vec::new(),
+            left_out: Vec::new(),
             notice: String::new(),
         }
     }
@@ -64,9 +67,10 @@ impl Page {
             Err(why) => self.unreadable = Some(why),
         }
         match found.rows {
-            Ok(rows) => self.rows = rows,
+            Ok(found) => (self.rows, self.left_out) = (found.rows, found.left_out),
             Err(why) => {
                 self.rows.clear();
+                self.left_out.clear();
                 self.notice = t_args("azmail-spam-failed", &[("why", Arg::from(why))]);
             }
         }
@@ -152,6 +156,10 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
     for row in &state.rows {
         children.push(row_view(row, app));
     }
+    if !state.looking && !state.left_out.is_empty() {
+        let said: Vec<String> = state.left_out.iter().map(|left| left_out(*left)).collect();
+        children.push(note(&said.join(" ")));
+    }
     if !state.looking {
         children.push(
             Dom::create_div()
@@ -166,6 +174,16 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
         );
     }
     backstage_page("azmail-spam-title", children)
+}
+
+/// The sentence about what a look did not get to.
+fn left_out(left: LeftOut) -> String {
+    let limits = SpamLimits::standard();
+    match left {
+        LeftOut::Older => t_args("azmail-spam-left-older", &[("most", Arg::from(limits.messages))]),
+        LeftOut::NotHere(count) => t_args("azmail-spam-left-not-here", &[("count", Arg::from(count))]),
+        LeftOut::ListFull => t_args("azmail-spam-left-full", &[("most", Arg::from(limits.suggestions))]),
+    }
 }
 
 /// What a row's buttons need to find their row.

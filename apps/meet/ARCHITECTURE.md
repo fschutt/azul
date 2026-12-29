@@ -172,7 +172,8 @@ window).
 - **Your address.** The screen shows this computer's iroh address as text to copy and as a QR
   code, in one of two forms, said plainly next to the switch: "With direct addresses" (the
   default: the full ticket, faster, but it shows your IP addresses to whoever has it) or "Id
-  only" (the bare endpoint id, found through the configured relay; it shows no IP address). A
+  only" (the bare endpoint id: it holds no IP address and no relay, so the other computer finds
+  this one on the local network, and only there). A
   ticket too long for a QR code is there as text only.
 - **Calling.** A field for the other person's address and a Call button (Cancel while it rings).
   AzMeet dials it over iroh with the configured relay (any of the three; with `--relay off`,
@@ -180,17 +181,21 @@ window).
   nobody takes within 45 seconds is given up.
 - **Being called.** An incoming direct call is never accepted by itself: a connection from an id
   nobody expects waits for its hello (ten seconds at most), then AzMeet shows a prompt over
-  every screen with the caller's name, Accept and Decline, and four safety words, picked from a
-  list of 256 words by the first four bytes of `SHA-256("azmeet/v1/direct-call" || the smaller
-  id || the larger id)`. Both people read them to each other: the same words on both screens
+  every screen with the caller's name, Accept and Decline, and sixteen safety words, picked from
+  a list of 256 words by the digest of both endpoint ids (CRYPTO.md, "The safety words of a
+  direct call"). Both people read them to each other: the same words on both screens
   mean they reached each other. While AzMeet is in a meeting of the meetings service, a direct
   call is answered "busy". Calls arrive only while AzMeet runs.
 - **Keys.** The iroh connection is already end-to-end encrypted and authenticated by both
   endpoint ids, so the media needs no room key and nothing from a server. Chat in a direct call
   waits for chat over the peers and then uses the same records.
 - **More than two.** Whoever takes a third person into a call hands them the roster (everyone
-  else's id, name and ticket) and tells the others to expect them; the newcomer dials each, and
-  a connection from an expected id joins without a prompt.
+  else's id, name and ticket) and tells the others to expect them. Each of the others sees "Ben
+  wants to bring in Carl" with the safety words, Admit and Decline, and the newcomer is asked the
+  same about each person of the roster. Nothing is dialed before the yes, and a connection that
+  comes earlier waits without hearing anything. A call has at most eight others, and the people
+  in it can ask about eight newcomers at most, so no program in a call can have this computer
+  dial address after address.
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
   sent anywhere.

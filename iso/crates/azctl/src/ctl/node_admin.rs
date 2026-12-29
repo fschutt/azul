@@ -24,6 +24,7 @@ use super::file_lock::{FileLock, NotTaken};
 use super::keychain;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
 /// What to do after the node answered `POST /admin/admin-token`.
@@ -215,7 +216,7 @@ pub fn copy_set(node: &str, key: &str, value: toml::Value) -> anyhow::Result<()>
 
 /// Whether the node takes `token` (`/admin/status` answers 200 with it); none when it does not
 /// answer either way. An expired token is not taken.
-async fn takes(ops: &Ops, n: &Node, token: &str) -> Option<bool> {
+async fn takes(ops: &Ops, n: &Signed<Node>, token: &str) -> Option<bool> {
     let r = ops
         .checked_admin(n)
         .await
@@ -235,7 +236,7 @@ async fn takes(ops: &Ops, n: &Node, token: &str) -> Option<bool> {
 
 /// A token past a third of its life (B01): rotated as `secrets rotate node-admin` does, without
 /// asking, from any command that reached the node with it.
-pub async fn renew_due(ops: &Ops, n: &Node) -> anyhow::Result<()> {
+pub async fn renew_due(ops: &Ops, n: &Signed<Node>) -> anyhow::Result<()> {
     rotate_one(ops, &ops.env, n).await.map(|_| ())
 }
 
@@ -245,7 +246,7 @@ pub async fn renew_due(ops: &Ops, n: &Node) -> anyhow::Result<()> {
 ///
 /// One renewal at a time per node and computer ([`rotation_lock`]); a keychain that cannot say
 /// whether a token is pending stops it before a new one is made over that one.
-pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
+pub async fn renew_expired(ops: &Ops, n: &Signed<Node>) -> anyhow::Result<()> {
     use azlin_proto::admin_token::{renewal_message, Renewal};
     let name = &n.name;
     let _one_at_a_time = rotation_lock(&ops.env, name)?;
@@ -299,7 +300,7 @@ pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
 }
 
 /// The nodes a command names: one, or `--all`.
-async fn pick_nodes(ops: &Ops, node: Option<&str>, all: bool) -> anyhow::Result<Vec<Node>> {
+async fn pick_nodes(ops: &Ops, node: Option<&str>, all: bool) -> anyhow::Result<Vec<Signed<Node>>> {
     match (node, all) {
         (Some(_), true) | (None, false) => Err(out::err(out::USAGE, "name one node, or --all")),
         (Some(name), false) => Ok(vec![ops.ctl.node_by_name(name).await?]),
@@ -307,7 +308,7 @@ async fn pick_nodes(ops: &Ops, node: Option<&str>, all: bool) -> anyhow::Result<
     }
 }
 
-fn names_of(nodes: &[Node]) -> String {
+fn names_of(nodes: &[Signed<Node>]) -> String {
     let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
     names.join(", ")
 }
@@ -418,7 +419,7 @@ pub fn all_done(a: &Action, flag: &str) -> bool {
 /// One rotation at a time per node and computer ([`rotation_lock`], taken before anything is
 /// read), and a pending token the keychain could not read is no "none" (WO-8): the run stops with
 /// the keychain's reason instead of minting a token over the one the node may take.
-async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
+async fn rotate_one(ops: &Ops, env: &str, n: &Signed<Node>) -> anyhow::Result<bool> {
     let name = &n.name;
     let _one_at_a_time = rotation_lock(env, name)?;
     if let Some(pending) = pending_token_read(env, name)? {
@@ -625,7 +626,7 @@ pub fn anchor_decision(
 
 /// After an upgrade (the rollout, AZLINSEC17 fix 6): anchors `n` to the keychain's generation when
 /// [`anchor_decision`] says so; what happened, for the rollout's report.
-pub async fn anchor_after_upgrade(ops: &Ops, n: &Node) -> Result<String, String> {
+pub async fn anchor_after_upgrade(ops: &Ops, n: &Signed<Node>) -> Result<String, String> {
     let master = ops.ctl.token_master().map_err(|e| e.to_string())?;
     // a status that does not answer or read is no decision: anchoring blind would cut a node's
     // older generation off in its overlap (it was read as null, and null anchors)
@@ -646,7 +647,7 @@ pub async fn anchor_after_upgrade(ops: &Ops, n: &Node) -> Result<String, String>
     }
 }
 
-async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Result<()> {
+async fn anchor_one(ops: &Ops, env: &str, n: &Signed<Node>, anchor: &str) -> anyhow::Result<()> {
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;

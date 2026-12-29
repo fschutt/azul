@@ -339,7 +339,7 @@ impl ProviderApi for Memory {
 #[test]
 fn the_writer_creates_what_is_missing_and_a_second_write_changes_nothing() {
     let memory = Memory::new();
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     let first = writer.write(&wanted()).unwrap();
     assert_eq!(first.kind, WriterKind::Provider);
     assert_eq!(first.handoff, Handoff::Nothing);
@@ -354,23 +354,43 @@ fn the_writer_creates_what_is_missing_and_a_second_write_changes_nothing() {
 #[test]
 fn a_record_of_the_user_that_is_in_the_way_is_left_alone_unless_the_user_said_replace() {
     let memory = Memory::new();
-    memory.records.lock().unwrap().push(ProviderRecord { id: "u1".to_string(), kind: "MX".to_string(), name: "example.org".to_string(), content: "smtp.old.example".to_string(), ttl: 3600, priority: Some(5) });
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let there = |id: &str, kind: &str, name: &str, content: &str| ProviderRecord { id: id.to_string(), kind: kind.to_string(), name: name.to_string(), content: content.to_string(), ttl: 3600, priority: None };
+    memory.records.lock().unwrap().push(there("u1", "TXT", "_dmarc.example.org", "v=DMARC1; p=none"));
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     let report = writer.write(&wanted()).unwrap();
-    assert_eq!(report.written.conflicts, ["MX example.org"]);
+    assert_eq!(report.written.conflicts, ["TXT _dmarc.example.org"]);
     assert!(memory.records.lock().unwrap().iter().any(|r| r.id == "u1"), "the user's record was touched");
     assert!(!memory.calls().iter().any(|c| c.starts_with("remove")));
 
-    let replacing = ProviderWriter { api: &memory, replace_conflicts: true };
+    let replacing = ProviderWriter { api: &memory, in_the_way: InTheWay::Replace };
     let report = replacing.write(&wanted()).unwrap();
     assert!(report.written.conflicts.is_empty());
-    assert_eq!(report.written.replaced, ["MX example.org"]);
+    assert_eq!(report.written.replaced, ["TXT _dmarc.example.org"]);
     assert!(!memory.records.lock().unwrap().iter().any(|r| r.id == "u1"));
     assert_eq!(memory.calls().iter().filter(|c| c.starts_with("remove")).count(), 1);
     // the removal comes before the creation
     let calls = memory.calls();
     let remove_at = calls.iter().position(|c| c.starts_with("remove")).unwrap();
-    assert!(calls[..remove_at].iter().all(|c| !c.starts_with("add MX")));
+    assert!(calls[..remove_at].iter().all(|c| !c.starts_with("add TXT _dmarc")));
+}
+
+/// "Replace DNS records" took the mail exchanger of the old provider along.
+#[test]
+fn replacing_records_does_not_move_the_mail_and_moving_it_keeps_who_sends() {
+    let memory = Memory::new();
+    let there = |id: &str, kind: &str, name: &str, content: &str, priority: Option<u16>| ProviderRecord { id: id.to_string(), kind: kind.to_string(), name: name.to_string(), content: content.to_string(), ttl: 3600, priority };
+    let old = [there("m1", "MX", "example.org", "smtp.old.example", Some(5)), there("t1", "TXT", "example.org", "v=spf1 include:news.example.net ~all", None)];
+    memory.records.lock().unwrap().extend(old.clone());
+    let report = ProviderWriter { api: &memory, in_the_way: InTheWay::Replace }.write(&wanted()).unwrap();
+    assert!(old.iter().all(|record| memory.records.lock().unwrap().contains(record)), "the mail still arrives where it did");
+    assert!(report.written.held.contains(&"MX example.org".to_string()) && !report.written.created.iter().any(|label| label.starts_with("CNAME") || label.contains("_dmarc")), "{report:?}");
+    assert!(report.written.created.contains(&"A mail.example.org".to_string()), "our server can be made ready");
+    let moved = ProviderWriter { api: &memory, in_the_way: InTheWay::ReplaceAndMoveMail }.write(&wanted()).unwrap();
+    assert!(moved.written.held.is_empty() && moved.written.conflicts.is_empty(), "{moved:?}");
+    let records = memory.records.lock().unwrap();
+    let of = |kind: &str| records.iter().filter(|r| r.kind == kind && r.name == "example.org").map(|r| crate::cloudflare::txt_text(&r.content)).collect::<Vec<_>>();
+    assert_eq!(of("MX"), ["mail.example.org"]);
+    assert_eq!(of("TXT"), ["v=spf1 include:news.example.net mx ~all"]);
 }
 
 /// "Connect" at another provider names the records that are there, not the ones it wants, and takes away these and no other.
@@ -402,14 +422,14 @@ fn the_records_of_a_page_are_named_before_they_go() {
 fn a_provider_that_stops_half_way_says_how_far_it_got_and_a_new_write_finishes() {
     let mut memory = Memory::new();
     memory.fail_at = Some(3);
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     let words = writer.write(&wanted()).unwrap_err();
     assert_eq!(words.key, "azworkspace-prov-partial");
     assert_eq!(words.get("done"), Some("3"));
     assert_eq!(words.get("total"), Some(wanted().records.len().to_string().as_str()));
     // nothing was written twice when it is run again
     memory.fail_at = None;
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     let report = writer.write(&wanted()).unwrap();
     assert_eq!(report.written.kept.len(), 3);
     assert_eq!(report.written.created.len(), wanted().records.len() - 3);
@@ -419,14 +439,14 @@ fn a_provider_that_stops_half_way_says_how_far_it_got_and_a_new_write_finishes()
 fn the_first_call_that_fails_is_the_error_as_it_is() {
     let mut memory = Memory::new();
     memory.fail_at = Some(0);
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     assert_eq!(writer.write(&wanted()).unwrap_err().key, "azworkspace-prov-unreachable");
 }
 
 #[test]
 fn a_domain_the_account_does_not_hold_is_refused_before_anything_is_read_or_written() {
     let memory = Memory::new();
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     let mut other = wanted();
     other.zone = "example.net".to_string();
     assert_eq!(writer.write(&other).unwrap_err().key, "azworkspace-prov-no-zone");
@@ -436,7 +456,7 @@ fn a_domain_the_account_does_not_hold_is_refused_before_anything_is_read_or_writ
 #[test]
 fn a_plan_of_more_than_the_cap_is_refused_with_words_and_nothing_is_written() {
     let memory = Memory::new();
-    let writer = ProviderWriter { api: &memory, replace_conflicts: false };
+    let writer = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave };
     let mut many = wanted();
     let template = many.records.iter().find(|r| r.role == Role::Address).unwrap().clone();
     many.records = (0..=MAX_PROVIDER_CHANGES)
@@ -451,7 +471,7 @@ fn a_plan_of_more_than_the_cap_is_refused_with_words_and_nothing_is_written() {
 fn what_the_provider_said_besides_done_goes_with_the_report() {
     let mut memory = Memory::new();
     memory.notes = vec![Words::new("azworkspace-prov-delegated").arg("provider", "Memory").arg("domain", "example.org")];
-    let report = ProviderWriter { api: &memory, replace_conflicts: false }.write(&wanted()).unwrap();
+    let report = ProviderWriter { api: &memory, in_the_way: InTheWay::Leave }.write(&wanted()).unwrap();
     assert_eq!(report.notes.len(), 1);
 }
 

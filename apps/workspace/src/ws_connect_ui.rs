@@ -14,7 +14,7 @@ use azworkspace_core::{
     cf_access::{RIGHT_DNS_EDIT, RIGHT_ZONE_READ, TOKENS_PAGE},
     checks::Level,
     connect::{CertKind, ConnectFix, Goes, Registration, Step, Way},
-    domain_connect::{page_variables, TemplateState},
+    domain_connect::{page_variables, site_of, PageSite, TemplateState},
 };
 
 use crate::{
@@ -335,7 +335,10 @@ fn running(st: &ConnectUi, step: Step) -> String {
             Some(Way::Provider(id)) => t_args("azworkspace-pageconnect-run-key", &[("provider", Arg::from(id.name()))]),
             Some(Way::Cloudflare | Way::DomainConnect | Way::Manual) | None => t("azworkspace-pageconnect-run-token"),
         },
-        Step::Records if st.way() == Some(Way::DomainConnect) && st.dc_url.is_some() => t("azworkspace-pageconnect-row-dc-waiting"),
+        Step::Records if st.way() == Some(Way::DomainConnect) && st.dc_url.is_some() => match site_of(st.dc_url.as_deref().unwrap_or_default()) {
+            PageSite::Known(_) => t("azworkspace-pageconnect-row-dc-waiting"),
+            PageSite::Other(host) => t_args("azworkspace-connect-elsewhere", &[("host", Arg::from(host))]),
+        },
         Step::Records => t("azworkspace-pageconnect-run-records"),
         Step::Resolves if st.missing.is_empty() => t_args("azworkspace-pageconnect-run-resolves", &[("host", Arg::from(host))]),
         Step::Resolves => t_args("azworkspace-pageconnect-run-resolves-again", &[("missing", Arg::from(st.missing.join(", ")))]),

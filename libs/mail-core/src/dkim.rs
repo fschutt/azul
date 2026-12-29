@@ -20,6 +20,8 @@
 //!
 //! Signing itself is micromail's (`send.rs`, `sign`); nothing here sends mail.
 
+use azul_pim::shortened::shortened;
+
 use crate::account::Secret;
 
 /// What a default selector starts with (`azmail202610`: the month the key was made, so a new
@@ -224,6 +226,9 @@ fn tags(record: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The letters of a published key that are shown: enough to tell two keys apart.
+const KEY_SHOWN: usize = 24;
+
 /// Which of `records` (the TXT records at the DKIM name) publishes `public_key`.
 pub fn match_record(records: &[String], public_key: &str) -> Published {
     let ours: String = public_key.chars().filter(|c| !c.is_whitespace()).collect();
@@ -242,12 +247,7 @@ pub fn match_record(records: &[String], public_key: &str) -> Published {
             return Published::Matches;
         }
         if other.is_none() {
-            let shown = if key.len() > 32 {
-                format!("{}...", &key[..24])
-            } else {
-                key
-            };
-            other = Some(shown);
+            other = Some(shortened(&key, KEY_SHOWN));
         }
     }
     match other {
@@ -494,6 +494,14 @@ mod tests {
             Published::Missing
         );
         assert_eq!(match_record(&[], key), Published::Missing);
+        // The text is that of whoever runs the DNS server: the cut was made inside the "ü", and AzMail ended.
+        for before in 20..28 {
+            let record = format!("v=DKIM1; p={}{}", "A".repeat(before), "ü".repeat(20));
+            let Published::Different(shown) = match_record(&[record], key) else {
+                panic!("another key");
+            };
+            assert_eq!(shown.chars().count(), KEY_SHOWN + 1, "{shown}");
+        }
         // A revoked key (empty p=).
         assert_eq!(
             match_record(&[String::from("v=DKIM1; p=")], key),

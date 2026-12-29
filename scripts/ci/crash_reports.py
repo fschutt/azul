@@ -20,12 +20,12 @@ A report is the APP's when
 Every other report is a SYSTEM report: copied to crash-system/ and named in an information line, never part of the verdict. The app's own
 reports of every kind (a crash, a hang, a resource event of its process) stay a verdict: copied to crash/.
 
-    crash_reports.py --exe AzMail --id io.azlin.mail --since <marker file> --out <dir> [--wait 20] [--shell] <reports dir> [...]
+    crash_reports.py --exe AzMail --id io.azlin.mail --since <marker file> --out <dir> [--wait 20] [--lines] <reports dir> [...]
 
 --since is a file (the boot test touches one before it launches the app): the reports whose modification time is newer than it count,
 looked for in the folders below the given ones as well (macOS moves old reports to Retired/). --wait N waits up to N seconds for the
 app's report to appear (a crash report is written a few seconds after the crash), polling every 2 s; reports of other processes never end
-the wait. --shell prints the answer as shell assignments for `eval`: crash_app (the first report of the app, empty for none), crash_other
+the wait. --lines prints the answer as three lines, for `read`: crash_app (the first report of the app, empty for none), crash_other
 (the names of the system reports, separated by ", ") and crash_extra (the JSON {"system_reports": [...]} for smoke_verdict.py --extra).
 The information lines go to stderr. Copies only: nothing is moved or deleted.
 """
@@ -33,7 +33,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import shutil
 import sys
 import time
@@ -158,11 +157,10 @@ def collect(directories, marker, exe, bundle_id, out):
     return list(dict.fromkeys(p.name for p in mine)), list(dict.fromkeys(p.name for p in other))
 
 
-def shell_assignments(mine, other):
+def answer_lines(mine, other):
     extra = json.dumps({"system_reports": other}) if other else "{}"
-    return "\n".join([f"crash_app={shlex.quote(mine[0] if mine else '')}",
-                      f"crash_other={shlex.quote(', '.join(other))}",
-                      f"crash_extra={shlex.quote(extra)}"])
+    # the names are those of files that other programs wrote: a line break in one would begin the next answer
+    return "\n".join(" ".join(text.splitlines()) for text in (mine[0] if mine else "", ", ".join(other), extra))
 
 
 def main(argv):
@@ -172,7 +170,7 @@ def main(argv):
     ap.add_argument("--since", required=True, help="a file; the reports newer than it count")
     ap.add_argument("--out", required=True, help="the folder that gets crash/ and crash-system/")
     ap.add_argument("--wait", type=float, default=0.0, help="seconds to wait for a report of the app")
-    ap.add_argument("--shell", action="store_true", help="print crash_app, crash_other and crash_extra as shell assignments")
+    ap.add_argument("--lines", action="store_true", help="print crash_app, crash_other and crash_extra, one line each")
     ap.add_argument("directories", nargs="+")
     a = ap.parse_args(argv)
     if not os.path.exists(a.since):
@@ -184,8 +182,8 @@ def main(argv):
     if other:
         print("reports of other processes while the app ran (system daemons of the Simulator, not the app's, not part of the verdict): "
               + ", ".join(other), file=sys.stderr)
-    if a.shell:
-        print(shell_assignments(mine, other))
+    if a.lines:
+        print(answer_lines(mine, other))
     return 0
 
 

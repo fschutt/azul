@@ -53,8 +53,16 @@ pub struct Kept {
     pub was: String,
 }
 
+/// The snapshot that a copy goes back to, when this device has not compared it with the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub digest: Digest,
+    /// Who signed the line that names it.
+    pub by: Person,
+}
+
 /// The form of [`Replica::saved_steps`].
-const STEPS_FORMAT: u64 = 2;
+const STEPS_FORMAT: u64 = 3;
 
 /// A change a peer sent.
 #[derive(Clone, Debug)]
@@ -88,7 +96,7 @@ pub struct Replica {
     /// The time of this tick.
     now: u64,
     /// The snapshot the settled state goes back to, if it was not read from the first line on.
-    origin: Option<Digest>,
+    origin: Option<Origin>,
     known: Known,
     /// Own changes from the journal that do not fit yet: the log has to be read first.
     held: Vec<Change>,
@@ -210,9 +218,11 @@ impl Replica {
             let number = r.small()?;
             tail.push(Entry { number, by: r.actor()?.person, rights: r.num()?, body: r.bytes()?.to_vec() });
         }
-        if r.num()? == 1 {
-            out.origin = Some(get_digest(&mut r)?);
-        }
+        out.origin = match r.num()? {
+            0 => None,
+            1 => Some(Origin { digest: get_digest(&mut r)?, by: r.actor()?.person }),
+            _ => return Err(Bad::Form),
+        };
         out.known = match r.num()? {
             0 => Known::Itself,
             1 => Known::FromSnapshot,
@@ -921,12 +931,17 @@ impl Replica {
     }
 
     /// The snapshot this copy goes back to.
-    pub(crate) fn origin(&self) -> Option<&Digest> {
+    pub(crate) fn origin(&self) -> Option<&Origin> {
         self.origin.as_ref()
     }
 
+    /// The snapshot this copy goes back to is what the log says: this device has read the log up to there.
+    pub(crate) fn is_as_the_log_says(&mut self) {
+        (self.origin, self.known) = (None, Known::Itself);
+    }
+
     /// Goes on from a snapshot that is further than what was read.
-    pub(crate) fn adopt(&mut self, state: State, origin: Digest) -> bool {
+    pub(crate) fn adopt(&mut self, state: State, origin: Origin) -> bool {
         let is_further = state.line > self.settled.line;
         if is_further {
             let (Own::Stand | Own::DoneAgain) = self.start_from(state, Some(origin));
@@ -939,7 +954,7 @@ impl Replica {
     ///
     /// Example: the list of members has another history now, and the line in which this device wrote "hello" does not count by it. The word goes from the
     /// document everywhere, also here. But this device knows that it wrote the word itself, so it does that step again, and "hello" waits for a new line.
-    pub(crate) fn start_from(&mut self, state: State, origin: Option<Digest>) -> Own {
+    pub(crate) fn start_from(&mut self, state: State, origin: Option<Origin>) -> Own {
         self.origin = origin;
         let before = std::mem::replace(&mut self.settled, state);
         let there = self.settled.next.get(&self.me).copied().unwrap_or(0);
@@ -1066,8 +1081,9 @@ impl Replica {
             w.bytes(&e.body);
         }
         w.num(u64::from(self.origin.is_some()));
-        if let Some(digest) = &self.origin {
+        if let Some(Origin { digest, by }) = &self.origin {
             put_digest(&mut w, digest);
+            w.actor(Actor { person: *by, session: 0 });
         }
         w.num(match self.known {
             Known::Itself => 0,

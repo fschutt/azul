@@ -146,6 +146,43 @@ fn a_folder_with_nothing_but_a_password_guards_the_pages_of_an_app() {
     assert_eq!(of_these(&pages("[]"), &files), Ok(()), "nothing is behind it");
 }
 
+/// The proxy sends the files of such a prefix without a question to the app, also when its folder lies beside the one that the app serves.
+#[test]
+fn a_folder_that_the_proxy_sends_for_an_app_is_closed_where_visitors_find_it() {
+    let tree = r#""static": ["/assets/*"]"#;
+    let folder = r#""static": [{ "prefix": "/", "from": "folder:build" }]"#;
+    for (file, routes, said) in [
+        ("assets/members/", tree, Some("app/assets/members/.htaccess:1 asks for a password for /assets/members/")),
+        ("assets/members/", r#""static": ["/assets/*"], "deny": ["/assets/members/*"]"#, None),
+        ("build/members/", folder, Some("app/build/members/.htaccess:1 asks for a password for /members/")),
+        ("build/members/", r#""static": [{ "prefix": "/", "from": "folder:build" }], "deny": ["/members/*"]"#, None),
+        ("notes/", tree, None),
+    ] {
+        let found = of(&app(PUBLIC, routes), &[("app/public/index.php", "<?php"), (&format!("app/{file}.htaccess"), PASSWORD)]);
+        match said {
+            Some(start) => refused(found, start, DOCS_URL),
+            None => assert_eq!(found, Ok(()), "{file} {routes}"),
+        }
+    }
+}
+
+/// The files of the visitors are in no package, but the proxy sends them, and the old server asked for a password before it did.
+#[test]
+fn a_password_in_a_folder_of_uploads_is_not_lost() {
+    let files = [("app/public/index.php", "<?php"), ("app/public/files/2019/members/.htaccess", PASSWORD)];
+    // The second command does not say which folder it serves.
+    for command in [PUBLIC, UNKNOWN] {
+        let site = |deny: &str| {
+            app(command, &format!(r#""static": [{{ "prefix": "/files/", "from": "mount:files" }}]{deny}"#))
+                .replacen(r#"[{ "guest": "/app", "from": "tree" }]"#, r#"[{ "guest": "/app", "from": "tree" }, { "guest": "/data/files", "persist": "files", "quota_mb": 10 }]"#, 1)
+                .replacen(r#""root": "app""#, r#""root": "app", "exclude": ["/public/files/*"]"#, 1)
+        };
+        refused(of(&site(""), &files), "app/public/files/2019/members/.htaccess:1 asks for a password for /files/2019/members/", DOCS_URL);
+        assert_eq!(of(&site(r#", "deny": ["/files/2019/members/*"]"#), &files), Ok(()), "{command}");
+        assert_eq!(of(&site(""), &[("app/public/index.php", "<?php"), ("app/public/files/.htaccess", PLUGIN)]), Ok(()), "{command}: closed for scripts");
+    }
+}
+
 #[test]
 fn a_build_of_the_packager_and_a_file_that_nobody_wrote() {
     let guarded = ("dist/members/.htaccess", PASSWORD);

@@ -47,6 +47,7 @@ fn stored(db: &Sqlite) -> Vec<Option<String>> {
         "mac",
         "tier",
         "quota_bytes",
+        "had_recovery_key",
     ]
     .iter()
     .map(|c| one(db, &format!("select {c} from drives where id = 'd_x'")))
@@ -66,6 +67,11 @@ pub(crate) fn row_of(db: &Sqlite) -> DriveRow {
                 .unwrap_or_default(),
             status: text("status").unwrap_or_default(),
             period_until: int("period_until").map(azlin_proto::units::UnixSecs::new),
+            recovery_keys: match int("had_recovery_key") {
+                Some(0) => rowsig::RecoveryKeys::NeverHad,
+                Some(1) => rowsig::RecoveryKeys::HasHad,
+                other => panic!("had_recovery_key: {other:?}"),
+            },
         },
         version: int("version").unwrap_or(-1),
         mac: text("mac"),
@@ -304,6 +310,7 @@ fn wo_1_find_drive_reads_the_version_and_mac_as_the_check_read_them() {
         quota_bytes: azlin_proto::units::ByteSize::from_i64(1).unwrap_or_default(),
         status: "active".into(),
         period_until: Some(entitlement::day(T + 30 * DAY)),
+        recovery_keys: rowsig::RecoveryKeys::NeverHad,
     };
     let mac = rowsig::row_mac(&master(), &rowsig::drive_msg(&fields, 3));
     let signed: Row = vec![("version", json!(3)), ("mac", json!(mac))];
@@ -726,6 +733,7 @@ fn wo_1_a_dev_drive_is_born_with_a_signed_row() {
     db.exec(
         "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 1, 0, 'n1', 'sign1', 'box1', '10.0.0.1:7000', 'http://10.0.0.1:9000', '10.0.0.1', 100)",
     );
+    db.sign_rows();
     let now = azlin_proto::control::DB_NOW_SQL;
     db.exec(&format!(
         "insert into node_status(node_id, ready, disk_used, disk_total, reported_at, received_at) values(1, 1, 5, 1000, {now} - 5, {now} - 5)"

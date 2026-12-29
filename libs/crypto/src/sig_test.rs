@@ -403,6 +403,11 @@ fn a_damaged_binary_set_is_malformed_never_a_panic() {
     let mut long = bytes.clone();
     long.push(0);
     assert_eq!(SigSet::from_bytes(&long, &limits).unwrap_err(), CryptoError::Malformed("sigset-trailing"));
+    for at in 7..7 + KEY_ID_BYTES {
+        let mut other = bytes.clone();
+        other[at] ^= 1;
+        assert_eq!(SigSet::from_bytes(&other, &limits).unwrap_err(), CryptoError::Malformed("sigset-key-id"), "byte {at}");
+    }
     let mut wrong_kind = bytes.clone();
     wrong_kind[3] = 1;
     assert_eq!(SigSet::from_bytes(&wrong_kind, &limits).unwrap_err(), CryptoError::Malformed("sigset-header"));

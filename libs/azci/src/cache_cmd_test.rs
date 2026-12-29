@@ -153,3 +153,14 @@ fn program_names_lose_their_path_and_suffix() {
     assert_eq!(program_name("C:\\tools\\Npm.CMD"), "npm");
     assert_eq!(program_name("/usr/bin/pip3"), "pip3");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_line_that_sets_a_variable_holds_any_value_as_a_value() {
+    assert_eq!(export_line("AZCI_CACHE_DIR", "/home/a/.cache"), "export AZCI_CACHE_DIR=/home/a/.cache");
+    for value in ["it's $(exit 9) `exit 9`; exit 9 \"x", "/a b/cache", "", "one\ntwo"] {
+        let line = format!("{}\nprintf %s \"$X\"", export_line("X", value));
+        let done = std::process::Command::new("sh").args(["-c", &line]).output().unwrap();
+        assert!(done.status.success() && String::from_utf8_lossy(&done.stdout) == value, "{line}");
+    }
+}

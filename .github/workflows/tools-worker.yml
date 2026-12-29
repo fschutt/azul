@@ -77,5 +77,5 @@ jobs:
       - name: Not deployed
         if: env.HAS_CLOUDFLARE != 'true' || env.HAS_READ_TOKEN != 'true'
         run: |
-          echo "::warning::Not deployed. It needs the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (set=${{ env.HAS_CLOUDFLARE }}) and the read-only secrets TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN (set=${{ env.HAS_READ_TOKEN }}), all in the environment tools-worker."
+          echo "::warning::Not deployed. It needs the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (set=$HAS_CLOUDFLARE) and the read-only secrets TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN (set=$HAS_READ_TOKEN), all in the environment tools-worker."
           echo "Without the read-only secrets the Worker is not tested against the store either."

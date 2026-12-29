@@ -44,6 +44,20 @@ fn every_reason_has_its_own_sentence_and_name() {
 }
 
 #[test]
+fn a_file_that_the_forge_names_opens_only_from_the_working_tree() {
+    let tmp = azul_storage::testing::TempDir::new("azdrive-forge-file");
+    let root = tmp.path().join("widgets");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "x").unwrap();
+    std::fs::write(tmp.path().join("private.txt"), "x").unwrap();
+    assert_eq!(local_file(&root, "src/lib.rs"), Some(root.join("src/lib.rs")));
+    let outside = tmp.path().join("private.txt");
+    for name in ["../private.txt", "src/../../private.txt", outside.to_str().unwrap(), "src", "none.txt", ""] {
+        assert_eq!(local_file(&root, name), None, "{name}");
+    }
+}
+
+#[test]
 fn the_page_says_what_it_shows_for_a_scenario() {
     let mut view = ForgeView::default();
     assert_eq!(view.status(), "none", "not in front");
@@ -86,7 +100,7 @@ fn the_account_index_is_the_shared_one_of_the_azlin_apps_or_the_data_folders_own
 fn a_check_out_in_a_folder_without_a_repository_is_refused_before_git_runs() {
     let dir = std::env::temp_dir().join(format!("azdrive-checkout-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch folder");
-    let result = ui_git::checkout_pull(&dir, azul_forge::model::ForgeKind::Github, 7);
-    assert!(matches!(result, Err(ForgeError::Limit(_))), "{result:?}");
+    let result = ui_git::checkout_pull(&dir, &[], azul_forge::model::ForgeKind::Github, 7);
+    assert!(matches!(result, Err(ui_git::NoCheckout::Forge(azul_forge::error::ForgeError::Limit(_)))), "{result:?}");
 }
 

@@ -430,6 +430,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
     }
+    // a scheduled task of Windows: the program again, with what its file says
+    if args.first().map(String::as_str) == Some(service::TASK) {
+        return service::run_task(&args[1..]);
+    }
     if let Some((way, program)) = own_box_setup::asked(args) {
         return own_box_setup::command(way, program);
     }

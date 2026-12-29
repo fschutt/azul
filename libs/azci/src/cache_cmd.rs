@@ -559,6 +559,13 @@ fn step_command(args: &[String]) -> Result<u8, String> {
     cache_step::command(&config.dir, &config.env, args)
 }
 
+/// A line that a person pastes into a shell, or gives to `eval`: it sets the variable, whatever the value holds.
+fn export_line(name: &str, value: &str) -> String {
+    let is_plain = !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "_./:=+,@%-".contains(c));
+    let word = if is_plain { value.to_string() } else { crate::shell::quote(value) };
+    format!("export {name}={word}")
+}
+
 fn env_lines(args: &[String]) -> Result<u8, String> {
     let config = config_of(args)?;
     // the helper of the folder is started before the build, so that the first crates find it
@@ -567,10 +574,10 @@ fn env_lines(args: &[String]) -> Result<u8, String> {
         let _ = cache_helper::sender_for(&get, &config.dir, &remote);
     }
     let exe = std::env::current_exe().map_err(|e| format!("no path of AzCI: {e}"))?;
-    say(&format!("export RUSTC_WRAPPER={}", exe.display()));
-    say(&format!("export AZCI_CACHE_DIR={}", config.dir.display()));
+    say(&export_line("RUSTC_WRAPPER", &exe.display().to_string()));
+    say(&export_line("AZCI_CACHE_DIR", &config.dir.display().to_string()));
     if let Some(peers) = option_value(args, "--peers")? {
-        say(&format!("export AZCI_CACHE_PEERS={peers}"));
+        say(&export_line("AZCI_CACHE_PEERS", &peers));
     }
     say("# CARGO_INCREMENTAL=0 is the usual setting for a cache: only full compiles are cached");
     say("# The crate you build is compiled directly; its dependencies come from the cache, and so does its test binary in a step of azci that runs cargo test.");

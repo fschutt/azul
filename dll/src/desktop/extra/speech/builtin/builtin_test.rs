@@ -1116,12 +1116,30 @@ mod with_a_store {
         Box::new(FakeSource { rate: 16_000, takes: None, refuse: None, opened: Arc::new(Mutex::new(0)) })
     }
 
-    /// Creates a directory containing a dummy engine library file (not loaded) and no model.
+    /// Creates the folder of a program. Its `speech` folder has a dummy engine library file (not loaded) and no model.
     fn folder_with_an_engine(name: &str) -> std::path::PathBuf {
         let dir = scratch(name);
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        std::fs::write(dir.join(engine_file_name(std::env::consts::OS)), b"not a library, only a file").expect("a file");
+        std::fs::create_dir_all(dir.join("speech")).expect("a scratch folder");
+        std::fs::write(dir.join("speech").join(engine_file_name(std::env::consts::OS)), b"not a library, only a file").expect("a file");
         dir
+    }
+
+    /// A program started from the Downloads folder: a web page saved an engine and a model beside it. (A program with the engine
+    /// linked into it looks for no library.)
+    #[cfg(not(feature = "speech-engine-static"))]
+    #[test]
+    fn an_engine_that_lies_loose_beside_the_program_is_not_taken() {
+        let dir = scratch("builtin-loose");
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let engine = engine_file_name(std::env::consts::OS);
+        std::fs::write(dir.join(engine), b"not a library, only a file").expect("a file");
+        std::fs::write(dir.join(MODEL_FILE_NAME), b"a model").expect("a model file");
+        let mut builtin = Builtin::discover(Some(dir.clone()), mic(), Tuning::default());
+        match builtin.readiness() {
+            Readiness::Refused { message, .. } => assert!(message.contains(engine), "{message}"),
+            Readiness::Ready => panic!("the file beside the program was taken"),
+        }
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -1213,7 +1231,7 @@ mod with_a_store {
     #[test]
     fn a_model_next_to_the_program_is_used_and_nothing_is_fetched() {
         let dir = folder_with_an_engine("builtin-next-to");
-        std::fs::write(dir.join(MODEL_FILE_NAME), b"a model").expect("a model file");
+        std::fs::write(dir.join("speech").join(MODEL_FILE_NAME), b"a model").expect("a model file");
         let fake = Fake::new(body());
         let store = ModelStore::new(&TEST_MODEL, fake.clone(), Some(dir.join("models")));
         store.set_policy(DownloadPolicy::Automatic);

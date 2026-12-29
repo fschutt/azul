@@ -1239,6 +1239,7 @@ dependencies = [
  "azlin-dav-ui",
  "azlin-importer",
  "azlin-pim",
+ "azlin-run-program",
  "azlin-storage",
  "azul-dll",
  "chrono",
@@ -1608,6 +1609,7 @@ dependencies = [
  "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-search",
  "azlin-search-index",
@@ -2205,6 +2207,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "azlin-testroom",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-page-approval"
 version = "0.1.0"
 dependencies = [
@@ -2471,6 +2487,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-root"
+version = "0.1.0"
+dependencies = [
+ "azlin-known",
+ "azlin-orders",
+ "azlin-run-program",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-run-program"
 version = "0.1.0"
 dependencies = [
@@ -2521,7 +2549,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-search",
  "mail-parser",
- "roxmltree 0.21.2",
  "tantivy",
  "zip 9.8.2",
 ]
@@ -2988,6 +3015,8 @@ dependencies = [
  "azlin-known",
  "azlin-local-account",
  "azlin-metrics",
+ "azlin-orders",
+ "azlin-root",
  "azlin-run-program",
  "azlin-sdt",
  "azlin-secrets",
@@ -3026,6 +3055,8 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-drop",
  "azlin-mail-core",
+ "azlin-orders",
+ "azlin-root",
  "azlin-run-program",
  "azlin-storage",
  "azlin-testroom",
@@ -3254,6 +3285,7 @@ dependencies = [
  "agg-rust-azul",
  "allsorts-azul",
  "azlin-fonts-calmet",
+ "azlin-testroom",
  "azul-core",
  "azul-css",
  "base64 0.22.1",

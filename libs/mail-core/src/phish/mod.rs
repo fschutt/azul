@@ -227,6 +227,8 @@ pub struct Look {
     pub note: Note,
     /// Whether all of its text was looked at.
     pub extent: Extent,
+    /// Whether a mail is attached: this look reads nothing of that one.
+    pub attached: Attached,
     /// The sender's address, lower case; empty when it is unclear.
     pub sender: String,
     /// It went to many: a newsletter, a list.
@@ -235,6 +237,14 @@ pub struct Look {
     pub files: Vec<(usize, FileSign)>,
     /// The mail by its own bytes, when the caller keeps such marks. This module leaves it empty.
     pub mail: String,
+}
+
+/// Whether a mail has another mail as an attachment: one that was forwarded so, or one that came back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Attached {
+    #[default]
+    NoMail,
+    Mail,
 }
 
 /// What an attachment is.
@@ -319,6 +329,7 @@ struct Mail {
     /// Programs read its sender differently.
     unclear: bool,
     body: Body,
+    attached: Attached,
     /// It answers or forwards another mail.
     answers: bool,
 }
@@ -413,6 +424,10 @@ pub fn look_shown(bytes: &[u8], shown: Shown<'_>, around: &Surroundings) -> Look
             Body::Read => {}
             Body::NotRead => mail.body = Body::NotRead,
         }
+        match inner.attached {
+            Attached::NoMail => {}
+            Attached::Mail => mail.attached = Attached::Mail,
+        }
     }
     let pages: Vec<html::Page> = shown.pages.iter().map(|page| html::read(page)).collect();
     // more is shown than was read: the text counts too
@@ -456,6 +471,7 @@ fn look_at(mail: &Mail, around: &Surroundings, codes: &[String]) -> Look {
         bulk: mail.bulk,
         named: named(mail),
         extent: mail.extent,
+        attached: mail.attached,
         ..Look::default()
     };
     let wants = asks(&format!("{}\n{}", mail.subject, mail.text));
@@ -1387,6 +1403,7 @@ fn read(bytes: &[u8]) -> Mail {
         list,
         unclear,
         body: Body::Read,
+        attached: Attached::NoMail,
         answers,
     };
     let Some(message) = MessageParser::default().parse(&whole[..]) else {
@@ -1398,6 +1415,12 @@ fn read(bytes: &[u8]) -> Mail {
     } else {
         Body::of(&message)
     };
+    let is_mail = |part: &MessagePart<'_>| {
+        matches!(part.body, PartType::Message(_)) || part.attachment_name().is_some_and(|name| name.to_lowercase().ends_with(".eml"))
+    };
+    if message.parts.iter().any(is_mail) {
+        mail.attached = Attached::Mail;
+    }
     let has_page = message.html_bodies().any(|part| part.is_text_html());
     // a message without a text part gets its page as text from the library: read once below
     let text = if has_page && !message.text_bodies().any(|part| !part.is_text_html()) {

@@ -12,7 +12,7 @@ use alloc::{
     vec::Vec,
 };
 
-use azul_css::input_chars::normalize_input_text;
+use azul_css::{input_chars::normalize_input_text, limits::ContentLimits};
 
 use super::{
     is_html_space,
@@ -21,7 +21,7 @@ use super::{
         FOSTER_TARGET, HEAD, HEADING, IMPLIED_END, INTEGRATION_POINT, MARKER, SPECIAL, VOID,
     },
     tokenizer::{Doctype, TextMode},
-    TreeSink, MAX_XML_NESTING_DEPTH,
+    TreeSink,
 };
 
 /// Which repairs a [`TreeBuilder`] makes.
@@ -109,6 +109,9 @@ const DOCUMENT: usize = 0;
 #[derive(Debug)]
 struct Tree {
     nodes: Vec<Node>,
+    /// The bytes of all attributes, those of repeated elements counted again.
+    attribute_bytes: usize,
+    limits: ContentLimits,
 }
 
 /// Where a node goes: the end of `parent`, or before `before` in it.
@@ -119,13 +122,31 @@ struct Place {
 }
 
 impl Tree {
-    fn new() -> Self {
-        let mut tree = Self { nodes: Vec::new() };
+    fn new(limits: ContentLimits) -> Self {
+        let mut tree = Self {
+            nodes: Vec::new(),
+            attribute_bytes: 0,
+            limits,
+        };
         let _ = tree.create(NodeData::Document);
         tree
     }
 
+    /// Whether the document ends here: as many nodes as [`ContentLimits::nodes`] allows, or more
+    /// text in the attributes than the longest document has. (A closed `<font>` is opened again in
+    /// every following paragraph, with all its attributes: the tree of a few kilobytes had
+    /// millions of elements.)
+    const fn is_full(&self) -> bool {
+        self.nodes.len() >= self.limits.nodes || self.attribute_bytes > self.limits.input_bytes
+    }
+
     fn create(&mut self, data: NodeData) -> usize {
+        if let NodeData::Element { attributes, .. } = &data {
+            self.attribute_bytes += attributes
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>();
+        }
         self.nodes.push(Node {
             data,
             parent: None,
@@ -232,11 +253,15 @@ impl Tree {
     /// The attributes of `attributes` that `node` does not have yet, added (13.2.6.4.7: a
     /// second `<html>` / `<body>`).
     fn merge_attributes(&mut self, node: usize, attributes: Vec<(String, String)>) {
+        let most = self.limits.attributes;
         if let NodeData::Element {
             attributes: own, ..
         } = &mut self.nodes[node].data
         {
             for (key, value) in attributes {
+                if own.len() >= most {
+                    return;
+                }
                 if !own.iter().any(|(k, _)| *k == key) {
                     own.push((key, value));
                 }
@@ -245,7 +270,7 @@ impl Tree {
     }
 
     /// The tree, depth first, into `sink` (without recursion: a tree is up to
-    /// `MAX_XML_NESTING_DEPTH` deep).
+    /// [`ContentLimits::depth`] deep).
     fn replay(&self, sink: &mut dyn TreeSink) {
         let mut current = self.nodes[DOCUMENT].first_child;
         while let Some(node) = current {
@@ -374,6 +399,12 @@ impl TreeBuilder {
     /// A builder that applies `rules`.
     #[must_use]
     pub fn new(rules: TreeRules) -> Self {
+        Self::within(rules, &ContentLimits::standard())
+    }
+
+    /// [`Self::new`] under the limits of the caller.
+    #[must_use]
+    pub fn within(rules: TreeRules, limits: &ContentLimits) -> Self {
         Self {
             rules,
             stack: Vec::new(),
@@ -383,13 +414,20 @@ impl TreeBuilder {
             pending_text: String::new(),
             open_paragraphs: 0,
             open_list_items: 0,
-            tree: Tree::new(),
+            tree: Tree::new(*limits),
             phase: Phase::Initial,
             quirks: false,
             foster: false,
             head: None,
             form: None,
         }
+    }
+
+    /// HTML: whether the tree has as many nodes as the limits allow. The document ends here: what
+    /// comes after it is not fed any more.
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.tree.is_full()
     }
 
     /// How many elements are open.
@@ -735,7 +773,7 @@ impl TreeBuilder {
         let foreign = step == Step::InsertForeign;
         // Past the depth limit, an element's content goes to its parent (as in Blink).
         let push =
-            !(void || (foreign && tag.self_closing)) && self.stack.len() < MAX_XML_NESTING_DEPTH;
+            !(void || (foreign && tag.self_closing)) && self.stack.len() < self.tree.limits.depth;
         let remembered = (step == Step::InsertFormatting && push).then(|| attributes.clone());
         let node = self.insert_element(sink, &tag.name, &tag.key, attributes, push, foreign);
         match step {
@@ -927,7 +965,7 @@ impl TreeBuilder {
             }
         }
         for index in first..self.active.len() {
-            if self.stack.len() >= MAX_XML_NESTING_DEPTH {
+            if self.stack.len() >= self.tree.limits.depth || self.tree.is_full() {
                 return;
             }
             let (key, attributes) = match &self.active[index] {
@@ -1001,6 +1039,9 @@ impl TreeBuilder {
         }
         // 3. - 4. The outer loop.
         for _ in 0..8 {
+            if self.tree.is_full() {
+                return true;
+            }
             // 4.3 The formatting element: the last `subject` after the last marker.
             let start = self.last_marker_end();
             let Some((entry, formatting)) =
@@ -1322,7 +1363,7 @@ impl TreeBuilder {
                 return true;
             }
             let attributes = core::mem::take(&mut tag.attributes);
-            let push = !tag.self_closing && self.stack.len() < MAX_XML_NESTING_DEPTH;
+            let push = !tag.self_closing && self.stack.len() < self.tree.limits.depth;
             let _ = self.insert_element(sink, &tag.name, &tag.key, attributes, push, true);
             return false;
         }

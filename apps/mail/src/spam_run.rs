@@ -18,10 +18,34 @@ use crate::{
 pub const INBOX: &str = "inbox";
 /// The local key of the Junk folder (the folder with the role of spam).
 pub const JUNK: &str = "spam";
-/// The most messages of each folder that are looked at: the newest ones.
-pub const MOST_PER_FOLDER: usize = 300;
-/// The most suggestions one look makes.
-pub const MOST_SUGGESTIONS: usize = 50;
+
+/// How far one look goes. What it does not get to, the page says ([`LeftOut`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpamLimits {
+    /// Messages of each folder, the newest ones. Each is read whole from the disk: 600 take a second or two.
+    pub messages: usize,
+    /// Suggestions. The person decides each one.
+    pub suggestions: usize,
+}
+
+impl SpamLimits {
+    /// The numbers of the page.
+    #[must_use]
+    pub const fn standard() -> SpamLimits {
+        SpamLimits { messages: 300, suggestions: 50 }
+    }
+}
+
+/// What a look did not get to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// A folder has older messages than the newest ones that are looked at.
+    Older,
+    /// The disk did not give this many messages.
+    NotHere(usize),
+    /// The list was full: messages after it may be spam too.
+    ListFull,
+}
 
 /// One suggested move.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +63,7 @@ pub struct Row {
 }
 
 /// What the person decided before: no file is none. A file that cannot be used says why, and nothing is suggested or
-/// written over it until it is mended.
+/// written over it until it is fixed.
 ///
 /// # Errors
 ///
@@ -72,27 +96,51 @@ pub fn write_learned(root: &DriveFolder, account_id: &str, json: &str) -> Result
 }
 
 /// Looks at the newest mail of the Inbox and of the Junk folder of the account whose mail is in `store`, with what the
-/// person decided before and whom they know, and says which messages to move.
+/// person decided before and whom they know, and says which messages to move and what it did not get to.
 ///
 /// # Errors
 ///
 /// An index cannot be read, or the list of what the model took for a fraud is there and cannot be used.
-pub fn scan(store: &MailStore, learned: &Learned, around: &Surroundings, server: &str) -> Result<Vec<Row>, String> {
+pub fn scan(store: &MailStore, learned: &Learned, around: &Surroundings, server: &str) -> Result<Scanned, String> {
+    scan_within(store, learned, around, server, &SpamLimits::standard())
+}
+
+/// What [`scan`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scanned {
+    pub rows: Vec<Row>,
+    /// Each once; empty when every message of both folders was looked at.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// [`scan`] with other numbers.
+///
+/// # Errors
+///
+/// As [`scan`].
+pub fn scan_within(store: &MailStore, learned: &Learned, around: &Surroundings, server: &str, limits: &SpamLimits) -> Result<Scanned, String> {
     let has_junk = store.folders().iter().any(|f| f == JUNK);
     let mut rows = Vec::new();
+    let (mut has_older, mut not_here, mut is_full) = (false, 0, false);
     let suspects = crate::ai_run::suspects(store).or_empty()?.mails;
     for (folder, in_junk) in [(INBOX, false), (JUNK, true)] {
-        if rows.len() >= MOST_SUGGESTIONS {
+        let index = sync::read_index(store, folder).map_err(|e| e.to_string())?;
+        if is_full {
             break;
         }
-        let index = sync::read_index(store, folder).map_err(|e| e.to_string())?;
+        has_older |= index.len() > limits.messages;
         // The person's word on a message in this folder: "not junk" for the Inbox, "junk" for Junk.
         let decided = spam::feedback_keyword(in_junk);
-        for (uid, entry) in index.iter().rev().take(MOST_PER_FOLDER) {
+        for (uid, entry) in index.iter().rev().take(limits.messages) {
             if entry.flags.iter().any(|f| f.eq_ignore_ascii_case(decided)) {
                 continue;
             }
+            if rows.len() >= limits.suggestions {
+                is_full = true;
+                break;
+            }
             let Ok(bytes) = store.get(&entry.path) else {
+                not_here += 1;
                 continue;
             };
             let facts = Facts::of(entry, &bytes);
@@ -114,12 +162,18 @@ pub fn scan(store: &MailStore, learned: &Learned, around: &Surroundings, server:
                 suggestion,
                 reasons: check.reasons,
             });
-            if rows.len() >= MOST_SUGGESTIONS {
-                break;
-            }
         }
     }
-    Ok(rows)
+    let mut left_out = Vec::new();
+    if is_full {
+        left_out.push(LeftOut::ListFull);
+    } else if has_older {
+        left_out.push(LeftOut::Older);
+    }
+    if not_here > 0 {
+        left_out.push(LeftOut::NotHere(not_here));
+    }
+    Ok(Scanned { rows, left_out })
 }
 
 /// What one look found.
@@ -127,8 +181,8 @@ pub fn scan(store: &MailStore, learned: &Learned, around: &Surroundings, server:
 pub struct Looked {
     /// What the person decided before, or why that file cannot be used (nothing is suggested then).
     pub learned: Result<Learned, String>,
-    /// The suggestions, or why the mail could not be looked at.
-    pub rows: Result<Vec<Row>, String>,
+    /// The suggestions and what was not looked at, or why the mail could not be looked at.
+    pub rows: Result<Scanned, String>,
 }
 
 /// The whole look for an account, on a Thread: its list of senders, then [`scan`] of its local mail.
@@ -142,7 +196,7 @@ pub fn look(root: &DriveFolder, account: &account::Account, own: &[String], cont
                 scan(&store, learned, &fraud_run::surroundings(&store, own, contacts, &answers), if account.is_azlin() { "" } else { &account.imap.host })
             })
         }
-        Err(_) => Ok(Vec::new()),
+        Err(_) => Ok(Scanned::default()),
     };
     Looked { learned, rows }
 }

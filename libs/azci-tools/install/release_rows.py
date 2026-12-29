@@ -24,7 +24,7 @@ NAMES = HERE.parent / "worker" / "install-names.mjs"
 ADDRESS = "https://tools.azlin.io/install"
 # ARM servers count as much as x86-64: a program for one of them is released for both.
 PROCESSORS = {"x86_64": 62, "aarch64": 183}  # e_machine of an ELF file
-SERVER_PARTS = ("server", "runner", "engine")
+SERVER_PARTS = ("server", "runner", "root", "engine")
 NEEDED = {
     "azci": [f"{cpu}-linux" for cpu in PROCESSORS],
     "azproxy": [f"{part}-{cpu}-linux" for part in SERVER_PARTS for cpu in PROCESSORS] + ["package-php", "package-php-browser", "licences"],

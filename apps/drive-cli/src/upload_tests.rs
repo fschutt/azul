@@ -317,6 +317,11 @@ fn a_link_that_is_missing_or_wrong_makes_the_program_wait_and_it_goes_on_with_a_
             r#"{"version":1,"endpoint":"http://example.org","bucket":"b","credentials":{"access_key_id":"a","secret_access_key":"b"}}"#,
             "link-bad:endpoint",
         ),
+        // example.org is the host of this one, and `localhost` a user name
+        (
+            r#"{"version":1,"endpoint":"http://localhost:9000@example.org","bucket":"b","credentials":{"access_key_id":"a","secret_access_key":"b"}}"#,
+            "link-bad:endpoint",
+        ),
         (
             r#"{"version":1,"endpoint":"https://x.example","bucket":"","credentials":{"access_key_id":"a","secret_access_key":"b"}}"#,
             "link-bad:bucket",

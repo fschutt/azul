@@ -86,11 +86,25 @@ impl_option!(
 /// - Whitespace is skipped between tokens.
 /// - `+`, `-`, `*`, `/` map to operators (`-` before a number starts a negative literal).
 /// - `(` and `)` map to `BraceOpen` and `BraceClose`; other tokens parse via `parse_pixel_value`.
+/// - An expression with more brackets inside each other, or with more parts, than the
+///   [`ContentLimits`](crate::limits::ContentLimits) allow is invalid: the evaluation calls itself
+///   once per bracket.
 #[cfg(feature = "parser")]
 fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
+    parse_calc_expression_within(input, &crate::limits::ContentLimits::standard())
+}
+
+/// [`parse_calc_expression`] under the limits of the caller.
+#[cfg(feature = "parser")]
+fn parse_calc_expression_within(
+    input: &str,
+    limits: &crate::limits::ContentLimits,
+) -> Result<CalcAstItemVec, ()> {
     use crate::props::basic::pixel::parse_pixel_value;
 
     let mut items: Vec<CalcAstItem> = Vec::new();
+    // The brackets that are open here.
+    let mut depth = 0_usize;
     let input = input.trim();
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -100,6 +114,10 @@ fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
         if bytes[i].is_ascii_whitespace() {
             i += 1;
             continue;
+        }
+
+        if items.len() >= limits.calc_parts {
+            return Err(());
         }
 
         match bytes[i] {
@@ -116,10 +134,15 @@ fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
                 i += 1;
             }
             b'(' => {
+                depth += 1;
+                if depth > limits.calc_depth {
+                    return Err(());
+                }
                 items.push(CalcAstItem::BraceOpen);
                 i += 1;
             }
             b')' => {
+                depth = depth.saturating_sub(1);
                 items.push(CalcAstItem::BraceClose);
                 i += 1;
             }
@@ -944,18 +967,18 @@ mod autotest_generated {
     }
 
     #[test]
-    fn calc_deeply_nested_braces_do_not_stack_overflow() {
-        // The tokenizer is iterative, so 10_000 levels of nesting must not blow the stack.
-        const DEPTH: usize = 10_000;
-        let input = format!("{}1px{}", "(".repeat(DEPTH), ")".repeat(DEPTH));
-        let parsed = parse_calc_expression(&input).unwrap();
+    fn calc_nested_up_to_the_limit_is_read_and_one_deeper_is_invalid() {
+        const DEPTH: usize = crate::limits::ContentLimits::standard().calc_depth;
+        let nested = |depth: usize| format!("{}1px{}", "(".repeat(depth), ")".repeat(depth));
+        assert_eq!(parse_calc_expression(&nested(DEPTH + 1)), Err(()));
+
+        let parsed = parse_calc_expression(&nested(DEPTH)).unwrap();
         assert_eq!(parsed.len(), DEPTH * 2 + 1);
         assert_eq!(*parsed.get(0).unwrap(), CalcAstItem::BraceOpen);
         assert_eq!(
             *parsed.get(parsed.len() - 1).unwrap(),
             CalcAstItem::BraceClose
         );
-        // Printing the same AST must also stay iterative.
         let printed = calc_ast_to_css_string(&parsed);
         assert_eq!(printed.matches('(').count(), DEPTH + 1); // + the "calc(" paren
         assert_eq!(printed.matches(')').count(), DEPTH + 1);
@@ -999,15 +1022,30 @@ mod autotest_generated {
     }
 
     #[test]
-    fn calc_extremely_long_expression_terminates() {
-        // 50_000 terms - the tokenizer is O(n), so this must not hang.
-        const TERMS: usize = 50_000;
-        let mut input = String::from("1px");
-        for _ in 0..TERMS {
-            input.push_str(" + 1px");
-        }
-        let parsed = parse_calc_expression(&input).unwrap();
+    fn calc_long_up_to_the_limit_is_read_and_one_term_more_is_invalid() {
+        const PARTS: usize = crate::limits::ContentLimits::standard().calc_parts;
+        // One number, then an operator and a number per term.
+        const TERMS: usize = (PARTS - 1) / 2;
+        let sum = |terms: usize| format!("1px{}", " + 1px".repeat(terms));
+        let parsed = parse_calc_expression(&sum(TERMS)).unwrap();
         assert_eq!(parsed.len(), TERMS * 2 + 1);
+        assert_eq!(parse_calc_expression(&sum(TERMS + 1)), Err(()));
+    }
+
+    /// The stylesheet of a stranger: `width: calc(((((...` with a hundred thousand brackets. The
+    /// evaluation called itself once per bracket and ended the program.
+    #[test]
+    fn a_hundred_thousand_brackets_in_calc_are_an_invalid_value() {
+        let open = "(".repeat(100_000);
+        let closed = ")".repeat(100_000);
+        for value in [
+            format!("calc({open}1px{closed})"),
+            format!("calc({open})"),
+            format!("calc({})", "1px + ".repeat(100_000)),
+        ] {
+            assert!(parse_layout_width(&value).is_err());
+            assert!(parse_layout_height(&value).is_err());
+        }
     }
 
     #[test]
@@ -1534,12 +1572,21 @@ mod autotest_generated {
     }
 
     #[test]
-    fn sizing_parser_deeply_nested_calc_does_not_stack_overflow() {
-        const DEPTH: usize = 5_000;
-        let input = format!("calc({}1px{})", "(".repeat(DEPTH), ")".repeat(DEPTH));
-        let parsed = parse_layout_width(&input).unwrap();
+    fn sizing_parser_reads_calc_nested_up_to_the_limit_and_refuses_deeper() {
+        const DEPTH: usize = crate::limits::ContentLimits::standard().calc_depth;
+        let nested = |depth: usize| format!("calc({}1px{})", "(".repeat(depth), ")".repeat(depth));
+        for deeper in [DEPTH + 1, 5_000] {
+            let input = nested(deeper);
+            assert_eq!(
+                parse_layout_width(&input),
+                Err(LayoutWidthParseError::InvalidKeyword(&input)),
+                "{deeper} brackets"
+            );
+        }
+
+        let parsed = parse_layout_width(&nested(DEPTH)).unwrap();
         assert_eq!(calc_items(&parsed).len(), DEPTH * 2 + 1);
-        // Printing must survive it too (this is what the CSS serialiser calls).
+        // What was read is printed whole (this is what the CSS serialiser calls).
         let printed = parsed.print_as_css_value();
         assert_eq!(printed.matches('(').count(), DEPTH + 1);
         assert_eq!(printed.matches(')').count(), DEPTH + 1);

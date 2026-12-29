@@ -76,6 +76,7 @@
 //!   repository (`MetaIndex`, `open_encrypted_drive`) and its pointer files.
 //! - `cache` (feature `index-cache`): the local SQLite query cache (search, largest,
 //!   recent, totals), rebuilt from the tree.
+//! - `join` (feature `encryption`): two states that were written without knowledge of each other become one.
 //! - [`git`]: `git-remote-azlin` (C7), plain git reading the repository.
 //! - `policy` (feature `encryption`): `.azlin/policy.toml` (members, roles, folder grants) and
 //!   the members' key wraps as files of the repository: every membership change a commit.
@@ -106,6 +107,8 @@ pub mod certainty;
 pub mod git;
 #[cfg(feature = "encryption")]
 pub mod index;
+#[cfg(feature = "encryption")]
+pub mod join;
 #[cfg(feature = "encryption")]
 pub mod leaving;
 pub mod merge;

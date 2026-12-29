@@ -49,7 +49,7 @@ fn the_link_the_app_makes_is_opened_by_every_kind_of_provider_and_the_lines_arri
     for config in [Config::cloudflare(), Config::godaddy(), Config::other()] {
         let lab = Lab::new(config.clone()).expect("a lab");
         let found = found(&lab);
-        let url = apply_link(&found, &spec(), &services_of(&lab)).unwrap_or_else(|words| panic!("{:?}: {words:?}", config.flavour));
+        let url = apply_link(&found, &spec(), MailMove::NotYet, &services_of(&lab)).unwrap_or_else(|words| panic!("{:?}: {words:?}", config.flavour));
         let browser = Browser::new(&lab.net);
         let opened = browser.get(&url).expect("the page of the provider");
         assert_eq!(opened.status, 200, "{:?}: {}", config.flavour, opened.body);
@@ -66,7 +66,7 @@ fn without_a_signing_service_the_answer_is_the_calm_sentence_with_the_number_of_
     let lab = Lab::new(Config::godaddy()).expect("a lab");
     let found = found(&lab);
     let services = Services { signer: None, ..services_of(&lab) };
-    let words = apply_link(&found, &spec(), &services).expect_err("rows");
+    let words = apply_link(&found, &spec(), MailMove::NotYet, &services).expect_err("rows");
     assert_eq!(words.key, "azworkspace-path-calm");
     assert_eq!(words.get("count"), Some(mail_records(&spec()).len().to_string().as_str()));
     assert!(words.get("provider").is_some_and(|name| !name.is_empty()));
@@ -78,7 +78,7 @@ fn a_signing_service_that_does_not_answer_gives_the_same_calm_sentence_and_no_li
     let lab = Lab::new(Config::cloudflare()).expect("a lab");
     let found = found(&lab);
     let services = Services { signer: Some(std::sync::Arc::new(crate::ws_fakes::SampleSigner { works: false })), ..services_of(&lab) };
-    let words = apply_link(&found, &spec(), &services).expect_err("rows");
+    let words = apply_link(&found, &spec(), MailMove::NotYet, &services).expect_err("rows");
     assert_eq!(words.key, "azworkspace-path-calm");
 }
 
@@ -89,7 +89,7 @@ fn a_signing_service_that_refuses_the_request_gives_the_calm_sentence_and_the_pr
     // an address the service does not sign for: it would point the mail at the user's own computer
     let mut loopback = spec();
     loopback.server_ip = Some("127.0.0.1".to_string());
-    let words = apply_link(&found, &loopback, &services_of(&lab)).expect_err("rows");
+    let words = apply_link(&found, &loopback, MailMove::NotYet, &services_of(&lab)).expect_err("rows");
     assert_eq!(words.key, "azworkspace-path-calm");
     assert_eq!(lab.signer.counters().signed, 0);
     assert!(lab.provider.events().iter().all(|event| !matches!(event, Event::Opened { .. })), "no link, no page");
@@ -101,7 +101,7 @@ fn a_domain_with_name_servers_of_its_own_is_the_rows_whatever_the_signer_says() 
     let mut found = found(&lab);
     // the name servers are names inside the zone itself
     found.name_servers = vec![format!("ns1.{DOMAIN}"), format!("ns2.{DOMAIN}")];
-    let words = apply_link(&found, &spec(), &services_of(&lab)).expect_err("rows");
+    let words = apply_link(&found, &spec(), MailMove::NotYet, &services_of(&lab)).expect_err("rows");
     assert_eq!(words.key, "azworkspace-path-own");
     assert_eq!(lab.signer.counters().signed, 0);
 }

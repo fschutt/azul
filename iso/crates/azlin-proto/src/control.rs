@@ -2,6 +2,8 @@
 //!
 //! Secrets stay sealed in these structs; unsealing happens in the node, in memory only.
 
+use std::borrow::Borrow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::units::{ByteSize, Days, DbClock, Millis, NodeClock, OperatorClock, Secs, UnixSecs};
@@ -1057,7 +1059,7 @@ pub struct Placement {
 }
 
 /// The placement of `block` from its node rows (any order; rows of other blocks are ignored).
-pub fn placement(block: &Block, nodes: &[Node]) -> Placement {
+pub fn placement<N: Borrow<Node>>(block: &Block, nodes: &[N]) -> Placement {
     let n = block.slots();
     let mut slots = Vec::new();
     let mut per: std::collections::BTreeMap<String, u32> = Default::default();
@@ -1065,6 +1067,7 @@ pub fn placement(block: &Block, nodes: &[Node]) -> Placement {
     for slot in 0..n {
         let row = nodes
             .iter()
+            .map(|r| -> &Node { r.borrow() })
             .find(|r| r.block_id == block.id && r.slot == slot);
         let domain = row.and_then(failure_domain);
         match (&domain, row) {
@@ -1142,13 +1145,17 @@ pub fn placement(block: &Block, nodes: &[Node]) -> Placement {
 /// three datacenters among them certainly cannot survive one lost (some datacenter holds 3 of a
 /// group's 6 shards, 3 left of the 4 a chunk needs); three or more depends on the map's rule,
 /// which the watcher does not read: no claim.
-pub fn dc_loss_claim(block: &Block, nodes: &[Node]) -> Option<bool> {
+pub fn dc_loss_claim<N: Borrow<Node>>(block: &Block, nodes: &[N]) -> Option<bool> {
     if block.m > 0 {
         let p = placement(block, nodes);
         // a slot without a known datacenter makes no claim either way
         return (!p.per_datacenter.contains_key("unknown")).then_some(p.survives_datacenter_loss);
     }
-    let servers: Vec<&Node> = nodes.iter().filter(|n| n.block_id == block.id).collect();
+    let servers: Vec<&Node> = nodes
+        .iter()
+        .map(|n| -> &Node { n.borrow() })
+        .filter(|n| n.block_id == block.id)
+        .collect();
     let domains: std::collections::BTreeSet<String> =
         servers.iter().filter_map(|n| failure_domain(n)).collect();
     let all_known = servers.iter().all(|n| failure_domain(n).is_some());
@@ -2109,15 +2116,21 @@ pub mod rows {
         }
     }
 
-    /// A `master_generations` row (§4.9 "Generations").
-    pub fn row_generation(r: Row<'_>) -> crate::master::GenerationRow {
-        crate::master::GenerationRow {
-            gen: r.i64("gen") as u32,
+    /// The generation in a row of `master_generations` or of `map_keys` (§4.9 "Generations"); none
+    /// for a row whose number is no number of a generation. Such a row is somebody else's: -1 was
+    /// once read as 4294967295, the newest of all, while it stood first in the table.
+    pub fn row_generation(r: Row<'_>) -> Option<crate::master::GenerationRow> {
+        let vouched_by = match r.opt_i64("vouched_by") {
+            Some(by) => Some(u32::try_from(by).ok()?),
+            None => None,
+        };
+        Some(crate::master::GenerationRow {
+            gen: u32::try_from(r.i64("gen")).ok()?,
             pubkey: r.str("pubkey"),
-            vouched_by: r.opt_i64("vouched_by").map(|v| v as u32),
+            vouched_by,
             vouch: r.opt_str("vouch"),
             activated_at: r.i64("activated_at"),
-        }
+        })
     }
 
     pub fn row_status(r: Row<'_>) -> NodeStatus {

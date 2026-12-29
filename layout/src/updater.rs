@@ -1229,20 +1229,24 @@ pub fn parse_oci_manifest(
 /// Minimal percent-decoding for the `?asset=` value.
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
+    let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(b as char);
+        if bytes[i] == b'%' {
+            // `None` where fewer than two bytes follow, or they are no two characters (`%aé`).
+            if let Some(Ok(b)) = s
+                .get(i + 1..i + 3)
+                .map(|digits| u8::from_str_radix(digits, 16))
+            {
+                out.push(b);
                 i += 3;
                 continue;
             }
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Version strings are compared numerically, so a `v` prefix has to go.
@@ -3637,19 +3641,6 @@ fn data_home_in(platform: &crate::settings::PlatformEnv) -> Option<PathBuf> {
     )
 }
 
-/// Platform data directory for the updater's state
-/// (`update-state.json` + the staging area), keyed by app name, under the platform variables
-/// `platform` (the app's environment, read once at its start). Falls back to the shared
-/// temporary folder when the platform's folder is not set: fine for what is only a convenience
-/// (the problem reports), NOT for the marks that refuse a rollback or the staged update - see
-/// [`private_state_dir`].
-#[must_use]
-pub fn default_state_dir(platform: &crate::settings::PlatformEnv, app_name: &str) -> PathBuf {
-    data_home_in(platform)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(app_name)
-}
-
 /// The updater's state folder in the user's OWN data folder, or the reason there is none. The
 /// shared temporary folder is never a fallback: another user of the computer can make
 /// `/tmp/<app>` first, and the marks and the staged update in it would be theirs to choose
@@ -4038,6 +4029,9 @@ mod tests {
         // An asset pattern rides through, percent-decoded.
         let n = normalize_update_url("github://fschutt/azul?asset=azul-%2A-linux.bin");
         assert_eq!(n.asset_pattern.as_deref(), Some("azul-*-linux.bin"));
+        // A letter of two bytes, escaped and as it is, also right behind a `%`.
+        let n = normalize_update_url("github://fschutt/azul?asset=caf%C3%A9-é-%aé-%4");
+        assert_eq!(n.asset_pattern.as_deref(), Some("café-é-%aé-%4"));
         // A manifest URL is left ALONE — the abstraction must not rewrite
         // what it does not recognise.
         assert_eq!(

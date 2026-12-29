@@ -110,7 +110,7 @@ fn walk(steps: &[DiffFirstStep]) -> usize {
             if moved && work_of(&first).tree_rebuilds_that_kept_rows() > kept_before {
                 moved_and_kept += 1;
             }
-            let (left, right) = (df_dump(&first), df_dump(&full));
+            let (left, right) = (df_walk_dump(&first), df_walk_dump(&full));
             let differs = left
                 .iter()
                 .zip(right.iter())

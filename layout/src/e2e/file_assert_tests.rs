@@ -253,6 +253,7 @@ fn settings_with(data_dir: Option<PathBuf>, file_read_cap: Option<u64>) -> Layou
         e2e: E2eSettings { data_dir, file_read_cap, ..E2eSettings::default() },
         ..LayoutSettings::default()
     }
+    .for_own_scenarios()
 }
 
 #[test]

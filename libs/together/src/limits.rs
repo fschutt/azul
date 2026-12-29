@@ -39,6 +39,10 @@ pub const LOOKS: (f64, f64) = (20.0, 0.5);
 pub const BEHIND: u64 = 64;
 /// Lines of the log that are read at once.
 pub const PAGE: usize = if cfg!(test) { 8 } else { 256 };
+/// Lines of the past read at once: few, because the newest ones wait meanwhile.
+pub const OLD_PAGE: usize = if cfg!(test) { 8 } else { 32 };
+/// When lines of the past are asked for again that could not be read.
+pub const OLD_AGAIN_MS: u64 = 60_000;
 /// A snapshot after so many lines.
 pub const SNAPSHOT_EVERY: u64 = if cfg!(test) { 12 } else { 400 };
 

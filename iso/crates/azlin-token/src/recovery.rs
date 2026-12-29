@@ -7,8 +7,9 @@
 //! is listed as [`LEGACY_KEY_ID`]; every key registered since is a `recovery_keys` row.
 
 use azlin_contract::IdempotentScope;
-use azlin_proto::hrana::{Check, HttpPost, Row, Stmt, Value};
+use azlin_proto::hrana::{Check, HttpPost, Row, Stmt, Tx, Value};
 use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig::RecoveryKeys;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
@@ -92,7 +93,10 @@ async fn table_keys<H: HttpPost>(
     Ok(rows.iter().map(|r| row_key(&r)).collect())
 }
 
-/// Every recovery key of `drive`: the one from before first (if any), then the others by id.
+/// Every recovery key of `drive`: the one from before first (if any), then the others by id. An
+/// error when it has none and its own row says that it had one: the last key cannot be removed, so
+/// somebody deleted the rows, and a drive without a key would take the next one on the token of a
+/// device alone.
 pub async fn keys_of<H: HttpPost>(
     svc: &Service<H>,
     drive: &Drive,
@@ -111,7 +115,32 @@ pub async fn keys_of<H: HttpPost>(
     }
     let sql = "select * from recovery_keys where drive = ? order by id";
     out.extend(table_keys(svc, sql, args![drive.id.as_str()]).await?);
-    Ok(out)
+    match (drive.recovery_keys, out.is_empty()) {
+        (RecoveryKeys::HasHad, true) => {
+            crate::log_err(&format!(
+                "drive {}: it had a recovery key and the database has none of it any more; refused",
+                drive.id
+            ));
+            let why = "the drive's record is inconsistent";
+            Err(Response::error(500, "internal", why))
+        }
+        (RecoveryKeys::HasHad, false) | (RecoveryKeys::NeverHad, _) => Ok(out),
+    }
+}
+
+/// The write that notes in the drive's own row that it has a recovery key now, for the transaction
+/// that stores the key; none when the row says so already. It applies only while the drive is as it
+/// was read, so of two first keys at once one is refused.
+fn has_one_now(master: &MasterKey, drive: &Drive) -> Option<Stmt> {
+    match drive.recovery_keys {
+        RecoveryKeys::HasHad => None,
+        RecoveryKeys::NeverHad => {
+            let (_, step) = drive
+                .row()
+                .step(master, |f| f.recovery_keys = RecoveryKeys::HasHad);
+            Some(step)
+        }
+    }
 }
 
 /// The key of a request body: `recovery_pubkey`, an Ed25519 public key in base64, as standard
@@ -301,10 +330,12 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             key.pubkey.as_str()
         ],
     );
-    let stmts = vec![
-        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
-        guarded,
-    ];
+    let mut stmts = Tx::new();
+    stmts.push(Stmt::new(crate::schema_table("recovery_keys"), vec![]));
+    if let Some(step) = has_one_now(&master, &drive) {
+        stmts.cas(step, drives::entitlement::MOVED);
+    }
+    stmts.push(guarded);
     key.mac = Some(mac);
     let answer = key.json(&svc.verifying_masters(now).await?);
     let kept = Kept::Answer {
@@ -316,7 +347,7 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         .commit(svc, stmts, Guard::Changed, vec![], &kept, now)
         .await?
     {
-        Committed::Written(done) => done.get(1).map_or(0, |r| r.affected_rows) > 0,
+        Committed::Written(done) => done.last().map_or(0, |r| r.affected_rows) > 0,
         Committed::Repeat(kept) => return Ok(kept_response(kept)),
         Committed::GuardFailed => false,
     };
@@ -330,9 +361,11 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             {
                 let why = "this key is a recovery key of the drive already";
                 Response::error(409, "recovery_key_exists", why)
-            } else {
+            } else if have.len() >= MAX_KEYS {
                 let why = "a drive has at most 10 recovery keys; remove one first";
                 Response::error(409, "too_many_recovery_keys", why)
+            } else {
+                Response::error(503, "try_again", drives::entitlement::MOVED)
             },
         );
     }
@@ -459,7 +492,11 @@ pub async fn set_only<H: HttpPost>(
     let master = svc.current_master().await?;
     let key = new_key(&drive.id, pubkey, label, now);
     let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
-    let stmts = vec![
+    let mut stmts = Tx::new();
+    if let Some(step) = has_one_now(&master, &drive) {
+        stmts.cas(step, drives::entitlement::MOVED);
+    }
+    stmts.extend([
         Stmt::new(crate::schema_table("recovery_keys"), vec![]),
         Stmt::new(
             "delete from recovery_keys where drive = ?",
@@ -467,7 +504,7 @@ pub async fn set_only<H: HttpPost>(
         ),
         insert(&master, &key),
         Stmt::new(only, args![drive.id.as_str()]),
-    ];
+    ]);
     let answer = json!({"ok": true, "key_id": key.id, "label": key.label});
     let kept = Kept::Answer {
         status: 200,
@@ -562,9 +599,9 @@ pub async fn signed_by<H: HttpPost>(
 }
 
 /// A change of the recovery keys of a drive that `have`s some (F12, option C): besides the drive
-/// token, a current key's signature over `<what>:<nonce>` ([`signed_by`]). A drive without any
-/// key takes its first on the token alone. Called after every other check, so a request refused
-/// anyway spends no nonce.
+/// token, a current key's signature over `<what>:<nonce>` ([`signed_by`]). A drive that never had a
+/// key takes its first on the token alone ([`keys_of`] refuses one whose keys are gone). Called
+/// after every other check, so a request refused anyway spends no nonce.
 async fn key_consent<H: HttpPost>(
     svc: &Service<H>,
     drive: &Drive,

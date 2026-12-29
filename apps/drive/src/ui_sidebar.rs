@@ -1213,12 +1213,12 @@ mod tests {
 
     /// The rows' labels as the list shows them, in English.
     fn labels(rows: &[Row]) -> Vec<String> {
-        let _words = crate::l10n::in_english();
         rows.iter().map(|r| t_label(&r.label)).collect()
     }
 
     #[test]
     fn the_source_list_reads_favorites_then_locations_then_cloud() {
+        let _words = crate::l10n::in_english();
         let standard = standard();
         let pins = vec![pin("home", "Documents/", "Documents"), pin("bucket-1", "mail/", "mail")];
         let expanded = HashSet::new();
@@ -1275,6 +1275,7 @@ mod tests {
 
     #[test]
     fn a_closed_section_shows_its_title_alone_and_an_open_drive_its_folders() {
+        let _words = crate::l10n::in_english();
         let standard = standard();
         let pins = Vec::new();
         let mut expanded = HashSet::new();

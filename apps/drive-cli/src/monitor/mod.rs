@@ -262,7 +262,7 @@ fn check(flags: &Flags, now: u64) -> Output {
         Err(refusal) => return failed(1, &refusal),
     };
     let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-    let newest = store.high();
+    let newest = store.newest(now);
     let state = if store.is_empty() {
         "none"
     } else if now.saturating_sub(newest) > STALE_AFTER {

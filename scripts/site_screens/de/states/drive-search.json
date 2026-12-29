@@ -158,7 +158,7 @@
    ]
   },
   "view": {
-   "preview_pane": false
+   "pane_when": "off"
   }
  }
 }

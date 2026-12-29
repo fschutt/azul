@@ -37,6 +37,13 @@ impl AuditKey {
         }
     }
 
+    /// The key itself, for the backups this computer makes: the daily one runs without a person, and
+    /// this is the one key it may use unasked.
+    #[must_use]
+    pub fn signing_key(&self) -> ed25519_dalek::SigningKey {
+        self.seed.identity()
+    }
+
     /// `hash` signed, base64.
     pub fn sign(&self, hash: &str) -> String {
         ed::sign_b64(&self.seed.identity(), hash.as_bytes())
@@ -59,6 +66,22 @@ pub fn audit_key(env: &str) -> anyhow::Result<AuditKey> {
         super::keychain::kept_or_made(&name, "the audit key", || Ok(Seed::generate().to_b64()))?;
     let seed = Seed::from_b64(s.trim()).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     Ok(AuditKey::of(seed))
+}
+
+/// This machine's audit key for `env` when the keychain holds one: for a check, which makes no key.
+///
+/// # Errors
+/// The keychain could not be read, or what it holds is no key.
+pub fn audit_key_held(env: &str) -> anyhow::Result<Option<AuditKey>> {
+    use super::keychain::{not_read, read, Read};
+    let name = super::config::secret_name(env, AUDIT_KEY);
+    match read(&name) {
+        Read::Found(s) => Seed::from_b64(s.trim())
+            .map(|seed| Some(AuditKey::of(seed)))
+            .map_err(|e| anyhow::anyhow!("{name}: {e}")),
+        Read::Absent => Ok(None),
+        Read::Failed(why) => Err(not_read("the audit key", &why)),
+    }
 }
 
 /// The hash of a rollout_log row: SHA-256 over the row before it (`prev`) and its fields, as one

@@ -14,7 +14,7 @@ use azlin_space_kit::{
 };
 use azul_storage::DriveError;
 
-use crate::limits::{Bucket, PAGE};
+use crate::limits::{Bucket, OLD_PAGE, PAGE};
 
 /// How long the word "I am here" stands (seconds); it is said again before that.
 pub(crate) const HERE_SECS: u64 = 120;
@@ -29,6 +29,8 @@ pub(crate) type Prove = Box<dyn Fn(&[u8; 32], &[u8; 32]) -> Result<Vec<u8>, Driv
 pub(crate) enum Job {
     /// Reads the lines from `from` on; with `all` the signed lists and the keys first.
     Look { from: u64, all: bool },
+    /// Reads some lines far back, beside the newest ones.
+    Old { from: u64 },
     /// Reads who has it open.
     Others,
     Add { known: u64, text: Vec<u8> },
@@ -58,6 +60,7 @@ impl Job {
     fn is_enough_for(&self, other: &Job) -> bool {
         match (self, other) {
             (Job::Look { from, all }, Job::Look { from: before, all: lists }) => from == before && (*all || !lists),
+            (Job::Old { from }, Job::Old { from: before }) => from == before,
             (Job::Others, Job::Others) | (Job::Snapshots, Job::Snapshots) | (Job::Here { .. }, Job::Here { .. }) => true,
             _ => false,
         }
@@ -74,6 +77,8 @@ pub(crate) struct Table {
     pub lists: Option<Lists>,
     /// Another number than before: the lists have another history, and what was read by the old one is to be read again.
     pub history: u64,
+    /// Another number than before: that is so because of a line ([`Document::exchanges`]).
+    pub exchanges: u64,
 }
 
 pub(crate) enum News {
@@ -82,6 +87,8 @@ pub(crate) enum News {
     Keys(FrameKeys),
     /// `waits`: a line behind them cannot be judged yet.
     Lines { from: u64, lines: Vec<DocumentLine>, more: bool, waits: bool },
+    /// None: they cannot be read now.
+    Old { from: u64, lines: Vec<DocumentLine> },
     /// A line was added, or not and why.
     Added(Result<u64, String>),
     Snapshots(Vec<String>),
@@ -277,7 +284,7 @@ impl Worker {
             if self.over {
                 writers.remove(&doc.writer());
             }
-            self.tell(News::Table(Table { state: Some(now.state), writers, names, lists: doc.lists(), history: now.history }));
+            self.tell(News::Table(Table { state: Some(now.state), writers, names, lists: doc.lists(), history: now.history, exchanges: doc.exchanges() }));
         }
     }
 
@@ -302,6 +309,14 @@ impl Worker {
                 self.tell_table(desk.document(), None);
                 let (more, waits) = (lines.len() >= PAGE, desk.document().is_cut_short());
                 self.tell(News::Lines { from, lines, more, waits });
+            }
+            Job::Old { from } => {
+                // drop: the document is there without them. When the folder cannot be reached the next look says it, and these are asked for again.
+                let lines = doc.read(from, OLD_PAGE).unwrap_or_default();
+                for said in lines.iter().filter_map(|l| l.said.as_ref()) {
+                    self.know(said.by, said.person);
+                }
+                self.tell(News::Old { from, lines });
             }
             Job::Others => {
                 // (Its own word is among them; the program knows its own place.)

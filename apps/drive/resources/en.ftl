@@ -143,7 +143,7 @@ azdrive-why-nothing-to-undo = Nothing to undo
 azdrive-why-restore-trash = Select items in the trash to put them back.
 azdrive-why-versions = Versions are kept for a single file on an encrypted drive.
 azdrive-why-no-trash = This drive has no trash folder.
-azdrive-why-no-azterm = AzTerm is not in the same folder as AzDrive.
+azdrive-why-no-azterm = AzTerm is not installed, or was never started.
 azdrive-why-terminal-cloud = A terminal opens only in folders on this computer; this folder is in the cloud.
 azdrive-why-terminal-local = Open a folder on this computer first.
 azdrive-why-print-cloud = Download the file before printing.
@@ -734,6 +734,7 @@ azdrive-sync-trash-refused = { $count ->
         [one] 1 file stays in the trash: { $why }
        *[other] { $count } files stay in the trash: { $why }
     }
+azdrive-sync-trash-repository = git takes the folder for a repository, and its settings can start programs
 azdrive-sync-trash-more = …and { $count } more
 azdrive-sync-auto-everything = Everything
 azdrive-sync-auto-new-under = New files under { $mb } MB
@@ -743,6 +744,8 @@ azdrive-sync-auto-download = Download automatically
 azdrive-sync-under-mb = New files under (MB)
 azdrive-sync-keep-gb = Local copies, at most (GB; empty: no limit)
 azdrive-sync-keep-gb-note = The least recently used files are freed first. Pinned files stay.
+azdrive-sync-file-servers = Your team's file servers (for example: files, nas)
+azdrive-sync-file-servers-note = Shortcuts of other members to another computer stay on the drive.
 azdrive-sync-local-copies = Local copies
 azdrive-sync-copies-decrypted = Decrypted (fast to open and search)
 azdrive-sync-copies-encrypted = Encrypted, decrypted when opened
@@ -774,7 +777,9 @@ azdrive-sync-problem = { $code ->
         [name-collision] This disk treats two names as the same
         [type-conflict] A file here, a folder on the drive (or the other way round)
         [through-link] Inside a symlink: skipped for safety
-        [link-refused] A link from another device (not created)
+        [link-refused] A link or a shortcut that leads to another place (stays on the drive)
+        [repository-settings] Settings and hooks of this repository stay on the drive. They can start programs.
+        [repository-held] This git repository is not complete here
         [mount-point] Another disk inside the folder
         [hardlink] A hard link to a file outside the folder
         [unreadable] Can't be read
@@ -843,6 +848,8 @@ azdrive-sync-pair-type-folder = Type the folder on this computer.
 azdrive-sync-pair-whole-path = Type the full path of the folder.
 azdrive-sync-pair-synced = This drive already syncs with a folder.
 azdrive-sync-pair-taken = { $folder } already syncs with another drive. Choose a folder outside it.
+azdrive-sync-pair-home = The home folder itself cannot be synced: a file from another member could start a program at your next login. Choose a folder inside it.
+azdrive-sync-pair-starts = This computer starts programs from { $place }. Choose another folder.
 azdrive-sync-pair-not-shown = The folder must lie in Home or in a folder added as a drive, so AzDrive can show it.
 azdrive-sync-stopped = The drive no longer syncs; its files stay where they are.
 azdrive-sync-downloading-first = { $count ->
@@ -1619,6 +1626,7 @@ azdrive-enc-locking = Signing the lockdown with the recovery code…
 ## A user's own errors
 
 azdrive-err-not-found = “{ $name }” does not exist.
+azdrive-err-link-out = “{ $name }” is not opened: a link here leads out of the synced folder, and someone else can have made it.
 azdrive-err-invalid-name = “{ $name }” is not a valid name: { $reason }
 azdrive-err-range = The requested range is outside “{ $name }”.
 azdrive-err-io = File error: { $detail }
@@ -2766,6 +2774,10 @@ azdrive-git-tip-upstream-capped = Compared with { $upstream }: at least { $ahead
 azdrive-git-tip-click = Click to switch to another branch ({ $keys }).
 azdrive-git-tip-unreadable = This folder is in a git repository AzDrive cannot read: { $detail }
 azdrive-git-no-repository = This folder is not in a git repository.
+azdrive-git-none-synced = This folder is synced with a drive, so its git settings can come from someone else and start a program. AzDrive does not run git here. /status shows the branch and the changes.
+azdrive-git-none-another-folder = Open the other folder first with /go, then run git there.
+azdrive-git-none-inside = Another repository is inside this one, and its own git settings can start a program. AzDrive does not run typed git commands here.
+azdrive-git-none-settings = AzDrive does not run git here: { $why }
 azdrive-git-switcher-title = Switch branch
 azdrive-git-switcher-filter = Filter branches
 azdrive-git-switcher-info = The current branch comes first, then the branches with the newest commits. Type to filter, choose with the arrow keys and press Return to switch. AzDrive checks your uncommitted changes first and never overwrites them.
@@ -2801,7 +2813,7 @@ azdrive-git-switch-gone = The branch { $branch } no longer exists. Close the lis
 azdrive-git-switch-bare = A bare repository has no working tree, so there is nothing to switch.
 azdrive-git-switch-failed = The check before switching failed: { $detail }
 azdrive-git-show-changes = Show changes
-azdrive-git-show-changes-tip = Runs git status
+azdrive-git-show-changes-tip = List changed files
 azdrive-git-back = Back
 azdrive-git-back-tip = Back to branches
 
@@ -2841,9 +2853,9 @@ azdrive-cli-why-no-folder = Open a folder on this computer to run commands in it
 azdrive-cli-cd-no-home = There is no home folder.
 azdrive-cli-cd-missing = There is no folder { $folder }.
 azdrive-cli-cd-outside = { $folder } is not in a drive on this computer that AzDrive shows. Add the folder as a drive to go there.
-azdrive-cli-action-status = Shows the branch and the uncommitted changes (git status, short).
+azdrive-cli-action-status = Shows the sync, the branch and the uncommitted changes.
 azdrive-cli-action-log = Shows the last 30 commits as a graph.
-azdrive-cli-action-git = Runs git with what you type after it.
+azdrive-cli-action-git = Runs git with what you type after it, without hooks.
 azdrive-cli-action-switch = Opens the list of branches, filtered by what you type.
 azdrive-cli-action-clear = Clear output
 azdrive-cli-action-terminal = Opens your system's terminal in this folder.
@@ -3078,6 +3090,7 @@ azdrive-weblink-with-password = Password
 azdrive-weblink-and-more = { $name } and { $count } more
 azdrive-weblink-changed = Changed since: the link opens the old file.
 azdrive-weblink-gone = Moved or deleted: the link opens the old files.
+azdrive-weblink-other-page = Leads to another page than your links do.
 azdrive-weblink-closing = Not stopped completely: anyone who opened the link before can still download. Press Stop again.
 azdrive-weblink-stop = Stop
 azdrive-weblink-stop-all = Stop all

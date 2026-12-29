@@ -104,8 +104,8 @@ fn listed(id: &str, name: &str, ip: &str) -> RentedServer {
     }
 }
 
-fn sitting(name: &str, slot: u32, ip: &str) -> Node {
-    Node {
+fn sitting(name: &str, slot: u32, ip: &str) -> Signed<Node> {
+    Signed::for_test(Node {
         id: i64::from(slot) + 1,
         block_id: 1,
         slot,
@@ -122,12 +122,12 @@ fn sitting(name: &str, slot: u32, ip: &str) -> Node {
         site: None,
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 /// The recorded provider's three servers (n1..n3, as the fixtures name them), one unnamed fourth,
 /// and the registry's three nodes on the first three.
-fn fleet_of_three() -> (Vec<RentedServer>, Vec<Node>) {
+fn fleet_of_three() -> (Vec<RentedServer>, Vec<Signed<Node>>) {
     (
         vec![
             listed("2345001", "n1", "203.0.113.10"),

@@ -869,7 +869,7 @@ impl Net {
     /// devices of the conversation when it was new here), the list of records the device holds (it gets the ones it lacks), the word that
     /// records arrived there, that its person writes, or who it is. A record of a conversation the connection does not carry, or anything
     /// else, is not taken.
-    pub(crate) fn peer_message(&mut self, me: &Identity, handle: u64, bytes: &[u8]) -> Incoming {
+    pub(crate) fn peer_message(&mut self, me: &Identity, handle: u64, bytes: &[u8], now: u64) -> Incoming {
         let mut incoming = Incoming::default();
         if let Some(room) = super::here::read_typing(bytes) {
             let device = |key: &str| self.links.conns.iter().find(|c| c.handle == handle && c.room == key).map(|c| c.device.clone());
@@ -877,7 +877,7 @@ impl Net {
         } else if let Some(record) = ChatRecord::decode(bytes) {
             let Some(key) = self.carried(handle, &record.room) else { return incoming };
             let Some(slot) = self.slots.get_mut(&key) else { return incoming };
-            let (changes, new) = slot.chat.take_record(me, record.clone());
+            let (changes, new) = slot.chat.take_record_at(me, record.clone(), now);
             // Its author hears that it is here, over any connection to them: this one may only have passed it on.
             if slot.chat.holds(&record.id, &record.sender) {
                 let bytes = ChatGot { room: record.room.clone(), ids: vec![record.id.clone()] }.encode();

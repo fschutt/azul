@@ -18,6 +18,7 @@ use crate::{
     args::Parsed,
     changes::{self, Change},
     cli::{say, Env},
+    lock::{self, Thing},
     outcome::{self as rows, Cause, Left, Reason},
     relay::{
         audit,
@@ -92,8 +93,11 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
     }
     let root = proxy.proxy_root();
     let note = |name: &str, more: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more });
+    // Two commands at once, each with one new value: the second one reads what the first one wrote.
+    let turn = || lock::turn(site.root(), Thing::MailServer, lock::OWN_NAME, lock::WAIT);
     let answer = match verb {
         Verb::Set => {
+            let _turn = turn()?;
             let password = password.map(|bytes| String::from_utf8(bytes.to_vec()).map(Zeroizing::new)).transpose().map_err(|_| Failure::usage("mail set: the password has to be text"))?;
             let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(root, host))?;
             settings::keep(root, host, &settings)?;
@@ -101,6 +105,7 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
             json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}; {}", settings.server.host, settings.server.from, of_previews(settings.previews)) })
         }
         Verb::Off => {
+            let _turn = turn()?;
             settings::forget(root, host)?;
             note("off", "");
             json!({ "ok": true, "message": format!("{host} has no mail server") })

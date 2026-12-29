@@ -1180,6 +1180,8 @@ pub(crate) struct JobInit {
     /// The app's keyrings, behind their gate: the code of a job that needs a keyring takes it
     /// from here and builds none of its own.
     pub keyrings: crate::keyrings::Keyrings,
+    /// The words of the window: a job says why it failed in its language too.
+    pub voice: azul_appkit::l10n::Voice,
 }
 
 /// A thread's answer, taken out once by the write-back.
@@ -5009,11 +5011,12 @@ pub(crate) extern "C" fn job_thread(
     mut sender: ThreadSender,
     _receiver: ThreadReceiver,
 ) {
-    let Some((job, inflight, keyrings)) = init.downcast_mut::<JobInit>().and_then(|mut init| {
-        Some((init.job.take()?, init.inflight.take(), init.keyrings.clone()))
+    let Some((job, inflight, keyrings, voice)) = init.downcast_mut::<JobInit>().and_then(|mut init| {
+        Some((init.job.take()?, init.inflight.take(), init.keyrings.clone(), init.voice.clone()))
     }) else {
         return;
     };
+    let _words = voice.adopt();
     let outcome = run_job(job, &mut sender, &keyrings);
     // The claim goes with the answer and ends when the window has handled it: a close that comes
     // before then still waits (`closing::after_job` lets it go afterwards).
@@ -5571,7 +5574,8 @@ mod tests {
                 result: Ok((summary, status)),
                 ..
             } => (summary, status),
-            _ => panic!("the update did not end well"),
+            Outcome::Indexed { result: Err(why), .. } => panic!("the update did not end well: {why}"),
+            _ => panic!("no answer of an update"),
         };
         let (_, status) = held(run_drive_index_update(
             "cloud",

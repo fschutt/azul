@@ -3311,10 +3311,12 @@ fn an_arrow_off_the_last_day_turns_the_month_and_focus_lands_on_the_day_it_aimed
     parent.regenerate_layout().expect("the parent rebuilds onto March");
     popup.regenerate_layout().expect("the popup adopts March");
     let march1 = autofocus_node(&popup).expect("March's calendar asks focus for the 1st");
+    // The DOM holds the name as the keys of its words ("Friday, 1 March 2024"); they become words of the
+    // window's language when a screen reader asks.
+    let name = a11y_name_of(&popup, march1);
     assert!(
-        a11y_name_of(&popup, march1).contains("1 March 2024"),
-        "premise: the Tab-stop day is March 1st, got {:?}",
-        a11y_name_of(&popup, march1)
+        name.ends_with("[azul-date-day|#day=1] [azul-date-month-3] 2024"),
+        "premise: the Tab-stop day is March 1st, got {name:?}"
     );
     assert_eq!(
         focused(&popup),

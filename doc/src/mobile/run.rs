@@ -212,7 +212,9 @@ pub fn build(
             let abi = opts.abi.as_deref().unwrap_or(tc.host_abi);
             let triple = android_triple(abi);
             let mut env = tc.android_env();
+            // The script only makes the APK; `deploy_and_run` puts it on the phone or the emulator of the person who tries the app.
             env.push((settings::ANDROID_NO_DEPLOY.into(), "1".into()));
+            env.push((settings::ANDROID_DEBUG_KEY.into(), "1".into()));
             // An `--e2e` run needs the op dispatcher IN the APK, and a demo
             // crate pins its own azul features in Cargo.toml — so the only way
             // in is cargo's `--features <dep>/<feature>` spelling. Adding it

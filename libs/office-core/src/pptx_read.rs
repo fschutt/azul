@@ -47,10 +47,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
 /// `#RRGGBB`, `RRGGBB` or `RRGGBBAA` as a colour.
 fn color_of(text: &str) -> Option<[u8; 3]> {
     let hex = text.trim().trim_start_matches('#');
-    if hex.len() < 6 || !hex.is_char_boundary(6) {
-        return None;
-    }
-    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    // `get`: six bytes need not be six characters (`aé123`).
+    let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 

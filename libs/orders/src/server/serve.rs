@@ -1,0 +1,455 @@
+//! One order, from the first byte to the answer.
+//!
+//! The steps, and what stops an order at each of them:
+//!
+//! 1. The program runs as root, and the machine has an owner.
+//! 2. The envelope is read, with fixed limits, and the signature of the owner over its bytes is checked. Nothing in it is parsed before.
+//! 3. It is for this machine and for this list of orders.
+//! 4. No other order is being carried out. The owner is read once more: the order before this one could have named another.
+//! 5. Changes whose time is over go back.
+//! 6. Its number is above the highest one. From here on the number is used, whatever comes of the order: one that is refused now does not work later.
+//! 7. While a change waits for a yes, only a look and the yes are taken.
+//! 8. The attached file is received, and it is the one that the order names.
+//! 9. The process gives up all rights that the order does not need.
+//!
+//! Then the order is carried out, and its end is written down before the answer goes out.
+
+use std::{io::Read as Input, marker::PhantomData, path::Path, time::Duration};
+
+use azlin_known::Read;
+use azul_crypto::rng::Rng;
+
+use super::{
+    home::{Attachment, Home, Owner, Record},
+    kernel::{Limit, Right},
+    machine::{Fails, Machine},
+    place::{Content, Place},
+    undo::{settle, Again, NoUndo, Phase, Undoable, Undone},
+};
+use crate::{
+    answer_line,
+    claim::{Claim, ClaimEnded, ClaimNo, Claimed},
+    frame::{self, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
+    Act, Attached, Digest, Ended, Left, NotRead, Number, OrderSet, Refusal, Sealed, StatePart,
+};
+
+/// How long the other side may take to send an order, and an attached file.
+const FOR_THE_ORDER: Duration = Duration::from_secs(60);
+const FOR_THE_FILE: Duration = Duration::from_secs(60 * 60);
+
+/// What the program does. The frame of this crate does the rest.
+pub trait Work: Again + Sized {
+    type Orders: OrderSet;
+    /// The version of the program, for people.
+    const VERSION: &'static str;
+    /// The largest file that an order may bring.
+    const FILE_MOST: u64;
+
+    /// What the order needs beyond the files of root. An order that forgets one of them fails; it does not get it later.
+    fn rights(order: &Self::Orders) -> &'static [Right];
+
+    /// Carries the order out and looks whether it worked.
+    fn carry_out(&mut self, order: Self::Orders, desk: &mut Desk<'_, Self>) -> CarriedBy<Self>;
+}
+
+pub type CarriedBy<W> = Carried<<<W as Work>::Orders as OrderSet>::Done, <<W as Work>::Orders as OrderSet>::No>;
+
+/// What came of an order that was begun.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Carried<D, N> {
+    Done(D),
+    /// Nothing was changed.
+    No(N),
+    Stopped { why: N, left: Left },
+    /// It was done, and it could not be read afterwards whether it holds.
+    NotSeen,
+}
+
+/// What an order works with.
+pub struct Desk<'a, W> {
+    home: &'a Home,
+    machine: &'a dyn Machine,
+    number: Number,
+    file: FileOf<'a>,
+    work: PhantomData<W>,
+}
+
+/// The attached file of an order.
+pub enum FileOf<'a> {
+    Nothing,
+    Here(Attachment<'a>),
+}
+
+impl<'a, W: Work> Desk<'a, W> {
+    /// The files of the machine that only root can change.
+    #[must_use]
+    pub fn place(&self) -> &'a Place {
+        self.home.place()
+    }
+
+    /// At which port of this machine the connection came in over which the order came.
+    pub fn way_in(&self) -> Read<std::collections::BTreeSet<u16>> {
+        self.machine.way_in()
+    }
+
+    #[must_use]
+    pub fn file(&self) -> &FileOf<'a> {
+        &self.file
+    }
+
+    /// Begins a change of `files` that goes back by itself. `limit` is the time for the yes, and `again` is done after the files are back.
+    ///
+    /// # Errors
+    ///
+    /// [`NoUndo`]. Nothing was changed.
+    pub fn with_undo(&self, files: &[&Path], again: Vec<W::Again>, limit: Duration) -> Result<Undoable<'a, W::Again>, NoUndo> {
+        Undoable::begin(self.home, self.machine, self.number, files, again, limit)
+    }
+}
+
+/// The answer to an order.
+pub enum Answer<W: Work> {
+    Refused(Refusal),
+    Frame(Ended<frame::Done, frame::No>),
+    Own(Ended<<W::Orders as OrderSet>::Done, <W::Orders as OrderSet>::No>),
+}
+
+impl<W: Work> Answer<W> {
+    /// The line that the program prints.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Answer::Refused(refusal) => answer_line(&Ended::<(), ()>::Refused(refusal.clone())),
+            Answer::Frame(ended) => answer_line(ended),
+            Answer::Own(ended) => answer_line(ended),
+        }
+    }
+}
+
+fn root(home: &Home, machine: &dyn Machine) -> Result<(), Refusal> {
+    if machine.user() == home.place().user() { Ok(()) } else { Err(Refusal::NotRoot) }
+}
+
+fn facts<W: Work>(machine: &dyn Machine) -> Result<Facts, frame::No> {
+    match machine.own_file() {
+        Read::Known(file) => {
+            Ok(Facts { name: W::Orders::NAME.to_string(), orders: W::Orders::VERSION, version: W::VERSION.to_string(), sha384: Digest::of(&file) })
+        }
+        Read::NotThere | Read::NotKnown(_) => Err(frame::No::OwnFile),
+    }
+}
+
+/// Takes one order from `input` and carries it out.
+pub fn order<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Answer<W> {
+    take(work, home, machine, input).unwrap_or_else(Answer::Refused)
+}
+
+fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<Answer<W>, Refusal> {
+    root(home, machine)?;
+    let (owner, keys) = home.owner()?;
+    machine.limit(Limit::After(FOR_THE_ORDER));
+    let sealed = Sealed::read(input)?;
+    let checked = sealed.check(&keys).map_err(|_| Refusal::NotSigned)?;
+    let head = checked.head()?;
+    if head.server != owner.server {
+        return Err(Refusal::OtherServer);
+    }
+    let act = checked.act::<W::Orders>(&head)?;
+
+    machine.limit(Limit::Off);
+    let _held = home.lock()?;
+    if home.owner()?.0 != owner {
+        return Err(Refusal::NotSigned);
+    }
+    let waits = settle(work, home, machine)?;
+    let mut record = home.record()?;
+    if head.number <= record.number {
+        return Err(Refusal::Used { last: record.number });
+    }
+    let before = record.last.clone();
+    let is_look = matches!(act, Act::Frame(frame::Order::Look));
+    let mut last = Last { number: head.number, order: act.word().to_string(), came_to: CameTo::Begun };
+    record.number = head.number;
+    if !is_look {
+        record.last = LastOrder::Was(last.clone());
+    }
+    home.set_record(&record)?;
+
+    let (answer, came_to) = match ready::<W>(&act, waits, home, machine, input) {
+        Err(refusal) => (Answer::Refused(refusal), CameTo::Nothing),
+        Ok(file) => match act {
+            Act::Frame(order) => {
+                let ended = frame_order::<W>(order, home, machine, &owner, file, before, waits);
+                let came_to = came_to(&ended);
+                (Answer::Frame(ended), came_to)
+            }
+            Act::Own(order) => {
+                let mut desk = Desk { home, machine, number: head.number, file, work: PhantomData };
+                let carried = work.carry_out(order, &mut desk);
+                let ended = ended(carried, not_made(work, home, head.number));
+                let came_to = came_to(&ended);
+                (Answer::Own(ended), came_to)
+            }
+        },
+    };
+    if !is_look {
+        last.came_to = came_to;
+        record.last = LastOrder::Was(last);
+        // drop: the order has ended and its answer goes out. The record then says "begun", which the app shows as not known
+        let _ = home.set_record(&record);
+    }
+    Ok(answer)
+}
+
+/// The last steps before an order begins.
+fn ready<'a, W: Work>(act: &Act<W::Orders>, waits: Undo, home: &'a Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<FileOf<'a>, Refusal> {
+    match (waits, act) {
+        (Undo::Waits { of }, Act::Own(_) | Act::Frame(frame::Order::NewProgram { .. } | frame::Order::NewOwner { .. }))
+        | (Undo::Fails { of }, Act::Own(_) | Act::Frame(frame::Order::NewOwner { .. })) => return Err(Refusal::Waiting { of }),
+        (Undo::Waits { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. }))
+        | (Undo::Fails { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. } | frame::Order::NewProgram { .. }))
+        | (Undo::Quiet | Undo::CameBack { .. }, Act::Own(_) | Act::Frame(_)) => {}
+    }
+    let (most, rights) = match act {
+        Act::Frame(_) => (PROGRAM_MOST, &[][..]),
+        Act::Own(order) => (W::FILE_MOST, W::rights(order)),
+    };
+    let file = match act.attached() {
+        Attached::Nothing => FileOf::Nothing,
+        Attached::File { bytes, .. } if bytes > most => return Err(Refusal::NoRoom),
+        Attached::File { sha384, bytes } => {
+            machine.limit(Limit::After(FOR_THE_FILE));
+            let file = home.receive(input, sha384, bytes);
+            machine.limit(Limit::Off);
+            FileOf::Here(file?)
+        }
+    };
+    machine.keep_only(rights).map_err(|_| Refusal::RightsStay)?;
+    Ok(file)
+}
+
+/// What became of a change of this order that was begun with [`Desk::with_undo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotMade {
+    /// There was none, or it waits for its yes.
+    Nothing,
+    /// It was not finished, and the old settings are back.
+    CameBack,
+    /// It was not finished, and the old settings could not be put back. The timer goes on trying.
+    Stays,
+}
+
+/// Puts a change back that the order began and did not finish.
+fn not_made<W: Work>(work: &mut W, home: &Home, number: Number) -> NotMade {
+    match home.load_undo::<Undone<W::Again>>() {
+        Ok(Read::Known(Undone::Waits(plan))) if plan.of == number && plan.phase == Phase::Open => match super::undo::put_back(work, home, &plan) {
+            Ok(()) => NotMade::CameBack,
+            Err(_) => NotMade::Stays,
+        },
+        Ok(Read::Known(_) | Read::NotThere) => NotMade::Nothing,
+        Ok(Read::NotKnown(_)) | Err(_) => NotMade::Stays,
+    }
+}
+
+fn ended<D, N>(carried: Carried<D, N>, not_made: NotMade) -> Ended<D, N> {
+    match (carried, not_made) {
+        (Carried::Done(done), NotMade::Nothing) => Ended::Done(done),
+        // the work says that it is done and never finished its change: whatever it was, it is not what the order asked for
+        (Carried::Done(_) | Carried::NotSeen, NotMade::CameBack | NotMade::Stays) | (Carried::NotSeen, NotMade::Nothing) => {
+            Ended::NotKnown(crate::Unsure::NotSeen)
+        }
+        (Carried::No(why), NotMade::Nothing) => Ended::No(why),
+        (Carried::No(why), NotMade::CameBack) => Ended::Stopped { why, left: Left::AsBefore },
+        (Carried::No(why), NotMade::Stays) => Ended::Stopped { why, left: Left::NotKnown },
+        (Carried::Stopped { why, left }, NotMade::Nothing) => Ended::Stopped { why, left },
+        // the files are back. What the order did beside them is what the work says
+        (Carried::Stopped { why, left }, NotMade::CameBack) => Ended::Stopped { why, left },
+        (Carried::Stopped { why, .. }, NotMade::Stays) => Ended::Stopped { why, left: Left::NotKnown },
+    }
+}
+
+fn came_to<D, N>(ended: &Ended<D, N>) -> CameTo {
+    match ended {
+        Ended::Done(_) => CameTo::Done,
+        Ended::Refused(_) | Ended::No(_) => CameTo::Nothing,
+        Ended::Stopped { .. } => CameTo::Stopped,
+        Ended::NotKnown(_) => CameTo::NotKnown,
+    }
+}
+
+/// The orders that every program understands.
+fn frame_order<W: Work>(
+    order: frame::Order,
+    home: &Home,
+    machine: &dyn Machine,
+    owner: &Owner,
+    file: FileOf<'_>,
+    last: LastOrder,
+    undo: Undo,
+) -> Ended<frame::Done, frame::No> {
+    let done = match order {
+        frame::Order::Look => facts::<W>(machine).map(|program| frame::Done::Looked(Looked { program, last, undo })),
+        frame::Order::Keep { of } => keep::<W>(home, machine, undo, of),
+        frame::Order::NewProgram { sha384, .. } => new_program::<W>(home, machine, sha384, file),
+        frame::Order::NewOwner { owner: key, proof } => frame::check_new_owner(owner.server, &key, &proof).and_then(|()| {
+            home.set_owner(&Owner { server: owner.server, key }).map(|()| frame::Done::OwnerChanged).map_err(|_| frame::No::NotRecorded)
+        }),
+    };
+    done.map_or_else(Ended::No, Ended::Done)
+}
+
+/// The yes to a change.
+fn keep<W: Work>(home: &Home, machine: &dyn Machine, undo: Undo, of: Number) -> Result<frame::Done, frame::No> {
+    match undo {
+        Undo::Waits { of: waits } if waits == of => {}
+        Undo::Waits { of } => return Err(frame::No::OtherWaits { of }),
+        Undo::Fails { .. } => return Err(frame::No::GoesBack),
+        Undo::Quiet | Undo::CameBack { .. } => return Err(frame::No::NothingWaits),
+    }
+    let phase = match home.load_undo::<Undone<W::Again>>() {
+        Ok(Read::Known(Undone::Waits(plan))) => plan.phase,
+        Ok(Read::Known(Undone::CameBack { .. }) | Read::NotThere) => return Err(frame::No::NothingWaits),
+        Ok(Read::NotKnown(_)) | Err(_) => return Err(frame::No::NotRecorded),
+    };
+    match (phase, machine.connected()) {
+        (Phase::Made { at }, Read::Known(began)) if began > at => {}
+        (Phase::Made { .. }, Read::Known(_)) => return Err(frame::No::OldConnection),
+        (Phase::Made { .. }, Read::NotThere | Read::NotKnown(_)) => return Err(frame::No::ConnectionNotKnown),
+        // `settle` puts such a change back before an order begins
+        (Phase::Open, _) => return Err(frame::No::GoesBack),
+    }
+    home.forget_undo().map_err(|_| frame::No::NotRecorded)?;
+    // drop: the timer finds nothing to do, and ends itself then
+    let _ = machine.rest(home.name());
+    Ok(frame::Done::Kept)
+}
+
+/// Another file becomes the program. It has to start here and say of itself that it is this program before the old one goes.
+fn new_program<W: Work>(home: &Home, machine: &dyn Machine, sha384: Digest, file: FileOf<'_>) -> Result<frame::Done, frame::No> {
+    let FileOf::Here(file) = file else { return Err(frame::No::NotPlaced) };
+    let new = home.new_program();
+    let content = match home.place().read(file.path(), PROGRAM_MOST) {
+        Read::Known(content) => Content { mode: 0o755, ..content },
+        Read::NotThere | Read::NotKnown(_) => return Err(frame::No::NotPlaced),
+    };
+    home.place().put(&new, &content).map_err(|_| frame::No::NotPlaced)?;
+    let placed = match machine.ask(&home.place().at(&new)) {
+        Ok(program) if program.name == W::Orders::NAME && program.sha384 == sha384 => match home.place().rename(&new, &home.program()) {
+            Ok(()) => return Ok(frame::Done::Replaced { program }),
+            Err(_) => Err(frame::No::NotPlaced),
+        },
+        Ok(_) | Err(Fails::NotStarted | Fails::Ended | Fails::NoAnswer) => Err(frame::No::ProgramFails),
+    };
+    // drop: the next new program replaces what is left of this one
+    let _ = home.place().remove(&new);
+    placed
+}
+
+/// Takes the owner of a new machine. The program was just copied, and nobody can give it orders yet.
+pub fn claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut dyn Input) -> ClaimEnded {
+    match take_claim(home, machine, rng, input) {
+        Ok(claimed) => Ended::Done(claimed),
+        Err(NoClaim::Refused(refusal)) => Ended::Refused(refusal),
+        Err(NoClaim::No(why)) => Ended::No(why),
+    }
+}
+
+enum NoClaim {
+    Refused(Refusal),
+    No(ClaimNo),
+}
+
+impl From<Refusal> for NoClaim {
+    fn from(refusal: Refusal) -> NoClaim {
+        NoClaim::Refused(refusal)
+    }
+}
+
+impl From<NotRead> for NoClaim {
+    fn from(not: NotRead) -> NoClaim {
+        NoClaim::Refused(not.into())
+    }
+}
+
+impl From<ClaimNo> for NoClaim {
+    fn from(why: ClaimNo) -> NoClaim {
+        NoClaim::No(why)
+    }
+}
+
+fn take_claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut dyn Input) -> Result<Claimed, NoClaim> {
+    root(home, machine)?;
+    machine.limit(Limit::After(FOR_THE_ORDER));
+    let claim = Claim::read(input)?;
+    machine.limit(Limit::Off);
+    let file = match machine.own_file() {
+        Read::Known(file) => file,
+        Read::NotThere | Read::NotKnown(_) => return Err(ClaimNo::OwnFile.into()),
+    };
+    let found = Digest::of(&file);
+    if found != claim.program {
+        return Err(ClaimNo::OtherProgram { found }.into());
+    }
+    claim.owner.read().map_err(ClaimNo::Key)?;
+    home.make()?;
+    let _held = home.lock()?;
+    match home.owner() {
+        Ok((owner, _)) if owner.key == claim.owner => {
+            let program = match home.place().read(&home.program(), PROGRAM_MOST) {
+                Read::Known(content) => Digest::of(&content.bytes),
+                Read::NotThere | Read::NotKnown(_) => return Err(ClaimNo::NotPlaced.into()),
+            };
+            forget_copy(home);
+            return Ok(Claimed::Already { server: owner.server, program });
+        }
+        Ok(_) => return Err(ClaimNo::OtherOwner.into()),
+        Err(Refusal::NotClaimed) => {}
+        Err(refusal) => return Err(refusal.into()),
+    }
+    let server = crate::ServerId::draw(rng).map_err(|_| ClaimNo::NoRandom)?;
+    // the bytes whose digest was checked, and not the file that has the name now
+    home.place().put(&home.program(), &Content { bytes: file, mode: 0o755 }).map_err(|_| ClaimNo::NotPlaced)?;
+    home.set_record(&Record { number: Number::NONE, last: LastOrder::None })?;
+    // the owner comes last: without it the machine counts as new, and the claim can be sent again
+    home.set_owner(&Owner { server, key: claim.owner })?;
+    forget_copy(home);
+    Ok(Claimed::New { server })
+}
+
+/// Takes the file away that the app copied. The program has a place of its own now.
+fn forget_copy(home: &Home) {
+    // drop: a second copy of the program does no harm, and the next one replaces it
+    let _ = home.place().remove(&home.copied());
+}
+
+/// What the timer starts: puts old settings back when their time has come.
+pub fn undo<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine) -> Result<Undo, Refusal> {
+    root(home, machine)?;
+    let _held = home.lock()?;
+    let undo = settle(work, home, machine)?;
+    match undo {
+        Undo::Waits { .. } | Undo::Fails { .. } => {}
+        Undo::Quiet | Undo::CameBack { .. } => {
+            // drop: the timer comes again after a minute, and this is tried again then
+            let _ = machine.rest(home.name());
+        }
+    }
+    Ok(undo)
+}
+
+/// What another version of this program asks before it lets this one take its place: whether it starts here, and whether it can read the record.
+pub fn check<W: Work>(home: &Home, machine: &dyn Machine) -> Result<Facts, Refusal> {
+    root(home, machine)?;
+    home.owner()?;
+    home.record()?;
+    match home.load_undo::<Undone<W::Again>>()? {
+        Read::Known(_) | Read::NotThere => {}
+        Read::NotKnown(_) => return Err(Refusal::State(StatePart::Undo)),
+    }
+    facts::<W>(machine).map_err(|_| Refusal::Unreadable(crate::Part::File))
+}
+
+#[cfg(test)]
+#[path = "serve_test.rs"]
+mod serve_test;

@@ -19,7 +19,7 @@ use crate::{
     model::{read, Node},
     op::{Line, Owner},
     presence::{Message, Roster, Spot},
-    replica::{Own, Replica},
+    replica::{Origin, Own, Replica},
     state::{Role, State},
 };
 
@@ -84,6 +84,15 @@ enum Lost {
     Twice,
 }
 
+/// Why the log is read again from its first line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anew {
+    /// The list of members has another history.
+    Lists,
+    /// Somebody else's line lies at the place of one that was read here.
+    Lines,
+}
+
 impl Lost {
     fn once_more(self) -> Lost {
         match self {
@@ -117,6 +126,25 @@ pub trait Log {
         let _ = from;
         false
     }
+    /// Lines far back, from the number `from` on, for [`Session::basis`]: at least one, and at most `most`. They are read beside the newest ones, slowly.
+    ///
+    /// # Errors
+    ///
+    /// They are not here yet, or cannot be read. The session asks again.
+    fn read_old(&mut self, from: u64, most: usize) -> Result<Vec<Entry>, LinkError> {
+        self.read(from, most)
+    }
+}
+
+/// What the document on the screen goes back to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    /// The log: this device has read all of it, or as much as it needed to compare the copy that it began with.
+    Log,
+    /// The copy of somebody, which nobody has compared here yet. Example: Ben opens a long document for the first time, while all others are away. His device
+    /// takes the newest copy, which Cleo made, and the text on the screen is what Cleo says it is. A window says so. Then the device reads the log piece by
+    /// piece. If the log says something else, the text on the screen becomes that of the log ([`Session::take_reread`]), and the copy is called false.
+    Copy { by: Person },
 }
 
 /// The sealed connections to the others who have the document open. Messages may be lost, doubled or late.
@@ -243,14 +271,17 @@ pub struct Session {
     start_over: bool,
     /// Then it begins with its first line. A snapshot was made by whoever read the lines with the list of before.
     from_first: bool,
+    anew_for: Anew,
     /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
-    anew: Option<(State, Option<Digest>)>,
+    anew: Option<(State, Option<Origin>)>,
     /// The document there at the last line this copy had read, and why it does not go on for now.
     anew_there: Option<Node>,
     anew_stop: Option<Stop>,
     /// The snapshots that lines name and that are not what the log says, as it is read now.
     anew_differs: Vec<Digest>,
     reread: Option<Reread>,
+    /// The snapshot that this copy goes back to, and how far the log was read to compare it.
+    comparing: Option<(Digest, State)>,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
@@ -258,6 +289,10 @@ pub struct Session {
     said_nothing: Lost,
     /// Lines that counted, and do not by the list of members of now, since the document was opened.
     taken_away: Lost,
+    /// Lines whose places somebody else's lines have now, since everything of this device was in the log.
+    exchanged: Lost,
+    /// The last line when the log was read from its beginning to its end because somebody's copy was another one than this ([`Session::is_compared`]).
+    compared: Option<u64>,
     /// The first own step in the line that was added last.
     tried: Option<Id>,
     /// Own steps go into the log at the next tick, whatever their age (the document is closed).
@@ -324,15 +359,19 @@ impl Session {
             named: Vec::new(),
             start_over: false,
             from_first: false,
+            anew_for: Anew::Lists,
             anew: None,
             anew_there: None,
             anew_stop: None,
             anew_differs: Vec::new(),
             reread: None,
+            comparing: None,
             barred: None,
             rejects: Vec::new(),
             said_nothing: Lost::Never,
             taken_away: Lost::Never,
+            exchanged: Lost::Never,
+            compared: None,
             tried: None,
             hurry: false,
             floor: None,
@@ -349,9 +388,19 @@ impl Session {
     /// The members' list is another one than the lines were read with: the log is read again from its beginning.
     pub fn read_anew(&mut self) {
         (self.start_over, self.anew, self.anew_there, self.anew_stop) = (true, None, None, None);
-        self.from_first = true;
+        (self.from_first, self.anew_for) = (true, Anew::Lists);
         self.vain.clear();
         self.barred = None;
+    }
+
+    /// Another line lies at a place that was read here: the log is read again from its beginning, as with [`Session::read_anew`].
+    ///
+    /// Example: Anna and Ben type in a folder that a program copies between their computers, both without a network. Both have written the line 5, and when
+    /// the folders come together the file of Ben stays. Anna's device takes over what Ben wrote, and writes Anna's words into a new line. It does so each
+    /// time that this happens, because each time all of Anna's words were in the log before.
+    pub fn read_exchanged(&mut self) {
+        self.read_anew();
+        self.anew_for = Anew::Lines;
     }
 
     /// Whether the log is still to be read again.
@@ -363,6 +412,41 @@ impl Session {
     /// What the document was before the log was read once more, when it is another one now: whoever shows it says so, once.
     pub fn take_reread(&mut self) -> Option<Reread> {
         self.reread.take()
+    }
+
+    /// What the document on the screen goes back to.
+    #[must_use]
+    pub fn basis(&self) -> Basis {
+        self.replica.origin().map_or(Basis::Log, |origin| Basis::Copy { by: origin.by })
+    }
+
+    /// Compares the snapshot that this copy goes back to with the log, some lines at a time. Whoever wrote a line signed it, but what a snapshot says of all
+    /// lines before it is only the word of the one who made it.
+    fn compare_origin(&mut self, links: &mut Links<'_>) {
+        let Some(digest) = self.replica.origin().map(|origin| origin.digest.clone()) else {
+            self.comparing = None;
+            return;
+        };
+        let begun = self.comparing.take().filter(|(of, _)| *of == digest);
+        let mut state = begun.map_or_else(State::new, |(_, state)| state);
+        // drop: what is not here yet is asked for again with the next tick
+        let page = links.log.read_old(state.line + 1, self.pace.page).unwrap_or_default();
+        for entry in &page {
+            if matches!(Line::decode(&entry.body), Ok(Line::Mark { covers, digest: named, .. }) if covers == state.line && named == digest) {
+                if state.digest() == digest {
+                    self.compared = Some(self.compared.map_or(state.line, |compared| compared.max(state.line)));
+                    self.replica.is_as_the_log_says();
+                } else {
+                    self.read_exchanged();
+                }
+                return;
+            }
+            // A line that cannot be judged yet, because the list of members is on its way: it goes on from there.
+            if state.fold(entry, links.rights).is_err() {
+                break;
+            }
+        }
+        self.comparing = Some((digest, state));
     }
 
     /// Saves what the device's own copy does not have yet.
@@ -437,6 +521,15 @@ impl Session {
                 }
             }
         };
+        // Only while nothing else is to be done. (Whoever may only read, or whose lines the others do not count, has the same copy on the screen, and
+        // nobody else compares it for them.)
+        let is_idle = match standing {
+            Standing::Saved | Standing::ReadOnly | Standing::NotTaken => true,
+            Standing::Saving | Standing::Offline(_) | Standing::NotSaved(_) | Standing::NeedsNewerApp(_) | Standing::WaitsForMembers => false,
+        };
+        if is_idle && !self.start_over {
+            self.compare_origin(links);
+        }
         Report { changed, standing }
     }
 
@@ -477,10 +570,20 @@ impl Session {
                 if heard.not_allowed {
                     self.barred = Some(entry.rights);
                 }
-                self.rejects.extend(heard.differs);
+                if let Some(digest) = heard.differs {
+                    if self.is_compared(entry.number) {
+                        self.rejects.push(digest);
+                    } else {
+                        self.read_exchanged();
+                    }
+                }
                 if let Some(digest) = heard.rejected {
+                    let is_same_here = !self.rejects.contains(&digest) && self.named.iter().any(|(_, named)| *named == digest);
                     self.rejects.retain(|d| *d != digest);
-                    self.start_over |= self.replica.origin() == Some(&digest);
+                    self.start_over |= self.replica.origin().is_some_and(|origin| origin.digest == digest);
+                    if is_same_here && !self.is_compared(entry.number) {
+                        self.read_exchanged();
+                    }
                 }
             }
             if !full {
@@ -488,6 +591,19 @@ impl Session {
             }
             page = links.log.read(self.replica.line() + 1, most)?;
         }
+    }
+
+    /// Whether this copy was compared with the log itself not long before `line`. Somebody else's snapshot is another document than this copy, or somebody
+    /// says so of one that is the same. Either the others are wrong or this copy is, and only the log can say it: a file in it can have been damaged or
+    /// exchanged after this device had read it.
+    ///
+    /// Example: Ben's computer has read the line 7, and then the disk damages this line. Cleo opens the document for the first time and does not see the
+    /// line. Without this Ben's and Cleo's computers would call each other's snapshots false for ever. Now Ben's computer reads the log again, comes to the
+    /// same as Cleo's, and whoever wrote the line writes it once more.
+    ///
+    /// It is not done for each snapshot: with false ones somebody could let everybody read the whole log all the time.
+    fn is_compared(&self, line: u64) -> bool {
+        self.compared.is_some_and(|compared| line <= compared.saturating_add(self.pace.snapshot_every))
     }
 
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
@@ -498,7 +614,7 @@ impl Session {
             return Ok(false);
         }
         Ok(match self.snapshot_after(links, after)? {
-            Some((state, digest)) => self.replica.adopt(state, digest),
+            Some((state, origin)) => self.replica.adopt(state, origin),
             None => false,
         })
     }
@@ -515,7 +631,7 @@ impl Session {
                 self.anew_there = None;
                 self.anew_differs.clear();
                 match if self.from_first { None } else { self.snapshot_after(links, 0)? } {
-                    Some((state, digest)) => (state, Some(digest)),
+                    Some((state, origin)) => (state, Some(origin)),
                     None => (State::new(), None),
                 }
             }
@@ -562,6 +678,9 @@ impl Session {
         let there: BTreeSet<Digest> = links.store.list()?.iter().filter_map(|name| read_name(name)).map(|(_, digest)| digest).collect();
         self.rejects = std::mem::take(&mut self.anew_differs);
         self.rejects.retain(|digest| there.contains(digest));
+        if self.from_first {
+            self.compared = Some(state.line);
+        }
         (self.start_over, self.from_first) = (false, false);
         let was = read(self.replica.settled(), Owner::Root);
         let is = self.anew_there.take().unwrap_or_else(|| read(&state, Owner::Root));
@@ -572,7 +691,10 @@ impl Session {
         }
         match self.replica.start_from(state, origin) {
             Own::Stand => {}
-            Own::DoneAgain => self.taken_away = self.taken_away.once_more(),
+            Own::DoneAgain => match self.anew_for {
+                Anew::Lists => self.taken_away = self.taken_away.once_more(),
+                Anew::Lines => self.exchanged = self.exchanged.once_more(),
+            },
         }
         Ok(())
     }
@@ -580,7 +702,7 @@ impl Session {
     /// The newest snapshot after the line `after` that can be believed. The line right behind what it covers
     /// names it: then everybody who read the log has compared it with their own state. Who signed that line
     /// may write, then and now, and nobody who may write has rejected it.
-    fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
+    fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Origin)>, LinkError> {
         let mut names: Vec<(u64, Digest)> = links.store.list()?.iter().filter_map(|n| read_name(n)).collect();
         names.retain(|n| n.0 > after && !self.vain.contains(n));
         names.sort_unstable();
@@ -592,7 +714,7 @@ impl Session {
                 self.vain.insert((covers, digest));
                 continue;
             };
-            let (mut named, mut rejected, mut from) = (false, false, covers + 1);
+            let (mut named, mut rejected, mut from) = (None, false, covers + 1);
             loop {
                 let page = links.log.read(from, self.pace.page)?;
                 for entry in &page {
@@ -602,7 +724,7 @@ impl Session {
                         Ok(Line::Mark { covers: c, digest: d, .. })
                             if may && c == covers && entry.number == covers + 1 && d == digest =>
                         {
-                            named = true;
+                            named = Some(entry.by);
                         }
                         Ok(Line::Reject { digest: d }) if may && d == digest => rejected = true,
                         _ => {}
@@ -613,8 +735,8 @@ impl Session {
                     break;
                 }
             }
-            if named && !rejected {
-                return Ok(Some((state, digest)));
+            if let Some(by) = named.filter(|_| !rejected) {
+                return Ok(Some((state, Origin { digest, by })));
             }
             self.vain.insert((covers, digest));
         }
@@ -650,11 +772,19 @@ impl Session {
         changed
     }
 
+    /// Whether lines with the own steps were in the log two times and did not count: the steps stay on this device ([`Standing::NotTaken`]).
+    fn is_not_taken(&self) -> bool {
+        [self.said_nothing, self.taken_away, self.exchanged].contains(&Lost::Twice)
+    }
+
     fn tell(&mut self, links: &mut Links<'_>, now: u64, role: Role) {
+        // The others show a step that they are told of, because its line comes a moment later. These steps have no such line. Example: the line with Ben's
+        // word does not count any more. The word stays on Ben's screen, and the others see the document as the log has it.
+        let role = if self.is_not_taken() { role.min(Role::View) } else { role };
         // One answer for all who asked, now and then. (Here and not where the question comes in: an answer
         // has only steps that are in the journal, because the others build on them.)
         if now.saturating_sub(self.answered) >= ANSWER_EVERY {
-            if let Some(from) = self.asked.take() {
+            if let Some(from) = self.asked.take().filter(|_| role >= Role::Comment) {
                 self.answered = now;
                 for change in self.replica.steps_from(from) {
                     links.peers.send(&Message::Change(change).encode());
@@ -695,7 +825,7 @@ impl Session {
         if self.replica.is_saved() {
             self.waiting_since = None;
             (self.hurry, self.needed) = (false, false);
-            self.said_nothing = Lost::Never;
+            (self.said_nothing, self.exchanged) = (Lost::Never, Lost::Never);
             if self.taken_away == Lost::Twice {
                 self.taken_away = Lost::Once;
             }
@@ -704,7 +834,7 @@ impl Session {
                 Err(why) => Standing::Offline(why.0),
             };
         }
-        if self.said_nothing == Lost::Twice || self.taken_away == Lost::Twice {
+        if self.is_not_taken() {
             return Standing::NotTaken;
         }
         let since = *self.waiting_since.get_or_insert(now);

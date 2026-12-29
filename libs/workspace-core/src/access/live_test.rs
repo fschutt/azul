@@ -146,7 +146,7 @@ impl Mail {
         let dir = PathBuf::from(std::env::var("AZ_ACCESS_STALWART").expect("AZ_ACCESS_STALWART"));
         let env = dir.join("cli.env");
         std::fs::write(&env, format!("STALWART_URL={URL}\nSTALWART_USER=admin\nSTALWART_PASSWORD=admin-test-password-0001\n")).unwrap();
-        let swaps = vec![("SUDO='sudo -n'".to_string(), "SUDO=env".to_string()), ("/etc/stalwart/cli.env".to_string(), env.display().to_string())];
+        let swaps = vec![("SUDO='sudo -n'".to_string(), "SUDO=env".to_string()), ("id -u stalwart".to_string(), "id -u".to_string()), ("/etc/stalwart/cli.env".to_string(), env.display().to_string())];
         Mail { dir, ssh: Bed { swaps, program: vec!["sh".into(), "-s".into()] }, target: target(), limits: Limits::default() }
     }
 
@@ -386,7 +386,7 @@ fn admin_bed(mail: &Mail, takes: bool) -> (Bed, PathBuf) {
         program = mail.program().display()
     );
     std::fs::write(mail.dir.join("restart.sh"), restart).unwrap();
-    let swaps = [("SUDO='sudo -n'", "SUDO=env".to_string()), ("systemctl restart stalwart.service", format!("sh {dir}/restart.sh")), ("/etc/stalwart", etc.display().to_string())];
+    let swaps = [("SUDO='sudo -n'", "SUDO=env".to_string()), ("id -u stalwart", "id -u".to_string()), ("systemctl restart stalwart.service", format!("sh {dir}/restart.sh")), ("/etc/stalwart", etc.display().to_string())];
     (Bed { swaps: swaps.map(|(a, b)| (a.to_string(), b)).to_vec(), program: vec!["sh".into(), "-s".into()] }, etc)
 }
 

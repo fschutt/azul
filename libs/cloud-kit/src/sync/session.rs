@@ -41,6 +41,7 @@ use azul_crypto::hash::blake3_256;
 use azul_storage::{
     docs::{merge_values, Doc, DocError, DocRead, Document},
     lock::LockDir,
+    shortcuts::FileServers,
     Drive, DriveError, ListRequest,
 };
 use serde::{Deserialize, Serialize};
@@ -205,6 +206,9 @@ pub struct SyncSetup {
     /// that is the same on both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// The team's own file servers: a shortcut of another member to one of them is written here ([`azul_storage::shortcuts`]). None at the start.
+    #[serde(default, skip_serializing_if = "FileServers::is_empty")]
+    pub file_servers: FileServers,
 }
 
 /// The hex digits of a pairing's hash a state folder's name ends with.
@@ -240,6 +244,7 @@ impl SyncSetup {
             sync_on_metered: false,
             backup: false,
             exclude: Vec::new(),
+            file_servers: FileServers::default(),
         }
     }
 
@@ -647,18 +652,21 @@ impl SyncStates {
     }
 
     /// The files to free to get under `cap` bytes: the least recently used first; never a
-    /// pinned file, one in conflict or one whose transfer failed.
+    /// pinned file, one in conflict or one whose transfer failed, and none of a git repository
+    /// that is here: git reads its old objects too, and it is broken without one of them.
     #[must_use]
     pub fn to_free(&self, cap: u64) -> Vec<String> {
         let mut total = self.local_bytes();
         if total <= cap {
             return Vec::new();
         }
+        let here = self.files.iter().filter(|(_, r)| r.here()).map(|(key, _)| key.clone()).collect();
+        let repositories = super::repositories::Repositories::of(&here, &super::RemoteIndex::empty());
         let mut candidates: Vec<(&String, &FileRecord)> = self
             .files
             .iter()
             .filter(|(key, r)| {
-                r.here() && r.conflict.is_none() && r.error.is_none() && !self.is_pinned(key)
+                r.here() && r.conflict.is_none() && r.error.is_none() && !self.is_pinned(key) && repositories.around(key).is_none()
             })
             .collect();
         candidates.sort_by(|a, b| a.1.last_used.cmp(&b.1.last_used).then(a.0.cmp(b.0)));
@@ -1228,6 +1236,7 @@ impl SyncSession {
         for line in &self.setup.exclude {
             root.rules.add(line, "left out on this device (selective sync)");
         }
+        root.file_servers.clone_from(&self.setup.file_servers);
         root
     }
 
@@ -1534,12 +1543,14 @@ impl SyncSession {
         let mut held = report.held_back.clone();
         let mut pinned: Vec<(String, u64)> = Vec::new();
         let everything = self.setup.auto_download == AutoDownload::Everything;
-        let in_the_cloud: Vec<String> = report
+        let mut in_the_cloud: Vec<String> = report
             .cloud_only
             .iter()
             .filter(|key| states.is_pinned(key) || (everything && !states.freed.contains(*key)))
             .cloned()
             .collect();
+        // The `HEAD` of a repository comes after its other files ([`super::repositories`]).
+        in_the_cloud.sort_by_key(|key| super::repositories::is_head(azul_storage::beneath::split_key(key).1));
         for key in in_the_cloud {
             let size = states.files.get(&key).map_or(0, |r| r.size);
             if self.over_limit(size) {

@@ -40,6 +40,7 @@ fn drive() -> DriveEntry {
 
 #[test]
 fn a_drives_way_is_its_operators_or_a_question_and_never_azlins() {
+    let _words = crate::l10n::in_english();
     let dir = TempDir::new("azdrive-way");
     let keyring = keyring(&dir);
     let known = KnownOperators::default();
@@ -95,6 +96,7 @@ fn session(operator: Option<&str>) -> String {
 /// the drive's own token belongs.
 #[test]
 fn the_drive_list_does_not_choose_who_gets_a_drives_issue_key() {
+    let _words = crate::l10n::in_english();
     let dir = TempDir::new("azdrive-way-list");
     let keyring = keyring(&dir);
     let card = test_cluster(THEIRS).unwrap();
@@ -121,6 +123,7 @@ fn the_drive_list_does_not_choose_who_gets_a_drives_issue_key() {
 /// The dialogs that ask for a recovery code always say where its signature goes: to Azlin, or to whom else.
 #[test]
 fn the_dialog_names_where_a_code_goes() {
+    let _words = crate::l10n::in_english();
     let dir = TempDir::new("azdrive-way-told");
     let known = KnownOperators::default();
     let card = test_cluster(THEIRS).unwrap();

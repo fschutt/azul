@@ -38,11 +38,16 @@ use azul::{
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
 };
+use azul::file::FilePath;
 use azul_appkit::{
     client_health::Device,
     l10n::{Phrase, Text},
 };
-use azul_storage::{key, Drive};
+use azul_storage::{
+    key,
+    start_places::{self, StartPlace},
+    Drive,
+};
 
 use crate::{
     browse::{self, Place},
@@ -1120,6 +1125,13 @@ pub(crate) fn request_pass(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
         sync_view::say_status(s, drive_id);
         return;
     }
+    // A pairing from before the rule of `pair_with`, or a folder that has become a link to the home folder since.
+    let home = user_home();
+    if let Some(Err(why)) = sync_view::setup_of(s, drive_id).map(|setup| not_a_start_place(&setup.folder, home.as_deref())) {
+        s.warn(why);
+        sync_view::say_status(s, drive_id);
+        return;
+    }
     if let Some(sync) = s.sync_view.drives.get_mut(drive_id) {
         if sync.running.is_some() {
             sync.again = true;
@@ -1173,8 +1185,8 @@ pub(crate) fn pair(
 /// The folder a pairing is asked for, typed: a whole path, with no `..` in it. The checks
 /// that follow it ("lies in a drive this window shows", "not inside another pairing") compare paths
 /// by their names, so `~/AzDrive/../../etc` was "inside Home" and `create_dir_all` made it where
-/// the `..` led (X-DELTA-AZDRIVE-FILES-32).
-pub(crate) fn pair_folder(folder: &str) -> Result<PathBuf, Text> {
+/// the `..` led (X-DELTA-AZDRIVE-FILES-32). It is none that the system starts programs from; `home` is the person's home folder.
+pub(crate) fn pair_folder(folder: &str, home: Option<&Path>) -> Result<PathBuf, Text> {
     if folder.is_empty() {
         return Err(Text::key("azdrive-sync-pair-type-folder"));
     }
@@ -1189,7 +1201,28 @@ pub(crate) fn pair_folder(folder: &str) -> Result<PathBuf, Text> {
     {
         return Err(Text::key("azdrive-sync-pair-whole-path"));
     }
+    not_a_start_place(&folder, home)?;
     Ok(folder)
+}
+
+/// The home folder of the person: what lies in it is read at each login.
+fn user_home() -> Option<PathBuf> {
+    crate::path_of(FilePath::get_home_dir().into_option())
+}
+
+/// Refuses a folder whose files the system starts by itself: the home folder, `~/.config`, `~/Library`. Another member's `.zshrc` came
+/// down into a synced home folder and ran with the next terminal, and the person's keys went up to all members (S0031).
+fn not_a_start_place(folder: &Path, home: Option<&Path>) -> Result<(), Text> {
+    start_places::check(folder, home).map_err(|why| start_place_text(folder, &why))
+}
+
+/// What the person reads when their folder is refused.
+fn start_place_text(folder: &Path, why: &StartPlace) -> Text {
+    match why {
+        StartPlace::Home => Text::key("azdrive-sync-pair-home"),
+        StartPlace::Reads(place) => Phrase::new("azdrive-sync-pair-starts").arg("place", place.clone()).into(),
+        StartPlace::Unknown(e) => Text::plain(format!("{}: {e}", folder.display())),
+    }
 }
 
 /// [`pair`] with the pairing's settings changed by `edit` before its first pass (a backup
@@ -1211,7 +1244,7 @@ pub(crate) fn pair_with(
     {
         return Err(Text::key(why));
     }
-    let folder = pair_folder(folder)?;
+    let folder = pair_folder(folder, user_home().as_deref())?;
     let prefix = azcloud_kit::sync::remote::normalize_prefix(prefix)
         .map_err(|e| Text::plain(e.to_string()))?;
     if sync_view::setup_of(s, drive_id).is_some() {
@@ -1629,7 +1662,7 @@ pub(crate) fn route_transfer(
                 .collect();
             t.source = (
                 format!("sync:{drive_id}"),
-                Arc::new(azul_storage::LocalDrive::without_manifest(folder)),
+                Arc::new(azul_storage::LocalDrive::without_manifest(folder).links_inside()),
             );
         }
     }
@@ -1638,7 +1671,7 @@ pub(crate) fn route_transfer(
             if let Some(folder) = synced_folder(s, &drive_id) {
                 t.target = (
                     format!("sync:{drive_id}"),
-                    Arc::new(azul_storage::LocalDrive::without_manifest(folder)),
+                    Arc::new(azul_storage::LocalDrive::without_manifest(folder).links_inside()),
                 );
                 t.target_prefix = rel;
             }

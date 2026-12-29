@@ -322,25 +322,26 @@ stage_binding_syntax() {
   # label|probe command|real command
   # php lints with no memory cap: a php.ini cap of 128 MB (Homebrew's) is less
   # than parsing the generated Azul.php takes, and that is no fault of the file.
+  # The variables stand in the text of a command as names: `eval` reads the same text whatever the folders are called.
   # Exactly three fields. A binding that cannot pass yet is handled below the
   # loop instead (see the `v` KNOWN_BROKEN block), so it can carry its reason.
   local checks=(
-    "zig|zig ast-check $tmp/p.zig|zig ast-check $gen/azul.zig"
-    "go|gofmt -e $tmp/p.go|gofmt -e $gen/go"
-    "c|gcc -fsyntax-only -x c $tmp/p.c|gcc -fsyntax-only -x c $gen/azul.h"
-    "fortran|gfortran -fsyntax-only -ffree-line-length-none -J$tmp $tmp/p.f90|gfortran -fsyntax-only -ffree-line-length-none -J$tmp \$(sed \"s|^|$gen/fortran/|\" $gen/fortran/sources.txt)"
-    "perl|perl -c $tmp/p.pm|perl -c $gen/Azul.pm"
+    'zig|zig ast-check $tmp/p.zig|zig ast-check $gen/azul.zig'
+    'go|gofmt -e $tmp/p.go|gofmt -e $gen/go'
+    'c|gcc -fsyntax-only -x c $tmp/p.c|gcc -fsyntax-only -x c $gen/azul.h'
+    'fortran|gfortran -fsyntax-only -ffree-line-length-none -J$tmp $tmp/p.f90|gfortran -fsyntax-only -ffree-line-length-none -J$tmp $(sed "s|^|$gen/fortran/|" $gen/fortran/sources.txt)'
+    'perl|perl -c $tmp/p.pm|perl -c $gen/Azul.pm'
     # the absolute path: a Ruby for wasm32-unknown-wasip1 resolves a relative script name in the folder /, which is another folder than this one
-    "ruby|ruby -c $tmp/p.rb|ruby -c \"$PWD/$gen/azul.rb\""
-    "lua|luajit -bl $tmp/p.lua /dev/null|luajit -bl $gen/azul.lua /dev/null"
+    'ruby|ruby -c $tmp/p.rb|ruby -c "$PWD/$gen/azul.rb"'
+    'lua|luajit -bl $tmp/p.lua /dev/null|luajit -bl $gen/azul.lua /dev/null'
     # Where luajit is not installed, the same file is parsed as plain Lua (the binding uses no LuaJIT-only literals).
-    "lua5.4|! command -v luajit >/dev/null 2>&1 && luac5.4 -p $tmp/p.lua|luac5.4 -p $gen/azul.lua"
-    "php|php -d memory_limit=-1 -l $tmp/p.php|php -d memory_limit=-1 -l $gen/Azul.php"
-    "nim|nim check --hints:off $tmp/p.nim|nim check --hints:off $gen/azul.nim"
-    "crystal|crystal build --no-codegen $tmp/p.cr|crystal build --no-codegen $gen/azul.cr"
-    "odin|odin check $tmp/p.odin -file -no-entry-point|odin check $gen/azul.odin -file -no-entry-point"
-    "node|node --check $tmp/p.js|node --check $gen/node/azul.js"
-    "cpp|g++ -fsyntax-only -std=c++17 -x c++ $tmp/p.cpp|g++ -fsyntax-only -std=c++17 -x c++ $gen/azul17.hpp"
+    'lua5.4|! command -v luajit >/dev/null 2>&1 && luac5.4 -p $tmp/p.lua|luac5.4 -p $gen/azul.lua'
+    'php|php -d memory_limit=-1 -l $tmp/p.php|php -d memory_limit=-1 -l $gen/Azul.php'
+    'nim|nim check --hints:off $tmp/p.nim|nim check --hints:off $gen/azul.nim'
+    'crystal|crystal build --no-codegen $tmp/p.cr|crystal build --no-codegen $gen/azul.cr'
+    'odin|odin check $tmp/p.odin -file -no-entry-point|odin check $gen/azul.odin -file -no-entry-point'
+    'node|node --check $tmp/p.js|node --check $gen/node/azul.js'
+    'cpp|g++ -fsyntax-only -std=c++17 -x c++ $tmp/p.cpp|g++ -fsyntax-only -std=c++17 -x c++ $gen/azul17.hpp'
   )
 
   # `-J$tmp` on gfortran: `-fsyntax-only` still WRITES a `.mod` file for every

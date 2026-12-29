@@ -1,0 +1,136 @@
+//! What a program can be told, and to whom an order goes.
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use crate::{frame, Digest, Number, ServerId};
+
+/// The list of orders of one program: an enum with a variant for each order. The program and the app use the same type.
+///
+/// ```
+/// use azlin_orders::OrderSet;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize)]
+/// #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+/// enum Orders {
+///     OpenPort { port: u16 },
+/// }
+///
+/// #[derive(Serialize, Deserialize)]
+/// enum Done {
+///     PortOpen,
+/// }
+///
+/// #[derive(Serialize, Deserialize)]
+/// enum No {
+///     PortTaken,
+/// }
+///
+/// impl OrderSet for Orders {
+///     const NAME: &'static str = "door";
+///     const VERSION: u32 = 1;
+///     type Done = Done;
+///     type No = No;
+///
+///     fn word(&self) -> &'static str {
+///         match self {
+///             Orders::OpenPort { .. } => "open-port",
+///         }
+///     }
+/// }
+/// ```
+pub trait OrderSet: Serialize + DeserializeOwned {
+    /// The name of the program, for example `azlin-root`. Letters, digits and `-`.
+    const NAME: &'static str;
+    /// Goes up with every change of an order, a result or a reason. Two versions do not talk to each other, except about a new program.
+    const VERSION: u32;
+    /// What an order that was carried out answers.
+    type Done: Serialize + DeserializeOwned;
+    /// Why this program did not carry an order out. What all programs have in common is in [`crate::Refusal`].
+    type No: Serialize + DeserializeOwned;
+
+    /// The order in one word, for the record on the machine. No value of the order may be in it: the record outlives a password.
+    fn word(&self) -> &'static str;
+
+    /// The file that comes after the order, for example a package.
+    fn attached(&self) -> Attached {
+        Attached::Nothing
+    }
+}
+
+/// What follows an order on the same connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attached {
+    Nothing,
+    /// So many bytes. The digest is in the signed order, so the file needs no signature of its own.
+    File { sha384: Digest, bytes: u64 },
+}
+
+/// Which list of orders, in which version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetName {
+    pub name: String,
+    pub version: u32,
+}
+
+/// The address of an order. It is signed together with the order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Head {
+    pub server: ServerId,
+    pub number: Number,
+    pub set: SetName,
+}
+
+/// An order of the frame, or one of the program's own list.
+#[derive(Debug)]
+pub enum Act<S> {
+    Frame(frame::Order),
+    Own(S),
+}
+
+impl<S: OrderSet> Act<S> {
+    #[must_use]
+    pub fn set(&self) -> SetName {
+        match self {
+            Act::Frame(_) => SetName { name: frame::Order::NAME.to_string(), version: frame::Order::VERSION },
+            Act::Own(_) => SetName { name: S::NAME.to_string(), version: S::VERSION },
+        }
+    }
+
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Act::Frame(order) => order.word(),
+            Act::Own(order) => order.word(),
+        }
+    }
+
+    #[must_use]
+    pub fn attached(&self) -> Attached {
+        match self {
+            Act::Frame(order) => order.attached(),
+            Act::Own(order) => order.attached(),
+        }
+    }
+}
+
+/// Where the program with this name is on every machine. `/usr/local/bin` is a real folder on each Linux, and `/usr/local/sbin` is a link on some.
+#[must_use]
+pub fn program_path(name: &str) -> String {
+    format!("/usr/local/bin/{name}")
+}
+
+/// The folder of a program on every machine. Only root can look into it.
+#[must_use]
+pub(crate) fn home_path(name: &str) -> String {
+    format!("/var/lib/{name}")
+}
+
+/// Where the app puts the program for its first start. It is not beside the program itself: on an older Debian the group `staff` may write in
+/// `/usr/local/bin`, and could change the file before it starts.
+#[must_use]
+pub(crate) fn copied_path(name: &str) -> String {
+    format!("{}/copied", home_path(name))
+}

@@ -104,7 +104,7 @@ fn the_look_reads_the_server_and_changes_nothing() {
 
 /// What a look at a server that runs `current` found.
 fn found(current: &str) -> Preflight {
-    azworkspace_core::upgrade_run::parse_preflight(&format!("ARCH=x86_64\nCURRENT={current}\nFIREWALL=ufw\n"), &Limits::default()).expect("a look")
+    azworkspace_core::upgrade_run::parse_preflight(&format!("ARCH=x86_64\nCURRENT={current}\nFIREWALL=ufw\nHOLD=works\n"), &Limits::default()).expect("a look")
 }
 
 #[test]
@@ -496,5 +496,5 @@ fn the_english_words_of_the_upgrade_say_what_they_must() {
     let say_ = |key: &str| crate::ws_look::say(&Words::new(key));
     assert_eq!(say_("azworkspace-upgrade-go"), "Upgrade now");
     assert!(say_("azworkspace-upgrade-change-once").contains("does not try again by itself"));
-    assert!(say_("azworkspace-upgrade-change-pause").contains("Senders try again later"));
+    assert!(say_("azworkspace-upgrade-change-pause").contains("The sending servers try again by themselves"));
 }

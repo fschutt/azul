@@ -21,11 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_run_program::{self as run, Env, Program, Run, Running, Time, SYSTEM};
+use azlin_run_program::{self as run, Env, Program, Run, Running, Time, Zeroizing, SYSTEM};
 
 use crate::{
     policy::{choose_kex, KexList, PeerRule},
-    ssh::{run_program_env, HostKey, KeyKind, OpenSsh, Output, SshTransport, Target},
+    ssh::{run_program_env, Command, HostKey, KeyKind, OpenSsh, Output, Reached, SshTransport, Target},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -188,6 +188,10 @@ impl SshTransport for AgentSsh {
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.ssh.run_with(&self.target_for(target), script, timeout, self.kex.as_ref(), &[("SSH_AUTH_SOCK", self.agent.socket.as_path())])
+    }
+
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        self.ssh.start_with(&self.target_for(target), command, &input, timeout, self.kex.as_ref(), &[("SSH_AUTH_SOCK", self.agent.socket.as_path())])
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {

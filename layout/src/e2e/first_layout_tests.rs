@@ -26,7 +26,7 @@ use azul_layout::callbacks::{CallbackChange, ExternalSystemCallbacks};
 
 use super::Runner;
 use crate::e2e::{
-    create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData,
+    create_debug_timer, AskedBy, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData,
     TargetHints, DEBUG_TIMER_ID,
 };
 
@@ -76,6 +76,7 @@ fn a_timer_with_a_queued_run(
                 snapshots: None,
                 frozen_clock,
             },
+            asked_by: AskedBy::Person,
             // Named: the process's registry of windows is shared by every test of the binary.
             window_id: Some(window_id.to_string()),
             wait_for_render: false,

@@ -276,9 +276,11 @@ pub(crate) fn outside(ws: &Ws, app: &RefAny) -> Option<Vec<Dom>> {
     if let Some(words) = &ws.team.problem {
         rows.push(plain(&say(words)).with_id("workspace-team-problem"));
     }
-    if !crate::ws_team::is_out(ws) {
-        rows.push(press(ws, app, "azworkspace-team-look", "workspace-team-look", TeamAct::Look));
-    }
+    rows.push(if crate::ws_team::is_out(ws) {
+        press(ws, app, "azworkspace-guide-join", "workspace-team-join-again", TeamAct::JoinAgain)
+    } else {
+        press(ws, app, "azworkspace-team-look", "workspace-team-look", TeamAct::Look)
+    });
     Some(rows)
 }
 

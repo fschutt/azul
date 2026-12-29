@@ -4,7 +4,8 @@
 //! `apply_midlevel.rs`. Messages sent via [`TelegramBridge::send_message`]
 //! show up in the user's Telegram chat; replies are long-polled via
 //! `getUpdates` and merged into a single [`InputChannel`] that also reads
-//! local stdin. Whichever input arrives first wins.
+//! local stdin. Whichever input arrives first wins. Who may write to the bot is decided in
+//! [`super::telegram_pairing`].
 //!
 //! Configuration: `~/.config/azul-doc/telegram.toml` (mode 0600), populated
 //! by the `telegram-setup` subcommand. Env vars `AZ_DOC_TG_TOKEN` /
@@ -26,7 +27,10 @@ use std::{
 use serde_derive::{Deserialize, Serialize};
 use ureq::Agent;
 
-use super::make_https_agent;
+use super::{
+    make_https_agent,
+    telegram_pairing::{read_updates, NotOnePerson, PairStep, Pairing, PersonId},
+};
 use crate::settings::ToolSettings;
 
 // ── Config ────────────────────────────────────────────────────────────────
@@ -34,17 +38,25 @@ use crate::settings::ToolSettings;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelegramConfig {
     pub token: String,
-    pub chat_id: i64,
+    pub chat_id: PersonId,
 }
 
 impl TelegramConfig {
     /// The bot the environment names (`AZ_DOC_TG_TOKEN` / `AZ_DOC_TG_CHAT_ID`, else the standard
     /// `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), as read once into the tool's settings.
-    pub fn from_settings(settings: &ToolSettings) -> Option<Self> {
+    ///
+    /// `None` when the environment names no bot. A chat number that is no number, or that of a
+    /// group, is an error: the file with another bot is not taken in its place.
+    pub fn from_settings(settings: &ToolSettings) -> Option<Result<Self, String>> {
         let token = settings.telegram_token.clone()?;
         let chat_id = settings.telegram_chat_id.as_deref()?;
-        let chat_id = chat_id.parse::<i64>().ok()?;
-        Some(Self { token, chat_id })
+        Some(
+            chat_id
+                .parse::<i64>()
+                .map_err(|e| format!("telegram chat id {chat_id:?}: {e}"))
+                .and_then(|n| PersonId::try_from(n).map_err(|e: NotOnePerson| e.to_string()))
+                .map(|chat_id| Self { token, chat_id }),
+        )
     }
 
     pub fn load_from_file(settings: &ToolSettings) -> Result<Option<Self>, String> {
@@ -91,7 +103,7 @@ fn config_path(settings: &ToolSettings) -> PathBuf {
 
 pub struct TelegramBridge {
     pub token: String,
-    pub chat_id: i64,
+    pub chat_id: PersonId,
     agent: Agent,
 }
 
@@ -109,7 +121,7 @@ impl TelegramBridge {
     /// malformed config.
     pub fn from_env_or_config(settings: &ToolSettings) -> Option<Result<Self, String>> {
         if let Some(cfg) = TelegramConfig::from_settings(settings) {
-            return Some(Ok(Self::from_config(cfg)));
+            return Some(cfg.map(Self::from_config));
         }
         match TelegramConfig::load_from_file(settings) {
             Ok(Some(cfg)) => Some(Ok(Self::from_config(cfg))),
@@ -232,7 +244,7 @@ impl TelegramBridge {
     }
 
     /// Long-poll `getUpdates`. Returns `(reply, new_offset)`. `reply` is the
-    /// most recent message text from the configured chat_id, or `None` if
+    /// most recent message text from the paired person, or `None` if
     /// the timeout elapsed without a relevant message.
     fn poll_once(&self, offset: i64, timeout_secs: u32) -> Result<(Option<String>, i64), String> {
         let url = format!(
@@ -248,32 +260,14 @@ impl TelegramBridge {
             .read_json()
             .map_err(|e| format!("telegram getUpdates parse: {}", e))?;
 
-        if !parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return Err(format!("telegram api not ok: {}", parsed));
-        }
-        let updates = parsed
-            .get("result")
-            .and_then(|r| r.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let mut new_offset = offset;
-        let mut found_text: Option<String> = None;
-        for upd in &updates {
-            let update_id = upd.get("update_id").and_then(|v| v.as_i64()).unwrap_or(0);
-            new_offset = new_offset.max(update_id + 1);
-
-            let chat_id = upd.pointer("/message/chat/id").and_then(|v| v.as_i64());
-            if chat_id != Some(self.chat_id) {
-                continue;
-            }
-            if let Some(t) = upd.pointer("/message/text").and_then(|v| v.as_str()) {
-                // If multiple messages arrived in one batch, take the LAST
-                // (most recent user intent).
-                found_text = Some(t.to_string());
-            }
-        }
-        Ok((found_text, new_offset))
+        let heard = read_updates(&parsed, offset)?;
+        // If the paired person sent several messages in one batch, the last one is what they want.
+        let reply = heard
+            .said
+            .into_iter()
+            .filter(|said| said.from == self.chat_id)
+            .next_back();
+        Ok((reply.map(|said| said.text), heard.next_offset))
     }
 }
 
@@ -455,17 +449,16 @@ pub fn setup_interactive(settings: &ToolSettings) -> Result<(), String> {
 
     println!("Step 2: Pair with your account");
     println!("------------------------------");
-    println!(
-        "  Open Telegram on your phone, find @{}, send /start.",
-        username
-    );
-    println!("  (If you've messaged this bot before, send any new message.)");
+    let mut pairing = Pairing::new(&mut azul_crypto::rng::OsRng)?;
+    println!("  Open this link on your phone and tap Start:");
+    println!("    https://t.me/{}?start={}", username, pairing.code());
+    println!("  Or send the code {} to @{}.", pairing.code(), username);
     println!();
-    print!("  Waiting for first message");
+    print!("  Waiting for the code");
     io::stdout().flush().ok();
 
     let mut offset = 0i64;
-    let chat_id = loop {
+    let chat_id = 'paired: loop {
         let url = format!(
             "https://api.telegram.org/bot{}/getUpdates?offset={}&timeout=15",
             token, offset,
@@ -477,33 +470,31 @@ pub fn setup_interactive(settings: &ToolSettings) -> Result<(), String> {
             .into_body()
             .read_json()
             .map_err(|e| format!("getUpdates parse: {}", e))?;
-        let updates = parsed
-            .get("result")
-            .and_then(|r| r.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let mut new_chat: Option<(i64, String)> = None;
-        for upd in &updates {
-            let id = upd.get("update_id").and_then(|v| v.as_i64()).unwrap_or(0);
-            offset = offset.max(id + 1);
-            if let Some(c) = upd.pointer("/message/chat/id").and_then(|v| v.as_i64()) {
-                let name = upd
-                    .pointer("/message/from/first_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-                    .to_string();
-                new_chat = Some((c, name));
+        let heard = read_updates(&parsed, offset)?;
+        offset = heard.next_offset;
+        for said in heard.said {
+            match pairing.hear(&said.text) {
+                PairStep::Paired => {
+                    println!();
+                    println!("  Paired with \"{}\" (chat {})", said.name, said.from);
+                    break 'paired said.from;
+                }
+                PairStep::NoCode => {}
+                PairStep::WrongCode { tries_left } => {
+                    println!();
+                    println!(
+                        "  Wrong code from \"{}\", {} tries left",
+                        said.name, tries_left
+                    );
+                }
+                PairStep::TooManyWrong => {
+                    println!();
+                    return Err("too many wrong codes, nothing was saved; start the setup again for a new code".to_string());
+                }
             }
         }
-        if let Some((cid, name)) = new_chat {
-            println!();
-            println!("  Got message from chat_id {} (\"{}\")", cid, name);
-            break cid;
-        } else {
-            print!(".");
-            io::stdout().flush().ok();
-        }
+        print!(".");
+        io::stdout().flush().ok();
     };
 
     let cfg = TelegramConfig {

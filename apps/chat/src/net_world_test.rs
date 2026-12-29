@@ -493,7 +493,7 @@ impl World {
             if d.net.duty_in(handle, &bytes, now) {
                 continue;
             }
-            let incoming = d.net.peer_message(&d.me, handle, &bytes);
+            let incoming = d.net.peer_message(&d.me, handle, &bytes, now);
             out.extend(incoming.out.into_iter().map(|o| (to, o.handle, o.bytes)));
             if let Some((room, changes)) = &incoming.changed {
                 Self::apply(d, room, changes);

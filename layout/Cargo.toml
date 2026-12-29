@@ -113,7 +113,8 @@ dirs = { version = "6.0", default-features = false, optional = true }
 pulldown-cmark = { version = "0.9", default-features = false, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tfd = { version = "0.1", optional = true }
+# 0.1.3 at least: before it a title or a file name became a part of the script of the dialog on macOS
+tfd = { version = "0.1.3", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS Foundation ICU backend — enabled via the `icu_macos` feature
@@ -160,7 +161,7 @@ allocator_mimalloc = ["dep:libmimalloc-sys"]
 allocator_jemalloc = ["dep:tikv-jemalloc-sys"]
 
 # Standard library support
-std = ["azul-core/std", "regex-lite?/std"]
+std = ["azul-core/std", "regex-lite?/std", "dep:libc"]
 
 # The mocked requests (`request::mock`) can be armed from the environment only in a build with this feature.
 test-hooks = ["std", "azul-core/test-hooks"]
@@ -354,6 +355,12 @@ path = "tests/all.rs"
 name = "a_new_app_light_relights_the_materials_of_a_window"
 path = "tests/a_new_app_light_relights_the_materials_of_a_window.rs"
 
+# A process of its own: it counts the memory of the whole process.
+[[test]]
+name = "a_small_page_of_a_stranger_is_drawn_soon"
+path = "tests/a_small_page_of_a_stranger_is_drawn_soon.rs"
+required-features = ["cpurender", "text_layout", "font_loading"]
+
 # A process of its own: it sets the glyph mode of macOS.
 [[test]]
 name = "textinput_lcd_seam"
@@ -449,6 +456,8 @@ accesskit_consumer = "0.39"
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 # Test only: an app's typeface, registered the way an app does it.
 azlin-fonts-calmet = { path = "../libs/fonts-calmet" }
+# Test only: a folder that no other test has.
+azlin-testroom = { path = "../libs/testroom" }
 
 [[bench]]
 name = "fast_dom_bench"

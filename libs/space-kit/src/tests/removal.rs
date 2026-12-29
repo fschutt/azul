@@ -247,18 +247,58 @@ fn nobody_takes_over_the_code_of_another_member() {
         assert!(anna.inner.append(&what, None).is_err());
         assert_eq!(std::fs::read_dir(dir.path().join("people")).unwrap().count(), first);
     }
-    // A package with another name key, sealed to the code: whoever reads the log can make one.
+    // Another package, sealed to the public keys that the log names for the code: every member can make one, with the right key for
+    // names in it. It does not open: what the code opens is made with the code.
     let id = owner.invitations().unwrap()[0].id.clone();
     let at = format!("people/i/{id}.box");
     let keys = invite_keys(&owner, &id);
     let drive = ServiceFolder::new(dir.path());
     let real = drive.get(&at).unwrap();
-    let package = format!("{{\"names\":\"{}\",\"spaces\":{{}}}}", "11".repeat(32));
+    let package = format!("{{\"names\":\"{}\",\"spaces\":{{}}}}", hex(anna.inner.me.names.as_slice()));
     drive.put(&at, &keys.seal("x", at.as_bytes(), package.as_bytes()).unwrap()).unwrap();
     let ben = Computer::new(dir.path(), "ben");
     assert!(matches!(ben.join(&code), Err(DriveError::Corrupt { .. })));
     drive.put(&at, &real).unwrap();
     assert_eq!(ben.join(&code).unwrap().info().unwrap().member, "ben");
+}
+
+/// Whoever writes to the drive puts an older list of a space back before a new device looks at it for the first time. Bob is a
+/// member again in that list: what the new device writes would be sealed for him too.
+#[test]
+fn a_new_device_refuses_a_list_that_is_older_than_its_invitation() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let bob = member(&dir, &owner, "bob");
+    let space = owner.space("books", true).unwrap();
+    space.grant("bob", Role::Editor).unwrap();
+    bob.space("books", false).unwrap().drive().unwrap();
+    space.drive().unwrap().put("a.txt", b"a").unwrap();
+    let list = dir.path().join("s").join(hex_id(&space)).join("c");
+    let older = folder();
+    copy_tree(&list, older.path());
+    space.revoke("bob").unwrap();
+    let code = owner.invite_device().unwrap();
+    let phone = Computer::new(dir.path(), "phone");
+    let honest = folder();
+    copy_tree(dir.path(), honest.path());
+
+    // Every entry that came after the copy is gone again, on a drive that nobody else looks at in the meantime.
+    for entry in std::fs::read_dir(&list).unwrap() {
+        let path = entry.unwrap().path();
+        if !older.path().join(path.file_name().unwrap()).exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let joined = phone.join(&code).unwrap();
+    let refused = joined.space("books", false);
+    assert!(matches!(&refused, Err(DriveError::Corrupt { .. })), "{:?}", refused.map(|_| "the older list was taken"));
+
+    // The same code on the drive as it was: the device is in, reads, and Bob is not among the members.
+    let phone = Computer { service: phone.service.clone(), ..Computer::new(honest.path(), "phone") };
+    let joined = phone.join(&code).unwrap();
+    let theirs = joined.space("books", false).unwrap();
+    assert_eq!(theirs.drive().unwrap().get("a.txt").unwrap(), b"a");
+    assert!(theirs.members().unwrap().iter().all(|member| member.name != "bob"));
 }
 
 #[test]
@@ -290,7 +330,7 @@ fn a_folder_that_no_entry_names_is_no_space_and_a_chain_cannot_be_exchanged() {
 
 #[test]
 fn an_index_from_before_a_key_change_is_not_taken_back() {
-    for caches in [false, true] {
+    for (caches, is_lost) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = folder();
         let pc = if caches { Computer::with_cache(dir.path(), "owner") } else { Computer::new(dir.path(), "owner") };
         let owner = pc.connect().unwrap();
@@ -305,11 +345,56 @@ fn an_index_from_before_a_key_change_is_not_taken_back() {
         space.drive().unwrap().put("b.txt", b"two").unwrap();
         owner.remove_member("anna", false).unwrap();
         space.drive().unwrap().put("c.txt", b"three").unwrap();
-        // Everything of the old index is back, its manifest too.
+        // Everything of the old index is back, its manifest too. What the newer index is made of lies beside it, or is lost.
+        if is_lost {
+            std::fs::remove_dir_all(&index).unwrap();
+        }
         copy_tree(kept.path(), &index);
         let again = pc.connect().unwrap().space("books", false).unwrap();
-        assert!(again.drive().is_err(), "caches: {caches}");
+        if is_lost {
+            assert!(again.drive().is_err(), "caches: {caches}");
+        } else {
+            // This computer has a copy of the manifest that it wrote last, and puts it back.
+            let drive = again.drive().unwrap();
+            for (name, text) in [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")] {
+                assert_eq!(drive.get(name).unwrap(), text.as_bytes(), "caches: {caches}: {name}");
+            }
+        }
         assert!(space.with_chain(|chain, _| Ok(chain.sealed() == chain.epoch())).unwrap());
+    }
+}
+
+/// Ben adds the last file. Anna's computer reads that and writes nothing afterwards, so the index that it wrote itself lacks the file. When the index from
+/// before a key change comes to lie there, her computer leaves it to the one of Ben to put the newest index back.
+#[test]
+fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
+    use super::apart::files;
+    let dir = folder();
+    let (annas, bens) = (Computer::with_cache(dir.path(), "Anna"), Computer::with_cache(dir.path(), "Ben"));
+    let anna = annas.connect().unwrap();
+    let space = anna.space("team", true).unwrap();
+    let ben = bens.join(&anna.invite_member("Ben").unwrap()).unwrap();
+    Computer::new(dir.path(), "Cleo").join(&anna.invite_member("Cleo").unwrap()).unwrap();
+    space.grant("Ben", Role::Editor).unwrap();
+    space.grant("Cleo", Role::Editor).unwrap();
+    space.drive().unwrap().put("one.txt", b"1").unwrap();
+    let index = dir.path().join(format!("s/{}/.azlin", hex_id(&space)));
+    let before = folder();
+    copy_tree(&index, before.path());
+
+    space.revoke("Cleo").unwrap();
+    space.drive().unwrap().put("two.txt", b"2").unwrap();
+    ben.space("team", false).unwrap().drive().unwrap().put("three.txt", b"3").unwrap();
+    let all = files(&anna);
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["one.txt", "three.txt", "two.txt"]);
+
+    copy_tree(before.path(), &index);
+    let manifest = || std::fs::read(index.join("meta/manifest")).unwrap();
+    let old = manifest();
+    assert!(annas.connect().unwrap().space("team", false).and_then(|space| space.drive()).is_err());
+    assert_eq!(manifest(), old);
+    for pc in [&bens, &annas] {
+        assert_eq!(files(&pc.connect().unwrap()), all, "{}", pc.name);
     }
 }
 

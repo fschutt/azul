@@ -9,8 +9,9 @@
 //! `known_hosts`, and from then on every command is `StrictHostKeyChecking=yes`. A key that
 //! changes later is [`HostTrust::Changed`]: a red line, never a silent accept.
 //!
-//! A command is a script on the standard input of `sh -s`: nothing of it (no password, no key) is in
-//! the argument list of any process, local or remote.
+//! A command is one of the constant commands of `azlin-orders`, and the order goes to its standard input ([`SshTransport::start`]). The older way
+//! is a script on the standard input of `sh -s` ([`SshTransport::run`]); it goes when the last script is an order. In both, nothing that was typed (no
+//! password, no key) is in the argument list of any process, local or remote.
 
 use std::{
     fs,
@@ -19,6 +20,7 @@ use std::{
 };
 
 use azlin_run_program::{self as run, Cap, End, Env, Input, NotStarted, Program, Rest, Run, Time, Zeroizing, NETWORK, SSH, SYSTEM};
+pub use azlin_orders::send::{Command, Reached};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -239,6 +241,12 @@ pub trait SshTransport: Send + Sync {
     /// As said.
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output>;
 
+    /// Starts one of the constant commands of `azlin-orders`, writes `input` to its standard input and returns what it printed. The answer says
+    /// whether the command was started: only then can an order that has no answer have been carried out.
+    fn start(&self, _target: &Target, _command: Command, _input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
+        Reached::NotStarted(Words::new("azworkspace-ssh-orders-unsupported"))
+    }
+
     /// Copies the file `local` to `remote` (an absolute path on the server) for at most `timeout`.
     /// The file keeps no secret: it is a program the user chose to install. A transport that cannot
     /// copy says so (the default), and the steps that need a copy are not offered.
@@ -402,13 +410,17 @@ impl OpenSsh {
     /// log says which exchange was used).
     #[must_use]
     pub fn arguments_with(&self, target: &Target, kex: Option<&KexList>, log: Option<&Path>) -> Vec<String> {
+        self.arguments_for(target, "sh -s", kex, log)
+    }
+
+    fn arguments_for(&self, target: &Target, command: &str, kex: Option<&KexList>, log: Option<&Path>) -> Vec<String> {
         let mut args = self.connection_options(target, kex, log);
         args.push("-p".to_string());
         args.push(target.port.to_string());
         args.push("-i".to_string());
         args.push(target.key_path.display().to_string());
         args.push(format!("{}@{}", target.user, target.host));
-        args.push("sh -s".to_string());
+        args.push(command.to_string());
         args
     }
 
@@ -500,6 +512,31 @@ impl OpenSsh {
         }
     }
 
+    pub(crate) fn start_with(&self, target: &Target, command: Command, input: &[u8], timeout: Duration, kex: Option<&KexList>, env: &[(&str, &Path)]) -> Reached<Words> {
+        if let Err(words) = validate(target, &self.limits) {
+            return Reached::NotStarted(words);
+        }
+        let log = debug_log_path(target);
+        let args = self.arguments_for(target, &command.text(), kex, Some(&log));
+        let raw = run_program_env(&self.ssh, &args, env, input, timeout, self.limits.command_output_bytes);
+        let said = fs::read_to_string(&log);
+        // drop: the log is ours alone and holds nothing secret
+        let _ = fs::remove_file(&log);
+        let failed = |words: Words| match signed_in(said.as_deref().ok()) {
+            SignedIn::No => Reached::NotStarted(words),
+            SignedIn::Yes | SignedIn::NotKnown => Reached::Broke(words),
+        };
+        match raw {
+            Err(_) => Reached::NotStarted(Words::new("azworkspace-ssh-no-client")),
+            Ok(None) => failed(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
+            // 255 is ssh's own, and -1 an ssh that was ended
+            Ok(Some(raw)) if raw.code == 255 || raw.code == -1 => {
+                failed(classify_ssh_failure(&with_log_errors(&String::from_utf8_lossy(&raw.stderr), said.as_deref().ok()), target))
+            }
+            Ok(Some(raw)) => Reached::Ran { code: raw.code, printed: raw.stdout },
+        }
+    }
+
     pub(crate) fn run_with(&self, target: &Target, script: &str, timeout: Duration, kex: Option<&KexList>, env: &[(&str, &Path)]) -> Outcome<Output> {
         validate(target, &self.limits)?;
         let log = kex.map(|_| debug_log_path(target));
@@ -523,6 +560,25 @@ impl OpenSsh {
             return Err(classify_ssh_failure(&with_log_errors(&stderr, log_text.as_deref()), target));
         }
         Ok(Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated, let_in })
+    }
+}
+
+/// Whether the server let us in before a connection ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignedIn {
+    Yes,
+    No,
+    /// There is no log.
+    NotKnown,
+}
+
+/// Reads it in ssh's own log. The line comes before the command is started: `Authenticated to example.org ([203.0.113.7]:22) using "publickey".`
+pub(crate) fn signed_in(log: Option<&str>) -> SignedIn {
+    match log {
+        Some(log) if log.lines().any(|line| line.contains("Authenticated to ") || line.contains("Authentication succeeded")) => SignedIn::Yes,
+        // an ssh that wrote nothing at all did not come as far as its first line
+        Some("") | None => SignedIn::NotKnown,
+        Some(_) => SignedIn::No,
     }
 }
 
@@ -583,6 +639,10 @@ impl SshTransport for PolicySsh {
         self.ssh.run_with(target, script, timeout, Some(&self.kex), &[])
     }
 
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        self.ssh.start_with(target, command, &input, timeout, Some(&self.kex), &[])
+    }
+
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
         self.ssh.copy_with(target, local, remote, timeout, Some(&self.kex), &[])
     }
@@ -639,6 +699,10 @@ impl SshTransport for OpenSsh {
         self.run_with(target, script, timeout, None, &[])
     }
 
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        self.start_with(target, command, &input, timeout, None, &[])
+    }
+
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
         self.copy_with(target, local, remote, timeout, None, &[])
     }
@@ -661,6 +725,10 @@ impl SshTransport for Box<dyn SshTransport> {
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         (**self).run(target, script, timeout)
+    }
+
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        (**self).start(target, command, input, timeout)
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {

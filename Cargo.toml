@@ -61,6 +61,8 @@ members = [
     "libs/credits", # azlin-credits: prepaid credits of AzCI minutes and Azlin storage (balance in micro-units, holds before a cloud job, settle from the receipt, storage per GiB-day, monthly spend limits per account and project, 5.00 by default); a pure ledger, builds for wasm32
     "libs/contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "libs/cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
+    "libs/orders", # azlin-orders: orders to a program on another machine (typed, signed by the owner, for one machine, each once), the claim of a new machine, and the half on the machine with the undo of changes that nobody confirmed
+    "libs/root-program", # azlin-root: the one program of Azlin that runs as root on a server, and the types of its orders for the app
     "libs/known", # azlin-known: an answer that can say "not known" (Read<T>), the reading of a file where only "no such file" is empty, and the questions of a script with value and exit code; std only
     "libs/keyfind", # azlin-keyfind: finds private keys in bytes (OpenSSH, PEM, PKCS#8, PuTTY, PGP) and whether each is encrypted, never the key; the SSH key audit of AzWorkspace and the secret check of azproxy package
     "libs/groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azlin-crypto
@@ -291,9 +293,8 @@ azul-layout = { path = "layout" }
 # (turso-macros-azul, turso-ext-azul, turso-parser-azul, turso-core-azul, turso-sync-engine-azul), so that the whole
 # chain below turso-azul is the fork. After it no crate of the Rust API defines an unmangled symbol; the crates of the
 # tree use `turso_core` by `package = "turso-core-azul"`.
-# tfd: use crates.io 0.1.2 (fork published) — the runtime-dlopen Win32 dialog
-# resolver that links on every Windows target incl. legacy i686-rust9x. layout/
-# declares tfd = "0.1", which resolves to 0.1.2.
+# tfd: use crates.io 0.1.3 or later (fork published) — the runtime-dlopen Win32 dialog
+# resolver that links on every Windows target incl. legacy i686-rust9x.
 
 # The deflate analysis and rebuild run many times slower unoptimised, and azlin-compress's and
 # azlin-storage's round-trip tests run them on every deflate input.

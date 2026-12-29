@@ -338,7 +338,7 @@ fn places(root: &Path, runner: Option<&Path>) -> Result<BTreeMap<String, Places>
     }
     for dir in more.into_iter().flatten() {
         for (name, kind) in entries(&dir)? {
-            // `.made` and `.elsewhere` hold notes about the secrets.
+            // `.made`, `.elsewhere` and `.given` hold notes about the secrets.
             if kind.is_dir() && !name.starts_with('.') {
                 if !valid_site_name(&name) {
                     return Err(Failure::new(exit::FAILED, "unknown-folder", format!("{} belongs to no website. Look at it on the server and move it away; nothing was changed", dir.join(plain(&name)).display())));

@@ -226,6 +226,56 @@ fn the_file_says_itself_who_is_not_in_it_and_plays_as_before() {
     }
 }
 
+/// The program was killed after `turns` turns, of which the header names the first `named`.
+fn killed(path: &std::path::Path, turns: u64, named: u64) {
+    let turn = TURN as u64 * 2;
+    let mut bytes = header((named * turn) as u32).to_vec();
+    bytes.extend((0..turns * turn).map(|i| (i % 200) as u8));
+    // the turn that was being written
+    bytes.extend_from_slice(&[7; 11]);
+    fs::write(path, bytes).expect("a file");
+}
+
+#[test]
+fn a_recording_of_a_killed_program_keeps_its_last_second_and_gets_its_note() {
+    let place = Place::new("last-second");
+    killed(&place.file(), 70, 50);
+    let note = "Not recorded: Ben (12 s).";
+    assert_eq!(finish(&place.file(), note).expect("ended"), 70 * TURN_MS);
+    let bytes = fs::read(place.file()).expect("the file");
+    let parts = pieces(&bytes);
+    assert_eq!(parts.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["fmt ", "data", "LIST"]);
+    assert_eq!(parts[1].1.len(), 70 * TURN * 2);
+    assert!(String::from_utf8_lossy(&parts[2].1).contains(note));
+    // once more, after the file beside it could not be written: one note, and the note is no sound
+    assert_eq!(finish(&place.file(), note).expect("ended"), 70 * TURN_MS);
+    assert_eq!(fs::read(place.file()).expect("the file"), bytes);
+}
+
+/// The computer went off between the note and the length of the file.
+#[test]
+fn a_note_that_was_cut_in_the_middle_does_not_become_sound() {
+    let place = Place::new("cut-note");
+    killed(&place.file(), 5, 5);
+    let mut bytes = fs::read(place.file()).expect("the file");
+    bytes.truncate(HEADER as usize + 5 * TURN * 2);
+    bytes.extend_from_slice(b"LIST\x20\0\0\0INFO");
+    bytes.resize(bytes.len() + TURN * 2, 0);
+    fs::write(place.file(), bytes).expect("a file");
+    assert_eq!(finish(&place.file(), "Not recorded: Ben.").expect("ended"), 5 * TURN_MS);
+    let parts = pieces(&fs::read(place.file()).expect("the file"));
+    assert_eq!((parts.len(), parts[1].1.len()), (3, 5 * TURN * 2));
+}
+
+#[test]
+fn a_file_that_is_no_recording_of_this_program_is_not_changed() {
+    let place = Place::new("foreign");
+    let song = [&b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0"[..], &[3; 60]].concat();
+    fs::write(place.file(), &song).expect("a file");
+    assert!(finish(&place.file(), "Not recorded: Ben.").is_err());
+    assert_eq!(fs::read(place.file()).expect("the file"), song);
+}
+
 #[test]
 fn what_the_disk_says_is_an_end_of_its_own() {
     let end = |kind: io::ErrorKind| End::from(io::Error::from(kind));

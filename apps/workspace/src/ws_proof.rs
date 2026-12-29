@@ -257,7 +257,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         // what is on the screen already
         Act::Reveal(_) | Act::CopyPassword | Act::CopyText(_) => Wants::Nothing,
         // a key or a password beside the others
-        Act::CfCheck(_) | Act::CfWrite { .. } | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::DropKey | Act::KeyMore | Act::ReadKeys | Act::AddPerson | Act::GiveAddress(_) => Wants::Nothing,
+        Act::CfCheck(_) | Act::CfWrite { .. } | Act::MoveMail(_) | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::DropKey | Act::KeyMore | Act::ReadKeys | Act::AddPerson | Act::GiveAddress(_) => Wants::Nothing,
         Act::Open(_)
         | Act::OpenView(..)
         | Act::Start(_)
@@ -422,6 +422,7 @@ fn of_team(act: &TeamAct) -> Wants {
         TeamAct::AddComputer => touches(),
         TeamAct::OpenShare
         | TeamAct::OpenJoin
+        | TeamAct::JoinAgain
         | TeamAct::JoinNext
         | TeamAct::JoinBack
         | TeamAct::AddPerson

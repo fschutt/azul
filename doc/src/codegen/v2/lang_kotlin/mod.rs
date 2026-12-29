@@ -60,9 +60,6 @@ fn emit_variant_padding(builder: &mut CodeBuilder, padding: usize, field_names: 
     }
 }
 
-/// Library name JNA loads. Matches the Java side.
-pub const LIBRARY_NAME: &str = "azul";
-
 /// Public entry point. Returns the full `Azul.kt` source as a single
 /// `String`. The orchestrator writes it to disk verbatim.
 pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
@@ -262,7 +259,7 @@ fn emit_native_interface(builder: &mut CodeBuilder, ir: &CodegenIR, config: &Cod
     builder.line("// FFI objects — one per api.json module, JNA DIRECT mapping.");
     builder.line("//");
     builder.line("// Every object is registered with `Native.register(<object>::class.java,");
-    builder.line("// \"azul\")` in its init block and declares one `@JvmStatic external fun`");
+    builder.line("// AzulLibrary.path)` in its init block and declares one `@JvmStatic external fun`");
     builder.line("// per exported C symbol. JNA binds those static native methods straight");
     builder.line("// to the symbols (the same shape lang_java uses), which is roughly an");
     builder.line("// order of magnitude cheaper per call than the `interface X : Library`");
@@ -278,6 +275,8 @@ fn emit_native_interface(builder: &mut CodeBuilder, ir: &CodegenIR, config: &Cod
     builder.line("// `AzulNativeDom.AzDom_createBody()`, etc. The per-class owning module");
     builder.line("// comes from `ir.type_to_module` populated from api.json.");
     builder.line("// ────────────────────────────────────────────────────────────────");
+    builder.blank();
+    super::library_search::kotlin_library(builder);
     builder.blank();
 
     // Group functions by module (matching the Java codegen).
@@ -304,10 +303,7 @@ fn emit_native_interface(builder: &mut CodeBuilder, ir: &CodegenIR, config: &Cod
         ));
         builder.line(&format!("object {} {{", class_name));
         builder.indent();
-        builder.line(&format!(
-            "init {{ Native.register({}::class.java, \"{}\") }}",
-            class_name, LIBRARY_NAME
-        ));
+        builder.line(&format!("init {{ Native.register({class_name}::class.java, AzulLibrary.path) }}"));
         builder.blank();
         for func in funcs {
             emit_native_method(builder, func, ir);
@@ -1347,13 +1343,13 @@ mod tests {
         let kt = generate(&ir, &CodegenConfig::c_header()).unwrap();
         assert!(kt.contains("object AzulNativeDom {\n"), "{kt}");
         assert!(
-            kt.contains("init { Native.register(AzulNativeDom::class.java, \"azul\") }\n"),
+            kt.contains("init { Native.register(AzulNativeDom::class.java, AzulLibrary.path) }\n"),
             "{kt}"
         );
         assert!(kt.contains("@JvmStatic external fun AzFoo_create("), "{kt}");
         assert!(kt.contains("object AzulNativeManaged {\n"), "{kt}");
         assert!(
-            kt.contains("init { Native.register(AzulNativeManaged::class.java, \"azul\") }\n"),
+            kt.contains("init { Native.register(AzulNativeManaged::class.java, AzulLibrary.path) }\n"),
             "{kt}"
         );
         assert!(kt.contains("@JvmStatic external fun AzRefAny_newHostHandle("), "{kt}");

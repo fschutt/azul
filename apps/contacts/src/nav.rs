@@ -620,15 +620,13 @@ pub(crate) fn tel_uri(number: &str) -> Option<String> {
     Some(format!("tel:{plus}{digits}"))
 }
 
-/// The `mailto:` link of an email address; `None` for text that is no address (empty, with a space
-/// in it, or without an `@`).
+/// The `mailto:` link of an email address of a contact, with this address as the one receiver; `None` for text that is not one address.
 #[must_use]
 pub(crate) fn mailto_uri(address: &str) -> Option<String> {
-    let address = address.trim();
-    if address.is_empty() || address.chars().any(|c| c.is_whitespace() || c.is_control()) || !address.contains('@') {
-        return None;
+    match azul_appkit::mail_link::mail_link(address) {
+        azul_appkit::mail_link::MailLink::To(link) => Some(link),
+        azul_appkit::mail_link::MailLink::NotOneAddress => None,
     }
-    Some(format!("mailto:{address}"))
 }
 
 #[cfg(test)]

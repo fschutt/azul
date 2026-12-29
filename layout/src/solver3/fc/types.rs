@@ -260,7 +260,7 @@ pub struct LayoutOutput {
 }
 
 /// Text alignment options
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TextAlign {
     #[default]
     Start,

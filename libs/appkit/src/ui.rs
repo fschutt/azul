@@ -71,7 +71,7 @@ use crate::{
     migrate,
     options::{categories, category_id, category_index, notice_after_save, Category, Notices, Snapshot},
     qr::QrCode,
-    settings::{AppSettings, Outbox, SETTINGS_FILE},
+    settings::{self, AppSettings, Found, Gate, Outbox, SETTINGS_FILE},
     shared_look::{self, mode_option, Look, SharedLook, Tries},
     shortcuts::{display_keys_with, groups, spoken_keys_with, Shortcut, KIT_SHORTCUTS},
     window_place::{self, Seen, WindowPlace},
@@ -342,28 +342,22 @@ pub fn create_kit_in(
     let drive = LocalDrive::new(&data_root);
     let key = app_key(about.app_folder, SETTINGS_FILE);
     let mut notices = Notices::default();
-    let settings = match run_jobs(&drive, vec![FileJob::Get { key: key.clone() }]).pop() {
-        Some(FileOutcome::Got {
-            result: Ok(Some(bytes)),
-            ..
-        }) => {
-            let (settings, problem) = AppSettings::parse(&String::from_utf8_lossy(&bytes));
-            if let Some(problem) = problem {
-                notices.settings = Phrase::new("kit-settings-read-partly")
-                    .arg("problem", problem.as_str())
-                    .into();
-                eprintln!("[{}] {key}: {problem}", spec.binary);
-            }
-            settings
+    let (settings, found) = settings::load(&drive, &key);
+    match &found {
+        Found::New | Found::Whole => {}
+        Found::Partly { problem } => {
+            notices.settings = Phrase::new("kit-settings-read-partly").arg("problem", problem.as_str()).into();
+            eprintln!("[{}] {key}: {problem}", spec.binary);
         }
-        Some(FileOutcome::Got { result: Err(e), .. }) => {
-            notices.settings = Phrase::new("kit-settings-unreadable")
-                .arg("detail", e.to_string())
-                .into();
-            AppSettings::default()
+        Found::KeptBeside { problem, name } => {
+            notices.settings = Phrase::new("kit-settings-kept-beside").arg("name", name.as_str()).into();
+            eprintln!("[{}] {key}: {problem}; it is {name} now", spec.binary);
         }
-        _ => AppSettings::default(),
-    };
+        Found::NotRead { why } => {
+            notices.settings = Phrase::new("kit-settings-unreadable").arg("detail", why.as_str()).into();
+            eprintln!("[{}] {key}: {why}; it is not written over", spec.binary);
+        }
+    }
     // The shared config: the look the user chose in any Azlin app is this
     // one's too, over the app's own file (`crate::azlin_config`).
     let home = world.home.clone();
@@ -424,7 +418,7 @@ pub fn create_kit_in(
         pinned_theme: None,
         shared: config_path.clone().map(|path| Arc::new(SharedLook::new(path, look))),
         config_path,
-        outbox: Arc::new(Outbox::default()),
+        outbox: Arc::new(Outbox::to(&found)),
         at_login: None,
         at_login_found: None,
         updates: None,
@@ -925,7 +919,10 @@ impl FileWork {
             FileWork::LoginItem(at_login, wanted) => at_login.work(wanted),
             FileWork::Settings { key, outbox, chosen } => {
                 // The app's own file first: the shared one may wait for another app that holds it.
-                let mut outcomes = outbox.send(|bytes| run_jobs(drive, vec![FileJob::Put { key, bytes }])).unwrap_or_default();
+                let mut outcomes = match outbox.gate() {
+                    Gate::Open => outbox.send(|bytes| run_jobs(drive, vec![FileJob::Put { key, bytes }])).unwrap_or_default(),
+                    Gate::Closed(why) => vec![FileOutcome::Put { key, result: Err(why.clone()) }],
+                };
                 // Whether the shared config took the choice (it may be no config any more, the disk may be full): the settings page says it.
                 if let Some(result) = chosen.map(|shared| shared.write()) {
                     outcomes.push(FileOutcome::Put { key: azlin_config::CONFIG_FILE.to_string(), result: result.map_err(|e| e.to_string()) });

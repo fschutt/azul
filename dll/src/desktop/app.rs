@@ -335,7 +335,7 @@ impl App {
         let env = crate::env::ProcessEnv::new();
         // The windows of this app are screens: they draw a variable face at the steps of its optical
         // sizes, not at every size (`AZ_OPTICAL_SIZE_STEPS=0` turns that off).
-        let settings = AppSettings::from_lookup(&env).for_screens(&env);
+        let settings = AppSettings::from_lookup(&env).for_screens(&env).for_server(&app_config.remote_control);
         #[cfg(feature = "web-package")]
         let settings = crate::web_package::settings_for_packing(settings);
         // Per-App startup timeline (disabled unless AZ_STARTUP is enabled); starts from env read timing.

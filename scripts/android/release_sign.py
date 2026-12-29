@@ -34,6 +34,7 @@ PIN = pathlib.Path(__file__).resolve().parent / "release_cert.sha256"
 DAYS = 365 * 30
 MAX_APK = 1 << 31          # a larger file is no APK of ours
 V2_ID = 0x7109871A
+BLOCKS = (V2_ID, 0xF05368C0, 0x1B93AD61)      # the signature schemes v2, v3 and v3.1: each lists its signers in the same way
 RSA_PKCS1_SHA512 = 0x0104
 MAGIC = b"APK Sig Block 42"
 CHUNK = 1 << 20
@@ -159,8 +160,8 @@ def certificate(cert_path):
     return der, run([OPENSSL, "pkey", "-pubin", "-outform", "DER"], data=public)
 
 
-def sections(apk):
-    """(entries, central directory, end record) of an APK without its signing block."""
+def places(apk):
+    """Where the signing block begins, the central directory and the end record. Without a signing block the first two are the same."""
     at = apk.rfind(b"PK\x05\x06", max(0, len(apk) - 65557))
     if at < 0 or at + 22 > len(apk):
         raise SignError("no ZIP end record: not an APK")
@@ -173,6 +174,44 @@ def sections(apk):
         end = offset - block - 8
         if end < 0 or struct.unpack_from("<Q", apk, end)[0] != block:
             raise SignError("the APK's old signing block is damaged")
+    return end, offset, at
+
+
+def part(data, at):
+    """(the bytes behind their length at `at`, where the next thing begins)"""
+    if at + 4 > len(data):
+        raise SignError("the APK's signing block is damaged")
+    end = at + 4 + struct.unpack_from("<I", data, at)[0]
+    if end > len(data):
+        raise SignError("the APK's signing block is damaged")
+    return data[at + 4:end], end
+
+
+def signers(apk):
+    """The SHA-256 of the certificate of everybody who signed an APK, as `apksigner verify --print-certs` shows it. Empty: it has no signature
+    that a phone from Android 7 on reads. This says who signed; the phone checks whether the signature is right."""
+    start, offset, _ = places(apk)
+    found, at = set(), start + 8
+    while at < offset - 24:
+        size, scheme = struct.unpack_from("<QI", apk, at)
+        if size < 4 or at + 8 + size > offset - 24:
+            raise SignError("the APK's signing block is damaged")
+        if scheme in BLOCKS:
+            everybody, _ = part(apk[at + 12:at + 8 + size], 0)
+            next_one = 0
+            while next_one < len(everybody):
+                signer, next_one = part(everybody, next_one)
+                signed_data, _ = part(signer, 0)
+                _, behind_digests = part(signed_data, 0)
+                certificates, _ = part(signed_data, behind_digests)
+                found.add(hashlib.sha256(part(certificates, 0)[0]).hexdigest())
+        at += 8 + size
+    return found
+
+
+def sections(apk):
+    """(entries, central directory, end record) of an APK without its signing block."""
+    end, offset, at = places(apk)
     if any(name.startswith("META-INF/") and name.endswith((".RSA", ".SF", ".EC")) for name in names(apk[offset:at])):
         raise SignError("the APK has a v1 signature inside: build it again without")
     return apk[:end], apk[offset:at], apk[at:]

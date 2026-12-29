@@ -87,7 +87,7 @@ pub mod wrappers;
 
 use anyhow::Result;
 
-use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR};
+use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR, library_search};
 
 /// File-marker header for multi-file output. Orchestrator splits on
 /// lines beginning with this prefix. The marker is a syntactically
@@ -468,9 +468,8 @@ fn emit_header(b: &mut CodeBuilder) {
     b.line("//   1. $AZ_LIB      — explicit path to the shared-library file,");
     b.line("//   2. the directory containing this azul.js file,");
     b.line("//   3. $AZ_LIB_DIR  — directory containing the shared library,");
-    b.line("//   4. the current working directory,");
-    b.line("//   5. the system loader search path (LD_LIBRARY_PATH /");
-    b.line("//      DYLD_LIBRARY_PATH / PATH / rpath).");
+    b.line("//   4. the folders of the system (LD_LIBRARY_PATH / DYLD_LIBRARY_PATH / PATH),");
+    b.line("// never the current folder.");
     b.line("// There is no native compile step.");
     b.line("//");
     b.line("// Modern JavaScript only: ES2020+, `class`, `FinalizationRegistry`,");
@@ -525,85 +524,10 @@ fn emit_load_lib(b: &mut CodeBuilder) {
     b.line("//   }");
     b.line("// ----------------------------------------------------------------------------");
     b.blank();
-    // dlopen does NO lib-prefix/suffix mangling on any of the three runtimes
-    // (verified empirically for koffi, `bun:ffi` and `Deno.dlopen`): a bare
-    // "azul" is passed straight through and never matches `libazul.dylib` /
-    // `libazul.so` / `azul.dll` on disk — no matter what `DYLD_LIBRARY_PATH`
-    // / `LD_LIBRARY_PATH` / `PATH` say. So we derive the platform filename
-    // ourselves and probe the well-known locations, in order:
-    //
-    //   1. `AZ_LIB`      — explicit path to the shared-library *file* (the AZ_E2E harness hook);
-    //      used verbatim.
-    //   2. next to azul.js (npm-style: drop the dylib beside the binding).
-    //   3. `AZ_LIB_DIR`  — *directory* containing the shared library.
-    //   4. the current working directory (the documented download-and-run flow).
-    //   5. the bare platform filename, so the system loader search path (`LD_LIBRARY_PATH` /
-    //      `DYLD_LIBRARY_PATH` / `PATH` / rpath) still applies.
-    b.line("// Derive the platform shared-library filename: azul -> azul.dll /");
-    b.line("// libazul.so / libazul.dylib. dlopen does NOT do this mangling itself.");
-    b.line("function _platformLibName(base) {");
-    b.indent();
-    b.line("const os = (typeof process !== 'undefined' && process.platform)");
-    b.indent();
-    b.line("? process.platform");
-    b.line(
-        ": (typeof globalThis.Deno !== 'undefined' && globalThis.Deno.build.os === 'windows') ? \
-         'win32'",
-    );
-    b.line(
-        ": (typeof globalThis.Deno !== 'undefined' && globalThis.Deno.build.os === 'darwin') ? \
-         'darwin'",
-    );
-    b.line(": 'linux';");
-    b.dedent();
-    b.line("if (os === 'win32') return base + '.dll';");
-    b.line("if (os === 'darwin') return 'lib' + base + '.dylib';");
-    b.line("return 'lib' + base + '.so';");
-    b.dedent();
-    b.line("}");
-    b.blank();
-    b.line("function _libFileExists(p) {");
-    b.indent();
-    b.line("try {");
-    b.indent();
-    b.line("if (typeof require === 'function') return require('fs').existsSync(p);");
-    b.line(
-        "if (typeof globalThis.Deno !== 'undefined') { globalThis.Deno.statSync(p); return true; }",
-    );
-    b.dedent();
-    b.line("} catch (_e) { /* unreadable or missing — keep probing */ }");
-    b.line("return false;");
-    b.dedent();
-    b.line("}");
-    b.blank();
-    b.line("function _resolveDllPath() {");
-    b.indent();
-    b.line("const env = (typeof process !== 'undefined' && process.env) ? process.env : {};");
-    b.line("// 1) AZ_LIB: explicit path to the shared-library file. Used verbatim.");
-    b.line("if (env.AZ_LIB) return env.AZ_LIB;");
-    b.line(&format!(
-        "const fileName = _platformLibName('{}');",
-        DLL_NAME
-    ));
-    b.line("const candidates = [];");
-    b.line("// 2) Same directory as azul.js (npm-style: dylib next to the binding).");
-    b.line("if (typeof __dirname !== 'undefined') candidates.push(__dirname + '/' + fileName);");
-    b.line("// 3) AZ_LIB_DIR: directory that contains the shared library.");
-    b.line("if (env.AZ_LIB_DIR) candidates.push(env.AZ_LIB_DIR + '/' + fileName);");
-    b.line("// 4) Current working directory (the documented download-and-run flow).");
-    b.line("if (typeof process !== 'undefined' && typeof process.cwd === 'function') {");
-    b.indent();
-    b.line("candidates.push(process.cwd() + '/' + fileName);");
-    b.dedent();
-    b.line("}");
-    b.line("for (const c of candidates) { if (_libFileExists(c)) return c; }");
-    b.line("// 5) Bare platform filename: lets the system loader search path");
-    b.line("//    (LD_LIBRARY_PATH / DYLD_LIBRARY_PATH / PATH / rpath) resolve it.");
-    b.line("return fileName;");
-    b.dedent();
-    b.line("}");
-    b.blank();
-    b.line("const DLL_NAME = _resolveDllPath();");
+    // dlopen does NO lib-prefix/suffix mangling on any of the three runtimes (tried with koffi,
+    // `bun:ffi` and `Deno.dlopen`): a bare "azul" never matches `libazul.dylib` / `libazul.so` /
+    // `azul.dll`. So the file name is made here, and the folders are looked through one by one.
+    library_search::node_dll_name(b);
     b.blank();
 
     // ---- Node / koffi branch ------------------------------------------------

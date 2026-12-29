@@ -413,6 +413,9 @@ pub mod constants {
     pub const MF_POPUP: u32 = 0x00000010;
     pub const MF_SEPARATOR: u32 = 0x00000800;
     pub const MF_MENUBREAK: u32 = 0x00000040;
+    pub const MF_GRAYED: u32 = 0x00000001;
+    pub const MF_DISABLED: u32 = 0x00000002;
+    pub const MF_CHECKED: u32 = 0x00000008;
 
     // TrackPopupMenu flags
     pub const TPM_LEFTALIGN: u32 = 0x0000;

@@ -695,7 +695,7 @@ fn a_scene_presses_the_button_of_a_question_in_the_questions_window() {
     use std::sync::{mpsc, Mutex};
 
     use azul_layout::e2e::{
-        create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData, TargetHints,
+        create_debug_timer, AskedBy, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData, TargetHints,
         DEBUG_TIMER_ID,
     };
 
@@ -735,6 +735,7 @@ fn a_scene_presses_the_button_of_a_question_in_the_questions_window() {
         .send(DebugRequest {
             request_id: 1,
             event: DebugEvent::RunE2eTests { tests: vec![scene], snapshots: None, frozen_clock: false },
+            asked_by: AskedBy::Person,
             window_id: Some(SCENE.to_string()),
             wait_for_render: false,
             dom_id: None,

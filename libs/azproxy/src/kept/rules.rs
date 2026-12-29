@@ -77,6 +77,8 @@ pub struct Known<'a> {
     pub left_alone: &'a dyn Fn(&str) -> bool,
     /// Whether several visitors asked for the whole address.
     pub shared: bool,
+    /// Whether a page or the sitemap of the site names the path, for one that does not look like a page ([`pick::looks`]).
+    pub named: bool,
 }
 
 /// Where the plan of a path comes from.
@@ -97,8 +99,8 @@ pub static NEVER_A_PAGE: [&str; 18] =
 /// The cookies of this program and of the counting scripts that any site may load: no page is another one because of them, whatever else a site allows.
 /// A visitor with any other cookie may be logged in, and is answered by the app. The scripts that one app brings along have their cookies in
 /// `allow_cookies` of its template.
-pub static HARMLESS_COOKIES: [&str; 23] = [
-    "azp-bucket", "azp-clean", "sbjs_*", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck", "_clsk", "__utm*", "__hstc", "__hssc", "__hssrc", "hubspotutk", "_ttp", "_pin_unauth", "__stripe_mid",
+pub static HARMLESS_COOKIES: [&str; 24] = [
+    "azp-at", "azp-bucket", "azp-clean", "sbjs_*", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck", "_clsk", "__utm*", "__hstc", "__hssc", "__hssrc", "hubspotutk", "_ttp", "_pin_unauth", "__stripe_mid",
     "__stripe_sid",
 ];
 
@@ -243,7 +245,15 @@ impl Rules {
     pub fn keeps(&self, path: &str, query: &str, known: &Known<'_>) -> Result<(Plan, Says), Why> {
         let plan = self.plan(path).ok_or(Why::Settings)?;
         if query.is_empty() {
-            return Ok((plan, Says::Site));
+            // The first try for everybody comes without the cookies of the visitor and has the effect of the address all the same: `/like/17` would count
+            // twice, and the key of `/newsletter/confirm/KEY` would be used up before the visitor's own request comes.
+            let looks = as_read(path).map_or(pick::Looks::Deed, |read| pick::looks(&read)).max(pick::looks(path));
+            return match looks {
+                pick::Looks::Page => Ok((plan, Says::Site)),
+                pick::Looks::OfOne | pick::Looks::Deed if known.named => Ok((plan, Says::Site)),
+                pick::Looks::OfOne | pick::Looks::Deed if self.listed.iter().any(|page| page == path) => Ok((plan, Says::Owner)),
+                pick::Looks::OfOne | pick::Looks::Deed => Err(Why::NoLook),
+            };
         }
         if self.listed.iter().any(|page| page.split_once('?').is_some_and(|(of, with)| of == path && with == query)) {
             return Ok((plan, Says::Owner));

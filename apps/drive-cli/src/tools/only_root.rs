@@ -1,0 +1,148 @@
+//! Whether root alone can change a program that a job of root starts.
+//!
+//! ```text
+//! /home/ada/bin/azdrive        ada replaces the file, and the next backup runs hers as root
+//! PATH=/home/ada/bin:/usr/bin  ada puts a pg_dump there, and the next backup runs it as root
+//! ```
+//!
+//! So every folder on the way to the program, and the program, has to belong to root (or to the user that the job runs as) and
+//! give nobody else the right to write. The way is walked from the top of the disk. A folder is judged before a name in it is
+//! looked at, so nobody but root can exchange what comes after it, and a look by path is enough.
+
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
+
+use super::platform::Platform;
+
+/// The most links on one way.
+#[cfg(unix)]
+const MOST_LINKS: usize = 40;
+
+/// Why a job of root does not start what is at a path.
+#[derive(Debug)]
+pub enum NotRoots {
+    /// It belongs to the user with this number.
+    Owner(PathBuf, u32),
+    /// Its group, or everybody, may write into it.
+    Writable(PathBuf, u32),
+    /// Nobody can tell.
+    NotRead(PathBuf, io::Error),
+}
+
+impl fmt::Display for NotRoots {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotRoots::Owner(at, uid) => write!(f, "{} belongs to the user {uid}, who can replace what is started", at.display()),
+            NotRoots::Writable(at, mode) => write!(f, "{} can be changed by others (mode {:03o})", at.display(), mode & 0o777),
+            NotRoots::NotRead(at, why) => write!(f, "{} cannot be read: {why}", at.display()),
+        }
+    }
+}
+
+/// Whether nobody but root and the user `runs_as` can change what is at `path`, a path of this computer. A name that is not there
+/// is no objection when nobody else can make it.
+///
+/// # Errors
+///
+/// [`NotRoots`] says which place on the way somebody else can change.
+#[cfg(unix)]
+pub fn check(platform: &Platform, path: &Path, runs_as: Option<u32>) -> Result<(), NotRoots> {
+    use std::{ffi::OsString, fs, os::unix::fs::MetadataExt, path::Component};
+
+    let judge = |at: &Path, meta: &fs::Metadata| {
+        if meta.uid() != platform.root.uid && Some(meta.uid()) != runs_as {
+            return Err(NotRoots::Owner(at.to_path_buf(), meta.uid()));
+        }
+        let by_the_group = meta.mode() & 0o020 != 0 && platform.root.group != Some(meta.gid());
+        if by_the_group || meta.mode() & 0o002 != 0 {
+            return Err(NotRoots::Writable(at.to_path_buf(), meta.mode()));
+        }
+        Ok(())
+    };
+    let names = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => None,
+        });
+        parts.collect()
+    };
+    let top = Path::new("/");
+    let not_read = |at: &Path, why: io::Error| NotRoots::NotRead(at.to_path_buf(), why);
+    let meta = fs::metadata(platform.physical(top)).map_err(|e| not_read(top, e))?;
+    judge(top, &meta)?;
+    let mut at = top.to_path_buf();
+    // the next name is the last one of the list
+    let mut open: Vec<OsString> = names(path).into_iter().rev().collect();
+    let mut links = 0;
+    while let Some(name) = open.pop() {
+        if name == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&name);
+        let there = platform.physical(&next);
+        let meta = match fs::symlink_metadata(&there) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(not_read(&next, e)),
+        };
+        if !meta.file_type().is_symlink() {
+            judge(&next, &meta)?;
+            at = next;
+            continue;
+        }
+        links += 1;
+        if links > MOST_LINKS {
+            return Err(not_read(&next, io::Error::other("its links lead in a circle")));
+        }
+        let text = fs::read_link(&there).map_err(|e| not_read(&next, e))?;
+        if text.is_absolute() {
+            at = top.to_path_buf();
+        }
+        open.extend(names(&text).into_iter().rev());
+    }
+    Ok(())
+}
+
+/// No scheduler of Windows is written for, so no job of root is installed there.
+///
+/// # Errors
+///
+/// Never.
+#[cfg(not(unix))]
+pub fn check(_platform: &Platform, _path: &Path, _runs_as: Option<u32>) -> Result<(), NotRoots> {
+    Ok(())
+}
+
+/// The folders of a `PATH` that are left for a job of root, and why the others are not.
+#[derive(Debug, Default)]
+pub struct Kept {
+    /// `None` when no folder is left: the scheduler then has a `PATH` of its own.
+    pub path_var: Option<String>,
+    pub left_out: Vec<(String, NotRoots)>,
+}
+
+/// Takes the folders out of `path_var` that somebody else can put a program into.
+#[must_use]
+pub fn path_for_root(platform: &Platform, path_var: Option<&str>, runs_as: Option<u32>) -> Kept {
+    let mut kept = Kept::default();
+    let mut folders = Vec::new();
+    // a folder that is not absolute is read from wherever the job stands, and no unit carries it
+    for folder in path_var.unwrap_or("").split(':').filter(|folder| folder.starts_with('/')) {
+        match check(platform, Path::new(folder), runs_as) {
+            Ok(()) => folders.push(folder),
+            Err(why) => kept.left_out.push((folder.to_string(), why)),
+        }
+    }
+    if !folders.is_empty() {
+        kept.path_var = Some(folders.join(":"));
+    }
+    kept
+}
+
+#[cfg(all(test, unix))]
+#[path = "only_root_test.rs"]
+mod only_root_test;

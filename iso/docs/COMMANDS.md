@@ -401,6 +401,7 @@ Commands:
   move              Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents
   set-site          Record which site a node stands at, which image it boots and which datacenter (building) it stands in (as the provider names the building; the failure domain of `block placement`)
   sync-datacenters  Every node's datacenter from the server providers' lists, by IPv4
+  strangers         The rows of servers and clusters in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers and clusters whose rows are gone
   reset             A reset at the node's provider, by node name (software, `--hard` for hardware)
   rescue            Boot a node into the rescue system for manual work
   replace           Provision a new server into a dead node's slot and change the membership
@@ -604,6 +605,23 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl node strangers`
+
+The rows of servers and clusters in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers and clusters whose rows are gone
+
+```
+azctl node strangers [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --remove     Delete the rows that somebody else wrote. No server is cancelled or erased
+      --take-back  Take the rows as they are now: for a control database that you set back yourself
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
 #### `azctl node reset`
 
 A reset at the node's provider, by node name (software, `--hard` for hardware)
@@ -758,6 +776,14 @@ Buckets, Finish move). `bucket list` names the buckets whose sweep is pending, a
 every node of each cluster whose published map lists a node of either block (its voters and servers), not only
 the two blocks' nodes. A move that stopped in its freeze (azctl ended before the switch) holds the bucket's writes
 until `bucket move --to` resumes it; the watcher pages `move-frozen` after an hour.
+
+Two addresses can lead to one cluster. Then the bucket is there once, and the "old copy" is the bucket itself. So
+azctl asks the servers before it copies or deletes anything: it starts an upload at one address and asks the
+other for it. If the other one knows the upload, or if it gives no answer, the command stops. The published maps
+are checked too: a map that this computer has seen and that is gone or older now stops the command. Every file is read
+back from the new block and compared before the switch. `--finish` deletes only where the servers themselves say
+that the bucket has moved away, and only while the bucket has files at its new place. A sweep that is run again
+asks the same, and it stops when the old copy has no file any more: it would delete every file at the new place.
 
 #### `azctl bucket sweep`
 
@@ -5267,18 +5293,20 @@ The secrets repo (D26): age-encrypted YAML per environment, your identity in the
 azctl secrets [OPTIONS] <COMMAND>
 
 Commands:
-  init              Your identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
-  edit              Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
-  get               A value: `trial/cloudflare.token`
-  set               
-  list              
-  push              Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
-  rotate            A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to the secrets repo, changed once the same way); provider keys rotate at the provider
-  anchor            The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
-  add-recipient     A key that opens the secrets repo and the servers' daily exports of the control database: its public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
-  remove-recipient  A key that no longer opens them: it leaves the repo's recipients and the servers' row. What it could read stays readable by it (the repo's history, the exports already made)
-  status            The presence and age of every secret ctl rotates or renews (never a value)
-  issuer-keys       The blind-RSA issuer keys of every tier for a year, added to the token server's set
+  init               Your identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
+  edit               Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
+  get                A value: `trial/cloudflare.token`
+  set                
+  list               
+  push               Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
+  rotate             A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to the secrets repo, changed once the same way); provider keys rotate at the provider
+  anchor             The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
+  add-recipient      A key that opens the secrets repo and the servers' daily exports of the control database: its public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+  remove-recipient   A key that no longer opens them: it leaves the repo's recipients and the servers' row. What it could read stays readable by it (the repo's history, the exports already made)
+  recipients         The computers that open the secrets repo, by fingerprint, and whether their list counts here
+  accept-recipients  Seal files for the list of the repo from now on: for a list that another computer of yours changed. Compare its fingerprint with the one that `azctl secrets recipients` shows there
+  status             The presence and age of every secret ctl rotates or renews (never a value)
+  issuer-keys        The blind-RSA issuer keys of every tier for a year, added to the token server's set
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5448,6 +5476,37 @@ azctl secrets remove-recipient [OPTIONS] <PUBKEY>
 
 Arguments:
   <PUBKEY>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl secrets recipients`
+
+The computers that open the secrets repo, by fingerprint, and whether their list counts here
+
+```
+azctl secrets recipients [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl secrets accept-recipients`
+
+Seal files for the list of the repo from now on: for a list that another computer of yours changed. Compare its fingerprint with the one that `azctl secrets recipients` shows there
+
+```
+azctl secrets accept-recipients [OPTIONS] <FINGERPRINT>
+
+Arguments:
+  <FINGERPRINT>  The fingerprint of the list
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)

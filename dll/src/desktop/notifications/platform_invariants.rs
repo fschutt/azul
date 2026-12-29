@@ -161,6 +161,36 @@ fn the_android_posts_name_the_java_methods_as_they_are() {
     }
 }
 
+/// `AzulActivity` is open to every app on the phone. An intent with the id of an alarm and the
+/// action "dismiss" from another app must not reach the app's handler: only an intent with the
+/// key of this installation does, and only our own notifications carry it.
+#[test]
+fn an_android_tap_without_our_key_reaches_no_handler() {
+    let body = |start: &str| {
+        let at = AZUL_NOTIFICATIONS_JAVA.find(start).expect(start);
+        let rest = &AZUL_NOTIFICATIONS_JAVA[at..];
+        &rest[..rest.find("\n    }\n").expect("the end of the method")]
+    };
+    let on_intent = body("public static boolean onIntent(");
+    let given = on_intent.find("getStringExtra(EXTRA_KEY)").expect("the key is read");
+    let compared = on_intent.find("!MessageDigest.isEqual(").expect("the key is compared");
+    let dropped = compared + on_intent[compared..].find("return false;").expect("a wrong key ends it");
+    let delivered = on_intent.find("deliver(").expect("a tap is delivered");
+    assert!(given < compared && compared < dropped && dropped < delivered, "{on_intent}");
+    assert_eq!(on_intent.matches("deliver(").count(), 1, "one way to the handler");
+    assert!(on_intent.contains("given == null ||"), "no key is a wrong key");
+
+    let key = body("private static synchronized String key(");
+    assert!(key.contains("new SecureRandom()") && key.contains("MODE_PRIVATE"), "{key}");
+    assert!(body("private static PendingIntent activityIntent(").contains("putExtra(EXTRA_KEY, key(context))"));
+    assert_eq!(
+        AZUL_NOTIFICATIONS_JAVA.matches("putExtra(EXTRA_KEY").count(),
+        1,
+        "the key goes into the intent of a notification and nowhere else"
+    );
+    assert!(!AZUL_NOTIFICATIONS_JAVA.contains("public static final String EXTRA_KEY"));
+}
+
 /// An alarm is forgotten before it is shown (it must not ring twice), never one that was set again
 /// while its broadcast was on the way (the newer time would stay silent), and a withdrawn
 /// notification takes its alarm along (a moved event must not ring at the old time).

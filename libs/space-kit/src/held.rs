@@ -11,17 +11,23 @@
 //! word of the sender, who may be out for a year, or be whoever has a stolen device. For a file through a link the
 //! name is that of the member who made the link; anybody who has the link may have sent it.
 //!
-//! A held file never replaces another one. A file through a link that somebody had ended is not held: its visitor
-//! was told that the link had ended.
+//! A file through a link that somebody had ended is held as well ([`Why::LinkHadEnded`]). Mostly its visitor was told that the link had ended. But where the
+//! folder is a synced one a file can arrive after the end that was sent before it, and whoever ends a link may leave a file out of the list.
+//!
+//! A held file never replaces another one. One that a manager took in or refused does not come back: the chain says so (`uploads`).
 
-use std::{collections::BTreeMap, sync::PoisonError};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::PoisonError,
+};
 
 use azul_crypto::hash::blake3_256;
 use azul_storage::DriveError;
 
 use crate::{
+    chain::Chain,
     space::{Ready, Role, Space},
-    uploads::{self, Opened, Sent, BOXES},
+    uploads::{self, Opened, Sent, Standing, BOXES},
     util::{conflict, create, denied, hex, missing, of_the_drive, Result},
 };
 
@@ -46,10 +52,49 @@ pub struct HeldFile {
     pub by: String,
     /// The id of the link it came through.
     pub link: Option<String>,
+    /// Why it is not in the space.
+    pub why: Why,
 }
 
-/// The boxes that were looked at, by where they lie. `None` for one that is no file of anybody.
-pub(crate) type Looked = BTreeMap<String, Option<HeldFile>>;
+/// Why a file that was sent is not in the space by itself, as of now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why {
+    /// Whoever sent it, or made the link it came through, could not send files here any more when it was looked at, and no manager noted that it was there before.
+    SenderMayNotSend,
+    /// The link it came through had ended, and whoever ended it did not name this file among those that were there.
+    LinkHadEnded,
+}
+
+/// The boxes that were looked at, by where they lie.
+pub(crate) type Looked = BTreeMap<String, Seen>;
+
+/// What a box is for good. It is not read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    File(HeldFile),
+    /// No file of anybody who ever sent one here.
+    Rubbish,
+}
+
+/// What one look at a box gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Seen(Seen),
+    /// It was not opened: it is gone, or this device has no key for it at the moment. The next call looks at it again.
+    Later,
+}
+
+impl Look {
+    /// The error is one of the drive: then nobody knows what the other boxes are either.
+    pub(crate) fn of(result: Result<Look>) -> Result<Look> {
+        match result {
+            Err(e) if of_the_drive(&e) => Err(e),
+            Err(DriveError::NotArrived { .. } | DriveError::Locked { .. } | DriveError::KeyRefused { .. }) => Ok(Look::Later),
+            Err(_) => Ok(Look::Seen(Seen::Rubbish)),
+            Ok(look) => Ok(look),
+        }
+    }
+}
 
 /// Where a box of an upload lies when it is held.
 pub(crate) fn place_of(upload: &str) -> Option<String> {
@@ -71,15 +116,21 @@ fn id_of(name: &str, sealed: &[u8]) -> String {
 }
 
 /// Opens a box that is held. The file is one that a manager decides about when its proof holds.
-fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<(Opened, Sent)> {
+fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<(Opened, Sent, Why)> {
     let opened = uploads::open(space, ready, name, sealed)?;
-    let sent = uploads::sent(space, ready, &format!("{BOXES}{name}.box"), &[], &opened)?;
-    // A file that was put aside stays one to decide about, whatever becomes of its link.
-    if sent.once {
-        Ok((opened, sent))
-    } else {
-        Err(denied("nobody who ever sent files here sent this one"))
-    }
+    let sent = uploads::sent(space, ready, &upload_of(name), &[], &opened)?;
+    let why = match sent.standing {
+        Standing::Waits(why) => why,
+        // A file that was put aside stays one to decide about, also when its sender may send again.
+        Standing::Counts => Why::SenderMayNotSend,
+        Standing::OfNobody => return Err(denied("nobody who ever sent files here sent this one")),
+    };
+    Ok((opened, sent, why))
+}
+
+/// Where the box `name` lay before it was held.
+fn upload_of(name: &str) -> String {
+    format!("{BOXES}{name}.box")
 }
 
 impl Space {
@@ -93,8 +144,8 @@ impl Space {
         }
     }
 
-    /// The files that a manager decides about, at most [`HELD_MAX`]: somebody sent them who may not send files here
-    /// any more. Who sent one is certain. When, and whether it is what it seems, is not: ask that person before you
+    /// The files that a manager decides about, at most [`HELD_MAX`]: they were sent to the space and are not in it, and [`HeldFile::why`] says why. Who sent one
+    /// is certain. When, and whether it is what it seems, is not: ask that person before you
     /// take one in.
     ///
     /// # Errors
@@ -105,38 +156,41 @@ impl Space {
         // What may be taken in is taken in first, and what is held is put aside.
         uploads::adopt_all(self, &ready)?;
         let there = uploads::boxes_in(self, HELD)?;
+        // One that somebody decided about and that was put back is none.
+        let is_open = |chain: &Chain, key: &str| uploads::name_of(HELD, key).is_some_and(|name| !chain.is_taken_in(&upload_of(name)));
+        let there: BTreeSet<String> = self.with_chain(|chain, _| Ok(there.into_iter().filter(|key| is_open(chain, key)).collect()))?;
         let mut looked = std::mem::take(&mut *self.held.lock().unwrap_or_else(PoisonError::into_inner));
         looked.retain(|key, _| there.contains(key));
         let mut out = Vec::new();
         for key in there {
-            if out.len() == HELD_MAX {
-                break;
-            }
-            let file = match looked.get(&key) {
+            let seen = match looked.get(&key) {
                 Some(known) => known.clone(),
-                None => match self.look_at_held(&ready, &key) {
-                    Err(e) if of_the_drive(&e) => return Err(e),
-                    // Its key is still on its way. The next call looks at it again.
-                    Err(DriveError::NotArrived { .. }) => continue,
-                    // Rubbish that somebody left there. It is not read again.
-                    file => file.ok().flatten(),
+                None => match Look::of(self.look_at_held(&ready, &key))? {
+                    Look::Seen(seen) => seen,
+                    Look::Later => continue,
                 },
             };
-            looked.insert(key, file.clone());
-            out.extend(file);
+            looked.insert(key, seen.clone());
+            match seen {
+                Seen::File(file) => out.push(file),
+                Seen::Rubbish => {}
+            }
         }
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = looked;
+        // Whoever has a link that ended can send as many as they like. Those take no place from the others.
+        out.sort_by_key(|file| file.why);
+        out.truncate(HELD_MAX);
         out.sort_by(|a, b| (&a.path, a.at, &a.id).cmp(&(&b.path, b.at, &b.id)));
         Ok(out)
     }
 
-    fn look_at_held(&self, ready: &Ready, key: &str) -> Result<Option<HeldFile>> {
-        let Some(name) = uploads::name_of(HELD, key) else { return Ok(None) };
-        let Some(sealed) = uploads::read_box(self, key)? else { return Ok(None) };
-        let (opened, sent) = open(self, ready, name, &sealed)?;
+    fn look_at_held(&self, ready: &Ready, key: &str) -> Result<Look> {
+        let Some(name) = uploads::name_of(HELD, key) else { return Ok(Look::Seen(Seen::Rubbish)) };
+        let Some(sealed) = uploads::read_box(self, key)? else { return Ok(Look::Later) };
+        let (opened, sent, why) = open(self, ready, name, &sealed)?;
         let by = self.with_chain(|_, people| self.svc.name_of(people, &sent.by))?;
         let (id, size, at) = (id_of(name, &sealed), opened.note.size, opened.note.at);
-        Ok(Some(HeldFile { id, path: sent.path, size, at, by, link: sent.link }))
+        Ok(Look::Seen(Seen::File(HeldFile { id, path: sent.path, size, at, by, link: sent.link, why })))
     }
 
     /// The box of the held file `id`: where it lies, its name and its bytes. `NotFound` when another one is there.
@@ -144,7 +198,7 @@ impl Space {
         let gone = || missing(format!("the held file {id}"));
         let name = id.rsplit_once('-').map(|(name, _)| name).ok_or_else(gone)?;
         let at = format!("{HELD}{name}.box");
-        if uploads::name_of(HELD, &at).is_none() {
+        if uploads::name_of(HELD, &at).is_none() || self.with_chain(|chain, _| Ok(chain.is_taken_in(&upload_of(name))))? {
             return Err(gone());
         }
         let sealed = uploads::read_box(self, &at)?.filter(|sealed| id_of(name, sealed) == id);
@@ -164,8 +218,9 @@ impl Space {
     pub fn take_held(&self, id: &str) -> Result<String> {
         let ready = self.decides()?;
         let (at, name, sealed) = self.held_box(id)?;
-        let (opened, sent) = open(self, &ready, &name, &sealed)?;
+        let (opened, sent, _) = open(self, &ready, &name, &sealed)?;
         let path = uploads::put(&ready.files, &opened, &sent.path, false)?;
+        self.sign_taken_in(&[upload_of(&name)])?;
         uploads::remove(self, &at)?;
         Ok(path)
     }
@@ -177,10 +232,12 @@ impl Space {
     /// As [`Space::take_held`].
     pub fn refuse_held(&self, id: &str) -> Result<()> {
         self.decides()?;
-        let (at, ..) = self.held_box(id)?;
-        match self.bucket.delete(&at) {
-            Ok(()) | Err(DriveError::NotFound { .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
+        let (at, name, _) = self.held_box(id)?;
+        self.sign_taken_in(&[upload_of(&name)])?;
+        uploads::remove(self, &at)
     }
 }
+
+#[cfg(test)]
+#[path = "held_test.rs"]
+mod tests;

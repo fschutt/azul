@@ -3768,12 +3768,27 @@ fn reconcile_node(
         && old_tree
             .and_then(|t| old_tree_idx.and_then(|i| t.get(LayoutNodeId::new(i))))
             .is_some_and(|old| !diff.keeps(old.dom_node_id, new_dom_id));
+    // A box is built as lines or as a stack of blocks, and its own data does not say which: its children do. A row
+    // `[words]` that became `[words, block]` was kept as lines: the block stood in the line with them, and a span
+    // with words in it was not drawn at all.
+    let holds_another_kind = || {
+        old_tree
+            .zip(old_tree_idx)
+            .and_then(|(tree, index)| {
+                let index = LayoutNodeId::new(index);
+                Some((tree.get(index)?.formatting_context, &tree.warm(index)?.computed_style))
+            })
+            .is_some_and(|(was, style)| {
+                new_tree_builder.holds_another_kind_of_content(styled_dom, new_dom_id, new_parent_idx, was, style)
+            })
+    };
     let dirty_flag = if css_relayout_here
         || text_restyled
         || line_restyled
         || zoom_moved
         || ancestor.rebuilt
         || renumbered
+        || (dirty_flag < DirtyFlag::Layout && holds_another_kind())
     {
         DirtyFlag::Layout
     } else {

@@ -628,6 +628,43 @@ fn an_index_whose_bucket_cannot_be_reached_still_answers_reads_from_the_copy() {
     ));
 }
 
+/// S0237. A storage server hides the whole drive for a moment, the device takes it for a new one, and from then on it believes the manifest of last month.
+#[test]
+fn a_drive_that_looks_empty_once_does_not_make_the_device_forget_what_it_has_seen() {
+    use crate::meta::{keys, Bucket};
+
+    let dir = TempDir::new("meta-hidden-drive");
+    let key = DriveKey::generate().unwrap();
+    let raw = MemoryBucket::new();
+    let bucket: Arc<dyn Drive> = Arc::new(raw.clone());
+    let provider = || {
+        MetaIndexProvider::new(IndexProfile {
+            cache_root: Some(dir.path().to_path_buf()),
+            ..IndexProfile::in_memory("Laptop")
+        })
+    };
+    let index = provider().open_index("drive-1", Arc::clone(&bucket), &key).unwrap();
+    let drive = EncryptedDrive::new(Arc::clone(&bucket), key.clone(), index);
+    drive.put("prices.txt", b"for everybody").unwrap();
+    let last_month = raw.objects();
+    drive.put("prices.txt", b"for few").unwrap();
+    drop(drive);
+
+    for (name, _) in raw.objects() {
+        raw.remove(&name).unwrap();
+    }
+    let hidden = provider().open_index("drive-1", Arc::clone(&bucket), &key).err().expect("a drive that is gone is no new drive");
+    assert!(matches!(&hidden, DriveError::Protocol(text) if text.contains("does not follow")), "{hidden:?}");
+    assert!(raw.objects().is_empty(), "no new index was made");
+
+    for (name, bytes) in &last_month {
+        raw.overwrite(name, bytes);
+    }
+    let old = provider().open_index("drive-1", Arc::clone(&bucket), &key).err().expect("the state of last month");
+    assert!(matches!(&old, DriveError::Protocol(text) if text.contains("does not follow")), "{old:?}");
+    assert!(raw.read(keys::MANIFEST).unwrap().is_some());
+}
+
 /// AZ-M11. A drive that lost only its manifest keeps its log, its packs and its files. A device
 /// that opened it used to create a new, empty index over them, and the next sweep retired
 /// everything the old index was.

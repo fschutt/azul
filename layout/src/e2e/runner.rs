@@ -5378,7 +5378,7 @@ fn run_e2e_test_keeping_runner(
         initial_dom,
         None,
         None,
-        &crate::settings::LayoutSettings::default(),
+        &crate::settings::LayoutSettings::default().for_own_scenarios(),
         Vec::new(),
     )
 }
@@ -5397,7 +5397,7 @@ fn run_e2e_test_in_app(
         None,
         None,
         Some(services),
-        &crate::settings::LayoutSettings::default(),
+        &crate::settings::LayoutSettings::default().for_own_scenarios(),
         Vec::new(),
     )
 }
@@ -5416,7 +5416,7 @@ pub(crate) fn run_e2e_test_with_app(
         None,
         Some((app_data, config)),
         None,
-        &crate::settings::LayoutSettings::default(),
+        &crate::settings::LayoutSettings::default().for_own_scenarios(),
         Vec::new(),
     )
     .0
@@ -5438,7 +5438,7 @@ pub(crate) fn run_e2e_test_with_workers(
         None,
         Some((app_data, config)),
         None,
-        &crate::settings::LayoutSettings::default(),
+        &crate::settings::LayoutSettings::default().for_own_scenarios(),
         workers,
     )
     .0
@@ -5611,6 +5611,7 @@ fn run_e2e_tests_in_one_window_with_workers(
             // The runner froze this thread's clock before the first request.
             frozen_clock: false,
         },
+        asked_by: super::reach::AskedBy::Person,
         window_id: None,
         wait_for_render: false,
         dom_id: None,
@@ -6189,6 +6190,7 @@ mod tests {
             let request = DebugRequest {
                 request_id: 1,
                 event,
+                asked_by: super::super::reach::AskedBy::Person,
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
@@ -6263,6 +6265,7 @@ mod tests {
             let request = DebugRequest {
                 request_id: 1,
                 event,
+                asked_by: super::super::reach::AskedBy::Person,
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
@@ -6371,6 +6374,7 @@ mod tests {
             let request = DebugRequest {
                 request_id: 1,
                 event,
+                asked_by: super::super::reach::AskedBy::Person,
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
@@ -9076,6 +9080,11 @@ mod data_table_frame_tests;
 #[cfg(test)]
 #[path = "drag_events_tests.rs"]
 mod drag_events_tests;
+
+// ==== the page of the editor asks, with a project of a stranger open ====
+#[cfg(test)]
+#[path = "reach_page_tests.rs"]
+mod reach_page_tests;
 
 // A11: a resize in the runner hands the layout tree over instead of copying it (A3-window's note on
 // `relayout_only`). Needs A3-window's `TREE_COPIES` (bdc770f51, `solver3::cache`) merged first.

@@ -163,12 +163,15 @@ pub mod insets;
 #[cfg(feature = "app")]
 pub mod l10n_check;
 pub mod login_item;
+pub mod mail_link;
 pub mod migrate;
 pub mod notice_rules;
 pub mod oauth_clients;
 pub mod one_program;
+pub mod opened_from;
 pub mod options;
 pub mod qr;
+pub mod said;
 pub mod sample;
 pub mod settings;
 pub mod shared_endpoint;

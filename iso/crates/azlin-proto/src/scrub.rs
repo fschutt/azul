@@ -114,6 +114,43 @@ pub fn scrub_secrets(line: &str) -> String {
     age_keys(&s)
 }
 
+/// Whether a terminal shows `c` as itself: no control character (one of them starts the commands that
+/// move the cursor, clear a line or set the window's title), and none that turns the direction of
+/// the text round, so that `gpj.exe` is read as `exe.jpg`.
+fn shows_itself(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn written_out(text: &str, stays: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if stays(c) {
+            out.push(c);
+        } else {
+            // the form JSON has for it: a document stays one, and reads back as it was
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        }
+    }
+    out
+}
+
+/// A value that somebody else wrote (the name of a server, an error a server answered with), as text
+/// on one line: a character that would do something to the terminal, a line break included, is
+/// written as its number. Example: a server that reports the error `ok<escape>[2K` is shown with
+/// `ok\u001b[2K` and wipes no line.
+pub fn visible(value: &str) -> String {
+    written_out(value, shows_itself)
+}
+
+/// [`visible`] for whole lines: line breaks and tabs stay, and a carriage return, with which a
+/// program writes its progress over the line before, becomes a line break. All that azctl prints
+/// goes through it, so a value nobody called [`visible`] on cannot steer the terminal either.
+pub fn visible_lines(text: &str) -> String {
+    let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+    written_out(&lines, |c| c == '\n' || c == '\t' || shows_itself(c))
+}
+
 /// A serde error's text without the input values it quotes: `invalid type: string "4242 4242",
 /// expected u64` becomes `invalid type: string <value>, expected u64`. A double-quoted string
 /// (serde prints them with `{:?}`) and the backticked value after `integer`, `floating point`,

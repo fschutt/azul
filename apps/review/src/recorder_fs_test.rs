@@ -429,8 +429,6 @@ fn a_session_folder_and_its_files_are_private_under_umask_002() {
             store.create("screen/0001.mp4").unwrap();
             open_lines(&dir.join(EVENTS_FILE)).unwrap();
             open_lines(&dir.join(TRANSCRIPT_FILE)).unwrap();
-            // the side file of a run that was cut: it is replaced by a private one
-            fs::write(dir.join("manifest.json.tmp"), "old").unwrap();
             ManifestFile::new(&dir).write("{}").unwrap();
             assert_private_tree(&recordings);
         },

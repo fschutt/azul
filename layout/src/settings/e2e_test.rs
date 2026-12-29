@@ -50,6 +50,7 @@ fn every_variable_is_read_by_its_name() {
             allow_http: Some("http://127.0.0.1:*".to_string()),
             data_dir: Some(PathBuf::from("/tmp/data")),
             file_read_cap: Some(4096),
+            scenarios: Scenarios::OfOthers,
         }
     );
 }

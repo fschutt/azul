@@ -104,7 +104,7 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
         match item.kind {
             OpenedKind::Url => match room_link_of(item.text.as_str()) {
                 Some(found) => link = Some(found),
-                None => eprintln!("[azmeet] not opened: {:?} is no link of a room of this app", quoted(item.text.as_str())),
+                None => eprintln!("[azmeet] not opened: {:?} is no link of a room of this app", quoted(&said::link(item.text.as_str()))),
             },
             OpenedKind::File | OpenedKind::Text => {
                 eprintln!("[azmeet] not opened: this app opens links, not {:?}", quoted(item.name.as_str()));
@@ -133,7 +133,7 @@ pub(crate) fn open_asked(data: &mut RefAny, info: &mut CallbackInfo, link: Strin
         }
         // a call, a waiting room or a meeting being opened is not left for a link
         if s.room.as_ref().is_some_and(|room| room.stage != Stage::Start || room.busy) {
-            eprintln!("[azmeet] not opened: a meeting is on, {:?}", quoted(&link));
+            eprintln!("[azmeet] not opened: a meeting is on, {:?}", quoted(&said::link(&link)));
             s.notice = Text::key("azmeet-open-busy");
             return Update::RefreshDom;
         }

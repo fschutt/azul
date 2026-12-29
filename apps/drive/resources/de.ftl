@@ -141,7 +141,7 @@ azdrive-why-nothing-to-undo = Nichts zum Rückgängigmachen
 azdrive-why-restore-trash = Elemente im Papierkorb auswählen, um sie zurückzulegen.
 azdrive-why-versions = Versionen gibt es für eine einzelne Datei auf einem verschlüsselten Laufwerk.
 azdrive-why-no-trash = Dieses Laufwerk hat keinen Papierkorb.
-azdrive-why-no-azterm = AzTerm liegt nicht im selben Ordner wie AzDrive.
+azdrive-why-no-azterm = AzTerm ist nicht installiert oder wurde noch nie gestartet.
 azdrive-why-terminal-cloud = Ein Terminal öffnet sich nur in Ordnern auf diesem Computer; dieser Ordner liegt in der Cloud.
 azdrive-why-terminal-local = Zuerst einen Ordner auf diesem Computer öffnen.
 azdrive-why-print-cloud = Die Datei vor dem Drucken herunterladen.
@@ -732,6 +732,7 @@ azdrive-sync-trash-refused = { $count ->
         [one] 1 Datei bleibt im Papierkorb: { $why }
        *[other] { $count } Dateien bleiben im Papierkorb: { $why }
     }
+azdrive-sync-trash-repository = git hält den Ordner für ein Repository, und dessen Einstellungen können Programme starten
 azdrive-sync-trash-more = …und { $count } weitere
 azdrive-sync-auto-everything = Alles
 azdrive-sync-auto-new-under = Neue Dateien unter { $mb } MB
@@ -741,6 +742,8 @@ azdrive-sync-auto-download = Automatisch herunterladen
 azdrive-sync-under-mb = Neue Dateien unter (MB)
 azdrive-sync-keep-gb = Lokale Kopien, höchstens (GB; leer: keine Grenze)
 azdrive-sync-keep-gb-note = Zuerst wird der Platz der am längsten nicht verwendeten Dateien freigegeben. Angeheftete Dateien bleiben.
+azdrive-sync-file-servers = Dateiserver Ihres Teams (zum Beispiel: files, nas)
+azdrive-sync-file-servers-note = Verknüpfungen anderer Mitglieder zu einem anderen Computer bleiben auf dem Laufwerk.
 azdrive-sync-local-copies = Lokale Kopien
 azdrive-sync-copies-decrypted = Entschlüsselt (schnell zu öffnen und zu durchsuchen)
 azdrive-sync-copies-encrypted = Verschlüsselt, beim Öffnen entschlüsselt
@@ -772,7 +775,9 @@ azdrive-sync-problem = { $code ->
         [name-collision] Dieser Datenträger hält zwei Namen für denselben
         [type-conflict] Hier eine Datei, auf dem Laufwerk ein Ordner (oder umgekehrt)
         [through-link] Innerhalb eines Links: Aus Sicherheitsgründen übersprungen
-        [link-refused] Ein Link von einem anderen Gerät (nicht angelegt)
+        [link-refused] Ein Link oder eine Verknüpfung an einen anderen Ort (bleibt auf dem Laufwerk)
+        [repository-settings] Einstellungen und Hooks dieses Repositorys bleiben auf dem Laufwerk. Sie können Programme starten.
+        [repository-held] Dieses Git-Repository ist hier nicht vollständig
         [mount-point] Ein anderer Datenträger im Ordner
         [hardlink] Ein harter Link auf eine Datei außerhalb des Ordners
         [unreadable] Nicht lesbar
@@ -841,6 +846,8 @@ azdrive-sync-pair-type-folder = Den Ordner auf diesem Computer eingeben.
 azdrive-sync-pair-whole-path = Den vollständigen Pfad des Ordners eingeben.
 azdrive-sync-pair-synced = Dieses Laufwerk wird schon mit einem Ordner synchronisiert.
 azdrive-sync-pair-taken = { $folder } wird schon mit einem anderen Laufwerk synchronisiert; einen Ordner außerhalb davon wählen.
+azdrive-sync-pair-home = Der persönliche Ordner selbst lässt sich nicht synchronisieren: Eine Datei eines anderen Mitglieds könnte bei Ihrer nächsten Anmeldung ein Programm starten. Einen Ordner darin wählen.
+azdrive-sync-pair-starts = Dieser Computer startet Programme aus { $place }. Einen anderen Ordner wählen.
 azdrive-sync-pair-not-shown = Der Ordner muss im persönlichen Ordner oder in einem als Laufwerk hinzugefügten Ordner liegen, damit AzDrive ihn anzeigen kann.
 azdrive-sync-stopped = Das Laufwerk wird nicht mehr synchronisiert; seine Dateien bleiben, wo sie sind.
 azdrive-sync-downloading-first = { $count ->
@@ -1617,6 +1624,7 @@ azdrive-enc-locking = Signiere die Sperrung mit dem Wiederherstellungscode…
 ## A user's own errors
 
 azdrive-err-not-found = „{ $name }“ existiert nicht.
+azdrive-err-link-out = „{ $name }“ wird nicht geöffnet: Eine Verknüpfung hier führt aus dem synchronisierten Ordner heraus, und jemand anderes kann sie angelegt haben.
 azdrive-err-invalid-name = „{ $name }“ ist kein gültiger Name: { $reason }
 azdrive-err-range = Der angeforderte Bereich liegt außerhalb von „{ $name }“.
 azdrive-err-io = Dateifehler: { $detail }
@@ -2764,6 +2772,10 @@ azdrive-git-tip-upstream-capped = Verglichen mit { $upstream }: mindestens { $ah
 azdrive-git-tip-click = Klicken, um zu einem anderen Branch zu wechseln ({ $keys }).
 azdrive-git-tip-unreadable = Dieser Ordner liegt in einem git-Repository, das AzDrive nicht lesen kann: { $detail }
 azdrive-git-no-repository = Dieser Ordner liegt in keinem git-Repository.
+azdrive-git-none-synced = Dieser Ordner wird mit einem Laufwerk synchronisiert. Seine git-Einstellungen können deshalb von anderen stammen und ein Programm starten. AzDrive führt git hier nicht aus. /status zeigt den Branch und die Änderungen.
+azdrive-git-none-another-folder = Öffnen Sie den anderen Ordner zuerst mit /go und führen Sie git dann dort aus.
+azdrive-git-none-inside = In diesem Repository liegt ein weiteres, dessen eigene git-Einstellungen ein Programm starten können. AzDrive führt getippte git-Befehle hier nicht aus.
+azdrive-git-none-settings = AzDrive führt git hier nicht aus: { $why }
 azdrive-git-switcher-title = Branch wechseln
 azdrive-git-switcher-filter = Branches filtern
 azdrive-git-switcher-info = Zuerst steht der aktuelle Branch, dann die mit den neuesten Commits. Zum Filtern tippen, mit den Pfeiltasten wählen und mit der Eingabetaste wechseln. AzDrive prüft vorher Ihre nicht committeten Änderungen und überschreibt sie nie.
@@ -2799,7 +2811,7 @@ azdrive-git-switch-gone = Den Branch { $branch } gibt es nicht mehr. Die Liste s
 azdrive-git-switch-bare = Ein Bare-Repository hat kein Arbeitsverzeichnis, daher gibt es nichts zu wechseln.
 azdrive-git-switch-failed = Die Prüfung vor dem Wechsel ist fehlgeschlagen: { $detail }
 azdrive-git-show-changes = Änderungen zeigen
-azdrive-git-show-changes-tip = Führt git status aus
+azdrive-git-show-changes-tip = Geänderte Dateien auflisten
 azdrive-git-back = Zurück
 azdrive-git-back-tip = Zurück zu den Branches
 
@@ -2839,9 +2851,9 @@ azdrive-cli-why-no-folder = Einen Ordner auf diesem Computer öffnen, um darin B
 azdrive-cli-cd-no-home = Es gibt keinen Benutzerordner.
 azdrive-cli-cd-missing = Es gibt keinen Ordner { $folder }.
 azdrive-cli-cd-outside = { $folder } liegt in keinem Laufwerk dieses Computers, das AzDrive zeigt. Den Ordner als Laufwerk hinzufügen, um dorthin zu gehen.
-azdrive-cli-action-status = Zeigt den Branch und die nicht committeten Änderungen (git status, kurz).
+azdrive-cli-action-status = Zeigt die Synchronisierung, den Branch und die nicht committeten Änderungen.
 azdrive-cli-action-log = Zeigt die letzten 30 Commits als Graph.
-azdrive-cli-action-git = Führt git mit dem aus, was dahinter getippt wird.
+azdrive-cli-action-git = Führt git mit dem aus, was dahinter getippt wird, ohne Hooks.
 azdrive-cli-action-switch = Öffnet die Liste der Branches, gefiltert nach der Eingabe.
 azdrive-cli-action-clear = Ausgabe leeren
 azdrive-cli-action-terminal = Öffnet das Terminal des Systems in diesem Ordner.
@@ -3076,6 +3088,7 @@ azdrive-weblink-with-password = Passwort
 azdrive-weblink-and-more = { $name } und { $count } weitere
 azdrive-weblink-changed = Inzwischen geändert: Der Link öffnet die alte Datei.
 azdrive-weblink-gone = Verschoben oder gelöscht: Der Link öffnet die alten Dateien.
+azdrive-weblink-other-page = Führt zu einer anderen Seite als Ihre Links.
 azdrive-weblink-closing = Noch nicht ganz beendet: Wer den Link schon geöffnet hat, kann noch herunterladen. Drücken Sie noch einmal auf „Beenden“.
 azdrive-weblink-stop = Beenden
 azdrive-weblink-stop-all = Alle beenden

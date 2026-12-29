@@ -1383,7 +1383,7 @@ const MAX_STROKE_REACH_PX: f64 = 2_097_152.0;
 
 /// The most dashes one stroke is cut into. AGG's dasher walks dash by dash, so the
 /// work grows with the count; a pattern that fine against its path is drawn solid.
-const MAX_DASHES: f64 = 1_048_576.0;
+const MAX_DASHES: f64 = azul_css::limits::ContentLimits::standard().border_dashes as f64;
 
 /// The length of `path`'s polygon, its curves' control points included: never less
 /// than the length of the curves themselves.

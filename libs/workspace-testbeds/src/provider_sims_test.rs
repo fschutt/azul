@@ -2,6 +2,7 @@ use super::*;
 
 use azul_storage::keyring::MemoryKeyring;
 use azworkspace_core::{
+    cloudflare::InTheWay,
     dns_records::{DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
     dns_writer::{DnsWriter, Handoff, Wanted, WriteReport, WriterKind},
     limits::Limits,
@@ -61,13 +62,13 @@ impl Bed {
         connect(self.id, &self.key, &self.sim.site(), &self.net, &self.pace, Limits::default()).unwrap()
     }
 
-    fn write_with(&self, wanted: &Wanted, replace: bool) -> Outcome<WriteReport> {
+    fn write_with(&self, wanted: &Wanted, in_the_way: InTheWay) -> Outcome<WriteReport> {
         let api = self.api();
-        ProviderWriter { api: &*api, replace_conflicts: replace }.write(wanted)
+        ProviderWriter { api: &*api, in_the_way }.write(wanted)
     }
 
     fn write(&self) -> Outcome<WriteReport> {
-        self.write_with(&wanted(), false)
+        self.write_with(&wanted(), InTheWay::Leave)
     }
 
     /// The rows that are not the provider's own name servers and start of authority.
@@ -250,12 +251,12 @@ fn a_ttl_below_the_providers_least_is_raised_to_it() {
         for record in &mut wanted.records {
             record.ttl = 30;
         }
-        bed.write_with(&wanted, false).unwrap();
+        bed.write_with(&wanted, InTheWay::Leave).unwrap();
         let rows = bed.rows();
         assert_eq!(rows.len(), wanted.records.len(), "{id:?}");
         assert!(rows.iter().all(|r| r.ttl == id.min_ttl()), "{id:?}: {:?}", rows.iter().map(|r| r.ttl).collect::<Vec<_>>());
         // and a second write does not see a difference in the TTL
-        assert_eq!(bed.write_with(&wanted, false).unwrap().written.kept.len(), wanted.records.len(), "{id:?}");
+        assert_eq!(bed.write_with(&wanted, InTheWay::Leave).unwrap().written.kept.len(), wanted.records.len(), "{id:?}");
     }
 }
 
@@ -266,13 +267,14 @@ fn a_record_of_the_user_in_the_way_stays_unless_the_user_says_replace() {
         let (value, priority) = native_mx(id, "mx.old-host.example", 10);
         let mine = bed.sim.put_row(ZONE, "@", "MX", &value, 3600, priority);
         let first = bed.write().unwrap();
-        assert_eq!(first.written.conflicts.len(), 1, "{id:?}");
-        assert_eq!(first.written.created.len(), 10, "{id:?}");
+        // The mail stays where it is, and so do the lines that say who sends for the domain; the address of our server harms nobody.
+        assert!(["MX example.org", "TXT example.org"].iter().all(|label| first.written.held.contains(&label.to_string())), "{id:?}: {:?}", first.written);
+        assert!(first.written.created.contains(&"A mail.example.org".to_string()) && first.written.conflicts.is_empty(), "{id:?}: {:?}", first.written);
         let mx: Vec<Row> = bed.rows().into_iter().filter(|r| r.kind == "MX").collect();
         assert_eq!(mx.len(), 1, "{id:?}: the user's record is still the only MX");
         assert_eq!(mx[0].value, value, "{id:?}");
         // the user says replace: the record is taken away and ours put in
-        let second = bed.write_with(&wanted(), true).unwrap();
+        let second = bed.write_with(&wanted(), InTheWay::ReplaceAndMoveMail).unwrap();
         assert_eq!(second.written.replaced.len(), 1, "{id:?}");
         let mx: Vec<Row> = bed.rows().into_iter().filter(|r| r.kind == "MX").collect();
         assert_eq!(mx.len(), 1, "{id:?}");
@@ -353,7 +355,7 @@ fn a_key_is_never_in_an_address_or_a_body_and_never_in_what_the_app_says() {
         let mut wanted = wanted();
         wanted.records.truncate(1);
         wanted.records[0].value = "203.0.113.99".to_string();
-        let error = bed.write_with(&wanted, true).unwrap_err();
+        let error = bed.write_with(&wanted, InTheWay::ReplaceAndMoveMail).unwrap_err();
         let said = format!("{error:?}");
         for secret in bed.secrets() {
             assert!(!bed.sim.leaked(secret), "{id:?}: the key was sent in an address or a body");

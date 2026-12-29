@@ -292,6 +292,9 @@ fn enter_splits_the_paragraph_and_moves_the_caret_through_the_shell_pipeline() {
     }
     let _ = host;
 
+    // A document nobody has written in yet opens with the caret at its top: End takes it behind "hello world".
+    let _ = press_key(&mut window, VirtualKeyCode::End);
+
     // Return #1: the caret sits at the end of "hello world"
     let result = press_key(&mut window, VirtualKeyCode::Return);
 

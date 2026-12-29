@@ -114,6 +114,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_foreign_folder::carried::{self, Step};
 use azul_crypto::hash::{blake3_256, Blake3Hasher};
 use azul_storage::{
     beneath::{self, BeneathError, Kind, Stat},
@@ -122,6 +123,7 @@ use azul_storage::{
     ctl::Quiet,
     durable::{self, Expect, Mode, Publish, PublishError},
     restore::{self, Standing},
+    shortcuts::{self, FileServers, Leads},
     LocalDrive,
 };
 use serde::{Deserialize, Serialize};
@@ -274,6 +276,8 @@ pub struct LocalRoot {
     /// Keys synced as JSON objects without their machine-local keys.
     pub json_merge: Vec<String>,
     pub rules: Rules,
+    /// The file servers of the team: a shortcut to one of them comes here also when somebody else made it.
+    pub file_servers: FileServers,
 }
 
 impl LocalRoot {
@@ -285,6 +289,7 @@ impl LocalRoot {
             data_tree: false,
             json_merge: Vec::new(),
             rules: Rules::base(),
+            file_servers: FileServers::default(),
         }
         .with_ignore_file()
     }
@@ -318,6 +323,7 @@ pub fn azlin_roots(data_root: &Path, azlin_home: &Path) -> Vec<(LocalRoot, &'sta
         data_tree: true,
         json_merge: Vec::new(),
         rules: Rules::azlin_data(),
+        file_servers: FileServers::default(),
     }
     .with_ignore_file();
     let mut home = LocalRoot {
@@ -325,6 +331,7 @@ pub fn azlin_roots(data_root: &Path, azlin_home: &Path) -> Vec<(LocalRoot, &'sta
         data_tree: false,
         json_merge: vec![azul_appkit_config::azlin_config::CONFIG_FILE.to_string()],
         rules: Rules::azlin_home(),
+        file_servers: FileServers::default(),
     }
     .with_ignore_file();
     if let Some(inner) = relative_key(data_root, azlin_home) {
@@ -1201,6 +1208,8 @@ fn mass_delete(
     opts: &SyncOptions,
 ) -> Option<MassDelete> {
     let moved_here: BTreeSet<&str> = local_moves(actions, scan, remote).into_values().collect();
+    // The settings of a repository go with it and were never on both sides ([`repositories`]).
+    let was_synced = |action: &Action| base.contains_key(action.key());
     let own: Vec<trust::MemberId> = opts
         .own_devices
         .iter()
@@ -1214,14 +1223,14 @@ fn mass_delete(
                 trust::trust_tombstone(t, trust::verified_writer(t), &own) == trust::Trust::Ask
             })
         })
-        .filter(|a| !moved_here.contains(a.key()))
+        .filter(|a| !moved_here.contains(a.key()) && was_synced(a))
         .map(|a| a.key().to_string())
         .collect();
     let moved = moves(actions, scan, base);
     let there: Vec<String> = actions
         .iter()
         .filter(|a| matches!(a, Action::DeleteRemote { .. }))
-        .filter(|a| !moved.contains(a.key()))
+        .filter(|a| !moved.contains(a.key()) && was_synced(a))
         .map(|a| a.key().to_string())
         .collect();
     let count = here.len() + there.len();
@@ -1840,6 +1849,13 @@ impl TempBlob {
 
     fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Its first bytes, which tell what kind of file it is.
+    fn start(&self) -> std::io::Result<Vec<u8>> {
+        let mut start = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(fs::File::open(&self.0)?, 16), &mut start)?;
+        Ok(start)
     }
 
     /// Its name in the spool.
@@ -2606,11 +2622,16 @@ fn local_moves<'a>(
         }
     }
     let mut out = BTreeMap::new();
+    if leaving.is_empty() {
+        return out;
+    }
+    let repositories = repositories::Repositories::of(&present_here(scan), remote);
     for action in actions {
         let Action::Download { key } = action else {
             continue;
         };
-        if scan.files.contains_key(key) {
+        // A text file that somebody renames to a shortcut is looked at like a new one ([`shortcut_refused`]), and so is one that comes into a repository.
+        if scan.files.contains_key(key) || shortcuts::Kind::of(key).is_some() || repositories.around(key).is_some() {
             continue;
         }
         let Some(file) = remote.files.get(key) else {
@@ -2813,6 +2834,8 @@ fn apply_local<R: SyncRemote + ?Sized>(
     let mut downloads = Vec::new();
     // A3: what the drive moved (gone under one name, the same content new under another) is
     // renamed here, never trashed and fetched again.
+    let read_there = |key: &str, file: &RemoteFile| remote_side.fetch(key, &file.hash, file.size);
+    let mut repositories = repositories::Places::new(&tree, present_here(scan), committed, &read_there);
     let moved_here = local_moves(actions, scan, committed);
     let moving: BTreeSet<&str> = moved_here.values().copied().collect();
     // What this run deletes here before its downloads are written: a file the drive renamed by
@@ -3116,6 +3139,50 @@ fn apply_local<R: SyncRemote + ?Sized>(
             }
         }
     }
+    let mut turns: BTreeMap<Step, Vec<Download>> = BTreeMap::new();
+    for download in downloads {
+        turns.entry(repositories.step(&download.key)).or_default().push(download);
+    }
+    for (step, mut turn) in turns {
+        if hooks.cancelled() {
+            break;
+        }
+        repositories.wait(step, &mut turn, &policy, base, report);
+        let landing = Landing {
+            tree: &tree,
+            drive: &drive,
+            root,
+            scan,
+            policy: &policy,
+            made_here,
+            repositories: &repositories.all,
+        };
+        write_downloads(remote_side, &landing, turn, opts, hooks, base, report);
+    }
+}
+
+/// Where the downloads of a pass are written, and what each of them has to pass.
+struct Landing<'a> {
+    tree: &'a beneath::Root,
+    drive: &'a LocalDrive,
+    root: &'a LocalRoot,
+    scan: &'a Scan,
+    policy: &'a names::Policy,
+    made_here: &'a MadeHere,
+    repositories: &'a repositories::Repositories,
+}
+
+/// Fetches the files of one turn and writes them, the big ones last.
+fn write_downloads<R: SyncRemote + ?Sized>(
+    remote_side: &R,
+    landing: &Landing<'_>,
+    downloads: Vec<Download>,
+    opts: &SyncOptions,
+    hooks: &RunHooks<'_>,
+    base: &mut BTreeMap<String, BaseEntry>,
+    report: &mut SyncReport,
+) {
+    let root = landing.root;
     let (small, big): (Vec<Download>, Vec<Download>) =
         downloads.into_iter().partition(|d| d.size <= BIG_BLOB);
     // A download starts before its first byte is asked for: what a pause there lets happen
@@ -3156,10 +3223,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
             drop(sender);
             for (i, blob) in fetched {
                 let blob = blob.map(Blob::Bytes);
-                write_download(
-                    &tree, &drive, root, scan, &policy, made_here, &small[i], blob, hooks, base,
-                    report,
-                );
+                write_download(landing, &small[i], blob, hooks, base, report);
             }
         });
     }
@@ -3185,29 +3249,30 @@ fn apply_local<R: SyncRemote + ?Sized>(
                     .map(|hash| Blob::File { file, hash })
             })
         };
-        write_download(
-            &tree, &drive, root, scan, &policy, made_here, d, blob, hooks, base, report,
-        );
+        write_download(landing, d, blob, hooks, base, report);
     }
+}
+
+/// Why the file `key` that somebody else put into the drive is not written here: Windows would sign in at another computer as soon as somebody opens the
+/// folder ([`shortcuts`]). `bytes` are those that would be written; `None` for a file that is too large to be in memory, which no shortcut is.
+fn shortcut_refused(key: &str, bytes: Option<&[u8]>, ours: &FileServers) -> Option<String> {
+    let kind = shortcuts::Kind::of(key)?;
+    let leads = bytes.map_or(Leads::Unclear, |bytes| shortcuts::leads(kind, bytes, ours));
+    leads.refusal().map(|why| format!("{why}. It stays on the drive"))
 }
 
 /// Writes one fetched blob to its file (a JSON-merge file with this computer's machine-local
 /// keys put back) through a new file renamed in ([`replace_checked`]), unless the file changed
 /// since the scan.
-#[allow(clippy::too_many_arguments)]
 fn write_download(
-    tree: &beneath::Root,
-    drive: &LocalDrive,
-    root: &LocalRoot,
-    scan: &Scan,
-    policy: &names::Policy,
-    made_here: &MadeHere,
+    landing: &Landing<'_>,
     d: &Download,
     blob: CloudResult<Blob>,
     hooks: &RunHooks<'_>,
     base: &mut BTreeMap<String, BaseEntry>,
     report: &mut SyncReport,
 ) {
+    let Landing { tree, drive, root, scan, policy, made_here, repositories } = *landing;
     let finished = |error: Option<String>| {
         hooks.tell(SyncEvent::Finished {
             key: d.key.clone(),
@@ -3241,6 +3306,29 @@ fn write_download(
         }
         other => other,
     };
+    if made_here.origin(&hash) == Origin::Elsewhere {
+        let bytes = match &blob {
+            Blob::Bytes(bytes) => Some(bytes.as_slice()),
+            Blob::File { .. } => None,
+        };
+        if let Some(why) = shortcut_refused(&d.key, bytes, &root.file_servers) {
+            finished(Some(why.clone()));
+            report.tell(problems::Code::LinkRefused, &d.key, why);
+            return;
+        }
+    }
+    let refused = match &blob {
+        Blob::Bytes(bytes) => repositories.refused(&d.key, carried::Content::Whole(bytes)),
+        Blob::File { file, .. } => match file.start() {
+            Ok(start) => repositories.refused(&d.key, carried::Content::Start(&start)),
+            Err(e) => Some(e.to_string()),
+        },
+    };
+    if let Some(why) = refused {
+        finished(Some(why.clone()));
+        report.tell(problems::Code::RepositoryHeld, &d.key, why);
+        return;
+    }
     // The folder of the file, made where missing, never through a link or into another disk - for a
     // name that passed the rows of a name from the drive (X-DELTA-AZDRIVE-FILES-1).
     let (dir, name) = match names::make_parent_of(tree, policy, &here) {
@@ -4455,6 +4543,12 @@ fn check_remote(
                 continue;
             }
         }
+        // Nobody looks into a shortcut of this size, so it is not fetched either.
+        if file.size > shortcuts::LOOK_BYTES && shortcuts::Kind::of(key).is_some() && !scan.files.contains_key(key) {
+            report.tell(Code::LinkRefused, key, "it is too large for a shortcut; it stays on the drive");
+            frozen.insert(key.clone());
+            continue;
+        }
         for risk in names::display_risks(key) {
             report.tell(Code::DisplayRisk, key, format!("its name has {risk}"));
         }
@@ -5174,12 +5268,15 @@ fn run_pass<R: SyncRemote + ?Sized>(
         if hooks.backup {
             oneway::backup_plan(&mut actions, &scan, base);
         }
+        // Before the questions to the person: what stays where it is by a rule is none.
+        let tree = beneath::Root::open(&root.path)?;
+        let read_there = |key: &str, file: &RemoteFile| remote_side.fetch(key, &file.hash, file.size);
+        let mut repositories = repositories::Places::new(&tree, present_here(&scan), &readable, &read_there);
+        repositories.hold_files(&mut actions, base, remote_side.keeps_folders(), &mut report);
         report.held = on_demand(&mut actions, &scan, base, &readable, hooks);
         hooks.observe_plan(&mut actions, &readable, base, &mut report.problems);
         // The conflicts that are left make their copies: those names are asked of this disk now.
         hold_unnameable_copies(&mut actions, &names::Policy::here(volume), &mut report);
-        let mut repositories = repositories::Repositories::of(&present_here(&scan), &readable);
-        repositories.hold_files(&mut actions, &mut report);
         // The deletes the user confirmed in this pass: the keys the question named, when the
         // answer given is for exactly them (S8 - an answer is for the question it was given to,
         // not for whatever a later pass finds).
@@ -5271,7 +5368,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
                 &scan,
                 &readable,
                 &unreadable,
-                base_folders,
+                &repositories.known_folders(base_folders),
                 &excluded,
                 &root.rules,
             )
@@ -5717,7 +5814,16 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         .ok_or_else(|| CloudError::failed(format!("{key} is not on the drive (any more)")))?;
     // The file's folder, made where missing, never through a link or into another disk.
     let tree = beneath::Root::open(&root.path)?;
+    // A click brings no more of a repository than a pass does. What this computer made itself comes back.
+    let origin = MadeHere::beside(index_path).origin(&file.hash);
     let policy = names::Policy::here(index.volume.unwrap_or_else(root::unprobed_volume));
+    let read_there = |key: &str, file: &RemoteFile| remote_side.fetch(key, &file.hash, file.size);
+    let mut repositories = repositories::Places::new(&tree, repositories::names_for(&tree, key)?, &remote, &read_there);
+    if origin == Origin::Elsewhere {
+        if let Err(why) = repositories.open_one(key, &policy, &index.files) {
+            fail!("{key}: {why}");
+        }
+    }
     let (dir, name) = names::make_parent_of(&tree, &policy, key)?;
     let name = name.as_str();
     let turned_up = || {
@@ -5726,10 +5832,27 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         ))
     };
     faults::check_write(&root.path)?;
+    let refused = |content: carried::Content<'_>| {
+        let bytes = match content {
+            carried::Content::Whole(bytes) => Some(bytes),
+            carried::Content::Start(_) | carried::Content::Unread => None,
+        };
+        let why = match origin {
+            Origin::ThisDevice => None,
+            Origin::Elsewhere => shortcut_refused(key, bytes, &root.file_servers).or_else(|| repositories.all.refused(key, content)),
+        };
+        why.map(|why| CloudError::failed(format!("{key}: {why}")))
+    };
     let hash = if file.size > BIG_BLOB {
+        if let Some(error) = refused(carried::Content::Unread) {
+            return Err(error);
+        }
         // Into the folder's spool first, never whole in memory.
         let blob = TempBlob::for_download(&root.path, key, &file.hash)?;
         let hash = remote_side.fetch_to(key, &file.hash, file.size, blob.path())?;
+        if let Some(error) = refused(carried::Content::Start(&blob.start()?)) {
+            return Err(error);
+        }
         match replace_from_spool(
             &tree,
             &blob,
@@ -5745,6 +5868,9 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         }
     } else {
         let bytes = remote_side.fetch(key, &file.hash, file.size)?;
+        if let Some(error) = refused(carried::Content::Whole(&bytes)) {
+            return Err(error);
+        }
         match replace_checked(
             &dir,
             name,

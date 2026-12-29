@@ -211,7 +211,11 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
     }
     assert_eq!(run.processes, azlin_sdt::sitemeta_run::Processes::One);
     assert!(built(&outcome, "bootstrap/app.php").contains("    $app->useStoragePath(getenv('LARAVEL_STORAGE_PATH'));\n}\nreturn $app;"));
-    assert!(built(&outcome, "azrun-start.php").contains("'/data/storage/framework/views'"));
+    let start = built(&outcome, "azrun-start.php");
+    assert!(start.contains("'/data/storage/framework/views'"));
+    // Settings that were written down at an earlier start have the port and the password of the database of that start.
+    let (_, own) = start.split_once("hash('sha256', serialize(").unwrap_or_else(|| panic!("{start}"));
+    assert!(own.contains("putenv(\"APP_CONFIG_CACHE=$azName\")") && own.contains("@unlink('/data/cache/config.php')") && own.trim_end().ends_with("unset($azName);"), "{start}");
     assert!(outcome.warnings.iter().any(|warning| warning.contains("azproxy mail set")));
     assert!(outcome.warnings.iter().any(|warning| warning.ends_with("does not have yet: STRIPE_KEY")), "{:?}", outcome.warnings);
     assert!(built(&outcome, "public/azrun-router.php").contains("    'scripts' => ['/index.php'],"));

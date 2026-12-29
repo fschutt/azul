@@ -14097,6 +14097,19 @@ mod tests {
         lines
     }
 
+    /// [`df_dump`] of a window of the random walks, with the ids of its scroll bars' keys masked: they are counted for the
+    /// whole process, so two windows never have the same ones.
+    ///
+    /// No row of the page is wider than the window. A bar to scroll sideways means that a box reports a content wider than
+    /// it is, in both windows alike: a row that got two blocks beside its words did, and reported them side by side.
+    #[track_caller]
+    fn df_walk_dump(window: &HeadlessWindow) -> Vec<String> {
+        let lines = df_mask_key_ids(df_dump(window));
+        let sideways = lines.iter().find(|line| line.contains("ScrollBarStyled") && line.contains("orientation: Horizontal"));
+        assert!(sideways.is_none(), "every row fits the window, and the page scrolls sideways: {sideways:?}");
+        lines
+    }
+
     /// Mutates `page` for step `kind` in [`df_walk`]: 0-1 texts, 2-3 row class, 5 list class, 6 row
     /// id, 7 multi-row, 9 no-op; tree/sheet changes: 4 row sheet, 8 add/remove row, 10 move, 11 row
     /// subtree toggle, 12 mixed edit, 13 swap first/last.
@@ -14196,7 +14209,7 @@ mod tests {
                 df_change(&state_full, |page| df_mutate(page, kind, picks));
                 df_rebuild(&mut first, steps);
                 df_rebuild(&mut full, &[]);
-                let (left, right) = (df_dump(&first), df_dump(&full));
+                let (left, right) = (df_walk_dump(&first), df_walk_dump(&full));
                 let differs = left
                     .iter()
                     .zip(right.iter())

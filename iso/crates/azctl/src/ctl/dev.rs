@@ -811,7 +811,10 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
     super::secrets::init_repo(&repo)?;
-    super::secrets::lay_out(&repo, &id.public())?;
+    // the repo is this environment's alone, so its one key is the list, whatever this computer knows
+    // of the operator's repo
+    let public = id.public();
+    super::secrets::lay_out(&repo, &public, &super::sealed_to::Knows::Own(id))?;
     super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
@@ -1595,7 +1598,7 @@ pub struct NodeSpec {
 /// way every dev path does it; the caller spawns it. One implementation for processes and VMs.
 pub async fn register_node(
     ctl: &Ctl,
-    block: &azlin_proto::control::Block,
+    block: &super::signed::Signed<azlin_proto::control::Block>,
     box_key: &azlin_proto::keys::BoxKey,
     spec: NodeSpec,
 ) -> anyhow::Result<DevNode> {
@@ -2177,8 +2180,11 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn_node_with(dev, nd, None)
 }
 
+/// Runs a program with a soft limit of open files. Its arguments are the limit, the program and the words of the program.
+static WITH_FEWER_FILES: &str = "ulimit -S -n \"$1\" && shift && exec \"$@\"";
+
 /// [`spawn_node`] with the node's soft limit of open files set to `nofile` (a chaos test's fd
-/// shortage, REVIEW27 R05): the node starts through `sh -c 'ulimit -S -n N; exec ...'`, so its
+/// shortage, REVIEW27 R05): the node starts through [`WITH_FEWER_FILES`], so its
 /// hard limit stays the one it inherits. Process mode on Unix only.
 pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
@@ -2210,7 +2216,9 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyh
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");
         sh.arg("-c")
-            .arg(format!("ulimit -S -n {n} && exec \"$0\" \"$@\""))
+            .arg(WITH_FEWER_FILES)
+            .arg("sh")
+            .arg(n.to_string())
             .arg(cmd.get_program())
             .args(cmd.get_args());
         for (k, v) in cmd.get_envs() {
@@ -3580,9 +3588,10 @@ mod tests {
         assert!(repo.starts_with(dir.path()), "{}", repo.display());
         assert!(repo.join(".git").exists(), "a git repo");
         let id = super::super::secrets::Identity::parse(&identity).expect("an identity");
-        let recipients = std::fs::read_to_string(repo.join(".age-recipients")).expect("recipients");
-        assert!(recipients.contains(&id.public()));
-        let sealed = super::super::secrets::encrypt(&repo, b"rows").expect("sealed");
+        let knows = super::super::sealed_to::Knows::Own(id.clone());
+        let list = super::super::sealed_to::Accepted::of(&repo, &knows).expect("the list");
+        assert_eq!(list.lines(), [id.public()]);
+        let sealed = list.seal(b"rows").expect("sealed");
         let open = super::super::secrets::decrypt_with(&id, &sealed).expect("opens");
         assert_eq!(open, b"rows");
         let (_, again) = throwaway_vault(dir.path()).expect("found");

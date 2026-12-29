@@ -323,13 +323,10 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
     if s.repo.is_none() {
         s.repo = Some(repo.display().to_string());
     }
-    s.recipients = std::fs::read_to_string(repo.join(".age-recipients"))
-        .map(|t| {
-            t.lines()
-                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-                .count()
-        })
-        .unwrap_or(0);
+    match super::sealed_to::Listed::read(&repo) {
+        Ok(list) => s.recipients = list.count(),
+        Err(e) => super::workers::add_problem(&mut s.problem, format!("{e:#}")),
+    }
     // each file opened once: the keys asked for are few files' fields
     let mut opened: Vec<(String, Option<String>)> = Vec::new();
     let known: Vec<String> = KNOWN_SECRETS

@@ -37,6 +37,7 @@ use super::{
     told::{Pages, ToldInNumbers, Way},
 };
 use crate::{
+    answers::Hears,
     clock::Clock,
     config::NetworkPages,
     kept::word::What,
@@ -529,6 +530,9 @@ impl Hub {
             if let Some(door) = self.door() {
                 self.doors_for_lists(door, 0, 0);
             }
+            // What a server that left wrote last is told by nobody any more.
+            let here: BTreeSet<String> = self.peers().iter().map(|peer| peer.id.clone()).collect();
+            had.iter().filter(|peer| !here.contains(&peer.id)).for_each(|peer| self.may_have_missed(&peer.id));
             match self.network_pages {
                 NetworkPages::Own => {}
                 NetworkPages::Shared => self.forget_who_left(&had),
@@ -907,9 +911,9 @@ impl Hub {
 
     /// Where a request of the app `name` can run, the best place first. `version` and `root` are what the visitor is shown; `apart` says
     /// that it is not the live version (a preview, a share of a rollout): no other version may stand in for it, and another server is asked
-    /// for it though its report names the live one only.
+    /// for it though its report names the live one only. `mark` is the one of the server where the app knows the visitor ([`super::stay`]).
     #[must_use]
-    pub fn steps(&self, name: &str, version: u64, root: &[u8; 32], apart: bool) -> Vec<Step> {
+    pub fn steps(&self, name: &str, version: u64, root: &[u8; 32], apart: bool, mark: Option<&str>) -> Vec<Step> {
         let app = self.app(name);
         let state = app.state();
         let (place, here) = (app.place(), app.runs_here());
@@ -918,10 +922,11 @@ impl Hub {
             Place::There(id) => peer.id == *id,
             Place::Here | Place::Open | Place::Stuck(_) => false,
         };
+        let knows = |id: &str| mark.is_some_and(|mark| mark == super::stay::mark_of(id));
         let mut offers: Vec<Offer> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
         if state.is_ready(version) && here {
-            offers.push(Offer { local: true, fit: Fit::Same, doubtful: false, running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
+            offers.push(Offer { local: true, fit: Fit::Same, doubtful: false, knows: knows(&self.own), running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
             steps.push(Step::Here);
         }
         let others = self.partners();
@@ -930,7 +935,7 @@ impl Hub {
             let Some(site) = report.site(name).filter(|site| site.app == App::Ready) else { continue };
             let fit = if apart || (site.version == version && site.root[..] == root[..8]) { Fit::Same } else { Fit::Other };
             let (running, all_running) = peer.load(name);
-            offers.push(Offer { local: false, fit, doubtful: peer.is_doubtful(), running, places: site.places, all_running, cores: report.cores });
+            offers.push(Offer { local: false, fit, doubtful: peer.is_doubtful(), knows: knows(&peer.id), running, places: site.places, all_running, cores: report.cores });
             steps.push(Step::There { peer, exact: fit == Fit::Same });
         }
         let turn = self.turn.fetch_add(1, Ordering::Relaxed);
@@ -1194,14 +1199,19 @@ impl Hub {
         }
     }
 
-    /// Another server says how often `name` was written to there; a number that is new marks the pages kept here.
-    pub fn heard(&self, id: &str, name: &str, boot: u64, writes: u64) {
+    /// Another server says how often `name` was written to there; a number that is new marks the pages kept here. `hears` says whether its words
+    /// have arrived since the last one: of one that was silent the word is lost that said which tables it wrote.
+    pub fn heard(&self, id: &str, name: &str, boot: u64, writes: u64, hears: Hears) {
         if !self.knows(name) {
             return;
         }
         let before = lock(&self.heard).insert((id.to_string(), name.to_string()), (boot, writes));
         if before != Some((boot, writes)) && (writes > 0 || before.is_some()) {
-            self.wrote_elsewhere(id, Some(boot), name);
+            let told = match hears {
+                Hears::All => Some(boot),
+                Hears::NotAll => None,
+            };
+            self.wrote_elsewhere(id, told, name);
             self.mark_old(name);
         }
     }
@@ -1224,7 +1234,7 @@ impl Hub {
             Change::Up => {
                 // Of one that numbers its changes it is known what was missed.
                 if self.way_to(peer) == Way::Counts {
-                    self.is_back(&peer.id);
+                    self.may_have_missed(&peer.id);
                 }
                 self.say(format!("{} answers", peer.name));
             }
@@ -1247,25 +1257,27 @@ impl Hub {
         match report {
             Ok(report) => {
                 peer.answer_micros.store(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+                let hears = if peer.is_up() && !peer.is_doubtful() { Hears::All } else { Hears::NotAll };
                 let gap = match (self.network_pages, report.tells) {
                     // Before it counts as one that answers: from then on nobody asks whether it wrote something that is not known here.
                     (NetworkPages::Shared, Tells::Numbers(last)) => self.heard_in_numbers(&peer.id, &report, last),
                     (NetworkPages::Own, _) | (NetworkPages::Shared, Tells::Counts) => {
                         for site in &report.sites {
-                            self.heard(&peer.id, &site.host, report.boot, site.writes);
+                            self.heard(&peer.id, &site.host, report.boot, site.writes, hears);
                         }
                         None
                     }
                 };
                 let before = self.ready_at(peer);
                 peer.take(report);
+                // First what it wrote while it was silent, then it counts as one that answers: whoever asks [`Hub::hears`] keeps nothing old then.
+                if let Some(gap) = gap {
+                    self.close(peer, gap);
+                }
                 self.note(peer, Ok(()));
                 // The pages that were tried before anybody could make them: a server that comes back has the old ones until then.
                 for name in self.ready_at(peer).difference(&before) {
                     self.pages(name).iter().for_each(|shared| shared.kept.tries_again());
-                }
-                if let Some(gap) = gap {
-                    self.close(peer, gap);
                 }
             }
             Err(why) => self.note(peer, Err(why)),

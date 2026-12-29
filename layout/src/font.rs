@@ -1239,6 +1239,51 @@ pub mod parsed {
         }
     }
 
+    /// Which bytes of a font count for its number ([`ParsedFont::hash`]).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum Counts {
+        /// All of them: a font held in memory, which can be anybody's (a letter or a page brings
+        /// one). Two fonts that differ only in their letter shapes have two numbers.
+        Whole,
+        /// The length, the first and the last 4 KiB: a mapped file of this computer. Reading all
+        /// of a 40 MiB collection would bring every page of it into memory.
+        Ends,
+    }
+
+    impl Counts {
+        /// What counts for a font whose bytes are held like this.
+        fn of(bytes: &rust_fontconfig::FontBytes) -> Self {
+            match bytes {
+                rust_fontconfig::FontBytes::Owned(_) => Self::Whole,
+                #[cfg(not(target_family = "wasm"))]
+                rust_fontconfig::FontBytes::Mmapped(_) => Self::Ends,
+            }
+        }
+    }
+
+    /// The number that tells one font from another. The painter and the stores of finished letters
+    /// ask for a font by it alone.
+    fn identity(font_bytes: &[u8], font_index: usize, counts: Counts) -> u64 {
+        use std::{
+            collections::hash_map::DefaultHasher,
+            hash::{Hash, Hasher},
+        };
+
+        const END: usize = 4096;
+        let mut hasher = DefaultHasher::new();
+        counts.hash(&mut hasher);
+        font_bytes.len().hash(&mut hasher);
+        match counts {
+            Counts::Whole => font_bytes.hash(&mut hasher),
+            Counts::Ends => {
+                font_bytes[..font_bytes.len().min(END)].hash(&mut hasher);
+                font_bytes[font_bytes.len().saturating_sub(END)..].hash(&mut hasher);
+            }
+        }
+        font_index.hash(&mut hasher);
+        hasher.finish()
+    }
+
     impl ParsedFont {
         /// Parse a font from bytes using allsorts
         ///
@@ -1262,6 +1307,7 @@ pub mod parsed {
             // small number of callers (mainly tests) that don't have
             // an `Arc<[u8]>` to keep alive for the lazy path.
             let mut font = Self::from_bytes_internal(font_bytes, font_index, warnings, false)?;
+            font.hash = identity(font_bytes, font_index, Counts::Whole);
             // Retain an owned copy of the source bytes so the face can later be
             // subset/embedded (PDF export, save->parse roundtrips). Callers pass a
             // borrowed slice that may not outlive us, so we own it here. Mirrors
@@ -1370,11 +1416,6 @@ pub mod parsed {
             warnings: &mut Vec<FontParseWarning>,
             defer_loca_glyf: bool,
         ) -> Option<Self> {
-            use std::{
-                collections::hash_map::DefaultHasher,
-                hash::{Hash, Hasher},
-            };
-
             use allsorts::{
                 binary::read::ReadScope,
                 tables::{
@@ -1707,28 +1748,8 @@ pub mod parsed {
                 .ok()
                 .and_then(|s| s.to_owned());
 
-            // Font identity hash — used by `PartialEq` for ParsedFont.
-            //
-            // Previously we did `font_bytes.hash(&mut hasher)` over
-            // the full mmap. That touched every page of the file
-            // (a 40 MiB `.ttc` walked byte-for-byte) so the "lazy
-            // mmap" ended up *fully resident* the moment we built
-            // a `ParsedFont`. Cold RSS jumped ~40 MiB from this
-            // single line.
-            //
-            // The hash doesn't need to be cryptographic — it just
-            // has to disambiguate two `ParsedFont`s. `(len, first
-            // 4 KiB, last 4 KiB, font_index)` is plenty unique and
-            // only faults in the two header / trailer pages, which
-            // shaping is going to need anyway.
-            let mut hasher = DefaultHasher::new();
-            (font_bytes.len() as u64).hash(&mut hasher);
-            let head_len = font_bytes.len().min(4096);
-            font_bytes[..head_len].hash(&mut hasher);
-            let tail_start = font_bytes.len().saturating_sub(4096);
-            font_bytes[tail_start..].hash(&mut hasher);
-            font_index.hash(&mut hasher);
-            let hash = hasher.finish();
+            // The callers that hold the whole font in memory put the number of all its bytes here.
+            let hash = identity(font_bytes, font_index, Counts::Ends);
 
             let font = Self {
                 hash,
@@ -1862,6 +1883,7 @@ pub mod parsed {
             // `bytes.as_ref()` derefs FontBytes → &[u8] (mmap or owned
             // — same code path).
             let mut font = Self::from_bytes_internal(bytes.as_ref(), font_index, warnings, true)?;
+            font.hash = identity(bytes.as_ref(), font_index, Counts::of(&bytes));
             font.original_bytes = Some(bytes.clone());
             font.loca_glyf = LocaGlyfState::Deferred {
                 bytes,
@@ -5075,3 +5097,7 @@ pub mod parsed {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "font_identity_test.rs"]
+mod font_identity_test;

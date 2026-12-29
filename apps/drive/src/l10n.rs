@@ -89,6 +89,10 @@ fn own_error_text(e: &DriveError) -> Text {
         DriveError::NotFound { key } => {
             Phrase::new("azdrive-err-not-found").arg("name", azul_storage::key::last_segment(key))
         }
+        // the name is a good one, and what is behind it stays closed
+        DriveError::InvalidKey { key, reason } if *reason == azul_storage::links::LEADS_OUT => {
+            Phrase::new("azdrive-err-link-out").arg("name", azul_storage::key::last_segment(key))
+        }
         // The reason as a word of the resources: said in the window's language when shown (a
         // worker thread makes this too), azlin-storage's English for a reason they lack.
         DriveError::InvalidKey { key, reason } => Phrase::new("azdrive-err-invalid-name")

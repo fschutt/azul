@@ -598,7 +598,7 @@ impl TaskFiles {
             Against::Base(_) | Against::Unsure(_) => {
                 let typing = book.typing == Some(id.as_str());
                 let base = against.base().and_then(|b| read_task_where_it_says(b, &theirs.list, now));
-                merge_tasks(base.as_ref(), &before, &theirs, typing).0
+                merge_tasks(base.as_ref(), &before, &theirs, typing, now).0
             }
         };
         // Kept here now, or by the save that found the other version. When this device does not have the version

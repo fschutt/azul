@@ -100,6 +100,40 @@ pub struct Library {
     pub gone: Vec<Track>,
 }
 
+/// Whether the library file may be written over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryFile {
+    /// It is not read yet, the disk did not give it, or it is damaged and not kept beside yet: what it holds is nowhere else.
+    HoldsMore,
+    /// All that it holds is in the window or beside it, or there was none.
+    Ours,
+}
+
+/// What reading the library file gave.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    New,
+    Whole(Library),
+    /// It is there and is no library.
+    Damaged { bytes: Vec<u8>, why: String },
+    /// The disk did not give it.
+    NotRead(String),
+}
+
+impl Found {
+    #[must_use]
+    pub fn of(read: Result<Option<Vec<u8>>, String>) -> Self {
+        match read {
+            Ok(None) => Self::New,
+            Ok(Some(bytes)) => match Library::from_json(&String::from_utf8_lossy(&bytes)) {
+                Ok(library) => Self::Whole(library),
+                Err(why) => Self::Damaged { bytes, why },
+            },
+            Err(why) => Self::NotRead(why),
+        }
+    }
+}
+
 /// The most tracks remembered as gone.
 const MAX_GONE: usize = 50_000;
 

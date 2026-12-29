@@ -30,6 +30,7 @@ use std::{
 };
 
 use azlin_run_program::{Cap, End, Env, Output, Program, Ran, Run, Stop, Stream, Time, SYSTEM};
+use azul_storage::durable;
 
 use crate::{
     recorder_edl::{Edl, EdlSegment},
@@ -360,7 +361,7 @@ fn ffmpeg_stdout(ffmpeg: &Path, args: &[String], limit: Duration) -> Result<Vec<
     match ran.end {
         End::Code(0) => Ok(ran.out.bytes),
         End::OverTime(_) => Err(format!("{} did not answer within {:.1} s", ffmpeg.display(), limit.as_secs_f64())),
-        end => Err(format!("{} {end}: {}", ffmpeg.display(), last_lines(&ran.err.text(), 3))),
+        end => Err(format!("{} {end}{}", ffmpeg.display(), after_colon(&last_lines(&ran.err.text(), 3)))),
     }
 }
 
@@ -368,6 +369,15 @@ fn ffmpeg_stdout(ffmpeg: &Path, args: &[String], limit: Duration) -> Result<Vec<
 fn last_lines(said: &str, count: usize) -> String {
     let lines: Vec<&str> = said.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()).collect();
     lines[lines.len().saturating_sub(count)..].join(" | ")
+}
+
+/// What a program said, behind a colon; no colon where it said nothing.
+fn after_colon(said: &str) -> String {
+    if said.is_empty() {
+        String::new()
+    } else {
+        format!(": {said}")
+    }
 }
 
 /// `#rrggbb` as ffmpeg writes a colour.
@@ -686,7 +696,7 @@ impl std::fmt::Display for ExportError {
         match self {
             Self::Cancelled => f.write_str("the export was cancelled"),
             Self::Io(e) => write!(f, "the export could not run: {e}"),
-            Self::Failed { step, end, said } => write!(f, "ffmpeg failed at {step} ({end}): {said}"),
+            Self::Failed { step, end, said } => write!(f, "ffmpeg failed at {step} ({end}){}", after_colon(said)),
         }
     }
 }
@@ -747,11 +757,10 @@ pub fn run(plan: &Plan, ffmpeg: &Path, cancel: &AtomicBool, progress: &mut dyn F
     if let Some(dir) = plan.output.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    std::fs::write(&plan.concat_list.0, &plan.concat_list.1).map_err(io)?;
-    for (path, text) in &plan.extra_lists {
-        std::fs::write(path, text).map_err(io)?;
+    let lists = std::iter::once(&plan.concat_list).chain(&plan.extra_lists).chain(std::iter::once(&plan.metadata));
+    for (path, text) in lists {
+        durable::replace(path, text.as_bytes(), durable::Mode::Private).map_err(io)?;
     }
-    std::fs::write(&plan.metadata.0, &plan.metadata.1).map_err(io)?;
     let steps = plan.commands.len();
     // The share of the whole each command is: by the video it makes, the join as much as the last cut.
     let weight_total: u64 = plan.commands.iter().map(|c| c.us.max(1)).sum();

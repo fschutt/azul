@@ -389,9 +389,13 @@ fn failure(reply: &HttpReply, key: Option<&str>) -> DriveError {
 pub const MAX_CLOCK_SKEW_SECS: u64 = 15 * 60;
 
 /// The body of a ListObjectsV2 answer as a page, as [`Drive::list`] reads it (for a listing
-/// sent with [`S3Drive::send_raw`]).
-pub fn parse_listing(xml: &str) -> Result<ListPage, DriveError> {
-    xml::parse_list(xml)
+/// sent with [`S3Drive::send_raw`]); `prefix` is the one that was asked for.
+///
+/// # Errors
+///
+/// [`DriveError::Protocol`]: the text is no such answer, or it names something outside `prefix`.
+pub fn parse_listing(xml: &str, prefix: &str) -> Result<ListPage, DriveError> {
+    xml::parse_list(xml, prefix)
 }
 
 /// Whether a request may be sent again after its first try got no answer, or an answer that
@@ -1536,7 +1540,7 @@ impl Drive for S3Drive {
         }
         let text = std::str::from_utf8(&reply.body)
             .map_err(|_| DriveError::Protocol(String::from("the listing is not UTF-8")))?;
-        xml::parse_list(text)
+        xml::parse_list(text, &request.prefix)
     }
 
     fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {

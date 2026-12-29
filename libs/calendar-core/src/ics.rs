@@ -18,25 +18,31 @@
 //! - What could not be kept as it was is said in [`IcsCalendar::notes`]: an unsupported repeat
 //!   rule (its first date is kept), an unknown time zone (the time is kept as written), an event
 //!   with times that runs past midnight (it ends at 23:59).
+//! - A file is text of anybody: it is read up to the numbers of [`CalendarLimits`], and what is over
+//!   one is said there too.
 //!
 //! Writing is the same subset, with times "floating" (AzCalendar's events are wall-clock times),
 //! every line folded at 75 octets and ended with CRLF.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 // The content lines (folding, escaping, parameters) are the format vCard has too:
 // azul_pim::content_line.
 pub use azul_pim::content_line::{
     escape_text, fold, parse_line, unescape_text, unfold, ContentLine,
 };
-use azul_pim::mail_address::{is_email, parse_mailbox};
+use azul_pim::{
+    dates::{days_after, in_the_calendar},
+    mail_address::{is_email, parse_mailbox},
+};
 use azul_storage::file_name::FileName;
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike};
 
 use crate::{
     event::{Event, EventError, Meeting},
+    limits::{CalendarLimits, Limit},
     meet_rooms::{self, RoomKey},
-    rrule::Rule,
+    rrule::{Freq, Rule},
 };
 
 /// What an imported event without a `SUMMARY` is called (as a draft without a title is).
@@ -59,6 +65,7 @@ fn parse_date_time(text: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(text, "%Y%m%dT%H%M%S")
         .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y%m%dT%H%M"))
         .ok()
+        .filter(|at| in_the_calendar(at.date()).is_some())
 }
 
 /// One DATE or DATE-TIME value of a line with `params`.
@@ -67,6 +74,7 @@ fn parse_time_value(value: &str, value_date: bool, tzid: Option<&str>) -> Option
     if value_date || (value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit())) {
         return NaiveDate::parse_from_str(value.get(..8)?, "%Y%m%d")
             .ok()
+            .and_then(in_the_calendar)
             .map(IcsTime::Date);
     }
     if let Some(utc) = value.strip_suffix('Z').or_else(|| value.strip_suffix('z')) {
@@ -112,16 +120,25 @@ fn parse_offset(text: &str) -> Option<i32> {
     Some(sign * (hours * 3600 + minutes * 60 + seconds))
 }
 
+/// Why a text is no length of time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LengthError {
+    /// It is not written as iCalendar writes one.
+    NotALength,
+    /// It is one, and longer than time is reckoned: `P9999999999999W`.
+    TooLong,
+}
+
 /// A duration as iCalendar writes it (`PT15M`, `-P1D`, `P1W`, `-PT1H30M`), in seconds.
-#[must_use]
-pub fn parse_duration(text: &str) -> Option<i64> {
+pub fn parse_duration(text: &str) -> Result<i64, LengthError> {
+    use LengthError::{NotALength, TooLong};
     let text = text.trim();
-    let (sign, rest) = match text.as_bytes().first()? {
-        b'-' => (-1, &text[1..]),
-        b'+' => (1, &text[1..]),
+    let (sign, rest) = match text.as_bytes().first() {
+        Some(b'-') => (-1, &text[1..]),
+        Some(b'+') => (1, &text[1..]),
         _ => (1, text),
     };
-    let rest = rest.strip_prefix('P').or_else(|| rest.strip_prefix('p'))?;
+    let rest = rest.strip_prefix(['P', 'p']).ok_or(NotALength)?;
     let mut total: i64 = 0;
     let mut number = String::new();
     let mut in_time = false;
@@ -131,21 +148,33 @@ pub fn parse_duration(text: &str) -> Option<i64> {
             'T' => in_time = true,
             d if d.is_ascii_digit() => number.push(d),
             unit => {
-                let n: i64 = number.parse().ok()?;
-                number.clear();
-                any = true;
-                total += n * match (unit, in_time) {
+                let seconds: i64 = match (unit, in_time) {
                     ('W', false) => 7 * 86_400,
                     ('D', false) => 86_400,
                     ('H', true) => 3_600,
                     ('M', true) => 60,
                     ('S', true) => 1,
-                    _ => return None,
+                    _ => return Err(NotALength),
                 };
+                if number.is_empty() {
+                    return Err(NotALength);
+                }
+                // only digits: what is no number of 64 bits is too large for one
+                let n: i64 = number.parse().map_err(|_| TooLong)?;
+                number.clear();
+                any = true;
+                total = n
+                    .checked_mul(seconds)
+                    .and_then(|part| total.checked_add(part))
+                    .ok_or(TooLong)?;
             }
         }
     }
-    (any && number.is_empty()).then_some(sign * total)
+    if any && number.is_empty() {
+        Ok(sign * total)
+    } else {
+        Err(NotALength)
+    }
 }
 
 /// One observance of a `VTIMEZONE` (`STANDARD` or `DAYLIGHT`).
@@ -159,56 +188,51 @@ struct Observance {
     rdates: Vec<NaiveDateTime>,
 }
 
+/// The most dates that the rule of one part of a zone makes in a year. The rules of real zones make one.
+const ONSETS_A_YEAR: usize = 4;
+
+/// The onsets of one part of a zone.
+enum Onsets {
+    Found(Vec<NaiveDateTime>),
+    /// The rule is none that a clock is changed by: every day, or many times a year.
+    TooMany,
+}
+
 impl Observance {
-    /// The latest onset at or before the local time `at`.
-    fn last_onset(&self, at: NaiveDateTime) -> Option<NaiveDateTime> {
-        if self.start > at {
-            return None;
-        }
-        let time = self.start.time();
-        let mut best = Some(self.start);
+    /// All its onsets up to the year 2200; after that the clock is not changed any more.
+    fn onsets(&self) -> Onsets {
+        let mut onsets = vec![self.start];
+        onsets.extend(&self.rdates);
         if let Some(rule) = &self.rule {
-            if let Some(day) = rule
-                .dates(self.start.date(), &[], self.start.date(), at.date())
-                .into_iter()
-                .map(|d| d.and_time(time))
-                .filter(|onset| *onset <= at)
-                .last()
-            {
-                best = best.max(Some(day));
+            let first = self.start.date();
+            let a_year = days_after(first, 366).unwrap_or(first);
+            if rule.freq != Freq::Yearly || rule.dates(first, &[], first, a_year).len() > ONSETS_A_YEAR {
+                return Onsets::TooMany;
             }
+            let last = NaiveDate::from_ymd_opt(2200, 1, 1).map_or(first, |last| last.max(first));
+            let time = self.start.time();
+            onsets.extend(rule.dates(first, &[], first, last).into_iter().map(|day| day.and_time(time)));
         }
-        for rdate in &self.rdates {
-            if *rdate <= at {
-                best = best.max(Some(*rdate));
-            }
-        }
-        best
+        Onsets::Found(onsets)
     }
 }
 
 /// A `VTIMEZONE`'s rules: which UTC offset is in force at a local time.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneRules {
-    observances: Vec<Observance>,
+    /// The offset (seconds east) before the first change.
+    before: i32,
+    /// When the clock is changed, in order, and the offset from then on. Made once: a file asks for every time that it holds.
+    changes: Vec<(NaiveDateTime, i32)>,
 }
 
 impl ZoneRules {
-    /// The UTC offset (seconds east) in force at the local time `at`: the observance with the
-    /// latest onset at or before it; before every onset, the earliest one's offset before it.
-    fn offset_at(&self, at: NaiveDateTime) -> Option<i32> {
-        let latest = self
-            .observances
-            .iter()
-            .filter_map(|o| o.last_onset(at).map(|onset| (onset, o.offset_to)))
-            .max_by_key(|(onset, _)| *onset);
-        match latest {
-            Some((_, offset)) => Some(offset),
-            None => self
-                .observances
-                .iter()
-                .min_by_key(|o| o.start)
-                .map(|o| o.offset_from),
+    /// The UTC offset (seconds east) in force at the local time `at`: that of the latest change at or before it.
+    fn offset_at(&self, at: NaiveDateTime) -> i32 {
+        let passed = self.changes.partition_point(|(onset, _)| *onset <= at);
+        match passed.checked_sub(1).and_then(|last| self.changes.get(last)) {
+            Some((_, offset)) => *offset,
+            None => self.before,
         }
     }
 }
@@ -284,6 +308,66 @@ pub enum ImportNote {
     Cancelled(String),
     /// This many items that are no events (tasks, journal entries) are left out.
     NotEvents(usize),
+    /// The event (its title) has more than an event may have. [`Limit::Days`]: it is left out. [`Limit::Repeat`]: only its first date
+    /// is imported. Any other: a text is cut, the attendees after the last one that counts are left out, or the reminder is.
+    OverLimit { title: String, limit: Limit },
+}
+
+/// What is said and counted while a file is read.
+struct Reading<'a> {
+    limits: &'a CalendarLimits,
+    notes: Vec<ImportNote>,
+    /// The zones without rules that a note names already.
+    zones_said: HashSet<String>,
+    /// What the rules so far cost ([`Rule::work`]).
+    repeat_work: u64,
+}
+
+impl Reading<'_> {
+    fn over(&mut self, title: &str, limit: Limit) {
+        self.notes.push(ImportNote::OverLimit {
+            title: title.to_string(),
+            limit,
+        });
+    }
+
+    fn zone(&mut self, without_rules: Option<String>) {
+        if let Some(tzid) = without_rules {
+            if self.zones_said.insert(tzid.clone()) {
+                self.notes.push(ImportNote::ZoneWithoutRules(tzid));
+            }
+        }
+    }
+
+    /// `rule` when the file may still have it. Once its rules have cost what they may, no other one is even tried.
+    fn repeat(&mut self, rule: Rule, first: NaiveDate, days: i64) -> Result<Rule, Limit> {
+        if self.repeat_work >= self.limits.file_repeat_work {
+            return Err(Limit::Repeat);
+        }
+        let work = rule.work(first, days);
+        self.repeat_work = self.repeat_work.saturating_add(work);
+        if work > self.limits.repeat_work {
+            return Err(Limit::Repeat);
+        }
+        Ok(rule)
+    }
+}
+
+/// A text of the file, unescaped.
+enum TextRead {
+    Whole(String),
+    /// Its first characters: it has more than it may have.
+    Cut(String),
+}
+
+/// The text of `line` without the blanks at its end, up to `most` characters.
+fn text_within(line: Option<&ContentLine>, most: usize) -> TextRead {
+    let text = line.map(|l| unescape_text(&l.value)).unwrap_or_default();
+    let text = text.trim_end();
+    match text.char_indices().nth(most) {
+        None => TextRead::Whole(text.to_string()),
+        Some((end, _)) => TextRead::Cut(text[..end].to_string()),
+    }
 }
 
 /// The deepest nesting that is kept: an alarm in an event in a calendar is three. The components are a tree that is walked (and freed) by
@@ -350,38 +434,65 @@ fn components(lines: &[String]) -> Vec<Component> {
     stack.pop().map(|root| root.children).unwrap_or_default()
 }
 
-/// A `VTIMEZONE`'s rules.
-fn zone_rules(zone: &Component) -> ZoneRules {
-    let observances = zone
-        .children
-        .iter()
-        .filter(|c| c.name == "STANDARD" || c.name == "DAYLIGHT")
-        .filter_map(|c| {
-            let start = match parse_times(c.first("DTSTART")?).into_iter().next()? {
+/// One `STANDARD` or `DAYLIGHT` part; `None` when one of its lines is missing or is not read.
+fn observance(part: &Component, limits: &CalendarLimits) -> Option<Observance> {
+    let start = match parse_times(part.first("DTSTART")?).into_iter().next()? {
+        IcsTime::Floating(t) | IcsTime::Utc(t) | IcsTime::Zoned(t, _) => t,
+        IcsTime::Date(d) => d.and_time(NaiveTime::MIN),
+    };
+    Some(Observance {
+        start,
+        offset_from: parse_offset(&part.first("TZOFFSETFROM")?.value)?,
+        offset_to: parse_offset(&part.first("TZOFFSETTO")?.value)?,
+        rule: part.first("RRULE").and_then(|l| Rule::parse(&l.value).ok()),
+        rdates: part
+            .all("RDATE")
+            .flat_map(parse_times)
+            .map(|t| match t {
                 IcsTime::Floating(t) | IcsTime::Utc(t) | IcsTime::Zoned(t, _) => t,
                 IcsTime::Date(d) => d.and_time(NaiveTime::MIN),
-            };
-            let offset_from = parse_offset(&c.first("TZOFFSETFROM")?.value)?;
-            let offset_to = parse_offset(&c.first("TZOFFSETTO")?.value)?;
-            let rule = c.first("RRULE").and_then(|l| Rule::parse(&l.value).ok());
-            let rdates = c
-                .all("RDATE")
-                .flat_map(parse_times)
-                .filter_map(|t| match t {
-                    IcsTime::Floating(t) | IcsTime::Utc(t) | IcsTime::Zoned(t, _) => Some(t),
-                    IcsTime::Date(d) => Some(d.and_time(NaiveTime::MIN)),
-                })
-                .collect();
-            Some(Observance {
-                start,
-                offset_from,
-                offset_to,
-                rule,
-                rdates,
             })
-        })
-        .collect();
-    ZoneRules { observances }
+            // one more than there may be, which the zone then is refused for
+            .take(limits.zone_changes + 1)
+            .collect(),
+    })
+}
+
+/// What a `VTIMEZONE` says.
+enum ZoneRead {
+    Rules(ZoneRules),
+    /// No part of it can be read, or it is over a limit: its times are kept as they are written, as those of an unknown zone.
+    Unusable,
+}
+
+/// A `VTIMEZONE`'s rules. `parts` counts the parts of all the zones of the file.
+fn zone_rules(zone: &Component, limits: &CalendarLimits, parts: &mut usize) -> ZoneRead {
+    let mut first: Option<(NaiveDateTime, i32)> = None;
+    let mut changes: Vec<(NaiveDateTime, i32)> = Vec::new();
+    for part in zone.children.iter().filter(|c| c.name == "STANDARD" || c.name == "DAYLIGHT") {
+        *parts += 1;
+        if *parts > limits.zone_parts {
+            return ZoneRead::Unusable;
+        }
+        let Some(observance) = observance(part, limits) else {
+            continue;
+        };
+        if first.is_none_or(|(start, _)| observance.start < start) {
+            first = Some((observance.start, observance.offset_from));
+        }
+        match observance.onsets() {
+            Onsets::Found(onsets) => changes.extend(onsets.into_iter().map(|onset| (onset, observance.offset_to))),
+            Onsets::TooMany => return ZoneRead::Unusable,
+        }
+        if changes.len() > limits.zone_changes {
+            return ZoneRead::Unusable;
+        }
+    }
+    let Some((_, before)) = first else {
+        return ZoneRead::Unusable;
+    };
+    changes.sort_by_key(|(onset, _)| *onset);
+    ZoneRead::Rules(ZoneRules { before, changes })
 }
 
 /// The zones every reader knows without a `VTIMEZONE`.
@@ -421,7 +532,7 @@ impl<Tz: TimeZone> Clock<'_, Tz> {
                 if is_utc_name(tzid) {
                     return (Read::At(self.local_of_utc(*t)), None);
                 }
-                match self.zones.get(tzid).and_then(|z| z.offset_at(*t)) {
+                match self.zones.get(tzid).map(|zone| zone.offset_at(*t)) {
                     Some(offset) => (
                         Read::At(self.local_of_utc(*t - Duration::seconds(i64::from(offset)))),
                         None,
@@ -465,8 +576,17 @@ fn meeting_of(event: &Component) -> Option<Meeting> {
     })
 }
 
-/// The reminder of the event's first alarm that is relative to its start, in minutes before.
-fn reminder_of(event: &Component) -> Option<u32> {
+/// The first alarm of an event that is relative to its start.
+enum Alarm {
+    None,
+    /// This many minutes before.
+    Before(u32),
+    /// Longer before the start than a reminder may be.
+    TooEarly,
+}
+
+/// The reminder of the event's first alarm that is relative to its start.
+fn reminder_of(event: &Component, limits: &CalendarLimits) -> Alarm {
     event
         .children
         .iter()
@@ -482,9 +602,17 @@ fn reminder_of(event: &Component) -> Option<u32> {
             {
                 return None;
             }
-            let seconds = parse_duration(&trigger.value)?;
-            (seconds <= 0).then(|| u32::try_from(-seconds / 60).unwrap_or(u32::MAX))
+            match parse_duration(&trigger.value) {
+                Ok(seconds) if seconds > 0 => None,
+                Ok(seconds) => match u32::try_from(-(seconds / 60)) {
+                    Ok(minutes) if minutes <= limits.reminder_minutes => Some(Alarm::Before(minutes)),
+                    _ => Some(Alarm::TooEarly),
+                },
+                Err(LengthError::TooLong) => Some(Alarm::TooEarly),
+                Err(LengthError::NotALength) => None,
+            }
         })
+        .unwrap_or(Alarm::None)
 }
 
 /// The day of a RECURRENCE-ID / EXDATE time in the reader's zone.
@@ -495,66 +623,75 @@ fn day_of(read: Read) -> NaiveDate {
     }
 }
 
-/// One VEVENT, or why it is left out; notes go to `notes`.
+/// One VEVENT; `None` when it is left out, which a note of `reading` says.
 fn imported<Tz: TimeZone>(
     event: &Component,
     clock: &Clock<'_, Tz>,
-    notes: &mut Vec<ImportNote>,
+    reading: &mut Reading<'_>,
 ) -> Option<(Imported, Option<NaiveDate>, bool)> {
-    let title = event
-        .first("SUMMARY")
-        .map(|l| unescape_text(&l.value).trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| String::from(NO_TITLE));
-    let note_zone = |tzid: Option<String>, notes: &mut Vec<ImportNote>| {
-        if let Some(tzid) = tzid {
-            let note = ImportNote::ZoneWithoutRules(tzid);
-            if !notes.contains(&note) {
-                notes.push(note);
-            }
+    let limits = reading.limits;
+    let title = match text_within(event.first("SUMMARY"), limits.title_chars) {
+        TextRead::Whole(title) if title.is_empty() => String::from(NO_TITLE),
+        TextRead::Whole(title) => title,
+        TextRead::Cut(title) => {
+            reading.over(&title, Limit::Title);
+            title
         }
     };
     let Some(start) = event
         .first("DTSTART")
         .and_then(|l| parse_times(l).into_iter().next())
     else {
-        notes.push(ImportNote::NoStart(title));
+        reading.notes.push(ImportNote::NoStart(title));
         return None;
     };
     let (start, zone) = clock.read(&start);
-    note_zone(zone, notes);
+    reading.zone(zone);
     let end = event
         .first("DTEND")
         .and_then(|l| parse_times(l).into_iter().next())
         .map(|t| {
             let (read, zone) = clock.read(&t);
-            note_zone(zone, notes);
+            reading.zone(zone);
             read
         });
-    let duration = event
-        .first("DURATION")
-        .and_then(|l| parse_duration(&l.value));
+    let duration = match event.first("DURATION").map(|l| parse_duration(&l.value)) {
+        Some(Ok(seconds)) => Some(seconds),
+        None | Some(Err(LengthError::NotALength)) => None,
+        Some(Err(LengthError::TooLong)) => {
+            reading.over(&title, Limit::Days);
+            return None;
+        }
+    };
     let (date, start_time, end_time, all_day, last_day) = match start {
         Read::Day(first) => {
-            let after = match end {
-                Some(Read::Day(d)) => d,
-                Some(Read::At(t)) => t.date() + Duration::days(1),
-                None => first + Duration::days(duration.map_or(1, |s| (s / 86_400).max(1))),
+            let last = match end {
+                Some(Read::Day(after)) => after.pred_opt(),
+                Some(Read::At(t)) => Some(t.date()),
+                None => days_after(first, duration.map_or(0, |s| (s / 86_400 - 1).max(0))),
             };
-            let last = (after - Duration::days(1)).max(first);
+            let last = last.map(|last| last.max(first));
+            let Some(last) = last.filter(|last| (*last - first).num_days() <= limits.days) else {
+                reading.over(&title, Limit::Days);
+                return None;
+            };
             (first, NaiveTime::MIN, last_minute(), true, last)
         }
         Read::At(at) => {
             let end_at = match end {
-                Some(Read::At(t)) => t,
-                Some(Read::Day(d)) => d.and_time(NaiveTime::MIN),
-                None => at + Duration::seconds(duration.unwrap_or(3_600)),
+                Some(Read::At(t)) => Some(t),
+                Some(Read::Day(d)) => Some(d.and_time(NaiveTime::MIN)),
+                None => Duration::try_seconds(duration.unwrap_or(3_600)).and_then(|d| at.checked_add_signed(d)),
+            };
+            let Some(end_at) = end_at else {
+                reading.over(&title, Limit::Days);
+                return None;
             };
             let start_time = NaiveTime::from_hms_opt(at.hour(), at.minute(), 0)
                 .unwrap_or(NaiveTime::MIN)
                 .min(NaiveTime::from_hms_opt(23, 58, 0).unwrap_or(NaiveTime::MIN));
             let mut end_time = if end_at.date() > at.date() {
-                notes.push(ImportNote::PastMidnight(title.clone()));
+                reading.notes.push(ImportNote::PastMidnight(title.clone()));
                 last_minute()
             } else {
                 NaiveTime::from_hms_opt(end_at.hour(), end_at.minute(), 0).unwrap_or(last_minute())
@@ -568,11 +705,31 @@ fn imported<Tz: TimeZone>(
             (at.date(), start_time, end_time, false, at.date())
         }
     };
+    let mut except: BTreeSet<NaiveDate> = BTreeSet::new();
+    for time in event.all("EXDATE").flat_map(parse_times) {
+        let (read, zone) = clock.read(&time);
+        reading.zone(zone);
+        except.insert(day_of(read));
+        if except.len() > limits.exceptions {
+            break;
+        }
+    }
     let repeat = match event.first("RRULE") {
+        // with some of its exceptions left out, the event would be shown on days it is not on
+        Some(_) if except.len() > limits.exceptions => {
+            reading.over(&title, Limit::Repeat);
+            None
+        }
         Some(line) => match Rule::parse(&line.value) {
-            Ok(rule) => Some(rule),
+            Ok(rule) => match reading.repeat(rule, date, (last_day - date).num_days()) {
+                Ok(rule) => Some(rule),
+                Err(limit) => {
+                    reading.over(&title, limit);
+                    None
+                }
+            },
             Err(e) => {
-                notes.push(ImportNote::FirstDateOnly {
+                reading.notes.push(ImportNote::FirstDateOnly {
                     title: title.clone(),
                     why: e.to_string(),
                 });
@@ -581,30 +738,45 @@ fn imported<Tz: TimeZone>(
         },
         None => None,
     };
-    let mut except: Vec<NaiveDate> = event
-        .all("EXDATE")
-        .flat_map(parse_times)
-        .map(|t| {
-            let (read, zone) = clock.read(&t);
-            note_zone(zone, notes);
-            day_of(read)
-        })
-        .collect();
-    except.sort();
-    except.dedup();
-    let attendees = event
-        .all("ATTENDEE")
-        .filter_map(|l| {
-            // `mailto:ana@example.com`: the address after its scheme.
-            let address = parse_mailbox(&l.value).address;
-            is_email(&address).then_some(address)
-        })
-        .fold(Vec::<String>::new(), |mut all, a| {
-            if !all.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
-                all.push(a);
-            }
-            all
-        });
+    if repeat.is_none() {
+        except.clear();
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut attendees: Vec<String> = Vec::new();
+    for line in event.all("ATTENDEE") {
+        // `mailto:ana@example.com`: the address after its scheme.
+        let address = parse_mailbox(&line.value).address;
+        if !is_email(&address) || !seen.insert(address.to_ascii_lowercase()) {
+            continue;
+        }
+        if attendees.len() == limits.guests {
+            reading.over(&title, Limit::Guests);
+            break;
+        }
+        attendees.push(address);
+    }
+    let location = match text_within(event.first("LOCATION"), limits.location_chars) {
+        TextRead::Whole(location) => location,
+        TextRead::Cut(location) => {
+            reading.over(&title, Limit::Location);
+            location
+        }
+    };
+    let notes = match text_within(event.first("DESCRIPTION"), limits.notes_chars) {
+        TextRead::Whole(notes) => notes,
+        TextRead::Cut(notes) => {
+            reading.over(&title, Limit::Notes);
+            notes
+        }
+    };
+    let reminder = match reminder_of(event, limits) {
+        Alarm::None => None,
+        Alarm::Before(minutes) => Some(minutes),
+        Alarm::TooEarly => {
+            reading.over(&title, Limit::Reminder);
+            None
+        }
+    };
     let recurrence = event
         .first("RECURRENCE-ID")
         .and_then(|l| parse_times(l).into_iter().next())
@@ -618,31 +790,30 @@ fn imported<Tz: TimeZone>(
             .map(|l| unescape_text(l.value.trim()))
             .unwrap_or_default(),
         title,
-        location: event
-            .first("LOCATION")
-            .map(|l| unescape_text(&l.value).trim().to_string())
-            .unwrap_or_default(),
-        notes: event
-            .first("DESCRIPTION")
-            .map(|l| unescape_text(&l.value).trim_end().to_string())
-            .unwrap_or_default(),
+        location,
+        notes,
         date,
         start: start_time,
         end: end_time,
         all_day,
         last_day,
         repeat,
-        except,
+        except: except.into_iter().collect(),
         attendees,
-        reminder: reminder_of(event),
+        reminder,
         meeting: meeting_of(event),
     };
     Some((event, recurrence, cancelled))
 }
 
 /// Reads an .ics file's events, their times in `zone` (the reader's: `chrono::Local` in the
-/// app). `Err` when the text is no iCalendar file.
+/// app), up to [`CalendarLimits::standard`]. `Err` when the text is no iCalendar file.
 pub fn parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<IcsCalendar, String> {
+    parse_within(text, zone, &CalendarLimits::standard())
+}
+
+/// [`parse`] with other numbers.
+pub fn parse_within<Tz: TimeZone>(text: &str, zone: &Tz, limits: &CalendarLimits) -> Result<IcsCalendar, String> {
     let lines = unfold(text.strip_prefix('\u{feff}').unwrap_or(text));
     let roots = components(&lines);
     let calendars: Vec<&Component> = roots.iter().filter(|c| c.name == "VCALENDAR").collect();
@@ -653,17 +824,20 @@ pub fn parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<IcsCalendar, String>
     }
     let mut out = IcsCalendar::default();
     let mut zones: BTreeMap<String, ZoneRules> = BTreeMap::new();
+    let mut zone_parts = 0usize;
     for cal in &calendars {
         for zone in cal.children.iter().filter(|c| c.name == "VTIMEZONE") {
-            if let Some(tzid) = zone.first("TZID") {
-                zones.insert(tzid.value.trim().to_string(), zone_rules(zone));
+            let Some(tzid) = zone.first("TZID") else {
+                continue;
+            };
+            if let ZoneRead::Rules(rules) = zone_rules(zone, limits, &mut zone_parts) {
+                zones.insert(tzid.value.trim().to_string(), rules);
             }
         }
         if out.name.is_none() {
-            out.name = cal
-                .first("X-WR-CALNAME")
-                .map(|l| unescape_text(&l.value).trim().to_string())
-                .filter(|n| !n.is_empty());
+            // the name of a calendar here, not an event of the file: a cut one is as good
+            let (TextRead::Whole(name) | TextRead::Cut(name)) = text_within(cal.first("X-WR-CALNAME"), limits.title_chars);
+            out.name = Some(name).filter(|name| !name.is_empty());
         }
     }
     let clock = Clock {
@@ -673,18 +847,24 @@ pub fn parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<IcsCalendar, String>
     let mut masters: Vec<Imported> = Vec::new();
     let mut overrides: Vec<(Imported, NaiveDate, bool)> = Vec::new();
     let mut other = 0usize;
+    let mut reading = Reading {
+        limits,
+        notes: Vec::new(),
+        zones_said: HashSet::new(),
+        repeat_work: 0,
+    };
     for cal in &calendars {
         for child in &cal.children {
             match child.name.as_str() {
                 "VEVENT" => {
                     let Some((event, recurrence, cancelled)) =
-                        imported(child, &clock, &mut out.notes)
+                        imported(child, &clock, &mut reading)
                     else {
                         continue;
                     };
                     match recurrence {
                         Some(day) => overrides.push((event, day, cancelled)),
-                        None if cancelled => out.notes.push(ImportNote::Cancelled(event.title)),
+                        None if cancelled => reading.notes.push(ImportNote::Cancelled(event.title)),
                         None => masters.push(event),
                     }
                 }
@@ -700,12 +880,11 @@ pub fn parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<IcsCalendar, String>
             series.entry(master.uid.clone()).or_insert(n);
         }
     }
+    // the days of each series that moved or were cancelled
+    let mut away: BTreeMap<usize, BTreeSet<NaiveDate>> = BTreeMap::new();
     for (mut moved, day, cancelled) in overrides {
-        if let Some(master) = series.get(&moved.uid).and_then(|n| masters.get_mut(*n)) {
-            if !master.except.contains(&day) {
-                master.except.push(day);
-                master.except.sort();
-            }
+        if let Some(n) = series.get(&moved.uid) {
+            away.entry(*n).or_default().insert(day);
         }
         if !cancelled {
             moved.uid = format!("{}#{}", moved.uid, day.format("%Y%m%d"));
@@ -714,6 +893,19 @@ pub fn parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<IcsCalendar, String>
             masters.push(moved);
         }
     }
+    for (n, mut days) in away {
+        let Some(master) = masters.get_mut(n) else {
+            continue;
+        };
+        days.extend(master.except.drain(..));
+        if days.len() > limits.exceptions {
+            reading.over(&master.title, Limit::Repeat);
+            master.repeat = None;
+        } else {
+            master.except = days.into_iter().collect();
+        }
+    }
+    out.notes = reading.notes;
     if other > 0 {
         out.notes.push(ImportNote::NotEvents(other));
     }
@@ -827,7 +1019,6 @@ pub fn file_name_for(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rrule::Freq;
     use chrono::FixedOffset;
 
     const ID: &str = "0b0f6f2e-5b8e-4c43-9a57-3f1f0d6f4b1a";
@@ -874,14 +1065,17 @@ mod tests {
 
     #[test]
     fn durations_read_weeks_days_hours_minutes_and_seconds() {
-        assert_eq!(parse_duration("-PT15M"), Some(-900));
-        assert_eq!(parse_duration("PT1H30M"), Some(5400));
-        assert_eq!(parse_duration("-P1D"), Some(-86_400));
-        assert_eq!(parse_duration("P1W"), Some(604_800));
-        assert_eq!(parse_duration("PT0S"), Some(0));
-        assert_eq!(parse_duration("P"), None);
-        assert_eq!(parse_duration("PT5"), None);
-        assert_eq!(parse_duration("15M"), None);
+        assert_eq!(parse_duration("-PT15M"), Ok(-900));
+        assert_eq!(parse_duration("PT1H30M"), Ok(5400));
+        assert_eq!(parse_duration("-P1D"), Ok(-86_400));
+        assert_eq!(parse_duration("P1W"), Ok(604_800));
+        assert_eq!(parse_duration("PT0S"), Ok(0));
+        assert_eq!(parse_duration("P"), Err(LengthError::NotALength));
+        assert_eq!(parse_duration("PT5"), Err(LengthError::NotALength));
+        assert_eq!(parse_duration("15M"), Err(LengthError::NotALength));
+        assert_eq!(parse_duration("P9999999999999W"), Ok(9_999_999_999_999 * 604_800));
+        assert_eq!(parse_duration("P99999999999999999999W"), Err(LengthError::TooLong));
+        assert_eq!(parse_duration("P9000000000000000W"), Err(LengthError::TooLong));
     }
 
     #[test]

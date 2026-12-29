@@ -184,6 +184,7 @@ const BILL: &str = "Message-ID: <1@firm.example>\r\nFrom: Dora <dora@firm.exampl
 /// A mail without a warning looks honest. One whose bank account nobody compared says so, with the reason.
 #[test]
 fn a_bank_account_that_was_not_compared_is_said_at_the_mail() {
+    let _words = crate::l10n::in_english();
     let dir = crate::testutil::TempDir::new("fraud-unchecked");
     let mut s = opened(&dir, &[BILL]);
     let account = "me@musterbau.example";
@@ -232,10 +233,13 @@ fn a_mail_that_cannot_be_read_and_an_account_in_the_encrypted_part_are_said() {
     assert_eq!(said("inbox", Inside::Nothing, Some(&nobody)), [NotChecked::NoSender]);
     let long = Look { extent: html::Extent::Part, named: Default::default(), ..look };
     assert_eq!(said("inbox", Inside::Nothing, Some(&long)), [NotChecked::TextNotRead]);
+    let with_a_mail = Look { extent: html::Extent::Whole, attached: Attached::Mail, ..long };
+    assert_eq!(said("inbox", Inside::Nothing, Some(&with_a_mail)), [NotChecked::AttachedMail]);
 }
 
 #[test]
 fn an_account_beside_the_known_one_is_said_and_can_be_answered() {
+    let _words = crate::l10n::in_english();
     let dir = crate::testutil::TempDir::new("fraud-note");
     let mut s = opened(&dir, &[BILL]);
     let has_bar = |s: &MailApp| note_bar(s.open.as_ref().unwrap(), &RefAny::new(0_u8)).is_some();

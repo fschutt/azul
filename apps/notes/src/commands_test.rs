@@ -49,13 +49,19 @@ fn every_command_of_the_table_runs_something() {
     }
 }
 
+/// Whether `key` has words in English, in AzNotes's own list or in one of the kits it uses (the Share sheet has its own).
+fn has_words(key: &str) -> bool {
+    let starts = |words: &str| words.lines().any(|line| line.split_once('=').is_some_and(|(name, _)| name.trim_end() == key));
+    crate::l10n::sources().iter().any(|(language, words)| language == "en" && starts(words))
+}
+
 #[test]
 fn every_command_has_an_icon_a_title_and_one_action() {
     let mut seen: Vec<usize> = Vec::new();
     for command in &COMMANDS {
         assert!(!command.icon.is_empty(), "{} has no icon", command.name);
         let of_the_kit = Quick::of_command(command.action).is_some_and(|tool| tool.key() == command.title);
-        assert!(command.title.starts_with("aznotes-") || of_the_kit, "{} has no title key", command.name);
+        assert!(has_words(command.title) || of_the_kit, "{} has no title", command.name);
         assert!(!seen.contains(&command.action), "{} repeats an action", command.name);
         seen.push(command.action);
     }

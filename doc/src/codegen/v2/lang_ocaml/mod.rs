@@ -92,6 +92,7 @@ use super::{
     config::CodegenConfig,
     generator::CodeBuilder,
     ir::{CodegenIR, FunctionKind, TypeCategory},
+    library_search,
     managed_lang_helpers::is_refany_type,
     module_plan::ModulePlan,
 };
@@ -346,12 +347,11 @@ fn generate_loader(config: &CodegenConfig) -> String {
     builder.line("(* Force the dynamic loader to bring in libazul up-front so all `foreign`");
     builder.line("   lookups resolve from the same handle. RTLD_GLOBAL lets the");
     builder.line("   library's transitive dependencies (e.g. system OpenGL) link too.");
-    builder.line("   Try each platform-conventional filename in turn so the binding");
-    builder.line("   loads on Linux, macOS, and Windows without manual configuration.");
-    builder.line("   The first match wins; failures are silenced (logged via stderr).");
-    builder.line("   Users can override the search by setting AZ_DYLIB.");
+    builder.line("   The first file that loads wins, see [candidates].");
     builder.line("   Every FFI unit calls [ensure] at its top so the load happens before");
     builder.line("   its first `foreign` lookup, whatever the link order. *)");
+    library_search::ocaml_candidates(&mut builder);
+    builder.blank();
     builder.line("let loaded = ref false");
     builder.blank();
     builder.line("let ensure () =");
@@ -359,15 +359,6 @@ fn generate_loader(config: &CodegenConfig) -> String {
     builder.line("if not !loaded then begin");
     builder.indent();
     builder.line("loaded := true;");
-    builder.line("let candidates = match Sys.getenv_opt \"AZ_DYLIB\" with");
-    builder.indent();
-    builder.line("| Some p when String.length p > 0 -> [p]");
-    builder.line(
-        "| _ -> [\"libazul.dylib\"; \"libazul.so\"; \"azul.dll\"; \"./libazul.dylib\"; \
-         \"./libazul.so\"]",
-    );
-    builder.dedent();
-    builder.line("in");
     builder.line("let rec try_load = function");
     builder.indent();
     builder.line("| [] -> ()");
@@ -378,7 +369,7 @@ fn generate_loader(config: &CodegenConfig) -> String {
     builder.line(" with Dl.DL_error _ -> try_load rest)");
     builder.dedent();
     builder.dedent();
-    builder.line("in try_load candidates");
+    builder.line("in try_load (candidates ())");
     builder.dedent();
     builder.line("end");
     builder.dedent();

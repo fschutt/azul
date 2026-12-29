@@ -866,6 +866,30 @@ async fn raw_drive(ctl: &Ctl, id: &str, bucket: &str, status: &str, period_until
     .await;
 }
 
+/// The same row as the token server writes it: with the MAC of `master`, at version 1.
+async fn drive_of(
+    ctl: &Ctl,
+    master: &MasterKey,
+    id: &str,
+    bucket: &str,
+    status: &str,
+    period_until: i64,
+) {
+    raw_drive(ctl, id, bucket, status, period_until).await;
+    let rows = ctl
+        .client
+        .query(&format!("select * from drives where id = '{id}'"), vec![])
+        .await
+        .unwrap();
+    let fields = rowsig::DriveRow::of(&rows.first().unwrap()).unwrap().fields;
+    let mac = rowsig::row_mac(master, &rowsig::drive_msg(&fields, 1));
+    exec(
+        ctl,
+        &format!("update drives set version = 1, mac = '{mac}' where id = '{id}'"),
+    )
+    .await;
+}
+
 /// `d_x`'s row as the database holds it.
 async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     let rows = ctl
@@ -876,8 +900,8 @@ async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     rowsig::DriveRow::of(&rows.first().unwrap()).unwrap()
 }
 
-/// WO-1: `secrets anchor` (a signing run) MACs the drives' entitlement. The rows from before the
-/// MACs are adopted on the first run (version 1), and once every drive row carries a valid MAC the
+/// WO-1: `secrets anchor` (a signing run) checks the MACs of the drives' entitlement. A row
+/// without one is somebody else's and stays as it is; once every drive row carries a valid MAC the
 /// run sets the rollout's knob: from then on a drive row without one is refused by the token
 /// server. A run that finds a row a writer changed after it was MAC'd leaves it as it is - never
 /// MACs it again, which would make the forgery genuine - and does not set the knob.
@@ -887,7 +911,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
         bucket(&ctl).await;
         let m = master();
         let held = vec![m.clone()];
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
         raw_drive(&ctl, "d_y", "d-y", "read_only", 1).await;
         let required = || async {
             rowsig::drive_mac_required(&ctl.client, rowsig::DriveMacs::knob_only(&held))
@@ -895,11 +919,14 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
                 .unwrap()
         };
         assert!(!required().await, "not required before the run");
-        let out = ctl.sign_rows(&held, &m, true).await.unwrap();
-        assert_eq!(
-            out.token_rows.adopted, 2,
-            "both drive rows adopted: {out:?}"
-        );
+        // somebody wrote d_y without a MAC: no run vouches for it, and the knob waits
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
+        assert_eq!(out.token_rows.adopted, 0, "{out:?}");
+        assert!(!out.token_rows.drives_ready, "{out:?}");
+        assert!(!required().await, "one row still carries no MAC");
+        exec(&ctl, "delete from drives where id = 'd_y'").await;
+        drive_of(&ctl, &m, "d_y", "d-y", "read_only", 1).await;
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert!(out.token_rows.drives_ready, "{out:?}");
         assert!(
             required().await,
@@ -922,7 +949,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
             ),
         )
         .await;
-        let out = ctl.sign_rows(&held, &m, false).await.unwrap();
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert_eq!(
             (
                 out.token_rows.drives,
@@ -952,13 +979,10 @@ fn wo_1_a_rotation_macs_the_drive_rows_again() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let old = master();
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
-        ctl.sign_rows(std::slice::from_ref(&old), &old, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &old, "d_x", "d-x", "active", 9_000_000_000).await;
         let next = MasterKey::new(1, [4; 32]);
         let held = vec![next.clone(), old.clone()];
-        let out = ctl.sign_rows(&held, &next, false).await.unwrap();
+        let out = ctl.sign_rows(&held, &next).await.unwrap();
         assert_eq!(out.token_rows.drives, 1, "{out:?}");
         let row = drive_row(&ctl).await;
         assert_eq!(
@@ -979,10 +1003,7 @@ fn wo_1_the_operators_lift_keeps_the_unpaid_hold_when_the_drives_record_was_chan
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let m = master();
-        raw_drive(&ctl, "d_x", "d-x", "read_only", 1).await;
-        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &m, "d_x", "d-x", "read_only", 1).await;
         ctl.bucket_set("d-x", Some(true), None, None, None)
             .await
             .unwrap();
@@ -1048,10 +1069,7 @@ fn wo_1_the_archive_s_facts_are_refused_for_a_record_a_writer_changed() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let m = master();
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
-        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
         let facts = super::super::archive::facts(&ctl, "d_x").await.unwrap();
         assert_eq!(facts.status, "active", "the control");
         exec(
@@ -1271,8 +1289,9 @@ fn finish_never_deletes_on_the_block_the_row_names() {
 
 /// A stand-in S3 endpoint for a block: it records each request (method and path with its
 /// query) and answers a listing with `keys` (at most `max-keys` of them), a DeleteObjects with a
-/// `Deleted` entry per key it removed (or an `Error` per key, see [`Mock::refuse_deletes`]), or 500
-/// to every listing when `lists` is false and to everything else.
+/// `Deleted` entry per key it removed (or an `Error` per key, see [`Mock::refuse_deletes`]), an upload
+/// that is started, asked for and ended, or 500 to every listing when `lists` is false and to
+/// everything else.
 struct MockS3 {
     url: String,
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -1285,8 +1304,8 @@ type Hook = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 enum When {
     /// At the first request that is not a listing.
     FirstOther,
-    /// At the request with this number (the first is 1).
-    Request(usize),
+    /// At the first DeleteObjects.
+    FirstDelete,
 }
 
 /// How a stand-in block behaves beyond the plain one.
@@ -1295,6 +1314,8 @@ struct Mock {
     /// DeleteObjects answers an `<Error>` for each key and deletes none, as the node does under
     /// its delete rate limit and a recovery lockdown's delete pause.
     refuse_deletes: bool,
+    /// The bucket has moved away from here: a new upload is answered with the redirect.
+    moved_away: bool,
     /// Runs once, to its end, before the stand-in answers the request it is tied to; every other
     /// request waits for it (a lease taken over by another run between two requests of this one).
     hook: Option<(When, Hook)>,
@@ -1303,6 +1324,15 @@ struct Mock {
 impl MockS3 {
     async fn start(keys: &[&str], lists: bool) -> MockS3 {
         MockS3::start_with(keys, lists, Mock::default()).await
+    }
+
+    /// The block that a bucket with `keys` has moved away from.
+    async fn old_copy(keys: &[&str]) -> MockS3 {
+        let mock = Mock {
+            moved_away: true,
+            ..Mock::default()
+        };
+        MockS3::start_with(keys, true, mock).await
     }
 
     async fn start_with(keys: &[&str], lists: bool, mock: Mock) -> MockS3 {
@@ -1315,6 +1345,8 @@ impl MockS3 {
             keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
         ));
         let refuse = mock.refuse_deletes;
+        let moved_away = mock.moved_away;
+        let uploads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let hook = std::sync::Arc::new(tokio::sync::Mutex::new(mock.hook));
         let log = seen.clone();
         let shared_keys = keys.clone();
@@ -1324,6 +1356,7 @@ impl MockS3 {
                     return;
                 };
                 let (log, keys, hook) = (log.clone(), shared_keys.clone(), hook.clone());
+                let uploads = uploads.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -1367,11 +1400,13 @@ impl MockS3 {
                         seen.len()
                     };
                     let is_list = method == "GET" && path.contains("list-type=2");
+                    let is_delete = method == "POST" && path.contains("delete");
+                    let upload = path.split_once("uploadId=").map(|(_, id)| id.to_string());
                     {
                         let mut slot = hook.lock().await;
                         let due = match &*slot {
                             Some((When::FirstOther, _)) => !is_list,
-                            Some((When::Request(n), _)) => *n == ordinal,
+                            Some((When::FirstDelete, _)) => is_delete,
                             None => false,
                         };
                         if due {
@@ -1397,7 +1432,23 @@ impl MockS3 {
                         } else {
                             (500, "<Error><Code>InternalError</Code></Error>".to_string())
                         }
-                    } else if method == "POST" && path.contains("delete") {
+                    } else if method == "POST" && path.contains("uploads=") {
+                        if moved_away {
+                            let code = "<Error><Code>PermanentRedirect</Code></Error>";
+                            (301, code.to_string())
+                        } else {
+                            let id = format!("u{ordinal}");
+                            uploads.lock().unwrap().push(id.clone());
+                            (200, format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>"))
+                        }
+                    } else if let Some(id) = upload {
+                        let known = uploads.lock().unwrap().contains(&id);
+                        match (method, known) {
+                            ("GET", true) => (200, "<ListPartsResult/>".to_string()),
+                            ("DELETE", true) => (204, String::new()),
+                            _ => (404, "<Error><Code>NoSuchUpload</Code></Error>".to_string()),
+                        }
+                    } else if is_delete {
                         let asked: Vec<String> = xml_all(&body, "Key")
                             .into_iter()
                             .map(xml_unescape)
@@ -1444,6 +1495,31 @@ impl MockS3 {
     fn held(&self) -> Vec<String> {
         self.keys.lock().unwrap().clone()
     }
+
+    /// The requests for an object of the bucket, without those for an upload.
+    fn objects_asked(&self) -> usize {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("GET") && !r.contains("list-type=2"))
+            .filter(|r| !r.contains("uploadId="))
+            .count()
+    }
+}
+
+/// A block `name` whose address is the stand-in's, with one server that is alive.
+async fn block_with_a_server(
+    ctl: &Ctl,
+    name: &str,
+    s3: &MockS3,
+) -> super::super::signed::Signed<azlin_proto::control::Block> {
+    let block = ctl
+        .block_create(name, &s3.url, 2, 1, "local")
+        .await
+        .unwrap();
+    super::super::fleet::stop_tests::a_server(ctl, &block, &format!("{name}-n1"), &s3.url).await;
+    block.0
 }
 
 /// TESTREVIEW27 fleet.rs:3065 (the 7-day/--yes rule untested), REVIEW28 C1-16: `bucket move
@@ -1456,16 +1532,10 @@ impl MockS3 {
 fn c1_16_finish_keeps_the_old_copy_for_the_versions_retention_unless_yes() {
     with_db(|ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let row_block = MockS3::start(&[], true).await;
-        let old_block = MockS3::start(&["a", "b"], true).await;
-        let (b1, _) = ctl
-            .block_create("b1", &row_block.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let (b2, _) = ctl
-            .block_create("b2", &old_block.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let row_block = MockS3::start(&["a"], true).await;
+        let old_block = MockS3::old_copy(&["a", "b"]).await;
+        let b1 = block_with_a_server(&ctl, "b1", &row_block).await;
+        let b2 = block_with_a_server(&ctl, "b2", &old_block).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -1516,18 +1586,17 @@ fn c1_16_finish_keeps_the_old_copy_for_the_versions_retention_unless_yes() {
             "{:?}",
             old_block.seen.lock().unwrap()
         );
-        assert!(
-            row_block.seen.lock().unwrap().is_empty(),
-            "the row's block was asked: {:?}",
+        assert_eq!(
+            row_block.held(),
+            ["a"],
+            "the row's block: {:?}",
             row_block.seen.lock().unwrap()
         );
+        assert_eq!(row_block.deletes(), 0);
         assert_eq!(knob().await, 0, "the knob goes with the old copy");
         // fifteen days after a switch, without --yes: the history has aged out, the copy goes
-        let second = MockS3::start(&["c"], true).await;
-        let (b3, _) = ctl
-            .block_create("b3", &second.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let second = MockS3::old_copy(&["c"]).await;
+        let b3 = block_with_a_server(&ctl, "b3", &second).await;
         ctl.node_config_set(
             "bucket_move:d-x",
             &azlin_proto::control::bucket_move_value(b3.id, azinit::util::now() - 15 * day, b1.id),
@@ -1647,13 +1716,14 @@ fn x_ar1_5_a_move_between_two_blocks_of_one_cluster_is_refused_before_anything_c
 }
 
 /// Two blocks with a stand-in S3 each, a node in each, and bucket `d-x` on `b1`; with `one_cluster`
-/// one published cluster map lists both nodes (the blocks then share a metadata group).
+/// one published cluster map lists both nodes (the blocks then share a metadata group), else each
+/// has a map of its own.
 async fn two_blocks_with_a_bucket(
     ctl: &Ctl,
     one_cluster: bool,
 ) -> (
-    azlin_proto::control::Block,
-    azlin_proto::control::Block,
+    super::super::signed::Signed<azlin_proto::control::Block>,
+    super::super::signed::Signed<azlin_proto::control::Block>,
     MockS3,
     MockS3,
 ) {
@@ -1695,6 +1765,9 @@ async fn two_blocks_with_a_bucket(
     }
     if one_cluster {
         publish_map(ctl, "eu1", &ids).await;
+    } else {
+        publish_map(ctl, "eu1", &ids[..1]).await;
+        publish_map(ctl, "eu2", &ids[1..]).await;
     }
     ctl.bucket_create(
         "d-x",
@@ -1781,6 +1854,35 @@ fn m9_bucket_move_plans_under_dry_run_and_names_what_the_run_refuses() {
     });
 }
 
+/// Two blocks of one cluster, and somebody deletes the rows of their servers from the control database.
+/// Read as "no server, so no common cluster", the bucket was copied onto itself, and deleting the old
+/// copy deleted the only one.
+#[test]
+fn a_move_whose_servers_somebody_deleted_is_refused() {
+    with_db(|mut ctl| async move {
+        let (_b1, _b2, _on_b1, _on_b2) = two_blocks_with_a_bucket(&ctl, true).await;
+        exec(&ctl, "delete from nodes where name = 'n2'").await;
+        let refused = |e: anyhow::Error| {
+            assert_eq!(
+                super::super::out::kind_of(&e),
+                super::super::out::REFUSED,
+                "{e:#}"
+            );
+            format!("{e:#}")
+        };
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("this computer saw n2");
+        assert!(refused(e).contains("is gone from the control database"));
+        // a computer that never saw it
+        ctl.seen = super::super::seen::Memory::this_run();
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("no server says which cluster b2 is in");
+        assert!(refused(e).contains("names no server of block b2"));
+    });
+}
+
 /// The one-cluster refusal (X-AR1-5) is the plan's `refuses` too, with the words the run raises,
 /// and the plan of its `--finish` carries the refusal of an old copy that is the live one.
 #[test]
@@ -1848,16 +1950,10 @@ fn m9_bucket_move_plan_carries_the_one_cluster_refusal_the_run_raises() {
 fn m9_bucket_move_finish_plans_the_refusal_and_names_the_deleted_copy() {
     with_db(|ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let row_block = MockS3::start(&[], true).await;
-        let old_block = MockS3::start(&["a", "b"], true).await;
-        let (b1, _) = ctl
-            .block_create("b1", &row_block.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let (b2, _) = ctl
-            .block_create("b2", &old_block.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let row_block = MockS3::start(&["a"], true).await;
+        let old_block = MockS3::old_copy(&["a", "b"]).await;
+        let b1 = block_with_a_server(&ctl, "b1", &row_block).await;
+        let b2 = block_with_a_server(&ctl, "b2", &old_block).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -1965,14 +2061,8 @@ fn c1_4_a_move_of_a_bucket_with_long_lived_keys_is_refused_before_anything_chang
         ctl.apply_schema().await.unwrap();
         let on_b1 = MockS3::start(&["a"], true).await;
         let on_b2 = MockS3::start(&[], true).await;
-        let (b1, _) = ctl
-            .block_create("b1", &on_b1.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let _ = ctl
-            .block_create("b2", &on_b2.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let b1 = block_with_a_server(&ctl, "b1", &on_b1).await;
+        block_with_a_server(&ctl, "b2", &on_b2).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -2032,14 +2122,8 @@ fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_co
         // broken code too)
         let src = MockS3::start(&["a", "b"], true).await;
         let dst = MockS3::start(&["a"], true).await;
-        let (b1, _) = ctl
-            .block_create("b1", &src.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let _ = ctl
-            .block_create("b2", &dst.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let b1 = block_with_a_server(&ctl, "b1", &src).await;
+        block_with_a_server(&ctl, "b2", &dst).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -2056,11 +2140,7 @@ fn a_move_that_fails_before_its_switch_deletes_only_the_destination_s_partial_co
         // the copy broke at an object of the source, not before it: the source was listed and then
         // asked for a key, so it was a source a mistaken cleanup could have reached
         assert!(
-            src.seen
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|r| r.starts_with("GET") && !r.contains("list-type=2")),
+            src.objects_asked() > 0,
             "the copy never reached an object of the source: {:?}",
             src.seen.lock().unwrap()
         );
@@ -2122,8 +2202,9 @@ fn c1_1_a_move_whose_lease_another_run_took_deletes_nothing_on_the_destination()
             .await
             .unwrap();
         });
-        // "a" is on both blocks (a resumed move: the mark is checked on the destination, which
-        // fails the pass), "live" only on the destination
+        // the lease goes when the destination is asked whether it is another place than the source;
+        // then the source does not give out "a", which fails the pass. "live" is only on the
+        // destination
         let dst = MockS3::start_with(
             &["a", "live"],
             true,
@@ -2133,14 +2214,8 @@ fn c1_1_a_move_whose_lease_another_run_took_deletes_nothing_on_the_destination()
             },
         )
         .await;
-        let (b1, _) = ctl
-            .block_create("b1", &src.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let _ = ctl
-            .block_create("b2", &dst.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let b1 = block_with_a_server(&ctl, "b1", &src).await;
+        block_with_a_server(&ctl, "b2", &dst).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -2198,24 +2273,19 @@ fn c1_1_a_move_whose_lease_another_run_took_deletes_nothing_on_the_destination()
 fn c1_5_a_finish_gives_up_on_a_node_that_refuses_every_key_and_keeps_the_knob() {
     with_db(|ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let row_block = MockS3::start(&[], true).await;
+        let row_block = MockS3::start(&["a"], true).await;
         let old_block = MockS3::start_with(
             &["a", "b"],
             true,
             Mock {
                 refuse_deletes: true,
+                moved_away: true,
                 ..Mock::default()
             },
         )
         .await;
-        let (b1, _) = ctl
-            .block_create("b1", &row_block.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let (b2, _) = ctl
-            .block_create("b2", &old_block.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let b1 = block_with_a_server(&ctl, "b1", &row_block).await;
+        let b2 = block_with_a_server(&ctl, "b2", &old_block).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -2269,10 +2339,7 @@ fn c1_5_a_finish_gives_up_on_a_node_that_refuses_every_key_and_keeps_the_knob() 
             1,
             "an old copy that is still there keeps its knob"
         );
-        assert!(
-            row_block.seen.lock().unwrap().is_empty(),
-            "the row's block was asked"
-        );
+        assert_eq!(row_block.deletes(), 0, "the row's block");
     });
 }
 
@@ -2294,26 +2361,20 @@ fn c1_1_a_finish_that_loses_its_lease_between_two_batches_deletes_no_further_bat
             .await
             .unwrap();
         });
-        let row_block = MockS3::start(&[], true).await;
-        // the requests of a finish: the listing (1), the first DeleteObjects (2) - the lease goes
-        // while it is answered -, and the listing of the second batch would be the third
+        let row_block = MockS3::start(&["a"], true).await;
+        // the lease goes while the first DeleteObjects is answered
         let old_block = MockS3::start_with(
             &refs,
             true,
             Mock {
-                hook: Some((When::Request(2), taken)),
+                hook: Some((When::FirstDelete, taken)),
+                moved_away: true,
                 ..Mock::default()
             },
         )
         .await;
-        let (b1, _) = ctl
-            .block_create("b1", &row_block.url, 2, 1, "local")
-            .await
-            .unwrap();
-        let (b2, _) = ctl
-            .block_create("b2", &old_block.url, 2, 1, "local")
-            .await
-            .unwrap();
+        let b1 = block_with_a_server(&ctl, "b1", &row_block).await;
+        let b2 = block_with_a_server(&ctl, "b2", &old_block).await;
         ctl.bucket_create(
             "d-x",
             &b1,
@@ -2476,6 +2537,7 @@ fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let (node, toml) = ctl
             .node_add(
                 &block,

@@ -438,6 +438,24 @@ fn by_the_middle(numbers: Vec<(At, u64)>) -> (Vec<(At, u64)>, Vec<(At, u64)>) {
     numbers.into_iter().partition(|(_, next)| next.abs_diff(middle) <= NUMBER_ROOM && *next <= MOST_NUMBER)
 }
 
+/// Where the PHP of a site with `"runs": "browser"` runs, when a program deploys it.
+#[derive(Clone, Debug)]
+pub enum Php<'a> {
+    /// Nobody said that every visitor may read it.
+    OnTheServer,
+    /// The owner did, for the list with this code. With another list the deploy stops and shows it.
+    InTheBrowser { code: &'a str, runtime: packager::Runtime },
+}
+
+impl<'a> Php<'a> {
+    fn request(&self, public: &'a [String]) -> PhpRequest<'a> {
+        match self {
+            Php::OnTheServer => PhpRequest { runtime: packager::Runtime::NobodyToAsk, public, agreed: None },
+            Php::InTheBrowser { code, runtime } => PhpRequest { runtime: runtime.clone(), public, agreed: Some(code) },
+        }
+    }
+}
+
 /// What is uploaded, and how.
 #[derive(Clone, Debug)]
 pub struct Job<'a> {
@@ -452,6 +470,8 @@ pub struct Job<'a> {
     pub roots: Arc<RootCertStore>,
     pub allow: &'a [String],
     pub secret_ok: &'a [String],
+    /// What the owner said to the list of the PHP that every visitor can read (`--public-code`), and where its runtime comes from then.
+    pub php: Php<'a>,
     pub limits: &'a Limits,
     pub now: u64,
 }
@@ -575,7 +595,7 @@ impl Job<'_> {
         let folder = home.dir().join("uploads");
         perm::make_private_dir(&folder)?;
         let path = folder.join(format!("{}-{}.sdt", self.site(), hex(&nonce(rng)?)));
-        let request = FolderRequest { folder: self.folder, out: &path, version: Some(look.next), allow: self.allow, now, valid_days: None, php: PhpRequest { runtime: packager::Runtime::NobodyToAsk, public: self.secret_ok, agreed: None } };
+        let request = FolderRequest { folder: self.folder, out: &path, version: Some(look.next), allow: self.allow, now, valid_days: None, php: self.php.request(self.secret_ok) };
         let keys = self.secret.keys().map_err(refused)?;
         // The number is the one that the servers said, whatever a computer that is thrown away after the job remembers.
         let built = packager::package_with(home, &request, &self.limits.sdt, &keys, &mut FixedLedger { site_id: look.site_id, highest: None }, rng);
@@ -687,7 +707,7 @@ fn commit_of(parsed: &Parsed, env: &Env) -> Result<String, Failure> {
 }
 
 /// The flags of `deploy` that are for the owner's computer and not for a deploy key.
-static NOT_WITH_KEY: [&str; 10] = ["setup-later", "network", "proxy", "root", "percent", "version", "valid-days", "acme", "php-runtime", "public-code"];
+static NOT_WITH_KEY: [&str; 9] = ["setup-later", "network", "proxy", "root", "percent", "version", "valid-days", "acme", "php-runtime"];
 
 /// Runs `azproxy deploy FOLDER` with a deploy key. With `--json` a failure is on the output too, with its code: a program tells a key that has
 /// ended (`deploy-ended`) from one of another site (`deploy-other-site`) by it.
@@ -766,8 +786,10 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
             None => None,
         },
     };
-    let job = Job { secret, folder, what, minutes, commit, servers, roots: Arc::new(crate::certlook::browser_roots()), allow: &allow, secret_ok: &secret_ok, limits: &limits, now: env.now };
-    let sent = job.send(&home_of(env)?, &mut rng)?;
+    let home = home_of(env)?;
+    let php = parsed.value("public-code").map_or(Php::OnTheServer, |code| Php::InTheBrowser { code, runtime: packager::Runtime::of(None, &home, env) });
+    let job = Job { secret, folder, what, minutes, commit, servers, roots: Arc::new(crate::certlook::browser_roots()), allow: &allow, secret_ok: &secret_ok, php, limits: &limits, now: env.now };
+    let sent = job.send(&home, &mut rng)?;
     for note in &sent.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }

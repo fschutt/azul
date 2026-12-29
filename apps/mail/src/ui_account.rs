@@ -1411,15 +1411,17 @@ fn dkim_report_lines(report: &dkim::DnsReport) -> Vec<String> {
             t_args("azmail-dkim-unknown", &[("why", Arg::from(why.as_str()))])
         }
     };
+    // the text of whoever runs the DNS server: a real record has about a hundred letters
+    let shown = |record: &str| Arg::from(azul_pim::shortened::shortened(record, 300));
     let dmarc = match &report.dmarc {
-        Some(record) => t_args("azmail-dkim-dmarc", &[("record", Arg::from(record.as_str()))]),
+        Some(record) => t_args("azmail-dkim-dmarc", &[("record", shown(record))]),
         None => t("azmail-dkim-no-dmarc"),
     };
     let spf = match &report.spf {
         Some(record) if record.to_ascii_lowercase().contains("-all") => {
-            t_args("azmail-dkim-spf-hard", &[("record", Arg::from(record.as_str()))])
+            t_args("azmail-dkim-spf-hard", &[("record", shown(record))])
         }
-        Some(record) => t_args("azmail-dkim-spf", &[("record", Arg::from(record.as_str()))]),
+        Some(record) => t_args("azmail-dkim-spf", &[("record", shown(record))]),
         None => t("azmail-dkim-no-spf"),
     };
     // What the world sees is asked of public servers, and the window says of which.

@@ -2,7 +2,7 @@ use super::*;
 
 /// The plan of a page that no visitors spoke for.
 fn keeps(rules: &Rules, path: &str, query: &str, linked: &dyn Fn(&str) -> bool) -> Option<Plan> {
-    rules.keeps(path, query, &Known { linked, left_alone: &none, shared: false }).ok().map(|(plan, _)| plan)
+    rules.keeps(path, query, &Known { linked, left_alone: &none, shared: false, named: false }).ok().map(|(plan, _)| plan)
 }
 
 fn rules() -> Rules {
@@ -77,7 +77,7 @@ fn an_older_package_keeps_its_rules() {
 fn the_template_of_wordpress_keeps_no_page_of_its_admin_area() {
     let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find("wordpress").unwrap(), "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
     let rules = Rules::of(&azlin_sdt::sitefile::parse(&text, env!("CARGO_PKG_VERSION")).unwrap().meta).expect("it keeps pages");
-    let of = |path: &str, query: &str| rules.keeps(path, query, &Known { linked: &|_| true, left_alone: &none, shared: true }).is_ok();
+    let of = |path: &str, query: &str| rules.keeps(path, query, &Known { linked: &|_| true, left_alone: &none, shared: true, named: false }).is_ok();
     for path in ["/wp-admin/", "/wp-admin/edit.php", "/%77p-admin/edit.php", "/wp-login.php", "/wp-json/wp/v2/posts"] {
         assert!(!of(path, "") && !of(path, "x=1"), "{path}");
     }
@@ -92,13 +92,21 @@ fn an_old_copy_is_given_for_a_day_or_eight_times_its_time() {
     assert_eq!(rules.given_for(Again::Deploy), u64::MAX);
 }
 
+/// What the owner lists is a page, whatever its name says.
+#[test]
+fn a_deed_that_the_owner_lists_is_a_page() {
+    let rules = Rules::rows(&[], Again::Every(60), &["/club/join"], 0);
+    assert!(keeps(&rules, "/club/join", "", &none).is_some());
+    assert!(keeps(&rules, "/club/invite", "", &none).is_none());
+}
+
 /// Several visitors make a page of one address, and of nothing that the publisher, the site or its sign-in keeps for itself.
 #[test]
 fn several_visitors_speak_for_one_address_and_for_no_name() {
     let rules = rules();
     let linked = |name: &str| name == "page";
     let alone = |name: &str| name == "wish";
-    let says = |path: &str, query: &str, shared: bool| rules.keeps(path, query, &Known { linked: &linked, left_alone: &alone, shared }).map(|(_, says)| says);
+    let says = |path: &str, query: &str, shared: bool| rules.keeps(path, query, &Known { linked: &linked, left_alone: &alone, shared, named: false }).map(|(_, says)| says);
     assert_eq!((says("/item", "id=7", false), says("/item", "id=7", true)), (Err(Why::NobodyLinks), Ok(Says::Visitors)));
     assert_eq!((says("/item", "page=2", true), says("/item", "", true), says("/shop", "cat=2", true)), (Ok(Says::Site), Ok(Says::Site), Ok(Says::Owner)));
     assert_eq!(says("/konto/orders", "id=7", true), Err(Why::Settings));
@@ -115,7 +123,7 @@ fn an_address_is_judged_as_the_app_reads_it() {
     let mut rules = rules();
     rules.bypass_names.extend(["add-to-cart".to_string(), "rest_route".to_string(), "tx_shop[add]".to_string()]);
     let alone = |name: &str| name == "wish";
-    let says = |path: &str, query: &str| rules.keeps(path, query, &Known { linked: &none, left_alone: &alone, shared: true }).map(|(_, says)| says);
+    let says = |path: &str, query: &str| rules.keeps(path, query, &Known { linked: &none, left_alone: &alone, shared: true, named: false }).map(|(_, says)| says);
     for query in ["%73=x", "add%2Dto%2Dcart=20", "rest.route=/x", "rest%5Froute=/x", "+s=x", "%20s=x", "%ff=1", "_wp%6Eonce=1", "tx_shop[add]=5", "tx_shop%5Badd%5D=5"] {
         assert!(matches!(says("/item", query), Err(Why::Query(_))), "{query}");
     }

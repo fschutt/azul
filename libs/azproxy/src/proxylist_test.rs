@@ -452,6 +452,38 @@ fn a_computer_whose_clock_is_behind_signs_nothing_over_the_list_of_the_servers()
     assert!(matches!(at(&second, NOW, &mut Vec::new()), Renewed::Same));
 }
 
+/// The clock here is behind, one server has an older list that can be judged and the other one the newest, which cannot. The older one is not the last word:
+/// a list that goes on from it takes back what the newest one says.
+#[cfg(feature = "install")]
+#[test]
+fn an_older_list_does_not_count_while_another_server_holds_one_that_is_dated_ahead_of_the_clock() {
+    use azlin_sdt::network::Network;
+
+    use crate::{home::ProxyRecord, records::MAX_SKEW_SECONDS, scripted::Servers};
+    let (servers, first) = Servers::new(&["one", "two"], NOW);
+    let second = servers.computer("second", &first, &["one", "two"]);
+    for home in [&first, &second] {
+        home.save_network(&Network { name: "main".to_string(), epoch: 1, members: vec!["one".to_string(), "two".to_string()] }).unwrap();
+    }
+    let numbers = |_: &str| -> Vec<IpAddr> { panic!("the logins name addresses") };
+    let at = |home: &crate::home::Home, about: &str, now: u64| renew(&servers, home, "main", about, numbers, now, &mut OsRng, &mut Vec::new(), &mut Vec::new());
+    assert!(matches!(at(&first, "two", NOW), Renewed::Signed(done) if done.given.len() == 2));
+    servers.silence("one", true);
+    first.save_record(&ProxyRecord { peer_port: Some(8080), ..servers.record("two") }).unwrap();
+    assert!(matches!(at(&first, "two", NOW + MAX_SKEW_SECONDS), Renewed::Signed(done) if done.given == ["two"]));
+    servers.silence("one", false);
+    second.save_record(&ProxyRecord { peer_port: Some(8081), ..servers.record("one") }).unwrap();
+    servers.given();
+    match at(&second, "one", NOW - 1) {
+        Renewed::NotSigned(failure) => assert_eq!(failure.code, "clock-behind", "{}", failure.message),
+        done => panic!("{done:?}"),
+    }
+    let serial = |name: &str| servers.held(name).map(|(serial, _)| serial);
+    assert_eq!((serial("one"), serial("two"), servers.given()), (Some(1), Some(2), Vec::new()));
+    // The clock is set right.
+    assert!(matches!(at(&second, "one", NOW), Renewed::Signed(done) if done.list.serial == 3 && done.failed.is_empty()));
+}
+
 /// What [`catch_up`] says when every server was asked and none knew anything new.
 #[cfg(feature = "install")]
 fn asked() -> CaughtUp {

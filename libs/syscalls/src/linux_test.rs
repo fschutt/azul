@@ -352,7 +352,7 @@ fn the_process_that_connects() {
 
 /// `cargo test -p azlin-syscalls -- --ignored --nocapture what_a_connection_costs`
 #[test]
-#[ignore = "it measures: run it by its name on a quiet machine"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "it measures: run it by its name on a quiet machine")]
 fn what_a_connection_costs() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

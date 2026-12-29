@@ -425,6 +425,8 @@ fn an_address_becomes_a_mailto_link_and_anything_else_does_not() {
     assert_eq!(mailto_uri("anna"), None);
     assert_eq!(mailto_uri("anna berg@example.org"), None);
     assert_eq!(mailto_uri("anna@example.org\nbcc:x@y.z"), None, "no second header in a link");
+    assert_eq!(mailto_uri("service@bank.example?bcc=evil@evil.example"), None, "a contact card names no second receiver");
+    assert_eq!(mailto_uri("service@bank.example?subject=pay").as_deref(), Some("mailto:service@bank.example%3Fsubject%3Dpay"));
 }
 
 #[test]

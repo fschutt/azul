@@ -15,7 +15,14 @@ use std::{
 
 use serde_json::{json, Value};
 
-use super::{exit::Failure, proc::ProcSpec, Ctx};
+use azul_storage::names::escaped;
+
+use super::{
+    exit::Failure,
+    pasted::{self, Way},
+    proc::ProcSpec,
+    Ctx,
+};
 
 /// How long a port has to answer.
 pub const PORT_TIMEOUT: Duration = Duration::from_millis(200);
@@ -381,12 +388,32 @@ fn lines_for(engine: &Engine, found: &Found) -> Vec<(String, String)> {
 }
 
 fn container_line(engine: &Engine, container: &Container) -> String {
+    let name = if pasted::is_plain(&container.name) { container.name.as_str() } else { "CONTAINER" };
     match container.host_port {
         Some(port) => format!("azdrive {} --host 127.0.0.1 --port {port}", engine.backup),
         None => format!(
             "no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- {} --host {} --set NAME",
-            engine.backup, container.name
+            engine.backup, name
         ),
+    }
+}
+
+/// How the sqlite file `file` is backed up: the two commands, or the job file for a name that a shell would read (S0041).
+fn sqlite_lines(file: &str, job: &str, set: &str) -> String {
+    let shown = escaped(file);
+    match pasted::way_of(file) {
+        Way::Line => format!(
+            "  {file}\n    azdrive backup db sqlite {file}{set}\n    azdrive hook install {job} --yes -- backup db sqlite {file}{set} --keep-daily 7\n"
+        ),
+        Way::JobFile => {
+            let mut text = format!("  {shown}\n    a shell reads characters of this name, so write the file <config folder>/jobs/{job}.job, one argument per line:\n");
+            for word in ["backup", "db", "sqlite", file].into_iter().chain(set.split_whitespace()).chain(["--keep-daily", "7"]) {
+                text.push_str(&format!("      {word}\n"));
+            }
+            text.push_str(&format!("    azdrive hook install {job} --yes\n"));
+            text
+        }
+        Way::Rename => format!("  {shown}\n    this name has characters that no backup job can hold: rename the file\n"),
     }
 }
 
@@ -465,7 +492,7 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             text.push_str(&format!("  port       {port} answers on 127.0.0.1\n"));
         }
         for c in &f.containers {
-            text.push_str(&format!("  container  {} {}: image {}\n", c.runtime, c.name, c.image));
+            text.push_str(&format!("  container  {} {}: image {}\n", c.runtime, escaped(&c.name), escaped(&c.image)));
             text.push_str(&format!("               {}\n", container_line(engine, c)));
         }
         if !f.tools.is_empty() {
@@ -483,8 +510,7 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             text.push_str("  none found\n");
         }
         for (file, (job, set)) in sqlite_files.iter().zip(sqlite_names(&sqlite_files)) {
-            let path = file.display();
-            text.push_str(&format!("  {path}\n    azdrive backup db sqlite {path}{set}\n    azdrive hook install {job} --yes -- backup db sqlite {path}{set} --keep-daily 7\n"));
+            text.push_str(&sqlite_lines(&file.to_string_lossy(), &job, &set));
         }
     }
     for note in &notes {

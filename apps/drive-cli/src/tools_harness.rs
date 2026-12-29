@@ -20,7 +20,7 @@ use crate::{
     tools::{
         self, perm,
         ping::Pinger,
-        platform::{Os, Platform},
+        platform::{Os, Platform, RootIs},
         proc::{Captured, ExitInfo, Feeding, ProcSpec, Runner, Running},
         Io, Parts,
     },
@@ -325,6 +325,7 @@ impl World {
             net: Box::new(FakeNet(Arc::clone(&ports))),
             platform: Platform {
                 os: Os::Linux,
+                root: RootIs::owner_of(&dir.join("home")),
                 root_dir: dir.join("root"),
                 exe: PathBuf::from("/usr/local/bin/azdrive"),
             },

@@ -225,10 +225,9 @@ const fn refused(name: &'static str, class: Class, why: &'static str) -> EnvVar 
 /// Every `AZLIN_*`, `AZCTL_*` and `AZ_*` variable the code of azctl names, with what it is. A
 /// variable the code names that is not here fails `every_env_literal_is_registered`, so none
 /// re-points a live run unclassified (REVIEW28 X-AR4-23: `AZLIN_CONFIG_DIR` and the others were
-/// on no list). The ones live refuses are the 13 names the old hand-kept list held: another
-/// control database or Turso Platform API (ENTERPRISE27 n10), a provider stand-in or fixtures
-/// (K10-2), another public domain (K10-3), the adoption of unsigned rows (K10-6), alert channels
-/// and the off-site target over the secrets repo's. Every environment but live takes them (CI,
+/// on no list). The ones live refuses are 12 names of the old hand-kept list: another control
+/// database or Turso Platform API (ENTERPRISE27 n10), a provider stand-in or fixtures (K10-2),
+/// another public domain (K10-3), alert channels and the off-site target over the secrets repo's. Every environment but live takes them (CI,
 /// the tests, the local stack); live connects only to what its configuration, keychain and
 /// secrets repo name.
 ///
@@ -271,11 +270,6 @@ pub const VARS: &[EnvVar] = &[
         "AZLIN_DOMAIN",
         Class::Redirect,
         "another public domain for the nodes' names",
-    ),
-    refused(
-        "AZLIN_ADOPT_ROWS",
-        Class::Config,
-        "adopts rows that carry no signature (K10-6)",
     ),
     refused(
         "AZLIN_DISCORD_WEBHOOK",

@@ -8,13 +8,20 @@ use crate::{
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
-    ws_newsite::{self, Answer, NewAct, NewSheet, Out},
+    ws_newsite::{self, Answer, NewAct, NewSheet, Out, Work},
     ws_newsite_ui,
 };
 
+fn from_here(ws: &Ws, job: ws_newsite::Job) -> WsJob {
+    WsJob::NewSite(Box::new(Work { home: ws.home.clone(), job }))
+}
+
 fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
-        Out::Job { busy, job } => work(ws, busy, WsJob::NewSite(Box::new(job)), out),
+        Out::Job { busy, job } => {
+            let job = from_here(ws, job);
+            work(ws, busy, job, out);
+        },
         Out::Connect(page) => crate::ws_host_connect::reduce(ws, crate::ws_connect::ConnectAct::Open { page }, out),
         other @ (Out::Look | Out::Show(_) | Out::From { .. }) => carry_answered(ws, other, out),
     }
@@ -23,7 +30,7 @@ fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 /// The same when an answer came back: the work that follows is counted by the one that handles the answer.
 fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
-        Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::NewSite(Box::new(job))))),
+        Out::Job { job, .. } => out.push(Effect::Job(Box::new(from_here(ws, job)))),
         Out::Show(id) => ws.pages_ui.page = Some(id),
         // only a button opens that sheet
         Out::Connect(_) => {}

@@ -19,6 +19,8 @@ publish = false
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+# Starts AzMeet, which lives on when AzCalendar is closed.
+azlin-run-program = { path = "../../libs/run-program" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The same features azul-layout builds chrono with (dates, and the local date for "today").

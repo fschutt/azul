@@ -1,51 +1,98 @@
 //! `azctl backup`: Turso's tables leave as one encrypted file, and the drill proves the file loads
 //! into a database with the very rows it was made from.
 
-use azlin_proto::backup::{exported, SchemaRow};
+use std::sync::LazyLock;
+
+use azlin_proto::backup::exported;
 use azlin_proto::hrana::Value;
 
 use super::*;
 
+/// The program's schema, and beside it the tables that only these tests have: columns of every
+/// kind, and a child whose name comes after its parent's.
+static WITH_TEST_TABLES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}\n\
+        create table if not exists kinds(id integer primary key, txt text, data blob, ratio real, n integer);\n\
+        create table if not exists kind_refs(id integer primary key autoincrement, kind integer not null references kinds(id), note text);\n\
+        create index if not exists kind_refs_kind on kind_refs(kind);\n\
+        create trigger if not exists kinds_frozen before update on kinds begin select raise(abort, 'frozen'); end;\n\
+        create table if not exists aparent(id integer primary key, note text);\n\
+        create table if not exists zchild(id integer primary key, parent integer not null references aparent(id));\n",
+        azlin_proto::schema::all()
+    )
+});
+
+/// `e` as the program takes it in, with the tables of these tests among its own.
+fn taken(e: &Export) -> anyhow::Result<Loadable> {
+    loadable_in(e.clone(), WITH_TEST_TABLES.as_str())
+}
+
+fn drill(e: &Export) -> anyhow::Result<DrillReport> {
+    super::drill(&taken(e)?)
+}
+
+async fn restore_into<H: azlin_proto::hrana::HttpPost>(
+    db: &Client<H>,
+    e: &Export,
+    force: bool,
+) -> anyhow::Result<u64> {
+    super::restore_into(db, &Restorable(taken(e)?), force).await
+}
+
+async fn restore_recorded(
+    ctl: &Ctl,
+    e: &Export,
+    force: bool,
+    detail: &str,
+) -> anyhow::Result<(u64, Option<String>)> {
+    super::restore_recorded(ctl, &Restorable(taken(e)?), force, detail).await
+}
+
+/// The export of `db`, with the tables of these tests among the program's own.
+async fn read_export<H: azlin_proto::hrana::HttpPost>(
+    db: &Client<H>,
+    env: &str,
+    now: i64,
+) -> Result<Export, azlin_proto::hrana::HranaError> {
+    let mut ours = azlin_proto::schema::tables();
+    ours.extend(["kinds", "kind_refs", "aparent", "zchild"].map(String::from));
+    Ok(Export {
+        format: azlin_proto::backup::FORMAT.into(),
+        env: env.to_string(),
+        made_at: now,
+        tables: azlin_proto::backup::read_tables(db, &ours).await?,
+    })
+}
+
+/// The key a server signs its exports with.
+fn servers_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[21; 32])
+}
+
 fn export() -> Export {
     let rows = vec![
         vec![
-            Value::Integer(1),
-            Value::Text("d_alpha".into()),
+            Value::Text("v1".into()),
+            Value::Text("cloud-x86/kernel".into()),
+            Value::Integer(0),
             Value::Blob(vec![0, 1, 2, 255]),
-            Value::Float(1.5),
         ],
         vec![
-            Value::Integer(2),
-            Value::Null,
+            Value::Text("v1".into()),
+            Value::Text("cloud-x86/kernel".into()),
+            Value::Integer(1),
             Value::Blob(Vec::new()),
-            Value::Float(-0.25),
         ],
     ];
-    let cols = vec![
-        "id".to_string(),
-        "name".to_string(),
-        "data".to_string(),
-        "ratio".to_string(),
-    ];
+    let cols = ["version", "target", "seq", "bytes"]
+        .map(String::from)
+        .to_vec();
     Export {
         format: FORMAT.into(),
         env: "test".into(),
         made_at: 1_760_000_000,
-        schema: vec![
-            SchemaRow {
-                kind: "table".into(),
-                name: "drives".into(),
-                sql:
-                    "create table drives(id integer primary key, name text, data blob, ratio real)"
-                        .into(),
-            },
-            SchemaRow {
-                kind: "index".into(),
-                name: "drives_name".into(),
-                sql: "create index drives_name on drives(name)".into(),
-            },
-        ],
-        tables: vec![TableDump::new("drives", cols, &rows)],
+        tables: vec![TableDump::new("release_blobs", cols, &rows)],
     }
 }
 
@@ -85,15 +132,13 @@ fn the_drill_notices_a_table_whose_rows_changed_after_the_export() {
 #[test]
 fn the_drill_fails_when_a_reload_differs_from_the_export() {
     let mut e = export();
-    e.schema.push(SchemaRow {
-        kind: "table".into(),
-        name: "kv".into(),
-        sql: "create table kv(id integer primary key, n integer)".into(),
-    });
     e.tables.push(TableDump::new(
-        "kv",
-        vec!["id".to_string(), "n".to_string()],
-        &[vec![Value::Integer(1), Value::Text("007".into())]],
+        "service_status",
+        vec!["service".to_string(), "reported_at".to_string()],
+        &[vec![
+            Value::Text("token-server".into()),
+            Value::Text("007".into()),
+        ]],
     ));
     let t = e.tables.last().unwrap();
     assert_eq!(
@@ -102,11 +147,15 @@ fn the_drill_fails_when_a_reload_differs_from_the_export() {
         "the export agrees with its own digest"
     );
     let d = drill(&e).unwrap();
-    let kv = d.tables.iter().find(|t| t.name == "kv").unwrap();
-    assert!(!kv.matches, "the reload gave 7 for '007': {d:?}");
+    let status = d
+        .tables
+        .iter()
+        .find(|t| t.name == "service_status")
+        .unwrap();
+    assert!(!status.matches, "the reload gave 7 for '007': {d:?}");
     assert!(!d.ok);
-    let drives = d.tables.iter().find(|t| t.name == "drives").unwrap();
-    assert!(drives.matches, "the other table loads as it was made");
+    let blobs = d.tables.iter().find(|t| t.name == "release_blobs").unwrap();
+    assert!(blobs.matches, "the other table loads as it was made");
 }
 
 #[test]
@@ -189,9 +238,12 @@ fn an_export_that_inflates_past_its_cap_is_refused() {
     .unwrap();
     let json = serde_json::to_vec(&export()).unwrap().len() as u64;
     let refused =
-        azinit::s3d::turso_export::seal_capped(&export(), &recipient, json - 1).unwrap_err();
+        azinit::s3d::turso_export::seal_capped(&export(), &recipient, &servers_key(), json - 1)
+            .unwrap_err();
     assert!(refused.contains("more than"), "{refused}");
-    assert!(azinit::s3d::turso_export::seal_capped(&export(), &recipient, json).is_ok());
+    assert!(
+        azinit::s3d::turso_export::seal_capped(&export(), &recipient, &servers_key(), json).is_ok()
+    );
 }
 
 /// The export lists tables by name, so a child (`drive_claims`) comes before the table its
@@ -200,27 +252,45 @@ fn an_export_that_inflates_past_its_cap_is_refused() {
 #[test]
 fn a_child_table_loads_after_the_table_its_foreign_key_names() {
     let mut e = export();
-    e.schema.insert(
-        0,
-        SchemaRow {
-            kind: "table".into(),
-            name: "drive_claims".into(),
-            sql: "create table drive_claims(drive integer not null references drives(id), claims integer)"
-                .into(),
-        },
+    let drives = TableDump::new(
+        "drives",
+        [
+            "id",
+            "bucket",
+            "block_id",
+            "tier",
+            "quota_bytes",
+            "created_at",
+        ]
+        .map(String::from)
+        .to_vec(),
+        &[vec![
+            Value::Text("d_1".into()),
+            Value::Text("d-1".into()),
+            Value::Integer(1),
+            Value::Text("100GB".into()),
+            Value::Integer(1),
+            Value::Integer(1),
+        ]],
     );
     let claims = TableDump::new(
         "drive_claims",
-        vec!["drive".to_string(), "claims".to_string()],
-        &[vec![Value::Integer(2), Value::Integer(5)]],
+        ["drive", "ticket_hash", "claims"]
+            .map(String::from)
+            .to_vec(),
+        &[vec![
+            Value::Text("d_1".into()),
+            Value::Text("h".into()),
+            Value::Integer(5),
+        ]],
     );
-    e.tables.insert(0, claims);
-    let order: Vec<&str> = load_order(&e)
+    e.tables = vec![claims, drives];
+    let order: Vec<String> = load_order(&taken(&e).unwrap())
         .unwrap()
         .iter()
-        .map(|t| t.name.as_str())
+        .map(|t| t.name.clone())
         .collect();
-    assert_eq!(order, vec!["drives", "drive_claims"]);
+    assert_eq!(order, ["drives", "drive_claims"]);
     let d = drill(&e).unwrap();
     assert!(d.ok, "{d:?}");
 }
@@ -283,23 +353,17 @@ fn the_daily_export_runs_at_its_hour_and_goes_off_site() {
         "/home/op/.local/state/azlin",
     )
     .unwrap();
-    let cmd = "'/opt/azctl' backup export --offsite --dir '/home/op/.config/azlin/backups/trial' --env trial --yes";
-    assert_eq!(f.launchd.0, "io.azlin.backup-export.trial.plist");
-    assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
+    let [(name, plist)] = &f.launchd[..] else { panic!("one agent: {f:?}") };
+    assert_eq!(name, "io.azlin.backup-export.trial.plist");
+    let words = ["/opt/azctl", "backup", "export", "--offsite", "--dir", "/home/op/.config/azlin/backups/trial", "--env", "trial", "--yes"];
+    let listed: String = words.iter().map(|word| format!("    <string>{word}</string>\n")).collect();
+    assert!(plist.contains(&format!("  <array>\n{listed}  </array>")), "{plist}");
+    let cmd = words.map(|word| format!("\"{word}\"")).join(" ");
     assert!(
-        f.launchd
-            .1
-            .contains("<key>Hour</key>\n    <integer>4</integer>")
-            && f.launchd
-                .1
-                .contains("<key>Minute</key>\n    <integer>5</integer>"),
-        "{}",
-        f.launchd.1
+        plist.contains("<key>Hour</key>\n    <integer>4</integer>") && plist.contains("<key>Minute</key>\n    <integer>5</integer>"),
+        "{plist}"
     );
-    assert!(f
-        .launchd
-        .1
-        .contains("/home/op/.local/state/azlin/azlin-backup-export-trial.log"));
+    assert!(plist.contains("/home/op/.local/state/azlin/azlin-backup-export-trial.log"));
     assert_eq!(f.systemd_service.0, "azlin-backup-export-trial.service");
     assert!(
         f.systemd_service.1.contains(&format!("ExecStart={cmd}")),
@@ -325,8 +389,9 @@ fn the_daily_export_planned_from_azctl_runs_azctl_as_its_cli() {
         "--cli".to_string(),
     ];
     let f = schedule_files(&words, "trial", (4, 5), "/x", "/y").unwrap();
-    let cmd = "'/Applications/AzCtl.app/Contents/MacOS/AzCtl' '--cli' backup export --offsite --dir '/x' --env trial --yes";
-    assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
+    let cmd = "\"/Applications/AzCtl.app/Contents/MacOS/AzCtl\" \"--cli\" \"backup\" \"export\" \"--offsite\" \"--dir\" \"/x\" \"--env\" \"trial\" \"--yes\"";
+    let plist = &f.launchd[0].1;
+    assert!(plist.contains("<string>/Applications/AzCtl.app/Contents/MacOS/AzCtl</string>\n    <string>--cli</string>\n    <string>backup</string>"), "{plist}");
     assert!(
         f.systemd_service.1.contains(&format!("ExecStart={cmd}")),
         "{}",
@@ -413,9 +478,7 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
             .is_err(),
         "an answer of about 14 MB passed the 10 MB limit"
     );
-    let ex = azlin_proto::backup::read_export(&db, "trial", 1_790_000_000)
-        .await
-        .unwrap();
+    let ex = read_export(&db, "trial", 1_790_000_000).await.unwrap();
     let blobs = ex
         .tables
         .iter()
@@ -428,10 +491,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
         .await
         .unwrap();
     assert!(back == file, "the release file comes back byte for byte");
-    let again = azlin_proto::backup::read_export(&restored, "trial", 1_790_000_000)
+    let again = read_export(&restored, "trial", 1_790_000_000)
         .await
         .unwrap();
-    assert_eq!(again.schema, ex.schema);
     assert!(again.tables == ex.tables, "the restored database differs");
 }
 
@@ -441,18 +503,26 @@ fn turso_in(dir: &std::path::Path) -> Client<Direct> {
     Client::new(Direct(std::sync::Arc::new(db)), "http://db.test", None)
 }
 
+/// The program's tables, and one row in them.
+async fn one_status(db: &Client<Direct>) {
+    db.apply_schema(super::super::control::SCHEMA_SQL)
+        .await
+        .unwrap();
+    db.execute(
+        "insert into service_status(service, reported_at, token_until) values('token-server', 1, 2)",
+        vec![],
+    )
+    .await
+    .unwrap();
+}
+
 /// The control plane's schema (every schema file, triggers and all) with rows of every
 /// kind of value, a child table whose foreign key names its parent, and a table with a trigger
 /// that refuses updates.
 async fn fill(db: &Client<Direct>) {
-    db.apply_schema(super::super::control::SCHEMA_SQL)
-        .await
-        .unwrap();
+    db.apply_schema(WITH_TEST_TABLES.as_str()).await.unwrap();
     for sql in [
-        "create table kinds(id integer primary key, txt text, data blob, ratio real, n integer)",
-        "create table kind_refs(id integer primary key autoincrement, kind integer not null references kinds(id), note text)",
-        "create index kind_refs_kind on kind_refs(kind)",
-        "create trigger kinds_frozen before update on kinds begin select raise(abort, 'frozen'); end",
+        "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, 'PK', 1, 1)",
         "insert into service_status(service, reported_at, token_until) values('token-server', 1790000000, 1795000000)",
         "insert into canary_runs(at, bucket, ok, written, verified, lost, wrong, unreadable, detail) values(1790000100, 'canary', 1, 4, 4, 0, 0, 0, null)",
     ] {
@@ -474,6 +544,33 @@ async fn fill(db: &Client<Direct>) {
             ],
         );
         db.transaction(&[stmt]).await.unwrap();
+    }
+    for i in 0..40i64 {
+        let id = format!("d_{i} \"quoted\" ünïcode");
+        db.transaction(&[
+            Stmt::new(
+                "insert into drives(id, bucket, block_id, tier, quota_bytes, period_until, created_at) values(?, ?, 1, '100GB', ?, ?, 1)",
+                vec![
+                    Value::Text(id.clone()),
+                    Value::Text(format!("d-{i}")),
+                    Value::Integer(i64::MAX - i),
+                    if i % 7 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Integer(i)
+                    },
+                ],
+            ),
+            Stmt::new(
+                "insert into drive_claims(drive, ticket_hash) values(?, 'h')",
+                vec![Value::Text(id)],
+            ),
+        ])
+        .await
+        .unwrap();
+    }
+    for s in azlin_proto::release::blob_stmts("v9", "cloud-x86", &[7, 0, 255]) {
+        db.execute_many(&[s]).await.unwrap();
     }
     for i in 0..30i64 {
         db.execute(
@@ -519,11 +616,11 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
     )
     .unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
-    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, made_at)
+    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, &servers_key(), made_at)
         .await
         .unwrap();
     assert_eq!(done.name, "turso-trial-2026-10-29.azlb");
-    assert!(done.tables > 20 && done.rows >= 1232, "{done:?}");
+    assert!(done.tables > 20 && done.rows >= 84, "{done:?}");
     let before = azlin_proto::backup::read_export(&db, "trial", made_at)
         .await
         .unwrap();
@@ -542,7 +639,13 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
         super::super::secrets::decrypt_with(&age::x25519::Identity::generate(), &file).is_err(),
         "another identity cannot open it"
     );
-    let ex = decode(&super::super::secrets::decrypt_with(&identity, &file).unwrap()).unwrap();
+    let plain = super::super::secrets::decrypt_with(&identity, &file).unwrap();
+    let (maker, packed) = azlin_proto::backup::signed_by(&plain).expect("the server signed it");
+    assert_eq!(
+        maker,
+        azlin_proto::b64(servers_key().verifying_key().as_bytes())
+    );
+    let ex = decode(packed).unwrap();
     assert_eq!(ex, before, "the file holds what the database held");
     let d = drill(&ex).unwrap();
     assert!(d.ok, "{d:?}");
@@ -559,17 +662,13 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
     let after = azlin_proto::backup::read_export(&db, "trial", made_at)
         .await
         .unwrap();
-    assert_eq!(
-        after.schema, before.schema,
-        "every table, index and trigger"
-    );
     for (a, b) in after.tables.iter().zip(&before.tables) {
         assert_eq!(a, b, "table {}", b.name);
     }
     assert_eq!(after, before, "identical");
     // the restored database works as the old one did: its trigger, its foreign keys
     assert!(db
-        .execute("update kinds set txt = 'x' where id = 1", vec![])
+        .execute("update master_generations set pubkey = 'x'", vec![])
         .await
         .is_err());
     // a second restore into the now full database needs --force
@@ -852,9 +951,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         "insert into aparent(id, note) values(3, 'new')",
         "insert into zchild(id, parent) values(30, 3)",
     ]));
-    let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
-        .await
-        .unwrap();
+    let ex = read_export(&db, "trial", made_at).await.unwrap();
     assert_eq!(
         hits.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -873,9 +970,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         "delete from zchild where parent = 1",
         "delete from aparent where id = 1",
     ]));
-    let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
-        .await
-        .unwrap();
+    let ex = read_export(&db, "trial", made_at).await.unwrap();
     assert_eq!(
         hits.load(std::sync::atomic::Ordering::SeqCst),
         2,
@@ -923,7 +1018,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         plain.execute(sql, vec![]).await.unwrap();
     }
     let (db, hits) = between(churn);
-    let refused = azlin_proto::backup::read_export(&db, "trial", made_at).await;
+    let refused = read_export(&db, "trial", made_at).await;
     let e = refused.expect_err("an export whose reads keep changing");
     assert!(format!("{e}").contains("not whole"), "{e}");
     assert_eq!(
@@ -945,9 +1040,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     ] {
         plain.execute(sql, vec![]).await.unwrap();
     }
-    let ex = azlin_proto::backup::read_export(&plain, "trial", made_at)
-        .await
-        .unwrap();
+    let ex = read_export(&plain, "trial", made_at).await.unwrap();
     let d = drill(&ex).unwrap();
     assert!(d.ok, "{d:?}");
     assert_eq!(d.dangling, ["zchild -> aparent: 1 row(s)"], "{d:?}");
@@ -1003,16 +1096,11 @@ async fn a_stale_part_upload_is_deleted_by_the_next_export() {
     azinit::util::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     let db = turso_in(&dir.path().join("turso"));
-    db.execute("create table t(id integer primary key, v text)", vec![])
-        .await
-        .unwrap();
-    db.execute("insert into t(v) values('x')", vec![])
-        .await
-        .unwrap();
+    one_status(&db).await;
     let (cfg, copy) = copy_with_parts(dir.path()).await;
     let plan = azinit::s3d::turso_export::plan_of(&cfg, azlin_proto::units::Days::new(30)).unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
-    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, made_at)
+    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, &servers_key(), made_at)
         .await
         .unwrap();
     assert_eq!(
@@ -1181,9 +1269,7 @@ async fn export_of_a_used_database(dir: &std::path::Path) -> Export {
     let second = append_stmts(&key, "felix", &h1, 101, "ctl:felix", "bucket-set", None);
     src.execute_many(&first).await.unwrap();
     src.execute_many(&second).await.unwrap();
-    azlin_proto::backup::read_export(&src, "live", 1_790_000_000)
-        .await
-        .unwrap()
+    read_export(&src, "live", 1_790_000_000).await.unwrap()
 }
 
 /// The runbook: make a new database, restore. A database `schema apply` made holds the schema's
@@ -1396,12 +1482,6 @@ fn x_delta_ops_cmd_7_a_restore_into_trial_records_nothing() {
 /// `schema apply` set up and a build of that schema exported.
 fn export_at(epoch: i64, version: i64) -> Export {
     let mut e = export();
-    e.schema.push(SchemaRow {
-        kind: "table".into(),
-        name: "schema_meta".into(),
-        sql: "create table schema_meta(id integer primary key, epoch integer, version integer, applied_at integer)"
-            .into(),
-    });
     let cols = ["id", "epoch", "version", "applied_at"]
         .map(String::from)
         .to_vec();
@@ -1420,7 +1500,8 @@ fn export_at(epoch: i64, version: i64) -> Export {
 /// refused the database with the data in it ("update azctl first"). The export's `schema_meta` row is
 /// read before the first write: a newer version, a later epoch, an earlier one (before a squash) and
 /// a row that does not read are refused in the operator's sentence, with nothing written; the same
-/// schema, an older version (the next connect migrates it) and an export that has no such row go in.
+/// schema and an export that has no such row go in. An older version is refused too: the rows go into
+/// this program's tables, never into tables that the file describes.
 #[tokio::test]
 async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refused_before_it_writes()
 {
@@ -1432,11 +1513,8 @@ async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refuse
         "an export without the table: nothing to judge"
     );
     assert_eq!(export_refusal(&export_at(EPOCH, VERSION)), None);
-    assert_eq!(
-        export_refusal(&export_at(EPOCH, VERSION - 1)),
-        None,
-        "an older version: the next connect migrates it"
-    );
+    let older = export_refusal(&export_at(EPOCH, VERSION - 1)).expect("an older version");
+    assert!(older.contains("nothing was written"), "{older}");
     let newer = export_refusal(&export_at(EPOCH, VERSION + 1)).expect("a newer version");
     assert!(
         newer.contains("newer AzCtl/azctl")
@@ -1611,10 +1689,15 @@ fn a_servers_export_is_sealed_to_the_strong_identity_once_the_row_names_it() {
     let row = format!("{} {}", older.to_public(), mine.public());
     let (to, source) = recipients_of(&lines_of(&[&older]), Some(&row)).unwrap();
     assert_eq!(source, Source::Row);
-    let file = azinit::s3d::turso_export::seal(&export(), &to).unwrap();
+    let file = azinit::s3d::turso_export::seal(&export(), &to, &servers_key()).unwrap();
     assert!(azlin_proto::sealed_file::is_sealed_file(&file));
     assert_eq!(
-        decode(&decrypt_with(&mine, &file).unwrap()).unwrap(),
+        decode(
+            azlin_proto::backup::signed_by(&decrypt_with(&mine, &file).unwrap())
+                .expect("signed")
+                .1
+        )
+        .unwrap(),
         export()
     );
     assert!(decrypt_with(&older, &file).is_err());
@@ -1630,12 +1713,7 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     azinit::util::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     let db = turso_in(&dir.path().join("turso"));
-    db.execute("create table t(id integer primary key, v text)", vec![])
-        .await
-        .unwrap();
-    db.execute("insert into t(v) values('x')", vec![])
-        .await
-        .unwrap();
+    one_status(&db).await;
     let (mut cfg, copy) = copy_with_parts(dir.path()).await;
     let (a, b) = (
         age::x25519::Identity::generate(),
@@ -1647,7 +1725,10 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     let days = azlin_proto::units::Days::new(30);
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
     let open = |id: &age::x25519::Identity, file: &[u8]| {
-        super::super::secrets::decrypt_with(id, file).map(|p| decode(&p).unwrap())
+        super::super::secrets::decrypt_with(id, file).map(|p| {
+            let (_, packed) = azlin_proto::backup::signed_by(&p).expect("signed");
+            decode(packed).unwrap()
+        })
     };
     let get = |name: &str| {
         let copy = &copy;
@@ -1662,20 +1743,22 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     // without the row: A alone opens it (the old behaviour, the fallback)
     let old = plan_of(&cfg, days).unwrap();
     assert_eq!(old.source, Source::Toml);
-    let first = export_to(&db, &copy, &old, made_at).await.unwrap();
+    let first = export_to(&db, &copy, &old, &servers_key(), made_at)
+        .await
+        .unwrap();
     let file = get(&first.name).await;
     assert!(open(&a, &file).is_ok());
     assert!(open(&b, &file).is_err(), "B is not a recipient yet");
     // with the row: both open the next day's
     let plan = plan_with(&cfg, days, Some(&row)).unwrap();
     assert_eq!(plan.source, Source::Row);
-    let next = export_to(&db, &copy, &plan, made_at + 86_400)
+    let next = export_to(&db, &copy, &plan, &servers_key(), made_at + 86_400)
         .await
         .unwrap();
     let file = get(&next.name).await;
     let (by_a, by_b) = (open(&a, &file).unwrap(), open(&b, &file).unwrap());
     assert_eq!(by_a, by_b);
-    assert!(by_a.tables.iter().any(|t| t.name == "t"));
+    assert!(by_a.tables.iter().any(|t| t.name == "service_status"));
     // the success event names the set it was encrypted to, comparable with the repo's
     let set = keys_of(&[&a, &b]).digest();
     assert!(
@@ -1847,14 +1930,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             // the control database the servers export, and the node_config that names them
             ctl.apply_schema().await.unwrap();
             let server_db = turso_in(&state.join("turso"));
-            server_db
-                .execute("create table t(id integer primary key, v text)", vec![])
-                .await
-                .unwrap();
-            server_db
-                .execute("insert into t(v) values('x')", vec![])
-                .await
-                .unwrap();
+            one_status(&server_db).await;
             let days = azlin_proto::units::Days::new(30);
             let day = |d: u32| azlin_proto::time::days_from_civil(2026, 11, d) * 86_400 + 4000;
             let cfg = &cfg;
@@ -1868,11 +1944,38 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
                 )
                 .await
                 .unwrap();
+            // the server's own row, with the key it signs its exports with
+            let server = azlin_proto::control::Node {
+                id: 1,
+                block_id: 1,
+                slot: 0,
+                name: "n1".into(),
+                sign_pubkey: azlin_proto::b64(servers_key().verifying_key().as_bytes()),
+                mesh_id: String::new(),
+                box_pubkey: "box".into(),
+                cluster_addr: "10.0.0.1:7000".into(),
+                public_url: "http://n1.test".into(),
+                desired_release: None,
+                created_at: 1,
+                ipv4: None,
+                ipv6: None,
+                site: None,
+                profile: None,
+                datacenter: None,
+            };
+            let insert = azlin_proto::rowsig::node_insert(
+                &azlin_proto::master::MasterKey::new(0, [3; 32]),
+                &server,
+                1,
+            );
+            ctl.client.transaction(&[insert]).await.unwrap();
             // named, and the copy holds nothing yet
             assert_eq!(proof().await, NodeExport::NoneYet);
             // a server exports on the 3rd, encrypted to the repo's set: it opens
             let plan = plan_with(&ours, days, None).unwrap();
-            let made = export_to(&server_db, &copy, &plan, day(3)).await.unwrap();
+            let made = export_to(&server_db, &copy, &plan, &servers_key(), day(3))
+                .await
+                .unwrap();
             match proof().await {
                 NodeExport::Opened { name, tables, .. } => {
                     assert_eq!(name, made.name);
@@ -1880,6 +1983,20 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
                 }
                 other => panic!("the server's export did not open: {other:?}"),
             }
+            // somebody else's server writes a file of the same shape on the same day: red
+            let theirs = ed25519_dalek::SigningKey::from_bytes(&[22; 32]);
+            export_to(&server_db, &copy, &plan, &theirs, day(3))
+                .await
+                .unwrap();
+            match proof().await {
+                NodeExport::NotOpened { why, .. } => {
+                    assert!(why.contains("none of our servers signed it"), "{why}");
+                }
+                other => panic!("a stranger's export was taken for a server's: {other:?}"),
+            }
+            export_to(&server_db, &copy, &plan, &servers_key(), day(3))
+                .await
+                .unwrap();
             // this computer's own timer exported on the 4th: its file is here and in the copy, and
             // is skipped - the server's of the 3rd is the one looked at
             let mine = "turso-trial-2026-11-04.azlb";
@@ -1899,7 +2016,9 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             // a server exports on the 5th to a set this key is not in: red, and it says why
             let stranger = age::x25519::Identity::generate().to_public().to_string();
             let wrong = plan_with(&node_toml(vec![stranger]), days, None).unwrap();
-            let bad = export_to(&server_db, &copy, &wrong, day(5)).await.unwrap();
+            let bad = export_to(&server_db, &copy, &wrong, &servers_key(), day(5))
+                .await
+                .unwrap();
             match proof().await {
                 NodeExport::NotOpened { name, why } => {
                     assert_eq!(name, bad.name);
@@ -1950,7 +2069,7 @@ fn c1_7_a_packed_export_that_does_not_load_whole_is_refused_before_anything_is_w
     let e = loads_whole(&encode(&bent).unwrap()).expect_err("a table that does not read back");
     let said = format!("{e:#}");
     assert!(
-        said.contains("drives") && said.contains("nothing was written"),
+        said.contains("release_blobs") && said.contains("nothing was written"),
         "{said}"
     );
 }
@@ -2010,4 +2129,70 @@ async fn c1_7_an_upload_the_copy_reads_back_prunes_as_before() {
     let names = copy.list("backups/").await.unwrap();
     assert!(names.contains(&"turso-trial-2026-10-29.azlb".to_string()));
     assert!(!names.contains(&old.to_string()));
+}
+
+// ---- a backup is data, not a program (N815, H9) -------------------------------------------------
+
+/// The file once carried the statements that made its tables, and the drill and the restore ran
+/// them: a backup that somebody wrote in the off-site copy ran his SQL on the operator's computer
+/// (`attach database` wrote a file there). A file names tables and columns of this program, or it is
+/// refused before anything runs.
+#[test]
+fn a_backup_with_a_table_or_a_column_of_somebody_else_is_refused() {
+    let mut strange = export();
+    strange.tables[0].name = "evil\"; attach database 'x.db' as x; --".into();
+    let e = loadable(strange).expect_err("a table that is none of ours");
+    assert_eq!(super::super::out::kind_of(&e), super::super::out::REFUSED);
+    assert!(format!("{e:#}").contains("not one of our tables"), "{e:#}");
+    let mut strange = export();
+    strange.tables[0].cols[0] = "version) values(1); drop table drives; --".into();
+    let e = loadable(strange).expect_err("a column that is none of ours");
+    assert!(format!("{e:#}").contains("does not have"), "{e:#}");
+    let mut short = export();
+    short.tables[0].rows[0].pop();
+    assert!(loadable(short).is_err(), "a row with a value too few");
+}
+
+/// Whatever statement the database in memory is given, it opens no file.
+#[test]
+fn the_database_of_a_drill_attaches_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("planted.db");
+    let db = own_database(azlin_proto::schema::all()).unwrap();
+    let attach = format!("attach database '{}' as planted", file.display());
+    assert!(db.execute_batch(&attach).is_err());
+    assert!(!file.exists(), "a file was made");
+}
+
+/// A backup that nobody signed, and one that was changed after it was signed.
+#[test]
+fn a_backup_whose_signature_is_missing_or_wrong_does_not_open() {
+    let packed = encode(&export()).unwrap();
+    assert!(open(&packed).is_err(), "without a signature");
+    let good = azlin_proto::backup::sign(&packed, &servers_key());
+    assert_eq!(
+        open(&good).expect("signed").maker,
+        azlin_proto::b64(servers_key().verifying_key().as_bytes())
+    );
+    let mut bent = good.clone();
+    let last = bent.len() - 1;
+    bent[last] ^= 1;
+    assert!(open(&bent).is_err(), "changed after the signature");
+}
+
+/// A restore takes a backup of this computer. One that a server made needs the server's key named.
+#[test]
+fn a_restore_asks_who_made_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |_ctl| async move {
+        let file = azlin_proto::backup::sign(&encode(&export()).unwrap(), &servers_key());
+        let opened = || open(&file).expect("signed");
+        let maker = super::super::audit::key_id(&opened().maker);
+        let e = opened()
+            .for_restore(None)
+            .expect_err("a key this computer does not know");
+        assert!(format!("{e:#}").contains(&maker), "{e:#}");
+        assert!(opened().for_restore(Some("another key")).is_err());
+        assert!(opened().for_restore(Some(&maker)).is_ok());
+    });
 }

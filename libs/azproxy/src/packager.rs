@@ -200,8 +200,8 @@ pub enum Runtime {
     /// This build can check no release: the PHP of the site runs on the server.
     #[default]
     Nowhere,
-    /// A job deploys with a deploy key. Nobody is there who can say yes to the list of the code that every visitor can read, so the PHP of the
-    /// site runs on the server.
+    /// A job deploys with a deploy key and without `--public-code`. Nobody is there who can say yes to the list of the code that every visitor can
+    /// read, so the PHP of the site runs on the server.
     NobodyToAsk,
     /// The folder that the person named (`--php-runtime DIR`).
     Folder(PathBuf),
@@ -278,7 +278,7 @@ struct Asked<'a> {
 impl PartsSource for Asked<'_> {
     fn parts(&self) -> azlin_sdt::Result<Answer> {
         let found = match self.runtime {
-            Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. Deploy from your computer when it is to run in the browser")),
+            Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. azproxy package FOLDER FILE.sdt on your computer shows the list and its code: give the job --public-code CODE")),
             runtime => php_kit(runtime).and_then(|kit| match kit {
                 Some(kit) => Ok(Answer::Parts(Box::new(Parts { kit, statements: statements_shown(self.folder)? }))),
                 None => Ok(Answer::Stays("there is no PHP runtime for the browser: this program can check no release, or the release has none")),
@@ -458,8 +458,15 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     if is_new && hosts.len() > 1 {
         return Err(Failure::usage(format!("package: {from} has no azproxy.json: name one host with --site HOST, and write the others into the azproxy.json that azproxy makes")));
     }
-    if !is_new && parsed.has("site") && (!folder.is_dir() || hosts.len() > 1 || !project::is_unnamed(folder, &limits.sdt)?) {
-        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST) or a folder without azproxy.json; the host of this folder is in its azproxy.json"));
+    if let Some(host) = hosts.first().filter(|_| !is_new) {
+        if !folder.is_dir() || hosts.len() > 1 {
+            return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST) or with a folder, and names one host; more of them are written in its azproxy.json, site.hosts"));
+        }
+        // The same command goes a second time: the first one wrote the host into the file.
+        let named = project::hosts(folder, &limits.sdt)?;
+        if !named.is_empty() && !named.iter().any(|one| one == host) {
+            return Err(Failure::usage(format!("package: {from} is the site of {} and not of {host}: the hosts are in its azproxy.json, site.hosts", named.join(", "))));
+        }
     }
     if folder.is_dir() {
         project::ready(folder, &wanted, &limits.sdt, &mut OsRng, err)?;

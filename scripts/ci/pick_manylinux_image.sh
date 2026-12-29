@@ -9,14 +9,29 @@
 # of the same image on ghcr.io, and refreshes that copy whenever quay.io is up so
 # it exists the next time quay.io is not.
 #
+# A tag can be given to another image later, and the wheel that users install is
+# built inside of it. So each tag stands below with the sum of its image, and an
+# image with another sum is refused, also when it comes from our own copy.
+#
 # Usage:  pick_manylinux_image.sh <manylinux tag>
 # Env:    GITHUB_ENV, GITHUB_REPOSITORY_OWNER, GITHUB_ACTOR (set by Actions)
-#         GH_TOKEN  a token with packages:write, to read and refresh the mirror
+#         GH_TOKEN  a token with packages:read to read the mirror; with
+#                   packages:write it is refreshed too
 set -uo pipefail
 
 tag="${1:?usage: pick_manylinux_image.sh <manylinux tag>}"
 name=manylinux2014_x86_64
-primary="quay.io/pypa/$name:$tag"
+# manifest: the sum by which a registry gives the image out. image: the sum of its
+# settings and layers, which stays the same when Docker packs the layers anew for a push.
+case "$tag" in
+    2024.10.07-1)
+        manifest=sha256:41269ff9c2edb74de6fe65eb8c9db2b5e03370ce7f3da313aa7e3134c9371892
+        image=sha256:45b7a5c831fc4837f656f06282e0b5644688a95f83f051aaa7899958ea2c7a93 ;;
+    *)
+        echo "::error::no sum is known for $name:$tag. Read it with \`docker buildx imagetools inspect quay.io/pypa/$name:$tag\` and write it into $0"
+        exit 1 ;;
+esac
+primary="quay.io/pypa/$name@$manifest"
 owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER:?}" | tr '[:upper:]' '[:lower:]')
 mirror="ghcr.io/$owner/$name:$tag"
 
@@ -50,8 +65,20 @@ for attempt in 1 2 3; do
 done
 
 if [ "$logged_in" = 1 ] && docker pull --quiet "$mirror"; then
-    echo "::warning::quay.io is unreachable; building the wheel in the mirror $mirror"
-    use "$mirror"
+    # Docker names an image by the sum of its settings, and in the newer store by that of its manifest
+    id="$(docker image inspect --format '{{.Id}}' "$mirror")"
+    if [ "$id" != "$image" ] && [ "$id" != "$manifest" ]; then
+        echo "::error::the mirror $mirror holds another image: $id"
+        exit 1
+    fi
+    # by its sum, because cibuildwheel asks the registry once more
+    pinned="$(docker image inspect --format '{{index .RepoDigests 0}}' "$mirror")"
+    case "$pinned" in
+        "${mirror%:*}"@sha256:*) ;;
+        *) echo "::error::Docker names no sum for $mirror: $pinned"; exit 1 ;;
+    esac
+    echo "::warning::quay.io is unreachable; building the wheel in the mirror $pinned"
+    use "$pinned"
     exit 0
 fi
 

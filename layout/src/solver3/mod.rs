@@ -247,6 +247,8 @@ pub struct PassMemo<T> {
     pub settings: crate::settings::SolverSettings,
     /// `fc::layout_bfc`'s slot.
     pub bfc: fc::BfcPassMemo,
+    /// `fc::measure_cell_widths`' slot: the table cells it measured.
+    pub measured_cells: fc::MeasuredCells,
     /// The taffy bridge's slot.
     pub taffy: taffy_bridge::TaffyPassMemo,
     /// The intrinsic pass's slot: the paragraphs it shaped, for their
@@ -281,6 +283,7 @@ impl<T> Default for PassMemo<T> {
         Self {
             settings: crate::settings::SolverSettings::default(),
             bfc: fc::BfcPassMemo::default(),
+            measured_cells: fc::MeasuredCells::default(),
             taffy: taffy_bridge::TaffyPassMemo::default(),
             measured: sizing::MeasuredParagraphs::default(),
             patch_counters: cache::DisplayListPatchCounters::default(),

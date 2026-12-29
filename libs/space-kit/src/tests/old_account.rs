@@ -189,6 +189,8 @@ fn a_space_of_version_1_says_that_an_older_version_made_it() {
     let old = Old::unpack();
     let service = old.pc("laptop").connect().unwrap();
     let space = service.space("books", false).unwrap();
+    // The first look of an owner writes down which old logs there are, and closes them. That is done before the files are counted.
+    space.ready().map(drop).unwrap();
     let folders = || -> Vec<String> { list_all(space.bucket.as_ref(), "").unwrap().into_iter().map(|object| object.key).collect() };
     let before = folders();
     for why in [denied(space.log("web").map(|_| ())), denied(space.document("plan").map(|_| ()))] {

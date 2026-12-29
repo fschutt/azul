@@ -223,25 +223,29 @@ fn a_location_subscription_made_before_the_answer_starts_at_the_grant() {
     );
 }
 
-/// Camera, microphone, and speech recognition prompt once on first use and fail closed (`NOT_OPENED`
+/// Camera, microphone, and speech recognition prompt once on first use and fail closed (`NotAllowed`
 /// / `Denied`) on refusal instead of returning handle `0` (test patterns or test tones).
 #[test]
 fn camera_microphone_and_speech_ask_once_and_never_stand_in_for_a_refusal() {
     let camera = rust_code("dll/src/desktop/extra/camera/android.rs");
     let open = body(
         &camera,
-        "pubfnopen(request:&azul_layout::widgets::capture_common::CaptureRequest)->u64{",
+        "pubfnopen(request:&CaptureRequest)->Result<u64,DeviceClosed>{",
     );
     let ask = open.find("permission::android::ensure(Capability::Camera").expect("the tile asks for the camera");
     let device = open.find("open_device(request)").expect("and only then opens it");
     assert!(ask < device, "ask first, open after");
-    assert!(count(open, "returnNOT_OPENED") >= 1 && count(open, "=>{") >= 1 && open.contains("NOT_OPENED"));
-    assert!(!open.contains("return0"), "a camera that is not opened is never the handle 0 (the test pattern)");
-    assert!(!open.contains("=>0"), "and a failed device open is not 0 either");
+    let refused = open.find("returnErr(DeviceClosed::NotAllowed);").expect("a refusal is an answer of its own");
+    assert!(ask < refused && refused < device, "a refused camera is not opened");
+    let opened = body(&camera, "fnopen_device(request:&CaptureRequest)->Result<u64,DeviceClosed>{");
+    for (function, source) in [("open", open), ("open_device", opened)] {
+        assert!(!source.contains("Ok(0)"), "{function}: a camera that is not opened is never the handle 0 (the test pattern)");
+    }
+    assert!(count(opened, "returnErr(DeviceClosed::") >= 3, "a camera that is missing or does not open says why");
     let read = body(&camera, "pubfnread(handle:u64,out:&mutVec<u8>)->azul_layout::widgets::capture_common::CaptureRead{");
-    assert!(read.contains("ifhandle<=NOT_OPENED{returnCaptureRead::Ended;}"), "the empty camera delivers nothing");
+    assert!(read.contains("ifhandle==0{returnCaptureRead::Ended;}"), "no camera delivers nothing");
     let close = body(&camera, "pubfnclose(handle:u64){");
-    assert!(close.contains("ifhandle<=NOT_OPENED{return;}"), "and frees nothing");
+    assert!(close.contains("ifhandle==0{return;}"), "and frees nothing");
     for free in [
         "ACaptureRequest_free(cam.request)",
         "ACameraOutputTarget_free(cam.target)",
@@ -252,12 +256,12 @@ fn camera_microphone_and_speech_ask_once_and_never_stand_in_for_a_refusal() {
     }
 
     let mic = rust_code("dll/src/desktop/extra/audio/aaudio.rs");
-    let open = body(&mic, "pubfnmic_open(rate:u32,channels:u16,_device:&str)->Result<u64,MicClosed>{");
+    let open = body(&mic, "pubfnmic_open(rate:u32,channels:u16,_device:&str)->Result<u64,DeviceClosed>{");
     let ask = open.find("permission::android::ensure(Capability::Microphone").expect("the tile asks for the microphone");
     let stream = open.find("open_stream(rate,channels,AAUDIO_DIRECTION_INPUT)").expect("and only then opens the stream");
     assert!(ask < stream);
-    assert!(open.contains("returnErr(MicClosed::NotAllowed);"), "a refusal is an answer of its own");
-    assert!(open.contains(".map_err(MicClosed::Refused)?"), "and so is a stream that does not open");
+    assert!(open.contains("returnErr(DeviceClosed::NotAllowed);"), "a refusal is an answer of its own");
+    assert!(open.contains(".map_err(DeviceClosed::Refused)?"), "and so is a stream that does not open");
     let read = body(&mic, "pubfnmic_read(handle:u64,out:&mutVec<f32>)->AudioRead{");
     assert!(read.contains("Patience::new()") && read.contains("Action::Retry=>{}") && read.contains("Action::Reopen=>"));
     let close = body(&mic, "pubfnmic_close(handle:u64){");

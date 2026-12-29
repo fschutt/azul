@@ -10,10 +10,11 @@
 //! has changed its identity ([`rotate_identity`]); the names keep their `.age`.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use age::secrecy::ExposeSecret;
+use azlin_proto::control::Block;
 use azlin_proto::keys::BoxKey;
 use azlin_proto::master::{GenerationRow, MasterKey};
 use azlin_proto::sealed_file::Recipients;
@@ -27,6 +28,8 @@ use super::keychain;
 use super::look;
 use super::operation::{require, Operation};
 use super::out::{self, Action};
+use super::sealed_to::{self, Accepted, Knows, Standing};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
@@ -131,7 +134,7 @@ impl Identity {
     }
 
     /// Whether `key` is one of its public keys.
-    fn has_public(&self, key: &str) -> bool {
+    pub(super) fn has_public(&self, key: &str) -> bool {
         self.strong.as_ref().is_some_and(|k| k.public_b64() == key)
             || self
                 .older
@@ -174,55 +177,21 @@ pub(crate) fn identity() -> anyhow::Result<Identity> {
     Identity::parse(&s)
 }
 
-/// The lines of `.age-recipients`, one person each.
-fn recipient_text(repo: &Path) -> anyhow::Result<String> {
-    std::fs::read_to_string(repo.join(".age-recipients"))
-        .map_err(|_| anyhow::anyhow!("no .age-recipients in {}", repo.display()))
-}
-
-/// The repo's `.age-recipients` before a recipient is added: empty when the file is not there (a
-/// new repo). Any other failure (EACCES, EIO, bad UTF-8) is an error and nothing is written
-/// (K5-7: read as empty, the file was overwritten with the one new key, every secret was
-/// re-encrypted to it, committed and pushed, and every other recipient was locked out).
-fn existing_recipients(rec: &Path) -> anyhow::Result<String> {
-    match std::fs::read_to_string(rec) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(anyhow::anyhow!(
-            "{}: {e}; nothing was changed",
-            rec.display()
-        )),
-    }
-}
-
-/// The repo's recipients as written, each line checked: what a server seals its daily export of the
-/// control database to (node.toml's `[offsite] recipients`).
+/// The repo's recipients as written: what a server seals its daily export of the control database to
+/// (node.toml's `[offsite] recipients`).
+///
+/// # Errors
+/// The list does not count on this computer ([`sealed_to`]).
 pub fn recipient_lines(repo: &Path) -> anyhow::Result<Vec<String>> {
-    let text = recipient_text(repo)?;
-    Recipients::parse(text.lines())?;
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect())
+    Ok(Accepted::of(repo, &Knows::here()?)?.lines())
 }
 
-/// `plain` for the repo's recipients: a sealed file, or an armored age file while one of them has
-/// only an age key.
+/// `plain` for the repo's recipients.
+///
+/// # Errors
+/// The list does not count on this computer ([`sealed_to`]).
 pub fn encrypt(repo: &Path, plain: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let to = Recipients::parse(recipient_text(repo)?.lines())?;
-    anyhow::ensure!(!to.is_empty(), "no recipients");
-    let sealed = to.seal(plain)?;
-    if matches!(to, Recipients::Strong(_)) {
-        return Ok(sealed);
-    }
-    let mut out = Vec::new();
-    let mut armored =
-        age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)?;
-    armored.write_all(&sealed)?;
-    armored.finish()?;
-    Ok(out)
+    Accepted::of(repo, &Knows::here()?)?.seal(plain)
 }
 
 pub fn decrypt(data: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -340,7 +309,7 @@ fn remote_is_a_folder(remote: &str) -> bool {
 /// its recipients, its README and the encrypted files. A commit adds these; any other file
 /// beside them stays out unless the history holds it already (ctl/git.rs).
 pub fn is_store_file(path: &str) -> bool {
-    path == ".age-recipients" || path == "README.md" || path.ends_with(".age")
+    path == sealed_to::LIST || path == "README.md" || path.ends_with(".age")
 }
 
 /// Makes `dir` a secrets repo's git repository (one already there stays), without a git program.
@@ -412,7 +381,7 @@ pub struct SecretsInit {
 ///
 /// # Errors
 /// A keychain that could not be read; one that does not read as an identity.
-fn stored_identity() -> anyhow::Result<Option<Identity>> {
+pub(super) fn stored_identity() -> anyhow::Result<Option<Identity>> {
     read_identity()?.map(|s| Identity::parse(&s)).transpose()
 }
 
@@ -540,19 +509,25 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
         );
         progress.next("azctl secrets init");
     }
-    let laid = (|| -> anyhow::Result<(PathBuf, String)> {
+    let laid = (|| -> anyhow::Result<(PathBuf, String, Standing)> {
         let dir = clone_dir(cfg);
         if local && cfg.secrets.repo.is_none() {
             git::init(&dir)?;
         }
         let repo = repo(cfg, false)?;
         let pubkey = id.public();
-        lay_out(&repo, &pubkey)?;
+        let list = lay_out(&repo, &pubkey, &Knows::here()?)?;
         commit_and_push(cfg, &repo, "secrets: init")?;
-        Ok((repo, pubkey))
+        Ok((repo, pubkey, list))
     })();
-    let (repo, pubkey) = progress.check(laid)?;
+    let (repo, pubkey, list) = progress.check(laid)?;
     say!("secrets repo at {} (recipient {pubkey})", repo.display());
+    match list {
+        Standing::Counts(_) => {}
+        Standing::Differs(_) => say!(
+            "other computers use this repo already, and its files do not open here yet. On one of them: `azctl secrets add-recipient {pubkey}`. It says the fingerprint of the list, which this computer then takes: `azctl secrets accept-recipients <fingerprint>`"
+        ),
+    }
     Ok(SecretsInit {
         public_key: pubkey,
         repo: repo.display().to_string(),
@@ -560,36 +535,29 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
     })
 }
 
-/// Whether the line `l` of the recipients is the person whose key `pubkey` is.
-fn names(l: &str, pubkey: &str) -> bool {
-    !l.trim_start().starts_with('#') && l.split_whitespace().any(|k| k == pubkey)
-}
-
 /// The layout of a secrets repo: the environments' folders, `pubkey` among the recipients, the
-/// README and the empty files of [`TEMPLATES`]. What is there already stays.
-pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
+/// README and the empty files of [`TEMPLATES`]. What is there already stays. In a repo of other
+/// computers no file is made: they have made them, and their list does not count here yet.
+pub fn lay_out(repo: &Path, pubkey: &str, knows: &Knows) -> anyhow::Result<Standing> {
     for sub in ["trial", "live"] {
         std::fs::create_dir_all(repo.join(sub))?;
     }
-    let rec = repo.join(".age-recipients");
-    let existing = existing_recipients(&rec)?;
-    if !existing.lines().any(|l| names(l, pubkey)) {
-        let text = format!("{existing}{pubkey}\n");
-        Recipients::parse(text.lines())?;
-        replace(&rec, text.as_bytes())?;
-    }
+    let list = sealed_to::join(repo, pubkey, knows)?;
     if !look::entry(&repo.join("README.md"))? {
         replace(&repo.join("README.md"), b"# azlin secrets\n\nEncrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
     }
+    let Standing::Counts(to) = &list else {
+        return Ok(list);
+    };
     for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
         // a file that cannot be looked at is not "not made yet": the template would replace the
         // secrets it holds (ARCH30-3)
         if !look::entry(&p)? {
-            replace(&p, &encrypt(repo, template.as_bytes())?)?;
+            replace(&p, &to.seal(template.as_bytes())?)?;
         }
     }
-    Ok(())
+    Ok(list)
 }
 
 /// The files `secrets init` makes for an environment, empty: `(environment, file, YAML)`.
@@ -895,6 +863,8 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
         ));
     }
     let repo = repo(cfg, true)?;
+    // before the editor opens: what a person typed is not lost to a list that does not count
+    let to = Accepted::of(&repo, &Knows::here()?)?;
     let p = file_path(&repo, file);
     let plain = match look::read_if_there(&p)? {
         Some(raw) => decrypt(&raw)?,
@@ -926,13 +896,13 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
         say!("unchanged");
         return Ok(());
     }
-    replace(&p, &encrypt(&repo, &edited)?)?;
+    replace(&p, &to.seal(&edited)?)?;
     commit_and_push(cfg, &repo, &format!("secrets: edit {file}"))
 }
 
 /// Replaces a file of the store whole (written beside it, synced, renamed, the folder synced): an
 /// interrupted write never leaves a torn encrypted file for the next commit to take.
-fn replace(p: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub(super) fn replace(p: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
     azinit::util::durable::DurableFile::new(p)
         .replace(bytes)
         .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
@@ -941,40 +911,44 @@ fn replace(p: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
 pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     let repo = repo(cfg, true)?;
     Recipients::parse(std::iter::once(pubkey))?;
-    // every file opens before anything is written: one that does not leaves the repo as it was
-    let mut opened = Vec::new();
-    for entry in walk(&repo) {
-        let plain = decrypt(&std::fs::read(&entry)?)
-            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
-        opened.push((entry, plain));
-    }
-    let rec = repo.join(".age-recipients");
-    let existing = existing_recipients(&rec)?;
-    if !existing.lines().any(|l| names(l, pubkey)) {
-        let text = format!("{existing}{pubkey}\n");
-        // a set no file can be written for is refused before the repo names it
-        Recipients::parse(text.lines())?;
-        replace(&rec, text.as_bytes())?;
-    }
-    // re-encrypt everything for the new set
-    let mut n = 0;
-    for (entry, plain) in &opened {
-        replace(entry, &encrypt(&repo, plain)?)?;
-        n += 1;
-    }
-    commit_and_push(
-        cfg,
-        &repo,
-        &format!("secrets: add recipient ({n} files re-encrypted)"),
-    )?;
+    let to = Accepted::adding(&repo, pubkey)?;
+    let n = seal_again(cfg, &repo, &to, "secrets: add recipient")?;
     say!("{n} files re-encrypted for {pubkey}");
+    say_the_list(&to);
     Ok(())
 }
 
-/// `secrets remove-recipient`: the key leaves `.age-recipients` and every file is encrypted again
+/// Every file of the store sealed for `to`, which becomes the repo's list; how many there are. Every
+/// file opens before anything is written: one that does not leaves the repo as it was.
+fn seal_again(cfg: &CtlConfig, repo: &Path, to: &Accepted, msg: &str) -> anyhow::Result<usize> {
+    let own = identity()?;
+    let mut opened = Vec::new();
+    for entry in walk(repo) {
+        let plain = decrypt_with(&own, &std::fs::read(&entry)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
+        opened.push((entry, zeroize::Zeroizing::new(plain)));
+    }
+    to.keep(repo)?;
+    for (entry, plain) in &opened {
+        replace(entry, &to.seal(plain)?)?;
+    }
+    let n = opened.len();
+    commit_and_push(cfg, repo, &format!("{msg} ({n} files sealed again)"))?;
+    Ok(n)
+}
+
+/// What the operator needs on his other computers after the list changed here.
+fn say_the_list(to: &Accepted) {
+    say!(
+        "the list of the computers that open the repo has the fingerprint {0} now. On each other one: `azctl secrets accept-recipients {0}`",
+        to.fingerprint()
+    );
+}
+
+/// `secrets remove-recipient`: the key leaves the repo's list and every file is encrypted again
 /// for the rest (B4-8). It refuses what would lock someone out for good: a key that is not a
 /// recipient, the last recipient, and this computer's own identity (the files would no longer
-/// open here). Every file opens before anything is written, as in [`add_recipient`].
+/// open here).
 ///
 /// What the key could read stays readable by it: the files in the repo's history and every export
 /// already made. Removing it is not enough when it was lost or stolen - the secrets it opened are
@@ -983,64 +957,11 @@ pub fn remove_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     let repo = repo(cfg, true)?;
     let pubkey = pubkey.trim();
     Recipients::parse(std::iter::once(pubkey))?;
-    let rec = repo.join(".age-recipients");
-    let existing = existing_recipients(&rec)?;
-    let is_key = |l: &&str| {
-        let t = l.trim();
-        !t.is_empty() && !t.starts_with('#')
-    };
-    let (gone, kept): (Vec<&str>, Vec<&str>) = existing
-        .lines()
-        .filter(is_key)
-        .partition(|l| names(l, pubkey));
-    if gone.is_empty() {
-        return Err(out::err(
-            out::NOT_FOUND,
-            format!("{pubkey} is not a recipient of this secrets repo; nothing was changed"),
-        ));
-    }
-    if kept.is_empty() {
-        return Err(out::err(
-            out::REFUSED,
-            "it is the last recipient: the files would open for nobody; add the key that takes its place first (`azctl secrets add-recipient`). Nothing was changed",
-        ));
-    }
-    let own = identity()?;
-    if gone
-        .iter()
-        .flat_map(|l| l.split_whitespace())
-        .any(|k| own.has_public(k))
-    {
-        return Err(out::err(
-            out::REFUSED,
-            "that is this computer's own key: the files would no longer open here. Remove it from a computer whose key stays (`azctl secrets remove-recipient`). Nothing was changed",
-        ));
-    }
-    // every file opens before anything is written: one that does not leaves the repo as it was
-    let mut opened = Vec::new();
-    for entry in walk(&repo) {
-        let plain = decrypt(&std::fs::read(&entry)?)
-            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
-        opened.push((entry, plain));
-    }
-    let text: String = existing
-        .lines()
-        .filter(|l| !names(l, pubkey))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    replace(&rec, text.as_bytes())?;
-    let mut n = 0;
-    for (entry, plain) in &opened {
-        replace(entry, &encrypt(&repo, plain)?)?;
-        n += 1;
-    }
-    commit_and_push(
-        cfg,
-        &repo,
-        &format!("secrets: remove recipient ({n} files re-encrypted)"),
-    )?;
+    let to = Accepted::removing(&repo, pubkey)?;
+    let n = seal_again(cfg, &repo, &to, "secrets: remove recipient")?;
     say!("{n} files re-encrypted without {pubkey}");
     say!("it still opens what it could read before: the repo's history and the exports already made; rotate the secrets it held");
+    say_the_list(&to);
     Ok(())
 }
 
@@ -1070,8 +991,7 @@ pub fn rotate_identity(
             Pull::Required
         },
     )?;
-    let text = recipient_text(&repo)?;
-    let was = Recipients::parse(text.lines())?;
+    let was = Accepted::of(&repo, &Knows::here()?)?;
     let mut a = Action::new(
         "secrets rotate",
         dry_run,
@@ -1080,7 +1000,7 @@ pub fn rotate_identity(
     a.details = json!({
         "name": "identity",
         "strong_here": own.strong.is_some(),
-        "strong_files": matches!(was, Recipients::Strong(_)),
+        "strong_files": was.is_strong(),
     });
     if own.strong.is_none() {
         a.steps.push(
@@ -1090,13 +1010,7 @@ pub fn rotate_identity(
         a.steps
             .push("name its public key beside this computer's age key in the recipients".into());
     }
-    let others = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter(|l| !l.split_whitespace().any(|k| own.has_public(k)))
-        .filter(|l| !l.split_whitespace().any(azlin_proto::keys::is_strong))
-        .count();
+    let others = was.others_without_strong(&own);
     a.steps.push(if others == 0 {
         "seal every file to the strong keys alone, and tell the servers".to_string()
     } else {
@@ -1111,12 +1025,10 @@ pub fn rotate_identity(
     }
     let question = "change this computer's identity?";
     anyhow::ensure!(config::confirm(question, yes)?, "cancelled");
-    // every file opens before anything is written
-    let mut opened = Vec::new();
+    // the new key is kept only when every file opens: `seal_again` opens them again for the new list
     for entry in walk(&repo) {
-        let plain = decrypt_with(&own, &std::fs::read(&entry)?)
+        decrypt_with(&own, &std::fs::read(&entry)?)
             .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
-        opened.push((entry, plain));
     }
     let id = if own.strong.is_some() {
         own
@@ -1133,68 +1045,27 @@ pub fn rotate_identity(
         keychain::put(IDENTITY_SECRET, "the identity", &id.text())?;
         id
     };
-    let strong = id.public();
-    let mut lines: Vec<String> = Vec::new();
-    for l in text.lines() {
-        let mine = !l.trim_start().starts_with('#')
-            && l.split_whitespace().any(|k| id.has_public(k));
-        if mine && !names(l, &strong) {
-            lines.push(format!("{} {strong}", l.trim()));
-        } else {
-            lines.push(l.to_string());
-        }
-    }
-    anyhow::ensure!(
-        lines.iter().any(|l| names(l, &strong)),
-        "this computer is no recipient of the secrets repo: another one adds {strong} with `azctl secrets add-recipient`"
-    );
-    if let Recipients::Strong(_) = Recipients::parse(lines.iter().map(String::as_str))? {
-        // everybody has one: the age keys leave the list
-        for l in lines
-            .iter_mut()
-            .filter(|l| !l.trim_start().starts_with('#'))
-        {
-            *l = l
-                .split_whitespace()
-                .filter(|k| azlin_proto::keys::is_strong(k))
-                .collect::<Vec<_>>()
-                .join(" ");
-        }
-    }
-    let new_text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    replace(&repo.join(".age-recipients"), new_text.as_bytes())?;
-    for (entry, plain) in &opened {
-        replace(entry, &encrypt(&repo, plain)?)?;
-    }
-    let strong_files = matches!(
-        Recipients::parse(new_text.lines())?,
-        Recipients::Strong(_)
-    );
-    commit_and_push(
-        cfg,
-        &repo,
-        &format!("secrets: a new identity ({} files sealed again)", opened.len()),
-    )?;
+    let to = was.with_strong(&id)?;
+    let files = seal_again(cfg, &repo, &to, "secrets: a new identity")?;
+    say_the_list(&to);
     let handed = recovery_pending()?.then(|| recovery_key(&id));
     a.finish(json!({
-        "public_key": strong,
-        "files": opened.len(),
-        "strong_files": strong_files,
+        "public_key": id.public(),
+        "files": files,
+        "strong_files": to.is_strong(),
+        "list": to.fingerprint(),
         "waiting_for": others,
     }));
     Ok((a, handed))
 }
 
-/// The nodes' recipients row from the repo's `.age-recipients`: its lines joined by `,`,
-/// each checked as a node checks it. The row is a copy of the repo's set - the one set the exports
-/// are encrypted to (B4-8).
+/// The nodes' recipients row from the repo's list: its lines joined by `,`, each checked as a node
+/// checks it. The row is a copy of the repo's set - the one set the exports are encrypted to (B4-8).
+///
+/// # Errors
+/// The list does not count on this computer ([`sealed_to`]).
 pub fn recipients_row(repo: &Path) -> anyhow::Result<String> {
-    let lines = recipient_lines(repo)?;
-    anyhow::ensure!(
-        !lines.is_empty(),
-        "the secrets repo names no recipient: the servers' exports would open for nobody"
-    );
-    Ok(lines.join(","))
+    Ok(recipient_lines(repo)?.join(","))
 }
 
 /// Writes node_config's `backup_recipients` for `ctl`'s environment from the repo's recipients,
@@ -2404,7 +2275,7 @@ async fn rotate_held(
     ctl: &super::control::Ctl,
     op: &Operation,
     current: &MasterKey,
-    blocks: &[azlin_proto::control::Block],
+    blocks: &[Signed<Block>],
     epochs: &[u32],
     dev: bool,
     mut a: Action,
@@ -2848,12 +2719,14 @@ mod tests {
     #[test]
     fn k5_7_unreadable_recipients_are_never_overwritten_with_one_key() {
         let repo = tempfile::tempdir().unwrap();
-        let rec = repo.path().join(".age-recipients");
+        let rec = repo.path().join(sealed_to::LIST);
         let others = b"age1others\n\xff\xfe\n".to_vec();
         std::fs::write(&rec, &others).unwrap();
-        let new_key = age::x25519::Identity::generate().to_public().to_string();
-        let r = lay_out(repo.path(), &new_key);
-        let e = r.expect_err("K5-7: unreadable recipients were taken as none");
+        let own = Identity::generate();
+        let new_key = own.public();
+        let Err(e) = lay_out(repo.path(), &new_key, &Knows::Own(own)) else {
+            panic!("K5-7: unreadable recipients were taken as none")
+        };
         assert!(e.to_string().contains("nothing was changed"), "{e:#}");
         assert_eq!(
             std::fs::read(&rec).unwrap(),
@@ -2862,11 +2735,8 @@ mod tests {
         );
         // a repo without the file is a new one: the key is its first recipient
         let fresh = tempfile::tempdir().unwrap();
-        assert_eq!(
-            existing_recipients(&fresh.path().join(".age-recipients")).unwrap(),
-            "",
-            "setup: absent is a new repo"
-        );
+        let none = sealed_to::Listed::read(fresh.path()).unwrap();
+        assert_eq!(none.count(), 0, "setup: absent is a new repo");
     }
 
     #[test]
@@ -3973,7 +3843,7 @@ mod tests {
         let file = file_path(&repo, "trial/token-server.yaml");
         let snapshot = || {
             (
-                std::fs::read(repo.join(".age-recipients")).unwrap(),
+                std::fs::read(repo.join(sealed_to::LIST)).unwrap(),
                 std::fs::read(&file).unwrap(),
             )
         };
@@ -4006,6 +3876,12 @@ mod tests {
         assert_eq!(snapshot(), before, "the recipients file is not rewritten");
     }
 
+    /// The operator compared the list of `repo` with his other computer.
+    fn accept_list(repo: &Path) {
+        let list = sealed_to::show(repo).unwrap();
+        sealed_to::accept(repo, &list.fingerprint).unwrap();
+    }
+
     /// A repo from before the strong form, with two computers: each changes its identity once. In
     /// between both open everything; at the end the files are sealed to the strong keys alone, and
     /// each computer still opens what was made before.
@@ -4027,15 +3903,15 @@ mod tests {
             keychain::put(IDENTITY_SECRET, "the identity", id.to_string().expose_secret())
                 .unwrap();
         }
-        for id in &ages {
-            let rec = repo.join(".age-recipients");
-            let was = existing_recipients(&rec).unwrap();
-            std::fs::write(&rec, format!("{was}{}\n", id.to_public())).unwrap();
-        }
+        let list: String = ages.iter().map(|id| format!("{}\n", id.to_public())).collect();
+        std::fs::write(repo.join(sealed_to::LIST), list).unwrap();
         let file = file_path(&repo, "trial/cloudflare.yaml");
         {
             let (_run, _in) = crate::ctx::begin(run_with(&stores[0], one.path()));
-            lay_out(&repo, &ages[0].to_public().to_string()).unwrap();
+            // each takes the list with the other one's key after a look at it
+            accept_list(&repo);
+            let own = ages[0].to_public().to_string();
+            lay_out(&repo, &own, &Knows::here().unwrap()).unwrap();
             set(&cfg, "trial/cloudflare.token", "a-token").unwrap();
         }
         let first = std::fs::read(&file).unwrap();
@@ -4043,6 +3919,7 @@ mod tests {
 
         let change = |n: usize, dir: &Path| {
             let (_run, _in) = crate::ctx::begin(run_with(&stores[n], dir));
+            accept_list(&repo);
             // the plan changes nothing
             let held = stores[n].held(IDENTITY_SECRET);
             let (plan, none) = rotate_identity(&cfg, true, true).unwrap();
@@ -4071,12 +3948,13 @@ mod tests {
         for id in &ages {
             assert!(decrypt_with(id, &sealed).is_err(), "no age key opens it");
         }
-        let lines = recipient_lines(&repo).unwrap();
-        assert_eq!(lines.len(), 2);
-        assert!(lines.iter().all(|l| !l.contains("age1")), "{lines:?}");
         // the first computer again: it opens, and the change has nothing left to do
         let (_run, _in) = crate::ctx::begin(run_with(&stores[0], one.path()));
         assert_eq!(get(&cfg, "trial/cloudflare.token").unwrap(), "a-token");
+        accept_list(&repo);
+        let lines = recipient_lines(&repo).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| !l.contains("age1")), "{lines:?}");
         let held = stores[0].held(IDENTITY_SECRET);
         let (again, none) = rotate_identity(&cfg, true, false).unwrap();
         assert!(again.done && none.is_none(), "no second key is made");
@@ -4087,13 +3965,19 @@ mod tests {
     #[test]
     fn a_new_strong_recipient_waits_until_the_others_have_changed() {
         let repo = tempfile::tempdir().unwrap();
-        let older = age::x25519::Identity::generate().to_public().to_string();
-        lay_out(repo.path(), &older).unwrap();
-        let before = std::fs::read(repo.path().join(".age-recipients")).unwrap();
-        let e = lay_out(repo.path(), &Identity::generate().public()).unwrap_err();
+        let older = age::x25519::Identity::generate().to_string();
+        let older = Identity::parse(older.expose_secret()).unwrap();
+        let key = older.public();
+        lay_out(repo.path(), &key, &Knows::Own(older)).unwrap();
+        let before = std::fs::read(repo.path().join(sealed_to::LIST)).unwrap();
+        let strong = Identity::generate();
+        let key = strong.public();
+        let Err(e) = lay_out(repo.path(), &key, &Knows::Own(strong)) else {
+            panic!("a strong key beside an age key")
+        };
         assert!(e.to_string().contains("rotate identity"), "{e}");
         assert_eq!(
-            std::fs::read(repo.path().join(".age-recipients")).unwrap(),
+            std::fs::read(repo.path().join(sealed_to::LIST)).unwrap(),
             before
         );
     }
@@ -4102,15 +3986,18 @@ mod tests {
     #[test]
     fn b4_8_the_row_needs_recipients_that_parse() {
         let repo = tempfile::tempdir().unwrap();
-        let rec = repo.path().join(".age-recipients");
+        let rec = repo.path().join(sealed_to::LIST);
         std::fs::write(&rec, "").unwrap();
-        let e = recipients_row(repo.path()).expect_err("no recipient");
+        let e = Accepted::of(repo.path(), &Knows::Neither).expect_err("no recipient");
         assert!(format!("{e:#}").contains("no recipient"), "{e:#}");
-        let id = age::x25519::Identity::generate().to_public().to_string();
+        let own = Identity::generate();
+        let id = own.public();
+        let knows = Knows::Own(own);
+        assert!(Accepted::of(repo.path(), &knows).is_err());
         std::fs::write(&rec, format!("# the owner\n{id}\n\n")).unwrap();
-        assert_eq!(recipients_row(repo.path()).unwrap(), id);
+        assert_eq!(Accepted::of(repo.path(), &knows).unwrap().lines(), [&*id]);
         std::fs::write(&rec, format!("{id}\nage1notakey\n")).unwrap();
-        assert!(recipients_row(repo.path()).is_err());
+        assert!(Accepted::of(repo.path(), &knows).is_err());
     }
 
     // ---- X-DELTA-OPS-CMD-23: a push that skipped a secret is not a whole run -------------------------

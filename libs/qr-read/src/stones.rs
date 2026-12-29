@@ -20,6 +20,12 @@ impl Stone {
         let lies = Perspective::onto(&corners, 7.0, 7.0)?;
         Some(Self { corners, center: lies.map(3.5, 3.5)?, lies })
     }
+
+    /// The pixels of one of its modules: it has seven by seven, and half the product of its diagonals is its area.
+    pub fn module(&self) -> i64 {
+        let [first, second, third, last] = self.corners;
+        third.minus(first).side_of(last.minus(second)).abs() / (2 * 7 * 7)
+    }
 }
 
 /// All corner marks of the picture, from top to bottom; [`STONES_MAX`] at most.

@@ -38,11 +38,11 @@ use std::{
 use azul_search::{list_files, FileEntry, Filters};
 use tantivy::{
     collector::TopDocs,
-    directory::MmapDirectory,
+    directory::{error::LockError, MmapDirectory},
     query::{BooleanQuery, Occur, PhrasePrefixQuery, Query, RangeQuery},
     schema::{Field, Schema, Value, STORED, STRING, TEXT},
     tokenizer::TokenStream,
-    Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term,
+    Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term,
 };
 
 pub use extract::{extract, kind_of, ExtractFn, Extractors, Kind, MAX_TEXT_BYTES};
@@ -55,6 +55,9 @@ const FORMAT_FILE: &str = "azul-search-index.format";
 const STATE_FILE: &str = "azul-search-index.files";
 /// The memory the index writer may hold before it writes a segment.
 const WRITER_MEMORY: usize = 64 * 1024 * 1024;
+/// How long an update waits for another one of the same index. The lock can also be held when none runs: a program that this one starts begins as a
+/// copy of it, and has its open files, that of the lock too, for some milliseconds.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// An update commits after this many files read...
 const COMMIT_EVERY: usize = 500;
 /// ... or after this long, whichever comes first (what it read is kept if it is stopped).
@@ -379,6 +382,17 @@ impl DriveIndex {
         })
     }
 
+    /// The one writer of the index.
+    fn writer(&self) -> Result<IndexWriter, IndexError> {
+        let begun = Instant::now();
+        loop {
+            match self.index.writer_with_num_threads(1, WRITER_MEMORY) {
+                Err(TantivyError::LockFailure(LockError::LockBusy, _)) if begun.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(20)),
+                writer => return Ok(writer?),
+            }
+        }
+    }
+
     /// What the index holds.
     #[must_use]
     pub fn status(&self) -> IndexStatus {
@@ -467,7 +481,7 @@ impl DriveIndex {
         };
         on_progress(progress);
         if !removed.is_empty() || !changed.is_empty() {
-            let mut writer: IndexWriter = self.index.writer_with_num_threads(1, WRITER_MEMORY)?;
+            let mut writer = self.writer()?;
             for path in &removed {
                 writer.delete_term(Term::from_field_text(self.path, path));
                 state.files.remove(path);

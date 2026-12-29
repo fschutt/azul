@@ -457,7 +457,9 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 
 * **One account key for the network.** This computer makes one ES256 key for the network (or the one server) and the authority, a
   file of mode 0600 in `<home>/acme/`, and sends it over ssh on the standard input (never as an argument) to
-  `<state>/acme/account.key` of every server, mode 0600 in a folder of mode 0700, owned by the service user. It is never printed
+  the file of the same name (`account-NETWORK-AUTHORITY.key`) in `<state>/acme/` of every server, mode 0600 in a folder of mode 0700,
+  owned by the service user. A server that is in two networks has the account of each, `sites/HOST/acme-account` names the one of the
+  website, and it answers and orders for a website with that one only. It is never printed
   or logged; `status` shows its thumbprint only. The key of each certificate is another key, made on the server that asks, new for
   every order, and it never leaves that server.
 * **Any server can answer.** The authority may ask any server of the network, not the one that ordered. So every server answers

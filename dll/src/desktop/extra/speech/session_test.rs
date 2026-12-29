@@ -594,9 +594,9 @@ fn a_model_that_finishes_downloading_makes_the_refused_built_in_recognizer_a_can
     };
 
     let dir = scratch("session-takes-up");
-    std::fs::create_dir_all(&dir).expect("a scratch folder");
-    // Placeholder engine file (not loaded here) with no model present.
-    std::fs::write(dir.join(engine_file_name(std::env::consts::OS)), b"only a file").expect("a file");
+    std::fs::create_dir_all(dir.join("speech")).expect("a scratch folder");
+    // Placeholder engine file (not loaded here) with no model present, in the folder where a program ships them.
+    std::fs::write(dir.join("speech").join(engine_file_name(std::env::consts::OS)), b"only a file").expect("a file");
     let fake = Fake::new(body());
     let model = ModelStore::new(&TEST_MODEL, fake.clone(), Some(dir.join("models")));
     let keeper = MicKeeper::without_microphone();

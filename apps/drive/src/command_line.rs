@@ -121,7 +121,7 @@ impl Platform {
     }
 }
 
-/// How the shell runs one line.
+/// How one program is started: the shell with a line, or a program with its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub program: String,
@@ -141,11 +141,41 @@ const ENV: &[(&str, &str)] = &[
     ("TERM", "xterm-256color"),
     ("COLORTERM", "truecolor"),
     ("CLICOLOR", "1"),
+    // For a git that the person types, over what the folder says: a repository without the name `.git` is none, and git starts no watcher and no hook.
+    ("GIT_CONFIG_COUNT", "3"),
+    ("GIT_CONFIG_KEY_0", "safe.bareRepository"),
+    ("GIT_CONFIG_VALUE_0", "explicit"),
+    ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+    ("GIT_CONFIG_VALUE_1", "false"),
+    ("GIT_CONFIG_KEY_2", "core.hooksPath"),
+    ("GIT_CONFIG_VALUE_2", "/dev/null"),
 ];
+
+const GIT: &str = "git";
+
+/// On Windows `cmd.exe` looks for a program in the open folder first: with `git.bat` of another member in a synced folder, `git status` ran
+/// that file (S0027). With this variable a program of the folder needs its folder, `.\build.bat`, as in every other shell.
+const WINDOWS_ENV: &[(&str, &str)] = &[("NoDefaultCurrentDirectoryInExePath", "1")];
+
+/// What a shell in the open folder gets besides the person's own variables, whether AzDrive shows it or opens a terminal.
+#[must_use]
+pub fn env_of(platform: Platform) -> &'static [(&'static str, &'static str)] {
+    match platform {
+        Platform::Unix => &[],
+        Platform::Windows => WINDOWS_ENV,
+    }
+}
+
+/// A program of Windows with its folder, `C:\Windows\System32\cmd.exe`. By its name alone Windows takes one that lies beside AzDrive first,
+/// and AzDrive can lie in the Downloads folder.
+#[must_use]
+pub fn windows_program(below_system32: &str) -> String {
+    format!("{}\\System32\\{below_system32}", azlin_run_program::windows_folder().display())
+}
 
 /// How `shell` (the user's: `$SHELL`, `%COMSPEC%`; `None` or empty for the system's) runs
 /// `line` in `cwd` on `platform`: `<shell> -l -c <line>` (csh and tcsh take `-l` only alone, so
-/// they get `-c`), `cmd.exe /C <line>` on Windows.
+/// they get `-c`), `C:\Windows\System32\cmd.exe /C <line>` on Windows.
 #[must_use]
 pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platform) -> Invocation {
     let shell = shell.map(str::trim).filter(|s| !s.is_empty());
@@ -165,36 +195,25 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
             (program, args)
         }
         Platform::Windows => (
-            shell.unwrap_or("cmd.exe").to_string(),
+            shell.map_or_else(|| windows_program("cmd.exe"), String::from),
             vec![String::from("/C"), line.to_string()],
         ),
     };
+    direct(program, args, cwd, platform)
+}
+
+/// How `program` runs with these arguments, without a shell.
+#[must_use]
+pub fn direct(program: String, args: Vec<String>, cwd: &Path, platform: Platform) -> Invocation {
     Invocation {
         program,
         args,
         cwd: cwd.to_path_buf(),
         env: ENV
             .iter()
+            .chain(env_of(platform))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
-    }
-}
-
-/// `word` as ONE argument of the shell `platform` runs: in single quotes on Unix (a quote
-/// inside written `'\''`), in double quotes for cmd.exe (a double quote doubled). A word of
-/// plain characters (letters, digits, `-_./+@%=:,`) stays as it is.
-#[must_use]
-pub fn shell_quote(word: &str, platform: Platform) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./+@%=:,".contains(c));
-    if plain {
-        return word.to_string();
-    }
-    match platform {
-        Platform::Unix => format!("'{}'", word.replace('\'', "'\\''")),
-        Platform::Windows => format!("\"{}\"", word.replace('"', "\"\"")),
     }
 }
 
@@ -231,10 +250,38 @@ pub fn needs_terminal(line: &str) -> Option<String> {
         .find_map(|part| command_needing_terminal(part.split_whitespace().collect()))
 }
 
-/// [`needs_terminal`] of one simple command's words.
-fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
-    let mut rest = words.as_slice();
-    // Variables set for the command (`EDITOR=x less file`) and launchers with their options.
+/// The words behind each `git` that `line` starts. Before it starts, [`crate::git_start::may_start`] looks at the folder.
+#[must_use]
+pub fn git_calls(line: &str) -> Vec<Vec<&str>> {
+    let mut calls = Vec::new();
+    for part in simple_commands(line) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if let Some((program, rest)) = program_and_words(&words) {
+            let program = program_name(program).to_ascii_lowercase();
+            if program.strip_suffix(".exe").unwrap_or(&program) == GIT {
+                calls.push(rest.to_vec());
+            }
+        }
+    }
+    calls
+}
+
+/// Whether `line` goes to another folder before its programs run (`cd part && git status`).
+#[must_use]
+pub fn leaves_the_folder(line: &str) -> bool {
+    simple_commands(line).any(|part| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        program_and_words(&words).is_some_and(|(program, _)| matches!(program, "cd" | "chdir" | "pushd"))
+    })
+}
+
+fn simple_commands(line: &str) -> impl Iterator<Item = &str> {
+    line.split(['|', ';', '&', '(', ')', '{', '}', '`', '\n'])
+}
+
+/// The program of one simple command as it is typed, and the words after it. Variables set for the command (`EDITOR=x less file`) and launchers with
+/// their options are left out.
+fn program_and_words<'w, 'l>(mut rest: &'w [&'l str]) -> Option<(&'l str, &'w [&'l str])> {
     loop {
         let word = rest.first()?;
         if word.contains('=') && !word.starts_with('-') {
@@ -256,6 +303,12 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
         }
     }
     let (first, args) = rest.split_first()?;
+    Some((*first, args))
+}
+
+/// [`needs_terminal`] of one simple command's words.
+fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
+    let (first, args) = program_and_words(&words)?;
     let program = program_name(first);
     if FULL_SCREEN.contains(&program) {
         if program == "emacs" && args.iter().any(|a| *a == "--batch" || *a == "-batch") {
@@ -264,7 +317,7 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
         return Some(program.to_string());
     }
     match program {
-        "git" => git_needing_terminal(args),
+        GIT => git_needing_terminal(args),
         "ssh" => {
             let mut words = 0;
             let mut i = 0;
@@ -289,7 +342,7 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
 
 /// A git command that opens an editor or asks interactively.
 fn git_needing_terminal(args: &[&str]) -> Option<String> {
-    let (sub, rest) = args.split_first()?;
+    let (sub, rest) = git_command(args)?;
     let has = |options: &[&str]| {
         rest.iter().any(|a| {
             options
@@ -297,7 +350,7 @@ fn git_needing_terminal(args: &[&str]) -> Option<String> {
                 .any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}="))))
         })
     };
-    match *sub {
+    match sub {
         "commit"
             if !has(&[
                 "-m", "--message", "-F", "--file", "-C", "--reuse-message", "--no-edit",
@@ -310,6 +363,18 @@ fn git_needing_terminal(args: &[&str]) -> Option<String> {
         "add" if has(&["-i", "--interactive"]) => Some(String::from("git add -i")),
         "mergetool" | "difftool" => Some(format!("git {sub}")),
         _ => None,
+    }
+}
+
+/// The command of git and its words, behind the options that stand before it (`-c core.fsmonitor=false`, `-C folder`, `--no-pager`).
+fn git_command<'w, 'l>(mut args: &'w [&'l str]) -> Option<(&'l str, &'w [&'l str])> {
+    loop {
+        let (first, rest) = args.split_first()?;
+        args = match *first {
+            "-c" | "-C" => rest.get(1..)?,
+            option if option.starts_with('-') => rest,
+            command => return Some((command, rest)),
+        };
     }
 }
 

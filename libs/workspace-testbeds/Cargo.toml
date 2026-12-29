@@ -18,6 +18,9 @@ azlin-run-program = { path = "../run-program" }
 azlin-storage = { path = "../storage" }
 # The OVHcloud request signature: the simulator checks the signature with the function the app signs with, over the method, the address, the body and the time it receives.
 azlin-crypto = { path = "../crypto" }
+# `azworkspace-vmorders`: the orders of the app to the program that runs as root on a server.
+azlin-orders = { path = "../orders" }
+azlin-root = { path = "../root-program" }
 # The port where nothing listens.
 azlin-testroom = { path = "../testroom" }
 serde_json = "1"
@@ -54,7 +57,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 name = "azworkspace_testbeds"
 path = "src/lib.rs"
 
-# The five programs have no test of their own (the tests are those of the library): without `test = false`, `cargo test` builds an
+# The six programs have no test of their own (the tests are those of the library): without `test = false`, `cargo test` builds an
 # empty harness for each, and the zero-test guard of the testbeds job refuses a harness that runs nothing.
 [[bin]]
 name = "azworkspace-sim"
@@ -80,4 +83,9 @@ test = false
 [[bin]]
 name = "azworkspace-vmrelay"
 path = "src/bin/azworkspace-vmrelay.rs"
+test = false
+
+[[bin]]
+name = "azworkspace-vmorders"
+path = "src/bin/azworkspace-vmorders.rs"
 test = false

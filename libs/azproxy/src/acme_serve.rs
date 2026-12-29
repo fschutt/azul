@@ -2,7 +2,7 @@
 //! seconds it looks at the sites that have an `acme.txt` and, for each, decides ([`crate::acme_site::decide`]) whether to ask the
 //! authority now. It uses the clock it is given, so a test runs a year in a moment.
 //!
-//! A try is one order for the names of the site: the account key of the network is read from `<state>/acme/account.key`, the key of the
+//! A try is one order for the names of the site: the account key of the network is read from `<state>/acme/`, the key of the
 //! certificate is made new for each order, the authority is shown the `http-01` challenge (the listener of this proxy, and the listeners
 //! of the other servers of the network, answer it: see `acme_site.rs`) or the record of `dns-01` that this proxy writes in the zone
 //! (`acme_dns.rs`), and the chain it gives is joined with the key, checked as any
@@ -295,7 +295,7 @@ impl Renewer<'_> {
             state.windowed(0, 0, again);
             return;
         };
-        let (Ok(account), Ok(transport)) = (acme::read_key(&self.proxy.acme_account_file(), "the account key"), (self.connect)(&settings.directory, now)) else {
+        let (Ok(account), Ok(transport)) = (acme_site::account_key_of_site(site), (self.connect)(&settings.directory, now)) else {
             state.windowed(0, 0, again);
             return;
         };
@@ -324,9 +324,9 @@ impl Renewer<'_> {
             log(&format!("{host}: no certificate: {said} (try {} since {}; next {})", state.failures, crate::der::utc_text(state.since), crate::der::utc_text(state.next)));
             false
         };
-        let account = match acme::read_key(&self.proxy.acme_account_file(), "the account key") {
+        let account = match acme_site::account_key_of_site(site) {
             Ok(account) => account,
-            Err(failure) => return fail(state, &format!("{} Run azproxy cert {host} --acme from the computer that manages this proxy.", failure.message), log),
+            Err(failure) => return fail(state, &format!("{}. Run azproxy cert {host} --acme from the computer that manages this proxy.", failure.message.trim_end_matches('.')), log),
         };
         // A certificate that cannot be written is lost with its key, and the authority gives five in a week.
         if let Err(failure) = room_for_bundle(site, self.limits) {

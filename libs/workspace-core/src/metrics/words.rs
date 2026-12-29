@@ -15,7 +15,7 @@ pub fn refusal_words(refusal: &Refusal) -> Words {
 }
 
 /// Every code a refusal has, for the check that each has words in both languages.
-pub static CODES: [&str; 14] = [
+pub static CODES: [&str; 15] = [
     "name-invalid",
     "label-key-invalid",
     "label-too-long",
@@ -29,5 +29,6 @@ pub static CODES: [&str; 14] = [
     "file-tail",
     "file-newer",
     "line-skipped",
+    "in-future",
     "io",
 ];

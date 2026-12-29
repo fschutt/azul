@@ -257,23 +257,20 @@ impl ParagraphFlow {
     #[must_use]
     pub fn is_done(&self) -> bool {
         self.position.next_item_index >= self.items.len()
-            && self.position.partial_remainder.is_empty()
     }
 
     /// Whether no line has been laid out yet.
     #[must_use]
     pub const fn is_at_start(&self) -> bool {
-        self.position.next_item_index == 0 && self.position.partial_remainder.is_empty()
+        self.position.next_item_index == 0
     }
 
     /// The items not laid out yet, in reading order.
     pub fn remaining(&self) -> impl Iterator<Item = &ShapedItem> {
-        self.position.partial_remainder.iter().chain(
-            self.items
-                .get(self.position.next_item_index..)
-                .unwrap_or(&[])
-                .iter(),
-        )
+        self.items
+            .get(self.position.next_item_index..)
+            .unwrap_or(&[])
+            .iter()
     }
 
     /// The state the next fragment's lines start from.
@@ -298,8 +295,7 @@ impl ParagraphFlow {
         let mut cursor = BreakCursor {
             items: &self.items,
             next_item_index: 0,
-            partial_remainder: Vec::new(),
-            partial_remainder_breaks: None,
+            word: None,
             word_break: self.word_break,
             hyphens: self.hyphens,
             line_break: self.line_break,
@@ -440,7 +436,7 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
         // start - the greedy path's `is_first_formatted_line` below. Read it
         // before draining: a continuation fragment of a flow chain holds no
         // first formatted line, so `text-indent` does not apply to its line 0.
-        let starts_paragraph = cursor.next_item_index == 0 && cursor.partial_remainder.is_empty();
+        let starts_paragraph = cursor.is_at_start();
         // Get the shaped items from the cursor
         let shaped_items: Vec<ShapedItem> = cursor.drain_remaining();
 
@@ -568,8 +564,7 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
     // The paragraph's first formatted line is the first line of the fragment
     // whose cursor starts at the paragraph's start; a continuation fragment of
     // a flow starts mid-paragraph and gets no first-line `text-indent`.
-    let mut is_first_formatted_line =
-        cursor.next_item_index == 0 && cursor.partial_remainder.is_empty();
+    let mut is_first_formatted_line = cursor.is_at_start();
 
     // The columns are balanced by height (CSS Multi-column 1, 7.1): the
     // lines are laid out in one column of the column width as a trial, and
@@ -963,9 +958,10 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
             // The spans on the lines around this one: a span the wrap
             // splits has no edge at the split.
             let after_chain = cursor
-                .partial_remainder
+                .items
+                .get(cursor.next_item_index..)
+                .unwrap_or(&[])
                 .iter()
-                .chain(cursor.items.get(cursor.next_item_index..).unwrap_or(&[]))
                 .find_map(ShapedItem::as_cluster)
                 .map(|c| c.style.inline_boxes.clone());
             let (mut line_pos_items, line_height) = position_one_line_between(
@@ -1068,7 +1064,9 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
         }
         current_column += 1;
         // An overflow column that takes nothing ends them: nothing more fits.
-        if current_column >= column_count && cursor.position() == column_start {
+        if current_column >= column_count
+            && cursor.next_item_index == column_start.next_item_index
+        {
             break;
         }
     }
@@ -1266,7 +1264,7 @@ pub fn break_one_line<T: ParsedFontTrait>(
         return (LogicalLine::default(), false);
     }
     // The line that starts the paragraph (`hanging-punctuation: first` hangs a mark on it).
-    let first_line = cursor.next_item_index == 0 && cursor.partial_remainder.is_empty();
+    let first_line = cursor.is_at_start();
 
     // +spec:white-space-processing:c83dbd - Phase II: collapsible spaces at line start removed,
     // trailing spaces removed, tab stops CSS Text Module Level 3 § 4.1.2: At the beginning of a
@@ -1286,10 +1284,11 @@ pub fn break_one_line<T: ParsedFontTrait>(
     if strip_leading {
         while !cursor.is_done() {
             let unit_len = cursor.next_unit_len();
-            if unit_len == 0 {
+            let unit = &cursor.upcoming()[..unit_len];
+            let [first, ..] = unit else {
                 break;
-            }
-            if cursor.upcoming().take(unit_len).all(is_hanging_marker) {
+            };
+            if unit.iter().all(is_hanging_marker) {
                 // An outside list marker opens the line and takes no room on it
                 // (`is_hanging_marker`): the line's own content starts after it, so the white
                 // space that follows it is at the START of the line and is removed like any
@@ -1298,14 +1297,9 @@ pub fn break_one_line<T: ParsedFontTrait>(
                 // collapsible space - and sizes a shrink-to-fit box without that space. Kept
                 // here, it made `<li><p>\n  xx</p></li>` in such a box one space too wide for its
                 // line: the text wrapped under its marker, which stood alone on the first line.
-                line_items.extend(cursor.upcoming().take(unit_len).cloned());
+                line_items.extend_from_slice(unit);
                 cursor.consume(unit_len);
-            } else if unit_len == 1
-                && cursor
-                    .upcoming()
-                    .next()
-                    .is_some_and(is_collapsible_whitespace)
-            {
+            } else if unit_len == 1 && is_collapsible_whitespace(first) {
                 cursor.consume(1);
             } else {
                 break;
@@ -1318,7 +1312,7 @@ pub fn break_one_line<T: ParsedFontTrait>(
     let start_hang = if first_line && line_items.iter().all(is_hanging_marker) {
         cursor
             .upcoming()
-            .next()
+            .first()
             .map_or(0.0, |item| start_hang_width(item, is_vertical))
     } else {
         0.0
@@ -1338,7 +1332,8 @@ pub fn break_one_line<T: ParsedFontTrait>(
         // Only explicit <br>/newline breaks are honored.
         loop {
             let unit_len = cursor.next_unit_len();
-            let Some(first) = cursor.upcoming().next().filter(|_| unit_len > 0) else {
+            let unit = &cursor.upcoming()[..unit_len];
+            let [first, ..] = unit else {
                 break;
             };
             if let ShapedItem::Break { .. } = first {
@@ -1346,7 +1341,7 @@ pub fn break_one_line<T: ParsedFontTrait>(
                 cursor.consume(1);
                 return (LogicalLine::new(line_items), false);
             }
-            line_items.extend(cursor.upcoming().take(unit_len).cloned());
+            line_items.extend_from_slice(unit);
             cursor.consume(unit_len);
         }
     } else {
@@ -1354,11 +1349,12 @@ pub fn break_one_line<T: ParsedFontTrait>(
             // typographic character unit as a soft wrap opportunity; hyphenation is not applied
             // (`peek_next_single_item`: the next item alone)
             let unit_len = if line_break == LineBreakStrictness::Anywhere {
-                usize::from(cursor.upcoming().next().is_some())
+                usize::from(!cursor.is_done())
             } else {
                 cursor.next_unit_len()
             };
-            let Some(first) = cursor.upcoming().next().filter(|_| unit_len > 0) else {
+            let unit = &cursor.upcoming()[..unit_len];
+            let [first, ..] = unit else {
                 break; // End of content
             };
 
@@ -1396,13 +1392,17 @@ pub fn break_one_line<T: ParsedFontTrait>(
             // keeps the unit's later breaks for the lines after it, as the
             // intrinsic scan measures the unit's fragments.
             if line_constraints.is_min_content {
-                let next_unit: Vec<ShapedItem> =
-                    cursor.upcoming().take(unit_len).cloned().collect();
-                let breaks =
-                    unit_hyphenation_breaks(&next_unit, cursor, hyphenator, is_vertical, fonts);
-                if !breaks.is_empty() {
-                    take_hyphenation_break(&mut line_items, cursor, next_unit.len(), breaks, 0);
-                    return (LogicalLine::new(line_items), true);
+                match hyphenate_unit(
+                    &mut line_items,
+                    cursor,
+                    unit_len,
+                    HyphenateAt::First,
+                    hyphenator,
+                    is_vertical,
+                    fonts,
+                ) {
+                    Hyphenated::Yes => return (LogicalLine::new(line_items), true),
+                    Hyphenated::No => {}
                 }
             }
 
@@ -1413,10 +1413,15 @@ pub fn break_one_line<T: ParsedFontTrait>(
             // wrap a line that fits its own measured max-content by 1 ULP; this
             // form is bit-identical to the measurement, so a box sized to its
             // measurement never wraps. See fold_line_width.
-            let width_with_unit = cursor
-                .upcoming()
-                .take(unit_len)
-                .fold(current_width, |w, item| fold_line_width(w, item, is_vertical));
+            // It ends where the unit is wider than the room: no width is negative.
+            let hang = end_hang_credit(cursor, unit_len, is_vertical);
+            let mut width_with_unit = current_width;
+            for item in unit {
+                width_with_unit = fold_line_width(width_with_unit, item, is_vertical);
+                if width_with_unit - hang > room {
+                    break;
+                }
+            }
 
             // 2. Can the whole unit fit on the current line? A mark that would hang at the end of
             // the line (`hanging-punctuation`) takes no room there, and neither does a preserved
@@ -1426,26 +1431,11 @@ pub fn break_one_line<T: ParsedFontTrait>(
                 && unit_len == 1
                 && !line_items.is_empty()
                 && is_collapsible_whitespace(first);
-            if hangs || width_with_unit - end_hang_credit(cursor, unit_len, is_vertical) <= room {
-                line_items.extend(cursor.upcoming().take(unit_len).cloned());
+            if hangs || width_with_unit - hang <= room {
+                line_items.extend_from_slice(unit);
                 current_width = width_with_unit;
                 cursor.consume(unit_len);
             } else {
-                // The unit as a slice, for the hyphenation and the emergency
-                // break below (once per line): borrowed from the paragraph's
-                // items when no split remainder stands in front (the unit is
-                // then contiguous there), else collected. A word longer than
-                // a line under `overflow-wrap: anywhere / break-word` reaches
-                // here once per line it fills, and cloning the rest of it each
-                // time was W^2 / 2w clones for W clusters at w per line.
-                let collected: Vec<ShapedItem>;
-                let next_unit: &[ShapedItem] = if cursor.partial_remainder.is_empty() {
-                    let items = cursor.items;
-                    &items[cursor.next_item_index..cursor.next_item_index + unit_len]
-                } else {
-                    collected = cursor.upcoming().take(unit_len).cloned().collect();
-                    &collected
-                };
                 let available_width = room - current_width;
                 // 3. The unit overflows. Can we hyphenate it? It breaks at
                 // its soft hyphens (hyphens: manual or auto) or, with none
@@ -1453,20 +1443,17 @@ pub fn break_one_line<T: ParsedFontTrait>(
                 // hyphen at the end of the line either way: at the last
                 // break whose part fits.
                 if line_break != LineBreakStrictness::Anywhere {
-                    let breaks =
-                        unit_hyphenation_breaks(next_unit, cursor, hyphenator, is_vertical, fonts);
-                    if let Some(chosen) = breaks
-                        .iter()
-                        .rposition(|b| b.width_on_line <= available_width)
-                    {
-                        take_hyphenation_break(
-                            &mut line_items,
-                            cursor,
-                            next_unit.len(),
-                            breaks,
-                            chosen,
-                        );
-                        return (LogicalLine::new(line_items), true);
+                    match hyphenate_unit(
+                        &mut line_items,
+                        cursor,
+                        unit_len,
+                        HyphenateAt::LastWithin(available_width),
+                        hyphenator,
+                        is_vertical,
+                        fonts,
+                    ) {
+                        Hyphenated::Yes => return (LogicalLine::new(line_items), true),
+                        Hyphenated::No => {}
                     }
                 }
 
@@ -1487,7 +1474,7 @@ pub fn break_one_line<T: ParsedFontTrait>(
                             // of characters may be broken at an arbitrary point" when
                             // overflow-wrap is anywhere/break-word.
                             let avail = room;
-                            for item in next_unit {
+                            for item in unit {
                                 // Same fold as the fit test and the intrinsic scan.
                                 let width_with_item =
                                     fold_line_width(current_width, item, is_vertical);
@@ -1507,18 +1494,14 @@ pub fn break_one_line<T: ParsedFontTrait>(
                                 // This matches browser behavior for `width: 0`
                                 // containers.
                             }
-                            let consumed = line_items.len().max(1);
-                            if line_items.is_empty() {
-                                line_items.push(next_unit[0].clone());
-                            }
-                            cursor.consume(consumed);
+                            cursor.consume(line_items.len());
                         }
                         OverflowWrap::Normal => {
                             // overflow-wrap:normal keeps an unbreakable word intact and
                             // lets it overflow the line box — it must NOT be shredded one
                             // grapheme per line. Place the whole unit on this (empty) line.
-                            line_items.extend_from_slice(next_unit);
-                            cursor.consume(next_unit.len());
+                            line_items.extend_from_slice(unit);
+                            cursor.consume(unit_len);
                         }
                     }
                 }
@@ -1596,7 +1579,8 @@ fn end_hang_width(
 /// the mark that would hang at its end if the unit ended the line (`allow-end`: the line does not
 /// fit it, or it would not be asked).
 fn end_hang_credit(cursor: &BreakCursor<'_>, unit_len: usize, is_vertical: bool) -> f32 {
-    let Some(last) = cursor.upcoming().take(unit_len).last() else {
+    let (unit, behind) = cursor.upcoming().split_at(unit_len);
+    let Some(last) = unit.last() else {
         return 0.0;
     };
     let ShapedItem::Cluster(cluster) = last else {
@@ -1607,7 +1591,7 @@ fn end_hang_credit(cursor: &BreakCursor<'_>, unit_len: usize, is_vertical: bool)
         return 0.0;
     }
     // `last`: only the unit that ends the paragraph; white space after it is stripped
-    let ends_block = hang.last && cursor.upcoming().skip(unit_len).all(is_collapsible_whitespace);
+    let ends_block = hang.last && behind.iter().all(is_collapsible_whitespace);
     end_hang_width(last, is_vertical, true, ends_block)
 }
 
@@ -1738,7 +1722,7 @@ pub(super) fn break_line_into_segments<T: ParsedFontTrait>(
                 overflow_wrap,
             );
             if line.is_empty() {
-                if cursor.position() == before {
+                if cursor.next_item_index == before.next_item_index {
                     return SegmentedLine::Stalled;
                 }
                 continue;
@@ -1779,188 +1763,116 @@ pub(super) fn break_line_into_segments<T: ParsedFontTrait>(
     }
 }
 
-/// Represents a single valid hyphenation point within a word.
-#[derive(Debug, Clone)]
-pub struct HyphenationBreak {
-    /// The number of characters of the word on the line, before the hyphen.
-    /// The engine's line breakers do not read it; it is for other callers.
-    pub char_len_on_line: usize,
-    /// The width the line breaker counts for the line part and the hyphen:
-    /// their advances with kerning and the letter- and word-spacing the pen
-    /// adds after each (`fold_line_width`), so a part that fits by this width
-    /// also fits where the line is positioned.
-    pub width_on_line: f32,
-    /// The cluster(s) that will remain on the current line.
-    pub line_part: Vec<ShapedItem>,
-    /// The cluster that represents the hyphen character itself.
-    pub hyphen_item: ShapedItem,
-    /// The cluster(s) that will be carried over to the next line.
-    pub remainder_part: Vec<ShapedItem>,
-}
-
-/// Every place the word made of `word_clusters` may be hyphenated, as the
-/// clusters on each side and the line part's width.
+/// Every place the word made of `unit` may be hyphenated, in order: the
+/// index of the item each break is before.
+///
+/// Only the places are kept, not the letters on each side of them: a word of
+/// 20,000 letters with a soft hyphen after each would be copied 20,000 times.
+///
+/// None is hyphenated with `hyphens: none`, nor one that ends at a break
+/// opportunity of its own (after a hyphen: the line takes it whole up to
+/// there), nor one that holds anything but text.
 ///
 /// A word that holds a soft hyphen breaks before its soft hyphens and
 /// nowhere else. Any other word is broken by the `hyphenator`'s dictionary,
-/// if there is one, which is handed the word's letters only
-/// (`letter_runs`): the comma of "Month," or the quote of "‘ahead" would
-/// hide where the word ends or starts from its patterns, and count among
-/// the letters a break must leave on either side. Each line part ends in
-/// the hyphen `hyphen_after` makes, a soft hyphen's and the dictionary's
-/// alike.
+/// if there is one.
+pub(crate) fn hyphenation_splits(
+    unit: &[ShapedItem],
+    hyphens: Hyphens,
+    hyphenator: Option<&Standard>,
+) -> Vec<usize> {
+    if hyphens == Hyphens::None
+        || unit.last().is_none_or(is_break_opportunity)
+        || unit.iter().any(|item| item.as_cluster().is_none())
+    {
+        return Vec::new();
+    }
+    // +spec:line-breaking:d7ed93 - language-specific hyphenation rules apply to both auto and
+    // explicit (soft hyphen) opportunities
+    let soft_hyphens: Vec<usize> = unit
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.as_cluster().is_some_and(is_soft_hyphen))
+        .map(|(index, _)| index)
+        .collect();
+    let mut splits = match hyphenator {
+        Some(hyphenator) if soft_hyphens.is_empty() => dictionary_splits(unit, hyphenator),
+        _ => soft_hyphens,
+    };
+    // A split at the word's start or end breaks nothing.
+    splits.retain(|&split| split > 0 && split < unit.len());
+    splits
+}
+
+/// Where the dictionary breaks the word made of `unit`, clusters all of them.
+///
+/// It is handed the word's letters only (`letter_runs`), each run of them a
+/// word of its own to it: the comma of "Month," or the quote of "‘ahead"
+/// would hide where the word ends or starts from its patterns, and count
+/// among the letters a break must leave on either side.
 ///
 /// The dictionary names its breaks as byte offsets into the word's text.
 /// A break is taken where a cluster starts at that byte; one inside a
 /// cluster (between the letters of a ligature, or inside a grapheme) has no
 /// cluster boundary to split at and is skipped. Bytes, characters and
 /// clusters only coincide for ASCII text with one character per cluster.
-#[must_use]
-pub fn find_all_hyphenation_breaks<T: ParsedFontTrait>(
-    word_clusters: &[ShapedCluster],
-    hyphenator: Option<&Standard>,
-    is_vertical: bool,
-    fonts: &LoadedFonts<T>,
-) -> Option<Vec<HyphenationBreak>> {
-    if word_clusters.is_empty() {
-        return None;
-    }
-
+fn dictionary_splits(unit: &[ShapedItem], hyphenator: &Standard) -> Vec<usize> {
     // The word's text, and the byte at which each of its clusters starts.
-    let mut word_string = String::new();
-    let mut cluster_starts = Vec::with_capacity(word_clusters.len());
-    for cluster in word_clusters {
-        cluster_starts.push(word_string.len());
-        word_string.push_str(cluster.text());
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(unit.len());
+    for cluster in unit.iter().filter_map(ShapedItem::as_cluster) {
+        starts.push(text.len());
+        text.push_str(cluster.text());
     }
-
-    // +spec:line-breaking:d7ed93 - language-specific hyphenation rules apply to both auto and
-    // explicit (soft hyphen) opportunities
-    // A word that holds a soft hyphen breaks only before its soft hyphens.
-    // Any other word is broken by the dictionary, each run of letters a word
-    // of its own to it, and the breaks are moved back to bytes of the unit.
-    let soft_hyphens: Vec<usize> = word_clusters
-        .iter()
-        .zip(&cluster_starts)
-        .filter(|(cluster, _)| is_soft_hyphen(cluster))
-        .map(|(_, &start)| start)
-        .collect();
-    let break_bytes: Vec<usize> = match hyphenator {
-        Some(hyphenator) if soft_hyphens.is_empty() => {
-            let unit_end = word_string.len();
-            letter_runs(word_clusters, apostrophe_is_a_letter(hyphenator))
+    let mut splits = Vec::new();
+    for run in letter_runs(unit, apostrophe_is_a_letter(hyphenator)) {
+        let start = starts[run.start];
+        let end = starts.get(run.end).copied().unwrap_or(text.len());
+        let breaks = hyphenator.hyphenate(&text[start..end]).breaks;
+        splits.extend(
+            breaks
                 .into_iter()
-                .flat_map(|run| {
-                    let start = cluster_starts[run.start];
-                    let end = cluster_starts.get(run.end).copied().unwrap_or(unit_end);
-                    hyphenator
-                        .hyphenate(&word_string[start..end])
-                        .breaks
-                        .into_iter()
-                        .map(move |byte| start + byte)
-                })
-                .collect()
-        }
-        _ => soft_hyphens,
-    };
-    // The break is before the cluster that starts at its byte.
-    let splits: Vec<usize> = break_bytes
-        .iter()
-        .filter_map(|break_byte| cluster_starts.binary_search(break_byte).ok())
-        .collect();
-    let possible_breaks = hyphenation_breaks_at(word_clusters, &splits, is_vertical, fonts);
-    if possible_breaks.is_empty() {
-        None
-    } else {
-        Some(possible_breaks)
+                .filter_map(|byte| starts.binary_search(&(start + byte)).ok()),
+        );
     }
-}
-
-/// The hyphenation breaks of the word made of `word_clusters` before the
-/// clusters at `splits`, in their order: the clusters on each side, the line
-/// part's width and the hyphen ending it.
-///
-/// A split at the word's start or end breaks nothing, and none is made
-/// where `hyphen_after` finds no hyphen.
-fn hyphenation_breaks_at<T: ParsedFontTrait>(
-    word_clusters: &[ShapedCluster],
-    splits: &[usize],
-    is_vertical: bool,
-    fonts: &LoadedFonts<T>,
-) -> Vec<HyphenationBreak> {
     splits
-        .iter()
-        .filter_map(|&split| {
-            if split == 0 || split >= word_clusters.len() {
-                return None;
-            }
-            let hyphen_item = hyphen_after(&word_clusters[split - 1], fonts)?;
-            let line_part: Vec<ShapedItem> = word_clusters[..split]
-                .iter()
-                .map(|c| ShapedItem::Cluster(c.clone()))
-                .collect();
-            let remainder_part: Vec<ShapedItem> = word_clusters[split..]
-                .iter()
-                .map(|c| ShapedItem::Cluster(c.clone()))
-                .collect();
-            let width_on_line = line_part
-                .iter()
-                .chain(std::iter::once(&hyphen_item))
-                .fold(0.0, |width, item| fold_line_width(width, item, is_vertical));
-            Some(HyphenationBreak {
-                char_len_on_line: word_clusters[..split]
-                    .iter()
-                    .map(|c| c.text().chars().count())
-                    .sum(),
-                width_on_line,
-                line_part,
-                hyphen_item,
-                remainder_part,
-            })
-        })
-        .collect()
 }
 
-/// The clusters of a unit the line breakers hyphenate, or none.
+/// How wide the hyphens are that end the lines a word is broken into.
 ///
-/// None is hyphenated with `hyphens: none`, nor one that ends at a break
-/// opportunity of its own (after a hyphen: the line takes it whole up to
-/// there), nor one that holds anything but text: an inline-block inside a
-/// word would be lost from the line and remainder parts, made of clusters
-/// only.
-pub(super) fn hyphenatable_clusters(
-    unit: &[ShapedItem],
-    hyphens: Hyphens,
-) -> Option<Vec<ShapedCluster>> {
-    if hyphens == Hyphens::None || unit.last().is_none_or(is_break_opportunity) {
-        return None;
-    }
-    unit.iter().map(|item| item.as_cluster().cloned()).collect()
-}
-
-/// Where the greedy breaker may hyphenate `unit`, the next unit of `cursor`:
-/// the one source of the breaks of its lines and of its min-content, as of
-/// the intrinsic scan's.
-///
-/// The rest of a word carried from the line before keeps the word's own
-/// breaks (`BreakCursor::partial_remainder_breaks`); any other unit is
-/// broken by `find_all_hyphenation_breaks`, as the intrinsic scan breaks it.
-fn unit_hyphenation_breaks<T: ParsedFontTrait>(
-    unit: &[ShapedItem],
-    cursor: &BreakCursor<'_>,
-    hyphenator: Option<&Standard>,
+/// A hyphen has the font and the style of the cluster before it
+/// (`hyphen_after`), and most words are in one of each: the font is asked
+/// again only where they change.
+struct HyphenWidths<'f, T> {
+    fonts: &'f LoadedFonts<T>,
     is_vertical: bool,
-    fonts: &LoadedFonts<T>,
-) -> Vec<HyphenationBreak> {
-    let Some(clusters) = hyphenatable_clusters(unit, cursor.hyphens) else {
-        return Vec::new();
-    };
-    match &cursor.partial_remainder_breaks {
-        Some(splits) if unit.len() == cursor.partial_remainder.len() => {
-            hyphenation_breaks_at(&clusters, splits, is_vertical, fonts)
+    /// The style and the font of the last cluster asked for, and its answer.
+    last: Option<(Arc<StyleProperties>, u64, Option<f32>)>,
+}
+
+impl<'f, T: ParsedFontTrait> HyphenWidths<'f, T> {
+    const fn new(fonts: &'f LoadedFonts<T>, is_vertical: bool) -> Self {
+        Self {
+            fonts,
+            is_vertical,
+            last: None,
         }
-        _ => find_all_hyphenation_breaks(&clusters, hyphenator, is_vertical, fonts)
-            .unwrap_or_default(),
+    }
+
+    /// What the hyphen after `item` adds to its line (`fold_line_width`), or
+    /// `None` where `hyphen_after` finds none and no line ends.
+    fn after(&mut self, item: &ShapedItem) -> Option<f32> {
+        let cluster = item.as_cluster()?;
+        let font_hash = cluster.glyphs.last()?.font_hash;
+        if let Some((style, font, width)) = &self.last {
+            if *font == font_hash && Arc::ptr_eq(style, &cluster.style) {
+                return *width;
+            }
+        }
+        let width = hyphen_after(cluster, self.fonts)
+            .map(|hyphen| fold_line_width(0.0, &hyphen, self.is_vertical));
+        self.last = Some((Arc::clone(&cluster.style), font_hash, width));
+        width
     }
 }
 
@@ -1968,10 +1880,9 @@ fn unit_hyphenation_breaks<T: ParsedFontTrait>(
 /// with the width of each of its items in `advances`.
 ///
 /// The line breakers break a unit at its hyphenation breaks there
-/// (`hyphenatable_clusters`, `find_all_hyphenation_breaks`, as
-/// `unit_hyphenation_breaks`), each line part ending in its hyphen: the
-/// widest of those parts, or the whole unit. A space a line removes at a
-/// break is no part of it.
+/// (`hyphenation_splits`), each line part ending in its hyphen: the widest
+/// of those parts, or the whole unit. A space a line removes at a break is
+/// no part of it.
 pub(super) fn widest_min_content_piece<T: ParsedFontTrait>(
     unit: &[ShapedItem],
     advances: &[f32],
@@ -1989,45 +1900,99 @@ pub(super) fn widest_min_content_piece<T: ParsedFontTrait>(
     let width_of = |range: core::ops::Range<usize>| -> f32 {
         advances.get(range).map_or(0.0, |part| part.iter().sum())
     };
-    let breaks = hyphenatable_clusters(unit, hyphens)
-        .and_then(|clusters| {
-            find_all_hyphenation_breaks(&clusters, hyphenator, is_vertical, fonts)
-        })
-        .unwrap_or_default();
+    let mut hyphen_widths = HyphenWidths::new(fonts, is_vertical);
     let mut widest = 0.0_f32;
     let mut start = 0;
-    for hyphenation in &breaks {
-        let split = hyphenation.line_part.len();
-        let hyphen = get_item_measure_with_spacing(&hyphenation.hyphen_item, is_vertical).max(0.0);
+    for split in hyphenation_splits(unit, hyphens, hyphenator) {
+        let Some(hyphen) = hyphen_widths.after(&unit[split - 1]) else {
+            continue;
+        };
         widest = widest.max(width_of(start..split) + hyphen);
         start = split;
     }
     widest.max(width_of(start..advances.len()))
 }
 
-/// Puts the line part of `breaks[chosen]` on the line, its hyphen ending it,
-/// and carries the rest of the unit, `unit_len` items long, to the next
-/// line with the unit's later breaks.
-fn take_hyphenation_break(
+/// At which of its breaks a word is hyphenated.
+#[derive(Debug, Clone, Copy)]
+enum HyphenateAt {
+    /// The first one: the min-content takes them all, one line each.
+    First,
+    /// The last one whose part of the word, with its hyphen, is no wider
+    /// than this.
+    LastWithin(f32),
+}
+
+/// Whether a word was hyphenated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+enum Hyphenated {
+    /// The line ends in its hyphen, the cursor stands in the rest of it.
+    Yes,
+    /// It has no such break: the line and the cursor are as they were.
+    No,
+}
+
+/// Hyphenates the next unit of `cursor`, `unit_len` items long: puts its
+/// part up to the break `at` on the line, the hyphen ending it, and leaves
+/// the cursor in the rest of the word.
+///
+/// The one source of the breaks of the greedy breaker's lines and of its
+/// min-content, as of the intrinsic scan's (`hyphenation_splits`).
+///
+/// A part's width is what the breaker counts for it and its hyphen, their
+/// advances with kerning and the letter- and word-spacing the pen adds after
+/// each (`fold_line_width`), so a part that fits by this width also fits
+/// where the line is positioned. It is added up once along the word, as far
+/// as the line goes.
+fn hyphenate_unit<T: ParsedFontTrait>(
     line_items: &mut Vec<ShapedItem>,
     cursor: &mut BreakCursor<'_>,
     unit_len: usize,
-    breaks: Vec<HyphenationBreak>,
-    chosen: usize,
-) {
-    let split = breaks[chosen].line_part.len();
-    let later: Vec<usize> = breaks[chosen + 1..]
-        .iter()
-        .map(|b| b.line_part.len() - split)
-        .collect();
-    let Some(taken) = breaks.into_iter().nth(chosen) else {
-        return;
+    at: HyphenateAt,
+    hyphenator: Option<&Standard>,
+    is_vertical: bool,
+    fonts: &LoadedFonts<T>,
+) -> Hyphenated {
+    let start = cursor.next_item_index;
+    let items = cursor.items;
+    let breaks = cursor.word_to_break(unit_len, hyphenator);
+
+    let mut hyphen_widths = HyphenWidths::new(fonts, is_vertical);
+    // The width of the word's items from its start here up to `measured`.
+    let mut width = 0.0;
+    let mut measured = start;
+    let mut chosen = None;
+    for &split in &breaks[breaks.partition_point(|&split| split <= start)..] {
+        width = items[measured..split]
+            .iter()
+            .fold(width, |width, item| fold_line_width(width, item, is_vertical));
+        measured = split;
+        let hyphen = hyphen_widths.after(&items[split - 1]);
+        match (at, hyphen) {
+            (HyphenateAt::LastWithin(room), _) if width > room => break,
+            (_, None) => {}
+            (HyphenateAt::First, Some(_)) => {
+                chosen = Some(split);
+                break;
+            }
+            (HyphenateAt::LastWithin(room), Some(hyphen)) => {
+                if width + hyphen <= room {
+                    chosen = Some(split);
+                }
+            }
+        }
+    }
+    let Some((split, hyphen)) = chosen.and_then(|split: usize| {
+        let last = items[split - 1].as_cluster()?;
+        Some((split, hyphen_after(last, fonts)?))
+    }) else {
+        return Hyphenated::No;
     };
-    line_items.extend(taken.line_part);
-    line_items.push(taken.hyphen_item);
-    cursor.consume(unit_len);
-    cursor.partial_remainder = taken.remainder_part;
-    cursor.partial_remainder_breaks = Some(later);
+    line_items.extend_from_slice(&items[start..split]);
+    line_items.push(hyphen);
+    cursor.consume(split - start);
+    Hyphenated::Yes
 }
 
 /// The hyphen a line breaker puts at the end of a line it breaks inside a
@@ -2035,7 +2000,7 @@ fn take_hyphenation_break(
 ///
 /// It is the font's hyphen glyph in the font and style of that cluster;
 /// there is none when the cluster has no glyph or its font no hyphen.
-pub(super) fn hyphen_after<T: ParsedFontTrait>(
+pub(crate) fn hyphen_after<T: ParsedFontTrait>(
     cluster: &ShapedCluster,
     fonts: &LoadedFonts<T>,
 ) -> Option<ShapedItem> {
@@ -2090,14 +2055,14 @@ pub(super) fn hyphen_after<T: ParsedFontTrait>(
 /// apostrophe unless the language spells words with it, so "deliver'd" is
 /// broken as "deliver".
 fn letter_runs(
-    word_clusters: &[ShapedCluster],
+    unit: &[ShapedItem],
     apostrophe_in_words: bool,
 ) -> Vec<core::ops::Range<usize>> {
     let mut runs = Vec::new();
     // The open run's first cluster, and the cluster after its last letter.
     let mut open: Option<(usize, usize)> = None;
     let mut previous_is_letter = false;
-    for (index, cluster) in word_clusters.iter().enumerate() {
+    for (index, cluster) in unit.iter().filter_map(ShapedItem::as_cluster).enumerate() {
         let text = cluster.text();
         let is_letter = if cluster.flags.has(ClusterFlags::GRAPHEME_CONTINUATION) {
             previous_is_letter

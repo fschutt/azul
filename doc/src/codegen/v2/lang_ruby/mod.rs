@@ -10,7 +10,7 @@
 //! module Azul
 //!   module Native
 //!     extend FFI::Library
-//!     ffi_lib ['azul', 'libazul.so', 'libazul.dylib', 'azul.dll']
+//!     ffi_lib [<the files that `library_search.rs` finds>]
 //!
 //!     # FFI::Struct subclasses for every C-API type (AzFoo)
 //!     class AzApp < FFI::Struct; layout :ptr, :pointer; end
@@ -69,31 +69,8 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     builder.line("module Native");
     builder.indent();
     builder.line("extend FFI::Library");
-    // ffi_lib accepts both bare names (resolved through the dynamic
-    // loader's search path) and absolute paths. macOS's hardened runtime
-    // refuses to load by bare name when launched from a non-system
-    // path and the lib isn't on the default search path, so we also
-    // try absolute paths next to this script and against
-    // AZ_LIB_DIR (override for explicit placement). The flat list is
-    // tried in order; first hit wins, missing entries are ignored.
-    //
-    // Search order = the two layouts that exist: (1) the guide's
-    // "drop libazul next to azul.rb" and (2) the gem, which
-    // `gemspec.rs` / CI pack FLAT as `lib/azul.rb` + `lib/libazul.*`
-    // (so "next to azul.rb" covers it too). Keep `gemspec::generate_gemspec`
-    // in sync if this ever changes.
-    builder.line("_azul_lib_candidates = ['azul', 'libazul.so', 'libazul.dylib', 'azul.dll']");
-    builder.line("_here = File.expand_path(File.dirname(__FILE__))");
-    builder.line("[ENV['AZ_LIB_DIR'], _here].compact.each do |dir|");
-    builder.indent();
-    builder.line("%w[libazul.dylib libazul.so azul.dll].each do |name|");
-    builder.indent();
-    builder.line("p = File.join(dir, name)");
-    builder.line("_azul_lib_candidates.unshift(p) if File.exist?(p)");
-    builder.dedent();
-    builder.line("end");
-    builder.dedent();
-    builder.line("end");
+    // The gem is packed flat (`lib/azul.rb` + `lib/libazul.*`, see `gemspec.rs`), so "next to azul.rb" is the place in the gem as well.
+    super::library_search::ruby_candidates(&mut builder);
     builder.line("ffi_lib _azul_lib_candidates");
     builder.blank();
 
