@@ -1,7 +1,7 @@
 use super::*;
 
 /// The kernel's part: runs the filter over one call.
-fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
+pub(crate) fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
     let word = |at: u32| match at {
         0 => number,
         4 => way,
@@ -21,10 +21,17 @@ fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
             ABOVE => at += jump(held >= step.k),
             ANY_BIT => at += jump(held & step.k != 0),
             AND => held &= step.k,
+            JUMP => at += step.k as usize,
             ANSWER => return step.k,
             other => panic!("{other}"),
         }
     }
+}
+
+/// One of each kind of engine.
+pub(crate) fn engine_kinds() -> [Who; 4] {
+    let step = |local, internet| Who::CiEngine(Sockets { local, internet });
+    [Who::Engine, Who::Host, step(Local::Open, Internet::TcpAndUdp), step(Local::Closed, Internet::Closed)]
 }
 
 fn number(machine: Machine, name: &str) -> u32 {
@@ -45,7 +52,10 @@ fn what_the_list_names_is_open_and_everything_else_is_not_there() {
         let lends: Vec<u32> = calls("lends", machine).iter().map(|(_, number)| *number).collect();
         let asked: Vec<u32> = calls("asked", machine).iter().map(|(_, number)| *number).collect();
         assert!(open.len() > 200, "{}", open.len());
-        for number in (0..700).filter(|number| !asked.contains(number)) {
+        // details_test.rs asks for those whose arguments are looked at
+        let table = details::Table::of(Who::Job { bound: false });
+        let with_lines: Vec<u32> = calls("open", machine).iter().filter(|(name, _)| table.lines(name) != Some(&[])).map(|(_, number)| *number).collect();
+        for number in (0..700).filter(|number| !asked.contains(number) && !with_lines.contains(number)) {
             let right = if open.contains(&number) { OPEN } else if pretended.contains(&number) { PRETEND } else if lends.contains(&number) { NOT_THESE } else { NOT_THERE };
             assert_eq!(run(&filter, machine.way(), number, [0; 6]), right, "{machine:?} {number}");
             assert_eq!(run(&filter, machine.way(), number, [u64::MAX; 6]), right, "{machine:?} {number}");
@@ -178,7 +188,7 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             assert_eq!(engine(machine, who, "clone", [1 << 28, 0, 0]), (TELL, REFUSED));
             assert_eq!(engine(machine, who, "prlimit64", [77, 0, 0]), (TELL, REFUSED));
             assert_eq!(engine(machine, who, "ioctl", [0, 0x5412, 0]), (TELL, NO_SUCH_REQUEST));
-            for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("mmap", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
+            for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("read", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
             // a socket of a pair of datagrams can send to every socket of this machine by its path, so an engine gets no such pair
@@ -262,9 +272,8 @@ fn an_engine_has_the_commands_for_files_that_have_a_name() {
         for who in [Who::Engine, Who::Host] {
             let filter = compiled(machine, who, Told::ToTheWatch);
             let ask = |command: u32| run(&filter, machine.way(), number(machine, "fcntl"), [3, u64::from(command), 0, 0, 0, 0]);
-            assert!(COMMANDS.iter().all(|command| ask(*command) == OPEN), "{who:?}");
             let open: Vec<u32> = (0..3000).filter(|command| ask(*command) != TELL).collect();
-            assert_eq!(open, COMMANDS, "{who:?}");
+            assert_eq!(open, [0, 1, 2, 3, 4, 5, 6, 7, 36, 37, 38, 1030, 1031, 1032], "{who:?}");
         }
         // F_SETOWN, F_SETOWN_EX, F_SETLEASE and F_SETDELEG, which came with Linux 6.19
         assert_eq!([8, 15, 1024, 1040].map(|command| engine(machine, Who::Engine, "fcntl", [3, command, 0])), [(TELL, NO_SUCH_SETTING); 4]);
@@ -470,10 +479,18 @@ fn what_is_looked_at_does_not_stand_among_the_open_ones() {
     }
 }
 
+/// `asked` has the calls that lib.rs looks at. A name without a rule there and without a line in details.txt would be open whatever it is asked for.
 #[test]
-fn a_call_that_is_open_with_every_kind_is_counted() {
-    let open = without_kinds();
-    // It may only fall. A call with a new star is a decision: write down what it opens.
-    assert_eq!(open.len(), 31, "{open:?}");
-    assert!(!["socket", "socketpair", "prctl", "ioctl", "clone", "prlimit64", "fcntl"].iter().any(|name| open.contains(name)));
+fn a_call_that_is_looked_at_has_a_rule() {
+    for who in [Who::Job { bound: false }].into_iter().chain(engine_kinds()) {
+        let table = details::Table::of(who);
+        for (name, _) in list("asked", who, Machine::X86_64) {
+            let steps = looked_at(name, who, &table, |word| word);
+            let open = match (name, who) {
+                ("connect" | "bind" | "listen", Who::Host) | ("fchmod", Who::CiEngine(_)) => true,
+                _ => false,
+            };
+            assert_eq!(steps == [answer(OPEN)], open, "{name} for {who:?}");
+        }
+    }
 }

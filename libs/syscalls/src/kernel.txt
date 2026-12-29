@@ -3,6 +3,8 @@
 # symbols: more functions with the name of a call, for programs of 32 bit and for old forms.
 # prctl: name, value and who may ask for it: `engine` (everybody), `job`, `host` (a job, and the host of the server functions), `nobody`, or `value` for what is no operation but a word inside one.
 # ioctl: requests that every file or terminal takes. A job is refused the ones named in lib.rs, an engine has five.
+# details: for each call that calls.txt opens, the arguments that say what it does, from its parameters in the source: their number and name, `!` when the kernel reads
+# all 64 bits, `*` for a structure in the memory of the program, and `-` when there is none. details.txt has the values that are open.
 [calls]
 _sysctl 156 - ni_syscall
 accept 43 202 accept
@@ -1005,9 +1007,11 @@ dup3 2:flags
 epoll_create -
 epoll_create1 0:flags
 epoll_ctl 1:op
+epoll_ctl_old -
 epoll_pwait -
 epoll_pwait2 -
 epoll_wait -
+epoll_wait_old -
 eventfd -
 eventfd2 1:flags
 execve -

@@ -5,16 +5,17 @@
 //! somebody writes it down. `calls.txt` has the numbers, and the list for the box of a native job in azci ([`Who::Job`]). `engine.txt` has the
 //! smaller one for the engine of an app in azrun ([`Who::Engine`], [`Who::Host`]): only what that program calls itself.
 //!
-//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, types and protocols, `socketpair` one family (for an engine only
-//! streams: a socket of a pair of datagrams can send to any socket of this machine by its path), `personality` cannot switch the random addresses of a program off,
-//! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` cannot type words into a
-//! terminal or change its driver; an engine may ask it five things (how large is the terminal, for example).
-//! `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and programs write their
-//! files without it. Programs of 32 bit, which count their calls in another way, end.
+//! Many calls do different things after a number or a flag among their arguments. `details.txt` has the values that are open, and every other one is refused: a
+//! command of `fcntl` or a flag of `mmap` that a newer kernel brings is closed until somebody writes it down. Some calls are looked at here besides: `clone` makes
+//! no namespace, `socket` opens a few families, types and protocols, `socketpair` one family (for an engine only streams: a socket of a pair of datagrams can send
+//! to any socket of this machine by its path), `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` cannot type
+//! words into a terminal or change its driver. `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of
+//! azci, and programs write their files without it. Programs of 32 bit, which count their calls in another way, end.
 //!
 //! What an engine is refused can be told to another process ([`Told::ToTheWatch`]): the kernel gives that one the call, and it answers and counts
 //! ([`ways::serve`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
+mod details;
 pub mod kernel;
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -109,6 +110,7 @@ impl Machine {
 }
 
 const LOAD: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
+const JUMP: u16 = 0x05; // BPF_JMP | BPF_JA
 const EQUAL: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
 const ABOVE: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
 const ANY_BIT: u16 = 0x45; // BPF_JMP | BPF_JSET | BPF_K
@@ -131,7 +133,7 @@ pub const NOT_ALLOWED: u32 = ERROR | 13;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
 /// kernel's audit socket that way, and with it every package that brings a group.
 pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
-/// `EINVAL`: what an older kernel says of an operation of `prctl` that it does not know.
+/// `EINVAL`: what an older kernel says of an operation or a flag that it does not know.
 pub const NO_SUCH_SETTING: u32 = ERROR | 22;
 /// `ENOTTY`: this file knows no such request.
 pub const NO_SUCH_REQUEST: u32 = ERROR | 25;
@@ -159,36 +161,25 @@ const RAW: u32 = 3;
 /// The protocols of a stream (any, TCP) and of a datagram (any, UDP, the ping of IPv4 and of IPv6). SCTP, MPTCP and UDP-Lite are not among them.
 static OF_STREAMS: [u32; 2] = [0, 6];
 static OF_DATAGRAMS: [u32; 4] = [0, 17, 1, 58];
-/// Settings of a socket that put a program or another protocol of the kernel into it: the level, and the names. `SO_ATTACH_FILTER`, `SO_ATTACH_BPF`,
-/// `SO_ATTACH_REUSEPORT_CBPF`, `SO_ATTACH_REUSEPORT_EBPF`; `TCP_ULP` (TLS in the kernel, and others).
-static SETTINGS: [(u32, &[u32]); 2] = [(1, &[26, 50, 51, 52]), (6, &[31])];
-const OUT_OF_BAND: u32 = 1;
-const ODD_SENDS: u32 = 0x2000_0001;
 /// `AF_NETLINK` with protocol 0: how a program asks for the list of the interfaces.
 const INTERFACES: u32 = 16;
-/// The usual one, and those that programs ask with or for: 32 bit addresses in `uname`, and "what is it".
-static PERSONALITIES: [u32; 5] = [0, 8, 0x2_0000, 0x2_0008, 0xFFFF_FFFF];
 /// `TIOCSTI` and `TIOCLINUX`: words typed into a terminal in the name of its person. `TIOCSETD`: another driver of the kernel for a terminal, and the
 /// old ones among them had holes.
 static TYPING: [u32; 3] = [0x5412, 0x541C, 0x5423];
 /// `FS_IOC_RESVSP`, `FS_IOC_RESVSP64` and `FS_IOC_ZERO_RANGE`: `fallocate` under older names.
 static RESERVING: [u32; 3] = [0x4030_5828, 0x4030_582A, 0x4030_5839];
-
-/// What an engine asks of a file by `ioctl`: is it a terminal (`TCGETS`), how large is it (`TIOCGWINSZ`), how much is there to read (`FIONREAD`), do not
-/// wait (`FIONBIO`), close it at exec (`FIOCLEX`).
-static REQUESTS: [u32; 5] = [0x5401, 0x5413, 0x541B, 0x5421, 0x5451];
-
-/// What an engine asks of an open file by `fcntl`: another number for it (`F_DUPFD`, `F_DUPFD_CLOEXEC`), its flags (`F_GETFD`, `F_SETFD`, `F_GETFL`,
-/// `F_SETFL`), locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`, `F_OFD_GETLK`, `F_OFD_SETLK`, `F_OFD_SETLKW`) and the size of a pipe (`F_SETPIPE_SZ`,
-/// `F_GETPIPE_SZ`). Closed are for example `F_SETLEASE`, which makes others wait up to 45 seconds when they open the file, and `F_SETOWN`, which has the
-/// kernel send a signal to any process.
-static COMMANDS: [u32; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 36, 37, 38, 1030, 1031, 1032];
 /// The bits of the flags of `open` that say how: 0 reads, 1 writes, 2 does both. 3 does neither: the handle is good for `fchmod` and for leases, and Landlock
 /// asks for no right on the file.
 const ACCESS: u32 = 3;
 /// `O_TRUNC`: the file is emptied when it is opened, also by a handle that only reads. Landlock before Linux 6.2 asks for the right to read alone then, and
 /// an app may read the engine's compiled code, which it shares with the other sites.
 const EMPTIED: u32 = 0o1000;
+/// What an engine meets with `EACCES`, of those bits.
+static ODD_OPENINGS: [u32; 3] = [ACCESS, ACCESS | EMPTIED, EMPTIED];
+
+fn is_odd_opening(flags: u32) -> bool {
+    ODD_OPENINGS.contains(&(flags & (ACCESS | EMPTIED)))
+}
 
 /// The lines of the part `part` of a list.
 fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
@@ -205,12 +196,6 @@ fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str
 /// The names in one part of `engine.txt`.
 fn named(part: &str) -> impl Iterator<Item = &'static str> + use<'_> {
     part_of(ENGINE, part).filter_map(|line| line.split(' ').next())
-}
-
-/// The calls of an engine that are open with kinds that nobody has named (`*` in engine.txt), such as each flag of `mmap`.
-#[must_use]
-pub fn without_kinds() -> Vec<&'static str> {
-    ["open", "asked", "host", "ci"].into_iter().flat_map(|part| part_of(ENGINE, part)).filter_map(|line| line.strip_suffix(" *")).collect()
 }
 
 /// The numbers of the calls of one part of `calls.txt`.
@@ -260,8 +245,13 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
     }
 }
 
+/// The steps `then` when the held number is `k`, and on behind them otherwise.
 fn when(k: u32, then: &[Step]) -> Vec<Step> {
-    let mut out = vec![Step { code: EQUAL, yes: 0, no: u8::try_from(then.len()).unwrap_or(u8::MAX), k }];
+    // the short jump goes over 255 steps at most; the long one has the whole word
+    let mut out = match u8::try_from(then.len()) {
+        Ok(over) => vec![Step { code: EQUAL, yes: 0, no: over, k }],
+        Err(_) => vec![Step { code: EQUAL, yes: 1, no: 0, k }, Step { code: JUMP, yes: 0, no: 0, k: u32::try_from(then.len()).unwrap_or(u32::MAX) }],
+    };
     out.extend_from_slice(then);
     out
 }
@@ -307,9 +297,29 @@ fn local_streams(refused: u32) -> Vec<Step> {
     when(LOCAL, &kinds(&[(STREAM, &[0], OPEN)], refused))
 }
 
-/// The rest of the filter for one of the calls that look at their arguments, for example `socket`: TCP is open, `AF_PACKET` ends with `EAFNOSUPPORT`.
+/// What the filter does for an open call before `details.txt` is asked.
+enum Look {
+    /// Each way through these steps ends with an answer.
+    Whole(Vec<Step>),
+    /// They answer some values, and the lines of `details.txt` count for the rest.
+    First(Vec<Step>),
+}
+
+/// The rest of the filter for an open call.
+fn looked_at(name: &str, who: Who, table: &details::Table, refused: impl Fn(u32) -> u32) -> Vec<Step> {
+    match asked(name, who, &refused) {
+        Look::Whole(steps) => steps,
+        Look::First(mut steps) => {
+            steps.extend(details::steps(table, name, refused));
+            steps.push(answer(OPEN));
+            steps
+        }
+    }
+}
+
+/// The calls whose arguments need more than a line of `details.txt`, for example `socket`: TCP is open, `AF_PACKET` ends with `EAFNOSUPPORT`.
 /// `refused` turns the error of a suspicious call into "tell the watch" where there is one.
-fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
+fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Look {
     let mut out = Vec::new();
     match name {
         "clone" => {
@@ -391,71 +401,28 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             Who::Host => PRETEND,
             Who::Job { .. } | Who::CiEngine(_) => OPEN,
         })),
-        // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
-        "sendto" | "sendmmsg" | "sendmsg" => {
-            out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
-            let (odd, word) = match who {
-                // programs know this answer; only old ones such as `telnet` send urgent data
-                Who::Job { .. } => (OUT_OF_BAND, NOT_ON_THIS_DISK),
-                Who::Engine | Who::Host | Who::CiEngine(_) => (ODD_SENDS, refused(REFUSED)),
-            };
-            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: odd });
-            out.extend([answer(word), answer(OPEN)]);
-        }
-        "setsockopt" => {
-            let word = match who {
-                Who::Job { .. } => NO_SUCH_OPTION,
-                Who::Engine | Who::Host | Who::CiEngine(_) => refused(NO_SUCH_OPTION),
-            };
-            for (level, names) in SETTINGS {
-                let mut then = vec![argument(2)];
-                names.iter().for_each(|name| then.extend(when(*name, &[answer(word)])));
-                then.push(answer(OPEN));
-                out.push(argument(1));
-                out.extend(when(level, &then));
-            }
-            out.push(answer(OPEN));
-        }
-        "fcntl" => {
-            out.push(argument(1));
-            COMMANDS.iter().for_each(|command| out.extend(when(*command, &[answer(OPEN)])));
-            out.push(answer(refused(NO_SUCH_SETTING)));
-        }
         "open" | "openat" => {
             out.extend([argument(if name == "open" { 1 } else { 2 }), Step { code: AND, yes: 0, no: 0, k: ACCESS | EMPTIED }]);
-            [ACCESS, ACCESS | EMPTIED, EMPTIED].into_iter().for_each(|closed| out.extend(when(closed, &[answer(refused(NOT_ALLOWED))])));
-            out.push(answer(OPEN));
+            ODD_OPENINGS.into_iter().for_each(|closed| out.extend(when(closed, &[answer(refused(NOT_ALLOWED))])));
+            return Look::First(out);
         }
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
-        "personality" => {
-            out.push(argument(0));
-            PERSONALITIES.iter().for_each(|kind| out.extend(when(*kind, &[answer(OPEN)])));
-            out.push(answer(REFUSED));
-        }
         // the limits of another process are none of its business
         "prlimit64" => {
-            out.push(argument(0));
-            out.extend(when(0, &[answer(OPEN)]));
-            out.push(answer(refused(REFUSED)));
+            return Look::First(vec![argument(0), Step { code: EQUAL, yes: 1, no: 0, k: 0 }, answer(refused(REFUSED))]);
         }
+        // these have an answer of their own, and what no list names is an unknown request (`ENOTTY`)
         "ioctl" => {
-            out.push(argument(1));
-            match who {
-                Who::Job { .. } => {
-                    TYPING.iter().for_each(|kind| out.extend(when(*kind, &[answer(REFUSED)])));
-                    RESERVING.iter().for_each(|kind| out.extend(when(*kind, &[answer(NOT_ON_THIS_DISK)])));
-                    out.push(answer(OPEN));
-                }
-                Who::Engine | Who::Host | Who::CiEngine(_) => {
-                    REQUESTS.iter().for_each(|kind| out.extend(when(*kind, &[answer(OPEN)])));
-                    out.push(answer(refused(NO_SUCH_REQUEST)));
-                }
+            if let Who::Job { .. } = who {
+                out.push(argument(1));
+                TYPING.iter().for_each(|kind| out.extend(when(*kind, &[answer(REFUSED)])));
+                RESERVING.iter().for_each(|kind| out.extend(when(*kind, &[answer(NOT_ON_THIS_DISK)])));
             }
+            return Look::First(out);
         }
-        // a name that nobody has a rule for stays closed
-        _ => out.push(answer(NOT_THERE)),
+        _ => return Look::First(out),
     }
-    out
+    Look::Whole(out)
 }
 
 /// The first steps of every filter: another way into the kernel ends the process, and the number of the call is held after them.
@@ -478,9 +445,17 @@ pub fn compiled(machine: Machine, who: Who, told: Told) -> Vec<Step> {
         Told::ToTheWatch => TELL,
     };
     let mut out = begun(machine);
-    let open_too = if who == Who::Host { list("host", who, machine) } else { Vec::new() };
-    for (_, number) in list("open", who, machine).into_iter().chain(open_too.iter().copied()) {
-        out.extend(when(number, &[answer(OPEN)]));
+    // Those with a look at their arguments come first, so that a name that stands in two parts is looked at. It is faster too: the kernel remembers that a call is
+    // open whatever it is asked for, and runs the filter for the others only.
+    let table = details::Table::of(who);
+    let mut open = list("asked", who, machine);
+    open.extend(list("open", who, machine));
+    if who == Who::Host {
+        open.extend(list("host", who, machine));
+    }
+    let (with_a_look, plain): (Vec<_>, Vec<_>) = open.into_iter().map(|(name, number)| (number, looked_at(name, who, &table, refused))).partition(|(_, steps)| *steps != [answer(OPEN)]);
+    for (number, steps) in with_a_look.into_iter().chain(plain) {
+        out.extend(when(number, &steps));
     }
     for (_, number) in list("lends", who, machine) {
         out.extend(when(number, &[answer(NOT_THESE)]));
@@ -491,9 +466,6 @@ pub fn compiled(machine: Machine, who: Who, told: Told) -> Vec<Step> {
     // open for the host and quiet for an engine: the first answer counts
     for (_, number) in list("quiet", who, machine) {
         out.extend(when(number, &[answer(NOT_THERE)]));
-    }
-    for (name, number) in list("asked", who, machine) {
-        out.extend(when(number, &asked(name, who, refused)));
     }
     out.push(answer(refused(NOT_THERE)));
     out
@@ -587,6 +559,8 @@ pub enum Refused {
     Command(u32),
     /// A file with the access mode 3, or one that is emptied and not written (`open`, `openat`).
     Opening,
+    /// A number or a flag that `details.txt` does not have, of an open call: for example the flag 0x10 of `accept4`. By the number of the call.
+    Value(u32),
 }
 
 impl Refused {
@@ -597,14 +571,16 @@ impl Refused {
         match name_of(number, machine) {
             Some("socket" | "socketpair") => Refused::Socket(word(0)),
             Some("clone") => Refused::Namespace,
-            Some("prlimit64") => Refused::LimitsOfAnother,
+            Some("prlimit64") if word(0) != 0 => Refused::LimitsOfAnother,
             Some("ioctl") => Refused::Request(word(1)),
             Some("connect" | "bind" | "listen") => Refused::Address,
             Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
             Some("prctl") => Refused::Setting(word(0)),
-            Some("setsockopt") => Refused::Option(word(2)),
+            Some("setsockopt" | "getsockopt") => Refused::Option(word(2)),
             Some("fcntl") => Refused::Command(word(1)),
-            Some("open" | "openat") => Refused::Opening,
+            Some(name @ ("open" | "openat")) if is_odd_opening(word(if name == "open" { 1 } else { 2 })) => Refused::Opening,
+            // the call itself is open for every engine, so it was a value of its arguments
+            Some(name) if named("open").chain(named("asked")).any(|open| open == name) => Refused::Value(number),
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -618,7 +594,7 @@ impl Refused {
             Refused::Namespace | Refused::LimitsOfAnother | Refused::Sending => REFUSED,
             Refused::Address | Refused::Opening => NOT_ALLOWED,
             Refused::Request(_) => NO_SUCH_REQUEST,
-            Refused::Setting(_) | Refused::Command(_) => NO_SUCH_SETTING,
+            Refused::Setting(_) | Refused::Command(_) | Refused::Value(_) => NO_SUCH_SETTING,
             Refused::Option(_) => NO_SUCH_OPTION,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
@@ -639,6 +615,7 @@ impl Refused {
             Refused::Option(_) => "option",
             Refused::Command(_) => "command",
             Refused::Opening => "opening",
+            Refused::Value(_) => "value",
         }
     }
 
@@ -646,7 +623,7 @@ impl Refused {
     #[must_use]
     pub fn number(self) -> Option<u32> {
         match self {
-            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) | Refused::Command(number) => Some(number),
+            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) | Refused::Command(number) | Refused::Value(number) => Some(number),
             Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending | Refused::Opening => None,
         }
     }
@@ -669,6 +646,10 @@ impl std::fmt::Display for Refused {
             Refused::Option(option) => write!(f, "the setting {option} of a socket"),
             Refused::Command(command) => write!(f, "the command {command} for an open file"),
             Refused::Opening => f.write_str("a way to open a file that is closed"),
+            Refused::Value(number) => match Machine::here().and_then(|machine| name_of(*number, machine)) {
+                Some(name) => write!(f, "a value for the system call {name} that is not on its list"),
+                None => write!(f, "a value for the system call {number} that is not on its list"),
+            },
         }
     }
 }

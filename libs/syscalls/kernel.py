@@ -72,7 +72,8 @@ def details(version, names):
             time.sleep(1)
     rows, missing = {}, []
     for name, entry in names.items():
-        if entry == 'ni_syscall' or name == 'rt_sigreturn':
+        # not made in this kernel (epoll_ctl_old has no function in the table), or without a parameter
+        if entry == 'ni_syscall' or name == 'rt_sigreturn' or (entry == '-' and name.endswith('_old')):
             rows[name] = f'{name} -'
             continue
         if name in out or entry in out:

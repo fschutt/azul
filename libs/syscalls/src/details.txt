@@ -1,0 +1,216 @@
+# What the open calls of calls.txt and engine.txt may be asked for. Many calls do different things after a number or a flag: `fcntl` with 1024 (F_SETLEASE) makes
+# every other program wait that opens the file. Here stand the values that somebody has read, up to Linux 7.0. Every other value is refused, so a command that a
+# newer kernel brings is closed until somebody writes it down. Example: F_SETDELEG, 1040, came with Linux 6.19.
+# A line: the call, the number of the argument (0 is the first), and
+#   among VALUES      it has one of these values: 0-17,36. Two such lines for one argument count together
+#   bits MASK         it has no bit outside of MASK
+#   field MASK VALUES the bits of MASK have one of these values: 0x7F 0-13
+#   pairs L:VALUES .. for two arguments, written 1+2: the first is L, and the second one of the values behind it
+#   code              it is looked at in lib.rs (`looked_at`)
+#   pointer WHY       the choice stands in the memory of the program, where a filter cannot look; and what bounds it instead
+# `quiet` at the end: refused without telling the watch, because every program asks it once.
+# The kernel reads some of these arguments with 64 bits (`!` in kernel.txt). Their upper half has to be zero.
+# `all` is for every list. A call that stands in `job` or `engine` too has only the lines of that part there. kernel.txt says which arguments need a line: `python3
+# ../kernel.py --details` reads them from the source of a kernel, and a test counts them.
+[all]
+# SOCK_NONBLOCK, SOCK_CLOEXEC
+accept4 3 bits 0x80800
+access 1 bits 0x7
+# FS, GS and CPUID; the untagged addresses, the shadow stack and the parts of the processor that have to be asked for (AMX)
+arch_prctl 0 among 0x1001-0x1004,0x1011-0x1012,0x1021-0x1025,0x2001-0x2003,0x4001-0x4004,0x5001-0x5005
+# the clocks of the system, the auxiliary ones, and from 0x80000000 on those of a process, a thread or an open file
+clock_adjtime 0 among 0-11,16-23,0x80000000-0xFFFFFFFF
+clock_getres 0 among 0-11,16-23,0x80000000-0xFFFFFFFF
+clock_gettime 0 among 0-11,16-23,0x80000000-0xFFFFFFFF
+clock_nanosleep 0 among 0-11,16-23,0x80000000-0xFFFFFFFF
+clock_nanosleep 1 bits 0x1
+clone 0 code
+# CLOSE_RANGE_UNSHARE, CLOSE_RANGE_CLOEXEC
+close_range 2 bits 0x6
+copy_file_range 5 bits 0
+dup3 2 bits 0x80000
+epoll_create1 0 bits 0x80000
+epoll_ctl 1 among 1-3
+eventfd2 1 bits 0x80801
+# AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH, AT_EXECVE_CHECK
+execveat 4 bits 0x11100
+faccessat 2 bits 0x7
+faccessat2 2 bits 0x7
+faccessat2 3 bits 0x1300
+fadvise64 3 among 0-5
+fallocate 1 code
+fanotify_mark 1 bits 0x7FF
+# up to F_GETOWNER_UIDS, the locks of an open file, and F_SETLEASE to F_SET_FILE_RW_HINT
+fcntl 1 among 0-17,36-38,1024-1038
+flock 1 bits 0xF
+fsetxattr 4 bits 0x3
+# the operation, and with it FUTEX_PRIVATE_FLAG and FUTEX_CLOCK_REALTIME
+futex 1 bits 0x1FF
+futex 1 field 0x7F 0-13
+getitimer 0 among 0-2
+getpriority 0 among 0-2
+getrandom 2 bits 0x7
+getrlimit 0 among 0-15
+# the levels IP, SOL_SOCKET, TCP, UDP, IPv6, ICMPv6, raw and netlink
+getsockopt 1+2 pairs 0:1-26,32-52 1:1-84 6:1-46 17:1,100-104 41:1-36,42-63,66-78 58:1 255:1 270:1-12
+inotify_init1 0 bits 0x80800
+io_cancel 1 pointer the call answers EINVAL for almost every file, and what it stops was begun by io_submit
+io_submit 2 pointer the opcode (read, write, sync, wait) stands in each iocb; it works on files that the program has open
+ioprio_get 0 among 1-3
+ioprio_set 0 among 1-3
+landlock_add_rule 1 among 1-2
+landlock_add_rule 2 pointer the rights of a rule; the kernel refuses a bit that it does not know, and a rule only takes rights away
+landlock_add_rule 3 bits 0
+landlock_create_ruleset 0 pointer the rights that a set governs; as above
+landlock_create_ruleset 2 bits 0x3
+landlock_restrict_self 1 bits 0xF
+linkat 4 bits 0x1400
+lseek 2 among 0-4
+lsetxattr 4 bits 0x3
+# without MADV_HWPOISON and MADV_SOFT_OFFLINE (100, 101), which take memory away from the machine
+madvise 2 among 0-4,8-25,102-103
+membarrier 0 among 0-2,4,8,16,32,64,128,256,512
+membarrier 1 bits 0x1
+# the five flags, and the size of the pages in the bits from 26 on
+memfd_create 1 bits 0xFC00001F
+memfd_secret 0 bits 0x80000
+mlock2 2 bits 0x1
+mlockall 0 bits 0x7
+# PROT_READ, WRITE, EXEC and SEM, BTI and MTE of ARM64, PROT_GROWSDOWN and PROT_GROWSUP
+mmap 2 bits 0x300003F
+# MAP_SHARED, MAP_PRIVATE, MAP_SHARED_VALIDATE and MAP_DROPPABLE, then the flags; from bit 26 on the size of the pages
+mmap 3 field 0xF 1-3,8
+mmap 3 bits 0xFC1FF9FF
+mprotect 2 bits 0x300003F
+mq_open 1 bits 0x808C3
+mremap 3 bits 0x7
+msgctl 1 among 0-3,11-13
+msgget 1 bits 0x7FF
+msgrcv 4 bits 0x7800
+msgsnd 3 bits 0x800
+msync 2 bits 0x7
+newfstatat 3 bits 0x7900
+# every flag that has a name: up to O_CLOEXEC, O_SYNC, O_PATH and O_TMPFILE
+open 1 bits 0x7FFFC3
+openat 2 bits 0x7FFFC3
+openat2 2 pointer the flags and how the path is walked; the kernel refuses a bit that it does not know, and the walls of the box look at the file
+personality 0 among 0,8,0x20000,0x20008,0xFFFFFFFF
+pidfd_open 1 bits 0x880
+pidfd_send_signal 3 bits 0x7
+# without O_NOTIFICATION_PIPE (O_EXCL)
+pipe2 1 bits 0x94800
+pkey_alloc 0 bits 0
+pkey_mprotect 2 bits 0x300003F
+prctl 0 code
+preadv2 5 bits 0x1FF
+prlimit64 1 among 0-15
+process_mrelease 1 bits 0
+process_vm_readv 5 bits 0
+process_vm_writev 5 bits 0
+ptrace 0 among 0-34,0x4200-0x4212
+pwritev2 5 bits 0x1FF
+# without MSG_OOB: the urgent byte of a local socket was the hole CVE-2025-38236
+recvfrom 3 bits 0x6405FFFE
+recvmmsg 1 pointer the flags in each message are written by the kernel
+recvmmsg 3 bits 0x6405FFFE
+recvmsg 1 pointer as in recvmmsg
+recvmsg 2 bits 0x6405FFFE
+remap_file_pages 2 bits 0
+remap_file_pages 4 bits 0x10000
+renameat2 4 bits 0x7
+rseq 2 bits 0x3
+rt_sigprocmask 0 among 0-2
+sched_get_priority_max 0 among 0-3,5-7
+sched_get_priority_min 0 among 0-3,5-7
+sched_getattr 1 pointer the kernel writes it
+sched_getattr 3 bits 0
+sched_setattr 1 pointer the kernel refuses a flag or a policy that it does not know, and a policy for real time needs a right that the box does not have
+sched_setattr 2 bits 0
+# with SCHED_RESET_ON_FORK or without
+sched_setscheduler 1 bits 0x40000007
+sched_setscheduler 1 field 0x7 0-3,5-7
+seccomp 0 among 0-3
+seccomp 1 bits 0x3F
+seccomp 2 pointer a filter of the program itself, which only takes calls away
+semctl 2 among 0-3,11-20
+semget 2 bits 0x7FF
+sendmmsg 1 pointer the kernel takes the flags of the call and not those in the message
+# without MSG_OOB, and without the flags that only the kernel gives itself
+sendmmsg 3 bits 0x6405FFFE
+sendmsg 1 pointer as in sendmmsg; the files that go with it are open in the program
+sendmsg 2 bits 0x6405FFFE
+sendto 3 bits 0x6405FFFE
+setitimer 0 among 0-2
+setpriority 0 among 0-2
+setrlimit 0 among 0-15
+# without SO_ATTACH_FILTER, SO_ATTACH_BPF, SO_ATTACH_REUSEPORT_CBPF, SO_ATTACH_REUSEPORT_EBPF (1: 26, 50, 51, 52) and TCP_ULP (6: 31): a program for the socket, or
+# another protocol of the kernel inside of it
+setsockopt 1+2 pairs 0:1-26,32-52 1:1-25,27-49,53-84 6:1-30,32-46 17:1,100-104 41:1-36,42-63,66-78 58:1 255:1 270:1-12
+setxattr 4 bits 0x3
+shmat 2 bits 0xF000
+shmctl 1 among 0-3,11-15
+shmget 2 bits 0xFC001FFF
+shutdown 1 among 0-2
+signalfd4 3 bits 0x80800
+socket 0 code
+socket 1 code
+socket 2 code
+socketpair 0 code
+socketpair 1 code
+socketpair 2 code
+statx 2 bits 0x7900
+sync_file_range 3 bits 0x7
+timer_create 0 among 0-11,16-23,0x80000000-0xFFFFFFFF
+timer_settime 1 bits 0x1
+timerfd_create 0 among 0-11,16-23
+timerfd_create 1 bits 0x80800
+timerfd_settime 1 bits 0x3
+unlinkat 2 bits 0x200
+utimensat 3 bits 0x1100
+# WNOHANG, WUNTRACED, WCONTINUED, __WNOTHREAD, __WALL, __WCLONE
+wait4 2 bits 0xE000000B
+waitid 0 among 0-3
+waitid 3 bits 0xE100000F
+[job]
+# Of a terminal: its settings, its size and its group, `TCGETS2` and the pairs of terminals. Refused with an answer of their own are TIOCSTI and TIOCLINUX, which type words
+# into the terminal of the person, and TIOCSETD, another driver of the kernel. Not here: TIOCCONS, and what only a serial line has.
+ioctl 1 among 0x5401-0x5411,0x5413-0x541B,0x5420-0x5422,0x5424-0x5425,0x5427-0x5429,0x802C542A,0x402C542B-0x402C542D,0x80045430,0x40045431,0x80045432,0x40045436,0x80045438-0x80045439,0x80045440,0x5441,0x5450-0x5452,0x5460
+# Of a file: the size of a block, a copy that shares the blocks (`cp --reflink`), flags and versions, where its parts lie, the name of its disk, its checksum
+ioctl 1 among 2,0x40049409,0x4020940D,0xC0189436,0x80086601,0x40086602,0x80087601,0xC020660B,0x801C581F,0x401C5820,0x81009431,0x80111500,0x80811501,0xC0046686
+# Of a socket: who gets its signals, the time of a message, and questions about the interfaces of the box (their names, addresses, sizes). RNDGETENTCNT
+ioctl 1 among 0x8901-0x8907,0x80108906-0x80108907,0x8910,0x8912-0x8913,0x8915,0x8917,0x8919,0x891B,0x891D,0x8921,0x8927,0x8929,0x8933,0x8935,0x8938,0x8942,0x8946,0x894B,0x8970,0x80045200
+[engine]
+# FS and GS. glibc asks for the shadow stack at the start, under an old number and a new one, and goes on without it.
+arch_prctl 0 among 0x1001-0x1004 quiet
+# Another number for the file (F_DUPFD, F_DUPFD_CLOEXEC), its flags (F_GETFD, F_SETFD, F_GETFL, F_SETFL), locks (F_GETLK, F_SETLK, F_SETLKW and those of an open file)
+# and the size of a pipe (F_SETPIPE_SZ, F_GETPIPE_SZ). Closed are for example F_SETLEASE, which makes others wait up to 45 seconds when they open the file, and
+# F_SETOWN, which has the kernel send a signal to any process.
+fcntl 1 among 0-7,36-38,1030-1032
+# to wait and to wake; not the operations that hand over a priority, in which many holes were found
+futex 1 bits 0x1FF
+futex 1 field 0x7F 0,1,3-5,9,10
+getsockopt 1+2 pairs 0:1,2,8,10,11,32-36,49 1:2-4,6-10,12,13,15,17,18,20,21,30,38,39,66,67 6:1-6,11,12,18 41:16-21,23,25,26,29,67
+# is it a terminal (TCGETS), how large is it (TIOCGWINSZ), how much is there to read (FIONREAD), do not wait (FIONBIO), close it at exec (FIOCLEX)
+ioctl 1 among 0x5401,0x5413,0x541B,0x5421,0x5451
+# memory that is given back, large pages, and what a fork or a dump leaves out
+madvise 2 among 0-4,8,10,11,14-18,20-25,102-103
+membarrier 0 among 0,8,16,32,64
+membarrier 1 bits 0
+mmap 2 bits 0x17
+# without MAP_GROWSDOWN, MAP_LOCKED, MAP_HUGETLB and MAP_SYNC
+mmap 3 field 0xF 1,2,8
+mmap 3 bits 0x12D87F
+mprotect 2 bits 0x17
+mremap 3 bits 0x3
+# MSG_PEEK, MSG_TRUNC, MSG_DONTWAIT, MSG_WAITALL, MSG_NOSIGNAL, MSG_CMSG_CLOEXEC
+recvfrom 3 bits 0x40004162
+recvmsg 1 pointer the flags in the message are written by the kernel
+recvmsg 2 bits 0x40004162
+renameat2 4 bits 0x3
+# MSG_DONTWAIT, MSG_EOR, MSG_NOSIGNAL, MSG_MORE. MSG_FASTOPEN connects.
+sendmmsg 1 pointer the kernel takes the flags of the call and not those in the message
+sendmmsg 3 bits 0xC0C0
+sendmsg 1 pointer as in sendmmsg; the files that go with it are open in the engine
+sendmsg 2 bits 0xC0C0
+sendto 3 bits 0xC0C0
+setsockopt 1+2 pairs 0:1,2,8,10,11,32-36,49 1:2,6-10,12,13,15,18,20,21,66,67 6:1-6,12,18 41:16-21,23,25,26,29,67
