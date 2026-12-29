@@ -19,30 +19,28 @@
 //!   `windows_storage_check` builds it, and `cargo test -p azlin-storage --features encryption win`
 //!   on a Windows machine runs its tests (`windows_` in their names).
 //!
-//! A policy that differs by system takes a [`crate::key::System`] as a value - `System::here()` is the
+//! A policy that differs by system takes a [`crate::name::System`] as a value - `System::here()` is the
 //! one place that asks which system this is - so it is tested for Windows on every host; the
 //! dispatch to this file is by `cfg`.
 
-#![cfg_attr(not(windows), allow(dead_code))]
-
 use std::io;
 
-use crate::beneath::{Kind, Stat};
+use crate::root::{Kind, Stat};
 
 // ---- The model: nothing here asks the system anything ----
 
 /// `FILE_ATTRIBUTE_READONLY`.
-pub(crate) const ATTR_READONLY: u32 = 0x0000_0001;
+pub const ATTR_READONLY: u32 = 0x0000_0001;
 /// `FILE_ATTRIBUTE_DIRECTORY`.
-pub(crate) const ATTR_DIRECTORY: u32 = 0x0000_0010;
+pub const ATTR_DIRECTORY: u32 = 0x0000_0010;
 /// `FILE_ATTRIBUTE_REPARSE_POINT`: a link, a mount point, or a file a filter driver serves.
-pub(crate) const ATTR_REPARSE_POINT: u32 = 0x0000_0400;
+pub const ATTR_REPARSE_POINT: u32 = 0x0000_0400;
 /// `FILE_ATTRIBUTE_OFFLINE`: the bytes are on slow storage; reading them recalls them.
-pub(crate) const ATTR_OFFLINE: u32 = 0x0000_1000;
+pub const ATTR_OFFLINE: u32 = 0x0000_1000;
 /// `FILE_ATTRIBUTE_RECALL_ON_OPEN` (a cloud placeholder: opening it downloads it).
-pub(crate) const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
+pub const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
 /// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` (a cloud placeholder: reading it downloads it).
-pub(crate) const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+pub const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
 /// A tag with this bit set names another file system object - a symbolic link, a junction, a
 /// volume mount point, a WSL link - whose target a path walks into.
@@ -65,7 +63,7 @@ const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 /// A FILETIME - 100 ns ticks since 1601 - as nanoseconds since 1970. 0 for 1970 itself and before
 /// it: the value every [`Stat`] time has "where unknown" (the Unix side clamps the same way).
 #[must_use]
-pub(crate) fn filetime_ns(ticks: i64) -> u64 {
+pub fn filetime_ns(ticks: i64) -> u64 {
     if ticks <= UNIX_EPOCH_TICKS {
         return 0;
     }
@@ -74,7 +72,7 @@ pub(crate) fn filetime_ns(ticks: i64) -> u64 {
 
 /// The 64-bit file index a handle's information gives, from its two halves.
 #[must_use]
-pub(crate) fn file_index(high: u32, low: u32) -> u64 {
+pub fn file_index(high: u32, low: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
@@ -82,7 +80,7 @@ pub(crate) fn file_index(high: u32, low: u32) -> u64 {
 /// sync provider, a compressed file, a deduplicated one. Every other tag - above all those that
 /// name another object - is a link: nothing is read or walked through it.
 #[must_use]
-pub(crate) fn is_transparent_tag(tag: u32) -> bool {
+pub fn is_transparent_tag(tag: u32) -> bool {
     if tag & TAG_NAME_SURROGATE != 0 {
         return false;
     }
@@ -98,7 +96,7 @@ pub(crate) fn is_transparent_tag(tag: u32) -> bool {
 /// OneDrive folder would download all of it. A folder placeholder is a folder (listing it asks for
 /// names, not for bytes).
 #[must_use]
-pub(crate) fn kind_of(attributes: u32, reparse_tag: u32) -> Kind {
+pub fn kind_of(attributes: u32, reparse_tag: u32) -> Kind {
     let folder = attributes & ATTR_DIRECTORY != 0;
     if attributes & ATTR_REPARSE_POINT != 0 {
         if !is_transparent_tag(reparse_tag) {
@@ -121,7 +119,7 @@ pub(crate) fn kind_of(attributes: u32, reparse_tag: u32) -> Kind {
 
 /// What the system said of one file or folder, as plain numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Info {
+pub struct Info {
     pub attributes: u32,
     /// The reparse tag; 0 when the entry is no reparse point or the tag could not be read.
     pub reparse_tag: u32,
@@ -144,14 +142,14 @@ pub(crate) struct Info {
 impl Info {
     /// What the entry is ([`kind_of`]).
     #[must_use]
-    pub(crate) fn kind(&self) -> Kind {
+    pub fn kind(&self) -> Kind {
         kind_of(self.attributes, self.reparse_tag)
     }
 
     /// The same as a [`Stat`]: the volume serial number and the file index are `dev` and `ino` -
     /// both 0 where the file has no identity (an index of 0, or an id wider than the index).
     #[must_use]
-    pub(crate) fn stat(&self) -> Stat {
+    pub fn stat(&self) -> Stat {
         let known = self.index != 0 && !self.wide_id;
         Stat {
             kind: self.kind(),
@@ -171,13 +169,13 @@ impl Info {
 }
 
 /// The largest file FAT and FAT32 hold: 4 GiB less one byte. The one number: the macOS and Linux
-/// probes of [`crate::beneath::file_size_limit`] answer it too.
-pub(crate) const FAT_FILE_MAX: u64 = (1 << 32) - 1;
+/// probes of [`crate::root::file_size_limit`] answer it too.
+pub const FAT_FILE_MAX: u64 = (1 << 32) - 1;
 
 /// The largest file the file system called `name` (as `GetVolumeInformation` names it: `NTFS`,
 /// `FAT32`, `exFAT`, `ReFS`) holds, when that is below what a sync meets; `None` for the others.
 #[must_use]
-pub(crate) fn fat_cap(name: &str) -> Option<u64> {
+pub fn fat_cap(name: &str) -> Option<u64> {
     let name = name.trim();
     (name.eq_ignore_ascii_case("FAT32") || name.eq_ignore_ascii_case("FAT")).then_some(FAT_FILE_MAX)
 }
@@ -187,7 +185,7 @@ pub(crate) fn fat_cap(name: &str) -> Option<u64> {
 /// component boundary (`C:\sync2` is not below `C:\sync`), without regard to case (Windows ignores
 /// it).
 #[must_use]
-pub(crate) fn is_under(root: &str, path: &str) -> bool {
+pub fn is_under(root: &str, path: &str) -> bool {
     let root = root.trim_end_matches('\\').to_lowercase();
     let path = path.to_lowercase();
     path == root
@@ -201,7 +199,7 @@ pub(crate) fn is_under(root: &str, path: &str) -> bool {
 /// `None` for a path that is already `\\?\` or `\\.\` (it needs nothing) and for one that is not
 /// absolute. std does this for its own calls; the wide calls of this module do it themselves.
 #[must_use]
-pub(crate) fn verbatim_text(full: &str) -> Option<String> {
+pub fn verbatim_text(full: &str) -> Option<String> {
     if full.starts_with(r"\\?\") || full.starts_with(r"\\.\") {
         return None;
     }
@@ -214,24 +212,24 @@ pub(crate) fn verbatim_text(full: &str) -> Option<String> {
 }
 
 /// A path of this many bytes or more is given to the wide calls in its extended-length form.
-pub(crate) const LONG_PATH: usize = 240;
+pub const LONG_PATH: usize = 240;
 
 /// `ERROR_SHARING_VIOLATION`: another program has the file open and does not share it.
-pub(crate) const ERROR_SHARING_VIOLATION: i32 = 32;
+pub const ERROR_SHARING_VIOLATION: i32 = 32;
 /// `ERROR_LOCK_VIOLATION`: another program has locked the part of the file asked for.
-pub(crate) const ERROR_LOCK_VIOLATION: i32 = 33;
+pub const ERROR_LOCK_VIOLATION: i32 = 33;
 
 /// Whether the Windows error number `code` says another program has the file (open without sharing
 /// it, or a range of it locked): the file is not broken, it is busy.
 #[must_use]
-pub(crate) fn is_held_open_code(code: i32) -> bool {
+pub fn is_held_open_code(code: i32) -> bool {
     matches!(code, ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
 }
 
 /// Whether `e` says another program holds the file ([`is_held_open_code`]). On other systems no
 /// error says it: their numbers 32 and 33 are other errors.
 #[must_use]
-pub(crate) fn is_held_open(e: &io::Error) -> bool {
+pub fn is_held_open(e: &io::Error) -> bool {
     #[cfg(windows)]
     {
         e.raw_os_error().is_some_and(is_held_open_code)
@@ -246,11 +244,11 @@ pub(crate) fn is_held_open(e: &io::Error) -> bool {
 /// The waits, in milliseconds, between the tries of a rename another program holds up (a virus
 /// scanner or an indexer has the new file open for a moment): five tries after the first, a second
 /// at most.
-pub(crate) const HELD_BACKOFF_MS: [u64; 5] = [20, 50, 120, 300, 600];
+pub const HELD_BACKOFF_MS: [u64; 5] = [20, 50, 120, 300, 600];
 
 /// What making something private to this user came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Private {
+pub enum Private {
     /// The access list holds this user, the system and the administrators, and nobody else; what
     /// is made inside a private folder inherits it.
     Kept,
@@ -262,7 +260,7 @@ pub(crate) enum Private {
 /// Whether `text` has the shape of a SID string (`S-1-5-21-...`): the one thing that is put into
 /// an access list's text.
 #[must_use]
-pub(crate) fn is_sid_string(text: &str) -> bool {
+pub fn is_sid_string(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("S-1-") else {
         return false;
     };
@@ -278,7 +276,7 @@ pub(crate) fn is_sid_string(text: &str) -> bool {
 /// (backup and virus scanners), the administrators and the user `user_sid`; for a folder, inherited
 /// by what is made inside. `None` for a `user_sid` that is no SID string.
 #[must_use]
-pub(crate) fn private_sddl(user_sid: &str, folder: bool) -> Option<String> {
+pub fn private_sddl(user_sid: &str, folder: bool) -> Option<String> {
     if !is_sid_string(user_sid) {
         return None;
     }
@@ -291,15 +289,15 @@ pub(crate) fn private_sddl(user_sid: &str, folder: bool) -> Option<String> {
 /// Whether the Windows error number `code` says the file system keeps no access lists
 /// (`ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`).
 #[must_use]
-pub(crate) fn means_no_acls(code: i32) -> bool {
+pub fn means_no_acls(code: i32) -> bool {
     matches!(code, 1 | 50)
 }
 
 // ---- The calls: Windows only ----
 
 #[cfg(windows)]
-pub(crate) use sys::{
-    file_system_name, final_path, free_space, fstat, lstat, make_private, open_dir, rename,
+pub use sys::{
+    file_system_name, final_path, free_space, fstat, info, lstat, make_private, open_dir, rename,
     resolved, stat,
 };
 
@@ -347,7 +345,7 @@ mod sys {
         file_index, is_held_open, means_no_acls, private_sddl, verbatim_text, Info, Private,
         ATTR_REPARSE_POINT, HELD_BACKOFF_MS, LONG_PATH,
     };
-    use crate::beneath::Stat;
+    use crate::root::Stat;
 
     /// `ERROR_ACCESS_DENIED`.
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -399,14 +397,14 @@ mod sys {
 
     /// The folder or file at `path` opened for its attributes only, links followed: a handle to ask
     /// [`final_path`] about.
-    pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
+    pub fn open_dir(path: &Path) -> io::Result<File> {
         open_attributes(path, true)
     }
 
     /// The path the system resolves `file` to, as `\\?\C:\...` (or `\\?\UNC\server\share\...`): links and
     /// junctions resolved, the names as stored. Where a file really is, whatever path it was opened
     /// by.
-    pub(crate) fn final_path(file: &File) -> io::Result<String> {
+    pub fn final_path(file: &File) -> io::Result<String> {
         /// Longer than any path the system writes (32 767 units).
         const MOST: usize = 32 * 1024;
         let handle = file.as_raw_handle();
@@ -436,7 +434,7 @@ mod sys {
     }
 
     /// The path the folder `path` resolves to, once; `None` when the system does not say.
-    pub(crate) fn resolved(path: &Path) -> Option<Arc<str>> {
+    pub fn resolved(path: &Path) -> Option<Arc<str>> {
         let folder = open_attributes(path, true).ok()?;
         final_path(&folder).ok().map(Arc::from)
     }
@@ -538,23 +536,28 @@ mod sys {
     }
 
     /// The `lstat` of the entry at `path`: a reparse point is itself.
-    pub(crate) fn lstat(path: &Path) -> io::Result<Stat> {
+    pub fn lstat(path: &Path) -> io::Result<Stat> {
         info_at(path, false).map(|info| info.stat())
     }
 
     /// The `stat` of the entry at `path`, a link followed.
-    pub(crate) fn stat(path: &Path) -> io::Result<Stat> {
+    pub fn stat(path: &Path) -> io::Result<Stat> {
         info_at(path, true).map(|info| info.stat())
     }
 
     /// The `fstat` of an open file.
-    pub(crate) fn fstat(file: &File) -> io::Result<Stat> {
-        info_of_handle(file.as_raw_handle()).map(|info| info.stat())
+    pub fn fstat(file: &File) -> io::Result<Stat> {
+        info(file).map(|info| info.stat())
+    }
+
+    /// What the system says of an open file, with its attributes and its reparse tag.
+    pub fn info(file: &File) -> io::Result<Info> {
+        info_of_handle(file.as_raw_handle())
     }
 
     /// The bytes free for this user on the disk of `path` (quotas counted). `path` is a folder of the
     /// disk; a UNC share needs its trailing backslash.
-    pub(crate) fn free_space(path: &Path) -> io::Result<u64> {
+    pub fn free_space(path: &Path) -> io::Result<u64> {
         let mut folder = path.as_os_str().to_os_string();
         if !folder.to_string_lossy().ends_with('\\') {
             folder.push("\\");
@@ -612,7 +615,7 @@ mod sys {
     }
 
     /// The name of the file system of the volume `path` is on (`NTFS`, `FAT32`, `exFAT`, `ReFS`).
-    pub(crate) fn file_system_name(path: &Path) -> io::Result<String> {
+    pub fn file_system_name(path: &Path) -> io::Result<String> {
         volume_info(path).map(|(_, name)| name)
     }
 
@@ -687,7 +690,7 @@ mod sys {
     /// what is made inside. A file system that keeps no access lists is [`Private::NoAcls`], not a
     /// failure; any other refusal is an error - a secret is not left readable because the protection
     /// did not take.
-    pub(crate) fn make_private(path: &Path, folder: bool) -> io::Result<Private> {
+    pub fn make_private(path: &Path, folder: bool) -> io::Result<Private> {
         if !keeps_acls(path)? {
             return Ok(Private::NoAcls);
         }
@@ -767,7 +770,7 @@ mod sys {
     /// that holds the file for a moment (a virus scanner, an indexer: a sharing or lock violation) is
     /// waited for through [`HELD_BACKOFF_MS`]; a replace that is refused for access - a read-only
     /// target, one open with delete sharing - is std's rename, which replaces both.
-    pub(crate) fn rename(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
+    pub fn rename(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         let (source, target) = (wide(from)?, wide(to)?);
         let flags = MOVEFILE_WRITE_THROUGH
             | if replace {

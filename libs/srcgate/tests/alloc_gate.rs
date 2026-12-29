@@ -27,6 +27,10 @@ use azul_srcgate::{files, hits, self_test, workspace, Allow, Budget, Located, Or
 
 const ROOTS: &[Root] = &[
     Root {
+        dir: "libs/beneath/src",
+        min_files: 8,
+    },
+    Root {
         dir: "libs/storage/src",
         min_files: 30,
     },
