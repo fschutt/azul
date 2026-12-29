@@ -1752,9 +1752,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
         let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
-        let fail = super::super::faulty_db_tests::fail_from(
-            "select desired_release from nodes where id = ?",
-            0,
+        // the clear reads the row once; the second read is the stop's own
+        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail = super::super::faulty_db_tests::armed(
+            &on,
+            super::super::faulty_db_tests::fail_from("select * from nodes where id = ?", 1),
         );
         super::super::faulty_db_tests::with_faulty_db(
             dir.path(),
@@ -1789,6 +1791,7 @@ mod tests {
                 ctl.node_change(node.id, |n| n.desired_release = Some("v1".into()))
                     .await
                     .unwrap();
+                on.store(true, std::sync::atomic::Ordering::SeqCst);
                 match clear_release(&ctl, node.id, "v2").await {
                     Cleared::Left(held) => {
                         assert!(held.contains("could not be read"), "{held}");
