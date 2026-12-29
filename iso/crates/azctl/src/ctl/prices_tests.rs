@@ -1091,6 +1091,7 @@ fn a_plan_names_why_the_cluster_map_gives_no_capacity() {
         ctl.client.execute(insert, row).await.expect("the row");
         let said = warnings().await;
         assert!(said.contains("no map key of trial"), "{said}");
+        assert!(said.contains("costs of stage 0"), "{said}");
         assert!(!said.contains("no signed cluster map"), "{said}");
     });
 }

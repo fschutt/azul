@@ -966,7 +966,7 @@ pub fn plan_doc(
                 .to_string(),
         ),
         MapCapacity::NotChecked(why) => warnings.push(format!(
-            "the cluster map could not be read or checked, so this plan does not say which tiers would be closed: {why}"
+            "the cluster map could not be read or checked, so this plan takes the costs of stage 0 and does not say which tiers would be closed: {why}"
         )),
     }
     if !closed.is_empty() {
