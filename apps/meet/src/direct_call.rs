@@ -95,15 +95,31 @@ fn now_secs() -> i64 {
     i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX)
 }
 
-/// Keeps the call with `person` among the recent calls, in the settings.
+/// Keeps the call with `person` among the recent calls, in the settings. The list has them below each other, each with "Call again": if
+/// somebody else with this name is in it, both stand with their id from now on.
 fn remember_call(s: &mut MeetState, person: &Person, outgoing: bool) {
-    let call = Recent {
+    let mut call = Recent {
         name: person.name.clone(),
         mark: mark_of(s, person.who.id(), &person.name),
         address: person.who.address().to_string(),
         at: now_secs(),
         outgoing,
     };
+    let shown = ui::person_name(&call.name);
+    for older in &mut s.direct.recents {
+        if older.address == call.address || !direct::same_name(&shown, &ui::person_name(&older.name)) {
+            continue;
+        }
+        let who = s.endpoint.as_ref().and_then(|endpoint| Reachable::in_address(endpoint, &older.address));
+        // the same person, who had another address then
+        if who.as_ref().is_some_and(|who| who.is(person.who.id())) {
+            continue;
+        }
+        call.mark = Mark::Id(person.who.id().to_string());
+        if let Some(who) = who {
+            older.mark = Mark::Id(who.id().to_string());
+        }
+    }
     direct::remember(&mut s.direct.recents, call);
     keep_recents(s);
 }

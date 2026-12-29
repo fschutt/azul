@@ -492,6 +492,33 @@ fn a_recent_call_has_the_id_that_stood_behind_the_name_in_the_call() {
     assert_eq!(recent_names(&mut s), ["Carl"]);
 }
 
+/// Two people are called Carl, and Ada spoke with each of them alone. "Call again" stands beside both.
+#[test]
+fn two_people_with_one_name_stand_with_their_ids_among_the_recent_calls() {
+    let _words = crate::l10n::in_english();
+    for (one, other) in [("Carl", "Carl"), ("Carl", "C\u{430}rl"), (chatroom::GUEST, chatroom::GUEST)] {
+        let mut s = ada();
+        takes_the_call(&mut s, 2, BEN, one);
+        assert_eq!(recent_names(&mut s), [one]);
+        takes_the_call(&mut s, 5, CARL, other);
+        assert_eq!(remote_name(&s, CARL), other, "nobody else in the call has the name");
+        assert_eq!(recent_names(&mut s), [direct::with_id(other, CARL), direct::with_id(one, BEN)]);
+        // it stays so when only one of them is left
+        s.direct.recents.remove(0);
+        assert_eq!(recent_names(&mut s), [direct::with_id(one, BEN)]);
+    }
+    // one person at two addresses is one
+    let mut s = ada();
+    takes_the_call(&mut s, 2, BEN, "Carl");
+    recent_names(&mut s);
+    s.direct.recents[0].address = address(BEN, &["https://relay.example.com/"]);
+    takes_the_call(&mut s, 5, BEN, "Carl");
+    assert_eq!(recent_names(&mut s), ["Carl", "Carl"]);
+    // and then the other one calls: all three have to be told apart
+    takes_the_call(&mut s, 6, CARL, "Carl");
+    assert_eq!(recent_names(&mut s), [CARL, BEN, BEN].map(|id| direct::with_id("Carl", id)));
+}
+
 /// Ada is asked about nobody who is in the call already: a second yes put them in it twice, or left a row that waits for ever.
 #[test]
 fn whoever_is_in_the_call_is_not_asked_about_again() {

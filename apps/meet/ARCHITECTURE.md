@@ -245,7 +245,9 @@ window).
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
   sent anywhere. An id that stood behind a name in the call stands there too. It is kept with the
-  call (`direct::Mark`), as nobody knows later who else was in it.
+  call (`direct::Mark`), as nobody knows later who else was in it. Two people with one name who were
+  each alone in their call stand with their ids in the list too, so that Call again calls the
+  right one.
 
 On the wire every direct-call message is a reliable iroh message of kind `9` (next to the media
 kinds; `8` is kept for chat records): the kind byte, a version byte, then JSON - `hello {name,

@@ -240,7 +240,8 @@ pub fn with_id(name: &str, id: &str) -> String {
     format!("{}{more} ({id})", front.trim_end())
 }
 
-/// What stands behind a person's name in a direct call, and in the list of recent calls from then on.
+/// What stands behind a person's name in a direct call, and in the list of recent calls from then on. In the list it is the id as well
+/// where somebody else with this name is in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
@@ -332,7 +333,8 @@ pub fn address(form: AddressForm, ticket: &str, relay_ticket: &str, id: &str) ->
 pub struct Recent {
     /// The other person's name.
     pub name: String,
-    /// What stood behind it in the call. Who else was there is not known any more when the list shows.
+    /// What stood behind it in the call: who else was there is not known any more when the list shows. Or the id, since a call with
+    /// somebody else of this name.
     pub mark: Mark,
     /// The address to call them again: their ticket.
     pub address: String,
