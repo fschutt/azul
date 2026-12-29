@@ -261,7 +261,11 @@ impl<S: Store> Inner<S> {
         }
     }
 
-    pub(super) async fn cancel(&self, guest: &Guest, ask: PackCancel) -> Result<Reply<S>, Refused> {
+    pub(super) async fn pack_cancel(
+        &self,
+        guest: &Guest,
+        ask: PackCancel,
+    ) -> Result<Reply<S>, Refused> {
         let session = self.caller(guest)?;
         let outcome = match self.uploads.find(&ask.upload, &session.who) {
             None => Cancelled::NotThere,
