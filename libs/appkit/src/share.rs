@@ -18,7 +18,10 @@ use azul::{
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
     vec::U8Vec,
 };
-use azul_storage::{file_name::FileName, quarantine};
+use azul_storage::{
+    file_name::FileName,
+    quarantine::{self, MarkOnReceived},
+};
 
 use crate::{
     docs,
@@ -107,9 +110,36 @@ extern "C" fn on_save_as(mut data: RefAny, mut info: CallbackInfo, result: RefAn
     then(&mut app, &mut info, copy_answer(result))
 }
 
+/// What came of saving a file that somebody sent.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceivedAnswer {
+    /// The end of the dialog and of the write.
+    Copy(CopyAnswer),
+    /// The file is saved under this name, and the disk did not take the system's mark for a file from elsewhere: a USB stick with FAT
+    /// on Windows. The system will run it without a question.
+    SavedWithoutMark(String),
+}
+
+impl ReceivedAnswer {
+    /// The sentence for the window; a cancel says nothing.
+    #[must_use]
+    pub fn sentence(&self) -> Option<String> {
+        match self {
+            Self::Copy(answer) => answer.sentence(),
+            Self::SavedWithoutMark(name) => Some(l10n::t_args(RECEIVED_NO_MARK_KEY, &[("name", Arg::from(name.as_str()))])),
+        }
+    }
+}
+
+/// What [`save_received`] does with the answer.
+type ThenReceived = Box<dyn FnOnce(&mut RefAny, &mut CallbackInfo, ReceivedAnswer) -> Update>;
+
 /// A file that somebody sent, on its way to the place that the person chooses.
 struct Received {
-    save: SaveAs,
+    app: RefAny,
+    /// Taken by the answer: there is one.
+    then: Option<ThenReceived>,
     /// The program that the mark names.
     program: &'static str,
     /// Taken by the write.
@@ -125,14 +155,13 @@ pub fn save_received(
     name: &FileName,
     mime: &str,
     bytes: Vec<u8>,
-    then: impl FnOnce(&mut RefAny, &mut CallbackInfo, CopyAnswer) -> Update + 'static,
+    then: impl FnOnce(&mut RefAny, &mut CallbackInfo, ReceivedAnswer) -> Update + 'static,
 ) {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         // the file goes to another app there, and the system has no such mark
-        return save_as(app, name.as_str(), mime, bytes, then);
+        return save_as(app, name.as_str(), mime, bytes, |app, info, answer| then(app, info, ReceivedAnswer::Copy(answer)));
     }
-    let save = SaveAs { app: app.clone(), then: Some(Box::new(then)) };
-    let received = RefAny::new(Received { save, program, bytes });
+    let received = RefAny::new(Received { app: app.clone(), then: Some(Box::new(then)), program, bytes });
     let _request = FileDialog::save_file(l10n::label("kit-close-save"), AzString::from(name.as_str()), received, on_place);
 }
 
@@ -147,8 +176,8 @@ struct Writing {
 extern "C" fn on_place(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
     let place = match picked::place(result) {
         Picked::Chosen(place) => place,
-        Picked::Cancelled => return answer_received(&mut data, &mut info, CopyAnswer::Cancelled),
-        Picked::Failed(why) => return answer_received(&mut data, &mut info, CopyAnswer::Failed(why)),
+        Picked::Cancelled => return answer_received(&mut data, &mut info, ReceivedAnswer::Copy(CopyAnswer::Cancelled)),
+        Picked::Failed(why) => return answer_received(&mut data, &mut info, ReceivedAnswer::Copy(CopyAnswer::Failed(why))),
     };
     let writing = data
         .downcast_mut::<Received>()
@@ -168,23 +197,25 @@ extern "C" fn write_received(mut init: RefAny, mut sender: ThreadSender, _receiv
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_received_written, RefAny::new(answer))));
 }
 
-fn write_marked(writing: &Writing) -> CopyAnswer {
+fn write_marked(writing: &Writing) -> ReceivedAnswer {
+    let name = || writing.place.file_name().unwrap_or_default().to_string_lossy().into_owned();
     match quarantine::save_received(&writing.place, &writing.bytes, writing.program) {
-        Ok(()) => CopyAnswer::Saved(writing.place.file_name().unwrap_or_default().to_string_lossy().into_owned()),
-        Err(why) => CopyAnswer::Failed(why.to_string()),
+        Ok(MarkOnReceived::Set | MarkOnReceived::SystemHasNone) => ReceivedAnswer::Copy(CopyAnswer::Saved(name())),
+        Ok(MarkOnReceived::NotSet(_)) => ReceivedAnswer::SavedWithoutMark(name()),
+        Err(why) => ReceivedAnswer::Copy(CopyAnswer::Failed(why.to_string())),
     }
 }
 
 extern "C" fn on_received_written(mut data: RefAny, mut answer: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(answer) = answer.downcast_ref::<CopyAnswer>().map(|answer| answer.clone()) else {
+    let Some(answer) = answer.downcast_ref::<ReceivedAnswer>().map(|answer| answer.clone()) else {
         return Update::DoNothing;
     };
     answer_received(&mut data, &mut info, answer)
 }
 
 /// Tells the app what came of a received file.
-fn answer_received(data: &mut RefAny, info: &mut CallbackInfo, answer: CopyAnswer) -> Update {
-    let waiting = data.downcast_mut::<Received>().and_then(|mut received| Some((received.save.app.clone(), received.save.then.take()?)));
+fn answer_received(data: &mut RefAny, info: &mut CallbackInfo, answer: ReceivedAnswer) -> Update {
+    let waiting = data.downcast_mut::<Received>().and_then(|mut received| Some((received.app.clone(), received.then.take()?)));
     let Some((mut app, then)) = waiting else {
         return Update::DoNothing;
     };
@@ -208,6 +239,9 @@ pub const COPY_SAVED_KEY: &str = "kit-copy-saved";
 
 /// The kit's key of the sentence for a copy that was not saved.
 pub const COPY_FAILED_KEY: &str = "kit-copy-failed";
+
+/// The kit's key of the sentence for a received file on a disk that keeps no marks.
+pub const RECEIVED_NO_MARK_KEY: &str = "kit-received-no-mark";
 
 /// The kit's key of the reason when the system's dialog gave no answer that can be read.
 pub const COPY_NO_ANSWER_KEY: &str = "kit-copy-no-answer";

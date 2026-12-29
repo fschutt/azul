@@ -151,11 +151,31 @@ mod imp {
 pub fn mark_downloaded(path: &Path) {
     // collapse-ok: the download landed; what a disk that keeps no marks refuses is the check the
     // system would have made, which that disk never made for anything.
-    let _ = mark(path, now());
+    let _ = mark(
+        path,
+        i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX),
+    );
 }
 
-fn now() -> i64 {
-    i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX)
+/// The mark on a file that [`save_received`] saved.
+#[must_use]
+#[derive(Debug)]
+pub enum MarkOnReceived {
+    /// The system asks the person before it runs the file.
+    Set,
+    /// This system has no such mark: Linux.
+    SystemHasNone,
+    /// The system has the mark and the disk did not take it, for example a USB stick with FAT on Windows. The system runs the file
+    /// without a question, so the person hears it.
+    NotSet(std::io::Error),
+}
+
+fn mark_on_received(set: std::io::Result<bool>) -> MarkOnReceived {
+    match set {
+        Ok(true) => MarkOnReceived::Set,
+        Ok(false) => MarkOnReceived::SystemHasNone,
+        Err(why) => MarkOnReceived::NotSet(why),
+    }
 }
 
 /// Saves what somebody sent - the attachment of a mail, the file of a chat - at the place the person chose, with the mark on it.
@@ -166,8 +186,9 @@ fn now() -> i64 {
 /// write breaks off, for example on a full disk, the half file is removed.
 ///
 /// # Errors
-/// The file cannot be made or written. A disk that keeps no marks (FAT) is no error: the file is saved there without one.
-pub fn save_received(path: &Path, bytes: &[u8], agent: &str) -> std::io::Result<()> {
+/// The file cannot be made or written; the error says it when a half file stayed. A disk that keeps no marks is no error: the file is
+/// saved there, and the answer is [`MarkOnReceived::NotSet`].
+pub fn save_received(path: &Path, bytes: &[u8], agent: &str) -> std::io::Result<MarkOnReceived> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -175,15 +196,25 @@ pub fn save_received(path: &Path, bytes: &[u8], agent: &str) -> std::io::Result<
         .open(path)?;
     // the name may be a link, and the mark belongs on the file behind it
     let place = path.canonicalize()?;
-    // collapse-ok: a disk without marks keeps the file, as `mark_downloaded` says
-    let _ = imp::mark(&place, now(), agent);
+    let now = i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX);
+    let mark = mark_on_received(imp::mark(&place, now, agent));
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if written.is_err() {
-        // collapse-ok: the answer is why the write failed; the half file that stays has the mark
-        let _ = std::fs::remove_file(&place);
+    match written {
+        Ok(()) => Ok(mark),
+        Err(why) => Err(half_file_removed(why, std::fs::remove_file(&place))),
     }
-    written
+}
+
+/// Why the write broke off, and also that a half file is still there when it could not be removed.
+fn half_file_removed(why: std::io::Error, removed: std::io::Result<()>) -> std::io::Error {
+    match removed {
+        Ok(()) => why,
+        Err(stays) => std::io::Error::new(
+            why.kind(),
+            format!("{why}. A part of the file is still there: {stays}"),
+        ),
+    }
 }
 
 #[cfg(test)]
