@@ -5717,6 +5717,13 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         .ok_or_else(|| CloudError::failed(format!("{key} is not on the drive (any more)")))?;
     // The file's folder, made where missing, never through a link or into another disk.
     let tree = beneath::Root::open(&root.path)?;
+    // A pass writes nothing into a folder that git takes for a repository, and neither does a click. What this computer made itself comes back.
+    if MadeHere::beside(index_path).origin(&file.hash) == Origin::Elsewhere {
+        let here = repositories::names_around(&tree, std::iter::once(key))?;
+        if let Some(folder) = repositories::Repositories::of(&here, &remote).around(key) {
+            fail!("git takes the folder \"{folder}\" for a repository, and its settings can start programs; {key} stays on the drive");
+        }
+    }
     let policy = names::Policy::here(index.volume.unwrap_or_else(root::unprobed_volume));
     let (dir, name) = names::make_parent_of(&tree, &policy, key)?;
     let name = name.as_str();

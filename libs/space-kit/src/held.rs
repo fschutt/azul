@@ -65,8 +65,36 @@ pub enum Why {
     LinkHadEnded,
 }
 
-/// The boxes that were looked at, by where they lie. `None` for one that is no file of anybody.
-pub(crate) type Looked = BTreeMap<String, Option<HeldFile>>;
+/// The boxes that were looked at, by where they lie.
+pub(crate) type Looked = BTreeMap<String, Seen>;
+
+/// What a box is for good. It is not read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    File(HeldFile),
+    /// No file of anybody who ever sent one here.
+    Rubbish,
+}
+
+/// What one look at a box gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Seen(Seen),
+    /// It was not opened: it is gone, or this device has no key for it at the moment. The next call looks at it again.
+    Later,
+}
+
+impl Look {
+    /// The error is one of the drive: then nobody knows what the other boxes are either.
+    pub(crate) fn of(result: Result<Look>) -> Result<Look> {
+        match result {
+            Err(e) if of_the_drive(&e) => Err(e),
+            Err(DriveError::NotArrived { .. } | DriveError::Locked { .. } | DriveError::KeyRefused { .. }) => Ok(Look::Later),
+            Err(_) => Ok(Look::Seen(Seen::Rubbish)),
+            Ok(look) => Ok(look),
+        }
+    }
+}
 
 /// Where a box of an upload lies when it is held.
 pub(crate) fn place_of(upload: &str) -> Option<String> {
@@ -135,18 +163,18 @@ impl Space {
         looked.retain(|key, _| there.contains(key));
         let mut out = Vec::new();
         for key in there {
-            let file = match looked.get(&key) {
+            let seen = match looked.get(&key) {
                 Some(known) => known.clone(),
-                None => match self.look_at_held(&ready, &key) {
-                    Err(e) if of_the_drive(&e) => return Err(e),
-                    // Its key is still on its way. The next call looks at it again.
-                    Err(DriveError::NotArrived { .. }) => continue,
-                    // Rubbish that somebody left there. It is not read again.
-                    file => file.ok().flatten(),
+                None => match Look::of(self.look_at_held(&ready, &key))? {
+                    Look::Seen(seen) => seen,
+                    Look::Later => continue,
                 },
             };
-            looked.insert(key, file.clone());
-            out.extend(file);
+            looked.insert(key, seen.clone());
+            match seen {
+                Seen::File(file) => out.push(file),
+                Seen::Rubbish => {}
+            }
         }
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = looked;
         // Whoever has a link that ended can send as many as they like. Those take no place from the others.
@@ -156,13 +184,13 @@ impl Space {
         Ok(out)
     }
 
-    fn look_at_held(&self, ready: &Ready, key: &str) -> Result<Option<HeldFile>> {
-        let Some(name) = uploads::name_of(HELD, key) else { return Ok(None) };
-        let Some(sealed) = uploads::read_box(self, key)? else { return Ok(None) };
+    fn look_at_held(&self, ready: &Ready, key: &str) -> Result<Look> {
+        let Some(name) = uploads::name_of(HELD, key) else { return Ok(Look::Seen(Seen::Rubbish)) };
+        let Some(sealed) = uploads::read_box(self, key)? else { return Ok(Look::Later) };
         let (opened, sent, why) = open(self, ready, name, &sealed)?;
         let by = self.with_chain(|_, people| self.svc.name_of(people, &sent.by))?;
         let (id, size, at) = (id_of(name, &sealed), opened.note.size, opened.note.at);
-        Ok(Some(HeldFile { id, path: sent.path, size, at, by, link: sent.link, why }))
+        Ok(Look::Seen(Seen::File(HeldFile { id, path: sent.path, size, at, by, link: sent.link, why })))
     }
 
     /// The box of the held file `id`: where it lies, its name and its bytes. `NotFound` when another one is there.
@@ -209,3 +237,7 @@ impl Space {
         uploads::remove(self, &at)
     }
 }
+
+#[cfg(test)]
+#[path = "held_test.rs"]
+mod tests;

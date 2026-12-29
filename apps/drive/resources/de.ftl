@@ -732,6 +732,7 @@ azdrive-sync-trash-refused = { $count ->
         [one] 1 Datei bleibt im Papierkorb: { $why }
        *[other] { $count } Dateien bleiben im Papierkorb: { $why }
     }
+azdrive-sync-trash-repository = git hält den Ordner für ein Repository, und dessen Einstellungen können Programme starten
 azdrive-sync-trash-more = …und { $count } weitere
 azdrive-sync-auto-everything = Alles
 azdrive-sync-auto-new-under = Neue Dateien unter { $mb } MB

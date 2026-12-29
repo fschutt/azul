@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 use azcloud_kit::sync::session::SyncSetup;
 use azul_appkit::l10n::{Phrase, Text};
-use azul_storage::{links::LEADS_OUT, testing::TempDir, DriveError, ListRequest};
+use azul_storage::{links::LEADS_OUT, testing::TempDir, Drive as _, DriveError, ListRequest};
 
 use crate::{
     actions::paths_to_print,

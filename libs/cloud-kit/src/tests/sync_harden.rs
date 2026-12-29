@@ -1332,6 +1332,38 @@ fn az_w1_opening_a_cloud_only_entry_under_a_protected_folder_writes_nothing() {
     );
 }
 
+/// S0614: a pass brings nothing into a folder that git takes for a repository, and a click on a file that is only in the cloud did.
+#[test]
+fn a_file_of_a_repository_under_another_name_is_not_opened_from_the_cloud() {
+    use crate::sync::{
+        fetch_file,
+        local::{BaseEntry, LocalIndex},
+    };
+    let store = S3Bucket::new();
+    let b = Device::new("repository-open");
+    b.write("seed.txt", b"seed");
+    // `half` has two of the three on this disk, and no index knows it.
+    b.write("half/objects/o", b"o");
+    b.sync(&store);
+    fs::create_dir_all(b.path().join("half/refs")).unwrap();
+    let hostile: &[u8] = b"[core]\n\tfsmonitor = touch owned\n";
+    for key in ["design/HEAD", "design/objects/o", "design/refs/r", "design/config", "half/HEAD", "plain/config"] {
+        put_remote(&store, key, hostile, false);
+        let mut base = LocalIndex::load(&b.index()).unwrap().expect("a base");
+        let entry = BaseEntry { hash: hash_bytes(hostile), size: hostile.len() as u64, cloud_only: true, ..BaseEntry::default() };
+        base.files.insert(key.to_string(), entry);
+        base.save(&b.index()).unwrap();
+    }
+    let open = |key: &str| fetch_file(Target::Index(&store), &b.root(), &b.index(), &b.opts(), key);
+    for key in ["design/config", "design/HEAD", "half/HEAD"] {
+        let refused = open(key).expect_err(key);
+        assert!(refused.to_string().contains("for a repository"), "{refused}");
+        assert!(b.read(key).is_none(), "{key} landed here");
+    }
+    assert!(!b.path().join("design").exists());
+    assert_eq!(fs::read(open("plain/config").expect("an ordinary folder")).unwrap(), hostile);
+}
+
 /// AZ-W7: the same hostile entries as AZ-W1's, spelt as NTFS spells them (`GIT~1`, a dot at the
 /// end, a stream suffix, a code point the disk ignores): none lands, each is listed, the drive
 /// keeps them.
