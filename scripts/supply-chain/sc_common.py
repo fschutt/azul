@@ -186,6 +186,8 @@ def walk_vendor(vendor_dir: Path) -> list[VendoredCrate]:
                 if vm:
                     ver = vm.group(1)
             out.append(VendoredCrate(entry.name, ver, entry))
+    if not out:
+        raise SystemExit(f"error: {vendor_dir} holds no crate. A `cargo vendor` that failed leaves an empty folder: remove it and run it again")
     return out
 
 

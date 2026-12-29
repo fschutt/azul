@@ -449,6 +449,12 @@ class SeveralLocks(unittest.TestCase):
             # the first lock agrees with the vendor tree, the second one does not: the check must not stop at the first
             self.assertEqual([p["kind"] for p in lg.verify_vendor(vendor, good)], [])
             self.assertEqual([p["kind"] for p in lg.verify_vendor(vendor, bad)], ["LOCK-MISMATCH"])
+            # a crate of the lock that is not in the folder was read by no gate; one of this repository has no source and is not there
+            more = good + [{"name": "evil", "version": "1.0.0", "source": lg.CRATES_IO, "checksum": SUM}, {"name": "ours", "version": "0.1.0", "source": None, "checksum": None}]
+            self.assertEqual([(p["crate"], p["kind"]) for p in lg.verify_vendor(vendor, more)], [("evil 1.0.0", "NOT-VENDORED")])
+            (Path(d) / "empty").mkdir()
+            with self.assertRaisesRegex(SystemExit, "holds no crate"):
+                lg.verify_vendor(Path(d) / "empty", good)
 
     def test_list_locks_prints_the_locks_it_would_check(self):
         out = io.StringIO()
