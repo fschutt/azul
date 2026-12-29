@@ -786,6 +786,11 @@ The age and presence of everything azctl can rotate or must renew - never a valu
   `generations`: the generations with sealed rows for the block.
 - `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
   whether every tier has one for the current UTC year.
+- `issuer_tiers_error` (absent when the tiers are known): why they are not, for example no map key on
+  this computer to check the signed prices with; `issuer_year_complete` is then false.
+- `rows_error` (absent when the rows could be checked): this computer has no token master to check the
+  rows of the servers and clusters with; `node_admin_tokens`, `node_tokens`, `node_trust` and
+  `block_secrets` are then empty.
 - `repo` / `repo_files`: the secrets repo (null and `repo_error` when none is configured, as in dev).
   `repo_error` beside a `repo`: its history could not be read, and no file has a `changed_at`.
 - `node_tokens`: `[{"node","in_use_until","next_until","days_left"}]`: when each node's Turso token

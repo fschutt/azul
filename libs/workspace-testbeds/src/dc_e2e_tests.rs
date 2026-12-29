@@ -141,7 +141,7 @@ fn a_provider_that_has_not_turned_the_template_on_gives_the_rows_with_a_calm_sen
     assert!(matches!(found.route(true), Route::Checklist { .. }));
     let chosen = choose(&input(&found, true));
     assert!(matches!(&chosen.path, Path::Rows { why } if why.key == "azworkspace-dc-why-no-template"));
-    assert_eq!(chosen.sentence.get("provider"), Some("ExampleDNS"));
+    assert_eq!(chosen.sentence.get("provider"), Some("ExampleDNS (dc.dns-example.net)"));
 }
 
 #[test]

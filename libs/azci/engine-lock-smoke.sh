@@ -74,7 +74,51 @@ jobs:
         ports: ["6379:6379"]
     steps:
       - run: python3 -c "import socket; s = socket.create_connection(('localhost', 6379), 20); s.sendall(b'PING\\r\\n'); print(s.recv(100)); assert s"
+  services:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+      closed:
+        image: bitnami/redis
+        ports: ["6380:6379"]
+        env: { REDIS_PASSWORD: "it's mine" }
+      small:
+        image: valkey/valkey
+        ports: ["6381:6379"]
+        env: { VALKEY_EXTRA_FLAGS: --maxmemory 64mb }
+      postgres:
+        image: postgres:18
+        ports: ["5432:5432"]
+        env: { POSTGRES_PASSWORD: x }
+      open:
+        image: postgres:18
+        ports: ["5433:5432"]
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 services.py
 Y
+cat > services.py <<'P'
+# each service of the job `services` answers, with a password and without one
+import socket, struct
+def ask(port, words):
+    with socket.create_connection(('localhost', port), 20) as s:
+        s.settimeout(20); s.sendall(words); return s.recv(200)
+def redis(port, *words):
+    return ask(port, b'*%d\r\n' % len(words) + b''.join(b'$%d\r\n%s\r\n' % (len(word), word) for word in words))
+def postgres(port):  # what it asks for: 0 is nothing
+    words = b'user\0postgres\0database\0postgres\0\0'
+    answer = ask(port, struct.pack('!II', len(words) + 8, 196608) + words)
+    assert answer[:1] == b'R', answer
+    return struct.unpack('!I', answer[5:9])[0]
+said = {'redis': redis(6379, b'PING'), 'closed': redis(6380, b'PING'), 'with its password': redis(6380, b'AUTH', b"it's mine"),
+        'small': redis(6381, b'CONFIG', b'GET', b'maxmemory'), 'postgres': postgres(5432), 'open': postgres(5433)}
+print(said)
+assert said['redis'] == b'+PONG\r\n' and said['closed'].startswith(b'-NOAUTH') and said['with its password'] == b'+OK\r\n'
+assert b'67108864' in said['small'] and said['postgres'] != 0 and said['open'] == 0
+P
 cat > files.js <<'J'
 const { Worker } = require('worker_threads');
 console.log(process.version, require('fs').readdirSync('.').length);
@@ -109,7 +153,7 @@ job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what
 }
 # ENGINES=binary JOBS=shell NODE_JOBS=none: little more than the hostile one, which needs a job before it whose folder it tries to read
 for engine in ${ENGINES:-binary embedded}; do
-  for name in ${JOBS:-shell python git clang cargo internet service}; do job "$name" "$engine"; done
+  for name in ${JOBS:-shell python git clang cargo internet service services}; do job "$name" "$engine"; done
 done
 # JavaScript runs in V8, which only the binary has
 for name in ${NODE_JOBS:-node-files node-server node-internet}; do [ "$name" != none ] || continue; job "$name" binary; done

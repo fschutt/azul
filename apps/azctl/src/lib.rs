@@ -4095,7 +4095,7 @@ mod tests {
     }
 
     /// Every text `dom` shows, in document order.
-    fn texts_of(dom: &Dom) -> Vec<String> {
+    pub(crate) fn texts_of(dom: &Dom) -> Vec<String> {
         let mut out: Vec<String> = dom
             .root
             .node_type
@@ -4134,7 +4134,7 @@ mod tests {
         assert_eq!(admitted(&mut s, &spec, Some("dev")), None, "one click at a time");
     }
 
-    fn show_doc(s: &mut AzCtl, key: &str, json: &str) {
+    pub(crate) fn show_doc(s: &mut AzCtl, key: &str, json: &str) {
         let Parsed::Doc(doc) = model::parse(json, Some(0)) else {
             panic!("not a document: {key}")
         };

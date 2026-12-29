@@ -173,12 +173,17 @@ impl Local {
     }
 }
 
-/// The oldest is not known here: the first of the keys go, never the one that was just written.
+/// The oldest is not known here: the first of the keys go, never the one that was just written. They are sorted here, because the map of the window build
+/// keeps the order of the file, and puts its last record into the place of each one that goes: that one would be the next to go.
 fn make_room(records: &mut Map<String, Value>, own: &str) {
     let mut bytes: usize = records.values().map(|one| one.to_string().len()).sum();
-    while records.len() > MOST || bytes > LARGEST_RECORD / 2 {
-        let Some(first) = records.keys().find(|key| *key != own).cloned() else { return };
-        bytes -= records.remove(&first).map_or(0, |one| one.to_string().len());
+    let mut keys: Vec<String> = records.keys().filter(|key| *key != own).cloned().collect();
+    keys.sort_unstable();
+    for key in keys {
+        if records.len() <= MOST && bytes <= LARGEST_RECORD / 2 {
+            return;
+        }
+        bytes -= records.remove(&key).map_or(0, |one| one.to_string().len());
     }
 }
 

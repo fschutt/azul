@@ -566,6 +566,19 @@ pub fn node_tokens(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 }
 
 fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
+    if let Some(why) = &st.rows_error {
+        // no server could be checked: the reason stands where the badge and the list would be
+        col.add_child(
+            card_help(
+                "azctl-keys-node-tokens",
+                "azctl-keys-node-tokens-tip",
+                Vec::new(),
+                crate::ui::note(why.clone(), Tone::Warn),
+            )
+            .with_id(ids::id(ids::NODE_TOKENS)),
+        );
+        return;
+    }
     let rows = st
         .node_tokens
         .iter()

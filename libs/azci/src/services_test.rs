@@ -6,8 +6,9 @@ fn job(services: &str, run: &str) -> workflow::Job {
     workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap().jobs.remove(0)
 }
 
+/// What the script reads: a missing variable is an empty one.
 fn value<'a>(begin: &'a Begin, name: &str) -> &'a str {
-    begin.variables.iter().find(|(own, _)| own == name).map_or_else(|| panic!("no {name}"), |(_, value)| value.as_str())
+    begin.variables.iter().find(|(own, _)| own == name).map_or("", |(_, value)| value.as_str())
 }
 
 #[test]
@@ -184,6 +185,51 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
     has(&of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x")]).unwrap(), "AZCI_CREATE", "CREATE DATABASE \"app\";");
     has(&of(&[("POSTGRES_HOST_AUTH_METHOD", "trust")]).unwrap(), "AZCI_METHOD", "trust");
     assert!(of(&[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "; rm x")]).is_err());
+}
+
+/// The variables that the engine gets for a service, from the words of its own command line, or why nothing starts for it.
+fn at_the_engine(image: &str, env: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    let env = env.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
+    let service = Service { key: "s".to_string(), image: image.to_string(), env, ..Service::default() };
+    let Begin { script, variables } = (kind_of(&service)?.0.begin)(&service)?;
+    let words = runner::wasmer_args(None, &Spec { command: script.to_string(), variables, ..Spec::default() }, None);
+    let given: Vec<String> = words.windows(2).filter(|pair| pair[0] == "--env").map(|pair| pair[1].clone()).collect();
+    for word in &given {
+        assert!(word.split_once('=').is_some_and(|(name, value)| !name.is_empty() && !value.is_empty()), "{image}: the engine ends at once with --env {word}");
+    }
+    Ok(given.into_iter().filter(|word| word.starts_with("AZCI_")).collect())
+}
+
+/// Most services say neither a password nor more flags. The engine refuses `--env AZCI_MORE=`, so such a service ended before it began.
+#[test]
+fn every_service_starts_with_and_without_a_password_or_says_why_not() {
+    let ok = |image: &str, env: &[(&str, &str)], wanted: &[&str]| assert_eq!(at_the_engine(image, env).unwrap(), wanted, "{image} {env:?}");
+    // the official images read no password, those of Bitnami do
+    ok("redis:7", &[], &[]);
+    ok("redis:7", &[("REDIS_PASSWORD", "x")], &[]);
+    ok("valkey/valkey:9", &[], &[]);
+    ok("valkey/valkey:9", &[("VALKEY_EXTRA_FLAGS", "--maxmemory 64mb")], &["AZCI_MORE=--maxmemory 64mb"]);
+    for image in ["bitnami/redis", "bitnami/valkey"] {
+        ok(image, &[], &[]);
+        ok(image, &[("REDIS_PASSWORD", ""), ("VALKEY_EXTRA_FLAGS", "")], &[]);
+        ok(image, &[("REDIS_PASSWORD", "x")], &["AZCI_PASSWORD=x"]);
+    }
+    for image in ["postgres:16", "bitnami/postgresql"] {
+        ok(image, &[("POSTGRES_PASSWORD", "x")], &["AZCI_USER=postgres", "AZCI_PASSWORD=x", "AZCI_METHOD=md5"]);
+        ok(image, &[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "")], &["AZCI_USER=postgres", "AZCI_PASSWORD=x", "AZCI_METHOD=md5"]);
+        ok(image, &[("POSTGRES_HOST_AUTH_METHOD", "trust")], &["AZCI_USER=postgres", "AZCI_PASSWORD=none", "AZCI_METHOD=trust"]);
+    }
+    for (image, password, why) in [
+        ("postgres:16", None, "does not start without POSTGRES_PASSWORD"),
+        ("mysql:8", None, "the service s: the tool store has no MariaDB"),
+        ("mysql:8", Some("MYSQL_ROOT_PASSWORD"), "the service s: the tool store has no MariaDB"),
+        ("example.org/own/thing:1", None, "the service s: nothing in the tool store stands in for the image example.org/own/thing:1"),
+        ("example.org/own/thing:1", Some("PASSWORD"), "the service s: nothing in the tool store stands in for the image example.org/own/thing:1"),
+    ] {
+        let env: Vec<(&str, &str)> = password.map(|name| (name, "x")).into_iter().collect();
+        let said = at_the_engine(image, &env).unwrap_err();
+        assert!(said.contains(why), "{image} {password:?}: {said}");
+    }
 }
 
 /// The scripts run here with programs that only write down their words.
