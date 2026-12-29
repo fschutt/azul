@@ -1,5 +1,82 @@
 //! The log of a space: one signed entry for each time its head moves, and the check of an entry.
 //!
-//! Empty so far: the first commit only makes the place, so that the crates that build on it can name it.
+//! The head of a space is a small value on a server. It has no signature, so it is only a hint where to look. What a device takes from
+//! it, the files, the number and who changed them, stands in the entry that the head points to. The device that moved the head made that
+//! entry and signed it.
+//!
+//! Example: Bob leaves the team on Monday and still has the old key of the space. On Tuesday he and a server put up a head without the file
+//! `contract.pdf`. The key fits, so without a signature every computer would delete the file. Here each computer asks who signed the entry
+//! and whether that person may write in the space, and refuses it.
+//!
+//! | module | what |
+//! |---|---|
+//! | [`names`] | the number, the hash and the name of an entry; the value of a head |
+//! | [`body`] | what an entry says: the files, the packs, the author, the entry before it |
+//! | [`mod@entry`] | the signed bytes of an entry, made and read |
+//! | [`space`] | what the check has to know of a space: who may write there, its new keys, its restores |
+//! | [`mod@check`] | from the opened bytes and the head to a [`Checked`], or a refusal |
+//! | [`walk`] | whether a newer entry goes on from the one that this device took last |
+//! | [`mod@part`] | the newest entry that two histories have in common |
+//! | `testkit` | people with keys and a log in memory, for tests; only with the feature of that name |
+//!
+//! # What a device does with a head
+//!
+//! 1. It fetches the entry that the head names, opens it with the key of the space and gives the bytes to [`check()`]. The answer is a
+//!    [`Taken`] with a [`Checked`] in it, a [`Refusal`], or [`Unknown`] when something could not be read. Unknown is never "nothing new".
+//! 2. It asks [`goes_on`] whether the entry has the last one that this device took ([`Remembered`]) in its history.
+//! 3. It takes the files, and keeps [`Walk::remember`] for the next time.
+//!
+//! When the last entry that it took does not count any more, or is in no history of the new one, it asks [`part()`] for the newest entry
+//! that both have. From there it goes on, and what only this device has is offered again. So a file that a false entry took away comes
+//! back.
+//!
+//! # What this cannot do
+//!
+//! A device that remembers nothing, for example on its first day, cannot notice that a server shows it an older entry with its own old
+//! number: the entry is real, and only a newer one would prove that it is old. The device knows of a newer one as far as the signed head of
+//! the space's member list says so, which is at most ten minutes old (planning/architecture.md 5.9). A device that has taken an entry
+//! before refuses every older one.
+//!
+//! A guest writes with a device of his own account, and that account says in its own log which devices it has. When it takes a device out,
+//! entries that this device signs under an old place of that log still count in the space, until another entry of the same account names a
+//! newer place, or until the owner of the space ends the guest's right.
+//!
+//! The time in an entry is what the clock of its author said. Nothing is decided by it.
+//!
+//! There is no file, no network and no clock in this crate. It builds for wasm32.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing
+    )
+)]
+#![warn(missing_docs)]
+
+pub mod body;
+pub mod check;
+mod codec;
+pub mod entry;
+pub mod names;
+pub mod part;
+pub mod space;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+pub mod walk;
+
+pub use body::{
+    Author, Before, Body, FilesRoot, Flaw, Home, Kind, Pack, Position, Sealed, Versions,
+};
+pub use check::{check, Checked, Contradiction, NotTaken, Refusal, Taken, Unknown};
+pub use entry::{MakeError, Written, ENTRY_V1};
+pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+pub use part::{part, Part, Parting};
+pub use space::{KeyChange, Members, Place, Space, Writer};
+pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

@@ -1,6 +1,7 @@
-//! Server functions: functions of a PHP site that stay on the server and that its pages call as if they were local. `azproxy.json` names
+//! Server functions: functions of a site that stay on the server and that its pages call as if they were local. `azproxy.json` names
 //! them (`server_functions`): what each takes and gives, who may call it, which hosts it reaches and how much time and memory it has. A
-//! price, a payment, a mail with a password, a write that needs a check live there.
+//! price, a payment, a mail with a password, a write that needs a check live there. Their code is the PHP of the site, or a WebAssembly
+//! program that the site brings; nothing of this module depends on which.
 //!
 //! **The browser belongs to the visitor, so a call may hold anything.** [`Functions::call`] is the one way in, for the line of a page and for
 //! `POST /_azl/fn/NAME` ([`route`]) alike: the function is known, this visitor may call it, he calls it no more often than allowed, the
@@ -29,7 +30,7 @@ use std::{
 };
 
 use azlin_metrics::tally::count::{self, times};
-use azlin_sdt::sitemeta_web::{Scheme, ServerFunction, Who};
+use azlin_sdt::sitemeta_web::{CodeProgram, Scheme, ServerFunction, Who};
 use azrun::{
     bridge::{Link, NoAnswer},
     functions::pool::{Call, Done, Failure},
@@ -405,7 +406,13 @@ impl Functions {
     }
 
     fn run(&self, version: &Version, function: &ServerFunction, input: &Value, identity: &Value, hook: Option<(&Value, &[u8])>, until: Instant) -> Result<Done, CallError> {
-        let until = until.min(Instant::now() + TURN + Duration::from_millis(function.limits.time_ms));
+        let time = Duration::from_millis(function.limits.time_ms);
+        let turn = match function.code.program() {
+            CodeProgram::Php => TURN,
+            // After a restart of the runner a call waits for the compiler as long as the function may run, and then it has all of its time.
+            CodeProgram::Module(_) => TURN.max(time + Duration::from_secs(1)),
+        };
+        let until = until.min(Instant::now() + turn + time);
         let call = Call { site: &self.host, version: version.number, name: &function.name, input, identity, hook, until };
         match self.runs.run(&call) {
             Ok(Ok(done)) => Ok(done),

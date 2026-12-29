@@ -199,7 +199,7 @@ pub fn php(text: &str) -> Vec<Line> {
         let is_the_function = |c: Option<char>| !c.is_some_and(|c| is_word_sign(c) || ">:$\\'\"".contains(c));
         let functions = ["eval(", "shell_exec(", "passthru(", "system(", "popen(", "proc_open(", "exec(", "create_function("];
         // `function exec($x) {` gives a function of ours that name
-        let calls = line.replace("function exec(", "").replace("function system(", "");
+        let calls = functions.into_iter().fold(line.to_string(), |rest, name| rest.replace(&format!("function {name}"), ""));
         functions.into_iter().any(|name| stands(&calls, name, is_the_function))
     })
 }

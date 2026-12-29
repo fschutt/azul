@@ -49,6 +49,8 @@ tokio = { version = "1", default-features = false, features = ["io-util", "macro
 [dev-dependencies]
 # Maps and keys made up for tests.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
+# People with keys and a log in memory.
+azlin-space-log = { path = "../space-log", features = ["testkit"] }
 # A folder and a closed port of each test alone.
 azlin-testroom = { path = "../testroom" }
 # The provider that the apps hand in.

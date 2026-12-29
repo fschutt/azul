@@ -9,17 +9,20 @@
 //!   PHP file of the runner. It has no network but [`Doors`], and it opens no socket of any kind itself, and a limit for its memory that the system keeps. Behind these walls of the
 //!   engine stand the ones of the kernel ([`split::confine`]): the process itself can change no file of the machine, read none but the tree,
 //!   and open no TCP connection.
+//! - The program is one of a package, or a file that the site brought ([`super::own`]). The second is compiled by a process of its own (`--task compile`),
+//!   which ends after that.
 
 use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    num::NonZeroUsize,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd},
         unix::{net::UnixStream, process::ExitStatusExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -44,7 +47,7 @@ use wasmer_wasix::{
     PluggableRuntime,
 };
 
-use super::{doors::Word, kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
+use super::{doors::Word, kept::Kept, own, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
 use crate::{
     child,
     engine::Landlock,
@@ -57,6 +60,12 @@ const ENGINE_BYTES: u64 = 96 * 1024 * 1024;
 const SLACK_BYTES: u64 = 16 * 1024 * 1024;
 /// The threads a program may start in its sandbox.
 const GUEST_THREADS: usize = 16;
+/// The threads that compile the program of a site. The others of the machine stay with the visitors.
+const OWN_COMPILER_THREADS: usize = 2;
+/// The start of every program that the engine runs: the letters of WebAssembly and the version 1. The engine would read text as well.
+static HEAD: &[u8] = b"\0asm\x01\0\0\0";
+/// The names under which a program asks for the calls of the system.
+static SYSTEM_CALLS: [&str; 5] = ["wasi", "wasi_unstable", "wasi_snapshot_preview1", "wasix_32v1", "wasix_64v1"];
 /// The descriptors a sandbox may have open.
 const FILES: u64 = 512;
 /// The bytes in flight in each direction of a connection.
@@ -164,43 +173,75 @@ impl PackageLoader for OnlyThisPackage {
     }
 }
 
+/// Where the program is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Program {
+    /// A program of a package of the tools folder.
+    InPackage { file: PathBuf, name: String },
+    /// The file that a site brought.
+    OfTheSite(PathBuf),
+}
+
+/// What the process is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Task {
+    /// Splits off sandboxes, which open their connections at this socket of the runner.
+    Serve { socket: PathBuf },
+    /// Compiles the program of a site into the cache folder and says how that went ([`own::Word`]).
+    Compile { module: PathBuf },
+}
+
 /// The command line of the host.
 #[derive(Debug)]
 struct Args {
-    package: PathBuf,
-    program: String,
+    program: Program,
     cache: PathBuf,
-    socket: PathBuf,
+    task: Task,
     landlock: Landlock,
 }
 
 impl Args {
     fn parse(words: &[String]) -> Result<Args, String> {
-        let mut args = Args { package: PathBuf::new(), program: String::new(), cache: PathBuf::new(), socket: PathBuf::new(), landlock: Landlock::Needed };
+        let (mut package, mut name, mut module, mut cache, mut socket, mut compile, mut landlock) = (None, None, None, None, None, false, Landlock::Needed);
         let mut rest = words.iter();
         while let Some(word) = rest.next() {
-            let value = rest.next().ok_or_else(|| format!("{word} needs a value"))?;
+            let value = rest.next().filter(|value| !value.is_empty()).ok_or_else(|| format!("{word} needs a value"))?;
             match word.as_str() {
-                "--package" => args.package = value.into(),
-                "--program" => args.program.clone_from(value),
-                "--cache" => args.cache = value.into(),
-                "--socket" => args.socket = value.into(),
-                "--landlock" if value == "without" => args.landlock = Landlock::GoWithout,
-                _ => return Err(format!("{word} is no flag of the sandbox host")),
+                "--package" => package = Some(PathBuf::from(value)),
+                "--program" => name = Some(value.clone()),
+                "--module" => module = Some(PathBuf::from(value)),
+                "--cache" => cache = Some(PathBuf::from(value)),
+                "--socket" => socket = Some(PathBuf::from(value)),
+                "--task" if value == "compile" => compile = true,
+                "--landlock" if value == "without" => landlock = Landlock::GoWithout,
+                _ => return Err(format!("{word} {value} is no flag of the sandbox host")),
             }
         }
-        if args.package.as_os_str().is_empty() || args.program.is_empty() || args.cache.as_os_str().is_empty() || args.socket.as_os_str().is_empty() {
-            return Err("--package, --program, --cache and --socket are needed".to_string());
-        }
-        Ok(args)
+        let program = match (package, name, module) {
+            (Some(file), Some(name), None) => Program::InPackage { file, name },
+            (None, None, Some(module)) => Program::OfTheSite(module),
+            _ => return Err("--package and --program are needed, or --module".to_string()),
+        };
+        let task = match (compile, socket, &program) {
+            (false, Some(socket), _) => Task::Serve { socket },
+            (true, None, Program::OfTheSite(module)) => Task::Compile { module: module.clone() },
+            _ => return Err("--socket is needed, or --task compile with --module".to_string()),
+        };
+        Ok(Args { program, cache: cache.ok_or("--cache is needed")?, task, landlock })
     }
+}
+
+/// The program as the engine starts it.
+enum Runs {
+    InPackage { package: BinaryPackage, name: String },
+    Alone,
 }
 
 /// What every sandbox shares.
 struct Loaded {
     engine: Engine,
     module: Module,
-    package: BinaryPackage,
+    runs: Runs,
     hash: wasmer_types::ModuleHash,
 }
 
@@ -220,30 +261,94 @@ fn runtime_on(handle: tokio::runtime::Handle, engine: &Engine, cache: SharedCach
     runtime
 }
 
-/// Loads the package and its compiled program. `None` when the program was compiled just now: that takes threads, so the host starts again.
+/// The compiled program that `kept` has.
+fn read(engine: &Engine, kept: &Kept) -> Result<Module, String> {
+    // SAFETY: the file was written by this program, into a folder that only its user can write (the cache of the engine has the same trust),
+    // and it took its name when it was whole. The program of a site is compiled into a folder of its version alone.
+    #[allow(unsafe_code)]
+    kept.read(|file| unsafe { Module::deserialize_from_file_unchecked(engine, file) }.map_err(|error| error.to_string()))
+}
+
+/// The engine for the program of a site, the bytes of the program, and the place of the compiled one.
+fn own_program(file: &Path, cache: &Path) -> Result<(Engine, Vec<u8>, wasmer_types::ModuleHash, Kept), String> {
+    let mut compiler = Cranelift::default();
+    compiler.num_threads(NonZeroUsize::new(OWN_COMPILER_THREADS).unwrap_or(NonZeroUsize::MIN));
+    let engine: Engine = EngineBuilder::new(compiler).set_features(Some(features())).engine().into();
+    let bytes = fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let hash = wasmer_types::ModuleHash::new(&bytes);
+    let kept = Kept::new(cache, &format!("{hash}-{}", engine.deterministic_id()));
+    Ok((engine, bytes, hash, kept))
+}
+
+/// Why a program that was compiled cannot serve all the same.
+fn unfit(module: &Module) -> Option<String> {
+    if let Some(import) = module.imports().functions().find(|import| !SYSTEM_CALLS.contains(&import.module())) {
+        return Some(format!("it asks for the function {} of {}, which the server does not have: build it for the target wasm32-wasip1", import.name(), import.module()));
+    }
+    let starts = module.exports().functions().any(|export| export.name() == "_start");
+    (!starts).then(|| "it has no start: build it as a program (src/main.rs) and not as a library".to_string())
+}
+
+/// Compiles the program of a site, when the folder does not have it yet.
+fn compile(file: &Path, cache: &Path) -> own::Word {
+    let work = || -> Result<own::Word, String> {
+        let (engine, bytes, _, kept) = own_program(file, cache)?;
+        if kept.is_there()? {
+            return Ok(own::Word::Compiled);
+        }
+        if !bytes.starts_with(HEAD) {
+            return Ok(own::Word::Broken("it is no WebAssembly program".to_string()));
+        }
+        // A fault of the compiler at this program comes again at the next try.
+        let module = match azlin_contain::on_this_thread(|| Module::new(&engine, &bytes)) {
+            Ok(Ok(module)) => module,
+            Ok(Err(error)) => return Ok(own::Word::Broken(error.to_string())),
+            Err(fault) => return Ok(own::Word::Broken(format!("the compiler has a fault at {}", crate::fault::place(&fault)))),
+        };
+        if let Some(why) = unfit(&module) {
+            return Ok(own::Word::Broken(why));
+        }
+        kept.write(|part| module.serialize_to_file(part).map_err(|error| format!("{}: {error}", part.display())))?;
+        Ok(own::Word::Compiled)
+    };
+    work().unwrap_or_else(own::Word::Failed)
+}
+
+/// Loads the program. `None` when it was compiled just now: that takes threads, so the host starts again.
 fn load(args: &Args) -> Result<Option<Loaded>, String> {
+    match &args.program {
+        Program::InPackage { file, name } => load_from_package(file, name, &args.cache),
+        Program::OfTheSite(file) => {
+            let (engine, _, hash, kept) = own_program(file, &args.cache)?;
+            if !kept.is_there()? {
+                return Err(format!("{} is not compiled yet", file.display()));
+            }
+            let module = read(&engine, &kept)?;
+            Ok(Some(Loaded { engine, module, runs: Runs::Alone, hash }))
+        }
+    }
+}
+
+fn load_from_package(file: &Path, name: &str, cache: &Path) -> Result<Option<Loaded>, String> {
     let engine: Engine = EngineBuilder::new(Cranelift::default()).set_features(Some(features())).engine().into();
-    let container = wasmer_package::utils::from_disk(&args.package).map_err(|error| format!("{}: {error}", args.package.display()))?;
+    let container = wasmer_package::utils::from_disk(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let reader = tokio::runtime::Builder::new_current_thread().build().map_err(|error| error.to_string())?;
     let package = {
         let _inside = reader.enter();
         let runtime = runtime_on(reader.handle().clone(), &engine, SharedCache::new(), None);
-        reader.block_on(BinaryPackage::from_webc(&container, &runtime)).map_err(|error| format!("{}: {error:#}", args.package.display()))?
+        reader.block_on(BinaryPackage::from_webc(&container, &runtime)).map_err(|error| format!("{}: {error:#}", file.display()))?
     };
     drop(reader);
-    let command = package.get_command(&args.program).ok_or_else(|| format!("{} has no program {}", args.package.display(), args.program))?;
+    let command = package.get_command(name).ok_or_else(|| format!("{} has no program {name}", file.display()))?;
     let hash = *command.hash();
-    let kept = Kept::new(&args.cache, &format!("{hash}-{}", engine.deterministic_id()));
+    let kept = Kept::new(cache, &format!("{hash}-{}", engine.deterministic_id()));
     if !kept.is_there()? {
-        let module = Module::new(&engine, command.atom_ref().as_ref()).map_err(|error| format!("{} cannot be compiled: {error}", args.program))?;
+        let module = Module::new(&engine, command.atom_ref().as_ref()).map_err(|error| format!("{name} cannot be compiled: {error}"))?;
         kept.write(|part| module.serialize_to_file(part).map_err(|error| format!("{}: {error}", part.display())))?;
         return Ok(None);
     }
-    // SAFETY: the file was written by this program, into a folder that only its user can write (the cache of the engine has the same trust),
-    // and it took its name when it was whole.
-    #[allow(unsafe_code)]
-    let module = kept.read(|file| unsafe { Module::deserialize_from_file_unchecked(&engine, file) }.map_err(|error| error.to_string()))?;
-    Ok(Some(Loaded { engine, module, package, hash }))
+    let module = read(&engine, &kept)?;
+    Ok(Some(Loaded { engine, module, runs: Runs::InPackage { package, name: name.to_string() }, hash }))
 }
 
 /// How much memory this process may write to now. The file is opened before the walls stand: after that it cannot be.
@@ -300,27 +405,36 @@ fn obey(control: UnixStream, doors: &Doors, own: &Memory) {
 /// What a guest that got out of its engine would try first, tried from here: each try and what came of it, for the test that reads the log. A try
 /// that comes through is harmless: it opens a port or makes an empty file.
 #[cfg(feature = "real-engine-tests")]
-fn try_the_walls(when: &str, args: &Args) {
-    let tries: [(&str, std::io::Result<()>); 7] = [
-        ("socket-of-the-runner", UnixStream::connect(&args.socket).map(drop)),
+fn try_the_walls(when: &str, args: &Args, socket: &Path, tree: &Path) {
+    // The folder with the trees of the other sites and versions, and the one with their compiled programs.
+    let beside = |path: &Path| path.parent().map_or(Ok(()), |above| fs::read_dir(above).map(drop));
+    let mut tries: Vec<(&str, std::io::Result<()>)> = vec![
+        ("trees-of-others", beside(tree)),
+        ("programs-of-others", beside(&args.cache)),
+        ("change-of-the-tree", fs::File::create(tree.join("tried")).map(drop)),
+        ("socket-of-the-runner", UnixStream::connect(socket).map(drop)),
         ("tcp", std::net::TcpListener::bind("127.0.0.1:0").map(drop)),
         ("udp", std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
         ("file-of-the-system", fs::read("/etc/passwd").map(drop)),
-        ("package", fs::read(&args.package).map(drop)),
         // Without a byte in it: the limit for the size of a file is 0 here, and the system ends a process that goes over it (signal 25).
         ("new-file", fs::File::create(args.cache.join("tried")).map(drop)),
         ("program", std::process::Command::new("/bin/true").status().map(drop)),
     ];
+    match &args.program {
+        Program::InPackage { file, .. } => tries.push(("package", fs::read(file).map(drop))),
+        // It lies in the tree of its site, which the sandbox reads.
+        Program::OfTheSite(_) => {}
+    }
     for (what, done) in tries {
         eprintln!("tried {when} {what}: {}", done.map_or_else(|error| error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("error {code}")), |()| "OPEN".to_string()));
     }
 }
 
 /// The life of a sandbox, in the child. Gives the exit code of the program.
-fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
+fn live(loaded: &Loaded, args: &Args, socket: &Path, order: &Value) -> Result<i32, String> {
     let id = text(order, "start")?;
     let connect = |kind: char| -> Result<UnixStream, String> {
-        let mut stream = UnixStream::connect(&args.socket).map_err(|error| format!("the runner cannot be reached: {error}"))?;
+        let mut stream = UnixStream::connect(socket).map_err(|error| format!("the runner cannot be reached: {error}"))?;
         stream.write_all(format!("{id}{kind}").as_bytes()).map_err(|error| format!("the runner cannot be reached: {error}"))?;
         Ok(stream)
     };
@@ -333,13 +447,13 @@ fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     own.allow(ENGINE_BYTES.saturating_add(most))?;
     let tree = PathBuf::from(text(order, "tree")?);
     #[cfg(feature = "real-engine-tests")]
-    try_the_walls("before", args);
+    try_the_walls("before", args, socket, &tree);
     // While this process has one thread: the others get the walls from it.
     if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 && args.landlock == Landlock::Needed {
         return Err("this kernel has no Landlock: no server function runs without the walls of the kernel".to_string());
     }
     #[cfg(feature = "real-engine-tests")]
-    try_the_walls("behind", args);
+    try_the_walls("behind", args, socket, &tree);
 
     let tasks = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(32).enable_all().build().map_err(|error| error.to_string())?;
     let _inside = tasks.enter();
@@ -355,19 +469,26 @@ fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     let runtime = runtime_on(tasks.handle().clone(), &loaded.engine, cache, Some(doors));
     let words: Vec<String> = order.get("words").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     let site = virtual_fs::host_fs::FileSystem::new(tasks.handle().clone(), &tree).map_err(|error| format!("{}: {error}", tree.display()))?;
-    let program = virtual_fs::TmpFileSystem::new();
-    tasks.block_on(async {
-        let mut file = program.new_open_options().create(true).write(true).open("/azl-fn.php").map_err(|error| error.to_string())?;
-        file.write_all(PHP_PROGRAM.as_bytes()).await.map_err(|error| error.to_string())
-    })?;
     let mut runner = WasiRunner::new();
     runner.with_args(words);
     runner.with_envs([("HOME", "/tmp"), ("TMPDIR", "/tmp"), ("TZ", "UTC"), ("LANG", "C.UTF-8")]);
     runner.with_mount(text(order, "guest")?.to_string(), Arc::new(ReadOnly::new(Arc::new(site))));
-    runner.with_mount(GUEST_FOLDER.to_string(), Arc::new(program));
     runner.with_current_dir("/tmp");
     runner.capabilities_mut().threading.max_threads = Some(GUEST_THREADS);
-    match runner.run_command(&args.program, &loaded.package, RuntimeOrEngine::Runtime(Arc::new(runtime))) {
+    let runtime = RuntimeOrEngine::Runtime(Arc::new(runtime));
+    let ended = match &loaded.runs {
+        Runs::InPackage { package, name } => {
+            let program = virtual_fs::TmpFileSystem::new();
+            tasks.block_on(async {
+                let mut file = program.new_open_options().create(true).write(true).open("/azl-fn.php").map_err(|error| error.to_string())?;
+                file.write_all(PHP_PROGRAM.as_bytes()).await.map_err(|error| error.to_string())
+            })?;
+            runner.with_mount(GUEST_FOLDER.to_string(), Arc::new(program));
+            runner.run_command(name, package, runtime)
+        }
+        Runs::Alone => runner.run_wasm(runtime, "functions", loaded.module.clone(), loaded.hash),
+    };
+    match ended {
         Ok(()) => Ok(0),
         Err(error) => {
             if let Some(wasmer_wasix::WasiError::Exit(code)) = error.chain().find_map(|cause| match cause.downcast_ref::<wasmer_wasix::WasiRuntimeError>() {
@@ -395,6 +516,13 @@ struct Children {
 /// A sentence for the log of the runner.
 pub fn run(words: &[String]) -> Result<i32, String> {
     let args = Args::parse(words)?;
+    let socket = match &args.task {
+        Task::Serve { socket } => socket.clone(),
+        Task::Compile { module } => {
+            println!("{}", compile(module, &args.cache).line());
+            return Ok(0);
+        }
+    };
     let Some(loaded) = load(&args)? else {
         // The program is compiled, and the threads that did it are still there: the same command line once more, with one thread.
         use std::os::unix::process::CommandExt;
@@ -439,7 +567,7 @@ pub fn run(words: &[String]) -> Result<i32, String> {
             Ok(Side::Child) => {
                 // The child works with none of the ways of the host.
                 drop((reader, answers, signals));
-                let code = split::stand_alone(parent).map_err(|error| error.to_string()).and_then(|()| live(&loaded, &args, &order)).unwrap_or_else(|why| {
+                let code = split::stand_alone(parent).map_err(|error| error.to_string()).and_then(|()| live(&loaded, &args, &socket, &order)).unwrap_or_else(|why| {
                     eprintln!("the sandbox did not begin: {why}");
                     71
                 });

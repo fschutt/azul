@@ -1,0 +1,385 @@
+//! One entry and the head that points to it.
+
+use azlin_known::{Read, Why};
+use azlin_regbase::SetError;
+use azlin_seams::{Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
+use azlin_space_log::testkit::{at, Log, Person};
+use azlin_space_log::{
+    check, Before, Contradiction, EntryRef, Next, NotTaken, Place, Refusal, ShownHead, Taken,
+    Unknown,
+};
+
+use crate::forms::{with_signatures, Parts};
+use crate::world::{number, refused, restore, World, NOTHING, SPACE};
+
+#[test]
+fn an_entry_of_a_member_is_taken_with_what_it_says() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let second = world.bob_writes_with(|_| {});
+    let taken = world.look(&second).unwrap();
+    let entry = taken.entry();
+    assert_eq!(entry.entry(), &second);
+    assert_eq!(entry.body().author, world.bob.author());
+    assert_eq!(entry.body().before, Before::After(first));
+    let next = Next {
+        number: number(3),
+        before: Before::After(second),
+        restore_epoch: RestoreEpoch::ZERO,
+    };
+    assert_eq!(taken.next(), Some(next));
+}
+
+#[test]
+fn an_entry_of_somebody_who_is_no_member_is_refused() {
+    let mut world = World::new();
+    world.anna_writes(1);
+    // Carl has the key of the space, from wherever, and signs with his own.
+    let body = world.log.change(&world.carl);
+    let by_carl = world.log.add(&world.carl, &body).unwrap();
+    assert!(matches!(
+        refused(world.look(&by_carl)),
+        Refusal::NoRight { member, .. } if member == world.carl.author().member
+    ));
+    // He writes Anna's name into it.
+    let body = world.log.change(&world.anna);
+    let as_anna = world.log.add_as_it_is(&world.carl, &body).unwrap();
+    assert_eq!(
+        refused(world.look(&as_anna)),
+        Refusal::BadSignature(VerifyError::BadSignature)
+    );
+}
+
+#[test]
+fn an_author_whom_nobody_knows_is_not_known() {
+    let mut world = World::new();
+    let stranger = Person::new(9).unwrap();
+    let body = world.log.change(&stranger);
+    let entry = world.log.add(&stranger, &body).unwrap();
+    let author = stranger.author();
+    let nobody = Unknown::Author {
+        member: author.member,
+        device: author.device,
+    };
+    assert_eq!(world.look(&entry), Err(NotTaken::NotKnown(nobody)));
+}
+
+#[test]
+fn a_guest_with_the_id_of_a_member_is_somebody_else() {
+    let mut world = World::new();
+    let body = world.log.change(&world.anna);
+    let same_number = Person::guest(1, 5, 0).unwrap();
+    assert_eq!(same_number.author().member, MemberId::from_bytes([1; 16]));
+    let mut body = body;
+    body.author = same_number.author();
+    let entry = world.log.add(&same_number, &body).unwrap();
+    assert!(matches!(
+        world.look(&entry),
+        Err(NotTaken::NotKnown(Unknown::Author { .. }))
+    ));
+    world.people.let_in(&same_number, 0);
+    assert!(world.look(&entry).is_ok());
+}
+
+#[test]
+fn a_member_list_that_was_not_read_so_far_leaves_it_open() {
+    let mut world = World::new();
+    world.people.read_only_to(at(4, 4));
+    let entry = world.anna_writes_with(|body| body.position = at(5, 4));
+    assert_eq!(
+        world.look(&entry),
+        Err(NotTaken::NotKnown(Unknown::Members(Why::NoAnswer)))
+    );
+}
+
+#[test]
+fn an_older_entry_under_a_new_number_is_refused() {
+    let mut world = World::new();
+    let old = world.anna_writes(1);
+    world.anna_writes(3);
+    assert_eq!(
+        refused(world.look_at(&world.head(5, 0, &old))),
+        Refusal::Contradiction(Contradiction::Number {
+            head: number(5),
+            entry: number(1),
+        })
+    );
+}
+
+#[test]
+fn an_entry_of_another_space_is_refused() {
+    let mut world = World::new();
+    let mut other = Log::new(8);
+    let body = other.change(&world.anna);
+    let written = other.add(&world.anna, &body).unwrap();
+    let bytes = other.bytes(&written).unwrap().to_vec();
+    let entry = world.log.add_bytes(number(1), bytes).unwrap();
+    assert_eq!(
+        refused(world.look(&entry)),
+        Refusal::OtherSpace {
+            asked: SpaceId::from_bytes([SPACE; 16]),
+            entry: SpaceId::from_bytes([8; 16]),
+        }
+    );
+}
+
+#[test]
+fn each_field_that_differs_from_the_head_is_a_contradiction() {
+    let mut world = World::new();
+    world.anna_writes(1);
+    let entry = world.anna_writes(1);
+    // The number beside the head, higher and lower.
+    for shown in [1, 3] {
+        assert_eq!(
+            refused(world.look_at(&world.head(shown, 0, &entry))),
+            Refusal::Contradiction(Contradiction::Number {
+                head: number(shown),
+                entry: number(2),
+            })
+        );
+    }
+    // The restore epoch beside it.
+    assert_eq!(
+        refused(world.look_at(&world.head(2, 1, &entry))),
+        Refusal::Contradiction(Contradiction::RestoreEpoch {
+            head: RestoreEpoch::new(1),
+            entry: RestoreEpoch::ZERO,
+        })
+    );
+    // The number and the hash in the value of the head. The storage gives the entry that the name says.
+    let bytes = world.log.bytes(&entry).unwrap();
+    let look = |claimed: EntryRef, shown: u64| {
+        let head = world.head(shown, 0, &claimed);
+        world.in_space(|space| check(Read::Known(bytes), &space, &head))
+    };
+    let mut other_number = entry;
+    other_number.point.number = number(3);
+    assert_eq!(
+        refused(look(other_number, 3)),
+        Refusal::Contradiction(Contradiction::Number {
+            head: number(3),
+            entry: number(2),
+        })
+    );
+    let mut other_hash = entry;
+    other_hash.point.hash = Hash48::from_bytes([3; 48]);
+    assert_eq!(
+        refused(look(other_hash, 2)),
+        Refusal::Contradiction(Contradiction::Hash {
+            head: Hash48::from_bytes([3; 48]),
+            entry: entry.hash(),
+        })
+    );
+    assert!(look(entry, 2).is_ok());
+}
+
+/// The head can be made to fit the changed bytes, because nobody signs it. So it is the entry itself that has to notice.
+#[test]
+fn a_changed_byte_anywhere_is_refused() {
+    let mut world = World::new();
+    let entry = world.anna_writes(1);
+    let good = world.log.bytes(&entry).unwrap().to_vec();
+    let text = Parts::of(&good).text.len();
+    // Every byte of the text and of the frame around it, and every 29th of the 4,765 bytes of the signatures.
+    let places = (0..text + 200).chain((text + 200..good.len()).step_by(29));
+    let mut signatures_that_fail = 0;
+    for place in places.chain([good.len() - 1]) {
+        let mut bytes = good.clone();
+        bytes[place] ^= 1;
+        let changed = world.log.add_bytes(number(1), bytes).unwrap();
+        match world.look(&changed) {
+            Ok(taken) => panic!("byte {place} was changed and it was taken: {taken:?}"),
+            Err(NotTaken::Refused(Refusal::BadSignature(_))) => signatures_that_fail += 1,
+            Err(_) => {}
+        }
+    }
+    // Most of the changes can be read, and only the signature tells.
+    assert!(
+        signatures_that_fail > 200,
+        "only {signatures_that_fail} came as far as the signature"
+    );
+}
+
+#[test]
+fn a_longer_or_shorter_entry_is_not_read() {
+    let mut world = World::new();
+    let entry = world.anna_writes(1);
+    let good = world.log.bytes(&entry).unwrap().to_vec();
+    let longer = [good.as_slice(), &[0]].concat();
+    for bytes in [longer, good[..good.len() - 1].to_vec(), Vec::new()] {
+        let entry = world.log.add_bytes(number(1), bytes).unwrap();
+        assert_eq!(
+            world.look(&entry),
+            Err(NotTaken::NotKnown(Unknown::Unreadable))
+        );
+    }
+}
+
+#[test]
+fn one_signature_of_two_is_refused() {
+    let mut world = World::new();
+    let entry = world.anna_writes(1);
+    let parts = Parts::of(world.log.bytes(&entry).unwrap());
+    let set = &parts.signatures;
+    // A set is 24 bytes of header, the number of signatures, and for each one 24 bytes and the signature. The first is Ed25519 with 64
+    // bytes, the second ML-DSA-87.
+    let (header, rest) = set.split_at(24);
+    let (ed25519, ml_dsa) = rest[2..].split_at(24 + 64);
+    assert_eq!(rest[..2], [0, 2]);
+    let only = |one: &[u8]| [header, &[0, 1], one].concat();
+    let without_ml_dsa = with_signatures(&parts, &only(ed25519));
+    let entry = world.log.add_bytes(number(1), without_ml_dsa).unwrap();
+    assert_eq!(
+        refused(world.look(&entry)),
+        Refusal::Signatures(SetError::Missing)
+    );
+    let without_ed25519 = with_signatures(&parts, &only(ml_dsa));
+    let entry = world.log.add_bytes(number(1), without_ed25519).unwrap();
+    assert!(matches!(
+        refused(world.look(&entry)),
+        Refusal::Signatures(_)
+    ));
+}
+
+#[test]
+fn an_unreadable_entry_is_not_known_and_not_the_same() {
+    let mut world = World::new();
+    let entry = world.anna_writes(1);
+    let head = world.head_of(&entry);
+    let look = |opened| world.in_space(|space| check(opened, &space, &head));
+    assert_eq!(look(NOTHING), Err(NotTaken::NotKnown(Unknown::Missing)));
+    assert_eq!(
+        look(Read::NotKnown(Why::Refused)),
+        Err(NotTaken::NotKnown(Unknown::NotRead(Why::Refused)))
+    );
+    // An entry of a program that is newer than this one.
+    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(2);
+    let entry = world.log.add_bytes(number(1), newer).unwrap();
+    assert_eq!(
+        world.look(&entry),
+        Err(NotTaken::NotKnown(Unknown::Newer { form: 2 }))
+    );
+    // A head that is none.
+    let shown = ShownHead::from_server(number(1), RestoreEpoch::ZERO, b"main");
+    assert_eq!(shown, Err(Unknown::HeadValue));
+}
+
+#[test]
+fn a_restored_head_points_to_an_old_entry_and_needs_the_announcement() {
+    let mut world = World::new();
+    let old = world.anna_writes(2);
+    world.anna_writes(2);
+    // The storage goes back to entry 2 and gives it the number after the highest one.
+    let head = world.head(5, 1, &old);
+    assert_eq!(
+        refused(world.look_at(&head)),
+        Refusal::NotAnnounced {
+            epoch: RestoreEpoch::new(1)
+        }
+    );
+    // An announcement for another space is none.
+    world.restores.push(restore(SPACE + 1, 1));
+    assert!(matches!(
+        refused(world.look_at(&head)),
+        Refusal::NotAnnounced { .. }
+    ));
+    world.restores.push(restore(SPACE, 1));
+    let taken = world.look_at(&head).unwrap();
+    assert!(matches!(
+        &taken,
+        Taken::Restored { entry, number, epoch }
+            if entry.entry() == &old && *number == self::number(5) && epoch.get() == 1
+    ));
+    // The next entry has number 6, follows entry 2 and says that there was a restore.
+    let next = taken.next().unwrap();
+    assert_eq!((next.number, next.before), (number(6), Before::After(old)));
+    let entry = world.anna_writes_with(|body| {
+        body.number = next.number;
+        body.before = next.before;
+        body.restore_epoch = next.restore_epoch;
+    });
+    let head = world.head(6, 1, &entry);
+    assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
+}
+
+#[test]
+fn a_state_from_before_an_announced_restore_is_refused() {
+    let mut world = World::new();
+    let entry = world.anna_writes(1);
+    world.restores.push(restore(SPACE, 2));
+    assert_eq!(
+        refused(world.look(&entry)),
+        Refusal::BeforeTheRestore {
+            head: RestoreEpoch::ZERO,
+            announced: RestoreEpoch::new(2),
+        }
+    );
+}
+
+#[test]
+fn a_gap_in_the_numbers_needs_the_announcement() {
+    let mut world = World::new();
+    world.anna_writes(1);
+    let gap = world.anna_writes_with(|body| body.number = number(7));
+    assert_eq!(
+        refused(world.look(&gap)),
+        Refusal::Numbers {
+            before: 1,
+            number: number(7),
+        }
+    );
+    // The author says that there was a restore, and nobody else does.
+    let mut world = World::new();
+    world.anna_writes(1);
+    let gap = world.anna_writes_with(|body| {
+        body.number = number(7);
+        body.restore_epoch = RestoreEpoch::new(1);
+    });
+    let head = world.head(7, 1, &gap);
+    assert_eq!(
+        refused(world.look_at(&head)),
+        Refusal::NotAnnounced {
+            epoch: RestoreEpoch::new(1)
+        }
+    );
+    world.restores.push(restore(SPACE, 1));
+    assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
+}
+
+#[test]
+fn two_entries_are_brought_together_only_where_two_can_stand_side_by_side() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let by_anna = world.anna_writes(1);
+    world.log.go_back_to(&first);
+    let by_bob = world.bob_writes_with(|_| {});
+    let both = Next::after_both(&world.taken(&by_anna), &world.taken(&by_bob)).unwrap();
+    let merged = world.anna_writes_with(|body| {
+        body.number = both.number;
+        body.before = both.before;
+    });
+    assert_eq!(refused(world.look(&merged)), Refusal::MergedHere);
+    world.place = Place::AtTheSameTime;
+    assert!(world.look(&merged).is_ok());
+}
+
+#[test]
+fn an_entry_that_had_read_of_the_new_key_and_uses_the_old_one_is_refused() {
+    let mut world = World::new();
+    let named = world.anna_writes(1);
+    world.bob_is_out_and_the_new_key_names(&named);
+    let entry = world.anna_writes_with(|body| body.position = at(8, 0));
+    assert_eq!(
+        refused(world.look(&entry)),
+        Refusal::OldKey {
+            used: Epoch::FIRST,
+            needed: Epoch::new(2).unwrap(),
+        }
+    );
+    world.log.go_back_to(&named);
+    let entry = world.anna_writes_with(|body| {
+        body.position = at(8, 0);
+        body.key_epoch = Epoch::new(2).unwrap();
+    });
+    assert!(world.look(&entry).is_ok());
+}

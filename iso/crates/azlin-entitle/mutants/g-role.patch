@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-entitle/src/sign.rs b/iso/crates/azlin-entitle/src/sign.rs
 --- a/iso/crates/azlin-entitle/src/sign.rs
 +++ b/iso/crates/azlin-entitle/src/sign.rs
-@@ -236,12 +236,9 @@
+@@ -239,12 +239,9 @@
      directory: &Directory,
      at: UnixSecs<AnyClock>,
  ) -> Result<Vouched, KeyRefusal> {
@@ -12,14 +12,14 @@ diff --git a/iso/crates/azlin-entitle/src/sign.rs b/iso/crates/azlin-entitle/src
 -        Role::Payments,
 -        &entitlement.key,
 -        at,
--        ENTITLEMENT_DOMAIN,
+-        &ENTITLEMENT_DOMAIN,
 -        &entitlement.bytes,
 -        &entitlement.sig,
 -    )
 -}
 +    directory
-+        .verify(Role::Payments, &entitlement.key, at, ENTITLEMENT_DOMAIN, &entitlement.bytes, &entitlement.sig)
++        .verify(Role::Payments, &entitlement.key, at, &ENTITLEMENT_DOMAIN, &entitlement.bytes, &entitlement.sig)
 +        .or_else(|_| {
-+            directory.verify(Role::Operator, &entitlement.key, at, ENTITLEMENT_DOMAIN, &entitlement.bytes, &entitlement.sig)
++            directory.verify(Role::Operator, &entitlement.key, at, &ENTITLEMENT_DOMAIN, &entitlement.bytes, &entitlement.sig)
 +        })
 +}

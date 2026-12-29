@@ -215,7 +215,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 |---|---|
 | 0x00 session | `hello`, `ping`, `map`, `prices`, `refresh`, `watch`, `lockdown`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `locate` (direct shard reads), `delete`, `cancel` (D30), `object_list` |
-| 0x02 space | `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`, `space_rekey`, `log_append`, `log_read`, `retention_set` |
+| 0x02 space | `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`, `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`, `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
 | 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member` |
 | 0x05 durability | `verify`, `lock_set`, `lock_get`, `legal_hold` |
@@ -254,6 +254,168 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `watch` streams per node | 50,000 | `overloaded`; the device goes to its backup home node (5.13) |
 | spaces in one `watch` subscription | 20,000 | `bad_request` |
 | queued events per watcher | one per (space, kind) | coalesced; security kinds are never dropped (5.13) |
+
+### 2.5 table: the fields of every header and body
+
+A header is a CBOR map with the numbers here as keys. `(1 A / 2 B: x ..)` is one of several cases, written as an array of its number and its parts;
+without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 times [..]` a list. `libs/wire` has the types, and its test
+`the_table_of_the_plan_has_the_fields_of_the_code` compares this table with them.
+
+| Document | Where | Fields | Most bytes |
+|---|---|---|---|
+| AuditConfig | `audit_config` question | none | 1 |
+| AuditConfigAnswer | `audit_config` answer | 1 level: (1 None / 2 Admin / 3 AccessSummary / 4 AccessFull); 2 place: (1 Unset / 2 Is: value {1 space: 16 bytes; 2 key: 32 bytes}) | 60 |
+| BadRequest | `bad_request` refusal | 1 why: (1 TooLong / 2 CutOff / 3 MoreBytes / 4 Spelling / 5 UnknownKey / 6 Missing / 7 OtherKind / 8 OverLimit / 9 UnknownWord / 10 NotAllowed / 11 Flags / 12 Body / 13 Order) | 3 |
+| Cancel | `cancel` question | 1 upload: 16 bytes | 19 |
+| CancelAnswer | `cancel` answer | 1 outcome: (1 Now / 2 NotThere / 3 Committed) | 3 |
+| ClientTooOld | `client_too_old` refusal | 1 smallest: [0 to 65535, 0 to 65535, 0 to 65535] | 12 |
+| Conflict | `conflict` refusal | 1 with: (1 Head: head (1 Never / 2 At: number number from 1, hash 48 bytes, restores number) / 2 Version: version number from 1 / 3 NoObject / 4 KeyEpoch: epoch 1 to 4294967295 / 5 Entry: seq number, hash 48 bytes) | 74 |
+| Delete | `delete` question | 1 space: 16 bytes | 19 |
+| DeleteAnswer | `delete` answer | none | 1 |
+| DeleteBody | `delete` body | 1 names: 1 to 1000 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] | 164005 |
+| Deletions | `delete` body | 1 outcomes: 1 to 1000 times [(1 Gone / 2 NotThere / 3 Locked: held (1 Until: time 0 to 253402300799 / 2 LegalHold) / 4 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 13005 |
+| DeviceEnrollBegin | `device_enroll_begin` question | 1 account: 16 bytes; 2 member: 16 bytes; 3 device: 16 bytes | 55 |
+| DeviceEnrollBeginAnswer | `device_enroll_begin` answer | 1 state: (1 Waits / 2 Held: until 0 to 253402300799 / 3 Approved / 4 TooMany / 5 OthersWait / 6 OtherKeys) | 13 |
+| DeviceEnrollFinish | `device_enroll_finish` question | 1 account: 16 bytes; 2 device: 16 bytes | 37 |
+| DeviceEnrollFinishAnswer | `device_enroll_finish` answer | 1 state: (1 Now / 2 Waits / 3 Held: until 0 to 253402300799 / 4 Stopped) | 13 |
+| DeviceRemove | `device_remove` question | 1 device: 16 bytes; 2 which: (1 InUse / 2 Waiting); 3 wipe: (1 Keep / 2 Erase) | 23 |
+| DeviceRemoveAnswer | `device_remove` answer | 1 outcome: (1 Now / 2 Already) | 3 |
+| Enrollment | `device_enroll_begin` body | 1 keys: 1 to 8192 bytes; 2 chip: (1 Unset / 2 Is: value (1 P256: chip (1 SecureEnclave / 2 Tpm / 3 StrongBox), public 65 bytes)); 3 label: (1 Unset / 2 Is: value 1 to 4096 bytes); 4 way: (1 OwnDevice / 2 Admins / 3 RecoveryCode / 4 Contacts / 5 Passkey / 6 Escrow); 5 evidence: 0 to 8 times [{1 kind: (1 Phrase / 2 Admins / 3 SignOn / 4 Escrow / 5 RecoveryCode / 6 Contacts / 7 Passkey / 8 Device); 2 bytes: 1 to 24576 bytes}] | 209040 |
+| EnrollmentProof | `device_enroll_finish` body | 1 challenge: 16 bytes; 2 signatures: 1 to 7168 bytes; 3 hardware: (1 Unset / 2 Is: value (1 P256: signature 64 bytes)) | 7262 |
+| EntitlementPut | `entitlement_put` question | none | 1 |
+| EntitlementPutAnswer | `entitlement_put` answer | 1 outcome: (1 Now: number number from 1 / 2 Already / 3 Older: newest number from 1 / 4 AnotherWithThisNumber) | 13 |
+| EntriesAnswer | `team_log_get` answer, `space_chain_get` answer | 1 head: {1 seq: number; 2 hash: 48 bytes; 3 restores: number; 4 signed: 0 to 253402300799; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}; 2 rows: 0 to 1000; 3 rest: (1 End / 2 More) | 7313 |
+| EntryAdded | `team_log_append` answer, `space_create` answer, `space_rekey` answer, `space_history` answer, `grant_add` answer, `grant_remove` answer | 1 seq: number; 2 hash: 48 bytes; 3 time: 0 to 253402300799 | 72 |
+| Forbidden | `forbidden` refusal | 1 why: (1 Stranger / 2 Role / 3 Operator / 4 Refresh / 5 NotProven / 6 Expired / 7 Unpaid / 8 ReadOnly / 9 Ended / 10 Quorum / 11 EntrySignature / 12 Policy / 13 Plan) | 3 |
+| GrantAdd | `grant_add` question | 1 space: 16 bytes | 19 |
+| GrantRemove | `grant_remove` question | 1 space: 16 bytes | 19 |
+| HeadCas | `head_cas` question | 1 space: 16 bytes; 2 expected: (1 Never / 2 Head: number number from 1, hash 48 bytes); 3 key_epoch: 1 to 4294967295 | 87 |
+| HeadCasAnswer | `head_cas` answer | 1 number: number from 1; 2 hash: 48 bytes; 3 restores: number; 4 time: 0 to 253402300799 | 82 |
+| HeadGet | `head_get` question | 1 space: 16 bytes; 2 newest: (1 Never / 2 Head: number number from 1) | 31 |
+| HeadGetAnswer | `head_get` answer | 1 head: (1 Never / 2 At: number number from 1, hash 48 bytes, restores number); 2 seen: (1 Leader / 2 MaybeOld) | 74 |
+| HeadHistory | `head_history` question | 1 space: 16 bytes; 2 from: number from 1; 3 most: 1 to 256 | 33 |
+| HeadHistoryAnswer | `head_history` answer | 1 kept: (1 Never / 2 From: oldest number from 1, newest number from 1); 2 rest: (1 End / 2 More) | 24 |
+| Heads | `head_history` body | 1 heads: 0 to 256 times [{1 number: number from 1; 2 time: 0 to 253402300799; 3 writer: (1 Device: device 16 bytes / 2 Operator); 4 restores: number; 5 locked: (1 Unset / 2 Is: value 0 to 253402300799); 6 restored: (1 Unset / 2 Is: value number from 1); 7 value: 1 to 4096 bytes}] | 1068805 |
+| Healths | `verify` body | 1 outcomes: 1 to 1000 times [(1 Whole: read (1 Unset / 2 Is: value 0 to 253402300799) / 2 Short: missing 0 to 32, spare 0 to 32, read (1 Unset / 2 Is: value 0 to 253402300799) / 3 Lost / 4 NotThere / 5 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 17005 |
+| Hello | `hello` question | 1 client: [0 to 65535, 0 to 65535, 0 to 65535]; 2 platform: (1 Mac / 2 Windows / 3 Linux / 4 Ios / 5 Android / 6 Web / 7 Server); 3 features: 0 to 32 times [text of 1 to 64 bytes]; 4 map: (1 Never / 2 Epoch: epoch number from 1); 5 caller: (1 Stranger / 2 Known) | 2143 |
+| HelloAnswer | `hello` answer | 1 features: 0 to 32 times [text of 1 to 64 bytes]; 2 limits: {1 connections_per_node: number; 2 connections_per_device: number; 3 open_streams_per_connection: number; 4 bytes_in_flight_per_connection: number; 5 open_upload_sessions_per_device: number; 6 request_header: number; 7 log_append_record: number; 8 uncompacted_log_bytes_per_account: number; 9 watch_streams_per_node: number; 10 spaces_per_watch: number}; 3 map: number from 1; 4 time: 0 to 253402300799; 5 load: (1 Free / 2 Busy / 3 Full); 6 smallest: [0 to 65535, 0 to 65535, 0 to 65535]; 7 challenge: 16 bytes | 2269 |
+| HelloBody | `hello` body | 1 credential: 1 to 24576 bytes; 2 proof: (1 None / 2 Key: public 1 to 4096 bytes, signatures 1 to 7168 bytes / 3 KeyAndHardware: public 1 to 4096 bytes, signatures 1 to 7168 bytes, hardware (1 P256: signature 64 bytes)) | 35922 |
+| Inbox | `inbox_list` body | 1 files: 0 to 1000 times [{1 request: 16 bytes; 2 drop: 16 bytes; 3 space: 16 bytes; 4 length: 1 to 4259840; 5 time: 0 to 253402300799}] | 71005 |
+| InboxList | `inbox_list` question | 1 of: (1 Everything / 2 Space: space 16 bytes / 3 Request: request 16 bytes); 2 after: (1 Start / 2 Drop: request 16 bytes, drop 16 bytes); 3 most: 1 to 1000 | 62 |
+| InboxListAnswer | `inbox_list` answer | 1 rest: (1 End / 2 More) | 3 |
+| IsMember | `is_member` question | 1 member: 16 bytes; 2 group: 16 bytes | 37 |
+| IsMemberAnswer | `is_member` answer | 1 membership: (1 Yes: until (1 Unset / 2 Is: value 0 to 253402300799) / 2 No) | 15 |
+| Lagging | `lagging` refusal | 1 leader: (1 Node: node 48 bytes / 2 Electing) | 54 |
+| LegalHold | `legal_hold` question | 1 space: 16 bytes; 2 on: (1 Space / 2 Object: name (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)); 3 hold: (1 Set / 2 Lift) | 188 |
+| LegalHoldAnswer | `legal_hold` answer | 1 outcome: (1 Now / 2 Already) | 3 |
+| Link | `link_list` body | 1 link: 0 to 1152921504606846975; 2 space: 16 bytes; 3 by: 16 bytes; 4 made: 0 to 253402300799; 5 kind: (1 File / 2 Selection / 3 FolderSnapshot / 4 FolderLive / 5 Version); 6 manifest: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 7 options: {1 audience: (1 Anyone / 2 SignedIn / 3 Members: groups 1 to 100 times [16 bytes] / 4 People: people 1 to 100 times [16 bytes] / 5 Approval); 2 app_only: (1 Off / 2 On); 3 subfolders: (1 Off / 2 On); 4 not_before: (1 Unset / 2 Is: value 0 to 253402300799); 5 expires: (1 Unset / 2 Is: value 0 to 253402300799); 6 expires_after_open: (1 Unset / 2 Is: value 1 to 315360000); 7 idle_expiry: (1 Unset / 2 Is: value 1 to 315360000); 8 one_time: (1 Off / 2 On); 9 most_downloads: (1 Unset / 2 Is: value 1 to 4294967295); 10 most_bytes: (1 Unset / 2 Is: value number from 1); 11 most_devices: (1 Unset / 2 Is: value 1 to 65535); 12 rights: (1 Download / 2 PreviewOnly); 13 upload: (1 Off / 2 On); 14 edit: (1 Off / 2 On); 15 comment: (1 Off / 2 On); 16 reshare: (1 Off / 2 On); 17 watermark: (1 Off / 2 On); 18 notify: (1 Never / 2 FirstOpen / 3 EveryOpen); 19 open_log: (1 Off / 2 On); 20 title: (1 Unset / 2 Is: value 1 to 512 bytes); 21 message: (1 Unset / 2 Is: value 1 to 4096 bytes); 22 slug: (1 Unset / 2 Is: value text of 3 to 64 bytes)}; 8 password: (1 Off / 2 On); 9 state: (1 Open / 2 Paused: by 1 to 3 times [(1 Owner / 2 Reports / 3 Operator)] / 3 Ended: time 0 to 253402300799); 10 used: {1 downloads: number; 2 bytes: number; 3 devices: number; 4 first_open: (1 Unset / 2 Is: value 0 to 253402300799); 5 last_open: (1 Unset / 2 Is: value 0 to 253402300799)}; 11 request: (1 Unset / 2 Is: value 16 bytes); 12 comments: (1 Unset / 2 Is: value 16 bytes) | 6818 |
+| LinkChanges | `link_update` body | 1 changes: 1 to 32 times [(1 AppOnly: to (1 Off / 2 On) / 2 NotBefore: to (1 Unset / 2 Is: value 0 to 253402300799) / 3 Expires: to (1 Unset / 2 Is: value 0 to 253402300799) / 4 ExpiresAfterOpen: to (1 Unset / 2 Is: value 1 to 315360000) / 5 IdleExpiry: to (1 Unset / 2 Is: value 1 to 315360000) / 6 OneTime: to (1 Off / 2 On) / 7 MostDownloads: to (1 Unset / 2 Is: value 1 to 4294967295) / 8 MostBytes: to (1 Unset / 2 Is: value number from 1) / 9 MostDevices: to (1 Unset / 2 Is: value 1 to 65535) / 10 Rights: to (1 Download / 2 PreviewOnly) / 11 Upload: to (1 Off / 2 On) / 12 Edit: to (1 Off / 2 On) / 13 Comment: to (1 Off / 2 On) / 14 Reshare: to (1 Off / 2 On) / 15 Watermark: to (1 Off / 2 On) / 16 Notify: to (1 Never / 2 FirstOpen / 3 EveryOpen) / 17 OpenLog: to (1 Off / 2 On) / 18 Title: to (1 Unset / 2 Is: value 1 to 512 bytes) / 19 Message: to (1 Unset / 2 Is: value 1 to 4096 bytes) / 20 Slug: to (1 Unset / 2 Is: value text of 3 to 64 bytes) / 21 Request: to 16 bytes / 22 Comments: to 16 bytes / 23 Person: wrap {1 member: 16 bytes; 2 key: 32 bytes; 3 envelope: 1 to 8192 bytes})] | 264068 |
+| LinkCreate | `link_create` question | 1 space: 16 bytes; 2 kind: (1 File / 2 Selection / 3 FolderSnapshot / 4 FolderLive / 5 Version); 3 manifest: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 4 options: {1 audience: (1 Anyone / 2 SignedIn / 3 Members: groups 1 to 100 times [16 bytes] / 4 People: people 1 to 100 times [16 bytes] / 5 Approval); 2 app_only: (1 Off / 2 On); 3 subfolders: (1 Off / 2 On); 4 not_before: (1 Unset / 2 Is: value 0 to 253402300799); 5 expires: (1 Unset / 2 Is: value 0 to 253402300799); 6 expires_after_open: (1 Unset / 2 Is: value 1 to 315360000); 7 idle_expiry: (1 Unset / 2 Is: value 1 to 315360000); 8 one_time: (1 Off / 2 On); 9 most_downloads: (1 Unset / 2 Is: value 1 to 4294967295); 10 most_bytes: (1 Unset / 2 Is: value number from 1); 11 most_devices: (1 Unset / 2 Is: value 1 to 65535); 12 rights: (1 Download / 2 PreviewOnly); 13 upload: (1 Off / 2 On); 14 edit: (1 Off / 2 On); 15 comment: (1 Off / 2 On); 16 reshare: (1 Off / 2 On); 17 watermark: (1 Off / 2 On); 18 notify: (1 Never / 2 FirstOpen / 3 EveryOpen); 19 open_log: (1 Off / 2 On); 20 title: (1 Unset / 2 Is: value 1 to 512 bytes); 21 message: (1 Unset / 2 Is: value 1 to 4096 bytes); 22 slug: (1 Unset / 2 Is: value text of 3 to 64 bytes)}; 5 request: (1 Unset / 2 Is: value 16 bytes); 6 comments: (1 Unset / 2 Is: value 16 bytes) | 6710 |
+| LinkCreateAnswer | `link_create` answer | 1 outcome: (1 Now: link 0 to 1152921504606846975, time 0 to 253402300799, forced 0 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)] / 2 SlugTaken / 3 PolicyForbids: options 1 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)] / 4 Contradicts: options 1 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)]) | 72 |
+| LinkFace | `link_resolve` body | 1 kind: (1 File / 2 Selection / 3 FolderSnapshot / 4 FolderLive / 5 Version); 2 title: (1 Unset / 2 Is: value 1 to 512 bytes); 3 message: (1 Unset / 2 Is: value 1 to 4096 bytes); 4 password: (1 Off / 2 On); 5 app_only: (1 Off / 2 On); 6 open_log: (1 Off / 2 On) | 4629 |
+| LinkGrants | `link_update` body | 1 grants: 0 to 16384 times [{1 object: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 2 part: (1 Whole / 2 Bytes: from 0 to 4259840, count 1 to 4259840)}] | 2932741 |
+| LinkList | `link_list` question | 1 of: (1 Everything / 2 Space: space 16 bytes / 3 One: link 0 to 1152921504606846975); 2 after: (1 Start / 2 Link: link 0 to 1152921504606846975); 3 most: 1 to 1000 | 37 |
+| LinkListAnswer | `link_list` answer | 1 rows: 0 to 1000; 2 rest: (1 End / 2 More) | 7 |
+| LinkLogin | `link_login` question | 1 asked: (1 Id: link 0 to 1152921504606846975 / 2 Slug: slug text of 3 to 64 bytes); 2 step: (1 First / 2 Second: login 16 bytes) | 90 |
+| LinkLoginAnswer | `link_login` answer | 1 outcome: (1 GoOn: login 16 bytes / 2 Right / 3 Wrong: left 0 to 100 / 4 Asleep: until 0 to 253402300799 / 5 NoPassword) | 21 |
+| LinkParts | `link_create` body | 1 grants: 0 to 16384 times [{1 object: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 2 part: (1 Whole / 2 Bytes: from 0 to 4259840, count 1 to 4259840)}]; 2 password: (1 Unset / 2 Is: value 1 to 1024 bytes); 3 wraps: 0 to 1000 times [{1 member: 16 bytes; 2 key: 32 bytes; 3 envelope: 1 to 8192 bytes}] | 11183775 |
+| LinkResolve | `link_resolve` question | 1 asked: (1 Id: link 0 to 1152921504606846975 / 2 Slug: slug text of 3 to 64 bytes); 2 step: (1 Look / 2 Open / 3 OpenAndBeNamed / 4 GoOn); 3 device: (1 Unset / 2 Is: value 16 bytes) | 92 |
+| LinkResolveAnswer | `link_resolve` answer | 1 outcome: (1 Open / 2 Face / 3 SignIn / 4 NotForYou / 5 AskFirst: request (1 Unset / 2 Is: value 16 bytes) / 6 Password / 7 WillBeNamed / 8 Ended / 9 Used / 10 Blocked / 11 Paused / 12 NoPublicLinks / 13 NotYet: opens 0 to 253402300799 / 14 Expired: by (1 Date / 2 AfterOpen / 3 Idle) / 15 NoDownloadsLeft / 16 NoBytesLeft / 17 WhichDevice / 18 TooManyDevices / 19 EnoughForToday: wait 1 to 315360000 / 20 OldCredential) | 23 |
+| LinkRevoke | `link_revoke` question | 1 links: 1 to 1000 times [0 to 1152921504606846975] | 9005 |
+| LinkRevokeAnswer | `link_revoke` answer | 1 outcomes: 1 to 1000 times [(1 Now / 2 Already / 3 NotThere / 4 NotAllowed)] | 1005 |
+| LinkUpdate | `link_update` question | 1 link: 0 to 1152921504606846975; 2 change: (1 Options / 2 Audience: to (1 Anyone / 2 SignedIn / 3 Members: groups 1 to 100 times [16 bytes] / 4 People: people 1 to 100 times [16 bytes] / 5 Approval) / 3 Repoint: manifest (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes) / 4 Rotate: kind (1 File / 2 Selection / 3 FolderSnapshot / 4 FolderLive / 5 Version), subfolders (1 Off / 2 On), audience (1 Anyone / 2 SignedIn / 3 Members: groups 1 to 100 times [16 bytes] / 4 People: people 1 to 100 times [16 bytes] / 5 Approval), manifest (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes), request (1 Unset / 2 Is: value 16 bytes) / 5 Pause / 6 Resume) | 1903 |
+| LinkUpdateAnswer | `link_update` answer | 1 outcome: (1 Now: forced 0 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)] / 2 Rotated: link 0 to 1152921504606846975 / 3 NeedsNewKey: options 1 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)] / 4 Frozen: by (1 Owner / 2 Reports / 3 Operator) / 5 Over / 6 SlugTaken / 7 PolicyForbids: options 1 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)] / 8 Contradicts: options 1 to 24 times [(1 Audience / 2 Password / 3 AppOnly / 4 Kind / 5 Subfolders / 6 NotBefore / 7 Expires / 8 ExpiresAfterOpen / 9 IdleExpiry / 10 OneTime / 11 MostDownloads / 12 MostBytes / 13 MostDevices / 14 Rights / 15 Upload / 16 Edit / 17 Comment / 18 Reshare / 19 Watermark / 20 Notify / 21 OpenLog / 22 Title / 23 Message / 24 Slug)] / 9 NotLive / 10 Already) | 54 |
+| Locate | `locate` question | 1 space: 16 bytes; 2 object: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 3 from: 0 to 4259840; 4 much: (1 ToTheEnd / 2 Bytes: count 1 to 4259840) | 198 |
+| LocateAnswer | `locate` answer | 1 whole: 1 to 4259840; 2 hash: 32 bytes; 3 version: number from 1; 4 stripes: 0 to 1000 | 56 |
+| LockGet | `lock_get` question | 1 space: 16 bytes; 2 of: (1 Space / 2 Object: name (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)) | 186 |
+| LockGetAnswer | `lock_get` answer | 1 lock: (1 Known: value {1 rule: (1 None / 2 Governance: days 1 to 36500 / 3 Compliance: days 1 to 36500); 2 until: (1 Unset / 2 Is: value 0 to 253402300799); 3 hold: (1 Unset / 2 Is: value 0 to 253402300799)} / 2 NotThere / 3 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer) / 4 SignedByAnother) | 35 |
+| LockSet | `lock_set` question | 1 space: 16 bytes; 2 change: (1 NewObjects: rule (1 None / 2 Governance: days 1 to 36500 / 3 Compliance: days 1 to 36500) / 2 Object: name (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes), until (1 Unset / 2 Is: value 0 to 253402300799)) | 197 |
+| LockSetAnswer | `lock_set` answer | 1 time: 0 to 253402300799 | 11 |
+| Lockdown | `lockdown` question | none | 1 |
+| LockdownAnswer | `lockdown` answer | 1 revoked: number | 11 |
+| Locked | `locked` refusal | 1 held: (1 Until: time 0 to 253402300799 / 2 LegalHold) | 13 |
+| LogAppend | `log_append` question | 1 space: 16 bytes; 2 log: 16 bytes | 37 |
+| LogAppendAnswer | `log_append` answer | 1 number: number from 1; 2 time: 0 to 253402300799 | 21 |
+| LogRead | `log_read` question | 1 space: 16 bytes; 2 log: 16 bytes; 3 from: number from 1; 4 most: 1 to 256 | 51 |
+| LogReadAnswer | `log_read` answer | 1 page: (1 Records: rest (1 End / 2 More) / 2 InPacks: through number from 1) | 13 |
+| Map | `map` question | 1 has: (1 Never / 2 Epoch: epoch number from 1) | 13 |
+| MapAnswer | `map` answer | 1 epoch: number from 1; 2 body: (1 Same / 2 Map / 3 Seeds) | 13 |
+| MapStale | `map_stale` refusal | 1 epoch: number from 1 | 11 |
+| MemberAssert | `member_assert` question | none | 1 |
+| MemberAssertAnswer | `member_assert` answer | 1 until: 0 to 253402300799 | 11 |
+| NotFound | `not_found` refusal | 1 what: (1 Space / 2 Object / 3 Upload / 4 Link / 5 Request / 6 Person / 7 Group / 8 Log / 9 Restore) | 3 |
+| NotReady | `not_ready` refusal | 1 wait: 1 to 3600000 | 7 |
+| NotSealed | `not_sealed` refusal | 1 why: (1 BadMagic / 2 OtherVersion / 3 BadClass / 4 Sizes / 5 NotRandom / 6 TooShort) | 3 |
+| ObjectGet | `object_get` question | 1 space: 16 bytes; 2 object: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes / 4 Restore: number number); 3 from: 0 to 4259840; 4 much: (1 ToTheEnd / 2 Bytes: count 1 to 4259840) | 198 |
+| ObjectGetAnswer | `object_get` answer | 1 whole: 1 to 4259840; 2 hash: 32 bytes; 3 version: number from 1; 4 length: 0 to 4259840 | 58 |
+| ObjectList | `object_list` question | 1 space: 16 bytes; 2 class: (1 Pack / 2 Repository / 3 Drop); 3 after: (1 Start / 2 Name: name (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)); 4 most: 1 to 1000 | 192 |
+| ObjectListAnswer | `object_list` answer | 1 rest: (1 End / 2 More) | 3 |
+| Objects | `object_list` body | 1 objects: 0 to 1000 times [{1 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 2 length: 1 to 4259840; 3 version: number from 1; 4 time: 0 to 253402300799}] | 192005 |
+| OpenLink | `link_resolve` body | 1 link: 0 to 1152921504606846975; 2 space: 16 bytes; 3 kind: (1 File / 2 Selection / 3 FolderSnapshot / 4 FolderLive / 5 Version); 4 manifest: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 5 credential: 1 to 24576 bytes; 6 until: 0 to 253402300799; 7 rights: (1 Download / 2 PreviewOnly); 8 watermark: (1 Off / 2 On); 9 title: (1 Unset / 2 Is: value 1 to 512 bytes); 10 message: (1 Unset / 2 Is: value 1 to 4096 bytes); 11 key: (1 Unset / 2 Is: value 1 to 8192 bytes); 12 request: (1 Unset / 2 Is: value 16 bytes); 13 comments: (1 Unset / 2 Is: value 16 bytes) | 37648 |
+| Overloaded | `overloaded` refusal | 1 others: 0 to 8 times [48 bytes] | 403 |
+| PackCommit | `pack_commit` question | 1 space: 16 bytes; 2 upload: 16 bytes; 3 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 4 condition: (1 New / 2 Replaces: version number from 1 / 3 Any); 5 covers: (1 Nothing / 2 Log: log 16 bytes, through number from 1) | 243 |
+| PackCommitAnswer | `pack_commit` answer | 1 version: number from 1; 2 time: 0 to 253402300799 | 21 |
+| PackPut | `pack_put` question | 1 space: 16 bytes; 2 pack: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes; 5 map: number from 1 | 88 |
+| PackPutAnswer | `pack_put` answer | 1 upload: 16 bytes; 2 kept: (1 Enough / 2 All) | 21 |
+| Ping | `ping` question | none | 1 |
+| PingAnswer | `ping` answer | 1 load: (1 Free / 2 Busy / 3 Full); 2 says: (1 Alive / 2 Operator: node 48 bytes, map (1 Never / 2 Epoch: epoch number from 1), release text of 0 to 64 bytes, uptime 0 to 253402300799, health (1 Good / 2 Weak / 3 Leaving), last (1 Known: value {1 index: number; 2 time: 0 to 253402300799} / 2 NotThere / 3 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer) / 4 SignedByAnother)) | 166 |
+| Prices | `prices` question | none | 1 |
+| PricesAnswer | `prices` answer | 1 sign_up: (1 Paid / 2 Free / 3 Invited); 2 list: (1 None / 2 Signed: number number from 1) | 15 |
+| PromoteOrder | `space_promote` body | 1 space: 16 bytes; 2 home: 0 to 65535; 3 to: 0 to 65535; 4 head: (1 Never / 2 Head: number number from 1, hash 48 bytes); 5 by: (1 Admin: device 16 bytes / 2 Operator) | 109 |
+| PushRegister | `push_register` question | 1 reach: (1 Push / 2 NoPush / 3 Peer: peer 32 bytes / 4 NoPeer) | 38 |
+| PushRegisterAnswer | `push_register` answer | none | 1 |
+| QuotaExceeded | `quota_exceeded` refusal | 1 line: (1 Storage / 2 Logs); 2 used: number; 3 limit: number | 23 |
+| Record | `log_append` body | 1 author: 16 bytes; 2 sealed: 1 to 65536 bytes; 3 signatures: 1 to 7168 bytes | 72733 |
+| Records | `log_read` body | 1 records: 0 to 256 times [{1 number: number from 1; 2 time: 0 to 253402300799; 3 record: {1 author: 16 bytes; 2 sealed: 1 to 65536 bytes; 3 signatures: 1 to 7168 bytes}}] | 18625285 |
+| Refresh | `refresh` question | none | 1 |
+| RefreshAnswer | `refresh` answer | none | 1 |
+| ReplicaHas | `replicate_stream` body | 1 index: number | 11 |
+| ReplicaStatus | `replica_status` question | 1 space: 16 bytes | 19 |
+| ReplicaStatusAnswer | `replica_status` answer | 1 home: 0 to 65535; 2 replicas: 0 to 8 times [{1 region: 0 to 65535; 2 mode: (1 Later / 2 Together); 3 state: (1 Follows: head number from 1, behind 0 to 253402300799 / 2 Empty / 3 Silent: since 0 to 253402300799)}] | 231 |
+| ReplicateStream | `replicate_stream` question | 1 home: 0 to 65535; 2 group: 0 to 65535; 3 epoch: number | 19 |
+| ReplicateStreamAnswer | `replicate_stream` answer | 1 has: number | 11 |
+| Replicated | `replicate_stream` body | 1 index: number; 2 thing: (1 Object: space 16 bytes, name (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes), version number from 1, length 1 to 4259840, hash 32 bytes, time 0 to 253402300799 / 2 Gone: space 16 bytes, name (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes), version number from 1 / 3 Head: space 16 bytes, number number from 1, hash 48 bytes, value 1 to 4096 bytes / 4 Account: account 16 bytes, segment 1 to 1048576 bytes / 5 Nothing) | 1048612 |
+| RequestCreate | `request_create` question | 1 space: 16 bytes; 2 request: 16 bytes; 3 key: 1 to 4096 bytes; 4 writer: (1 Unset / 2 Is: value 1 to 4096 bytes); 5 expires: (1 Unset / 2 Is: value 0 to 253402300799); 6 most_files: (1 Unset / 2 Is: value 1 to 4294967295); 7 most_bytes: (1 Unset / 2 Is: value number from 1) | 8271 |
+| RequestCreateAnswer | `request_create` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 IdTaken / 3 PolicyForbids: rule (1 NoRequests / 2 Expires / 3 Files / 4 Bytes)) | 13 |
+| RequestRevoke | `request_revoke` question | 1 request: 16 bytes | 19 |
+| RequestRevokeAnswer | `request_revoke` answer | 1 outcome: (1 Now / 2 Already) | 3 |
+| RequestUpload | `request_upload` question | 1 request: 16 bytes; 2 drop: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes | 78 |
+| RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now / 2 Already / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender) | 3 |
+| RestoreAsOf | `restore_as_of` question | 1 order: {1 space: 16 bytes; 2 to: 0 to 253402300799; 3 head: (1 Never / 2 Head: number number from 1, hash 48 bytes)}; 2 signatures: 1 to 7168 bytes | 7265 |
+| RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 Now: number number from 1, hash 48 bytes, from number from 1, restores number, time 0 to 253402300799 / 2 BeforeTheFirst: first 0 to 253402300799 / 3 TooLongAgo: oldest 0 to 253402300799 / 4 NoHead) | 90 |
+| RestoreOrder | `restore_as_of` body | 1 space: 16 bytes; 2 to: 0 to 253402300799; 3 head: (1 Never / 2 Head: number number from 1, hash 48 bytes) | 91 |
+| RetentionSet | `retention_set` question | 1 space: 16 bytes; 2 keep: (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365) | 21 |
+| RetentionSetAnswer | `retention_set` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 Already / 3 NotInThePlan: longest (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365)) | 13 |
+| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node) | 9 |
+| Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account) | 3 |
+| ShardForward | `shard_forward` question | 1 token: 1 to 1024 bytes; 2 map: number from 1; 3 shard: {1 stripe: 16 bytes; 2 place: 0 to 31; 3 length: 1 to 4194304; 4 hash: 32 bytes; 5 stripe_length: 1 to 4194304; 6 stripe_hash: 32 bytes}; 4 parity: 1 to 32 times [48 bytes] | 2747 |
+| ShardForwardAnswer | `shard_forward` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
+| ShardPut | `shard_put` question | 1 token: 1 to 1024 bytes; 2 map: number from 1; 3 shard: {1 stripe: 16 bytes; 2 place: 0 to 31; 3 length: 1 to 4194304; 4 hash: 32 bytes; 5 stripe_length: 1 to 4194304; 6 stripe_hash: 32 bytes} | 1144 |
+| ShardPutAnswer | `shard_put` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
+| SpaceChainGet | `space_chain_get` question | 1 space: 16 bytes; 2 from: number; 3 most: 1 to 256 | 33 |
+| SpaceChange | `space_create` body | 1 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 device: 16 bytes; 2 signatures: 1 to 7168 bytes}]}; 2 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 envelope: 1 to 8192 bytes}] | 8378625 |
+| SpaceCreate | `space_create` question | 1 space: 16 bytes | 19 |
+| SpaceHistory | `space_history` question | 1 space: 16 bytes | 19 |
+| SpaceKeysGet | `space_keys_get` question | 1 of: (1 Owner / 2 Space: space 16 bytes / 3 Group: group 16 bytes); 2 from: 1 to 4294967295 | 27 |
+| SpaceKeysGetAnswer | `space_keys_get` answer | 1 newest: 1 to 4294967295; 2 rest: (1 End / 2 More) | 9 |
+| SpacePromote | `space_promote` question | 1 order: {1 space: 16 bytes; 2 home: 0 to 65535; 3 to: 0 to 65535; 4 head: (1 Never / 2 Head: number number from 1, hash 48 bytes); 5 by: (1 Admin: device 16 bytes / 2 Operator)}; 2 signatures: 1 to 7168 bytes | 7283 |
+| SpacePromoteAnswer | `space_promote` answer | 1 head: (1 Never / 2 Head: number number from 1); 2 time: 0 to 253402300799 | 23 |
+| SpaceRekey | `space_rekey` question | 1 space: 16 bytes; 2 last: (1 Never / 2 Head: number number from 1, hash 48 bytes) | 81 |
+| SpaceRow | `space_chain_get` body | 1 seq: number; 2 time: 0 to 253402300799; 3 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 device: 16 bytes; 2 signatures: 1 to 7168 bytes}]} | 138641 |
+| Stripe | `locate` body | 1 id: 16 bytes; 2 length: 1 to 4194304; 3 hash: 32 bytes; 4 shards: 0 to 32 times [{1 place: 0 to 31; 2 node: 48 bytes}] | 1823 |
+| TeamChange | `team_log_append` body | 1 entry: {1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 device: 16 bytes; 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 device: 16 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)}; 2 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 envelope: 1 to 8192 bytes}] | 8973051 |
+| TeamLogAppend | `team_log_append` question | none | 1 |
+| TeamLogGet | `team_log_get` question | 1 from: number; 2 most: 1 to 256 | 15 |
+| TeamRow | `team_log_get` body | 1 seq: number; 2 time: 0 to 253402300799; 3 entry: {1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 device: 16 bytes; 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 device: 16 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)} | 733067 |
+| UnsupportedVerb | `unsupported_verb` refusal | none | 1 |
+| Verify | `verify` question | 1 space: 16 bytes | 19 |
+| VerifyAnswer | `verify` answer | none | 1 |
+| VerifyBody | `verify` body | 1 names: 1 to 1000 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] | 164005 |
+| Watch | `watch` question | 1 cursor: 0 to 64 times [{1 group: 0 to 65535; 2 epoch: number; 3 index: number}] | 1604 |
+| WatchAnswer | `watch` answer | 1 alive: 1 to 315360000 | 7 |
+| WatchNews | `watch` body | 1 at: {1 group: 0 to 65535; 2 epoch: number; 3 index: number}; 2 news: (1 HeadChanged: space 16 bytes, number number from 1 / 2 TeamLog: account 16 bytes, seq number, op text of 0 to 64 bytes, subject (1 Account / 2 Member: member 16 bytes / 3 Device: device 16 bytes) / 3 SpaceLog: space 16 bytes / 4 Revoked: what (1 Family: family 16 bytes / 2 Device: device 16 bytes / 3 Member: member 16 bytes) / 5 KeyEpoch: of (1 Space: space 16 bytes / 2 Group: group 16 bytes), epoch 1 to 4294967295 / 6 PolicyChanged: epoch 0 to 4294967295 / 7 InboxItem: request 16 bytes, waiting number / 8 ObjectsWritten: space 16 bytes, names 1 to 64 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] / 9 PeerOnline: device 16 bytes, peer 32 bytes / 10 LinkUsed: link 0 to 1152921504606846975, downloads number / 11 WipeRequested: device 16 bytes / 12 Resync / 13 Differ: spans 0 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes}] / 14 Alive) | 10545 |
+| WatchWish | `watch` body | 1 wish: (1 Spaces: wanted 1 to 1000 times [{1 space: 16 bytes; 2 level: (1 Off / 2 Notify / 3 Sync / 4 Live)}] / 2 Compare: ranges 1 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes; 3 fingerprint: 32 bytes}]) | 21007 |
+| WrappedKeys | `space_keys_get` body | 1 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 envelope: 1 to 8192 bytes}] | 8240005 |
 
 ### 2.6 table: the three write modes compared (also in bullets in architecture.md)
 
@@ -836,7 +998,8 @@ original layout). The bullet versions are in architecture.md.
 | Column | Meaning |
 |---|---|
 | `device_id`, `account_id`, `member_id` | ids |
-| `sign_pub`, `kx_pub`, `pq_pub` | the device's keys (software keys wrapped by a hardware P-256 key, 7.4) |
+| `key_suite`, `kem_pub`, `sig_pub` | the device's public keys of suite 3, classical and post-quantum together (software keys wrapped by a hardware P-256 key, 7.4) |
+| `hardware_key` | the public half of a second signing key in a security chip, with its kind and its chip; empty without one |
 | `state` | pending (in its hold), active, revoked |
 | `enrolled_by` | own device, quorum, recovery code |
 | `hold_until` | exact time: the enrollment hold (7.5) |
@@ -943,6 +1106,8 @@ original layout). The bullet versions are in architecture.md.
   | Field | Meaning |
   |---|---|
   | `account`, `member`, `device` | who |
+  | `holder` | who may use it: the id of the signing key of the device or app, or "whoever has it" for a link or a request |
+  | `hardware` | the device's key in a security chip, when it has one; the credential is refused without its signature |
   | `policy_epoch` | a policy change invalidates older credentials |
   | `scopes` | **only narrows**: for links, requests, app principals, CI. A device credential has none; nodes check grants in the registry |
   | `issued_at`, `expires_at`, `key_epoch`, `nonce` | as today |

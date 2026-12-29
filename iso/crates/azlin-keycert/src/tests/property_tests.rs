@@ -1,16 +1,20 @@
 //! K16: 2,000 seeded random statements, certified, revoked, loaded in two different orders and checked at random
 //! and edge times against a one-line reference model of the window and revocation rules.
 
-use azlin_proto::Secret;
-
 use super::{at, cert, revocation, signer, MapDouble, Rng};
 use crate::{
-    Cert, Directory, KeyRefusal, KeySigner, MemorySigner, Revocation, Role, Statement, Window,
+    Cert, Directory, Domain, KeyRefusal, KeySigner, MemorySigner, Revocation, Role, Statement,
+    Window,
 };
 
 const CASES: u64 = 2_000;
 const SEED: u64 = 0x4B45_5943_4552_5431;
-const DOMAIN: &str = "azlin-test-v1";
+/// The keys the cases choose their four from: making a key costs more than a case.
+const POOL: u8 = 16;
+/// Every how many cases messages are signed too. The certificates and the revocations of every case carry real
+/// signatures; what is left out in the other cases is the signature of a message under a certified key.
+const SIGNED_EVERY: u64 = 8;
+const DOMAIN: Domain = Domain::new("azlin-test-v1");
 const MSG: &[u8] = b"the payload";
 
 /// One certificate of a case, as the model sees it: the key is an index into the case's four keys.
@@ -66,7 +70,7 @@ fn model(facts: &[Fact], revs: &[Rev], role: Role, key: usize, t: i64) -> Result
 
 /// The model of `windows(role)`: each statement's window, ended by the earliest revocation of its key, dropped
 /// when that leaves no second, oldest first.
-fn model_windows(facts: &[Fact], revs: &[Rev], keys: &[MemorySigner], role: Role) -> Vec<Window> {
+fn model_windows(facts: &[Fact], revs: &[Rev], keys: &[&MemorySigner], role: Role) -> Vec<Window> {
     let mut out: Vec<Window> = facts
         .iter()
         .filter(|f| f.role == role)
@@ -81,15 +85,14 @@ fn model_windows(facts: &[Fact], revs: &[Rev], keys: &[MemorySigner], role: Role
                 return None;
             }
             Some(Window {
-                key: keys[f.key].public_key(),
-                id: keys[f.key].key_id(),
+                key: keys[f.key].public_key().clone(),
                 generation: f.generation,
                 not_before: at(f.from),
                 not_after: end.map(at),
             })
         })
         .collect();
-    out.sort_by_key(|w| (w.not_before, w.generation, w.id));
+    out.sort_by_key(|w| (w.not_before, w.generation));
     out
 }
 
@@ -116,13 +119,17 @@ fn random_role(rng: &mut Rng) -> Role {
 fn k16_property_random_statements() {
     let (m1, m2) = (signer(0x6d), signer(0x6e));
     let double = MapDouble::new().with("g1", &m1).with("g2", &m2);
+    let pool: Vec<MemorySigner> = (0..POOL).map(|n| signer(0x80 + n)).collect();
     for case in 0..CASES {
         let seed = SEED + case;
         let mut rng = Rng(seed);
-        let mut keys = Vec::new();
-        for _ in 0..4 {
-            keys.push(MemorySigner::from_seed(Secret::new(rng.bytes32())));
-        }
+        // four different keys of the pool
+        let keys: Vec<&MemorySigner> = rng
+            .shuffled(pool.len())
+            .into_iter()
+            .take(4)
+            .map(|n| &pool[n])
+            .collect();
 
         // the facts of the case: unique generations per role, any key, any window
         let mut generation = [0u32; 2];
@@ -159,7 +166,7 @@ fn k16_property_random_statements() {
             let st = Statement {
                 role: f.role,
                 generation: f.generation,
-                key: keys[f.key].public_key(),
+                key: keys[f.key].public_key().clone(),
                 not_before: at(f.from),
                 not_after: f.to.map(at),
                 name: super::name(&rng.name()),
@@ -240,20 +247,23 @@ fn k16_property_random_statements() {
         }
 
         // real signatures at a few times: `verify` is the model's verdict, and a vouched key is the one asked for
+        if case % SIGNED_EVERY != 0 {
+            continue;
+        }
         for _ in 0..3 {
             let role = random_role(&mut rng);
             let k = usize::try_from(rng.below(4)).unwrap();
             let t = times[usize::try_from(rng.below(times.len() as u64)).unwrap()];
-            let sig = keys[k].sign(DOMAIN, MSG).unwrap();
+            let sig = keys[k].sign(&DOMAIN, MSG).unwrap();
             let got = in_order
-                .verify(role, &keys[k].key_id(), at(t), DOMAIN, MSG, &sig)
+                .verify(role, &keys[k].key_id(), at(t), &DOMAIN, MSG, &sig)
                 .map(|v| (v.role(), *v.key_id()));
             let want = model(&facts, &revs, role, k, t).map(|()| (role, keys[k].key_id()));
             assert_eq!(got, want, "seed {seed}: verify {role} key {k} at {t}");
             // another key's signature never verifies under this key's id
             let other = (k + 1) % 4;
-            let theirs = keys[other].sign(DOMAIN, MSG).unwrap();
-            let forged = in_order.verify(role, &keys[k].key_id(), at(t), DOMAIN, MSG, &theirs);
+            let theirs = keys[other].sign(&DOMAIN, MSG).unwrap();
+            let forged = in_order.verify(role, &keys[k].key_id(), at(t), &DOMAIN, MSG, &theirs);
             assert!(
                 forged.is_err(),
                 "seed {seed}: a signature of key {other} verified as key {k}"

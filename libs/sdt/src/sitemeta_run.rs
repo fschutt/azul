@@ -459,7 +459,7 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
             Program::Package { tool: tool.to_string(), version: version.to_string(), sha256: sha256.to_string() }
         }
         (None, Some(path)) => {
-            if !path.starts_with("files/") || path.len() > 2048 || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") || path.contains(['\\', '\0']) {
+            if !module_path_ok(path) {
                 return Err(rd.fail("sdt-toml-value", "module", format!("module {path:?} is a program of the tree, written files/PATH (example: module = \"files/app.wasm\")")));
             }
             Program::Module(path.to_string())
@@ -538,10 +538,28 @@ fn parse_hosts(rd: &Rd<'_>) -> Result<Vec<String>> {
 }
 
 fn parse_env(rd: &Rd<'_>, secrets: &[String]) -> Result<Vec<(String, String)>> {
-    let Some(value) = rd.table.get("env") else {
-        return check_secret_use(rd, secrets, &[]).map(|()| Vec::new());
-    };
-    let Value::Table(table) = value else { return Err(rd.fail("sdt-toml-type", "env", format!("env is {} and must be a table ([run.env])", value.kind()))) };
+    let Variables { env, secrets: used } = parse_variables(rd)?;
+    check_secret_use(rd, secrets, &used)?;
+    Ok(env)
+}
+
+/// The table `env` of `[run]`, or of a server function.
+#[derive(Debug, Default)]
+pub(crate) struct Variables {
+    pub env: Vec<(String, String)>,
+    /// The names of the secrets that the values use, once for each use.
+    pub secrets: Vec<String>,
+}
+
+/// Reads the table `env` of `rd`. A value that looks like a password or a key is refused: the file is signed and given out, a secret is set on the
+/// servers.
+///
+/// # Errors
+///
+/// `sdt-toml-*` for the first variable that is wrong, with its line.
+pub(crate) fn parse_variables(rd: &Rd<'_>) -> Result<Variables> {
+    let Some(value) = rd.table.get("env") else { return Ok(Variables::default()) };
+    let Value::Table(table) = value else { return Err(rd.fail("sdt-toml-type", "env", format!("env is {} and must be a table of names and values ({})", value.kind(), rd.child("env")))) };
     let label = rd.child("env");
     if table.entries.len() > 128 {
         return Err(problem("sdt-toml-value", &label, table.line, format!("{} variables are written and the most is 128", table.entries.len())));
@@ -571,8 +589,20 @@ fn parse_env(rd: &Rd<'_>, secrets: &[String]) -> Result<Vec<(String, String)>> {
         used.extend(uses);
         env.push((entry.key.clone(), text.clone()));
     }
-    check_secret_use(rd, secrets, &used)?;
-    Ok(env)
+    Ok(Variables { env, secrets: used })
+}
+
+/// The names of the secrets that the values of `env` use, each once.
+pub(crate) fn secrets_of(env: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = env.iter().filter_map(|(_, value)| placeholders(value, true).ok()).flatten().collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Whether `path` names a program among the files of the site: `files/app.wasm`.
+pub(crate) fn module_path_ok(path: &str) -> bool {
+    path.starts_with("files/") && path.len() <= 2048 && !path.split('/').any(|part| part.is_empty() || part == "." || part == "..") && !path.contains(['\\', '\0'])
 }
 
 fn check_secret_use(rd: &Rd<'_>, secrets: &[String], used: &[String]) -> Result<()> {

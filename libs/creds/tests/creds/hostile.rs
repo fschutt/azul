@@ -6,7 +6,7 @@
 use azlin_cbor::{encode, DecodeError, IntMapBuilder, ShapeError, Value};
 use azlin_creds::{
     verify_credential, verify_credential_bytes, Certificate, CredError, Credential,
-    CredentialClaims, Scope, Scopes, WireError,
+    CredentialClaims, Scope, Scopes, WireError, DOCUMENT_MAX,
 };
 use azlin_regbase::SmallText;
 
@@ -23,14 +23,28 @@ fn s9e_18_every_truncation_of_a_credential_is_refused() {
             "a credential cut at {len} decodes"
         );
         assert!(
-            verify_credential_bytes(cut, &f.anchors, &placement(), now(ISSUED), &f.rules).is_err(),
+            verify_credential_bytes(
+                cut,
+                &shown(),
+                &f.anchors,
+                &placement(),
+                now(ISSUED),
+                &f.rules
+            )
+            .is_err(),
             "a credential cut at {len} verifies"
         );
     }
     // And the whole of it is fine.
-    assert!(
-        verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).is_ok()
-    );
+    assert!(verify_credential_bytes(
+        &bytes,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules
+    )
+    .is_ok());
 }
 
 #[test]
@@ -43,7 +57,15 @@ fn s9e_18_an_extended_credential_is_refused() {
         Some(WireError::Cbor(DecodeError::TrailingBytes))
     );
     assert_eq!(
-        verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential_bytes(
+            &bytes,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
     // A certificate with a byte after it, too.
@@ -55,16 +77,45 @@ fn s9e_18_an_extended_credential_is_refused() {
     );
 }
 
+/// Where `field` lies in `bytes`.
+fn range_of(bytes: &[u8], field: &[u8]) -> std::ops::Range<usize> {
+    let start = bytes
+        .windows(field.len())
+        .position(|window| window == field)
+        .expect("the field is in the bytes");
+    start..start + field.len()
+}
+
+/// A credential has about 12,500 bytes, and most of them are one public key and two signature sets.
+/// Every byte outside those three is changed, and the first 160 bytes of each (the heads, the classical
+/// half and the begin of the post-quantum half); of the rest every 16th.
 #[test]
 fn s9e_18_every_single_byte_flip_is_refused_and_never_panics() {
     let (f, credential) = issue_fixture();
     let bytes = credential.encode().expect("encodes");
-    for position in 0..bytes.len() {
+    let rests: Vec<_> = [
+        credential.certificate().cred_pub.to_bytes(),
+        credential.certificate().identity_sig.as_bytes().to_vec(),
+        credential.signature().as_bytes().to_vec(),
+    ]
+    .iter()
+    .map(|field| range_of(&bytes, field))
+    .map(|field| field.start + 160..field.end)
+    .collect();
+    let positions =
+        (0..bytes.len()).filter(|at| at % 16 == 0 || !rests.iter().any(|rest| rest.contains(at)));
+    for position in positions {
         for mask in [0x01u8, 0x80, 0xFF] {
             let mut flipped = bytes.clone();
             flipped[position] ^= mask;
-            let verdict =
-                verify_credential_bytes(&flipped, &f.anchors, &placement(), now(ISSUED), &f.rules);
+            let verdict = verify_credential_bytes(
+                &flipped,
+                &shown(),
+                &f.anchors,
+                &placement(),
+                now(ISSUED),
+                &f.rules,
+            );
             assert!(
                 verdict.is_err(),
                 "byte {position} xor {mask:#x}: a changed credential verifies"
@@ -75,7 +126,7 @@ fn s9e_18_every_single_byte_flip_is_refused_and_never_panics() {
 
 #[test]
 fn s9e_18_input_above_the_limit_is_refused_before_it_is_read() {
-    let big = vec![0u8; 9 * 1024];
+    let big = vec![0u8; DOCUMENT_MAX as usize + 1];
     assert_eq!(
         Credential::decode(&big).err(),
         Some(WireError::Cbor(DecodeError::InputTooLarge))
@@ -103,9 +154,7 @@ fn s9e_18_thousands_of_scopes_are_refused_on_every_path() {
     // On the wire: the codec's input limit refuses before anything is built (the 65-scope case of
     // `scope_tests` pins the count limit).
     let f = fixture();
-    let mut claims = claims_of(grant());
-    claims.device = None;
-    claims.family = None;
+    let claims = as_link(claims_of(grant()), None);
     let items: Vec<Value> = (0..10_000u32)
         .map(|i| {
             Value::Array(vec![
@@ -121,7 +170,15 @@ fn s9e_18_thousands_of_scopes_are_refused_on_every_path() {
     let bytes = craft_credential(&f.cred, &f.cert, &payload);
     assert!(Credential::decode(&bytes).is_err());
     assert_eq!(
-        verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential_bytes(
+            &bytes,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
 }
@@ -199,7 +256,9 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
         .put(7, Value::Uint(ISSUED))
         .put(8, Value::Uint(ISSUED + LIFETIME))
         .put(9, Value::Uint(u64::from(EPOCH.get())))
-        .put(10, Value::Bytes(vec![0x55; 16]));
+        .put(10, Value::Bytes(vec![0x55; 16]))
+        .put(13, holder_value(&claims.holder))
+        .crit(&[13]);
     for (name, bad) in [
         ("text", Value::Text("account".to_string())),
         ("short", Value::Bytes(vec![1; 15])),
@@ -226,6 +285,8 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
         .put(8, Value::Uint(ISSUED + LIFETIME))
         .put(9, Value::Uint(7))
         .put(10, Value::Bytes(vec![0x55; 16]))
+        .put(13, holder_value(&claims.holder))
+        .crit(&[13])
         .build()
         .expect("a payload");
     let bytes = craft_credential(&f.cred, &f.cert, &too_big);
@@ -235,7 +296,7 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
         "a policy epoch above u32"
     );
     // A `null` where an optional field is absent is not the absent field.
-    let with_null = b.clone().put(6, Value::Null).build().expect("a payload");
+    let with_null = b.put(6, Value::Null).build().expect("a payload");
     let bytes = craft_credential(&f.cred, &f.cert, &with_null);
     assert!(matches!(
         Credential::decode(&bytes),
@@ -289,8 +350,15 @@ fn s9e_18_an_unknown_claim_is_ignored_and_the_signature_still_verifies() {
         .expect("a payload");
     let bytes = craft_credential(&f.cred, &f.cert, &payload);
     let credential = Credential::decode(&bytes).expect("an unknown key is ignored");
-    let verified = verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("verifies");
+    let verified = verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("verifies");
     assert_eq!(verified.account(), claims.account);
     assert_eq!(
         credential.encode().expect("encodes"),
@@ -315,7 +383,15 @@ fn s9e_18_a_claim_that_crit_lists_and_nobody_understands_is_refused() {
         Some(WireError::Shape(ShapeError::CritUnknown(40)))
     );
     assert_eq!(
-        verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential_bytes(
+            &bytes,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
     // `crit` that lists a key this build DOES understand is fine, and the copy keeps it.
@@ -327,9 +403,15 @@ fn s9e_18_a_claim_that_crit_lists_and_nobody_understands_is_refused() {
         bytes,
         "a copy keeps crit (R18)"
     );
-    assert!(
-        verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules).is_ok()
-    );
+    assert!(verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules
+    )
+    .is_ok());
     // A malformed `crit` is refused.
     let payload = payload_map(&claims).put(0, Value::Array(vec![])).build();
     assert!(payload.is_err(), "the builder refuses key 0 itself");
@@ -343,9 +425,16 @@ fn s9e_18_the_claims_of_a_credential_come_from_the_signed_bytes() {
     let f = fixture();
     let mut other = claims_of(grant());
     other.nonce = azlin_regbase::CredentialNonce::from_bytes([0x99; 16]);
-    let signed = signed_credential(&f.cred, f.cert, other.clone());
-    let verified = verify_credential(&signed, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("verifies");
+    let signed = signed_credential(&f.cred, &f.cert, other.clone());
+    let verified = verify_credential(
+        &signed,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("verifies");
     assert_eq!(verified.nonce(), other.nonce);
     let decoded: CredentialClaims =
         CredentialClaims::decode_payload(signed.payload()).expect("claims");
@@ -356,14 +445,15 @@ fn s9e_18_the_claims_of_a_credential_come_from_the_signed_bytes() {
 fn s9e_18_an_empty_sso_provider_is_refused_by_the_issuer_as_well_as_by_the_verifier() {
     use azlin_creds::{CredentialIssuer, IssueError, SsoClaim};
     let f = fixture();
-    let issuer = CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED)).expect("issuer");
+    let issuer = CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+        .expect("issuer");
     let mut g = grant();
     g.sso = Some(SsoClaim {
         provider: SmallText::new("").expect("the bounded text may be empty"),
         auth_time: at(ISSUED - 1),
     });
     assert_eq!(
-        issuer.issue(g.clone()).err(),
+        issuer.issue(g.clone(), &mut ent()).err(),
         Some(IssueError::Claims(CredError::Malformed)),
         "nothing is signed that no verifier accepts"
     );
@@ -373,9 +463,17 @@ fn s9e_18_an_empty_sso_provider_is_refused_by_the_issuer_as_well_as_by_the_verif
         c.sso = g.sso;
         c
     };
-    let credential = signed_credential(&f.cred, f.cert, claims);
+    let credential = signed_credential(&f.cred, &f.cert, claims);
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
 }

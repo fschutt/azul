@@ -11,19 +11,27 @@ pub enum BodyLength {
     Exactly(u64),
     /// There is a body, and it has at most so many bytes.
     UpTo(u64),
+    /// The body is a row of documents, see [`crate::frame`], and each of them has at most so many bytes. The row itself has no end that a header
+    /// could promise: the one of `watch` goes on for days.
+    Frames {
+        each: u64,
+    },
 }
 
 impl BodyLength {
-    /// The most bytes to read. A reader that gets one byte more refuses the body.
+    /// The most bytes to read at one time. A reader that gets one byte more refuses the body. Of a row of documents it is the longest document, so
+    /// somebody who reads the row as one body stops early and does not read for days.
     #[must_use]
     pub const fn most(self) -> u64 {
         match self {
             BodyLength::None => 0,
-            BodyLength::Exactly(length) | BodyLength::UpTo(length) => length,
+            BodyLength::Exactly(length)
+            | BodyLength::UpTo(length)
+            | BodyLength::Frames { each: length } => length,
         }
     }
 
-    /// Whether a body of `length` bytes, read to its end, is the one that the header promised.
+    /// Whether a body of `length` bytes, read to its end, is the one that the header promised. A row of documents is never read as one body.
     ///
     /// # Errors
     ///
@@ -38,8 +46,21 @@ impl BodyLength {
                 })
             }
             BodyLength::Exactly(whole) if length < whole => Err(Bad::CutOff),
+            BodyLength::Frames { .. } => Err(Bad::Body),
             BodyLength::UpTo(_) if length == 0 => Err(Bad::Body),
             BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_) => Ok(()),
         }
     }
+}
+
+/// A length that the other side says, when it is not more than `most`.
+pub(crate) fn within(length: u32, most: u64) -> Result<usize, Bad> {
+    let too_long = Bad::TooLong {
+        bytes: u64::from(length),
+        most,
+    };
+    if u64::from(length) > most {
+        return Err(too_long);
+    }
+    usize::try_from(length).map_err(|_| too_long)
 }

@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use azlin_keycert::{SignatureSet, SignerId};
 use azlin_proto::retry::Backoff;
 use azlin_proto::units::{Secs, UnixSecs, WorkerClock};
 
@@ -731,30 +732,30 @@ fn violation(rule: &'static str) -> Violation {
 }
 
 /// The suite an [`OutboxStore`] must pass: one item per account, `remove` by version, `due` by time and id.
-/// `fresh` makes a new empty store each time it is called; a failure is the rule that was broken.
+/// `fresh` makes a new empty store each time it is called; a failure is the rule that was broken. `signature` is
+/// any complete signature set: the store keeps it and never checks it.
 ///
 /// Seam: first caller is S13-INT-3's tests of the SQL `OutboxStore`; [`MemOutbox`] passes it in this crate's tests.
 ///
 /// # Errors
 ///
 /// [`Violation`] naming the first rule the store broke.
-pub fn outbox_conformance<O: OutboxStore>(fresh: &mut dyn FnMut() -> O) -> Result<(), Violation> {
-    use azlin_keycert::{KeyId, Signature};
-
-    fn item(n: u8, version: u64, next_at: i64) -> Queued {
-        Queued {
-            entitlement: SignedEntitlement {
-                account: AccountId::from_bytes([n; 16]),
-                version,
-                issued_at: Day::new(1),
-                bytes: vec![n, 1, 2, 3],
-                key: KeyId::from_bytes([n; 8]),
-                sig: Signature::from_bytes([n; 64]),
-            },
-            attempts: 0,
-            next_at: UnixSecs::new(next_at),
-        }
-    }
+pub fn outbox_conformance<O: OutboxStore>(
+    signature: &SignatureSet,
+    fresh: &mut dyn FnMut() -> O,
+) -> Result<(), Violation> {
+    let item = |n: u8, version: u64, next_at: i64| Queued {
+        entitlement: SignedEntitlement {
+            account: AccountId::from_bytes([n; 16]),
+            version,
+            issued_at: Day::new(1),
+            bytes: vec![n, 1, 2, 3],
+            key: SignerId::from_bytes([n; SignerId::LEN]),
+            sig: signature.clone(),
+        },
+        attempts: 0,
+        next_at: UnixSecs::new(next_at),
+    };
 
     let mut store = fresh();
     let a = AccountId::from_bytes([1; 16]);

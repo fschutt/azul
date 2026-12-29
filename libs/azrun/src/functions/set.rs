@@ -2,8 +2,9 @@
 //! program in the sandbox needs to load them. The proxy has read them from the signed file; every name and number is looked at again here,
 //! because this is where text from outside the program becomes a path and a limit.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
+use azlin_sdt::sitemeta_web::names_a_database;
 use serde_json::{json, Map, Value};
 
 use crate::plan::{expand, host_ok, plain_absolute, RelayLink};
@@ -17,12 +18,38 @@ pub const DATABASE_PORT: u16 = 3306;
 /// The file of the version that loads the code of its functions; the packager writes it. The folder belongs to the proxy, which gives nothing
 /// of it out.
 pub static BOOT_FILE: &str = "_azl/server/azl-boot.php";
+/// The folder of the version that belongs to the proxy: nobody can download a file of it.
+static OWN_FOLDER: &str = "_azl/server/";
 
 /// What a function runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Code {
+    /// A method of a class of the site's PHP.
     Method { class: String, method: String },
+    /// A function of the site's PHP.
     Function(String),
+    /// A function of the program that the site brings.
+    Module(String),
+}
+
+/// The program that has the functions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Runtime {
+    /// A program of the tools folder, which only the owner of the server fills. One host serves all sites that use it.
+    FromTools {
+        /// The package by its digest, and the program in it.
+        sha256: String,
+        program: String,
+        /// The words of a program that speaks the frames itself; empty for PHP, which `azl-fn.php` starts.
+        command: Vec<String>,
+    },
+    /// The program that the site brings: a stranger wrote it, so this version has a host for itself.
+    OfTheSite {
+        /// The file, as a path in the tree.
+        module: String,
+        /// What the site calls the file (`server/pay.wasm`), for the log.
+        called: String,
+    },
 }
 
 /// One function.
@@ -37,6 +64,9 @@ pub struct Function {
     pub time_ms: u64,
     pub memory_bytes: u64,
     pub output_bytes: usize,
+    /// The variables of this function, for one of the site's own program. The values may name secrets (`${secret:NAME}`), and only the sandbox that
+    /// gets a call of this function sees them. The functions of PHP have the ones of [`FunctionSet::env`].
+    pub env: Vec<(String, String)>,
 }
 
 /// The functions of a version.
@@ -48,12 +78,10 @@ pub struct FunctionSet {
     pub tree: PathBuf,
     /// The folder at which the program finds them (`/app`).
     pub guest: String,
-    /// The package of the tools store that runs the code, by its digest, and the program in it.
-    pub runtime: String,
-    pub program: String,
-    /// The words of a program of the site that speaks the frames itself; empty for PHP, which `azl-fn.php` starts.
-    pub command: Vec<String>,
+    pub runtime: Runtime,
+    /// The variables of all functions, for PHP.
     pub env: Vec<(String, String)>,
+    /// The secrets that a value of [`FunctionSet::env`] or of [`Function::env`] may name.
     pub secrets: Vec<(String, String)>,
     pub relay: Option<RelayLink>,
     /// The socket of the proxy through which a function reaches the hosts of its list.
@@ -86,6 +114,16 @@ fn php_name_ok(name: &str) -> bool {
 
 fn variable_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A name that every language can give to a function: letters, digits and `_`.
+fn module_name_ok(name: &str) -> bool {
+    name.len() <= 64 && variable_ok(name)
+}
+
+/// The file of a program that the site brings, as a path in the tree. It lies where nobody can download it.
+fn module_ok(module: &str) -> bool {
+    module.len() <= 1024 && module.starts_with(OWN_FOLDER) && !module.contains(['\\', '\0']) && Path::new(module).components().all(|part| matches!(part, Component::Normal(_)))
 }
 
 /// A folder of the sandbox for the files of the site: not the root, not the ones of the runner and of the system.
@@ -126,10 +164,12 @@ impl Function {
         if !name_ok(name) {
             return Err(format!("{name:?} is no name of a function"));
         }
-        let code = match (value.get("class").and_then(Value::as_str), value.get("method").and_then(Value::as_str), value.get("function").and_then(Value::as_str)) {
-            (Some(class), Some(method), None) if php_name_ok(class) && php_name_ok(method) && !method.contains('\\') => Code::Method { class: class.to_string(), method: method.to_string() },
-            (None, None, Some(function)) if php_name_ok(function) => Code::Function(function.to_string()),
-            _ => return Err(format!("{name} needs \"class\" and \"method\", or \"function\"")),
+        let part = |key: &str| value.get(key).and_then(Value::as_str);
+        let code = match (part("class"), part("method"), part("function"), part("module_function")) {
+            (Some(class), Some(method), None, None) if php_name_ok(class) && php_name_ok(method) && !method.contains('\\') => Code::Method { class: class.to_string(), method: method.to_string() },
+            (None, None, Some(function), None) if php_name_ok(function) => Code::Function(function.to_string()),
+            (None, None, None, Some(function)) if module_name_ok(function) => Code::Module(function.to_string()),
+            _ => return Err(format!("{name} needs \"class\" and \"method\", or \"function\", or \"module_function\"")),
         };
         let mut reach = Vec::new();
         for item in value.get("reach").and_then(Value::as_array).into_iter().flatten() {
@@ -148,6 +188,7 @@ impl Function {
             time_ms: number(value, "time_ms", 10, 300_000)?,
             memory_bytes: number(value, "memory_bytes", 1024 * 1024, 4 << 30)?,
             output_bytes: usize::try_from(number(value, "output_bytes", 2, 8 << 20)?).unwrap_or(usize::MAX),
+            env: pairs(value, "env", 128)?,
         })
     }
 
@@ -156,14 +197,72 @@ impl Function {
             "name": self.name, "hook": self.hook, "reach": self.reach.iter().map(|(host, port)| json!([host, port])).collect::<Vec<_>>(),
             "time_ms": self.time_ms, "memory_bytes": self.memory_bytes, "output_bytes": self.output_bytes,
         });
+        if !self.env.is_empty() {
+            value["env"] = Value::Object(object(&self.env));
+        }
         match &self.code {
             Code::Method { class, method } => {
                 value["class"] = json!(class);
                 value["method"] = json!(method);
             }
             Code::Function(function) => value["function"] = json!(function),
+            Code::Module(function) => value["module_function"] = json!(function),
         }
         value
+    }
+
+    /// Whether this function has a way to the database of the site. A function of PHP always does. One of the site's own program does when its
+    /// variables have a name under which software finds its database: the packager and whoever approves the version see it there.
+    #[must_use]
+    pub fn uses_database(&self) -> bool {
+        match &self.code {
+            Code::Method { .. } | Code::Function(_) => true,
+            Code::Module(_) => names_a_database(&self.env),
+        }
+    }
+}
+
+fn object(list: &[(String, String)]) -> Map<String, Value> {
+    list.iter().map(|(name, value)| (name.clone(), json!(value))).collect()
+}
+
+impl Runtime {
+    fn from_json(value: &Value) -> Result<Runtime, String> {
+        match (value.get("runtime").and_then(Value::as_str), value.get("module").and_then(Value::as_str)) {
+            (Some(sha256), None) => {
+                if !digest_ok(sha256) {
+                    return Err("\"runtime\" is the digest of a package: sha256- and 64 hexadecimal digits".to_string());
+                }
+                let program = value.get("program").and_then(Value::as_str).unwrap_or("php");
+                if program.is_empty() || program.len() > 64 || !program.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+                    return Err(format!("\"program\" {program:?} is no name of a program"));
+                }
+                let command: Vec<String> = value.get("command").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                if command.len() > 64 || command.iter().any(|word| word.len() > 4096 || word.contains('\0')) {
+                    return Err("\"command\" is a list of at most 64 words".to_string());
+                }
+                Ok(Runtime::FromTools { sha256: sha256.to_string(), program: program.to_string(), command })
+            }
+            (None, Some(module)) => {
+                if !module_ok(module) {
+                    return Err(format!("\"module\" {module:?} is a file below {OWN_FOLDER} of the version, where nobody can download it"));
+                }
+                let called = text(value, "called")?;
+                if called.is_empty() || called.len() > 2048 || called.chars().any(char::is_control) {
+                    return Err("\"called\" is what the site calls its program".to_string());
+                }
+                Ok(Runtime::OfTheSite { module: module.to_string(), called: called.to_string() })
+            }
+            (Some(_), Some(_)) | (None, None) => Err("the call needs \"runtime\", a package of the tools folder, or \"module\", the program that the site brings".to_string()),
+        }
+    }
+
+    /// Whether this program has such a function. A version has one program, so no function of another kind is ever asked of it.
+    fn has(&self, code: &Code) -> bool {
+        match (self, code) {
+            (Runtime::FromTools { .. }, Code::Method { .. } | Code::Function(_)) | (Runtime::OfTheSite { .. }, Code::Module(_)) => true,
+            (Runtime::FromTools { .. }, Code::Module(_)) | (Runtime::OfTheSite { .. }, Code::Method { .. } | Code::Function(_)) => false,
+        }
     }
 }
 
@@ -183,18 +282,7 @@ impl FunctionSet {
             let path = PathBuf::from(text(&value, key)?);
             if plain_absolute(&path) && path.as_os_str().len() <= 1024 { Ok(path) } else { Err(format!("\"{key}\" is an absolute path without . and .. parts")) }
         };
-        let runtime = text(&value, "runtime")?;
-        if !digest_ok(runtime) {
-            return Err("\"runtime\" is the digest of a package: sha256- and 64 hexadecimal digits".to_string());
-        }
-        let program = value.get("program").and_then(Value::as_str).unwrap_or("php");
-        if program.is_empty() || program.len() > 64 || !program.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-            return Err(format!("\"program\" {program:?} is no name of a program"));
-        }
-        let command: Vec<String> = value.get("command").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-        if command.len() > 64 || command.iter().any(|word| word.len() > 4096 || word.contains('\0')) {
-            return Err("\"command\" is a list of at most 64 words".to_string());
-        }
+        let runtime = Runtime::from_json(&value)?;
         let rows = value.get("functions").and_then(Value::as_array).ok_or("the call needs \"functions\"")?;
         if rows.is_empty() || rows.len() > MOST_FUNCTIONS {
             return Err(format!("\"functions\" has {} entries, and a version has 1 to {MOST_FUNCTIONS}", rows.len()));
@@ -202,6 +290,9 @@ impl FunctionSet {
         let functions = rows.iter().map(Function::from_json).collect::<Result<Vec<_>, _>>()?;
         if functions.iter().enumerate().any(|(at, function)| functions[..at].iter().any(|before| before.name == function.name)) {
             return Err("two functions have the same name".to_string());
+        }
+        if let Some(function) = functions.iter().find(|function| !runtime.has(&function.code)) {
+            return Err(format!("{} is no function of the program of this version: PHP and a program of the site are never mixed", function.name));
         }
         let set = FunctionSet {
             site: site.to_string(),
@@ -212,9 +303,7 @@ impl FunctionSet {
                 Some(guest) if guest_ok(guest) => guest.to_string(),
                 Some(guest) => return Err(format!("\"guest\" {guest:?} is a folder of the sandbox, like /app")),
             },
-            runtime: runtime.to_string(),
-            program: program.to_string(),
-            command,
+            runtime,
             env: pairs(&value, "env", 128)?,
             secrets: pairs(&value, "secrets", 64)?,
             relay: match value.get("relay") {
@@ -229,18 +318,43 @@ impl FunctionSet {
             live: value.get("live").and_then(Value::as_bool).unwrap_or(false),
         };
         // A variable whose secret is not set is said now, and not at the first call of a visitor.
-        set.variables()?;
+        match &set.runtime {
+            Runtime::FromTools { .. } => {
+                if let Some(function) = set.functions.iter().find(|function| !function.env.is_empty()) {
+                    return Err(format!("{} has variables of its own, and the functions of PHP share the ones of the version", function.name));
+                }
+                set.variables()?;
+            }
+            Runtime::OfTheSite { .. } => {
+                if !set.env.is_empty() {
+                    return Err("the variables of a site's own program belong to its functions, each to one".to_string());
+                }
+                for function in &set.functions {
+                    set.variables_of(function)?;
+                }
+            }
+        }
         Ok(set)
     }
 
     /// The JSON of the call, as the proxy writes it.
     #[must_use]
     pub fn to_json(&self) -> String {
-        let map = |list: &[(String, String)]| -> Map<String, Value> { list.iter().map(|(name, value)| (name.clone(), json!(value))).collect() };
         let mut value = json!({
-            "site": self.site, "version": self.version, "tree": self.tree.display().to_string(), "guest": self.guest, "runtime": self.runtime, "program": self.program, "command": self.command,
-            "env": map(&self.env), "secrets": map(&self.secrets), "functions": self.functions.iter().map(Function::to_json).collect::<Vec<_>>(), "live": self.live,
+            "site": self.site, "version": self.version, "tree": self.tree.display().to_string(), "guest": self.guest,
+            "env": object(&self.env), "secrets": object(&self.secrets), "functions": self.functions.iter().map(Function::to_json).collect::<Vec<_>>(), "live": self.live,
         });
+        match &self.runtime {
+            Runtime::FromTools { sha256, program, command } => {
+                value["runtime"] = json!(sha256);
+                value["program"] = json!(program);
+                value["command"] = json!(command);
+            }
+            Runtime::OfTheSite { module, called } => {
+                value["module"] = json!(module);
+                value["called"] = json!(called);
+            }
+        }
         if let Some(relay) = &self.relay {
             value["relay"] = relay.to_json();
         }
@@ -264,20 +378,26 @@ impl FunctionSet {
         self.functions.iter().find(|function| function.name == name)
     }
 
-    /// The variables of the program, with the secrets filled in, and the way to the database under the names that software reads.
-    ///
-    /// # Errors
-    ///
-    /// A sentence for a variable whose secret is not set.
-    pub fn variables(&self) -> Result<Vec<(String, String)>, String> {
+    /// `env` with the name of the site and the secrets filled in.
+    fn filled(&self, env: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
         let mut found = Vec::new();
-        for (name, value) in &self.env {
+        for (name, value) in env {
             // The address of a server of the site has no meaning here: a sandbox has no port.
             if value.contains("${PORT}") {
                 continue;
             }
             found.push((name.clone(), expand(value, &self.site, None, &self.secrets)?));
         }
+        Ok(found)
+    }
+
+    /// The variables of the program, with the secrets filled in, and the way to the database under the names that software reads.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for a variable whose secret is not set.
+    pub fn variables(&self) -> Result<Vec<(String, String)>, String> {
+        let mut found = self.filled(&self.env)?;
         if let Some(relay) = &self.relay {
             let mut hidden = Vec::new();
             crate::engine::database_names(&mut found, &mut hidden, relay, DATABASE_PORT);
@@ -286,32 +406,60 @@ impl FunctionSet {
         Ok(found)
     }
 
-    /// The first frame of a sandbox: what the program loads before it knows its call.
+    /// The variables of one function of the site's own program, with the secrets filled in: the names that it wrote down, and no other. The ones of the
+    /// database get the values of the site's database.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for a variable whose secret is not set.
+    pub fn variables_of(&self, function: &Function) -> Result<Vec<(String, String)>, String> {
+        let mut found = self.filled(&function.env)?;
+        if let Some(relay) = self.relay.as_ref().filter(|_| function.uses_database()) {
+            let mut hidden = Vec::new();
+            crate::engine::database_names(&mut found, &mut hidden, relay, DATABASE_PORT);
+            found.append(&mut hidden);
+            found.retain(|(name, _)| function.env.iter().any(|(own, _)| own == name));
+        }
+        Ok(found)
+    }
+
+    /// The first frame of a sandbox: what the program loads before it knows its call. A program of the site gets no variable and no secret with it: which
+    /// ones it may see depends on the function, and that comes with the call ([`FunctionSet::variables_of`]).
     ///
     /// # Errors
     ///
     /// As [`FunctionSet::variables`].
     pub fn init(&self) -> Result<Vec<u8>, String> {
-        let mut env = Map::new();
-        for (name, value) in self.variables()? {
-            env.insert(name, json!(value));
+        match &self.runtime {
+            Runtime::FromTools { .. } => self.init_of_php(),
+            Runtime::OfTheSite { .. } => Ok(json!({ "site": self.site, "version": self.version, "functions": self.codes() }).to_string().into_bytes()),
         }
-        let mut secrets: Map<String, Value> = self.secrets.iter().map(|(name, value)| (name.clone(), json!(value))).collect();
-        if let Some(relay) = &self.relay {
-            secrets.insert(crate::engine::DB_PASSWORD_ENV.to_string(), json!(relay.password));
-        }
-        let functions: Map<String, Value> = self
-            .functions
+    }
+
+    /// The code of each function, by its name.
+    fn codes(&self) -> Map<String, Value> {
+        self.functions
             .iter()
             .map(|function| {
                 let code = match &function.code {
                     Code::Method { class, method } => json!({ "class": class, "method": method }),
-                    Code::Function(name) => json!({ "function": name }),
+                    Code::Function(name) | Code::Module(name) => json!({ "function": name }),
                 };
                 (function.name.clone(), code)
             })
-            .collect();
-        Ok(json!({ "site": self.site, "version": self.version, "env": env, "secrets": secrets, "functions": functions, "root": self.guest, "boot": BOOT_FILE }).to_string().into_bytes())
+            .collect()
+    }
+
+    fn init_of_php(&self) -> Result<Vec<u8>, String> {
+        let mut env = Map::new();
+        for (name, value) in self.variables()? {
+            env.insert(name, json!(value));
+        }
+        let mut secrets = object(&self.secrets);
+        if let Some(relay) = &self.relay {
+            secrets.insert(crate::engine::DB_PASSWORD_ENV.to_string(), json!(relay.password));
+        }
+        Ok(json!({ "site": self.site, "version": self.version, "env": env, "secrets": secrets, "functions": self.codes(), "root": self.guest, "boot": BOOT_FILE }).to_string().into_bytes())
     }
 
     /// The values that may be in no line of a log and in no answer.

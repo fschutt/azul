@@ -27,7 +27,7 @@ fn s9a_28_the_signing_input_is_the_rule_of_the_contract() {
     }
 }
 
-/// The three proof domains of azlin-regbase collide with no registered domain and no registered
+/// The proof domains of azlin-regbase, one per thing a device signs, collide with no registered domain and no registered
 /// domain is a prefix problem (the NUL ends it). They are not registered yet: S5b adds them as
 /// `Proposed` rows (CONFLICTS C-12); until then the gap is printed, and once they are registered
 /// they must be `Proposed` or `Plan` rows of the same words, never another structure's.

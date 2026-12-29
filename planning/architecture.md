@@ -854,7 +854,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
-  `space_rekey`, `log_append`, `log_read`, `retention_set`.
+  `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+  - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
+    `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
+  - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
+    be allowed to change the key of a space, and nothing else about it.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`,
   `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member`.
@@ -883,8 +887,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
 surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
-timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`), the client first reads
-whether the write landed.
+timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`, `device_remove`,
+`restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`,
+`link_update`, `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or
+its repeat would get a `conflict` that comes from the client's own write.
 
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:
@@ -3189,14 +3195,20 @@ where a column says otherwise; the R3 schema gate checks it.
   helpdesk).
 - `managed`: a boolean meaning the member is escrow-recoverable; the business default is true.
 - `state`: pending, invited, active, suspended or removed.
-- `sign_pub` (Ed25519[^ed25519]), `kx_pub` (X25519[^x25519]) and `pq_pub` (ML-KEM-768[^ml-kem]).
+- The member's public keys, always for two algorithms together: `sig_pub` (the signing key: Ed25519[^ed25519] and
+  ML-DSA-87[^ml-dsa]), `kem_pub` (the key that wraps are sealed to: P-384 and ML-KEM-1024[^ml-kem]) and `key_suite`
+  (which suite of `azul-crypto` the two belong to, suite 3 today; 5.5). A signature with only one of its two halves is
+  refused.
 - `quota_cap`, `log_seq`, `added_at` and `removed_at`.
 - For `kind = app`: `app_name`, `scopes`, `expires_at` and `attestation_policy`.
 
 **`reg_device`** has these columns:
 - `device_id`, `account_id` and `member_id`: ids.
-- `sign_pub`, `kx_pub` and `pq_pub`: the device's keys (software keys wrapped[^key-wrap] by a hardware P-256[^p-256]
-  key, 7.4).
+- `key_suite`, `kem_pub` and `sig_pub`: the device's public keys, as for a member (software keys wrapped[^key-wrap] by
+  a hardware P-256[^p-256] key, 7.4).
+- `hardware_key`: the public half of a second signing key that never leaves a security chip of the device, with its kind
+  (P-256 today) and the chip that holds it. Empty for a device that has none. A device that has one signs `hello` and
+  every refresh with it too, beside its suite 3 signature and never in place of it.
 - `state`: pending (in its hold), active or revoked.
 - `enrolled_by`: own device, quorum[^quorum] or recovery code.
 - `hold_until` (exact time): the enrollment hold (7.5).
@@ -3283,7 +3295,7 @@ s/<space>/p/<2 hex>/<32 hex>        packs (AZP2)
 
 ```mermaid
 flowchart TB
-  DEV["Device keys: Ed25519 + X25519, wrapped by a hardware P-256 key"]
+  DEV["Device keys: suite 3, classical and post-quantum together, wrapped by a hardware P-256 key"]
   REC["Recovery: code, 2-of-3 contacts, passkey PRF"]
   MEM["Member key: one per person per account"]
   ESC["Escrow key: managed members only, threshold"]
@@ -3307,12 +3319,13 @@ flowchart TB
   SHARE --> CHK
 ```
 
-- **Device keys** sign log entries and receive wraps[^key-wrap]. They are software X25519/Ed25519
-  keys[^x25519][^ed25519] wrapped by a **hardware P-256 binding key**[^p-256]. P-256 is the only curve the Secure
+- **Device keys** sign log entries and receive wraps[^key-wrap]. They are software keys of suite 3
+  (Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] to sign, P-384 and ML-KEM-1024[^ml-kem] to receive) wrapped by a **hardware
+  P-256 binding key**[^p-256]. P-256 is the only curve the Secure
   Enclave[^secure-enclave], TPMs[^tpm] and StrongBox[^strongbox] all hold. A copied keychain[^keychain] item opens
   nothing.
-- **Member key**: one X25519 + Ed25519 pair per person per account, wrapped to each of the person's devices. Adding a
-  device wraps one key, not every space. Different accounts use different member keys, so two accounts cannot be linked
+- **Member key**: one pair of suite 3 keys (signing and receiving) per person per account, wrapped to each of the
+  person's devices. Adding a device wraps one key, not every space. Different accounts use different member keys, so two accounts cannot be linked
   by a device key.
 - **Group key**, per epoch[^epoch]: wrapped to each member of the group. Spaces granted to a group wrap their key to the
   group key (removal cost: 5.6). An MLS-style tree (MLS stands for Messaging Layer Security[^mls]) can come later behind
@@ -3586,8 +3599,15 @@ There is no transport-inspection policy.
   `features` (team, sso, lock, audit, residency_choice, escrow, requests...), `period_until`, `state`, `regions_allowed`
   and `issued_at`. Consumer entitlements stay unlinkable to their payer. Business entitlements are linkable by design,
   because invoices name the company.
-- **Credential v2** (`azlin-credential-v2`) is signed by the metadata group's credential key. Its fields are:
+- **Credential v2** (`azlin-credential-v2`) is signed by the metadata group's credential key. Every signature of this
+  section is a set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] (suite 3, 5.5): a document with one of the two is
+  refused. Its fields are:
   - **`account`, `member`, `device`**: who the credential is for.
+  - **`holder`**: who may use it. For a device or an app it is the id (SHA-384) of the holder's public signing key.
+    `hello` brings that key and a signature over the connection, so a copied credential is worth nothing without the
+    private key. Only a credential for a link or a request says "whoever has it".
+  - **`hardware`**: the device's key in a security chip (5.3), when the device has one. The credential is then
+    refused without a signature of that key.
   - **`policy_epoch`**[^epoch]: a policy change invalidates older credentials.
   - **`scopes`**: scopes **only narrow**. They exist for links, requests, app principals[^principal] and continuous
     integration (CI). A device credential has none; nodes check grants in the registry.

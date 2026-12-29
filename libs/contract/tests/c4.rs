@@ -146,7 +146,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_name() {
-    assert_eq!(Verb::ALL.len(), 55);
+    assert_eq!(Verb::ALL.len(), 57);
     let mut per_range: Vec<(u8, u16)> = Vec::new();
     for v in Verb::ALL {
         assert_eq!(Verb::from_number(v.number()), Some(*v), "{}", v.name());
@@ -191,7 +191,7 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
         "the verbs are in the plan's order"
     );
     for n in [
-        0x0000u16, 0x000d, 0x010a, 0x020b, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
+        0x0000u16, 0x000d, 0x010a, 0x020d, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
         0xffff,
     ] {
         assert_eq!(Verb::from_number(n), None, "{n:#06x}");
@@ -1114,6 +1114,81 @@ fn the_domain_strings_are_distinct_versioned_and_the_plans_come_first() {
         .iter()
         .all(|d| d.source == DomainSource::Proposed));
     assert_eq!(first_proposed, 7, "2.5 lists seven");
+}
+
+/// Every `Domain::new("azlin-..")` in the text of a program, with comments left out.
+fn domains_in(text: &str) -> Vec<String> {
+    let code: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let code = code.join("\n");
+    code.split("Domain::new(")
+        .skip(1)
+        .filter_map(|behind| behind.trim_start().strip_prefix("\"azlin-"))
+        .filter_map(|name| name.split('"').next())
+        .map(|name| format!("azlin-{name}"))
+        .collect()
+}
+
+#[test]
+fn a_domain_in_the_text_of_a_program_is_found() {
+    let text = "// Domain::new(\"azlin-a-v1\")\nconst B: Domain = Domain::new(\n    \"azlin-b-v1\",\n);\nDomain::new(name)";
+    assert_eq!(domains_in(text), ["azlin-b-v1"]);
+}
+
+/// The sources below `folder`, without the tests and without what a build wrote.
+fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(folder)
+        .unwrap_or_else(|why| panic!("{} cannot be read: {why}", folder.display()));
+    for entry in entries {
+        let entry = entry.expect("an entry of a folder");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type().expect("the kind of an entry");
+        let is_test = name == "tests" || name.ends_with("tests.rs") || name.ends_with("_test.rs");
+        if is_test || name == "target" || name.starts_with('.') {
+            continue;
+        }
+        if kind.is_dir() {
+            sources(&entry.path(), found);
+        } else if name.ends_with(".rs") {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// Two structures with one domain would take each other's signatures. Whoever signs something new writes it into the list and sees the others.
+#[test]
+fn every_domain_that_a_program_signs_with_is_in_the_list() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for folder in ["libs", "iso/crates", "apps"] {
+        sources(&root.join(folder), &mut files);
+    }
+    let listed: BTreeSet<&str> = SIGNED_DOMAINS.iter().map(|d| d.domain).collect();
+    let (mut found, mut missing) = (BTreeSet::new(), Vec::new());
+    for file in files {
+        // A simulation of the storage, whose signatures never leave its own process.
+        if file.starts_with(root.join("libs/sim")) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|why| panic!("{} cannot be read: {why}", file.display()));
+        for domain in domains_in(&text) {
+            if !listed.contains(domain.as_str()) {
+                missing.push(format!("{domain} in {}", file.display()));
+            }
+            found.insert(domain);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "signed.rs does not have these: {missing:#?}"
+    );
+    assert!(
+        found.contains("azlin-hello-v1") && found.contains("azlin-team-log-v1"),
+        "the search went past the sources: it found {found:?}"
+    );
 }
 
 #[test]

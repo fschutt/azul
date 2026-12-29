@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use azul_storage::{
     meta::{keys::MANIFEST, RestoreSource},
     restore::RestoreNotice,
-    Drive, Precondition,
+    Drive, Precondition, ScopedDrive,
 };
 
 use super::{NotedDrive, OwnIndex};
@@ -22,7 +22,9 @@ fn copies(state: &std::path::Path) -> (OwnIndex, Arc<Mutex<Option<RestoreNotice>
 fn a_noted_drive_sends_every_condition_down_and_keeps_the_manifest_that_was_written() {
     let (dir, state) = (folder(), folder());
     let (own, _) = copies(state.path());
-    let drive = NotedDrive::new(Arc::new(ServiceFolder::new(dir.path())), own.clone());
+    // Each space has a folder of its own on the drive of the service. The names in it begin there: ".azlin/meta/manifest" is its index.
+    let of_the_space = ScopedDrive::new(ServiceFolder::new(dir.path()), "s/01/", true).unwrap();
+    let drive = NotedDrive::new(Arc::new(of_the_space), own.clone());
     drive.put_if(MANIFEST, b"1", &Precondition::Absent).unwrap();
     let first = Precondition::Matches(drive.head(MANIFEST).unwrap().etag.unwrap());
     assert!(drive.put_if(MANIFEST, b"x", &Precondition::Absent).is_err());
