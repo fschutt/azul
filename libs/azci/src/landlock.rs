@@ -287,6 +287,11 @@ pub fn owner_of_repo(repo: Option<&str>, owners: &[String]) -> JobOwner {
 /// earlier ones (`owner.key`, `owner-NAME-ID.key`). A folder that is not there has none. One that cannot be listed is an error: it can have keys.
 pub fn machine_keys_beside(node_key: &Path) -> std::io::Result<Vec<PathBuf>> {
     let Some(folder) = node_key.parent() else { return Ok(Vec::new()) };
+    machine_keys_in(folder)
+}
+
+/// [`machine_keys_beside`] for the folder itself.
+pub fn machine_keys_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(folder) {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
