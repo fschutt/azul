@@ -27,7 +27,7 @@ pub mod frame;
 mod ids;
 mod order;
 mod sealed;
-mod secret;
+pub mod secret;
 pub mod send;
 #[cfg(unix)]
 pub mod server;

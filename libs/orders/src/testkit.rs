@@ -20,7 +20,10 @@ pub fn keys() -> SigningKeys {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Toy {
     Name { name: String },
-    Password { password: SecretText },
+    Password {
+        #[serde(with = "crate::secret")]
+        password: SecretText,
+    },
     /// Changes a rule that can go back, and ends in this way.
     Rule { rule: String, way: Way },
     Package { sha384: Digest, bytes: u64 },
