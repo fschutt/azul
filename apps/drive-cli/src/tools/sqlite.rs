@@ -642,6 +642,8 @@ enum Token {
 struct Splitter {
     place: Place,
     part: Part,
+    /// The statement has the word `SELECT` or `FROM`, outside of quotes and comments.
+    asks: bool,
 }
 
 impl Splitter {
@@ -673,6 +675,7 @@ impl Splitter {
             (b"trigger", Token::Trigger),
             (b"end", Token::End),
         ];
+        self.asks |= matches!(word, b"select" | b"from");
         let token = known.iter().find(|(name, _)| word == *name).map_or(Token::Other, |(_, token)| *token);
         self.token(token);
     }
@@ -804,9 +807,11 @@ fn allowed(action: &AuthAction<'_>) -> Result<(), Refusal> {
     }
 }
 
-/// The statement that sqlite3 writes before the rows of the statistics, by the newer and the older name. To
-/// run it, SQLite itself reads the statistics with a `SELECT`: the only one there is in a restore.
-static STATISTICS: [&str; 2] = ["ANALYZE sqlite_schema;", "ANALYZE sqlite_master;"];
+/// The table of the counters (`AUTOINCREMENT`). SQLite makes it with the first table that counts, and lets
+/// nobody else make one of this name. sqlite3 writes these lines all the same: 3.55 the first, older
+/// ones the second also when no table counts any more.
+static COUNTERS: &str = "CREATE TABLE IF NOT EXISTS sqlite_sequence(name,seq);";
+static NO_COUNTERS: &str = "DELETE FROM sqlite_sequence;";
 
 /// A folder that a restore writes to, and how much stays free there.
 #[derive(Debug)]
@@ -836,8 +841,9 @@ impl Room {
 /// authorized" or "interrupted", so the reason is kept here.
 struct Watch {
     why: Option<Problem>,
-    /// [`STATISTICS`] runs.
-    selects: bool,
+    /// The statement has no `SELECT` in its text. SQLite asks for one all the same when it adds several
+    /// rows at once (`VALUES(1),(2)`), or reads the statistics (`ANALYZE`).
+    asks_nothing: bool,
     /// When the time of the restore is over. `None`: no statement runs.
     ends: Option<Instant>,
     time: Duration,
@@ -847,11 +853,12 @@ struct Watch {
 
 impl Watch {
     /// Whether the statement may do this.
-    fn allows(&mut self, action: &AuthAction<'_>) -> Authorization {
-        if self.selects && matches!(action, AuthAction::Select) {
+    fn allows(&mut self, asked: &AuthContext<'_>) -> Authorization {
+        // `accessor` is the trigger or the view that asks: its text is another one.
+        if self.asks_nothing && asked.accessor.is_none() && matches!(asked.action, AuthAction::Select) {
             return Authorization::Allow;
         }
-        match allowed(action) {
+        match allowed(&asked.action) {
             Ok(()) => Authorization::Allow,
             Err(why) => {
                 self.why.get_or_insert(Problem::Refused(why));
@@ -924,14 +931,14 @@ impl Restore {
         let folder = spelled(file).parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let watch = Shared(Arc::new(Mutex::new(Watch {
             why: None,
-            selects: false,
+            asks_nothing: false,
             ends: None,
             time: limits.time,
             rooms: [folder, std::env::temp_dir()].into_iter().filter_map(Room::of).collect(),
             looked: Instant::now(),
         })));
         let list = watch.clone();
-        db.authorizer(Some(move |asked: AuthContext<'_>| list.get().allows(&asked.action)))?;
+        db.authorizer(Some(move |asked: AuthContext<'_>| list.get().allows(&asked)))?;
         let clock = watch.clone();
         db.progress_handler(STEPS_AT_ONCE, Some(move || clock.get().is_over()))?;
         Ok(Restore {
@@ -979,7 +986,8 @@ impl Restore {
             self.statement.push(*byte);
             if self.splitter.step(*byte) {
                 let statement = std::mem::take(&mut self.statement);
-                self.run(&statement)?;
+                let asks = std::mem::take(&mut self.splitter.asks);
+                self.run(&statement, asks)?;
                 self.statement = statement;
                 self.statement.clear();
             } else if self.statement.len() >= STATEMENT_BYTES_MAX {
@@ -989,7 +997,7 @@ impl Restore {
         Ok(())
     }
 
-    fn run(&mut self, statement: &[u8]) -> Result<(), Problem> {
+    fn run(&mut self, statement: &[u8], asks: bool) -> Result<(), Problem> {
         let text = as_text(statement)?;
         let text = text.trim();
         command_of_the_shell(text)?;
@@ -1002,11 +1010,17 @@ impl Restore {
             let (name, sql) = row.ok_or(Problem::Refused(Refusal::SchemaRow))?;
             return self.add_virtual_table(&name, &sql);
         }
+        if text == COUNTERS || text == NO_COUNTERS {
+            self.in_the_schema(COUNTERS, &[])?;
+        }
+        if text == COUNTERS {
+            return Ok(());
+        }
         let started = Instant::now();
         {
             let mut watch = self.watch.get();
             watch.ends = started.checked_add(self.left);
-            watch.selects = STATISTICS.contains(&text);
+            watch.asks_nothing = !asks;
             // SQLite asks only after some steps, and a dump can have a million short statements.
             if watch.is_over() {
                 return Err(watch.why.take().unwrap_or(Problem::TooLong(watch.time)));
@@ -1015,7 +1029,7 @@ impl Restore {
         let ran = self.db.execute_batch(text);
         {
             let mut watch = self.watch.get();
-            watch.selects = false;
+            watch.asks_nothing = false;
             watch.ends = None;
         }
         self.left = self.left.saturating_sub(started.elapsed());
@@ -1039,15 +1053,18 @@ impl Restore {
     }
 
     /// The tables behind a virtual table come out of the dump, so it is not made again with
-    /// `CREATE VIRTUAL TABLE`, which makes them, too. Only its row goes into the schema. The schema is
-    /// open for this one statement, whose text is ours.
+    /// `CREATE VIRTUAL TABLE`, which makes them, too. Only its row goes into the schema.
     fn add_virtual_table(&mut self, name: &str, sql: &str) -> Result<(), Problem> {
+        let row = "INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql) VALUES('table', ?1, ?1, 0, ?2)";
+        self.in_the_schema(row, &[name, sql])
+    }
+
+    /// Runs one statement that SQLite allows only with an open schema. Its text is ours, and what came out of
+    /// the dump goes in through `values`.
+    fn in_the_schema(&mut self, statement: &'static str, values: &[&str]) -> Result<(), Problem> {
         self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)?;
         self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, true)?;
-        let added = self.db.execute(
-            "INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql) VALUES('table', ?1, ?1, 0, ?2)",
-            [name, sql],
-        );
+        let added = self.db.execute(statement, rusqlite::params_from_iter(values));
         self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)?;
         self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         added.map_err(|error| self.reason(error))?;

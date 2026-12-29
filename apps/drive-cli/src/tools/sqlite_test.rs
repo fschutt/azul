@@ -121,6 +121,44 @@ fn a_dump_of_the_sqlite3_program_goes_back_with_its_full_text_tables() {
     }
 }
 
+/// sqlite3 3.55 writes a table for its counters, `unistr` for text with control characters, and several rows
+/// in one `INSERT` after `.mode insert --multiinsert 200`.
+#[test]
+fn a_dump_of_a_newer_sqlite3_program_goes_back() {
+    let dir = TestDir::new("sqlite-newer");
+    let one = include_bytes!("../../testdata/sqlite3-3.55.sql").as_slice();
+    let several = include_bytes!("../../testdata/sqlite3-3.55-several-rows.sql").as_slice();
+    assert!(String::from_utf8_lossy(several).contains("VALUES(1,'one',0.1),"));
+    for (n, sql) in [one, several].into_iter().enumerate() {
+        let back = dir.join(&format!("{n}.db"));
+        restore(&back, sql, 4096).unwrap();
+        assert_eq!(check(&back, Depth::Full), Health::Whole);
+        assert_eq!(
+            in_sqlite_file(&back, "SELECT ifnull(note, 'none') FROM plain ORDER BY id"),
+            ["one", "two\nlines", "none", "it's; so", "tab\t\u{1b}[1m"]
+        );
+        assert_eq!(in_sqlite_file(&back, "SELECT v FROM plain ORDER BY id"), ["0.1", "inf", "-1.5", "1e300", "3.0"]);
+        assert_eq!(in_sqlite_file(&back, "SELECT \"a b\" || hex(x) FROM \"odd name\""), ["k00FF", "l000000"]);
+        assert_eq!(in_sqlite_file(&back, "SELECT a + b FROM gen"), ["3", "6", "9"]);
+        assert_eq!(in_sqlite_file(&back, "SELECT t FROM words WHERE words MATCH 'dog'"), ["a dog"]);
+        assert_eq!(in_sqlite_file(&back, "SELECT seq FROM sqlite_sequence"), ["5"]);
+        assert_eq!(in_sqlite_file(&back, "SELECT count(*) FROM sqlite_stat1"), ["8"]);
+    }
+}
+
+/// The last table that counts was removed before the backup: sqlite3 3.43 wrote the line that clears the
+/// counters all the same.
+#[test]
+fn a_dump_that_clears_counters_nobody_has_goes_back() {
+    let dir = TestDir::new("sqlite-counters");
+    let back = dir.join("back.db");
+    let sql = b"PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE t(a);\nDELETE FROM sqlite_sequence;\nCOMMIT;\n";
+    restore(&back, sql, 4096).unwrap();
+    assert_eq!(check(&back, Depth::Full), Health::Whole);
+    sqlite_file(&back, "CREATE TABLE c(id INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO c VALUES(7);");
+    assert_eq!(in_sqlite_file(&back, "SELECT seq FROM sqlite_sequence"), ["7"]);
+}
+
 #[test]
 fn text_that_is_no_utf8_comes_back_from_an_old_dump() {
     let dir = TestDir::new("sqlite-bytes");
@@ -210,6 +248,10 @@ fn a_dump_that_makes_rows_for_ever_does_not_begin() {
         format!("CREATE TABLE t(a); CREATE TABLE u(a);\nCREATE TRIGGER g AFTER INSERT ON u BEGIN INSERT INTO t {endless}; END;\nINSERT INTO u VALUES(1);"),
         "CREATE TABLE t(a);\nINSERT INTO t SELECT a.a FROM t a, t b, t c;".to_string(),
         "ANALYZE sqlite_schema; SELECT 1;".to_string(),
+        // Several rows in one VALUES are fine, and what hides among them is not.
+        "CREATE TABLE t(a); INSERT INTO t VALUES(1),(2); INSERT INTO t VALUES(3),((SELECT 1));".to_string(),
+        "CREATE TABLE t(a); UPDATE t SET a = x.a FROM t x, t y;".to_string(),
+        "CREATE TABLE t(a); CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO t VALUES(1),(2); END; INSERT INTO t VALUES(1);".to_string(),
     ] {
         assert_eq!(refused(&sql), Problem::Refused(Refusal::Question), "{sql}");
     }
