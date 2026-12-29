@@ -13,7 +13,7 @@ use azworkspace_core::{
         audit::Act as LogAct,
         model::{Entry, Kept, StepState},
         plan::{needs_successor, plan_change, plan_hours, plan_removal, successors, Plan},
-        Hand, Job, Phase, Place, Ref, RefKind, Step, Work,
+        Account, AccountUse, Ends, Hand, Job, Names, Phase, Place, Ref, RefKind, Sessions, Step, Stops, Work,
     },
     admin_model::Workspace,
     checks::Level,
@@ -59,9 +59,61 @@ fn item_words(item: &Ref) -> String {
         RefKind::Mailbox => item.id.clone(),
         RefKind::AdminPassword => t("azworkspace-access-item-admin"),
         RefKind::PreviewLinks => t("azworkspace-access-item-previews"),
+        RefKind::ServerAccount => t_args("azworkspace-access-ends-all", &[("name", Arg::from(item.id.clone()))]),
         _ if item.label.trim().is_empty() => item.id.clone(),
         _ => item.label.clone(),
     }
+}
+
+/// The line about ssh sessions on the sheet, for example "Ends 2 sessions".
+fn sessions_words(ws: &Ws, work: &Work) -> Option<String> {
+    let Work::Take { place: place @ Place::Shell { .. }, items, .. } = work else { return None };
+    let Some(Ok(seen)) = ws.access_ui.looks.get(place) else { return None };
+    Some(match &seen.sessions {
+        Sessions::Of(open) => {
+            let count = open.iter().filter(|key| items.iter().any(|i| i.kind == RefKind::SshKey && i.id == **key)).count();
+            t_args("azworkspace-access-ends-sessions", &[("count", Arg::from(count as u64))])
+        }
+        Sessions::NotKnown => t("azworkspace-access-ends-its-sessions"),
+    })
+}
+
+/// The account of that name in the last look at the server.
+fn account_at<'a>(ws: &'a Ws, place: &Place, name: &str) -> Option<&'a Account> {
+    ws.access_ui.looks.get(place)?.as_ref().ok()?.accounts.iter().find(|a| a.name == name)
+}
+
+/// The lines that name what stops with an account, for example "Websites that stop: example.org". A list that could not be read has a line too.
+fn stops_words(name: &str, stops: &Stops) -> Vec<String> {
+    let lists = [
+        (&stops.services, "azworkspace-access-stops-services", "azworkspace-access-stops-services-unread"),
+        (&stops.jobs, "azworkspace-access-stops-jobs", "azworkspace-access-stops-jobs-unread"),
+        (&stops.sites, "azworkspace-access-stops-sites", "azworkspace-access-stops-sites-unread"),
+    ];
+    let mut lines: Vec<String> = lists
+        .into_iter()
+        .filter_map(|(names, stop, unread)| match names {
+            Names::NotKnown => Some(t_args(unread, &[("name", Arg::from(name.to_string()))])),
+            Names::Of(names) if names.is_empty() => None,
+            Names::Of(names) => Some(t_args(stop, &[("names", Arg::from(names.join(", ")))])),
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(t_args("azworkspace-access-stops-none", &[("name", Arg::from(name.to_string()))]));
+    }
+    match &stops.root_jobs {
+        Names::Of(names) if !names.is_empty() => lines.push(t_args("azworkspace-access-stops-root-jobs", &[("names", Arg::from(names.join(", ")))])),
+        // the line about the jobs of the account says it already
+        Names::Of(_) | Names::NotKnown => {}
+    }
+    lines
+}
+
+/// What stops with the accounts that end in this step because only one person uses them. A shared account has a row of its own.
+fn accounts_words(ws: &Ws, work: &Work) -> Vec<String> {
+    let Work::Take { place, items, .. } = work else { return Vec::new() };
+    let ended = items.iter().filter(|i| i.kind == RefKind::ServerAccount).filter_map(|i| account_at(ws, place, &i.id));
+    ended.filter(|a| a.usage == AccountUse::OnePerson).flat_map(|a| stops_words(&a.name, &a.stops)).collect()
 }
 
 /// The words of a step: the place and what is there, or what a person has to do.
@@ -72,7 +124,7 @@ fn work_words(ws: &Ws, work: &Work) -> (String, String) {
         Work::Hours { place, hours } => (place_words(ws, place), t_args("azworkspace-access-hours", &[("count", Arg::from(u64::from(*hours)))])),
         Work::Hand(hand) => {
             let at = match hand {
-                Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } => place_words(ws, place),
+                Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::WroteBack { place, .. } => place_words(ws, place),
                 Hand::MailForwarding { server, .. } => place_words(ws, &Place::Mail { server: server.clone() }),
                 Hand::ServerWays { server, .. } | Hand::ServerPassword { server } | Hand::ServerPartial { server } => place_name(ws, &Place::Shell { server: server.clone() }),
                 _ => String::new(),
@@ -125,10 +177,11 @@ fn plan_rows(ws: &Ws, app: &RefAny, plan: &Plan) -> Vec<Dom> {
         let off = work.place().and_then(|p| plan.off.iter().find(|(o, _)| o == p));
         let (mark, below) = match off {
             Some((_, why)) => (dot(Level::Warn), vec![items, format!("{} {}", ws_look::say(why), t("azworkspace-access-plan-later"))]),
-            None => (dot(Level::Ok), vec![items]),
+            None => (dot(Level::Ok), std::iter::once(items).chain(sessions_words(ws, work)).chain(accounts_words(ws, work)).collect()),
         };
         rows.push(row(&format!("workspace-access-plan-{i}"), mark, &title, &below, Vec::new()));
     }
+    rows.extend(plan.shared.iter().enumerate().map(|(i, (place, account))| shared_row(ws, app, i, place, account)));
     let (keys, foreign): (Vec<_>, Vec<_>) = plan.foreign.iter().partition(|(place, _)| matches!(place, Place::DeployKeys { .. }));
     rows.extend(key_question(ws, app, &keys));
     if !foreign.is_empty() {
@@ -150,6 +203,23 @@ fn plan_rows(ws: &Ws, app: &RefAny, plan: &Plan) -> Vec<Dom> {
         rows.push(row(&format!("workspace-access-hand-{i}"), grey_dot(), &title, &[below], Vec::new()));
     }
     rows
+}
+
+/// The row of a shared account such as `deploy`, with two choices: "Sessions of the key only" (preselected) and "Ends all programs of deploy".
+fn shared_row(ws: &Ws, app: &RefAny, i: usize, place: &Place, account: &Ref) -> Dom {
+    let all = ws.access_ui.choice.everything.iter().any(|(at, one)| at == place && one.same(account));
+    let choose = |ends: Ends| go(AccessAct::EndsAt { place: place.clone(), account: account.clone(), ends });
+    let id = format!("workspace-access-shared-{i}");
+    let end = vec![
+        chip(app, &t("azworkspace-access-ends-only-sessions"), &format!("{id}-sessions"), choose(Ends::SessionsOfKey), !all),
+        chip(app, &item_words(account), &format!("{id}-all"), choose(Ends::EverythingOf(account.id.clone())), all),
+    ];
+    let mut below = vec![place_name(ws, place)];
+    if !all {
+        below.push(t_args("azworkspace-access-shared-started", &[("name", Arg::from(account.id.clone()))]));
+    }
+    below.extend(stops_words(&account.id, &account_at(ws, place, &account.id).map(|a| a.stops.clone()).unwrap_or_default()));
+    row(&id, dot(if all { Level::Warn } else { Level::Ok }), &t_args("azworkspace-access-shared", &[("name", Arg::from(account.id.clone()))]), &below, end)
 }
 
 /// "Replace these keys?" for the deploy keys that the person made: one answer for all, or one for each. Nothing is chosen beforehand.
@@ -302,7 +372,7 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
     let by_hand = matches!(step.work, Work::Hand(_));
     let ends = matches!(step.work, Work::Hand(Hand::FileLinks { .. }));
     let gone = matches!(step.work.place(), Some(Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server }) if ws.workspace.server(server).is_none());
-    let (mark, state, below) = match &step.state {
+    let (mark, state, mut below) = match &step.state {
         StepState::Done { proven: true, .. } => (dot(Level::Ok), tag(&t("azworkspace-access-state-done"), GREEN), vec![items]),
         StepState::Done { .. } => (dot(Level::Ok), tag(&t("azworkspace-access-state-said"), GREY), vec![items]),
         StepState::Running => (grey_dot(), tag(&t("azworkspace-access-state-running"), GREY), vec![items]),
@@ -311,6 +381,10 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
         _ if gone => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, t("azworkspace-access-server-gone")]),
         StepState::Open { why, .. } => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, ws_look::say(why)]),
     };
+    below.extend(step.kept_words().as_ref().map(ws_look::say));
+    if let (Work::Hand(Hand::WroteBack { accounts, .. }), false) = (&step.work, step.is_done()) {
+        below.extend(accounts.iter().filter(|a| a.everything().is_some()).flat_map(|a| stops_words(&a.name, &a.stops)));
+    }
     let mut end = vec![state];
     let back = matches!(step.work, Work::Hand(Hand::Back { .. }));
     // "Replace these keys?" of a place that answered later
@@ -321,6 +395,11 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
     }
     if (back || matches!(step.work, Work::Hand(Hand::Foreign { .. }))) && !step.is_done() {
         end.push(danger(app, "azworkspace-access-foreign-goes", &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
+    }
+    if let (Work::Hand(Hand::WroteBack { items, .. }), false) = (&step.work, step.is_done()) {
+        let every: Vec<String> = items.iter().filter(|i| i.kind == RefKind::ServerAccount).map(item_words).collect();
+        let label = if every.is_empty() { t("azworkspace-access-foreign-goes") } else { every.join(", ") };
+        end.push(ws_look::danger_text(app, &label, &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
     }
     // what no further try can prove a person may close: the log keeps why it was open
     let closable = matches!(step.state, StepState::Open { hand: true, .. });

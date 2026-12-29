@@ -122,6 +122,107 @@ pub enum RefKind {
     PageSender,
     /// A deploy key of a site. The id is the one on the list of the servers, the label its name and its last use.
     DeployKey,
+    /// All programs and services of an account on a server ([`Ends::EverythingOf`]). The id is the account name, for example `deploy`.
+    /// It is listed next to the ssh keys that are removed.
+    ServerAccount,
+}
+
+/// What is ended on a server when an ssh key is removed from the `authorized_keys` file of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ends {
+    /// The ssh sessions that were opened with this key. Services of the account and sessions of other keys keep running.
+    SessionsOfKey,
+    /// All programs and services of the named account.
+    EverythingOf(String),
+}
+
+impl Ends {
+    /// The [`Ends`] of an item: an ssh key ends its sessions, a server account ends everything. `None` for all other kinds, such as mailboxes.
+    #[must_use]
+    pub fn of(item: &Ref) -> Option<Ends> {
+        match item.kind {
+            RefKind::SshKey => Some(Ends::SessionsOfKey),
+            RefKind::ServerAccount => Some(Ends::EverythingOf(item.id.clone())),
+            RefKind::Mailbox
+            | RefKind::AppPassword
+            | RefKind::ApiKey
+            | RefKind::MailApp
+            | RefKind::MailGrant
+            | RefKind::AdminPassword
+            | RefKind::SiteMember
+            | RefKind::PreviewLinks
+            | RefKind::Machine
+            | RefKind::DriveMember
+            | RefKind::PageSender
+            | RefKind::DeployKey => None,
+        }
+    }
+}
+
+/// How an account on a server is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AccountUse {
+    /// Exactly one key can sign in, and all its programs belong to ssh sessions. Example: `clara`, used only by Clara.
+    OnePerson,
+    /// It has more than one key, or runs services, timers, cron jobs or other background programs. Example: `deploy`, which runs a website.
+    /// Also used when the server could not answer this question.
+    Shared,
+    /// Root, or the login that AzWorkspace itself uses. Ending its programs would cut our own connection, so that is never offered.
+    Ours,
+}
+
+/// Names that a server listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Names {
+    /// The list could not be read. The page says so.
+    #[default]
+    NotKnown,
+    Of(Vec<String>),
+}
+
+/// What stops when all programs of an account are ended ([`Ends::EverythingOf`]), by name. The page shows it before the click.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Stops {
+    /// Services, and the timers and sockets that start them: `site.service`, `site.timer`.
+    pub services: Names,
+    /// The crontab and the at jobs of the account: `/var/spool/cron/crontabs/deploy`.
+    pub jobs: Names,
+    /// Cron files of root that start programs as this account: `/etc/cron.d/site`. They stay, and a person has to change them.
+    pub root_jobs: Names,
+    /// Websites that azproxy serves from this account: `example.org`.
+    pub sites: Names,
+}
+
+/// An account on a server that has at least one key in its `authorized_keys` file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Account {
+    pub name: String,
+    pub usage: AccountUse,
+    /// The fingerprints of its keys.
+    pub keys: Vec<String>,
+    pub stops: Stops,
+}
+
+impl Account {
+    /// The item that ends all programs of this account. `None` for [`AccountUse::Ours`].
+    #[must_use]
+    pub fn everything(&self) -> Option<Ref> {
+        match self.usage {
+            AccountUse::OnePerson | AccountUse::Shared => Some(Ref::new(RefKind::ServerAccount, self.name.as_str(), "")),
+            AccountUse::Ours => None,
+        }
+    }
+}
+
+/// The ssh sessions that are open at a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Sessions {
+    /// The place is not a server, or its ssh log could not be used to match sessions to keys.
+    #[default]
+    NotKnown,
+    /// One entry per open session: the fingerprint of its key, `by-password` for a password, `-` when the log has no entry for it.
+    /// The session of AzWorkspace itself is left out.
+    Of(Vec<String>),
 }
 
 /// One thing that lets somebody in.
@@ -176,6 +277,9 @@ pub struct Seen {
     /// What else lets somebody in or sends something out, by name: a mailing list with an address of another
     /// domain, a hook, a program that hands out keys. A person has to look at these.
     pub outside: Vec<String>,
+    /// The accounts on a server that have at least one key.
+    pub accounts: Vec<Account>,
+    pub sessions: Sessions,
 }
 
 /// Something a person holds, when the place itself does not say whose it is.
@@ -257,6 +361,9 @@ pub enum Hand {
     /// Things that were taken away and are there again, where it is not sure that they should go: the person is
     /// here, or somebody else has a machine of that name now.
     Back { place: Place, items: Vec<Ref> },
+    /// A removed key was back in the file a few seconds later, because a program of the account restored it. `accounts` are the affected
+    /// accounts, with the names of what stops. `items` are the keys, plus one [`RefKind::ServerAccount`] for each account whose programs can be ended.
+    WroteBack { place: Place, items: Vec<Ref>, accounts: Vec<Account> },
     /// Only one login of a server could be read.
     ServerPartial { server: Id },
     /// The mailbox on a device that is lost.
@@ -291,6 +398,7 @@ impl Hand {
             Hand::Foreign { place: Place::DeployKeys { .. }, .. } => Words::new("azworkspace-access-keys-ask"),
             Hand::Foreign { items, .. } => Words::new("azworkspace-access-hand-foreign").arg("count", items.len()),
             Hand::Back { items, .. } => Words::new("azworkspace-access-hand-back").arg("count", items.len()),
+            Hand::WroteBack { accounts, .. } => Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
             Hand::ServerPartial { .. } => Words::new("azworkspace-access-hand-partial"),
             Hand::DeviceMail { address } => Words::new("azworkspace-access-hand-device-mail").arg("address", address),
             Hand::Devices { count, max } => Words::new("azworkspace-access-hand-devices").arg("count", count).arg("max", max),
@@ -328,7 +436,7 @@ impl Work {
     #[must_use]
     pub fn place(&self) -> Option<&Place> {
         match self {
-            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. }) => Some(place),
+            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::WroteBack { place, .. }) => Some(place),
             Work::Hand(_) => None,
         }
     }
@@ -370,12 +478,22 @@ pub struct Step {
     /// More was added while a worker had it: it runs once more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// Folders on the server with what was stopped, for example `/var/lib/azlin-ended/clara`. `back.sh` in the folder brings it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 impl Step {
     #[must_use]
     pub fn is_done(&self) -> bool {
         matches!(self.state, StepState::Done { .. })
+    }
+
+    /// Where the stopped jobs of an account are and the command that brings them back. `None` when the step moved no files.
+    #[must_use]
+    pub fn kept_words(&self) -> Option<Words> {
+        let commands: Vec<String> = self.kept.iter().map(|folder| format!("sudo sh {folder}/back.sh")).collect();
+        (!commands.is_empty()).then(|| Words::new("azworkspace-access-kept").arg("folders", self.kept.join(", ")).arg("commands", commands.join("; ")))
     }
 }
 

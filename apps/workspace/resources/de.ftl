@@ -5218,6 +5218,10 @@ azworkspace-access-mail-admin = Der Mailserver hat sein altes Administratorpassw
 azworkspace-access-shell-answer = Der Server hat seine Schlüssel nicht aufgelistet ({ $detail }).
 azworkspace-access-shell-keep = Der Schlüssel dieses Computers ist nicht auf dem Server. Es wurde nichts geändert.
 azworkspace-access-shell-own = Das ist der Schlüssel dieses Computers. Er bleibt.
+azworkspace-access-shell-ours = AzWorkspace nutzt dieses Konto selbst. Seine Programme lassen sich hier nicht beenden.
+azworkspace-access-shell-unread = Die Schlüssel dieser Konten ließen sich nicht lesen: { $names }
+azworkspace-access-shell-programs = Programme dieser Konten laufen noch: { $names }
+azworkspace-access-shell-switch = Auf dem Server fehlen setpriv und runuser. Es wurde nichts geändert.
 azworkspace-access-log-failed = Zugangsprotokoll nicht schreibbar: { $path }
 azworkspace-access-log-big = Zugangsprotokoll zu groß: { $path }
 
@@ -5331,9 +5335,32 @@ azworkspace-access-foreign-effect = Wer einen entfernten Zugang benutzt, muss si
 azworkspace-access-foreign-all-go = Alle entfernen
 azworkspace-access-foreign-all-stay = Alle behalten
 azworkspace-access-hand-ways = Prüfen Sie die anderen Anmeldewege auf diesem Server
+azworkspace-access-ends-sessions = { $count ->
+    [0] Keine offene Sitzung
+    [one] Beendet 1 Sitzung
+   *[other] Beendet { $count } Sitzungen
+}
+azworkspace-access-ends-its-sessions = Beendet die Sitzungen des Schlüssels
+azworkspace-access-ends-only-sessions = Nur Sitzungen des Schlüssels
+azworkspace-access-ends-all = Beendet alle Programme von { $name }
+azworkspace-access-shared = Auch andere nutzen { $name }
+azworkspace-access-shared-started = Ein Programm, das diese Person als { $name } gestartet hat, läuft vielleicht noch
+azworkspace-access-stops-services = Dienste, die enden: { $names }
+azworkspace-access-stops-services-unread = Die Dienste von { $name } ließen sich nicht lesen
+azworkspace-access-stops-jobs = Cron- und at-Aufträge, die enden: { $names }
+azworkspace-access-stops-jobs-unread = Die Cron- und at-Aufträge von { $name } ließen sich nicht lesen
+azworkspace-access-stops-sites = Websites, die enden: { $names }
+azworkspace-access-stops-sites-unread = Die Websites von { $name } ließen sich nicht lesen
+azworkspace-access-stops-root-jobs = Ändern Sie diese Cron-Dateien selbst: { $names }
+azworkspace-access-stops-none = { $name } hat keine Dienste, Aufträge oder Websites
+azworkspace-access-kept = Gestoppt, bis Sie es wieder starten. Dateien: { $folders }. Befehl: { $commands }
+azworkspace-access-open-remains = Läuft noch oder kann wieder starten: { $names }
+azworkspace-access-open-remains-unread = Es ließ sich nicht prüfen, was noch als { $names } läuft.
+azworkspace-access-hand-wrote-back = Der Schlüssel ist wieder da. Ein Programm schreibt ihn neu: { $names }
+azworkspace-access-open-sessions-unread = Die offenen Sitzungen des Servers ließen sich nicht lesen.
 azworkspace-access-open-sessions = { $count ->
-    [one] 1 offene Verbindung lässt sich nicht zuordnen. Sie wird erneut geprüft, bis sie beendet ist.
-   *[other] { $count } offene Verbindungen lassen sich nicht zuordnen. Sie werden erneut geprüft, bis sie beendet sind.
+    [one] Es ist nicht bekannt, wer diese Sitzung geöffnet hat: { $names }
+   *[other] Es ist nicht bekannt, wer diese { $count } Sitzungen geöffnet hat: { $names }
 }
 azworkspace-access-hand-foreign = { $count ->
     [one] 1 Schlüssel an einem anderen Postfach kann von dieser Person stammen:
