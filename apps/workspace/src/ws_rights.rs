@@ -165,8 +165,8 @@ fn port25(act: &Port25Act) -> Need {
 /// What a member of a shared workspace does with it. The space itself refuses more ([`crate::ws_team_work`]).
 fn team(act: &TeamAct) -> Need {
     match act {
-        // somebody who waits, or was taken out, looks too
-        TeamAct::Look => Need::Nothing,
+        // somebody who waits, or was taken out, looks too; and only somebody who was taken out joins again ([`crate::ws_team::is_out`])
+        TeamAct::Look | TeamAct::JoinAgain => Need::Nothing,
         TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::JoinNext | TeamAct::JoinBack | TeamAct::PickDrive(_) | TeamAct::Share | TeamAct::StartAnew => Need::Right(Action::ManageOwners, "azworkspace-team-owner-only"),
         // only an owner shares a workspace: the first invitation asks for that right once more ([`crate::ws_team::share`])
         TeamAct::AddPerson | TeamAct::InviteNext | TeamAct::InviteBack | TeamAct::InviteLater => people(),
