@@ -85,13 +85,13 @@ impl LocalSh {
             &bin.join("systemctl"),
             &format!(
                 "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
-                 is-enabled) if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
+                 is-enabled) if [ -e '{home}/no-enabled' ]; then exit 124; fi; if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
                  is-active) if [ -e '{home}/no-state' ]; then exit 1; fi; if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
-                 disable) grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
+                 disable) if [ -e '{home}/no-disable' ]; then exit 1; fi; grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
                  stop) shift; echo \"$@\" >> '{home}/stopped'; : > '{home}/active' ;;\nesac"
             ),
         );
-        program(&bin.join("loginctl"), &format!("if [ \"$1\" = disable-linger ]; then /bin/rm -f \"{home}/linger/$2\"; fi"));
+        program(&bin.join("loginctl"), &format!("if [ -e '{home}/no-disable' ]; then exit 1; fi; if [ \"$1\" = disable-linger ]; then /bin/rm -f \"{home}/linger/$2\"; fi"));
         // note() asks whether the folders above azlin-ended belong to root. In the test they belong to the user who runs it
         program(&bin.join("stat"), &format!("case \"$*\" in *'{home}/deploy'* | *'{home}/.ssh'* | *'{home}/root'*) exec /usr/bin/stat \"$@\" ;; *'%u %A'*) echo '0 drwxr-xr-x' ;; *) exec /usr/bin/stat \"$@\" ;; esac"));
         if let Meddles::WritesBack = self.meddles {
@@ -545,15 +545,32 @@ fn services_that_cannot_be_listed_keep_the_step_open() {
 #[test]
 #[cfg(unix)]
 fn a_service_without_an_answer_does_not_count_as_stopped() {
-    let mut bed = with_everything("shell-no-state");
-    put(&bed, "no-state", "");
-    let refused = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
-    assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-programs", true));
-    assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "the next try starts from the same state");
-    assert_eq!(bed.noted("enabled"), "site.timer\n", "and with the same services");
-    std::fs::remove_file(bed.dir.path().join("no-state")).unwrap();
-    bed.ssh.programs.clear();
-    assert_eq!(bed.access().take(&[key(CLARA), everything()]).unwrap().open, None);
+    // systemctl does not say whether the service runs, or not whether it starts with the server
+    for silent in ["no-state", "no-enabled"] {
+        let mut bed = with_everything("shell-no-state");
+        put(&bed, silent, "");
+        let refused = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
+        assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-programs", true), "{silent}");
+        assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "the next try starts from the same state");
+        assert_eq!(bed.noted("enabled"), "site.timer\n", "and with the same services");
+        std::fs::remove_file(bed.dir.path().join(silent)).unwrap();
+        bed.ssh.programs.clear();
+        assert_eq!(bed.access().take(&[key(CLARA), everything()]).unwrap().open, None);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_service_that_cannot_be_disabled_is_named() {
+    let bed = with_everything("shell-no-disable");
+    put(&bed, "no-disable", "");
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![key(CLARA)], vec![]), "the account does not count as ended");
+    let open = taken.open.unwrap();
+    assert_eq!(open.key, "azworkspace-access-open-remains");
+    for name in ["site.timer", "linger"] {
+        assert!(open.get("names").unwrap().contains(name), "{name}: {open:?}");
+    }
 }
 
 fn put(bed: &Bed, name: &str, text: &str) -> PathBuf {
