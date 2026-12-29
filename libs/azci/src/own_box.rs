@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{End, Env, Program as Starts, Ran, Run, Time, SYSTEM};
+
 use crate::{
     apt_index, fsio,
     own_box_program::{self, Maker},
@@ -47,6 +49,8 @@ const IMAGE_SECONDS: u64 = 2400;
 const HAS_WAIT: Duration = Duration::from_secs(10);
 /// How long a box may take to stand.
 const START_WAIT: Duration = Duration::from_secs(120);
+/// How long the trial of a box may take. It makes the namespaces and ends.
+const TRY_WAIT: Duration = Duration::from_secs(60);
 const MOST_BASE_BYTES: u64 = 256 << 20;
 /// Connections of one box to the door at a time.
 const MOST_WAYS: usize = 512;
@@ -496,12 +500,11 @@ pub fn possible(store: &Path) -> Result<(), NoBox> {
     }
     own_limits::slice().map_err(NoBox::Limits)?;
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut tried = Command::new(&own);
-    let said = tried.arg(TRY).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
-    if said.status.success() {
+    let ran = tried_by(&maker_here()?, TRY_WAIT)?;
+    if ran.went_well() {
         return Ok(());
     }
-    let why = last_lines(&String::from_utf8_lossy(&said.stderr));
+    let why = why_not(&ran);
     Err(match own_box_program::maker(&own, Path::new(own_box_program::PROGRAM))? {
         Maker::Itself | Maker::TheCopy => NoBox::Closed { why, program: own },
         Maker::ItselfBesideAnother => NoBox::OtherCopy { why, program: own },
@@ -524,8 +527,21 @@ pub fn try_here() -> Result<u8, String> {
     if maker == std::env::current_exe().map_err(|e| e.to_string())? {
         return own_jail::try_it();
     }
-    let said = Command::new(&maker).arg(TRY).stdin(Stdio::null()).status().map_err(|e| fsio::io_error(&maker, &e))?;
-    Ok(said.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+    let ran = tried_by(&maker, TRY_WAIT)?;
+    if ran.went_well() { Ok(0) } else { Err(why_not(&ran)) }
+}
+
+/// Lets the azci at `program` try whether it can make a box. One that hangs is ended after `time`.
+fn tried_by(program: &Path, time: Duration) -> Result<Ran, String> {
+    Run::new(Starts::file(program), [TRY], Env::ours(&[SYSTEM]), Time::AtMost(time)).run().map_err(|why| why.to_string())
+}
+
+/// Why a trial made no box: its own words, or how it ended when it did not come to them.
+fn why_not(ran: &Ran) -> String {
+    match ran.end {
+        End::Code(_) => last_lines(&ran.err.text()),
+        End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => format!("the trial of a box {}", ran.end),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
