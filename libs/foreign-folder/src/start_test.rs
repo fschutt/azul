@@ -79,7 +79,7 @@ fn a_typed_command_starts_no_program_that_the_folder_names() {
     // the checkout has it in the index, and no `.gitmodules` says so
     let around = open(&bed.path().join("around"));
     fs::remove_file(bed.path().join("around/.gitmodules")).unwrap();
-    assert_eq!(before_words(&bed, &around, Words::Typed("status")), Err(NoStart::Submodule("part".to_string())));
+    assert_eq!(before_words(&bed, &around, Words::Typed("status")), Err(NoStart::Inside(around.place.top.clone().unwrap().join("part"))));
 
     let top = bed.repository("alias", &[("a", "")]);
     let (program, marker) = bed.program("alias", "");
@@ -87,14 +87,45 @@ fn a_typed_command_starts_no_program_that_the_folder_names() {
     bed.git(&top, &["st"]);
     assert!(fs::remove_file(&marker).is_ok(), "git starts the program of the alias");
     let typed = |command: &str| before_words(&bed, &open(&top), Words::Typed(command)).map(|_| ());
-    assert!(matches!(typed("st"), Err(NoStart::Names { setting, .. }) if setting == "alias.st"));
-    assert_eq!(typed("status"), Ok(()));
-    for word in ["--git-dir=part/.git", "-C", "submodule"] {
-        assert_eq!(typed(word), Err(NoStart::Command(word.to_string())));
+    // git takes `ts` for `st` when the person has set help.autocorrect
+    for word in ["st", "ts", "status"] {
+        assert!(matches!(typed(word), Err(NoStart::Names { setting, .. }) if setting == "alias.st"), "{word}");
     }
     // the same alias of the person is hers
     write(&bed.path(), "home/.gitconfig", &format!("[alias]\n\tst = !{}\n", program.display()));
     assert_eq!(typed("st"), Ok(()));
+    for word in ["--git-dir=part/.git", "-C", "submodule"] {
+        assert_eq!(typed(word), Err(NoStart::Command(word.to_string())));
+    }
+}
+
+/// The index of `main` has no submodule. `git switch other` lists the changes at the end, and there `part` is one.
+#[cfg(unix)]
+#[test]
+fn a_typed_switch_starts_no_program_of_a_submodule_that_only_the_other_branch_has() {
+    let bed = Bed::new();
+    let top = bed.repository("shop", &[("a", "")]);
+    bed.git(&top, &["checkout", "-q", "-b", "other"]);
+    let part = bed.repository("shop/part", &[("a.txt", "one\n"), (".gitattributes", "* filter=x\n")]);
+    bed.git(&top, &["-c", "advice.addEmbeddedRepo=false", "add", "-A"]);
+    bed.git(&top, &["commit", "-q", "-m", "part"]);
+    bed.git(&top, &["switch", "-q", "main"]);
+    assert!(part.join(".git").is_dir() && bed.git(&top, &["ls-files", "part"]).is_empty(), "the folder stays, and the index does not have it");
+    let (program, marker) = bed.program("part", "cat");
+    bed.git(&part, &["config", "filter.x.clean", program.to_str().unwrap()]);
+
+    hostile::touch(&part.join("a.txt"));
+    bed.git(&top, &["switch", "other"]);
+    assert!(fs::remove_file(&marker).is_ok(), "git itself starts the program");
+    bed.git(&top, &["switch", "-q", "main"]);
+
+    let typed = |command: &str| before_words(&bed, &open(&top), Words::Typed(command)).map(|_| ());
+    assert!(matches!(typed("switch"), Err(NoStart::Inside(at)) if at.ends_with("shop/part")));
+    fs::remove_dir_all(&part).unwrap();
+    assert_eq!(typed("switch"), Ok(()));
+    // `git fetch --recurse-submodules` goes there without a checkout
+    fs::create_dir(top.join(".git/modules")).unwrap();
+    assert!(matches!(typed("fetch"), Err(NoStart::Inside(at)) if at.ends_with(".git/modules")));
 }
 
 #[cfg(unix)]

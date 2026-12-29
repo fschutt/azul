@@ -50,7 +50,7 @@ impl NoGit {
         match self {
             NoGit::Synced(_) => Text::key("azdrive-git-none-synced"),
             NoGit::AnotherFolder => Text::key("azdrive-git-none-another-folder"),
-            NoGit::Repository(NoStart::Submodule(_)) => Text::key("azdrive-git-none-submodules"),
+            NoGit::Repository(NoStart::Inside(_)) => Text::key("azdrive-git-none-inside"),
             NoGit::Repository(why) => Phrase::new("azdrive-git-none-settings").arg("why", why.to_string()).into(),
         }
     }
