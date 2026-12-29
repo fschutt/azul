@@ -8,7 +8,7 @@ set -uo pipefail
 unset GH_TOKEN GITHUB_TOKEN
 T="$PWD/azci-out/worker"
 mkdir -p "$T/wasmer" "$T/proj" "$T/home"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"

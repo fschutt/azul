@@ -11,7 +11,7 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 BUGS="$HERE/../wasmer-bugs"
 T="${RUNNER_TEMP:-$HOME}/azci-exitthreads"
 mkdir -p "$T"/{dl,home,tmp,w}
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}')"
 gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/baseline" >/dev/null 2>&1
 BASE="$(find "$T/baseline" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$BASE"

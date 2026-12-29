@@ -22,32 +22,14 @@ with_timeout() { # <seconds> <command...>: no `timeout` on macOS
   return $rc
 }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 
 echo "runner: $(uname -sm), $(nproc 2>/dev/null || sysctl -n hw.ncpu) cpus, $( (free -m 2>/dev/null | sed -n 2p) || sysctl -n hw.memsize)"
 df -h "$T" | tail -n 1
 
 echo "=================== Node 24"
-get "$T/dl/index.json" https://nodejs.org/dist/index.json
-V="$(python3 -I - "$T/dl/index.json" <<'PY'
-import json, sys
-for e in json.load(open(sys.argv[1])):
-    if e["version"].startswith("v24."):
-        print(e["version"]); break
-PY
-)"
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) P=linux-x64; X=tar.xz;;
-  Linux-aarch64) P=linux-arm64; X=tar.xz;;
-  Darwin-arm64) P=darwin-arm64; X=tar.gz;;
-  Darwin-x86_64) P=darwin-x64; X=tar.gz;;
-  *) echo "no Node for this platform"; exit 1;;
-esac
-F="node-$V-$P.$X"
-get "$T/dl/$F" "https://nodejs.org/dist/$V/$F"
-get "$T/dl/SHASUMS256.txt" "https://nodejs.org/dist/$V/SHASUMS256.txt"
-want="$(grep " $F\$" "$T/dl/SHASUMS256.txt" | cut -d' ' -f1)"
-[ -n "$want" ] && [ "$(sha "$T/dl/$F")" = "$want" ] && echo "node $V: sha256 ok ($want)" || { echo "node checksum FAIL"; exit 1; }
+F="$(basename "$(azci_pin node24 url)")" || exit 1 # tools.json has it for Linux on both processors
+fetch_pin node24 "$T/dl/$F" || { echo "Node did not come"; exit 1; }
 tar -xf "$T/dl/$F" -C "$T/node" --strip-components=1
 NODE="$T/node/bin/node"
 "$NODE" --version

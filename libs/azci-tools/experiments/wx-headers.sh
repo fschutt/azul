@@ -6,14 +6,13 @@
 set -uo pipefail
 S="${RUNNER_TEMP:-$HOME}/azci-wxh"
 mkdir -p "$S/dl" "$S/bin" "$S/w"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
-export GITHUB_TOKEN="${GH_TOKEN:-}"
+unset GH_TOKEN GITHUB_TOKEN # not for foreign code
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 get "$S/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $S/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$S/wasixcc.tar.gz" -C "$S/dl"
 "$(find "$S/dl" -type f -name wasixccenv | head -n 1)" install-executables "$S/bin" >/dev/null
-"$S/bin/wasixccenv" download-all > "$S/setup.log" 2>&1 || echo "download-all failed"
-unset GITHUB_TOKEN GH_TOKEN
+azci_pin_wasixcc "$S/wasixcc-toolchain" > "$S/setup.log" 2>&1 || echo "the toolchain of wasixcc did not come"
 SR="$HOME/.wasixcc/sysroot"
 ls "$SR"
 A="$SR/sysroot-exnref-eh/include"; B="$SR/sysroot-exnref-ehpic/include"

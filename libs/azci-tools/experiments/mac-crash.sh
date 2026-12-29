@@ -6,14 +6,14 @@ set -uo pipefail
 unset GH_TOKEN GITHUB_TOKEN
 T="$PWD/azci-out/maccrash"
 mkdir -p "$T/dl" "$T/7.6.0" "$T/7.5.0" "$T/rust" "$T/work" "$T/tmp" "$T/higan"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 for pair in 7.6.0:d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a 7.5.0:fd6526fdce3f8c68a8c3139e9b0e438991d04bafda3d0f091bf98c1600ea0401; do
   v="${pair%%:*}"
   get "$T/dl/$v.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v$v/wasmer-darwin-arm64.tar.gz"
   echo "${pair#*:}  $T/dl/$v.tar.gz" | shasum -a 256 -c - || exit 1
   tar -xzf "$T/dl/$v.tar.gz" -C "$T/$v"
 done
-(cd "$T/rust" && npm pack "@ai-ecoverse/wasi-rustc@1.98.1-10" --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz) || exit 1
+(cd "$T/rust" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz) || exit 1
 R="$T/rust/package"
 "$T/7.6.0/bin/wasmer" run --help | grep -iE 'cranelift|llvm|singlepass|v8|opt|verif|debug|stack|profil' | cut -c1-150
 

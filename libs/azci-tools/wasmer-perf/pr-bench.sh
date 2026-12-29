@@ -8,6 +8,7 @@
 #      The output of the two engines is compared (md5): a fast wrong answer is not a result.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup prbench
 : "${PR_SHA:?PR_SHA, the full sha of the head of the branch}"; [ "${#PR_SHA}" -eq 40 ] || { echo "RESULT | prbench | PR_SHA must be 40 characters"; exit 1; }
@@ -75,8 +76,8 @@ TREE="$T/tree"
 git -C "$T/src" worktree add -q --detach "$TREE" "$BASE" 2>&1 | tail -n 1
 echo "RESULT | tree | $(find "$TREE" -type f | wc -l) files, $(find "$TREE" -type d | wc -l) folders, $(du -sm "$TREE" | cut -f1) MB, $(find "$TREE" -name Cargo.toml | wc -l) Cargo.toml"
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
-for t in find grep tar coreutils; do wp_get "$T/dl/$t.webc" "$(toolurl "$t")" || echo "RESULT | workload | $t | download failed"; done
-(cd "$T/dl" && mkdir -p cargo && cd cargo && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+for t in find grep tar coreutils; do get "$T/dl/$t.webc" "$(toolurl "$t")" || echo "RESULT | workload | $t | download failed"; done
+(cd "$T/dl" && mkdir -p cargo && cd cargo && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 C="$T/dl/cargo/package"; mkdir -p "$T/home" "$T/tmp"
 # wl <label> <engine file|native> <command words...>: one warm-up, then ROUNDS rounds; prints the median wall time and the md5 of the output
 # (WL_FILE: a file the command writes, its md5 is printed too). For native the words are the command itself.

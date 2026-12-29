@@ -6,8 +6,8 @@ set -uo pipefail
 REPO="$PWD"
 T="$REPO/azci-out/wasmer-tests"
 mkdir -p "$T/wasixcc/dl" "$T/wasixcc/bin"
-export GITHUB_TOKEN="${GH_TOKEN:-}" # wasixccenv and cargo-wasix ask the GitHub API
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+unset GH_TOKEN GITHUB_TOKEN # not for foreign code
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 
 # wasixcc as .github/workflows/test.yaml sets it up.
 get "$T/wasixcc.tar.gz" https://github.com/wasix-org/wasixcc/releases/download/v0.4.3/wasixcc-x86_64-unknown-linux-gnu.tar.gz
@@ -15,11 +15,11 @@ echo "3c55abbe0490d0a4736dfe0caaf0763597ae3e50e587c447bf6397b841a0b096  $T/wasix
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/wasixcc/dl"
 "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null
 export PATH="$T/wasixcc/bin:$PATH"
-wasixccenv download-all >"$T/setup.log" 2>&1 || { echo "wasixccenv download-all failed"; tail -n 5 "$T/setup.log"; }
+azci_pin_wasixcc "$T/wasixcc-toolchain" >"$T/setup.log" 2>&1 || { echo "the toolchain of wasixcc did not come"; tail -n 5 "$T/setup.log"; }
 wasixccenv download-sysroot v2026-10-02.1 >>"$T/setup.log" 2>&1 || echo "no sysroot v2026-10-02.1"
 WASIXCC_SYSROOT_PREFIX=~/.wasixcc/sysroot-v2026-05-12.1 wasixccenv download-sysroot v2026-05-12.1 >>"$T/setup.log" 2>&1 || echo "no old sysroot"
 command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version 0.1.34 --locked >>"$T/setup.log" 2>&1 || echo "no cargo-wasix"
-cargo wasix download-toolchain v2026-09-18.1+rust-1.97 >>"$T/setup.log" 2>&1 || echo "no WASIX Rust toolchain"
+get_wasix_rust "$T/wasix-rust" >>"$T/setup.log" 2>&1 || echo "no WASIX Rust toolchain"
 
 git clone -q --filter=blob:none https://github.com/fschutt/wasmer "$T/src" || exit 1
 cd "$T/src" || exit 1

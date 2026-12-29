@@ -19,6 +19,7 @@
 # PHASES="B-rust" runs only the named phases (names as above and: builds rss fixture harness); the default is all of them.
 # Nothing is kept or uploaded. The log is capped: every command shows its last lines only.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 want() { case " ${PHASES:-all} " in *" all "*|*" $1 "*) return 0;; esac; return 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUGS="$HERE/../wasmer-bugs"
@@ -36,22 +37,21 @@ echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}
 
 echo "=================== wasixcc (the pin of tools.json) and its sysroots"
 pin() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); [d := d[k] for k in sys.argv[2].split(".")]; print(d)' "$BUGS/../tools.json" "$1"; }
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -A azci-ingest -o "$T/dl/wasixcc.tar.gz" "$(pin wasixcc.linux_amd64_url)"
-echo "$(pin wasixcc.linux_amd64_sha256)  $T/dl/wasixcc.tar.gz" | sha256sum -c -
+get "$T/dl/wasixcc.tar.gz" "$(pin wasixcc.linux_amd64_url)"
 mkdir -p "$T/dl/wasixcc" "$T/wasixcc-bin"
 tar -xzf "$T/dl/wasixcc.tar.gz" -C "$T/dl/wasixcc"
 "$(find "$T/dl/wasixcc" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc-bin" 2>&1 | tail -n 2
 export PATH="$T/wasixcc-bin:$PATH"
-# wasixccenv asks the GitHub API for its releases; it reads GITHUB_TOKEN (the first run with GH_TOKEN only hit the rate limit)
-wxenv() { GITHUB_TOKEN="$KEEP_TOKEN" GH_TOKEN="$KEEP_TOKEN" wasixccenv "$@" 2>&1 | grep -a -v -E '^\s+[0-9]+: |^\s+at ' | cut -c1-200 | tail -n 6; }
-wxenv download-all
-wxenv download-sysroot v2026-05-12.1 # the harness of the wasm tests asks for this one (its error text gives the same command with the prefix below)
-GITHUB_TOKEN="$KEEP_TOKEN" WASIXCC_SYSROOT_PREFIX="$HOME/.wasixcc/sysroot-v2026-05-12.1" wasixccenv download-sysroot v2026-05-12.1 2>&1 | tail -n 3 | cut -c1-200
+azci_pin_wasixcc "$T/wasixcc-toolchain"
+# the harness of the wasm tests asks for these older sysroots, in this folder
+for name in sysroot sysroot-eh sysroot-ehpic sysroot-exnref-eh sysroot-exnref-ehpic; do
+  mkdir -p "$HOME/.wasixcc/sysroot-v2026-05-12.1/$name"
+  get "$T/dl/old-$name.tar.gz" "https://github.com/wasix-org/wasix-libc/releases/download/v2026-05-12.1/$name.tar.gz" \
+    && tar -xzf "$T/dl/old-$name.tar.gz" -C "$HOME/.wasixcc/sysroot-v2026-05-12.1/$name" --strip-components=2
+done
 wasixcc --version 2>&1 | head -n 1
-echo "~/.wasixcc: $(ls "$HOME/.wasixcc" 2>/dev/null | tr '\n' ' ')"
-echo "~/.wasixcc/sysroot: $(ls "$HOME/.wasixcc/sysroot" 2>/dev/null | tr '\n' ' ')"
 # the harness runs clang-21 from the PATH; the clang of wasixcc is that program under another name
-CLANG="$(find "$HOME/.wasixcc" -type f \( -name clang-21 -o -name clang \) 2>/dev/null | head -n 1)"
+CLANG="$(find "$WASIXCC_LLVM_LOCATION" -type f \( -name clang-21 -o -name clang \) 2>/dev/null | head -n 1)"
 echo "clang of wasixcc: ${CLANG:-none}"
 [ -n "$CLANG" ] && ln -sf "$CLANG" "$T/llvm-bin/clang-21" && "$T/llvm-bin/clang-21" --version 2>&1 | head -n 1
 unset GH_TOKEN GITHUB_TOKEN
@@ -152,7 +152,7 @@ mv lib/wasix/tests/exit_atomics.rs "$T/trash/exit_atomics-B.rs"
 fi
 if want builds || want rss || want fixture; then
 echo "=================== builds: the first version, the fixed branch, and the stock release"
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$T/dl/wasmer.tar.gz" "$(pin wasmer.linux_amd64_url)"
+get "$T/dl/wasmer.tar.gz" "$(pin wasmer.linux_amd64_url)"
 mkdir -p "$T/dl/wasmer-stock" && tar -xzf "$T/dl/wasmer.tar.gz" -C "$T/dl/wasmer-stock" && cp "$T/dl/wasmer-stock/bin/wasmer" "$T/bin/wasmer-stock"
 at "$FIRST" && build_cli first
 at "$FIXED" && build_cli fixed

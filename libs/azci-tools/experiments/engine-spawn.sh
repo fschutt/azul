@@ -13,7 +13,7 @@ T="${RUNNER_TEMP:-$HOME}/azci-spawn"
 OUT="$PWD/azci-out/engine"
 mkdir -p "$T"/{dl,home,tmp,log,w,sets} "$OUT"
 ARCH="$(uname -m)"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 export WASMER_DIR="$T/home"
 echo "runner: $ARCH, $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}')"
 
@@ -32,8 +32,8 @@ unset GH_TOKEN GITHUB_TOKEN
 
 rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-wasip1 >/dev/null 2>&1
 NCARGO=(env RUSTUP_TOOLCHAIN=1.98.1 cargo)
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 ls -la "$R/bin/rustc.wasm" "$C/bin/cargo.wasm" | awk '{print "  " $NF " " $5}'
 ls "$R/lib/rustlib" 2>/dev/null | tr '\n' ' '; echo

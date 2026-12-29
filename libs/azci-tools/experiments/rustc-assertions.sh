@@ -8,7 +8,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T="${RUNNER_TEMP:-$HOME}/azci-assert"
 mkdir -p "$T"/{dl,home,tmp}
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 export WASMER_DIR="$T/home"
 if [ -n "${WASMER_RUN:-}" ] && gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/patched" >/dev/null 2>&1; then
   W="$(find "$T/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$W"
@@ -20,9 +20,9 @@ fi
 "$W" --version
 rustup toolchain install 1.98.1 --profile minimal --no-self-update >/dev/null 2>&1
 unset GH_TOKEN GITHUB_TOKEN # not for foreign code
-(cd "$T/dl" && mkdir -p rust names && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust names && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"
-(cd "$T/dl/names" && { npm pack @ai-ecoverse/wasi-rustc-names@1.98.1-10 --ignore-scripts 2>&1 || npm pack @ai-ecoverse/wasi-rustc-names --ignore-scripts 2>&1; } | tail -n 3 && tar -xzf ./*.tgz 2>/dev/null; find . -type f | head -n 5)
+(cd "$T/dl/names" && get_npm @ai-ecoverse/wasi-rustc-names@1.98.1-10 && tar -xzf ./*.tgz 2>/dev/null; find . -type f | head -n 5)
 NM="$(find "$T/dl/names" -name 'rustc.wasm.names' -type f | head -n 1)"
 SYS="$(rustup run 1.98.1 rustc --print sysroot)"
 LL="$(ls -S "$SYS"/lib/libLLVM*.so* 2>/dev/null | head -n 1)"; DR="$(ls "$SYS"/lib/librustc_driver-*.so 2>/dev/null | head -n 1)"

@@ -4,16 +4,16 @@
 # test, then the call. For a Linux x86_64 runner:
 #   scripts/remote.sh run <branch> ubuntu-24.04 'bash libs/azci-tools/experiments/hang-repro.sh'
 set -uo pipefail
+unset GH_TOKEN GITHUB_TOKEN # not for foreign code
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 REPO="$PWD"
 T="$REPO/azci-out/hang"
 mkdir -p "$T/wasmer" "$T/tmp" "$T/probe/src"
-export GITHUB_TOKEN="${GH_TOKEN:-}"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
+get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 cargo install cargo-wasix --version 0.1.34 --locked >/dev/null 2>&1
-cargo wasix download-toolchain "v2026-09-18.1+rust-1.97" >/dev/null 2>&1
-unset GITHUB_TOKEN GH_TOKEN
+get_wasix_rust "$T/wasix-rust" >/dev/null 2>&1
 sudo mkdir -p /work && sudo chown "$(id -u)" /work
 
 cat >"$T/probe/Cargo.toml" <<'EOF'

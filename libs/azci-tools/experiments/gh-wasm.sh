@@ -6,7 +6,7 @@ set -uo pipefail
 unset GH_TOKEN GITHUB_TOKEN # the run's own token must not reach gh: the call below uses a dummy
 T="$PWD/azci-out/gh"
 mkdir -p "$T/wasmer" "$T/wasmtime" "$T/net" "$T/fork" "$T/home"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer"

@@ -10,6 +10,7 @@
 #   lang   the same fixed script native and in WASM: python, php, ruby, lua 5.1, quickjs; go build of a small program
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup part3
 wp_tools_branch || exit 1
@@ -23,7 +24,7 @@ S="$T/work"; mkdir -p "$S" "$OUTD/part3"
 late() { [ $((SECONDS - START)) -gt $((BUDGET_MIN * 60)) ]; }
 has() { case " $SECTIONS " in *" $1 "*) return 0;; esac; return 1; }
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
-fetch_tool() { [ -s "$T/dl/$1.webc" ] || wp_get "$T/dl/$1.webc" "$(toolurl "$1")"; }
+fetch_tool() { [ -s "$T/dl/$1.webc" ] || get "$T/dl/$1.webc" "$(toolurl "$1")"; }
 # timeit <rounds> <command...>: the wall seconds of each round, then the median
 timeit() {
   local n="$1" i a b ts=""; shift
@@ -68,7 +69,7 @@ if has build && ! late; then
     late && { echo "RESULT | build | $name | skipped (budget)"; return; }
     local d="$B/$name" a b
     mkdir -p "$d"
-    wp_get "$B/$name.src" "$url" || { echo "RESULT | build | $name | FAIL | download of $url"; return; }
+    get "$B/$name.src" "$url" || { echo "RESULT | build | $name | FAIL | download of $url"; return; }
     echo "RESULT | build | $name | source sha256 $(sha256sum "$B/$name.src" | cut -d' ' -f1) | $url"
     tar -xf "$B/$name.src" -C "$d" --strip-components=1 || { echo "RESULT | build | $name | FAIL | unpack"; return; }
     a=$SECONDS

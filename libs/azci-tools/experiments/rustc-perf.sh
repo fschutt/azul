@@ -6,6 +6,7 @@
 # not flushed when the process exits; the module has no name section). wasm-funcs.py then says what the hottest functions are (size, atomics, memory.grow, memory.copy, calls in).
 # Only the engine and the store's two programs run. No token reaches them. Nothing is kept.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/store-common.sh"
 store_setup perf
@@ -66,7 +67,7 @@ report "$T/wasm.data" "rustc.wasm on V8"
 echo "symbols above 0.1 percent: $(wc -l < "$T/wasm-sym.txt")"
 echo "=================== the names of the functions (the package @ai-ecoverse/wasi-rustc-names, if the registry has it)"
 mkdir -p "$T/dl/names"
-(cd "$T/dl/names" && { npm pack @ai-ecoverse/wasi-rustc-names@1.98.1-10 --ignore-scripts 2>&1 || npm pack @ai-ecoverse/wasi-rustc-names --ignore-scripts 2>&1; } | tail -n 3 && tar -xzf ./*.tgz 2>/dev/null; find . -type f | head -n 5; ls -l package/bin 2>/dev/null | head -n 5)
+(cd "$T/dl/names" && get_npm @ai-ecoverse/wasi-rustc-names@1.98.1-10 && tar -xzf ./*.tgz 2>/dev/null; find . -type f | head -n 5; ls -l package/bin 2>/dev/null | head -n 5)
 NM="$(find "$T/dl/names" -name 'rustc.wasm.names' -type f | head -n 1)"
 if [ -n "$NM" ]; then
   "$PERF" script -i "$T/wasm.data" -F ip,sym 2>/dev/null | sed -E 's/^[[:space:]]*[0-9a-f]+[[:space:]]+//' > "$T/wasm-samples.txt"

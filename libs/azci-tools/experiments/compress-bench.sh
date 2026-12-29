@@ -15,14 +15,14 @@ KEEP_TOKEN="${GH_TOKEN:-}"
 PARTS="${PARTS:-table pack}"
 want_part() { case " $PARTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 unset GH_TOKEN GITHUB_TOKEN
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')"
 sudo apt-get install -y -qq zstd brotli xz-utils python3-zstandard >/dev/null 2>&1
 echo "zstd: $(zstd --version | head -n 1) | brotli: $(brotli --version) | xz: $(xz --version | head -n 1)"
 O="$T/obj"
 REPO="$(cd "$HERE/../../.." && pwd)"
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 ln -sf "$T/dl/rust/package/bin/rustc.wasm" "$O/rustc.wasm"; ln -sf "$T/dl/cargo/package/bin/cargo.wasm" "$O/cargo.wasm"
 python3 -I - "$HERE/../tools.json" "$T/dl" <<'PYX' > "$T/webc.list"
 import json, sys

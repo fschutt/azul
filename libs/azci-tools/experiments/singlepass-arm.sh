@@ -6,13 +6,13 @@
 set -uo pipefail
 T="${RUNNER_TEMP:-$HOME}/azci-singlepass-arm"
 mkdir -p "$T/home" "$T/dl" "$T/stock"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 unset GH_TOKEN GITHUB_TOKEN
 echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), kernel $(uname -r)"
 get "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-aarch64.tar.gz && tar -xzf "$T/wasmer.tar.gz" -C "$T/stock"
 W="$T/stock/bin/wasmer"
 "$W" --version
-(cd "$T/dl" && mkdir -p rust && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; RW="$R/bin/rustc.wasm"
 export WASMER_DIR="$T/home"
 run() { # run <label> <wasmer options...>

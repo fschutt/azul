@@ -12,12 +12,12 @@
 #                  and the time of reading the file and of its sha256 on this machine
 # The CPU of the runner is printed first. Nothing is kept or uploaded. The branch and any pull request are only read.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REGRESS="$HERE/../regress"
 BUGS="$HERE/../wasmer-bugs"
 T="${RUNNER_TEMP:-$HOME}/azci-pr-exec-cache"
 mkdir -p "$T"/{bin,log,w,tools,work}
-KEEP_TOKEN="${GH_TOKEN:-}"
 unset GH_TOKEN GITHUB_TOKEN
 FORK=https://github.com/fschutt/wasmer.git
 UP=https://github.com/wasmerio/wasmer.git
@@ -110,7 +110,6 @@ for w in stock pr; do echo "$w: $("$T/bin/wasmer-$w" --version)"; done
 
 echo "=================== A the case exec-cache of the regress suite: a spawn of a child of 60 MB (the program spawns it 40 times and prints the median)"
 export AZCI_ENGINE_STOCK="$T/bin/wasmer-stock" AZCI_ENGINE_PATCHED="$T/bin/wasmer-pr" AZCI_WORK="$T/work" AZCI_TOOLS_DIR="$T/tools"
-export GITHUB_TOKEN="$KEEP_TOKEN" # the download of wasixcc asks the GitHub API; the programs of a case never get it
 : > "$T/case.tsv"
 for i in 1 2 3 4 5; do
   for role in stock patched; do
@@ -124,7 +123,6 @@ for i in 1 2 3 4 5; do
 done
 grep -a -m1 "NOTE child-a" "$T/log/case-patched-1.log"
 grep -a "^step " "$T/log/case-patched-1.log" | cut -c1-120
-unset GITHUB_TOKEN
 python3 -I - "$T/case.tsv" <<'PY'
 import statistics, sys, collections
 g = collections.defaultdict(lambda: ([], []))
@@ -143,7 +141,7 @@ PY
 
 echo "=================== B the real rustc.wasm of the store"
 mkdir -p "$T/rustc"
-(cd "$T/rustc" && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/rustc" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
 RSYS="$T/rustc/package"; RW="$RSYS/bin/rustc.wasm"
 echo "RESULT | B module | $RW | $(stat -c %s "$RW") bytes"
 export PATH="$AZCI_TOOLS_DIR/wasixcc-bin:$PATH"

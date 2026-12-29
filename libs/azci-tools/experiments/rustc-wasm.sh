@@ -12,7 +12,7 @@ ROOT="$PWD/azci-out/rustc-wasm"
 mkdir -p "$ROOT/engines" "$ROOT/results"
 cd "$ROOT"
 
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --create-dirs -o "$1" "$2" || echo "FETCH FAILED: $2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 
 get engines/wasmer.tar.gz "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 echo "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417  engines/wasmer.tar.gz" | sha256sum -c - || exit 1
@@ -140,7 +140,7 @@ PY
 }
 
 homescoop() {
-  mkdir -p homescoop && (cd homescoop && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null && tar -xzf ./*.tgz) || { echo "RESULT | homescoop | - | fetch | FAIL"; return; }
+  mkdir -p homescoop && (cd homescoop && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz) || { echo "RESULT | homescoop | - | fetch | FAIL"; return; }
   local p="$ROOT/homescoop/package" e w
   # its driver script (not run here) passes the sysroot in this variable too
   ENVS=(RUSTC_SYSROOT=/sysroot)

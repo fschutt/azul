@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BUGS="$HERE/../wasmer-bugs"
 T="$REPO/azci-out/mac-fix"
 mkdir -p "$T/dl" "$T/stock" "$T/rust" "$T/work" "$T/tmp"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 get "$T/dl/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-darwin-arm64.tar.gz
@@ -29,7 +29,7 @@ export WASMER_DIR="$T/stock"
 echo "RESULT | patched wasmer | far call | $(limit 600 "$FIXED" run --cranelift --disable-cache "$T/far.wasm" --invoke go 2>&1 | head -n 1)"
 
 echo "=== the wasm rustc on the patched wasmer (Cranelift)"
-(cd "$T/rust" && npm pack "@ai-ecoverse/wasi-rustc@1.98.1-10" --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz) || exit 1
+(cd "$T/rust" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz) || exit 1
 R="$T/rust/package"
 ulimit -s 65520 2>/dev/null || true
 wrustc() {

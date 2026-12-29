@@ -14,6 +14,7 @@
 # (engine-glibc.py reads the ELF version table; GLIBC_LIMIT and GLIBCXX_LIMIT change the limits). The check runs on the machine that starts the engine, before the start.
 # The modules are our own output; the only code that runs besides the engine is the version line of each tool. The run needs no token for the modules (they get none).
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 T="${RUNNER_TEMP:-$HOME}/azci-load-smoke"
 mkdir -p "$T/engine" "$T/arts" "$T/out"
 : "${WASMER_RUN:?WASMER_RUN (a run of ingest.sh wasmer)}" "${ARTIFACT_RUN:?ARTIFACT_RUN (a run of artifact-llvm.sh on this architecture)}"
@@ -42,7 +43,7 @@ STOCK=""
 stock_engine() { # downloads the stock release once, prints its path
   if [ -z "$STOCK" ]; then
     mkdir -p "$T/stock"
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$T/stock.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/$ASSET.tar.gz" \
+    get "$T/stock.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/$ASSET.tar.gz" \
       && tar -xzf "$T/stock.tar.gz" -C "$T/stock" && STOCK="$T/stock/bin/wasmer"
   fi
   printf '%s' "$STOCK"

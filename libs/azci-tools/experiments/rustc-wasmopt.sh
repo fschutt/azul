@@ -17,7 +17,7 @@ python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-empty.json" 3 "original, empty l
 python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "original, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA"
 
 echo "=================== binaryen"
-BTAG="$(curl -sIL -o /dev/null -w '%{url_effective}' -A azci-ingest https://github.com/WebAssembly/binaryen/releases/latest | sed 's|.*/||')"
+BTAG=version_134.a # the one of pin_wasixcc.sh
 case "$(uname -m)" in aarch64) BA=aarch64;; *) BA=x86_64;; esac
 echo "binaryen $BTAG"
 get "$T/dl/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/$BTAG/binaryen-$BTAG-$BA-linux.tar.gz" && mkdir -p "$T/binaryen" && tar -xzf "$T/dl/binaryen.tar.gz" -C "$T/binaryen" --strip-components=1

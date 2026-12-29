@@ -11,7 +11,7 @@ T="${RUNNER_TEMP:-$HOME}/azci-warm"
 OUT="$PWD/azci-out/engine"
 mkdir -p "$T"/{dl,tools/rust,tools/cargo,bin,wd,art} "$OUT"
 ARCH="$(uname -m)"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 echo "runner: $ARCH, $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}')"
 
 echo "=================== the engine (patched build of the run, for the CLI numbers)"
@@ -29,8 +29,8 @@ KEEP_TOKEN="${GH_TOKEN:-}"
 unset GH_TOKEN GITHUB_TOKEN # the token is not for the tools
 
 echo "=================== the store tools (rustc 1.98.1, cargo 0.99.0)"
-(cd "$T/tools/rust" && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/tools/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/tools/rust" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/tools/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 RW="$T/tools/rust/package/bin/rustc.wasm"; CW="$T/tools/cargo/package/bin/cargo.wasm"
 ls -la "$RW" "$CW" | awk '{print "  " $NF " " $5}'
 RSYS="$T/tools/rust/package"

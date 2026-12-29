@@ -4,6 +4,7 @@
 #   scripts/remote.sh run <branch> ubuntu-22.04 'bash libs/azci-tools/experiments/worker-fix.sh' \
 #       --artifacts $'azci-out/ingest.json\nazci-out/files/wasmer-*'
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 REPO="$PWD"
 bash libs/azci-tools/ingest.sh wasmer || exit 1
 unset GH_TOKEN GITHUB_TOKEN
@@ -11,8 +12,7 @@ W="$(ls "$REPO"/azci-out/files/wasmer-7.6.0-*)"
 T="$REPO/azci-out/worker-fix"
 mkdir -p "$T/home" "$T/proj" "$T/cache"
 export WASMER_DIR="$T/home"
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$T/node.webc" \
-  "$(python3 -c 'import json; print(next(t["url"] for t in json.load(open("libs/azci-tools/tools.json"))["tools"] if t["name"] == "node"))')"
+get "$T/node.webc" "$(python3 -c 'import json; print(next(t["url"] for t in json.load(open("libs/azci-tools/tools.json"))["tools"] if t["name"] == "node"))')"
 
 run() { # run <seconds> <entrypoint> <arguments>...
   local limit="$1" entry="$2"

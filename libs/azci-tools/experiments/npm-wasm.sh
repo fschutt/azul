@@ -2,14 +2,15 @@
 # npm-wasm.sh: does npm work under the WASIX node (wasmer/edgejs, the "node" of tools.json)?
 #   scripts/remote.sh run <branch> ubuntu-24.04 'bash libs/azci-tools/experiments/npm-wasm.sh'
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 unset GH_TOKEN GITHUB_TOKEN
 T="$PWD/azci-out/npm"
 mkdir -p "$T/wasmer" "$T/proj" "$T/home" "$T/log"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
+get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 url="$(python3 -c 'import json; print(next(t["url"] for t in json.load(open("libs/azci-tools/tools.json"))["tools"] if t["name"] == "node"))')"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/node.webc" "$url"
+get "$T/node.webc" "$url"
 
 # w <command of the package> args...; NET=--net opens the network.
 w() {

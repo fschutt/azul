@@ -39,12 +39,9 @@ if [ "${1:-}" != --clean-env ]; then
   for name in $KEPT; do
     [ -z "${!name:-}" ] || kept+=("$name=${!name}")
   done
-  # The token of GitHub goes through the file descriptor 3 and not through the environment, where every program of the build could read it.
-  exec env -i "${kept[@]}" LC_ALL=C TZ=UTC GIT_TERMINAL_PROMPT=0 "$BASH" "$HERE/ingest.sh" --clean-env "$@" 3<<< "${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  exec env -i "${kept[@]}" LC_ALL=C TZ=UTC GIT_TERMINAL_PROMPT=0 "$BASH" "$HERE/ingest.sh" --clean-env "$@"
 fi
 shift
-IFS= read -r TOKEN <&3 || true # drop: read ends with 1 at the end of the input, and the token is read all the same
-exec 3<&-
 umask 022
 OUT="${AZCI_OUT:-$REPO/azci-out}"
 mkdir -p "$OUT/files" "$OUT/tmp"
@@ -74,7 +71,7 @@ if engine "$@"; then
   export WASMER_DIR="${WASMER_DIR:-$OUT/wasmer-dir}"
   mkdir -p "$WASMER_DIR" "$OUT/engine/bin"
   "$WASMER" --version
-  ln -sfn "$WASMER" "$OUT/engine/bin/wasmer" # cargo-wasix starts `wasmer` from the PATH
+  ln -sfn "$WASMER" "$OUT/engine/bin/wasmer" # a build script that starts `wasmer` gets this one
   PATH="$OUT/engine/bin:$PATH"
   export PATH
 fi
@@ -82,19 +79,22 @@ export WASMER="${WASMER:-}"
 
 # needs <key> [name ...]: does the selection hold a tool to build that has this key?
 needs() { python3 -c 'import json,os,sys; k, n = sys.argv[2], sys.argv[3:]
-skipped = k == "wasix_program" and os.environ.get("AZCI_SKIP_WASIX_PROGRAM")
+skipped = k in ("wasix_program", "cargo", "crate") and os.environ.get("AZCI_SKIP_WASIX_RUST")
 sys.exit(skipped or not any(t["get"]=="build" and k in t and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
 # pin_lines [name ...]: the lines of patched sysroots ("wasixcc_pin") that the tools to build in the selection take, one per line
 pin_lines() { python3 -c 'import json,sys; n = sys.argv[2:]
 print("\n".join(sorted({t["wasixcc_pin"] for t in json.load(open(sys.argv[1]))["tools"] if t["get"]=="build" and "wasixcc_pin" in t and (not n or t["name"] in n)})))' "$HERE/tools.json" "$@"; }
 
-# The WASIX toolchain archive is pinned for Linux on both processors. A run that names no tool skips the rows with a wasix_program on another
-# machine and prints that; a run that names such a tool stops with exit 2, so a named build ends only with its tool.
-if needs wasix_program "$@" && ! azci_has_pin wasix_build; then
+# wasix_rust [name ...]: does the selection hold a Rust program for WASIX? "crate" and "wasix_program" are programs of this checkout, "cargo" is a program of others.
+wasix_rust() { needs crate "$@" || needs cargo "$@" || needs wasix_program "$@"; }
+
+# The compiler for these rows is pinned for Linux on both processors. A run that names no tool skips the rows on another machine and prints that; a run
+# that names such a tool stops with exit 2, so a named build ends only with its tool.
+if wasix_rust "$@" && ! azci_has_pin wasix_build; then
   [ "$#" -gt 0 ] && { echo "the WASIX toolchain archive is not pinned for $(uname -sm)" >&2; exit 2; }
-  echo "ingest: the rows with a wasix_program are skipped on $(uname -sm): no toolchain archive is pinned for it (name a row to get an error)" >&2
-  export AZCI_SKIP_WASIX_PROGRAM=1
+  echo "ingest: the Rust programs for WASIX are skipped on $(uname -sm): no toolchain archive is pinned for it (name a row to get an error)" >&2
+  export AZCI_SKIP_WASIX_RUST=1
 fi
 
 if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@" || needs go "$@" || needs go_toolchain "$@"; then
@@ -104,18 +104,6 @@ if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree 
     || { echo "ingest: $AZCI_WORK cannot be made. As root: install -d -o $(id -un) $AZCI_WORK. Or name another folder: AZCI_WORK=$HOME/azci-work" >&2; exit 2; }
 fi
 
-# A Rust crate needs cargo-wasix and its toolchain. So does a Rust program for WASIX, which
-# also needs a linker for its build scripts.
-if needs crate "$@" || needs cargo "$@"; then
-  needs cargo "$@" && [ "$(uname -s)" = Linux ] && { command -v ld.lld >/dev/null || { echo "ld.lld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }; }
-  command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version "$(pin wasix_build.cargo_wasix)" --locked
-  # It asks the interface of GitHub, which answers more often with a token. This one command gets it. (The toolchain of wasixcc comes from pin_wasixcc.sh.)
-  (
-    if [ -n "$TOKEN" ]; then export GITHUB_TOKEN="$TOKEN"; fi
-    exec cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
-  )
-fi
-
 # A program of this checkout for wasm32-wasip1 (luajit-syntax, gpg-sign) needs that target in the toolchain that builds the crate: the target is added to
 # the toolchain that rustup picks inside libs/azci-tools, which is the one that cargo picks in each crate folder.
 if needs program "$@"; then
@@ -123,9 +111,10 @@ if needs program "$@"; then
   (cd "$HERE" && rustup target add wasm32-wasip1)
 fi
 
-# A program of this checkout for WASIX (a crate with C dependencies) is built with the WASIX rustc of the pinned release
-# archive. The archive is a build input: its sha256 is checked before it is unpacked, and no tool of the store is made of it.
-if needs wasix_program "$@"; then
+# A Rust program for WASIX is built by plain cargo with the rustc of the pinned archive (azci_wasix_rust in pins.sh compares its sha256 before it unpacks it).
+# `cargo wasix download-toolchain` is not used: it takes what lies under the name of a tag, and the tools that this compiler makes get our signature.
+# The build scripts run on this machine and need a linker.
+if wasix_rust "$@"; then
   if ! command -v ld.lld >/dev/null && ! command -v wasm-ld >/dev/null; then
     if command -v rustc >/dev/null; then
       _azci_sysroot="$(rustc --print sysroot 2>/dev/null || true)"
@@ -137,13 +126,7 @@ if needs wasix_program "$@"; then
   fi
   { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || { echo "ld.lld or wasm-ld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }
   { ld.lld --version || wasm-ld --version; } 2>/dev/null | head -n 1
-  mkdir -p "$OUT/wasix-toolchain"
-  fetch_pin wasix_build "$OUT/wasix-toolchain.tar.gz"
-  tar -xzf "$OUT/wasix-toolchain.tar.gz" -C "$OUT/wasix-toolchain"
-  find "$OUT/wasix-toolchain" -type f -path '*/bin/*' -exec chmod u+rx {} + # the archive keeps no execute bit: rustc, rustdoc and rust-lld need it
-  AZCI_WASIX_RUSTC="$(find "$OUT/wasix-toolchain" -type f -path '*/bin/rustc' | head -n 1)"
-  [ -n "$AZCI_WASIX_RUSTC" ] || { echo "the WASIX toolchain archive holds no bin/rustc" >&2; exit 2; }
-  export AZCI_WASIX_RUSTC
+  azci_wasix_rust "$OUT/wasix-toolchain" || exit 2
   "$AZCI_WASIX_RUSTC" --version
 fi
 
@@ -161,7 +144,7 @@ fi
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
 # smoke test compiles a reproduction with it (on a machine that has a wasixcc pin: Linux x86_64, Linux aarch64, macOS arm64).
 need_cc=0
-{ needs source "$@" || needs cargo "$@" || needs wasix_program "$@" || needs perl_tree "$@" || needs sysroot "$@"; } && need_cc=2 # the build of a tool needs it
+{ needs source "$@" || wasix_rust "$@" || needs perl_tree "$@" || needs sysroot "$@"; } && need_cc=2 # the build of a tool needs it
 [ "$need_cc" = 0 ] && azci_has_pin wasixcc && needs wasixcc "$@" && need_cc=1 # only its own smoke test
 if [ "$need_cc" != 0 ]; then
   if ! azci_has_pin wasixcc; then
@@ -456,18 +439,29 @@ def lock_packages(text):
     return [dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"$', block, re.M)) for block in text.split("[[package]]")[1:]]
 
 
+def wasix_env(target, *rustflags):
+    """What plain cargo needs to build for WASIX: the rustc of the pinned archive (AZCI_WASIX_RUSTC), the C library and the C compiler of wasixcc, and the
+    folder that it writes to. `rustflags`: more flags for rustc. A program with a dependency of crate-type cdylib (rpm-version; pep440_rs of ruff) needs
+    "-C", "link-arg=-lc": cargo builds that dependency as a cdylib too, and a cdylib finds the libc of the sysroot only through this flag."""
+    sysroot = command(["wasixccenv", "print-sysroot"], text=True, check=True).stdout.split()[-1]
+    libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
+    stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
+    stubs.mkdir(parents=True, exist_ok=True)
+    if not (stubs / "libsetjmp.a").exists():
+        command(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
+    flags = ["--cfg", 'target_env="p1"', "-Aexplicit_builtin_cfgs_in_flags", "-L", str(libc.parent), "-L", str(stubs), *rustflags]
+    return dict(os.environ, RUSTC=os.environ["AZCI_WASIX_RUSTC"], RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot, CARGO_TARGET_DIR=str(target),
+                CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar", CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=" ".join(flags))
+
+
 def patch_crates(t, src, env):
     """"crate_patches": [{"crate", "version", "file", "sha384", "upstream", "why"}], one crates.io crate of the program's Cargo.lock per entry, changed by
-    our patch. `cargo fetch --locked` loads every crate of the lock, and cargo checks each against its checksum there. Each patched crate's .crate
+    our patch. build_cargo has loaded every crate of the lock before, and cargo has checked each against its checksum there. Each patched crate's .crate
     file is checked against the lock once more, unpacked next to the checkout, patched, and given to cargo as [patch.crates-io] on its command
-    line, so Cargo.toml stays as upstream has it. Returns those cargo arguments. The build after it runs offline."""
+    line, so Cargo.toml stays as upstream has it. Returns those cargo arguments."""
     entries = t.get("crate_patches", [])
     if not entries:
         return []
-    p = command(["cargo", "fetch", "--locked"], cwd=src, env=env, timeout=1800)
-    if p.returncode:
-        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
-        raise RuntimeError("cargo fetch --locked failed")
     lock = lock_packages((src / "Cargo.lock").read_text())
     home = pathlib.Path(env.get("CARGO_HOME") or pathlib.Path.home() / ".cargo")
     top = src.parent / (t["name"] + "-crates")  # outside the checkout, or cargo takes a crate for a member of its workspace
@@ -498,11 +492,11 @@ def patch_crates(t, src, env):
 
 
 def build_cargo(t):
-    """A Rust program for WASIX: the pinned commit, our patches, then plain cargo with the
-    WASIX rustc. (cargo wasix would swap crates.io for a registry of older crates.)
-    "cargo": {"args": [cargo arguments], "bin": the program, "rustflags": [more flags for rustc] (optional)}; "crate_patches" (optional): see
-    patch_crates. A program with a dependency of crate-type cdylib (ruff: pep440_rs) needs "rustflags": ["-C", "link-arg=-lc"]: cargo builds that
-    dependency as a cdylib too, and a cdylib finds the libc of the sysroot only through this flag (as in build_wasix_program)."""
+    """A Rust program for WASIX: the pinned commit, our patches, then plain cargo with the rustc of the pinned archive. (cargo wasix would swap crates.io
+    for a registry of older crates.) `cargo fetch --locked` loads the crates of the program's own Cargo.lock and compares each with its checksum there;
+    the build after it reads nothing from the network.
+    "cargo": {"args": [cargo arguments], "bin": the program, "rustflags": [more flags for rustc] (optional, see wasix_env)}; "crate_patches" (optional):
+    see patch_crates."""
     # outside our repository, or cargo takes the folder for a member of our workspace
     base, src = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "cargo" / t["name"]
     if not src.exists():
@@ -517,23 +511,16 @@ def build_cargo(t):
     for pin in ("rust-toolchain.toml", "rust-toolchain"):  # the WASIX rustc, not the project's pin
         if (src / pin).exists():
             (src / pin).rename(src / (pin + ".off"))
-    sysroot = command(["wasixccenv", "print-sysroot"], text=True, check=True).stdout.split()[-1]
-    libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
-    stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
-    stubs.mkdir(parents=True, exist_ok=True)
-    if not (stubs / "libsetjmp.a").exists():
-        command(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
-    rustc = command(["rustup", "which", "--toolchain", "wasix", "rustc"], text=True, check=True).stdout.strip()
-    env = dict(os.environ, RUSTC=rustc, RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
-               CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar",
-               CARGO_TARGET_DIR=str(REPO / "target" / f"azci-{t['name']}"),
-               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}'
-               + "".join(" " + f for f in t["cargo"].get("rustflags", [])))
+    env = wasix_env(REPO / "target" / f"azci-{t['name']}", *t["cargo"].get("rustflags", []))
+    p = command(["cargo", "fetch", "--locked"], cwd=src, env=env, timeout=1800)
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo fetch --locked failed")
+    env["CARGO_NET_OFFLINE"] = "true"
     patched = patch_crates(t, src, env)
-    if patched:
-        env["CARGO_NET_OFFLINE"] = "true"  # every crate was fetched and checked above: the build reads nothing from the network
-    p = command(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]],
-                       cwd=src, env=env, timeout=3600)
+    if not patched:  # a patched crate changes its line in the lock file, so --locked would refuse the build of such a program
+        patched = ["--locked"]
+    p = command(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]], cwd=src, env=env, timeout=3600)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
@@ -722,20 +709,10 @@ def build_program(t):
 
 def build_wasix_program(t):
     """A Rust program of this checkout for WASIX: the crate has its own workspace and its own Cargo.lock, and cargo
-    builds it with --locked and the WASIX rustc of the pinned archive (AZCI_WASIX_RUSTC); the C code of its
-    dependencies is compiled by wasixcc. "wasix_program": {"crate": the folder, "bin": the program}."""
+    builds it with --locked in the environment of wasix_env; the C code of its dependencies is compiled by wasixcc. "wasix_program": {"crate": the folder, "bin": the program}."""
     crate = REPO / t["wasix_program"]["crate"]
     target = OUT / "work" / ("target-" + t["name"])
-    sysroot = command(["wasixccenv", "print-sysroot"], text=True, check=True).stdout.split()[-1]
-    libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
-    stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
-    stubs.mkdir(parents=True, exist_ok=True)
-    if not (stubs / "libsetjmp.a").exists():
-        command(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
-    env = dict(os.environ, RUSTC=os.environ["AZCI_WASIX_RUSTC"], RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
-               CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar", CARGO_TARGET_DIR=str(target),
-               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs} -C link-arg=-lc')
-    # -lc: a dependency with crate-type cdylib (rpm-version, rpmrepo_metadata) is built by cargo as a cdylib, and a cdylib names the libc of the sysroot only through this flag
+    env = wasix_env(target, "-C", "link-arg=-lc")
     p = command(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env,
                        timeout=3600)
     if p.returncode:
@@ -1066,17 +1043,19 @@ def smoke_ca(t, path):
 
 
 def build(t):
-    """The crate's test binaries as one .tar.gz of wasm modules."""
+    """The crate's test binaries as one .tar.gz of wasm modules. The crate has no dependencies, so cargo needs no network for it."""
     crate = pathlib.Path(os.environ["AZCI_WORK"]) / t["crate"]
     shutil.copytree(REPO / t["crate"], crate, dirs_exist_ok=True)
     with open(crate / "Cargo.toml", "a") as f:  # a copy: its own workspace, outside ours
         f.write("\n[workspace]\n\n[profile.release]\nstrip = true\ndebug-assertions = true\noverflow-checks = true\n")
-    command(["cargo", "wasix", "test", "--release", "--no-run"], cwd=crate, check=True)
+    p = command(["cargo", "test", "--release", "--no-run", "--offline", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=wasix_env(crate / "target"))
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo test --no-run failed")
     modules = {}
     # Where cargo puts a test binary differs between its versions (deps/ or build/<pkg>/<hash>/out/).
     for p in sorted((crate / "target").rglob("*.wasm")):
-        if not p.name.endswith((".rustc.wasm", ".wasi.wasm")):  # other forms of the same binary
-            modules[re.sub(r"-[0-9a-f]{16}(?=\.)", "", p.name)] = p
+        modules[re.sub(r"-[0-9a-f]{16}(?=\.)", "", p.name)] = p
     if not modules:
         made = [str(p.relative_to(crate)) for p in (crate / "target").rglob("*") if p.is_file()]
         raise RuntimeError(f"the build made no .wasm file, only {made[-40:]}")
@@ -1136,8 +1115,8 @@ results, skipped = [], []
 for t in spec["tools"]:
     if t["get"] == "no" or (wanted and t["name"] not in wanted):
         continue
-    if "wasix_program" in t and os.environ.get("AZCI_SKIP_WASIX_PROGRAM"):
-        why = "no toolchain archive of wasix_program rows is pinned for this computer"
+    if any(k in t for k in ("wasix_program", "cargo", "crate")) and os.environ.get("AZCI_SKIP_WASIX_RUST"):
+        why = "no toolchain archive for Rust programs of WASIX is pinned for this computer"
         print(f"== {t['name']} skipped: {why}", flush=True)
         skipped.append({"name": t["name"], "version": t["version"], "why": why})
         continue

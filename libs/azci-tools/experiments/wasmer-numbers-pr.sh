@@ -13,7 +13,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUGS="$HERE/../wasmer-bugs"
 T="${RUNNER_TEMP:-$HOME}/azci-numbers-pr"
 mkdir -p "$T"/{dl,bin,w,stock,cache}
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 unset GH_TOKEN GITHUB_TOKEN
 FORK=https://github.com/fschutt/wasmer.git
 BRANCH=perf/cli-remember-module-features

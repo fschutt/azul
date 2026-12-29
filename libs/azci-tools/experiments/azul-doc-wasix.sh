@@ -9,18 +9,18 @@ set -uo pipefail
 REPO="$PWD"
 T="$REPO/azci-out/azul-doc"
 mkdir -p "$T/wasixcc/dl" "$T/wasixcc/bin" "$T/wasmer"
-export GITHUB_TOKEN="${GH_TOKEN:-}"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+unset GH_TOKEN GITHUB_TOKEN # not for foreign code
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 
 # The WASIX toolchain ships no linker for the host's build scripts; the system's lld serves.
 sudo apt-get install -y -qq lld >/dev/null
 cargo install cargo-wasix --version 0.1.34 --locked >/dev/null 2>&1
-cargo wasix download-toolchain "v2026-09-18.1+rust-1.97" >/dev/null 2>&1
+get_wasix_rust "$T/wasix-rust" >/dev/null 2>&1
 get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/wasixcc/dl"
 "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null
-"$T/wasixcc/bin/wasixccenv" download-all >/dev/null 2>&1 || echo "wasixccenv download-all failed"
+azci_pin_wasixcc "$T/wasixcc-toolchain" >/dev/null 2>&1 || echo "the toolchain of wasixcc did not come"
 
 # Four more things in the way, none needs a change in the repository:
 # 1. getrandom 0.3 and 0.4 know WASI by target_env "p1"/"p2"; wasm32-wasmer-wasi sets none.
@@ -59,7 +59,6 @@ echo "=== run"
 get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer"
-unset GITHUB_TOKEN GH_TOKEN
 # It finds the repository through the path it was compiled in, so mount it there.
 timeout 900 "$T/wasmer/bin/wasmer" run "$WASM" --volume "$REPO:$REPO" --cwd "$REPO" -- codegen all >"$T/run.log" 2>&1
 echo "codegen all under wasmer: exit $?"

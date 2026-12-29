@@ -125,12 +125,10 @@ def main():
         return 0
     work = OUT / "work"
     work.mkdir(exist_ok=True)
-    # the module: the package of the store, as ingest.sh gets it
-    rc, out, secs, _ = run(["npm", "pack", "@ai-ecoverse/wasi-cargo@0.99.0-6", "--ignore-scripts"], cwd=work, timeout=600)
-    tgz = next(work.glob("*.tgz"), None)
-    if rc != 0 or tgz is None:
-        result("cargo.wasm", "FAIL", f"npm pack exit {rc}: {out.strip()[-200:]}")
-        return 1
+    # the module: a package of the npm registry, by its line in get-pins.txt
+    tgz = work / "wasi-cargo.tgz"
+    url = "https://registry.npmjs.org/@ai-ecoverse/wasi-cargo/-/wasi-cargo-0.99.0-6.tgz"
+    download(url, next(line.split()[0] for line in open(HERE / "get-pins.txt") if line.split()[1:] == [url]), tgz)
     with tarfile.open(tgz) as t:
         t.extractall(work / "pkg", filter="data")
     module = next((work / "pkg").rglob("cargo.wasm"), None)
@@ -138,7 +136,7 @@ def main():
         result("cargo.wasm", "FAIL", "the package has no cargo.wasm")
         return 1
     data = module.read_bytes()
-    result("cargo.wasm", "ok", f"{len(data)} bytes, sha256 {sha(data)}, npm pack {secs:.0f} s")
+    result("cargo.wasm", "ok", f"{len(data)} bytes, sha256 {sha(data)}")
     # the engine: the release, with the pin of tools.json
     pin = json.loads((REPO / "libs" / "azci-tools" / "tools.json").read_text())["wasmer"]
     try:

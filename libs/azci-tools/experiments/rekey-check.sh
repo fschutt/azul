@@ -21,7 +21,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 T="${RUNNER_TEMP:-$HOME}/azci-rekey"
 mkdir -p "$T"/{dl,log,atoms,art,old,new}
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 START=$SECONDS
 : "${OLD_REV:?OLD_REV (a full commit sha with the old patch files)}"
 OLD_SET="${OLD_SET:-sha384:6c0b3f650d71e5acf17fbd2d530f0b360c70623dcf95567205c558ba56d73f5cbc8330c5bb7da4041aceeb58adc69892}"
@@ -42,8 +42,7 @@ git -C "$REPO" cat-file -e "$OLD_REV^{commit}" 2>/dev/null || { cat "$T/log/fetc
 unset GH_TOKEN GITHUB_TOKEN # not for foreign code
 
 echo "=================== 1. LLVM 23 from apt.llvm.org"
-get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
+get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"
 sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev > "$T/log/apt-dev.log" 2>&1; echo "apt dev exit $?"
 LC="$(ls /usr/lib/llvm-23/bin/llvm-config 2>/dev/null || command -v llvm-config-23)"
 [ -x "$LC" ] || { echo "RESULT | rekey | blocked | no llvm-config for 23"; exit 0; }
@@ -105,11 +104,11 @@ WANT="${MODULES:-cargo python:python}"
 ALLM="$T/modules-all.txt"; : > "$ALLM"
 want() { [ "$WANT" = all ] || [[ " $WANT " == *" $1 "* ]]; }
 if want rustc; then
-  (cd "$T/dl" && mkdir -p rust && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts > /dev/null 2>&1 && tar -xzf ./*.tgz)
+  (cd "$T/dl" && mkdir -p rust && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
   echo "rustc $T/dl/rust/package/bin/rustc.wasm" >> "$ALLM"
 fi
 if want cargo; then
-  (cd "$T/dl" && mkdir -p cargo && cd cargo && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts > /dev/null 2>&1 && tar -xzf ./*.tgz)
+  (cd "$T/dl" && mkdir -p cargo && cd cargo && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
   echo "cargo $T/dl/cargo/package/bin/cargo.wasm" >> "$ALLM"
 fi
 if [ "$WANT" = all ]; then NEEDW="python node node-quickjs clang coreutils bash curl tar grep sed find gzip"

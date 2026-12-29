@@ -6,7 +6,7 @@
 set -uo pipefail
 T="${RUNNER_TEMP:-$HOME}/azci-singlepass"
 mkdir -p "$T/home" "$T/dl"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 KEEP_TOKEN="${GH_TOKEN:-}"
 if [ -n "${WASMER_RUN:-}" ] && GH_TOKEN="$KEEP_TOKEN" gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/patched" >/dev/null 2>&1; then
   W="$(find "$T/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$W"
@@ -17,7 +17,7 @@ fi
 unset GH_TOKEN GITHUB_TOKEN
 export WASMER_DIR="$T/home"
 "$W" --version
-(cd "$T/dl" && mkdir -p rust && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; RW="$R/bin/rustc.wasm"
 ls -l "$RW" | awk '{print $5, $NF}'
 run() { # run <label> <wasmer options...>: the first lines of the output, the exit code, the time

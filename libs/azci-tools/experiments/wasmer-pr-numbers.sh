@@ -12,6 +12,7 @@
 # C  the code of Features::detect_from_wasm and the counts and times of the timed binary: the validator calls, the time of the detection, the time of the guest
 # Nothing is kept. The branch and its pull request are only read.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUGS="$HERE/../wasmer-bugs"
 T="${RUNNER_TEMP:-$HOME}/azci-pr-numbers"
@@ -103,7 +104,7 @@ f="$(find "$T/cache/pr-20-singlepass-1" -type f -path '*features*' | head -n 1)"
 echo "the file of the features after a start of the pr build: ${f#"$T/cache/pr-20-singlepass-1/"} ($(wc -c < "$f" | tr -d ' ') bytes, $(tr -d '\n' < "$f" | wc -c | tr -d ' ') without line ends)"
 
 echo "=================== B the store rustc.wasm"
-(cd "$T/rustc" && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/rustc" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
 RW="$T/rustc/package/bin/rustc.wasm"; RSYS="$T/rustc/package"
 echo "RESULT | B module | $RW | $(stat -c %s "$RW") bytes ($(python3 -c "import os,sys; print('%.1f MiB' % (os.path.getsize(sys.argv[1])/1048576))" "$RW"))"
 cat > "$T/hash.py" <<'PY'

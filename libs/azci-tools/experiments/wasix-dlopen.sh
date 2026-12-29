@@ -5,6 +5,7 @@
 # Part B: a Rust cdylib for wasm32-wasmer-wasi (the WASIX toolchain), loaded by the same C main.
 # Part C: the loader of the Higan fork (what stops proc macros), printed for reading.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 S="${RUNNER_TEMP:-$HOME}/azci-dlopen"
 mkdir -p "$S"
@@ -12,7 +13,7 @@ mkdir -p "$S"
 wx_setup "$S" || { echo "setup failed"; exit 1; }
 PW="$W"
 mkdir -p "$S/stock-dl"
-wx_get "$S/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
+get "$S/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$S/stock.tar.gz" -C "$S/stock-dl"
 SW="$S/stock-dl/bin/wasmer"
 echo "patched: $("$PW" --version); stock: $("$SW" --version)"

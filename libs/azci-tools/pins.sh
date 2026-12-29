@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pins.sh: the downloads of tools.json that depend on the machine (Wasmer and wasixcc), chosen by uname -sm.
 #   bash libs/azci-tools/pins.sh platform | wasmer-url | wasmer-sha256 | wasixcc-url | wasixcc-sha256
-#   . libs/azci-tools/pins.sh     (the functions azci_platform, azci_has_pin, azci_pin, azci_check_sha, fetch_pin and those of fetch.sh)
+#   . libs/azci-tools/pins.sh     (the functions azci_platform, azci_has_pin, azci_pin, azci_check_sha, fetch_pin, azci_wasix_rust and those of fetch.sh)
 # The key of a machine: linux_amd64 (Linux x86_64), linux_aarch64 (Linux aarch64 or arm64), darwin_arm64 (macOS arm64). tools.json holds
 # <key>_url and <key>_sha256 in "wasmer" and "wasixcc". AZCI_PLATFORM=<key> overrides the machine (to read the pin of another one).
 # A machine without a pin gets an empty platform and a message on stderr: Wasmer 7.6.0 has no macOS x86_64 build, and wasixcc 0.4.7 has
@@ -46,6 +46,17 @@ fetch_pin() {
   local url sha256
   url="$(azci_pin "$1" url)" && sha256="$(azci_pin "$1" sha256)" || return 2
   fetch "$url" "$sha256" "$2"
+}
+
+# azci_wasix_rust <folder>: the Rust compiler for WASIX (the archive "wasix_build" of tools.json) below <folder>, and its rustc in AZCI_WASIX_RUSTC. The
+# archive is compared with its SHA-256 before it is unpacked: what this compiler makes gets our signature, so another file under the same address ends here.
+azci_wasix_rust() {
+  local rustc
+  mkdir -p "$1/unpacked" && fetch_pin wasix_build "$1/archive.tar.gz" && tar -xzf "$1/archive.tar.gz" -C "$1/unpacked" || return 1
+  find "$1/unpacked" -type f -path '*/bin/*' -exec chmod u+rx {} + # the archive keeps no execute bit: rustc, rustdoc and rust-lld need it
+  rustc="$(find "$1/unpacked" -type f -path '*/bin/rustc')"
+  [ -f "$rustc" ] || { echo "the WASIX toolchain archive does not hold one bin/rustc" >&2; return 1; }
+  export AZCI_WASIX_RUSTC="$rustc"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

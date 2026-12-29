@@ -6,6 +6,7 @@
 # (HEAD request on static.rust-lang.org: status and size). Then the contents of the self-contained directory of a musl rust-std.
 # Only headers and one tarball of rust-std are fetched. Nothing of it is installed.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 V="${RUST_VERSION:-1.100.1}"
 T="${RUNNER_TEMP:-$HOME}/azci-targets"
 mkdir -p "$T"
@@ -30,7 +31,7 @@ print(" | ".join([d.get("llvm-target", "?"), f"{arch} -> {backend}", d.get("os",
   echo "RESULT | target $t | $line | rust-std $V: $head"
 done
 echo "=================== the self-contained directory of the musl rust-std (crt files, libc.a, libunwind.a)"
-curl -fsSL --retry 5 --retry-all-errors -A azci-ingest -o "$T/musl.tar.xz" "https://static.rust-lang.org/dist/rust-std-$V-x86_64-unknown-linux-musl.tar.xz"
+get "$T/musl.tar.xz" "https://static.rust-lang.org/dist/rust-std-$V-x86_64-unknown-linux-musl.tar.xz"
 tar -tJf "$T/musl.tar.xz" 2>/dev/null | grep -E 'self-contained' | head -n 20
 echo "size of the tarball: $(stat -c %s "$T/musl.tar.xz") bytes"
 echo "=================== rustc: the LLVM backends it was built with (official $V)"

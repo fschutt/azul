@@ -5,14 +5,14 @@
 # packages come from apt.llvm.org. The store's rustc.wasm compiles regex-automata (codegen-units 1) on the same Wasmer with the
 # Cranelift backend and with the LLVM backend: the compile time of the module once, the run time warm.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/store-common.sh"
 store_setup wasmerllvm
 EXTRA="-C codegen-units=1"
 store_commands
 echo "=================== LLVM 23 from apt.llvm.org"
-get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"; tail -n 3 "$T/log/llvm-sh.log" | cut -c1-200
+get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"; tail -n 3 "$T/log/llvm.log" | cut -c1-200
 sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev > "$T/log/apt-dev.log" 2>&1; echo "apt dev exit $?"; tail -n 3 "$T/log/apt-dev.log" | cut -c1-200
 LC="$(ls /usr/lib/llvm-23/bin/llvm-config 2>/dev/null || command -v llvm-config-23)"
 echo "llvm-config: $LC $("$LC" --version 2>&1 | head -n 1), static libs: $(ls /usr/lib/llvm-23/lib/*.a 2>/dev/null | wc -l)"

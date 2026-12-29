@@ -11,7 +11,7 @@ OUT="$PWD/azci-out/higan"
 mkdir -p "$T/dl" "$T/work" "$T/tmp" "$T/home" "$OUT"
 B=https://jakku-sakura.com/rust
 first() { head -n "${1:-1}" | tr '\n' ' ' | cut -c1-300; }
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 export WASMER_DIR="$T/home"
 
 if [ -n "${WASMER_RUN:-}" ] && gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/patched" >/dev/null 2>&1; then
@@ -435,7 +435,7 @@ if [ -s "$BS/build.o" ]; then
   [ -s "$BS/build.wasm" ] && echo "RESULT | higan | run the build script under the patched Wasmer | $(timeout 60 "$W" run "$BS/build.wasm" 2>&1 | head -n 2 | tr '\n' ' ')"
 fi
 echo "=================== 5. cargo 0.99.0 of the store drives this rustc"
-(cd "$T/dl" && mkdir -p cargo && cd cargo && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p cargo && cd cargo && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 CG="$T/dl/cargo/package"
 CGW="$T/work/cg"; mkdir -p "$CGW/src"
 printf '[package]\nname = "cg"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n' > "$CGW/Cargo.toml"

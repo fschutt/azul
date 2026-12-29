@@ -11,8 +11,7 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 BUGS="$HERE/../wasmer-bugs"
 T="${RUNNER_TEMP:-$HOME}/azci-numbers"
 mkdir -p "$T"/{dl,bin,w,stock,cache}
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
-KEEP_TOKEN="${GH_TOKEN:-}"
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 unset GH_TOKEN GITHUB_TOKEN
 
 echo "=================== the machine"
@@ -121,13 +120,11 @@ for (size, comp, w), (a, b) in sorted(g.items()):
 PY
 
 echo "=================== readdir-big.c (a directory of n files listed once), seconds"
-export GITHUB_TOKEN="$KEEP_TOKEN"
 get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/dl"
 "$(find "$T/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/bin" >/dev/null
-"$T/bin/wasixccenv" download-all > "$T/setup.log" 2>&1 || { tail -n 5 "$T/setup.log"; exit 1; }
-unset GITHUB_TOKEN
+azci_pin_wasixcc "$T/wasixcc-toolchain" > "$T/setup.log" 2>&1 || { tail -n 5 "$T/setup.log"; exit 1; }
 for n in 3000 20000; do
   sed "s/#define FILES 20000/#define FILES $n/" "$BUGS/readdir-big.c" > "$T/w/readdir-big-$n.c"
   "$T/bin/wasixcc" "$T/w/readdir-big-$n.c" -o "$T/w/readdir-big-$n.wasm" || exit 1

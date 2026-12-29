@@ -11,21 +11,20 @@ T="$REPO/azci-out/rust-tools"
 # workspace and reads our cargo settings.
 SRC="${RUNNER_TEMP:-$HOME}/azci-rust-tools"
 mkdir -p "$SRC" "$T/bin" "$T/wasmer" "$T/wasixcc/dl" "$T/wasixcc/bin" "$T/work"
-export GITHUB_TOKEN="${GH_TOKEN:-}" # cargo-wasix and wasixccenv ask the GitHub API
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+unset GH_TOKEN GITHUB_TOKEN # not for foreign code
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 
 sudo apt-get install -y -qq lld >/dev/null
 get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version 0.1.34 --locked >"$T/setup.log" 2>&1 || echo "no cargo-wasix"
-cargo wasix download-toolchain "v2026-09-18.1+rust-1.97" >>"$T/setup.log" 2>&1 || echo "no WASIX toolchain"
+get_wasix_rust "$T/wasix-rust" >>"$T/setup.log" 2>&1 || echo "no WASIX toolchain"
 get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/wasixcc/dl"
 "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null
-"$T/wasixcc/bin/wasixccenv" download-all >>"$T/setup.log" 2>&1 || echo "wasixccenv download-all failed"
-unset GITHUB_TOKEN GH_TOKEN # the projects' build scripts do not get the token
+azci_pin_wasixcc "$T/wasixcc-toolchain" >>"$T/setup.log" 2>&1 || echo "the toolchain of wasixcc did not come"
 
 # uutils awk links the C library setjmp, which rustc does not look for in the WASIX sysroot.
 # A folder with only that file, so nothing else of the sysroot is picked up.

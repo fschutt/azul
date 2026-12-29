@@ -43,12 +43,11 @@ python3 -I "$HERE/engine-run.py" native "$T/cmd-nat.json" 3 "native, $CRATE cgu=
 fi
 if part wasmtime; then
 
-echo "=================== Wasmtime (release tarballs: the newest, then v46.0.3, the last one with wasi-threads)"
-LATEST="$(curl -sIL -o /dev/null -w '%{url_effective}' -A azci-ingest https://github.com/bytecodealliance/wasmtime/releases/latest | sed 's|.*/||')"
+echo "=================== Wasmtime (release tarballs: v48.0.11, then v46.0.3, the last one with wasi-threads)"
 case "$(uname -m)" in aarch64) WTA=aarch64;; *) WTA=x86_64;; esac
 echo '{"env": {}, "args": ["--version"]}' > "$T/cmd-version.json"
 WTOK=""
-for WTAG in "$LATEST" v46.0.3; do
+for WTAG in v48.0.11 v46.0.3; do
   echo "--- wasmtime $WTAG"
   mkdir -p "$T/wasmtime-$WTAG"
   get "$T/dl/wasmtime-$WTAG.tar.xz" "https://github.com/bytecodealliance/wasmtime/releases/download/$WTAG/wasmtime-$WTAG-$WTA-linux.tar.xz" && tar -xJf "$T/dl/wasmtime-$WTAG.tar.xz" -C "$T/wasmtime-$WTAG" --strip-components=1

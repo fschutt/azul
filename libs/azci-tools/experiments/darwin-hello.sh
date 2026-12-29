@@ -9,7 +9,7 @@ unset GH_TOKEN GITHUB_TOKEN
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T="$PWD/azci-out/darwin"
 mkdir -p "$T/dl" "$T/wasmer" "$T/rustc" "$T/sysroot/lib/rustlib/aarch64-apple-darwin/lib" "$T/work" "$T/tmp" "$T/sdk"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 fetch() { # fetch <file> <url> <sha256>
   get "$1" "$2" && echo "$3  $1" | shasum -a 256 -c - >/dev/null || { echo "bad download: $2"; exit 1; }
 }
