@@ -25,6 +25,15 @@ const MOST_TRIES: usize = 3;
 /// The dialog of the system shows no more than a few lines.
 const MOST_REASON_CHARS: usize = 300;
 
+/// How much of a question the dialog of the system shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum InDialog {
+    Whole,
+    /// It is too long. The rest is on the terminal only.
+    Beginning,
+}
+
 /// What a person is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
@@ -32,18 +41,19 @@ pub struct Question {
     pub text: String,
     /// The same in one sentence that begins with a verb, for the dialog of the system.
     pub reason: String,
+    pub in_dialog: InDialog,
 }
 
 impl Question {
     /// A reason that is too long for the dialog says so at its end.
     pub fn new(text: String, reason: &str) -> Question {
         let line = one_line(reason, usize::MAX);
-        let reason = if line.chars().count() > MOST_REASON_CHARS {
-            format!("{}... (all of it is in the terminal)", line.chars().take(MOST_REASON_CHARS).collect::<String>())
+        if line.chars().count() > MOST_REASON_CHARS {
+            let reason = format!("{}... (all of it is in the terminal)", line.chars().take(MOST_REASON_CHARS).collect::<String>());
+            Question { text, reason, in_dialog: InDialog::Beginning }
         } else {
-            line
-        };
-        Question { text, reason }
+            Question { text, reason: line, in_dialog: InDialog::Whole }
+        }
     }
 }
 
@@ -106,8 +116,19 @@ impl Way {
     }
 }
 
+/// Whether a question stands on the terminal of the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum OnTerminal {
+    Shown,
+    /// The run has none, or it takes nothing.
+    NoTerminal,
+}
+
 /// The ways of a computer to its person.
 trait Means {
+    /// Writes the whole question to the terminal, before a dialog opens that shows one sentence of it.
+    fn show(&mut self, text: &str) -> OnTerminal;
     fn dialog(&mut self, reason: &str) -> Said;
     fn window(&mut self, reason: &str) -> Said;
     /// `None`: there is no terminal.
@@ -135,11 +156,23 @@ fn of_the_test() -> Option<Answer> {
     std::env::var("AZCI_TEST_PERSON").ok().map(|word| if word == "yes" { Answer::Yes } else { Answer::Nobody("nobody is there".to_string()) })
 }
 
+/// Whether the person can read all of the question before the dialog takes the yes.
+fn is_readable(question: &Question, means: &mut dyn Means) -> Result<(), Answer> {
+    match (means.show(&question.text), question.in_dialog) {
+        (OnTerminal::Shown, _) | (OnTerminal::NoTerminal, InDialog::Whole) => Ok(()),
+        (OnTerminal::NoTerminal, InDialog::Beginning) => Err(Answer::Nobody("this question is longer than the dialog of this computer shows: start this at a terminal, where all of it stands".to_string())),
+    }
+}
+
 fn by(way: Way, question: &Question, caller: &Caller, means: &mut dyn Means) -> Answer {
     let nobody = |why: &str| Answer::Nobody(why.to_string());
     let said = match way {
-        Way::Dialog => means.dialog(&question.reason),
-        Way::Window => means.window(&question.reason),
+        Way::Dialog | Way::Window => {
+            if let Err(unread) = is_readable(question, means) {
+                return unread;
+            }
+            if way == Way::Dialog { means.dialog(&question.reason) } else { means.window(&question.reason) }
+        }
         Way::Password => match means.password(question) {
             Some(said) => said,
             None => return nobody("a person confirms this at a terminal"),
@@ -166,6 +199,10 @@ fn by(way: Way, question: &Question, caller: &Caller, means: &mut dyn Means) -> 
 struct Here;
 
 impl Means for Here {
+    fn show(&mut self, text: &str) -> OnTerminal {
+        crate::secrets::show_on_the_terminal(text)
+    }
+
     fn dialog(&mut self, reason: &str) -> Said {
         dialog::ask(reason, PATIENCE)
     }
@@ -176,7 +213,8 @@ impl Means for Here {
 
     fn password(&mut self, question: &Question) -> Option<Said> {
         let mut terminal = Terminal::of_this_run()?;
-        Some(password_at(&mut |line| terminal.ask_hidden(line, PATIENCE), question, &OfTheSystem))
+        let text = Question { text: crate::terminal::plain(&question.text), ..question.clone() };
+        Some(password_at(&mut |line| terminal.ask_hidden(line, PATIENCE), &text, &OfTheSystem))
     }
 
     fn typed(&mut self, text: &str) -> Option<bool> {

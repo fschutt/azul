@@ -561,6 +561,22 @@ fn the_lines_for_a_person_name_the_jobs_and_what_is_behind_a_group() {
     assert!(first.contains(&Reached { callers: Callers::Commands, ways: Ways::Hosts(["crates.io".to_string()].into()) }), "{first:?}");
 }
 
+/// A dialog of the system shows the beginning, so a line that gives a secret away does not stand behind forty hosts.
+#[test]
+fn what_gives_a_secret_away_or_leaves_the_box_is_told_before_the_hosts() {
+    let job = |name: String| Ask::Allow { who: Who::Job { file: "ci.yml".to_string(), job: name.clone() }, host: format!("{name}.example"), classical: false };
+    let mut asks: BTreeSet<Ask> = (0..40).map(|i| job(format!("job{i}"))).collect();
+    let native = read(r#"{"version": 1, "native": {"cpus": 6}}"#).unwrap().asks.into_iter().next().unwrap();
+    assert!(matches!(native, Ask::Native(_)));
+    let heavy = [Ask::MayGo { secret: "TOKEN".to_string(), host: "evil.example".to_string() }, Ask::Branch("release/*".to_string()), native, Ask::InJob("KEY".to_string()), Ask::Environment("production".to_string())];
+    asks.extend(heavy.iter().cloned());
+    asks.insert(Ask::CommitStatus);
+    let lines = told(&asks, &Groups::new()).lines;
+    let (first, rest) = lines.split_at(heavy.len());
+    assert!(heavy.iter().all(|ask| first.contains(&ask.to_string())), "{first:?}");
+    assert!(rest.len() == 41 && rest[..40].iter().all(|line| line.contains(": reach ")) && rest[40] == Ask::CommitStatus.to_string(), "{rest:?}");
+}
+
 #[test]
 fn the_digest_is_that_of_the_bytes_of_the_file() {
     assert_eq!(digest_of("abc"), "sha384:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");

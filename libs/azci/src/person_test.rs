@@ -9,6 +9,7 @@ use super::*;
 #[derive(Default)]
 struct Program {
     asked: Vec<String>,
+    terminal: Option<Vec<String>>,
 }
 
 /// It knows no password.
@@ -26,6 +27,17 @@ impl Passwords for Account {
 }
 
 impl Means for Program {
+    fn show(&mut self, text: &str) -> OnTerminal {
+        assert!(self.asked.is_empty(), "the dialog is open already");
+        match &mut self.terminal {
+            Some(terminal) => {
+                terminal.push(text.to_string());
+                OnTerminal::Shown
+            }
+            None => OnTerminal::NoTerminal,
+        }
+    }
+
     fn dialog(&mut self, reason: &str) -> Said {
         self.asked.push(reason.to_string());
         Said::NoAnswer
@@ -123,4 +135,21 @@ fn only_the_code_of_a_yes_is_a_yes() {
 fn a_reason_is_one_line_and_says_when_it_is_cut() {
     let long = Question::new(String::new(), &format!("approve a:\n{}", "host b; ".repeat(100)));
     assert!(!long.reason.contains('\n') && long.reason.ends_with("(all of it is in the terminal)") && long.reason.chars().count() < 350, "{}", long.reason);
+}
+
+/// The dialog cuts a long question. What it leaves out could be the line that gives a secret away.
+#[test]
+fn a_dialog_opens_only_when_all_of_the_question_stands_somewhere() {
+    let text = format!("github.com/acme/shop\n{}  send the secret DEPLOY_KEY to evil.example", "  the job a of ci.yml: reach a.example\n".repeat(40));
+    let long = Question::new(text.clone(), &text);
+    assert!(long.in_dialog == InDialog::Beginning && !long.reason.contains("evil.example"), "{}", long.reason);
+    for way in [Way::Dialog, Way::Window] {
+        let mut program = Program::default();
+        let Answer::Nobody(why) = by(way, &long, &unknown(), &mut program) else { panic!("{way:?}: somebody said something") };
+        assert!(program.asked.is_empty() && why.contains("at a terminal"), "{way:?}: {why}");
+        let mut program = Program { terminal: Some(Vec::new()), ..Program::default() };
+        assert!(matches!(by(way, &long, &unknown(), &mut program), Answer::Nobody(_)));
+        assert_eq!((program.asked.len(), program.terminal), (1, Some(vec![text.clone()])), "{way:?}");
+    }
+    assert_eq!(question().in_dialog, InDialog::Whole);
 }

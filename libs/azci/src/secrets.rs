@@ -335,8 +335,8 @@ impl std::fmt::Display for For {
         let line = |text: &str| crate::textfmt::one_line(text, usize::MAX);
         match self {
             For::NotSaid => f.write_str("a run that does not say what it is"),
-            // in quotes, and what a terminal would obey or not show is written out
-            For::Command { line: command, folder } => write!(f, "the command {command:?} in {}", line(&folder.display().to_string())),
+            // in quotes, and what a terminal would obey or not show is written out. A long one is cut in a dialog: the folder comes before it
+            For::Command { line: command, folder } => write!(f, "a command in {}: {command:?}", line(&folder.display().to_string())),
             For::Workflow { what, repository } => write!(f, "{} of {}", line(what), line(repository)),
         }
     }
@@ -717,6 +717,18 @@ pub(crate) fn ask_y_or_n(question: &str) -> Option<bool> {
 static TERMINAL: (&str, &str) = ("/dev/tty", "/dev/tty");
 #[cfg(not(unix))]
 static TERMINAL: (&str, &str) = ("CONOUT$", "CONIN$");
+
+/// Writes a question to the terminal of the user. The answer comes from a dialog.
+pub(crate) fn show_on_the_terminal(text: &str) -> crate::person::OnTerminal {
+    let written = fs::OpenOptions::new().write(true).open(TERMINAL.0).and_then(|mut out| {
+        writeln!(out, "{}", crate::terminal::plain(text))?;
+        out.flush()
+    });
+    match written {
+        Ok(()) => crate::person::OnTerminal::Shown,
+        Err(_) => crate::person::OnTerminal::NoTerminal,
+    }
+}
 
 fn typed_on_the_terminal(question: &str) -> Option<String> {
     let open = |name: &str| fs::OpenOptions::new().read(true).write(true).open(name).ok();

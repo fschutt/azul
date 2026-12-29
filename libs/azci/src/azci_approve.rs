@@ -629,7 +629,8 @@ impl Proposal {
     /// What the person says yes to.
     pub fn question(&self) -> Question {
         let freed = self.freed.iter().map(|name| format!("no longer hold back the secret {name}"));
-        let new: Vec<String> = self.main_was.iter().map(|_| format!("main branch {}", self.main)).chain(told(&self.new, &Groups::new()).lines).chain(freed).collect();
+        // what the dialog has no room for is its end
+        let new: Vec<String> = self.main_was.iter().map(|_| format!("main branch {}", self.main)).chain(freed).chain(told(&self.new, &Groups::new()).lines).collect();
         let what = if new.is_empty() { format!("main branch {}", self.main) } else { new.join("; ") };
         Question::new(self.sheet(), &format!("approve {}: {what}", self.repository))
     }
@@ -662,7 +663,7 @@ impl Proposal {
         let (new, counts) = (told(&self.new, &self.groups), told(&self.counts, &self.groups));
         // what a name stands for is said before it is used
         part("groups:", new.groups.into_iter().chain(counts.groups).collect::<BTreeSet<_>>().into_iter().collect());
-        part("new:", new.lines.into_iter().chain(freed).collect());
+        part("new:", freed.chain(new.lines).collect());
         part("approved:", counts.lines);
         out.join("\n")
     }

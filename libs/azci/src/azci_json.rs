@@ -252,13 +252,35 @@ pub type Groups = BTreeMap<String, BTreeSet<(String, bool)>>;
 pub struct Told {
     /// The groups that the lines name, with their hosts.
     pub groups: Vec<String>,
-    /// Hosts that only few jobs reach come first: these are the ones to look at.
+    /// What a secret goes to and what runs outside of a box comes first, then the hosts. Of these the ones that only few jobs reach are first.
     pub lines: Vec<String>,
+}
+
+/// Where a line stands for a person who reads only the beginning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Weight {
+    /// It gives a secret away, or lets a job out of its box.
+    Heavy,
+    /// A host, which has a line together with the others of the same jobs.
+    Host,
+    /// It opens nothing by itself.
+    Light,
+}
+
+impl Ask {
+    fn weight(&self) -> Weight {
+        match self {
+            Ask::Github(Answer::GitHub) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::Environment(_) => Weight::Heavy,
+            Ask::Open { .. } | Ask::Allow { .. } => Weight::Host,
+            Ask::Redirect { .. } | Ask::Github(Answer::Local) | Ask::CommitStatus | Ask::Without { .. } => Weight::Light,
+        }
+    }
 }
 
 pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
     let mut reached: BTreeMap<&Who, BTreeSet<(String, bool)>> = BTreeMap::new();
-    let (mut open, mut rest) = (BTreeSet::new(), Vec::new());
+    let mut open = BTreeSet::new();
+    let of = |weight: Weight| asks.iter().filter(move |ask| ask.weight() == weight).map(Ask::to_string);
     for ask in asks {
         match ask {
             Ask::Allow { who, host, classical } => {
@@ -268,7 +290,7 @@ pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
                 reached.entry(who).or_default();
                 open.insert(who);
             }
-            Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => rest.push(ask.to_string()),
+            Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
         }
     }
     let mut named = BTreeSet::new();
@@ -303,7 +325,7 @@ pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
         .collect();
     lines.sort();
     let of_group = |name: &String| format!("{name}: {}", groups[name].iter().map(|(host, classical)| shown_host(host, *classical)).collect::<Vec<_>>().join(", "));
-    Told { groups: named.into_iter().map(of_group).collect(), lines: lines.into_iter().map(|(_, line)| line).chain(rest).collect() }
+    Told { groups: named.into_iter().map(of_group).collect(), lines: of(Weight::Heavy).chain(lines.into_iter().map(|(_, line)| line)).chain(of(Weight::Light)).collect() }
 }
 
 /// Who reaches the hosts of a line.
