@@ -86,6 +86,23 @@ pub fn handle_of(name: &str) -> String {
     clean_name(name).replace('.', "-")
 }
 
+/// What stands in front of the code in the text that `azci join` prints.
+const CODE_LINE: &str = "  code:         ";
+
+/// The line of `azci join` with the code of its request, as [`code_in`] reads it.
+#[must_use]
+pub fn code_line(code: &str) -> String {
+    format!("{CODE_LINE}{code}")
+}
+
+/// The six digits of the code when `line` is the one of [`code_line`]: AzWorkspace reads them from a machine that it set up, and accepts the request with
+/// the same code.
+#[must_use]
+pub fn code_in(line: &str) -> Option<String> {
+    let digits = digits_of(line.trim_end().strip_prefix(CODE_LINE)?);
+    (digits.len() == 6).then_some(digits)
+}
+
 /// The digits of a code as typed: `123 456` and `123456` are the same code.
 #[must_use]
 pub fn digits_of(code: &str) -> String {
