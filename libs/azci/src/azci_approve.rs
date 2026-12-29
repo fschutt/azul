@@ -196,7 +196,7 @@ impl Switches {
 /// The commit of the branch that a pull request goes to, as this clone has it.
 pub fn base_commit(root: &Path, base: &str) -> Option<String> {
     let repository = Repository::at(root).ok()?;
-    [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| repository.line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{name}^{{commit}}")]).ok())
+    [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| repository.commit(name).ok()).map(|commit| commit.to_string())
 }
 
 /// Whether the branches are fetched before they are read.

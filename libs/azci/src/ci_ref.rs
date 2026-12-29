@@ -10,6 +10,8 @@ use std::{
 use crate::{
     ci_watch::ref_name_is_fine,
     expr::{Context, Value},
+    git::Repository,
+    git_read::Leads,
 };
 
 /// Of what kind a ref is, with its short name.
@@ -211,8 +213,13 @@ pub fn given(variable: &dyn Fn(&str) -> Option<String>) -> Option<RunRef> {
     }
 }
 
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    crate::git::line_in(repo, args).ok()
+/// The branch that the remote `origin` of a clone calls its main one, as the clone was told when it was made.
+pub fn main_of_origin(repo: &Path) -> Option<String> {
+    let repository = Repository::at(repo).ok()?;
+    match repository.reader().ok()?.leads("refs/remotes/origin/HEAD").ok()? {
+        Leads::To(full) => full.strip_prefix("refs/remotes/origin/").map(str::to_string),
+        Leads::At(_) | Leads::Absent => None,
+    }
 }
 
 /// The ref that a name on the command line means. `None`: it names a commit, and a commit has no branch. A name that is a branch and a tag is
@@ -225,7 +232,8 @@ pub fn of_name(repo: &Path, name: &str) -> Result<Option<RunRef>, String> {
     if matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(None);
     }
-    let has = |full: &str| ref_name_is_fine(full) && git(repo, &["show-ref", "--verify", "--quiet", full]).is_some();
+    let repository = Repository::at(repo).ok();
+    let has = |full: &str| ref_name_is_fine(full) && repository.as_ref().is_some_and(|repository| repository.has_ref(full).unwrap_or(false));
     let (branch, tag) = (format!("refs/heads/{name}"), format!("refs/tags/{name}"));
     match (has(&branch), has(&tag)) {
         (true, true) => Err(format!("--ref {name}: there is a branch and a tag of this name: {branch} or {tag}")),
@@ -233,23 +241,23 @@ pub fn of_name(repo: &Path, name: &str) -> Result<Option<RunRef>, String> {
         (false, true) => RunRef::parse(&tag).map(Some),
         // `origin/main` is the branch main of that remote
         (false, false) => {
-            let full = git(repo, &["rev-parse", "--verify", "-q", "--symbolic-full-name", name]).unwrap_or_default();
-            Ok(branch_of(repo, &full).and_then(|branch| RunRef::parse(&format!("refs/heads/{branch}")).ok()))
+            let Some(repository) = &repository else { return Ok(None) };
+            let full = repository.reader().ok().and_then(|reader| reader.full_name(name).ok().flatten()).unwrap_or_default();
+            Ok(branch_of(repository, &full).and_then(|branch| RunRef::parse(&format!("refs/heads/{branch}")).ok()))
         }
     }
 }
 
 /// The branch that `refs/remotes/REMOTE/...` follows. A remote may have a slash in its name, and it may keep other things there than
 /// branches (`refs/pull/*/head:refs/remotes/origin/pr/*`): then it is not known.
-fn branch_of(repo: &Path, full: &str) -> Option<String> {
+fn branch_of(repository: &Repository, full: &str) -> Option<String> {
     let rest = full.strip_prefix("refs/remotes/")?;
-    let remotes = git(repo, &["remote"]).unwrap_or_default();
-    let remote = remotes.lines().filter(|name| rest.strip_prefix(*name).is_some_and(|more| more.starts_with('/'))).max_by_key(|name| name.len());
+    let remote = repository.remotes().into_iter().filter(|name| rest.strip_prefix(*name).is_some_and(|more| more.starts_with('/'))).max_by_key(|name| name.len());
     // a remote without a setting of its own: the first part of the name
     let Some(remote) = remote else { return rest.split_once('/').map(|(_, branch)| branch.to_string()) };
     let branch = rest.strip_prefix(remote)?.strip_prefix('/')?;
-    let rules = git(repo, &["config", "--get-all", &format!("remote.{remote}.fetch")]).unwrap_or_default();
-    let other = rules.lines().filter_map(|rule| rule.trim_start_matches('+').split_once(':')).any(|(from, to)| {
+    let rules = repository.settings.all("remote", Some(remote), "fetch");
+    let other = rules.into_iter().filter_map(|rule| rule.value.as_deref()).filter_map(|rule| rule.trim_start_matches('+').split_once(':')).any(|(from, to)| {
         let kept = to.strip_suffix('*').map_or(full == to, |start| full.starts_with(start));
         kept && !from.starts_with("refs/heads/")
     });
@@ -303,7 +311,7 @@ pub fn as_pull_request(root: &Path, from: Option<&RunRef>) -> Option<RunRef> {
         Kind::Branch(name) => Some(name.to_string()),
         _ => None,
     });
-    let base = git(root, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).and_then(|full| full.strip_prefix("refs/remotes/origin/").map(str::to_string));
+    let base = main_of_origin(root);
     // no pull request has the number 0
     RunRef::parse("refs/pull/0/merge").ok()?.between(base.as_deref(), head.as_deref()).ok()
 }

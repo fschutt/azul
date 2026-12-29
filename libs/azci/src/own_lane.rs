@@ -36,6 +36,7 @@ use crate::{
     export::Unknown,
     follow::{self, StepLine},
     git,
+    git_read::{At, Order},
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
@@ -232,15 +233,15 @@ fn fetched_into(common: &Path) -> Result<String, String> {
 /// Refuses a commit that this clone knows from a pull request or from another remote only. One that no ref holds is the person's own.
 pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
     let repository = git::Repository::at(checkout)?;
-    let refs = repository.line(&["for-each-ref", "--format=%(refname)", "--contains", sha])?;
+    let refs = repository.reader()?.holders(repository.commit(sha)?)?;
     // a pull request that was fetched and has no name yet
     let fetched = fetched_into(&repository.common)?;
     let of_a_pull = |line: &str| line.starts_with(sha) && ["refs/pull/", "refs/merge-requests/"].iter().any(|word| line.contains(word));
     if refs.is_empty() && fetched.lines().any(of_a_pull) {
         return Err(format!("{} was fetched from a pull request: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha)));
     }
-    match refs.lines().next() {
-        Some(first) if refs.lines().all(is_foreign) => Err(format!("{} is known here from {first} only: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha))),
+    match refs.first() {
+        Some(first) if refs.iter().all(|name| is_foreign(name)) => Err(format!("{} is known here from {first} only: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha))),
         _ => Ok(()),
     }
 }
@@ -380,8 +381,8 @@ pub fn plain_settings(files: &Path) -> String {
 pub fn submodules(files: &Path) -> Result<Vec<(PathBuf, bool)>, git::Trouble> {
     let (mut found, mut todo) = (Vec::new(), vec![PathBuf::new()]);
     while let Some(at) = todo.pop() {
-        let list = git::out_in(&files.join(&at), &["ls-files", "--stage", "-z"])?;
-        let named = list.split(|b| *b == 0).filter(|line| line.starts_with(b"160000 ")).filter_map(|line| file_name(line.splitn(2, |b| *b == b'\t').nth(1)?).ok());
+        let list = git::Repository::at(&files.join(&at))?.reader()?.tracked()?;
+        let named = list.into_iter().filter(|file| matches!(file.at, At::Module(_))).map(|file| file.path);
         let all: Vec<(PathBuf, bool)> = named.map(|name| at.join(name)).map(|path| (path.clone(), fs::symlink_metadata(files.join(path).join(".git")).is_ok())).collect();
         todo.extend(all.iter().filter(|(_, there)| *there).map(|(path, _)| path.clone()));
         found.extend(all);
@@ -417,17 +418,25 @@ fn is_commit(sha: &str) -> bool {
 
 /// The commit that the checkout is at, in full.
 pub fn head_of(checkout: &Path) -> Result<String, String> {
-    git::line_in(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(String::from).and_then(|sha| if is_commit(&sha) { Ok(sha) } else { Err(format!("{sha:?} is no commit")) })
+    Ok(git::Repository::at(checkout)?.reader()?.head_commit()?.to_string())
 }
 
-/// The first line of the message of the commit that the checkout is at; empty where git does not say.
+/// The first line of the message of the commit that the checkout is at; empty where it is not known.
 pub fn subject_of(checkout: &Path) -> String {
-    git::line_in(checkout, &["log", "-1", "--format=%s"]).unwrap_or_default()
+    let title = || -> Result<String, git::Trouble> {
+        let repository = git::Repository::at(checkout)?;
+        let reader = repository.reader()?;
+        Ok(reader.title(reader.head_commit()?)?)
+    };
+    title().unwrap_or_default()
 }
 
 /// How many files of the checkout differ from its commit: a job of this lane runs the commit.
 pub fn changed_files(checkout: &Path) -> Result<usize, git::Trouble> {
-    git::out_in(checkout, &["status", "--porcelain", "-z", "--untracked-files=no", git::NOT_IN_SUBMODULES]).map(|out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
+    let repository = git::Repository::at(checkout)?;
+    let mut names = repository.changed()?;
+    names.extend(repository.reader()?.added()?);
+    Ok(names.len())
 }
 
 /// Whether a file lies in the checkout and says the same as the commit has at its place. The ends of its lines may be those of Windows.
@@ -527,7 +536,7 @@ fn address_of(clone: &git::Repository) -> Result<String, String> {
 impl Source {
     fn of(from: &Path, sha: &str) -> Result<Source, String> {
         let clone = git::Repository::at(from)?;
-        clone.out(&["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
+        clone.commit(sha).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
         Ok(Source { url: address_of(&clone)?, common: clone.common })
     }
 }
@@ -1339,13 +1348,22 @@ pub fn in_its_box(repo: &str, rules: &Rules) -> Result<own_limits::Limits, Refus
 
 /// The branch that origin names as its own, else master or main, whichever is there.
 fn default_branch(clone: &Path) -> String {
-    let named = git::line_in(clone, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).ok().and_then(|full| full.strip_prefix("refs/remotes/origin/").map(str::to_string));
-    named.unwrap_or_else(|| if git::out_in(clone, &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]).is_ok() { "main" } else { "master" }.to_string())
+    crate::ci_ref::main_of_origin(clone).unwrap_or_else(|| {
+        let has_main = git::Repository::at(clone).and_then(|repository| repository.has_ref("refs/remotes/origin/main")).unwrap_or(false);
+        if has_main { "main" } else { "master" }.to_string()
+    })
 }
 
 /// Whether the default branch has the commit. A tag, a branch of somebody else or a commit without a branch can be anything.
 fn of_the_default(clone: &Path, sha: &str) -> bool {
-    git::out_in(clone, &["merge-base", "--is-ancestor", sha, &format!("refs/remotes/origin/{}", default_branch(clone))]).is_ok()
+    let order = || -> Result<Order, git::Trouble> {
+        let repository = git::Repository::at(clone)?;
+        Ok(repository.reader()?.order(repository.commit(sha)?, repository.commit(&format!("refs/remotes/origin/{}", default_branch(clone)))?)?)
+    };
+    match order() {
+        Ok(Order::Before) => true,
+        Ok(Order::NotBefore | Order::NotKnown(_)) | Err(_) => false,
+    }
 }
 
 impl Own {

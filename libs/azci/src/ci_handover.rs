@@ -17,6 +17,8 @@ use crate::{
     azci_json::blob_at,
     ci_run::{slug, Entry},
     expr::Tri,
+    git::{Repository, Trouble},
+    git_checkout::Which,
     workflow::{Workflow, What},
 };
 
@@ -174,18 +176,21 @@ impl Built<'_> {
 
     /// Every file of the name, wherever it lies.
     fn beside(self) -> Beside {
-        let names = match self {
-            Built::Commit { root, sha } => crate::git::out_in(root, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", sha]),
-            Built::Folder(root) => crate::git::out_in(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]),
+        let is_one = |path: &str| path.rsplit('/').next() == Some(NAME);
+        let names = || -> Result<Vec<String>, Trouble> {
+            Ok(match self {
+                Built::Commit { root, sha } => {
+                    let repository = Repository::at(root)?;
+                    let files = repository.reader()?.files_of(repository.commit(sha)?)?;
+                    files.into_keys().map(|path| path.to_string()).filter(|path| is_one(path)).collect()
+                }
+                Built::Folder(root) => Repository::at(root)?.files(Which::Both)?.into_iter().filter(|path| is_one(path)).collect(),
+            })
         };
-        match names {
+        match names() {
             Err(why) => Beside::NotLooked { why: why.into() },
-            Ok(names) => {
-                let mut files: Vec<String> = names.split(|byte| *byte == 0).filter(|name| name.rsplit(|byte| *byte == b'/').next() == Some(NAME.as_bytes())).map(|name| String::from_utf8_lossy(name).into_owned()).collect();
-                files.sort();
-                files.dedup();
-                if files.is_empty() { Beside::Nothing } else { Beside::Files(files) }
-            }
+            Ok(files) if files.is_empty() => Beside::Nothing,
+            Ok(files) => Beside::Files(files),
         }
     }
 }

@@ -148,7 +148,7 @@ fn commit() -> String {
     std::env::var("GITHUB_SHA")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| crate::git::line_in(Path::new("."), &["rev-parse", "HEAD"]).ok())
+        .or_else(|| crate::own_lane::head_of(Path::new(".")).ok())
         .unwrap_or_else(|| "unknown".to_string())
 }
 

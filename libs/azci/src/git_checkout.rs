@@ -84,7 +84,19 @@ impl Repository {
     /// The files below the folder that this was opened from, each with its way from there, in order. A repository in the checkout that git does not know
     /// is one entry with a slash at its end: `vendor/other/`.
     pub fn files(&self, which: Which) -> Result<Vec<String>, Trouble> {
-        let (reader, below) = (self.reader()?, self.below_top()?);
+        let below = self.below_top()?;
+        let all = self.files_from_top(which)?;
+        let below = below.to_str().ok_or_else(|| NotRead::NotUtf8(below.display().to_string()))?;
+        if below.is_empty() {
+            return Ok(all.into_iter().collect());
+        }
+        let below = format!("{}/", below.replace(std::path::MAIN_SEPARATOR, "/"));
+        Ok(all.into_iter().filter_map(|path| path.strip_prefix(&below).map(str::to_string)).filter(|path| !path.is_empty()).collect())
+    }
+
+    /// All files of the checkout with their way from the top, whichever folder this was opened from.
+    pub fn files_from_top(&self, which: Which) -> Result<BTreeSet<String>, Trouble> {
+        let reader = self.reader()?;
         let mut all = BTreeSet::new();
         if which != Which::Loose {
             all.extend(reader.tracked()?.into_iter().map(|file| file.path));
@@ -95,12 +107,7 @@ impl Repository {
                 Loose::Repository(path) => format!("{path}/"),
             }));
         }
-        let below = below.to_str().ok_or_else(|| NotRead::NotUtf8(below.display().to_string()))?;
-        if below.is_empty() {
-            return Ok(all.into_iter().collect());
-        }
-        let below = format!("{}/", below.replace(std::path::MAIN_SEPARATOR, "/"));
-        Ok(all.into_iter().filter_map(|path| path.strip_prefix(&below).map(str::to_string)).filter(|path| !path.is_empty()).collect())
+        Ok(all)
     }
 
     /// The files that are other ones than those of the index, with their paths from the top. A submodule is one of them when it is at another commit.

@@ -443,10 +443,7 @@ impl StepRun {
 fn list_files(root: &Path) -> Result<Vec<String>, String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if root.join(".git").exists() {
-        let list = Repository::as_the_person_sees_it(root)?.out(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
-        for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-            names.insert(String::from_utf8_lossy(name).into_owned());
-        }
+        names.extend(Repository::as_the_person_sees_it(root)?.files(crate::git_checkout::Which::Both)?);
     } else {
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {

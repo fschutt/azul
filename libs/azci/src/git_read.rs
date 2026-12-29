@@ -403,6 +403,14 @@ impl Reader {
         Err(NotRead::Broken { what: start.to_string(), why: format!("more than {MOST_TAGS} tags on each other") })
     }
 
+    /// The commit that the checkout is at.
+    pub fn head_commit(&self) -> Result<Id, NotRead> {
+        match self.head()? {
+            Head::Branch { commit, .. } | Head::Commit(commit) => Ok(commit),
+            Head::Unborn(name) => Err(NotRead::Broken { what: name, why: "the branch has no commit yet".to_string() }),
+        }
+    }
+
     /// What the checkout is at.
     pub fn head(&self) -> Result<Head, NotRead> {
         let name = match self.leads("HEAD")? {
@@ -427,6 +435,23 @@ impl Reader {
             gix::refs::TargetRef::Object(id) => Leads::At(Id::of(id.to_owned())),
             gix::refs::TargetRef::Symbolic(to) => Leads::To(to.as_bstr().to_string()),
         })
+    }
+
+    /// The whole name of the ref that a short name means, as `git rev-parse --symbolic-full-name` finds it: `origin` is `refs/remotes/origin/main` when
+    /// `refs/remotes/origin/HEAD` leads there.
+    pub fn full_name(&self, name: &str) -> Result<Option<String>, NotRead> {
+        let places = [name.to_string(), format!("refs/{name}"), format!("refs/tags/{name}"), format!("refs/heads/{name}"), format!("refs/remotes/{name}"), format!("refs/remotes/{name}/HEAD")];
+        for place in places {
+            let mut at = place;
+            for _ in 0..MOST_TAGS {
+                match self.leads(&at)? {
+                    Leads::To(next) => at = next,
+                    Leads::At(_) => return Ok(Some(at)),
+                    Leads::Absent => break,
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The refs below a folder (`refs/heads/`) with the object that each leads to. One that leads nowhere is left out, as in `git for-each-ref`.
@@ -508,6 +533,38 @@ impl Reader {
         })
     }
 
+    /// The refs whose history has the commit, as `git for-each-ref --contains` lists them. One whose history is cut before it is not among them.
+    pub fn holders(&self, commit: Id) -> Result<Vec<String>, NotRead> {
+        // what is known of each commit: whether it is the one asked for, or has it before it
+        let mut has: HashMap<Id, bool> = HashMap::from([(commit, true)]);
+        let mut out = Vec::new();
+        for (name, id) in self.refs("refs/")? {
+            let Named::Commit(tip) = self.commit_at(id)? else { continue };
+            let mut open = vec![tip];
+            while let Some(at) = open.last().copied() {
+                if has.contains_key(&at) {
+                    open.pop();
+                    continue;
+                }
+                let before = match self.parents(at)? {
+                    Parents::Of(ids) => ids,
+                    Parents::Unknown(_) => Vec::new(),
+                };
+                if before.iter().any(|id| has.get(id) == Some(&true)) {
+                    has.insert(at, true);
+                } else if let Some(next) = before.iter().find(|id| !has.contains_key(id)) {
+                    open.push(*next);
+                } else {
+                    has.insert(at, false);
+                }
+            }
+            if has.get(&tip) == Some(&true) {
+                out.push(name);
+            }
+        }
+        Ok(out)
+    }
+
     /// The commit where two histories part, as `git merge-base` finds it.
     pub fn common(&self, one: Id, other: Id) -> Result<Common, NotRead> {
         let (of_one, of_other) = (self.walk(one, &|_| true, &|_| false)?, self.walk(other, &|_| true, &|_| false)?);
@@ -578,6 +635,11 @@ impl Reader {
     /// The first line of what was written about a commit.
     pub fn title(&self, commit: Id) -> Result<String, NotRead> {
         self.part(commit, |commit| Ok(plain_text(&commit.message_summary(), 1_000)))
+    }
+
+    /// The whole text that was written about a commit.
+    pub fn message(&self, commit: Id) -> Result<String, NotRead> {
+        self.part(commit, |commit| Ok(commit.message.to_str_lossy().into_owned()))
     }
 
     /// The name of who made a commit, as the commit says it.

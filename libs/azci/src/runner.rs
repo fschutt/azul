@@ -341,17 +341,11 @@ pub fn checkout_root() -> Result<PathBuf, String> {
     here.top.ok_or_else(|| format!("not in a git checkout: {} is a repository without files", here.folder.display()))
 }
 
-/// The files git knows (`git ls-files`) that are on disk now.
+/// The files that git knows and that are on disk now.
 pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
-    let list = crate::git::out_in(top, &["ls-files", "-z"])?;
-    let mut files = Vec::new();
-    for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
-        // not a file deleted but not yet committed, and not a submodule
-        if fs::symlink_metadata(top.join(name)).is_ok_and(|m| !m.is_dir()) {
-            files.push(name.to_string());
-        }
-    }
+    let mut files = crate::git::Repository::at(top)?.files(crate::git_checkout::Which::Tracked)?;
+    // not a file deleted but not yet committed, and not a submodule
+    files.retain(|name| fs::symlink_metadata(top.join(name)).is_ok_and(|meta| !meta.is_dir()));
     Ok(files)
 }
 

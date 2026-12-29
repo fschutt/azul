@@ -18,7 +18,11 @@ use serde::{
 use azul_crypto::{hash::{HashAlg, Hasher}, vectors::encode_hex as hex};
 use serde_json::{Map, Value};
 
-use crate::{docker_image::{self, Row}, own_limits::Limits};
+use crate::{
+    docker_image::{self, Row},
+    git_read::{At, Content, NotRead},
+    own_limits::Limits,
+};
 
 /// The name of the file, at the top of the repository.
 pub static NAME: &str = "azci.json";
@@ -739,21 +743,17 @@ pub fn digest_of(text: &str) -> String {
 /// that git cannot read is an error, and so is a link, a folder or a submodule of that name.
 pub fn blob_at(root: &Path, commit: &str, name: &str, most: u64) -> Result<Option<String>, String> {
     let repository = crate::git::Repository::at(root)?;
-    // of a commit that is there: one that is not says nothing about its files
-    repository.out(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?;
-    // `100644 blob <id> <size>TAB<name>`, by its whole way, also from a folder below the top; an empty list is the answer for a commit without it
-    let row = repository.out(&["ls-tree", "-l", "-z", "--full-tree", commit, "--", name])?;
-    let row = String::from_utf8_lossy(&row);
-    let Some((facts, _)) = row.split_once('\t') else { return Ok(None) };
-    let facts: Vec<&str> = facts.split_whitespace().collect();
-    let [mode, "blob", id, size] = facts.as_slice() else { return Err(format!("{name} of {commit} is not a file")) };
-    if !mode.starts_with("100") {
-        return Err(format!("{name} of {commit} is not a file"));
+    let reader = repository.reader()?;
+    let id = match reader.at(repository.commit(commit)?, name)? {
+        At::Absent => return Ok(None),
+        At::File(id) | At::Program(id) => id,
+        At::Link(_) | At::Folder(_) | At::Module(_) | At::Other(_) => return Err(format!("{name} of {commit} is not a file")),
+    };
+    match reader.content(id, most)? {
+        Content::Here(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| format!("{name} is not text")),
+        Content::TooLarge(_) => Err(format!("{name} is larger than {most} bytes")),
+        Content::Missing => Err(NotRead::Missing(id).into()),
     }
-    if size.parse::<u64>().map_or(true, |size| size > most) {
-        return Err(format!("{name} is larger than {most} bytes"));
-    }
-    String::from_utf8(repository.out(&["cat-file", "blob", id])?).map(Some).map_err(|_| format!("{name} is not text"))
 }
 
 /// What counts for a run.

@@ -19,6 +19,7 @@ use crate::{
     catalogue::Catalogue,
     check::{self, Ran},
     door_reach::{self, API},
+    git_checkout::Which,
     shell::{program_base, Command},
     workflow, yaml_read,
 };
@@ -406,10 +407,10 @@ impl Reader<'_> {
     /// Reads what the files of the repository say about registries.
     fn registries(&mut self) -> Result<(), String> {
         let repository = crate::git::Repository::at(self.root)?;
-        let list = repository.out(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
-        let files: Vec<String> = list.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| !name.is_empty() && !name.split('/').any(|part| part == "node_modules" || part == "vendor")).collect();
+        let mut files = repository.files(Which::Both)?;
+        files.retain(|name| !name.split('/').any(|part| part == "node_modules" || part == "vendor"));
         let known: std::collections::HashSet<&String> = files.iter().collect();
-        let tracked: Vec<String> = repository.out(&["ls-files", "-z"])?.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| known.contains(name)).collect();
+        let tracked: Vec<String> = repository.files(Which::Tracked)?.into_iter().filter(|name| known.contains(name)).collect();
         // a folder that was just written has nothing tracked
         let tracked = if tracked.is_empty() { &files } else { &tracked };
         for manager in &MANAGERS {
