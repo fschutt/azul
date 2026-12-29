@@ -40,7 +40,7 @@ fn a_table_of_generations_without_our_master_makes_no_row_count() {
 }
 
 /// `master_generations` with the scripted server's master as the root.
-fn generations() -> (&'static str, Vec<Row>) {
+pub(crate) fn generations() -> (&'static str, Vec<Row>) {
     let m = master();
     let root: Row = vec![
         ("gen", json!(0)),
@@ -281,8 +281,9 @@ fn a_drive_row_pointing_at_another_drives_bucket_gets_no_credentials() {
 
 #[test]
 fn an_unsigned_block_row_sends_no_client_anywhere_and_rotates_nothing() {
-    let mut answers = vec![generations()];
-    answers.extend(rows("owner", false));
+    let block = vec![block_row(1, "", None)];
+    let mut answers = with(rows("owner", false), "from blocks where id", block);
+    answers.push(generations());
     let (svc, seen, _) = scripted_sent(answers);
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
     let out = body_of(&r);
@@ -512,7 +513,7 @@ fn with(
 #[test]
 fn a_long_lived_key_names_rw_or_ro() {
     let key = BoxKey::generate();
-    let block = vec![block_row(1, &key.public_b64(), None)];
+    let block = vec![block_row(1, &key.public_b64(), Some(&master()))];
     let answers = with(rows("owner", false), "from blocks where id", block);
     let (svc, _, sent) = scripted_sent(answers.clone());
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/keys", r#"{"perms": "r"}"#), T));

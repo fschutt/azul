@@ -150,16 +150,19 @@ pub async fn read_export<H: HttpPost>(
     env: &str,
     now: i64,
 ) -> Result<Export, HranaError> {
-    read_tables(db, env, now, &crate::schema::tables()).await
+    Ok(Export {
+        format: FORMAT.into(),
+        env: env.to_string(),
+        made_at: now,
+        tables: read_tables(db, &crate::schema::tables()).await?,
+    })
 }
 
-/// [`read_export`] of the tables `ours`.
+/// The tables of an export: those of `ours` that are in `db`, by name.
 pub async fn read_tables<H: HttpPost>(
     db: &Client<H>,
-    env: &str,
-    now: i64,
     ours: &std::collections::BTreeSet<String>,
-) -> Result<Export, HranaError> {
+) -> Result<Vec<TableDump>, HranaError> {
     let mut names = table_names(db).await?;
     names.retain(|n| ours.contains(n));
     // Every page is its own request (no stream holds one snapshot), so rows written while the
@@ -187,12 +190,7 @@ pub async fn read_tables<H: HttpPost>(
                 tables.push(TableDump::new(name, cols, &rows));
             }
         }
-        return Ok(Export {
-            format: FORMAT.into(),
-            env: env.to_string(),
-            made_at: now,
-            tables,
-        });
+        return Ok(tables);
     }
     let said = before
         .and_then(|m| m.into_iter().next())

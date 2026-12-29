@@ -57,7 +57,12 @@ async fn read_export<H: azlin_proto::hrana::HttpPost>(
 ) -> Result<Export, azlin_proto::hrana::HranaError> {
     let mut ours = azlin_proto::schema::tables();
     ours.extend(["kinds", "kind_refs", "aparent", "zchild"].map(String::from));
-    azlin_proto::backup::read_tables(db, env, now, &ours).await
+    Ok(Export {
+        format: azlin_proto::backup::FORMAT.into(),
+        env: env.to_string(),
+        made_at: now,
+        tables: azlin_proto::backup::read_tables(db, &ours).await?,
+    })
 }
 
 /// The key a server signs its exports with.
