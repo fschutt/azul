@@ -1,1 +1,356 @@
-//! Whose rows count.
+//! Whose rows count: what somebody who can write the control database does with the tables of the
+//! servers and the clusters, and what azctl makes of it.
+
+use std::path::Path;
+
+use azlin_proto::master::{GenerationRow, MasterKey};
+use azlin_proto::pins::gate::kit::{Debt, Gate};
+use azlin_proto::pins::gate::{Allow, Needle, Root};
+
+use super::super::faulty_db_tests::sign_rows;
+use super::super::schema::tests::with_db_vars;
+use super::super::strangers::{self, Step};
+use super::*;
+
+/// The token master in the operator's keychain.
+fn master() -> MasterKey {
+    MasterKey::new(0, [3; 32])
+}
+
+/// Server `id` of the cluster 1, which stands at `10.0.0.<id>`.
+fn server(id: i64) -> Node {
+    Node {
+        id,
+        block_id: 1,
+        slot: u32::try_from(id).expect("a small number"),
+        name: format!("n{id}"),
+        sign_pubkey: format!("sign{id}"),
+        mesh_id: String::new(),
+        box_pubkey: format!("box{id}"),
+        cluster_addr: format!("10.0.0.{id}:7000"),
+        public_url: format!("https://n{id}.test"),
+        desired_release: None,
+        created_at: 1,
+        ipv4: Some(format!("203.0.113.{id}")),
+        ipv6: None,
+        site: None,
+        profile: None,
+        datacenter: None,
+    }
+}
+
+/// `f` with a control database that has the cluster b1 and its servers n1 and n2, written by azctl.
+fn with_two_servers<F, Fut>(dir: &Path, f: F)
+where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    with_db_vars(dir, "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.expect("the schema");
+        write(&ctl, "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://b1.test', 'box', 2, 1, 'local', 1)").await;
+        sign_rows(&ctl).await;
+        put(&ctl, &master(), &server(1), 10).await;
+        put(&ctl, &master(), &server(2), 10).await;
+        f(ctl).await;
+    });
+}
+
+/// What somebody with a token of the database does: he writes what he likes.
+async fn write(ctl: &Ctl, sql: &str) {
+    ctl.client
+        .execute(sql, vec![])
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// The row of `node` at `version`, signed by `by`.
+async fn put(ctl: &Ctl, by: &MasterKey, node: &Node, version: i64) {
+    ctl.client
+        .transaction(&[rowsig::node_insert(by, node, version)])
+        .await
+        .expect("the row");
+}
+
+async fn names(ctl: &Ctl) -> Vec<String> {
+    ctl.nodes(None)
+        .await
+        .expect("the servers")
+        .iter()
+        .map(|n| n.name.clone())
+        .collect()
+}
+
+/// Why the row of server `id` is left out.
+async fn why(ctl: &Ctl, id: i64) -> Option<NotOurs> {
+    let found = ctl.nodes_by_id(&[id]).await.expect("a read");
+    found.strangers.first().map(|s| s.why)
+}
+
+/// `r` failed, with this kind.
+fn kind<T>(r: anyhow::Result<T>) -> &'static str {
+    match r {
+        Ok(_) => "no error",
+        Err(e) => out::kind_of(&e),
+    }
+}
+
+/// He adds a server of his own: without a signature, and with the signature of a key of his own.
+#[test]
+fn a_planted_server_is_none_of_ours() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        write(&ctl, "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(8, 1, 8, 'n8', 'his', 'his', '198.51.100.8:7000', 'https://n8', '198.51.100.8', 1)").await;
+        put(&ctl, &MasterKey::new(0, [9; 32]), &server(9), 1).await;
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        assert_eq!(why(&ctl, 8).await, Some(NotOurs::Signature));
+        assert_eq!(why(&ctl, 9).await, Some(NotOurs::Signature));
+        // by name it is an error, and a step that needs the whole list does not run
+        assert_eq!(kind(ctl.node_by_name("n8").await), out::REFUSED);
+        assert_eq!(kind(ctl.signed_node(9).await), out::REFUSED);
+        assert_eq!(kind(ctl.all_nodes(None).await), out::REFUSED);
+        assert_eq!(kind(ctl.all_nodes(Some(1)).await), out::REFUSED);
+    });
+}
+
+/// He writes his own key or address into the row of one of our servers.
+#[test]
+fn a_changed_row_is_none_of_ours() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        write(&ctl, "update nodes set box_pubkey = 'his' where id = 1").await;
+        write(&ctl, "update nodes set ipv4 = '198.51.100.8' where id = 2").await;
+        assert!(names(&ctl).await.is_empty());
+        assert_eq!(why(&ctl, 1).await, Some(NotOurs::Signature));
+        assert_eq!(why(&ctl, 2).await, Some(NotOurs::Signature));
+        // the cluster's row in the same way
+        assert!(ctl.block_by_name("b1").await.is_ok());
+        write(&ctl, "update blocks set box_pubkey = 'his' where id = 1").await;
+        assert_eq!(kind(ctl.block_by_name("b1").await), out::REFUSED);
+        assert_eq!(kind(ctl.all_blocks().await), out::REFUSED);
+        assert!(ctl.blocks().await.expect("a read").is_empty());
+    });
+}
+
+/// A name goes into entries of the keychain and into arguments of programs, an address into rules of
+/// a firewall. Such a row counts for nobody, also with a good signature.
+#[test]
+fn a_name_or_an_address_that_is_none_is_refused_at_the_read() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        for (id, name) in [(3, "../../live/token"), (4, "$(reboot)"), (5, "-oProxyCommand")] {
+            let node = Node {
+                name: name.to_string(),
+                ..server(id)
+            };
+            put(&ctl, &master(), &node, 1).await;
+            assert_eq!(why(&ctl, id).await, Some(NotOurs::Name), "{name}");
+        }
+        for (id, ip) in [(6, "0.0.0.0/0"), (7, "203.0.113.7; reboot")] {
+            let node = Node {
+                ipv4: Some(ip.to_string()),
+                ..server(id)
+            };
+            put(&ctl, &master(), &node, 1).await;
+            assert_eq!(why(&ctl, id).await, Some(NotOurs::Address), "{ip}");
+        }
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+    });
+}
+
+/// Server n2 was replaced. He kept a copy of its row, whose signature is still good, and puts it
+/// back: azctl would hand the server that was thrown out the keys once more.
+#[test]
+fn the_row_of_a_removed_server_does_not_come_back() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        let now = azlin_proto::units::UnixSecs::new(100);
+        let mut removal = super::super::fleet::remove_node_stmts(2);
+        removal.push(rowsig::node_removed_stmt(&master(), 2, now));
+        ctl.client.transaction(&removal).await.expect("removed");
+        assert_eq!(names(&ctl).await, ["n1"]);
+        put(&ctl, &master(), &server(2), 10).await;
+        assert_eq!(names(&ctl).await, ["n1"]);
+        assert_eq!(why(&ctl, 2).await, Some(NotOurs::Removed));
+        // he deletes the word about the removal too: this computer has read it
+        write(&ctl, "delete from node_config where key = 'node_removed:2'").await;
+        assert_eq!(why(&ctl, 2).await, Some(NotOurs::Removed));
+        assert_eq!(kind(ctl.node_by_name("n2").await), out::REFUSED);
+    });
+}
+
+/// n1 moved to another address. He puts the row from before the move back.
+#[test]
+fn an_older_row_of_a_server_does_not_come_back() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        write(&ctl, "delete from nodes where id = 1").await;
+        let moved = Node {
+            ipv4: Some("203.0.113.77".to_string()),
+            ..server(1)
+        };
+        put(&ctl, &master(), &moved, 20).await;
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        write(&ctl, "delete from nodes where id = 1").await;
+        put(&ctl, &master(), &server(1), 10).await;
+        assert_eq!(why(&ctl, 1).await, Some(NotOurs::Older));
+        assert_eq!(names(&ctl).await, ["n2"]);
+    });
+}
+
+/// He deletes the row of n2. A step that takes the list for all servers there are would wipe n2, or
+/// shut the others' firewalls to it.
+#[test]
+fn a_deleted_row_stops_what_needs_every_server() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        assert_eq!(ctl.all_nodes(None).await.expect("both").len(), 2);
+        write(&ctl, "delete from nodes where id = 2").await;
+        let e = ctl.all_nodes(None).await.expect_err("n2 is missing");
+        assert_eq!(out::kind_of(&e), out::REFUSED);
+        assert!(format!("{e:#}").contains("server number 2"), "{e:#}");
+    });
+}
+
+/// He empties the table that names the generations of the token master. azctl once took that for a
+/// database from before the signatures and signed whatever rows were there.
+#[test]
+fn an_emptied_table_of_generations_makes_no_row_ours_and_signs_none() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        let planted = "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(8, 1, 8, 'n8', 'his', 'his', '198.51.100.8:7000', 'https://n8', 1)";
+        write(&ctl, planted).await;
+        write(&ctl, "drop trigger master_generations_never_deleted").await;
+        write(&ctl, "delete from master_generations").await;
+        assert_eq!(kind(ctl.row_signers().await), out::REFUSED);
+        assert_eq!(kind(ctl.signer().await), out::REFUSED);
+        assert_eq!(kind(ctl.ensure_generations(&master()).await), out::REFUSED);
+        assert_eq!(names(&ctl).await, ["n1", "n2"], "the keychain says who counts");
+        assert_eq!(why(&ctl, 8).await, Some(NotOurs::Signature));
+        // and with his own key in the place of ours
+        let his = GenerationRow::root(&MasterKey::new(0, [9; 32]), 1);
+        ctl.client
+            .execute(
+                super::super::control::INSERT_GENERATION,
+                super::super::control::generation_args(&his),
+            )
+            .await
+            .expect("his generation");
+        assert_eq!(kind(ctl.row_signers().await), out::REFUSED);
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+    });
+}
+
+/// A computer whose keychain has no token master can tell no row of ours from another one.
+#[test]
+fn without_a_token_master_no_row_counts() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_db_vars(dir.path(), "trial", &[], |ctl| async move {
+        ctl.apply_schema().await.expect("the schema");
+        assert!(ctl.nodes(None).await.expect("no rows, no question").is_empty());
+        put(&ctl, &master(), &server(1), 1).await;
+        assert_eq!(kind(ctl.nodes(None).await), out::NOT_CONFIGURED);
+        assert_eq!(kind(ctl.node_by_name("n1").await), out::NOT_CONFIGURED);
+    });
+}
+
+/// `node strangers --remove` deletes what somebody else wrote, and not the row of our own server
+/// that he spoiled: that one is put back from a backup.
+#[test]
+fn removing_the_strangers_leaves_our_own_servers_alone() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        put(&ctl, &MasterKey::new(0, [9; 32]), &server(9), 1).await;
+        write(&ctl, "update nodes set box_pubkey = 'his' where id = 2").await;
+        let answer = strangers::run(&ctl, Step::Remove, true, true).await.expect("a plan");
+        assert!(answer.text().contains("9 n9"), "{}", answer.text());
+        assert_eq!(why(&ctl, 9).await, Some(NotOurs::Signature), "a plan deletes no row");
+        strangers::run(&ctl, Step::Remove, false, true).await.expect("removed");
+        assert_eq!(why(&ctl, 9).await, None);
+        assert_eq!(why(&ctl, 2).await, Some(NotOurs::Signature), "n2's row is still there");
+        assert_eq!(names(&ctl).await, ["n1"]);
+    });
+}
+
+/// The owner set the database back himself: `--take-back` takes the older rows, and forgets a
+/// server whose row is gone.
+#[test]
+fn the_owner_who_set_the_database_back_takes_the_older_rows() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        write(&ctl, "delete from nodes where id = 1").await;
+        put(&ctl, &master(), &server(1), 20).await;
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        write(&ctl, "delete from nodes").await;
+        put(&ctl, &master(), &server(1), 10).await;
+        assert!(names(&ctl).await.is_empty());
+        strangers::run(&ctl, Step::TakeBack, false, true).await.expect("taken back");
+        assert_eq!(names(&ctl).await, ["n1"]);
+        assert_eq!(ctl.all_nodes(None).await.expect("n2 is forgotten").len(), 1);
+    });
+}
+
+/// How often `line` reads the tables of the servers, the clusters or the map's keys. A `delete` is
+/// no read.
+fn reads(line: &str) -> usize {
+    ["nodes", "blocks", "map_keys"]
+        .iter()
+        .flat_map(|table| ["from ", "join "].map(|word| format!("{word}{table}")))
+        .map(|text| {
+            line.match_indices(&text)
+                .filter(|(at, _)| {
+                    let after = line[at + text.len()..].chars().next();
+                    let whole = after.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+                    whole && !line[..*at].ends_with("delete ")
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// Every read of these tables goes through `signed.rs`, which checks the signature of each row. A
+/// statement elsewhere fails here with its file and its line, or says why it needs no check.
+#[test]
+fn the_rows_of_servers_are_read_in_one_module() {
+    Gate {
+        name: "a read of the servers' or the clusters' rows beside signed.rs",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: vec![Needle::line(
+            "rows-of-servers",
+            reads,
+            &[
+                "ctl.client.query(\"select * from nodes where id = ?\", args).await?;",
+                "\"select s.release from node_status s join nodes n on n.id = s.node_id\"",
+                "\"select box_pubkey from blocks\"",
+            ],
+            &[
+                "Stmt::new(\"delete from nodes where id = ?\", args![id]),",
+                "\"select * from node_status\"",
+                "\"select node_id from block_keys\"",
+                "ctl.nodes(None).await?;",
+            ],
+        )],
+        allows: &[
+            Allow::file(
+                "iso/crates/azctl/src/ctl/signed.rs",
+                "the module that checks every row it reads",
+            ),
+            Allow::file(
+                "iso/crates/azctl/src/ctl/approvers.rs",
+                "a row can only add an image that a new list of approvers must still allow, which refuses the list",
+            ),
+            Allow::file(
+                "iso/crates/azctl/src/ctl/setup.rs",
+                "the page of the set-up counts rows and shows the keys beside the keychain's own",
+            ),
+        ],
+        debt: Debt::None,
+    }
+    .run();
+}

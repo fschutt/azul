@@ -1197,6 +1197,7 @@ async fn control_db_unfit(devjson: &DevJson) -> anyhow::Result<Option<String>> {
             let rows = ctl
                 .client
                 .query(
+                    // gate:rows-of-servers allow: the local stack asks whether its own database still has its cluster
                     "select count(*) as n from blocks where id = ?",
                     azlin_proto::args![devjson.block_id],
                 )

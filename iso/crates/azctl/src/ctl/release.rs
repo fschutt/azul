@@ -1284,7 +1284,7 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
     let mut with = azlin_proto::hrana::Tx::new();
     with.check(
         azlin_proto::hrana::Check::Exists(
-            // gate:rows-of-servers allow: a condition of the write that follows it, which checks the row's signature itself; the answer goes nowhere else [N815]
+            // gate:rows-of-servers allow: a condition of the write that follows it, which checks the row's signature itself; the answer goes nowhere else
             "select 1 from nodes where id = ? and desired_release = ?".into(),
             azlin_proto::args![node_id, version],
         ),

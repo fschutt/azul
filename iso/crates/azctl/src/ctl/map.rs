@@ -893,7 +893,7 @@ fn yes_no(b: bool) -> &'static str {
 pub async fn key_rows(ctl: &Ctl) -> anyhow::Result<Vec<GenerationRow>> {
     let r = ctl
         .client
-        // gate:rows-of-servers allow: the first key comes from the keychain, these rows only add the ones it vouches for [N815]
+        // gate:rows-of-servers allow: the first key comes from the keychain, these rows only add the ones it vouches for
         .query("select * from map_keys order by gen", vec![])
         .await?;
     Ok(r.iter().filter_map(rows::row_generation).collect())
