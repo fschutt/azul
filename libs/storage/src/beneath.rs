@@ -35,6 +35,9 @@ use crate::{
     names::{Admitted, OnDisk},
 };
 
+#[cfg(unix)]
+pub mod theirs;
+
 /// Why a path under the root cannot be walked.
 #[derive(Debug)]
 pub enum BeneathError {
@@ -2059,6 +2062,11 @@ mod sys {
     }
 
     pub fn list(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
+        list_up_to(dir, usize::MAX).map(|(names, _)| names)
+    }
+
+    /// The names in the folder, `most` at the most, and whether these are all of them.
+    pub fn list_up_to(dir: &OwnedFd, most: usize) -> io::Result<(Vec<OsString>, bool)> {
         // A copy of the descriptor for the stream (closedir closes it); it shares the offset,
         // so the stream starts again from the first entry.
         // SAFETY: an open descriptor.
@@ -2081,19 +2089,22 @@ mod sys {
             if entry.is_null() {
                 let e = io::Error::last_os_error();
                 break match e.raw_os_error() {
-                    Some(0) | None => Ok(()),
+                    Some(0) | None => Ok(true),
                     Some(_) => Err(e),
                 };
             }
             // SAFETY: d_name is a NUL-terminated name inside the entry.
             let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
             if name != b"." && name != b".." {
+                if out.len() == most {
+                    break Ok(false);
+                }
                 out.push(OsString::from_vec(name.to_vec()));
             }
         };
         // SAFETY: a valid stream, closed once (it closes `dup`).
         unsafe { libc::closedir(stream) };
-        result.map(|()| out)
+        result.map(|all| (out, all))
     }
 
     /// The file system's type name (`apfs`, `msdos`, `exfat`).
