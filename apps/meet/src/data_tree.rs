@@ -1417,8 +1417,8 @@ pub(crate) fn open_link(data: &mut RefAny, info: &mut CallbackInfo, text: &str) 
 /// Whether the command line asks for a step of its own (`--open`, `--join`, `--autocreate`, a call or
 /// a waiting room): such a start is the person's command, so the device's key is read for it.
 pub(crate) fn autostart_asked() -> bool {
-    setting("AZMEET_OPEN").is_some()
-        || setting("AZMEET_JOIN").is_some()
+    setting(args::OPEN_VAR).is_some()
+        || setting(args::JOIN_VAR).is_some()
         || setting_on("AZMEET_AUTOCREATE")
         || matches!(launch_args().screen, args::Screen::Call | args::Screen::Waiting)
 }
@@ -1446,10 +1446,10 @@ pub(crate) fn autostart(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         return begin_new_room(data, info, straight_in, kind, times);
     }
     let straight_in = !setting_on("AZMEET_WAITING_ROOM");
-    if let Some(link) = setting("AZMEET_OPEN") {
+    if let Some(link) = setting(args::OPEN_VAR) {
         return open_link(data, info, &link);
     }
-    if let Some(link) = setting("AZMEET_JOIN") {
+    if let Some(link) = setting(args::JOIN_VAR) {
         if let Some(mut s) = data.downcast_mut::<MeetState>() {
             if let Some(room) = s.room.as_mut() {
                 room.join_text = link.clone();

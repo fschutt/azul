@@ -8,7 +8,10 @@
 //! asked there: the window says so.
 
 use super::*;
-use crate::{args::Args, share::MAX_LINK_CHARS};
+use crate::{
+    args::{Args, JOIN_VAR, OPEN_VAR, WORKER_VAR},
+    share::MAX_LINK_CHARS,
+};
 
 /// The meeting server a start names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,11 +46,11 @@ pub(crate) enum Step {
 impl Wish {
     /// What a start with these switches and this environment is for; `--open` before `--join`, as [`autostart`] takes them.
     pub(crate) fn of_start(args: &Args, env: impl Fn(&str) -> Option<String>) -> Wish {
-        let Some(link) = args.setting_with("AZMEET_OPEN", &env).or_else(|| args.setting_with("AZMEET_JOIN", &env)) else {
+        let Some(link) = args.setting_with(OPEN_VAR, &env).or_else(|| args.setting_with(JOIN_VAR, &env)) else {
             return Wish::Window;
         };
         // The switch only: a server in the environment gives way to the one saved in the settings (`meeting_server`).
-        let at = args.switch("AZMEET_WORKER").map_or(At::OfTheWindow, |server| At::Server(server.to_string()));
+        let at = args.switch(WORKER_VAR).map_or(At::OfTheWindow, |server| At::Server(server.to_string()));
         Wish::Room { link, at }
     }
 

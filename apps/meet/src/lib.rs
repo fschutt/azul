@@ -3075,7 +3075,7 @@ fn azlin_endpoints() -> &'static azlin_config::EffectiveEndpoints {
     RESOLVED.get_or_init(|| {
         let args = launch_args();
         let flags = azlin_config::EndpointFlags {
-            meet: args.switch("AZMEET_WORKER").map(String::from),
+            meet: args.switch(args::WORKER_VAR).map(String::from),
             relay: args.switch("AZMEET_RELAY").map(String::from),
             ..azlin_config::EndpointFlags::default()
         };
@@ -3142,7 +3142,7 @@ fn shared_endpoint(endpoint: azlin_config::Endpoint) -> Option<(&'static str, St
 /// saved outranks the configuration there.
 fn meeting_server() -> (String, String) {
     let saved = store::Prefs::read(saved_settings()).server;
-    let flag = launch_args().switch("AZMEET_WORKER");
+    let flag = launch_args().switch(args::WORKER_VAR);
     // the production server is set at build time: empty in a build without one, which is this
     // constant's value here and not the answer of every build
     #[allow(clippy::const_is_empty)]
@@ -3174,7 +3174,7 @@ fn meeting_server() -> (String, String) {
 fn server_taken_out() -> bool {
     let off = |value: Option<&str>| value.is_some_and(|v| v.trim().eq_ignore_ascii_case(rooms::SERVER_OFF));
     let saved = store::Prefs::read(saved_settings()).server;
-    let flag = launch_args().switch("AZMEET_WORKER");
+    let flag = launch_args().switch(args::WORKER_VAR);
     off(flag) || (flag.is_none() && (off(saved.as_deref()) || (saved.is_none() && azlin_endpoints().is_off(azlin_config::Endpoint::Meet))))
 }
 
@@ -3305,7 +3305,7 @@ fn start_rooms(worker: String, from: &str) {
         "AZMEET_TRANSPORT {}",
         rooms::transport_label(&relay, relay_only())
     );
-    let wish = wish::Wish::of_start(launch_args(), |var| std::env::var(var).ok());
+    let wish = wish::Wish::of_start(launch_args(), setting);
     let holder = files_root().and_then(|root| one_program::hold_or_hand_over("AzMeet", root, "meet", &wish.text()));
     let mut me = MeetState::new(&name, make_kit());
     me.holder = holder;
