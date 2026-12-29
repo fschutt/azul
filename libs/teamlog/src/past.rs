@@ -19,7 +19,8 @@
 //! day (for everybody but its owner), and an app. Whoever asks gives the time, and [`Then::stamp`] is the
 //! earliest one that fits the place.
 //!
-//! The past is no part of the state hash. It says nothing that the entries do not say.
+//! The past is no part of the state hash. It says nothing that the entries do not say, so whoever has read them
+//! needs no hash of it. A past that comes with a state fetched for a checkpoint is the word of whoever sent it.
 
 use std::collections::{BTreeMap, BTreeSet};
 

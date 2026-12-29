@@ -247,6 +247,10 @@ impl<'a> Parting<'a> {
     ///
     /// Everything of the storage's history with a higher number was read before an entry of this device has its turn. When the last one of
     /// this device is not in there, and a restore can be the reason, it waits, and the others of the note are only looked for.
+    ///
+    /// An entry that the note has only from the list of a checkpoint does not end the search. So a device that is set back to such an entry
+    /// reads on to one that it has read itself, at most about as far as two checkpoints lie apart. When one of those entries cannot be
+    /// fetched, the answer is "not known", and the device tries again.
     fn next_to_read(&mut self) -> Option<Wanted> {
         if self.said.is_some() && self.open.values().all(|it| it.ours == HadIt::No) {
             // None of this device is left that could be a better one.

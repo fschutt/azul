@@ -967,9 +967,11 @@ fn a_new_device_reads_back_to_the_newest_checkpoint() {
     world.restores.push(restored_to(SPACE, 1, &third));
     let head = world.head(8, 1, &third);
     let theirs = world.look_at(&head).unwrap().entry().clone();
-    let common = |ours: &Remembered| world.part(ours, &theirs).unwrap().common;
-    assert_eq!(common(&filled).unwrap().entry(), &third);
-    assert_eq!(common(&bare), None);
+    // It has read entry 1 and not entry 3. All the same nobody has shown it anything false.
+    let part = world.part(&filled, &theirs).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &third);
+    assert_eq!(part.ours, lost(1));
+    assert_eq!(world.part(&bare, &theirs).unwrap().common, None);
     // An entry on the way that is gone ends it. That is no reason to refuse anything.
     world.log.lose(&fifth);
     let shorter = world.in_space(|space| {
