@@ -4109,6 +4109,11 @@ and a duplicate is recognized by its index.
     would take their files for deleted here. With each restore the note forgets what the storage has lost.
   - A device that is new in a space, or has lost its note, reads back to the newest checkpoint once and notes the
     entries on the way and those that the checkpoint lists.
+- **A false entry is no reason for the loss of good ones.** An entry of somebody who was removed falls with the new key
+  (5.6), and the device goes on from the newest entry that both have. When good entries of the device came after that
+  one and the storage does not have them, it goes on from nowhere and tells the person that the storage shows another
+  history. Example: a computer has Anna's entries 101 and 102, and a hacked server gives it a false 103 on top. Then
+  the server shows entry 100 again. The 103 falls, and the computer says that 101 and 102 are missing.
 - **A device that was shown another history before the restore**: a hacked server has shown one computer false entries
   91 to 97, and the operator sets the storage back to the true entry 95. The computer had an entry 95 too, another one.
   Its note says so: one of its hashes up to the end of the copy is not in the storage's history, or the end of the copy
