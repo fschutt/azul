@@ -19,7 +19,7 @@ use crate::{
     model::{read, Node},
     op::{Line, Owner},
     presence::{Message, Roster, Spot},
-    replica::{Own, Replica},
+    replica::{Origin, Own, Replica},
     state::{Role, State},
 };
 
@@ -126,6 +126,25 @@ pub trait Log {
         let _ = from;
         false
     }
+    /// Lines far back, from the number `from` on, for [`Session::basis`]: at least one, and at most `most`. They are read beside the newest ones, slowly.
+    ///
+    /// # Errors
+    ///
+    /// They are not here yet, or cannot be read. The session asks again.
+    fn read_old(&mut self, from: u64, most: usize) -> Result<Vec<Entry>, LinkError> {
+        self.read(from, most)
+    }
+}
+
+/// What the document on the screen goes back to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    /// The log: this device has read all of it, or as much as it needed to compare the copy that it began with.
+    Log,
+    /// The copy of somebody, which nobody has compared here yet. Example: Ben opens a long document for the first time, while all others are away. His device
+    /// takes the newest copy, which Cleo made, and the text on the screen is what Cleo says it is. A window says so. Then the device reads the log piece by
+    /// piece. If the log says something else, the text on the screen becomes that of the log ([`Session::take_reread`]), and the copy is called false.
+    Copy { by: Person },
 }
 
 /// The sealed connections to the others who have the document open. Messages may be lost, doubled or late.
@@ -254,13 +273,15 @@ pub struct Session {
     from_first: bool,
     anew_for: Anew,
     /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
-    anew: Option<(State, Option<Digest>)>,
+    anew: Option<(State, Option<Origin>)>,
     /// The document there at the last line this copy had read, and why it does not go on for now.
     anew_there: Option<Node>,
     anew_stop: Option<Stop>,
     /// The snapshots that lines name and that are not what the log says, as it is read now.
     anew_differs: Vec<Digest>,
     reread: Option<Reread>,
+    /// The snapshot that this copy goes back to, and how far the log was read to compare it.
+    comparing: Option<(Digest, State)>,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
@@ -344,6 +365,7 @@ impl Session {
             anew_stop: None,
             anew_differs: Vec::new(),
             reread: None,
+            comparing: None,
             barred: None,
             rejects: Vec::new(),
             said_nothing: Lost::Never,
@@ -390,6 +412,41 @@ impl Session {
     /// What the document was before the log was read once more, when it is another one now: whoever shows it says so, once.
     pub fn take_reread(&mut self) -> Option<Reread> {
         self.reread.take()
+    }
+
+    /// What the document on the screen goes back to.
+    #[must_use]
+    pub fn basis(&self) -> Basis {
+        self.replica.origin().map_or(Basis::Log, |origin| Basis::Copy { by: origin.by })
+    }
+
+    /// Compares the snapshot that this copy goes back to with the log, some lines at a time. Whoever wrote a line signed it, but what a snapshot says of all
+    /// lines before it is only the word of the one who made it.
+    fn compare_origin(&mut self, links: &mut Links<'_>) {
+        let Some(digest) = self.replica.origin().map(|origin| origin.digest.clone()) else {
+            self.comparing = None;
+            return;
+        };
+        let begun = self.comparing.take().filter(|(of, _)| *of == digest);
+        let mut state = begun.map_or_else(State::new, |(_, state)| state);
+        // drop: what is not here yet is asked for again with the next tick
+        let page = links.log.read_old(state.line + 1, self.pace.page).unwrap_or_default();
+        for entry in &page {
+            if matches!(Line::decode(&entry.body), Ok(Line::Mark { covers, digest: named, .. }) if covers == state.line && named == digest) {
+                if state.digest() == digest {
+                    self.compared = Some(self.compared.map_or(state.line, |compared| compared.max(state.line)));
+                    self.replica.is_as_the_log_says();
+                } else {
+                    self.read_exchanged();
+                }
+                return;
+            }
+            // A line that cannot be judged yet, because the list of members is on its way: it goes on from there.
+            if state.fold(entry, links.rights).is_err() {
+                break;
+            }
+        }
+        self.comparing = Some((digest, state));
     }
 
     /// Saves what the device's own copy does not have yet.
@@ -464,6 +521,10 @@ impl Session {
                 }
             }
         };
+        // Only while nothing else is to be done.
+        if standing == Standing::Saved && !self.start_over {
+            self.compare_origin(links);
+        }
         Report { changed, standing }
     }
 
@@ -514,7 +575,7 @@ impl Session {
                 if let Some(digest) = heard.rejected {
                     let is_same_here = !self.rejects.contains(&digest) && self.named.iter().any(|(_, named)| *named == digest);
                     self.rejects.retain(|d| *d != digest);
-                    self.start_over |= self.replica.origin() == Some(&digest);
+                    self.start_over |= self.replica.origin().is_some_and(|origin| origin.digest == digest);
                     if is_same_here && !self.is_compared(entry.number) {
                         self.read_exchanged();
                     }
@@ -548,7 +609,7 @@ impl Session {
             return Ok(false);
         }
         Ok(match self.snapshot_after(links, after)? {
-            Some((state, digest)) => self.replica.adopt(state, digest),
+            Some((state, origin)) => self.replica.adopt(state, origin),
             None => false,
         })
     }
@@ -565,7 +626,7 @@ impl Session {
                 self.anew_there = None;
                 self.anew_differs.clear();
                 match if self.from_first { None } else { self.snapshot_after(links, 0)? } {
-                    Some((state, digest)) => (state, Some(digest)),
+                    Some((state, origin)) => (state, Some(origin)),
                     None => (State::new(), None),
                 }
             }
@@ -636,7 +697,7 @@ impl Session {
     /// The newest snapshot after the line `after` that can be believed. The line right behind what it covers
     /// names it: then everybody who read the log has compared it with their own state. Who signed that line
     /// may write, then and now, and nobody who may write has rejected it.
-    fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
+    fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Origin)>, LinkError> {
         let mut names: Vec<(u64, Digest)> = links.store.list()?.iter().filter_map(|n| read_name(n)).collect();
         names.retain(|n| n.0 > after && !self.vain.contains(n));
         names.sort_unstable();
@@ -648,7 +709,7 @@ impl Session {
                 self.vain.insert((covers, digest));
                 continue;
             };
-            let (mut named, mut rejected, mut from) = (false, false, covers + 1);
+            let (mut named, mut rejected, mut from) = (None, false, covers + 1);
             loop {
                 let page = links.log.read(from, self.pace.page)?;
                 for entry in &page {
@@ -658,7 +719,7 @@ impl Session {
                         Ok(Line::Mark { covers: c, digest: d, .. })
                             if may && c == covers && entry.number == covers + 1 && d == digest =>
                         {
-                            named = true;
+                            named = Some(entry.by);
                         }
                         Ok(Line::Reject { digest: d }) if may && d == digest => rejected = true,
                         _ => {}
@@ -669,8 +730,8 @@ impl Session {
                     break;
                 }
             }
-            if named && !rejected {
-                return Ok(Some((state, digest)));
+            if let Some(by) = named.filter(|_| !rejected) {
+                return Ok(Some((state, Origin { digest, by })));
             }
             self.vain.insert((covers, digest));
         }
