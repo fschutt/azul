@@ -1,8 +1,9 @@
 //! Sessions, groups and signals.
 
 use std::{
+    ffi::{CString, OsStr},
     io,
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     process::{Child, Command},
 };
 
@@ -26,17 +27,63 @@ pub enum Tree {
     OnlyIt,
 }
 
-pub fn start(command: &mut Command, life: Life) -> io::Result<(Child, Tree)> {
-    if life == Life::InOurSession {
-        return Ok((command.spawn()?, Tree::OnlyIt));
+/// A program as the kernel takes it.
+///
+/// `Command` starts a file with `execvp` of the C library, and that hands a file which the kernel refuses to `/bin/sh`. A program for another processor
+/// would be read as a shell script, and its caller would hear "not found". `execve` is the kernel's own call and says what is wrong.
+struct Exec {
+    file: CString,
+    words: Texts,
+    variables: Texts,
+}
+
+/// Texts with a zero byte behind each one, and the list of their addresses with a null at its end.
+struct Texts {
+    addresses: Vec<*const libc::c_char>,
+    _texts: Vec<CString>,
+}
+
+// SAFETY: the addresses are those of the texts beside them, which nobody changes. A `CString` that is moved leaves its bytes where they are.
+unsafe impl Send for Texts {}
+// SAFETY: as above, all of it is only read.
+unsafe impl Sync for Texts {}
+
+impl Texts {
+    fn of(texts: impl Iterator<Item = Vec<u8>>) -> io::Result<Texts> {
+        let texts = texts.map(CString::new).collect::<Result<Vec<_>, _>>()?;
+        Ok(Texts { addresses: texts.iter().map(|text| text.as_ptr()).chain([std::ptr::null()]).collect(), _texts: texts })
     }
+}
+
+impl Exec {
+    /// `command` names every variable that the program gets: its list was empty at the beginning.
+    fn of(command: &Command) -> io::Result<Exec> {
+        let words = [command.get_program()].into_iter().chain(command.get_args());
+        let variables = command.get_envs().filter_map(|(name, value)| Some([name.as_bytes(), b"=", value?.as_bytes()].concat()));
+        Ok(Exec {
+            file: CString::new(command.get_program().as_bytes())?,
+            words: Texts::of(words.map(OsStr::as_bytes).map(<[u8]>::to_vec))?,
+            variables: Texts::of(variables)?,
+        })
+    }
+
+    /// This process becomes the program. It comes back only with the reason why not.
+    fn become_it(&self) -> io::Error {
+        // SAFETY: `self` holds the text and the two lists, and each list ends with a null.
+        unsafe { libc::execve(self.file.as_ptr(), self.words.addresses.as_ptr(), self.variables.addresses.as_ptr()) };
+        io::Error::last_os_error()
+    }
+}
+
+pub fn start(command: &mut Command, life: Life) -> io::Result<(Child, Tree)> {
+    let program = Exec::of(command)?;
     #[cfg(target_os = "linux")]
     let us = libc::pid_t::try_from(std::process::id()).unwrap_or(0);
-    // SAFETY: between fork and exec only the calls that POSIX allows there: setsid, prctl, getppid, and an error made of a number.
+    // SAFETY: between fork and exec only the calls that POSIX allows there: setsid, prctl, getppid, execve, and an error made of a number.
     unsafe {
         command.pre_exec(move || {
-            // a retry after "Text file busy" runs this in a new process, so there is no session yet
-            if libc::setsid() == -1 {
+            // a second try after "Text file busy" comes here in a new process, so there is no session yet
+            if life != Life::InOurSession && libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             #[cfg(target_os = "linux")]
@@ -49,10 +96,11 @@ pub fn start(command: &mut Command, life: Life) -> io::Result<(Child, Tree)> {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
             }
-            Ok(())
+            Err(program.become_it())
         });
     }
-    Ok((command.spawn()?, Tree::Group))
+    let child = command.spawn()?;
+    Ok((child, if life == Life::InOurSession { Tree::OnlyIt } else { Tree::Group }))
 }
 
 pub fn start_alone(command: &mut Command) -> io::Result<(Child, Tree)> {
