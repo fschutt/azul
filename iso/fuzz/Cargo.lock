@@ -713,7 +713,6 @@ dependencies = [
  "azlin-chain",
  "azlin-content",
  "azlin-contract",
- "azlin-creds",
  "azlin-known",
  "azlin-links",
  "azlin-merkle",

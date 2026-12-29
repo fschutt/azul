@@ -179,8 +179,8 @@ connection or a timeout counts as **elsewhere** for verbs flagged idempotent; fo
 ## Signed structures
 
 Each has its own domain string; a signature is made over the domain string, a zero byte and the structure's
-deterministic bytes (the construction is `azlin-keys`'s). Plus the map, delegation and seed-list formats,
-which the plan names without fields or a domain (X-DELTA-W1S5-5).
+deterministic bytes (the construction is `azlin-keys`'s). The rows of our other programs are here so that a name is
+taken once; in some of them a line end or nothing stands in place of the zero byte.
 
 | Domain | Structure | Source |
 |---|---|---|
@@ -191,7 +191,10 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-member-assert-v1` | a member assertion (5.11), signed by the metadata group | planning/architecture.md 2.5 |
 | `azlin-audit-seg-v1` | an audit segment (5.14) | planning/architecture.md 2.5 |
 | `azlin-credential-v2` | a credential (5.11), signed by the metadata group's credential key | planning/architecture.md 2.5 |
+| `azlin-credential-cert-v1` | the certificate of the key that signs credentials (2.4), signed by the identity key of the metadata group, which the map names | planning/architecture.md 2.5 |
+| `azlin-key-probe-v1` | a new identity key or credential key of a metadata group shows that it signs, before it is used (2.4) | planning/architecture.md 2.5 |
 | `azlin-envelope-v2` | an envelope's `sig` (5.5): `signer`, `sig` | proposed (X-DELTA-W1S5-9) |
+| `azlin-strong-envelope-v1` | an envelope that is sealed with P-384 and ML-KEM-1024 (5.5), signed over the signer, the context and the sealed body | proposed (X-DELTA-W1S5-9) |
 | `azlin-pointer-v2` | a pointer's `sig` (5.7): `author_device`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
 | `azlin-refresh-v1` | a device shows its key to renew its credential (2.4) | proposed (X-DELTA-W1S5-9) |
@@ -199,9 +202,11 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-app-refresh-v1` | an app shows its key to renew its credential (5.3) | proposed (X-DELTA-W1S5-9) |
 | `azlin-hello-v1` | a device shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
 | `azlin-app-hello-v1` | an app shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
-| `azlin-credential-cert-v1` | the certificate of the key that signs credentials (5.11), signed by the operator | proposed (X-DELTA-W1S5-9) |
-| `azlin-key-v1` | the certificate of a key that signs the map, signed by the offline root | proposed (X-DELTA-W1S5-9) |
-| `azlin-key-revoke-v1` | takes such a certificate back, signed by the offline root | proposed (X-DELTA-W1S5-9) |
+| `azlin-map-v1` | the map of a cluster, signed by a map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-seeds-v1` | the list of the first servers that a program asks, made from a map and signed by the same map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-root-vouch-v1` | the root key says which map key has a generation, and from when | proposed (X-DELTA-W1S5-9) |
+| `azlin-key-v1` | the certificate of a key below the map keys, such as the payments key, signed by a map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-key-revoke-v1` | takes such a certificate back, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |
 | `azlin-restore-record-v1` | the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-promote-order-v1` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |
@@ -215,6 +220,34 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-space-kit-document-guests-v1` | space-kit: the guests of such a document | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-document-here-v1` | space-kit: a device says that it has such a document open | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-document-proof-v1` | space-kit: two devices that have such a document open and are connected directly show who they are | proposed (X-DELTA-W1S5-9) |
+| `azlin-operator-document-v1` | a document of the storage operator that is no map, such as its price list | a program of ours, not azlin/1 |
+| `azlin-operator-card-v1` | the card that a storage operator hands out: its name, its servers and its price keys | a program of ours, not azlin/1 |
+| `azlin-tlog-note-log-v1` | the signature of a public log under the state of its tree | a program of ours, not azlin/1 |
+| `azlin-tlog-note-cosignature-v1` | the signature of a witness under the same state, with the time | a program of ours, not azlin/1 |
+| `azlin-image-v1` | the list of the files of a server image, signed by the release key | a program of ours, not azlin/1 |
+| `azlin-downgrade-v1` | permits an older image, signed by the release key | a program of ours, not azlin/1 |
+| `azlin-activate-v1` | a phone approves that an image goes live | a program of ours, not azlin/1 |
+| `azlin-key-change-v1` | a phone approves another release key | a program of ours, not azlin/1 |
+| `azlin-refuse-v1` | a phone says no to one of these requests | a program of ours, not azlin/1 |
+| `azlin-approvers-sig-v1` | the list of the phones that may approve | a program of ours, not azlin/1 |
+| `azlin-row-v1` | a row of the control database: a server, a bucket, a setting, a price ladder | a program of ours, not azlin/1 |
+| `azlin-access-key-row-v1` | a row of an access key that reads, or reads and writes | a program of ours, not azlin/1 |
+| `azlin-access-key-row-v2` | a row of an access key with another right, such as only to add | a program of ours, not azlin/1 |
+| `azlin-block-secret-row-v1` | a row with the secret of a block of customers | a program of ours, not azlin/1 |
+| `azlin-control-token-v1` | the operator hands a server its token for the control database | a program of ours, not azlin/1 |
+| `azlin-master-vouch-v1` | a token master names the next one | a program of ours, not azlin/1 |
+| `azlin-admin-token-renewal-v1` | a new admin token for a server whose old one has ended | a program of ours, not azlin/1 |
+| `azlin-receipt-v1` | a server says that a shard is on its disk | a program of ours, not azlin/1 |
+| `azlin-audit-v1` | a line of the operator's log of actions; the signature covers its hash | a program of ours, not azlin/1 |
+| `azlin-filing-anchor-v1` | a tax return as it was filed; the signature covers its hash | a program of ours, not azlin/1 |
+| `azlin-period-v1` | a paid month, signed blind: the token server does not see for whom | a program of ours, not azlin/1 |
+| `azlin-archive-restore-v1` | a device asks for the files of a drive that was put into the archive | a program of ours, not azlin/1 |
+| `azlin-device-key-v1` | a device shows the key that it registers for a drive | a program of ours, not azlin/1 |
+| `azlin-credits-request-v1` | a machine asks for credits | a program of ours, not azlin/1 |
+| `azlin-credits-hold-v1` | the ticket for credits that are set aside for a run | a program of ours, not azlin/1 |
+| `azlin-groups-settings-v1` | the groups of a workspace | a program of ours, not azlin/1 |
+| `azlin-workspace-login-v1` | a person shows the key of an account of a workspace | a program of ours, not azlin/1 |
+| `azlin-workspace-recovery-v1` | the key of a recovery code belongs to this account | a program of ours, not azlin/1 |
 
 ## What is not here
 
