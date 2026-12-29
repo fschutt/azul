@@ -6,6 +6,10 @@ fn job(services: &str, run: &str) -> workflow::Job {
     workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap().jobs.remove(0)
 }
 
+fn value<'a>(begin: &'a Begin, name: &str) -> &'a str {
+    begin.variables.iter().find(|(own, _)| own == name).map_or_else(|| panic!("no {name}"), |(_, value)| value.as_str())
+}
+
 #[test]
 fn a_service_is_read_with_its_ports_and_a_step_reads_which_port_it_got() {
     let job = job(
@@ -16,7 +20,7 @@ fn a_service_is_read_with_its_ports_and_a_step_reads_which_port_it_got() {
     assert_eq!(job.services[1].ports, Some(vec![(FIRST_FREE + 1, 6379)]));
     assert!(matches!(&job.steps[0].what, workflow::What::Run { script, .. } if script == "echo 16379 32768 32769"), "{:?}", job.steps[0].what);
     assert_eq!(tools(&job.services).unwrap(), ["wasix-valkey", "wasix-valkey"]);
-    assert!(valkey(&job.services[0]).unwrap().ends_with("--requirepass 'it'\\''s'"), "{}", valkey(&job.services[0]).unwrap());
+    assert_eq!(value(&valkey(&job.services[0]).unwrap(), "AZCI_PASSWORD"), "it's");
 }
 
 #[test]
@@ -34,8 +38,9 @@ fn what_nothing_stands_in_for_is_said_with_its_reason() {
     assert!(tools(&job("      r:\n        image: redis\n        env: { REDIS_PASSWORD: '${{ secrets.P }}' }\n", "echo").services).unwrap_err().contains("not known before the run"));
     // the official image reads no password, and one more flag is one of the server
     let of = |image: &str, name: &str, value: &str| valkey(&Service { key: "r".to_string(), image: image.to_string(), env: vec![(name.to_string(), value.to_string())], ..Service::default() });
-    assert!(!of("redis:7", "REDIS_PASSWORD", "x").unwrap().contains("requirepass"));
-    assert!(of("valkey/valkey", "VALKEY_EXTRA_FLAGS", "--maxmemory 64mb").unwrap().ends_with(" --maxmemory 64mb") && of("valkey/valkey", "VALKEY_EXTRA_FLAGS", "; x").is_err());
+    assert_eq!(value(&of("redis:7", "REDIS_PASSWORD", "x").unwrap(), "AZCI_PASSWORD"), "");
+    assert_eq!(value(&of("valkey/valkey", "VALKEY_EXTRA_FLAGS", "--maxmemory 64mb").unwrap(), "AZCI_MORE"), "--maxmemory 64mb");
+    assert!(of("valkey/valkey", "VALKEY_EXTRA_FLAGS", "; x").is_err());
     let odd = |text: &str| {
         let text = format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    services: {text}\n    steps: []\n");
         tools(&workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap().jobs[0].services)
@@ -121,16 +126,50 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
         let env = env.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
         postgres(&Service { key: "db".to_string(), image: "postgres:18".to_string(), env, ..Service::default() })
     };
-    assert!(of(&[]).unwrap_err().contains("POSTGRES_PASSWORD") && of(&[("POSTGRES_PASSWORD", "")]).is_err());
+    let has = |begin: &Begin, name: &str, text: &str| assert_eq!(value(begin, name), text);
+    assert!(of(&[]).err().unwrap().contains("POSTGRES_PASSWORD") && of(&[("POSTGRES_PASSWORD", "")]).is_err());
     let plain = of(&[("POSTGRES_PASSWORD", "it's $HOME")]).unwrap();
-    assert!(plain.contains("printf %s 'it'\\''s $HOME' > /tmp/pw") && plain.contains("initdb -U 'postgres' ") && !plain.contains("CREATE DATABASE"), "{plain}");
-    assert!(plain.contains("host all all all md5") && plain.contains("--builtin-locale=C.UTF-8") && plain.ends_with("-c fsync=off"));
+    for (name, text) in [("AZCI_PASSWORD", "it's $HOME"), ("AZCI_USER", "postgres"), ("AZCI_CREATE", ""), ("AZCI_METHOD", "md5")] {
+        has(&plain, name, text);
+    }
     let own = of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x"), ("POSTGRES_DB", "a\"b"), ("POSTGRES_INITDB_ARGS", "--data-checksums")]).unwrap();
-    assert!(own.contains("initdb -U 'app' ") && own.contains(" --data-checksums ") && own.contains("CREATE DATABASE \"a\"\"b\";"), "{own}");
-    assert!(of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x")]).unwrap().contains("CREATE DATABASE \"app\";"));
-    let open = of(&[("POSTGRES_HOST_AUTH_METHOD", "trust")]).unwrap();
-    assert!(open.contains("host all all all trust") && !open.contains("md5"));
+    for (name, text) in [("AZCI_USER", "app"), ("AZCI_MORE", "--data-checksums"), ("AZCI_CREATE", "CREATE DATABASE \"a\"\"b\";")] {
+        has(&own, name, text);
+    }
+    has(&of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x")]).unwrap(), "AZCI_CREATE", "CREATE DATABASE \"app\";");
+    has(&of(&[("POSTGRES_HOST_AUTH_METHOD", "trust")]).unwrap(), "AZCI_METHOD", "trust");
     assert!(of(&[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "; rm x")]).is_err());
+}
+
+/// The scripts run here with programs that only write down their words.
+#[cfg(unix)]
+#[test]
+fn what_a_workflow_says_of_a_service_is_no_part_of_its_script() {
+    let bed = Scratch::new(std::env::temp_dir().join(format!("azci-begin-{}", std::process::id())));
+    std::fs::create_dir_all(&*bed).unwrap();
+    let program = |name: &str, text: &str| crate::scratch::write_exe(&bed.join(name), &format!("#!/bin/sh\n{text}\n")).unwrap();
+    program("valkey-server", "printf '<%s>' \"$@\"");
+    program("initdb", "mkdir -p \"$PGDATA\"; printf 'initdb'; printf '<%s>' \"$@\"");
+    program("postgres", "printf 'postgres'; printf '<%s>' \"$@\"; if [ \"$1\" = --single ]; then cat; fi");
+    let run = |begin: Begin| {
+        let script = begin.script.replace("/tmp/", &format!("{}/", bed.display()));
+        let path = format!("{}:/usr/bin:/bin", bed.display());
+        let done = std::process::Command::new("bash").args(["-c", &script]).env("PATH", path).envs(begin.variables).current_dir(&*bed).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let hostile = "it's\"; touch marker; $(touch marker) `touch marker` *";
+    let of = |image: &str, env: &[&str]| Service { image: image.to_string(), env: env.iter().map(|name| ((*name).to_string(), hostile.to_string())).collect(), ..Service::default() };
+    let words = run(valkey(&of("bitnami/redis", &["REDIS_PASSWORD"])).unwrap());
+    assert!(words.ends_with(&format!("<--save><><--appendonly><no><--requirepass><{hostile}>")), "{words}");
+    let words = run(valkey(&of("redis", &[])).unwrap());
+    assert!(words.ends_with("<--appendonly><no>"), "{words}");
+    let words = run(postgres(&of("postgres", &["POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"])).unwrap());
+    assert!(words.starts_with(&format!("initdb<-U><{hostile}><--pwfile=")), "{words}");
+    assert!(words.contains(&format!("CREATE DATABASE \"{}\";\n", hostile.replace('"', "\"\""))) && words.ends_with("<-k><><-c><fsync=off>"), "{words}");
+    assert_eq!(std::fs::read_to_string(bed.join("pw")).unwrap(), hostile);
+    assert!(std::fs::read_to_string(bed.join("pgdata/pg_hba.conf")).unwrap().ends_with("host all all all md5\n"));
+    assert!(!bed.join("marker").exists());
 }
 
 #[cfg(unix)]

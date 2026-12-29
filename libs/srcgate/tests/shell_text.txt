@@ -43,7 +43,6 @@
 1 libs/azci/src/processor.rs | SH075
 1 libs/azci/src/regress.rs | SH067
 1 libs/azci/src/runner.rs | SH067
-3 libs/azci/src/services.rs | SH066
 1 libs/azci/src/tag_wait.rs | SH075
 3 libs/azci/src/update.rs | SH034, SH063
 1 libs/azci/src/verdict.rs | SH075
