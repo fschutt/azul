@@ -1,4 +1,5 @@
-//! The network of a run without an azci.json: closed, but for the hosts that its workflow files, the scripts they start and the lock files name.
+//! The network of a run without an azci.json: closed, but for the hosts that its workflow files and the scripts they start name. A lock file opens its
+//! hosts when one of them starts the package manager: with a `Cargo.lock`, `cargo build` gets the hosts of cargo and `curl` does not.
 //!
 //! It is the reading of `azci config generate` (`azci_generate.rs`), done at the start of the run and for this run only. No secret goes to a host that
 //! was only read here, and a name that only looks like a well-known one is not opened. For a pull request the files of the branch that it goes to are
@@ -152,7 +153,7 @@ impl Drop for Commit {
     }
 }
 
-/// Whether a file of a commit is one of those that the reading looks at: the workflows and actions, scripts, and what names a registry.
+/// Whether a file of a commit is one of those that the reading looks at: the workflows and actions, scripts, a `Makefile`, and what names a registry.
 fn says_something(mode: &str, path: &str, size: u64) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     if !matches!(mode, "100644" | "100755") {
@@ -161,8 +162,8 @@ fn says_something(mode: &str, path: &str, size: u64) -> bool {
     if azci_generate::names_packages(name) {
         return size <= LARGEST_LOCK;
     }
-    let ends = [".sh", ".bash", ".py", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".yml", ".yaml", ".rb", ".pl", "package.json"];
-    size <= LARGEST_SCRIPT && (mode == "100755" || ends.iter().any(|end| name.ends_with(end)))
+    let ends = [".sh", ".bash", ".py", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".yml", ".yaml", ".rb", ".pl"];
+    size <= LARGEST_SCRIPT && (mode == "100755" || azci_generate::lists_commands(name) || ends.iter().any(|end| name.ends_with(end)))
 }
 
 #[cfg(test)]
