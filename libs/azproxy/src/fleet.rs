@@ -199,7 +199,8 @@ pub(crate) fn query_of(instance: &Instance) -> &'static str {
 ///
 /// # Errors
 ///
-/// A usage failure (64) for an instance that has no runner names.
+/// A usage failure (64) for an instance that has no runner names. The script itself ends with `AZ-ERROR=sites-unread` when the folder of the
+/// websites is there and cannot be read.
 pub fn look_script(instance: &Instance) -> Result<String, Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     Ok(format!(
@@ -215,7 +216,9 @@ az_program AZPROXY {binary} {service}
   fi
 done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
-$AS ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
+# without the folder there are no websites yet. A folder that is there and cannot be read is an error, not a server without websites
+if SITES=$($AS ls -1 "$ROOT/sites" 2>/dev/null); then printf '%s\n' "$SITES" | head -n {SITES_MOST} | sed -n 's/^./SITE=&/p'
+elif $SUDO test -e "$ROOT/sites"; then echo 'AZ-ERROR=sites-unread' >&2; exit 50; fi
 for F in $($AS ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
   echo "LIST=${{F%.txt}} $($AS sed -n 's/^issued //p' "$ROOT/proxylist/$F" | head -n 1)"
 done

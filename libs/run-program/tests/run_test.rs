@@ -11,6 +11,7 @@ use azlin_run_program::{
     variables::NotSet,
     window_thread, Cap, End, Env, Input, NotStarted, Output, Program, Ran, Rest, Run, Running, Stop, Stream, Time, Why, Zeroizing,
 };
+use azul_testroom::Room;
 
 const LONG: Time = Time::AtMost(Duration::from_secs(60));
 const SHORT: Time = Time::AtMost(Duration::from_millis(400));
@@ -90,7 +91,7 @@ fn the_caller_reads_a_long_output_while_it_comes() {
     // far more than what waits for the reader, and the other output is full meanwhile
     let (count, ran) = child(&["flood", "10"], LONG).read_by(|out| std::io::copy(out, &mut std::io::sink())).unwrap();
     assert_eq!((count.unwrap(), ran.end, ran.out.bytes.len(), ran.err.bytes.len()), (10 << 20, End::Code(0), 0, 4 << 20));
-    // enough after ten bytes
+    // the caller reads ten bytes and returns, while the program still prints
     let mut ten = [0u8; 10];
     let (said, ran) = child(&["say-and-wait"], LONG).read_by(|out| out.read_exact(&mut ten[..5]).map(|()| 5)).unwrap();
     assert_eq!((said.unwrap(), &ten[..5], ran.end), (5, &b"here\n"[..], End::Stopped));
@@ -177,7 +178,7 @@ fn the_caller_can_stop_it() {
 #[test]
 fn each_reason_for_no_start_has_its_own_word() {
     let why = |run: Run| run.run().unwrap_err().why;
-    let there = std::env::temp_dir();
+    let there = Room::new("no-start");
     assert_eq!(why(Run::new(Program::on_path("no-such-program-4711"), ["x"], Env::Empty, LONG)), Why::NoSuchProgram);
     assert_eq!(why(Run::new(Program::File(there.join("no-such-program-4711")), ["x"], Env::Empty, LONG)), Why::NoSuchProgram);
     assert_eq!(why(Run::new(Program::File("bin/tool".into()), ["x"], Env::Empty, LONG)), Why::NotAbsolute);
@@ -197,12 +198,12 @@ fn a_setting_names_a_file_or_a_program_of_the_path() {
 
 #[test]
 fn a_file_that_is_no_program_of_this_machine_says_so() {
-    let file = std::env::temp_dir().join(format!("run-program-other-{}{}", std::process::id(), if cfg!(windows) { ".exe" } else { "" }));
+    let room = Room::new("other");
+    let file = room.join(if cfg!(windows) { "other.exe" } else { "other" });
     std::fs::write(&file, b"\x7fELF, and then something else").unwrap();
     #[cfg(unix)]
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let not = Run::new(Program::File(file.clone()), ["x"], Env::Empty, LONG).run().unwrap_err();
-    std::fs::remove_file(&file).unwrap();
     assert_eq!(not, NotStarted { program: file.display().to_string(), why: Why::OtherMachine });
 }
 
@@ -222,7 +223,8 @@ fn variables_and_the_folder_arrive() {
     assert_eq!(variable(asks("CARGO_MANIFEST_DIR", whole()).without("CARGO_MANIFEST_DIR")), "not set");
     assert_eq!(variable(asks("LC_ALL", whole()).plain_words()), "C");
     assert_eq!(asks("A", Env::Empty).variable("A=B", "x").run().unwrap_err().why, Why::Variable(NotSet::BadName));
-    let folder = std::env::temp_dir().canonicalize().unwrap();
+    let room = Room::new("folder");
+    let folder = room.canonicalize().unwrap();
     let there = PathBuf::from(variable(child(&["folder"], LONG).folder(&folder)));
     assert_eq!(there.canonicalize().unwrap(), folder);
 }
@@ -326,11 +328,11 @@ mod on_unix {
     fn a_signal_and_a_missing_interpreter_have_their_own_words() {
         let ran = Run::new(Program::on_path("sh"), ["-c", "kill -9 $$"], Env::Empty, LONG).run().unwrap();
         assert_eq!(ran.end, End::Signal(9));
-        let file = std::env::temp_dir().join(format!("run-program-script-{}", std::process::id()));
+        let room = Room::new("script");
+        let file = room.join("script");
         std::fs::write(&file, "#!/no/such/shell\n").unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let why = Run::new(Program::File(file.clone()), ["x"], Env::Empty, LONG).run().unwrap_err().why;
-        std::fs::remove_file(&file).unwrap();
         assert_eq!(why, Why::NoInterpreter);
     }
 }
