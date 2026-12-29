@@ -217,7 +217,8 @@ fn a_folder_above_that_group_or_others_can_write_in_is_refused_with_its_own_chmo
 
 #[test]
 fn a_folder_of_ones_own_is_new_and_lies_where_nobody_can_swap_it() {
-    let bed = folder("own");
+    // the folders above count too, and those of a checkout can be open to a group
+    let bed = Scratch::new(std::env::temp_dir().join(format!("azp-own-{}", std::process::id())));
     make_folder(&bed).unwrap();
     let above = bed.canonicalize().unwrap();
     let made = make_own_folder(&above, "net").unwrap();

@@ -110,6 +110,7 @@ fn a_job_makes_its_network_only_where_no_other_account_can_put_its_own() {
     assert!(why.contains("only this user writes") && why.contains("0777"), "{why}");
     let below = open.join("q");
     std::fs::create_dir(&below).unwrap();
+    std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(Loopback::in_one_of([below].into_iter()).is_err(), "the folder above can be swapped");
     let loopback = Loopback::in_one_of([open.clone(), own.clone()].into_iter()).unwrap();
     assert!(loopback.of_the_job().starts_with(own.canonicalize().unwrap()));
