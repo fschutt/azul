@@ -3859,7 +3859,7 @@
     "rustc",
     "git"
    ],
-   "script": "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org GIT_AUTHOR_DATE='1767225600 +0000' GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org GIT_COMMITTER_DATE='1767225600 +0000'\ngit init -q --bare -b copy copies/dep.git && (cd dep && export GIT_DIR=../copies/dep.git GIT_WORK_TREE=. && git -c core.fileMode=false add . && git commit -q -m one) || exit 9\nprintf '[url \"file://%s/copies/dep.git\"]\\n\\tinsteadOf = https://example.org/dep\\n' \"$PWD\" > copies/gitconfig\nCARGO_GIT_COPIES=$PWD/copies cargo run --locked",
+   "script": "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org GIT_AUTHOR_DATE='1767225600 +0000' GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org GIT_COMMITTER_DATE='1767225600 +0000'\ngit init -q --bare -b copy copies/dep.git && (cd dep && export GIT_DIR=../copies/dep.git GIT_WORK_TREE=. && git -c core.fileMode=false add . && git commit -q -m one) || exit 9\nprintf '[url \"file://%s/copies/dep.git\"]\\n\\tinsteadOf = https://example.org/dep\\n' \"$PWD\" > copies/gitconfig\nCARGO_HOME=$PWD/home CARGO_GIT_COPIES=$PWD/copies cargo run --locked",
    "want": 0,
    "files": {
     "dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
