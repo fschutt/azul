@@ -1,4 +1,5 @@
 use azlin_proto::contract4::native::Status;
+use azlin_seams::RestoreEpoch;
 
 use super::*;
 use crate::s3d::store::StoreError;
@@ -67,7 +68,9 @@ fn every_refusal_can_be_written() {
         (Refused::OtherHash, Status::BadRequest),
         (
             Refused::OtherHead {
-                now: HeadNow::Never,
+                now: HeadNow::Never {
+                    restores: RestoreEpoch::ZERO,
+                },
                 value: Bytes::new(),
             },
             Status::Conflict,

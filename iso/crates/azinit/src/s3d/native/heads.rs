@@ -28,7 +28,10 @@ use super::uploads::OnlyIf;
 use super::verbs::Inner;
 use crate::s3d::NodeError;
 
-/// How often the metadata was brought back from a copy: never, as long as there is no verb for it.
+/// The newest restore that touched a space. It is a number of the space and not of the cluster: that of the newest
+/// restore whose signed record has a row for this space, and 0 when there is none. A device that reads a higher one
+/// than it remembers waits for the row, so the number of a restore that has none for this space would make it wait for
+/// good. As long as no restore writes its number into the heads that it brings back, there is none.
 const RESTORES: RestoreEpoch = RestoreEpoch::ZERO;
 
 /// The head that is there.
@@ -42,7 +45,7 @@ struct There {
 
 fn now(there: &Option<There>) -> (HeadNow, Bytes) {
     match there {
-        None => (HeadNow::Never, Bytes::new()),
+        None => (HeadNow::Never { restores: RESTORES }, Bytes::new()),
         Some(there) => {
             let head = HeadNow::At {
                 number: there.number,
