@@ -1,6 +1,6 @@
 //! A stranger who writes to the bot is not taken for the developer.
 
-use azlin_crypto::rng::testing::SeqRng;
+use azul_crypto::rng::testing::SeqRng;
 use serde_json::{json, Value};
 
 use super::*;
