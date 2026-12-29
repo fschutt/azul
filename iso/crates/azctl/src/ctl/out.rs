@@ -37,6 +37,7 @@ error_kinds! {
     NOT_CONFIGURED = "not_configured";
     NOT_FOUND = "not_found";
     REFUSED = "refused";
+    HOST_KEY = "host_key";
     UNREACHABLE = "unreachable";
     DENIED = "denied";
     FAILED = "failed";

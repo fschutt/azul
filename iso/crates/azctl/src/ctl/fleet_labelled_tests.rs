@@ -43,8 +43,7 @@ fn dry_run_with(
         &Walls::of(labelled, claim, foreign, Vec::new()),
         "",
         &[],
-        None,
-        false,
+        Answer::Nobody,
         true,
     )
     .expect("a dry run");

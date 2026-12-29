@@ -418,24 +418,83 @@ fn the_secret_service_tells_an_item_that_is_not_there_from_a_read_that_failed() 
 }
 
 #[test]
-fn the_windows_vault_tells_an_item_that_is_not_there_from_a_read_that_failed() {
+fn the_windows_store_tells_an_entry_that_is_not_there_from_a_read_that_failed() {
     assert_eq!(
-        powershell_answer("trial/x", Some(0), b"value", b""),
+        windows_answer("trial/x", Ok(b"value".to_vec())),
         Ok(Some("value".to_string()))
     );
+    let code = |code: u32, why: &str| Err((code, why.to_string()));
     assert_eq!(
-        powershell_answer("trial/x", Some(VAULT_NOT_FOUND_EXIT), b"", b""),
+        windows_answer("trial/x", code(1168, "Element not found.")),
         Ok(None)
     );
-    let e = powershell_answer("trial/x", Some(1), b"", b"Access is denied.").unwrap_err();
+    let e = windows_answer("trial/x", code(5, "Access is denied.")).unwrap_err();
     assert!(
         e.contains("trial/x") && e.contains("Access is denied"),
         "{e}"
     );
-    assert!(
-        windows_get_script("it's").contains("'it''s'"),
-        "a quote in a name is escaped"
+    assert!(windows_answer("trial/x", Ok(vec![0xff, 0xfe])).is_err());
+}
+
+/// The name of a server or a cluster is part of a secret's name, and somebody who writes the control
+/// database chose it. The name was text inside a PowerShell script, where U+2019 ends a string as `'`
+/// does, and the rest of the name ran as a command. It is the name of an entry now, character for
+/// character, and one that would name another entry is refused.
+#[test]
+fn a_hostile_name_is_only_the_name_of_an_entry_on_windows() {
+    for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+        let name = format!("trial/x{quote}); Start-Process calc; #");
+        let target = windows_target(&name).expect("a name");
+        let (end, text) = target.split_last().expect("it ends with a NUL");
+        assert_eq!(*end, 0);
+        let text = String::from_utf16(text).expect("text");
+        assert_eq!(text, format!("{SERVICE}:{name}"));
+    }
+    assert!(windows_target("trial/x\0y").is_err());
+}
+
+#[test]
+fn a_value_that_no_windows_entry_holds_is_refused_before_it_is_written() {
+    let longest = "v".repeat(WINDOWS_LONGEST);
+    assert_eq!(
+        windows_value("trial/x", &longest).map(<[u8]>::len),
+        Ok(2560)
     );
+    let e = windows_value("trial/x", &format!("{longest}v")).unwrap_err();
+    assert!(
+        e.contains("2561") && e.contains("AZLIN_KEYCHAIN=file"),
+        "{e}"
+    );
+}
+
+/// No text of azctl becomes the source of a PowerShell script: a name or a value inside such a script
+/// needs an escape that knows every quote of the language.
+#[test]
+fn azctl_runs_no_powershell() {
+    use azlin_proto::pins::gate::kit::{Debt, Gate};
+    use azlin_proto::pins::gate::{Needle, Root};
+    Gate {
+        name: "a PowerShell script made by azctl",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: vec![Needle::line(
+            "powershell",
+            |line| {
+                let line = line.to_ascii_lowercase();
+                line.matches("powershell").count() + line.matches("\"pwsh").count()
+            },
+            &[
+                "let mut c = crate::ctx::command(\"powershell\");",
+                "let mut c = crate::ctx::command(\"pwsh.exe\");",
+            ],
+            &["let ok = unsafe { CredWriteW(&entry, 0) };"],
+        )],
+        allows: &[],
+        debt: Debt::None,
+    }
+    .run();
 }
 
 #[test]

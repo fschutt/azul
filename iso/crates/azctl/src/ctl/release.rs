@@ -19,6 +19,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::operation::{require, Operation};
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
@@ -604,14 +605,14 @@ pub struct RolloutStep {
 /// canary: the test drives' node list starts there once it reports), skipping the nodes already on
 /// `version`.
 pub fn rollout_order(
-    blocks: &[Block],
-    nodes: &[Node],
+    blocks: &[Signed<Block>],
+    nodes: &[Signed<Node>],
     statuses: &[NodeStatus],
     version: &str,
 ) -> Vec<RolloutStep> {
     let mut out = Vec::new();
     for b in blocks {
-        let mut bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+        let mut bnodes: Vec<&Signed<Node>> = nodes.iter().filter(|n| n.block_id == b.id).collect();
         bnodes.sort_by_key(|n| std::cmp::Reverse(n.slot));
         for n in bnodes {
             let running = statuses
@@ -649,7 +650,7 @@ async fn covered_profiles(ctl: &Ctl, version: &str) -> anyhow::Result<Vec<String
 
 /// The nodes of `targets` no active image at `version` covers (their profile, or none named):
 /// a rollout or rollback naming them is refused before any row changes.
-pub fn uncovered(targets: &[&Node], covered: &[String]) -> Vec<String> {
+pub fn uncovered(targets: &[&Signed<Node>], covered: &[String]) -> Vec<String> {
     targets
         .iter()
         .filter(|n| n.profile.as_ref().is_none_or(|p| !covered.contains(p)))
@@ -664,7 +665,7 @@ pub fn uncovered(targets: &[&Node], covered: &[String]) -> Vec<String> {
 }
 
 /// Refuses `version` when an active image does not cover every node of `targets`.
-async fn image_gate(ctl: &Ctl, version: &str, targets: &[&Node]) -> anyhow::Result<()> {
+async fn image_gate(ctl: &Ctl, version: &str, targets: &[&Signed<Node>]) -> anyhow::Result<()> {
     let covered = covered_profiles(ctl, version).await?;
     let missing = uncovered(targets, &covered);
     if !missing.is_empty() {
@@ -1041,7 +1042,7 @@ pub async fn rollout_held(
     let nodes = ctl.nodes(None).await?;
     let statuses = ctl.statuses().await?;
     let order = rollout_order(&blocks, &nodes, &statuses, version);
-    let targets: Vec<&Node> = nodes
+    let targets: Vec<&Signed<Node>> = nodes
         .iter()
         .filter(|n| order.iter().any(|s| s.node_id == n.id))
         .collect();
@@ -1283,6 +1284,7 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
     let mut with = azlin_proto::hrana::Tx::new();
     with.check(
         azlin_proto::hrana::Check::Exists(
+            // gate:rows-of-servers allow: a condition of the write that follows it, which checks the row's signature itself; the answer goes nowhere else
             "select 1 from nodes where id = ? and desired_release = ?".into(),
             azlin_proto::args![node_id, version],
         ),
@@ -1295,16 +1297,10 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
         Ok(azlin_proto::rowsig::NodeWrite::Written(_)) => Cleared::Done,
         Ok(azlin_proto::rowsig::NodeWrite::Refused(_)) => {
             // the check found another value; a failed read of it says so, it is not "no release"
-            let held = match ctl
-                .rows(
-                    "select desired_release from nodes where id = ?",
-                    azlin_proto::args![node_id],
-                )
-                .await
-            {
-                Ok(rows) => rows
-                    .first()
-                    .and_then(|r| r.get("desired_release").cloned())
+            let held = match ctl.signed_node(node_id).await {
+                Ok(node) => node
+                    .desired_release
+                    .clone()
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "no release".to_string()),
                 Err(e) => format!("a release that could not be read ({e:#})"),
@@ -1572,23 +1568,25 @@ mod tests {
     /// stops it before a row changes.
     #[test]
     fn every_target_node_needs_an_active_image_covering_its_profile() {
-        let node = |name: &str, profile: Option<&str>| azlin_proto::control::Node {
-            id: 1,
-            block_id: 1,
-            slot: 0,
-            name: name.into(),
-            sign_pubkey: String::new(),
-            mesh_id: String::new(),
-            box_pubkey: String::new(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
-            desired_release: None,
-            created_at: 0,
-            ipv4: None,
-            ipv6: None,
-            site: None,
-            profile: profile.map(String::from),
-            datacenter: None,
+        let node = |name: &str, profile: Option<&str>| {
+            crate::ctl::signed::Signed::for_test(azlin_proto::control::Node {
+                id: 1,
+                block_id: 1,
+                slot: 0,
+                name: name.into(),
+                sign_pubkey: String::new(),
+                mesh_id: String::new(),
+                box_pubkey: String::new(),
+                cluster_addr: String::new(),
+                public_url: String::new(),
+                desired_release: None,
+                created_at: 0,
+                ipv4: None,
+                ipv6: None,
+                site: None,
+                profile: profile.map(String::from),
+                datacenter: None,
+            })
         };
         let (a, b, c) = (
             node("n1", Some("qemu-x86-v1-virtio")),
@@ -1699,12 +1697,13 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            let id = node.id;
             let held = |ctl: &super::super::control::Ctl| {
                 let c = ctl.client.clone();
                 async move {
                     c.query(
                         "select desired_release from nodes where id = ?",
-                        azlin_proto::args![node.id],
+                        azlin_proto::args![id],
                     )
                     .await
                     .unwrap()

@@ -139,10 +139,19 @@ pub(crate) async fn fill_of(ctl: &Ctl, drive: &str) -> anyhow::Result<Fill> {
     let Some(bucket) = rows.first().map(|r| r.str("bucket")) else {
         return Ok(Fill::default());
     };
-    let sql =
-        "select b.block_id from buckets b join blocks k on k.id = b.block_id where b.name = ?";
+    let sql = "select block_id from buckets where name = ?";
     let rows = books.ctl.query(sql, args![bucket.clone()]).await?;
-    let Some(block) = rows.first().map(|r| r.i64("block_id")) else {
+    let names: std::collections::BTreeMap<i64, String> = ctl
+        .blocks()
+        .await?
+        .iter()
+        .map(|b| (b.id, b.name.clone()))
+        .collect();
+    let Some(block) = rows
+        .first()
+        .map(|r| r.i64("block_id"))
+        .filter(|id| names.contains_key(id))
+    else {
         return Ok(Fill::default());
     };
     let looks = ctl
@@ -155,16 +164,16 @@ pub(crate) async fn fill_of(ctl: &Ctl, drive: &str) -> anyhow::Result<Fill> {
     let seen = ctl
         .client
         .query(
-            "select f.at, f.sealed, k.name as block from bucket_fill f left join blocks k on k.id = f.block_id where f.bucket = ? and f.at <= coalesce(f.received_at, f.at) + 3600 order by f.at",
+            "select at, sealed, block_id from bucket_fill where bucket = ? and at <= coalesce(received_at, at) + 3600 order by at",
             args![bucket],
         )
         .await?;
     let mut bytes = Vec::new();
     let mut shut = Vec::new();
     for r in seen.iter() {
-        let read = ctl
-            .block_key(&r.str("block"))
-            .ok()
+        let read = names
+            .get(&r.i64("block_id"))
+            .and_then(|name| ctl.block_key(name).ok())
             .and_then(|key| key.unseal_b64(&r.str("sealed")).ok())
             .and_then(|text| String::from_utf8(text).ok()?.parse::<u64>().ok());
         match read {

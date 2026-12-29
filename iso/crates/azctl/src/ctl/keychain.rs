@@ -1,6 +1,6 @@
 //! Secrets for `ctl` live in the OS keychain (D20-style: never plaintext on disk): the macOS Keychain
 //! (through the Security framework, in-process), the freedesktop Secret Service (`secret-tool`) on
-//! Linux, the Credential Manager on Windows (PowerShell). A read tells a secret that is not there
+//! Linux, the Credential Manager on Windows (its own functions, in-process). A read tells a secret that is not there
 //! from a keychain that could not be read, and says the latter: [`read`] answers [`Read::Found`],
 //! [`Read::Absent`] or [`Read::Failed`] with the keychain's reason, and a step that makes a secret
 //! when there is none, or that skips work when there is none, matches all three (a failed read is
@@ -341,9 +341,12 @@ fn public_half(name: &str, value: &str) -> Option<String> {
                 .join(",")
         }),
         "token-master-next" => MasterKey::parse(value).ok().map(|k| k.anchor()),
-        "map-key" => azlin_proto::placement::sign::MapKey::from_entry(value)
-            .ok()
-            .map(|k| k.anchor()),
+        // the current one, and those that a rotation keeps beside it (`map-key-g3`)
+        name if name == "map-key" || name.starts_with("map-key-g") => {
+            azlin_proto::placement::sign::MapKey::from_entry(value)
+                .ok()
+                .map(|k| k.anchor())
+        }
         "jwt-seed" => azlin_proto::keys::Seed::from_b64(value)
             .ok()
             .map(|s| azlin_proto::b64(s.identity().verifying_key().as_bytes())),
@@ -909,7 +912,7 @@ pub fn backend_read(name: &str) -> Result<Option<String>, String> {
     let read = match backend() {
         Backend::MacOs => macos::read(name),
         Backend::SecretTool => secret_tool_read(name),
-        Backend::Windows => windows_read(name),
+        Backend::Windows => windows::read(name),
         Backend::File => file::read(name),
     }?;
     Ok(read
@@ -918,8 +921,8 @@ pub fn backend_read(name: &str) -> Result<Option<String>, String> {
 }
 
 /// Stores `value` as `name`. The value never goes on a command line (`ps` shows those to every
-/// user of the computer): the macOS Keychain takes it in-process, Windows' PowerShell and
-/// `secret-tool` read it from stdin.
+/// user of the computer): the macOS Keychain and the Windows Credential Manager take it in-process,
+/// and `secret-tool` reads it from stdin.
 pub fn set(name: &str, value: &str) -> Result<(), String> {
     keyring().set(name, value)
 }
@@ -942,44 +945,9 @@ fn backend_set(name: &str, value: &str) -> Result<(), String> {
             let o = run_tool("secret-tool", &mut c, Some(value), SECRET_TOOL_INSTALL)?;
             tool_result("the Secret Service", "take", name, &o)
         }
-        Backend::Windows => {
-            if value.contains(['\r', '\n']) {
-                return Err(format!("{name}: a value of more than one line"));
-            }
-            let script = windows_add_script(name);
-            let mut c = crate::ctx::command("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
-            let o = run_tool(
-                "PowerShell",
-                &mut c,
-                Some(&format!("{value}\n")),
-                POWERSHELL_INSTALL,
-            )?;
-            tool_result("the Windows Credential Manager", "take", name, &o)
-        }
+        Backend::Windows => windows::write(name, value),
         Backend::File => file::set(name, value),
     }
-}
-
-/// The PowerShell script that stores the line on its stdin as `name` in the Credential Manager.
-pub fn windows_add_script(name: &str) -> String {
-    format!(
-        "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$p=[Console]::In.ReadLine();$v=New-Object Windows.Security.Credentials.PasswordVault;$v.Add((New-Object Windows.Security.Credentials.PasswordCredential('{SERVICE}','{}',$p)))",
-        name.replace('\'', "''")
-    )
-}
-
-/// The exit code of [`windows_get_script`] when the vault holds no credential of the name.
-pub(crate) const VAULT_NOT_FOUND_EXIT: i32 = 3;
-
-/// The PowerShell script that writes the credential `name` to its stdout, or ends with
-/// [`VAULT_NOT_FOUND_EXIT`] when the vault has none: `Retrieve` throws ERROR_NOT_FOUND (HRESULT
-/// 0x80070490, wrapped in PowerShell's own exception) for that, and anything else is thrown on.
-pub fn windows_get_script(name: &str) -> String {
-    format!(
-        "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$c=$v.Retrieve('{SERVICE}','{}')}}catch{{$x=$_.Exception;while($x){{if($x.HResult -eq -2147023728){{exit {VAULT_NOT_FOUND_EXIT}}};$x=$x.InnerException}};throw}};$c.RetrievePassword();[Console]::Out.Write($c.Password)",
-        name.replace('\'', "''")
-    )
 }
 
 /// Removes `name`; nothing happens when it is not there.
@@ -1001,16 +969,7 @@ fn backend_delete(name: &str) -> Result<(), String> {
                 r => r,
             }
         }
-        Backend::Windows => {
-            let script = format!(
-                "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$v.Remove($v.Retrieve('{SERVICE}','{}'))}}catch{{}}",
-                name.replace('\'', "''")
-            );
-            let mut c = crate::ctx::command("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-            let o = run_tool("PowerShell", &mut c, None, POWERSHELL_INSTALL)?;
-            tool_result("the Windows Credential Manager", "remove", name, &o)
-        }
+        Backend::Windows => windows::delete(name),
         Backend::File => file::delete(name),
     }
 }
@@ -1094,9 +1053,6 @@ mod macos {
 /// How a computer without `secret-tool` gets it, or does without.
 const SECRET_TOOL_INSTALL: &str = "install it (libsecret-tools on Debian and Ubuntu, libsecret on Fedora), or keep the secrets in the encrypted file (AZLIN_KEYCHAIN=file with AZLIN_KEYCHAIN_PASSPHRASE)";
 
-/// How a Windows without PowerShell gets it.
-const POWERSHELL_INSTALL: &str = "Windows PowerShell is part of Windows: restore it, or keep the secrets in the encrypted file (AZLIN_KEYCHAIN=file with AZLIN_KEYCHAIN_PASSPHRASE)";
-
 /// What `secret-tool lookup` answered: it prints the secret and ends with 0, ends with 1 and says
 /// nothing when nothing matches, and says why on its stderr when it could not ask the Secret
 /// Service (no D-Bus session, a locked collection it was not let into).
@@ -1125,37 +1081,160 @@ fn secret_tool_read(name: &str) -> Result<Option<String>, String> {
     secret_tool_answer(name, o.status.success(), &o.stdout, &o.stderr)
 }
 
-/// What [`windows_get_script`] answered (`code`: its exit code, none when it was killed).
-pub(crate) fn powershell_answer(
+/// ERROR_NOT_FOUND: the Credential Manager has no such entry. (Built on Windows, and for the tests on
+/// every OS.)
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_NOT_FOUND: u32 = 1168;
+
+/// The most bytes one entry of the Credential Manager holds (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_LONGEST: usize = 2560;
+
+/// The name of an entry in the Credential Manager, as its functions take it: UTF-16 with a NUL at the
+/// end. The name is data for them, whatever characters it has. A NUL inside would end it early and
+/// name another entry.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_target(name: &str) -> Result<Vec<u16>, String> {
+    if name.contains('\0') {
+        return Err(format!("{name:?} has a NUL and is no name of a secret"));
+    }
+    Ok(format!("{SERVICE}:{name}\0").encode_utf16().collect())
+}
+
+/// Whether an entry holds `value`.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_value<'a>(name: &str, value: &'a str) -> Result<&'a [u8], String> {
+    if value.len() > WINDOWS_LONGEST {
+        return Err(format!(
+            "{name} has {} bytes, and an entry of the Windows Credential Manager holds {WINDOWS_LONGEST}: keep the secrets in the encrypted file (AZLIN_KEYCHAIN=file with AZLIN_KEYCHAIN_PASSPHRASE)",
+            value.len()
+        ));
+    }
+    Ok(value.as_bytes())
+}
+
+/// What a read of the Credential Manager answered: the entry's bytes, or the error code with the
+/// system's words for it. ERROR_NOT_FOUND is "not there"; every other code is an error.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_answer(
     name: &str,
-    code: Option<i32>,
-    stdout: &[u8],
-    stderr: &[u8],
+    found: Result<Vec<u8>, (u32, String)>,
 ) -> Result<Option<String>, String> {
-    match code {
-        Some(0) => Ok(Some(String::from_utf8_lossy(stdout).into_owned())),
-        Some(VAULT_NOT_FOUND_EXIT) => Ok(None),
-        _ => {
-            let why = String::from_utf8_lossy(stderr);
-            let why = why.trim();
-            let why = if why.is_empty() {
-                format!("PowerShell ended with {code:?}")
+    match found {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| format!("{name} in the Windows Credential Manager is not text")),
+        Err((WINDOWS_NOT_FOUND, _)) => Ok(None),
+        Err((code, why)) => Err(format!(
+            "the Windows Credential Manager did not read {name}: {why} (error {code})"
+        )),
+    }
+}
+
+/// The Windows Credential Manager through its own functions, in-process: a generic credential named
+/// `io.azlin.ctl:<name>` that stays on this computer.
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::Security::Credentials::{
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+        CRED_TYPE_GENERIC,
+    };
+
+    /// The error of the call just made: its code and the system's words.
+    fn failed() -> (u32, String) {
+        let e = std::io::Error::last_os_error();
+        // Windows gives the code as a u32, and the standard library keeps the same bits in an i32
+        (e.raw_os_error().unwrap_or(0) as u32, e.to_string())
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn read(name: &str) -> Result<Option<String>, String> {
+        let target = super::windows_target(name)?;
+        let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `target` ends with a NUL and outlives the call, which writes one pointer into `found`
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) };
+        if ok == 0 {
+            return super::windows_answer(name, Err(failed()));
+        }
+        // SAFETY: after a success `found` points at one credential, whose blob has CredentialBlobSize
+        // bytes or is null; it is ours until CredFree, and it is not used after that
+        let bytes = unsafe {
+            let entry = &*found;
+            let bytes = if entry.CredentialBlob.is_null() {
+                Vec::new()
             } else {
-                why.to_string()
+                let len = entry.CredentialBlobSize as usize;
+                std::slice::from_raw_parts(entry.CredentialBlob, len).to_vec()
             };
-            Err(format!(
-                "the Windows Credential Manager did not read {name}: {why}"
-            ))
+            CredFree(found.cast_const().cast());
+            bytes
+        };
+        super::windows_answer(name, Ok(bytes))
+    }
+
+    /// Adds the entry, or replaces the value of the one there.
+    #[allow(unsafe_code)]
+    pub(super) fn write(name: &str, value: &str) -> Result<(), String> {
+        let mut target = super::windows_target(name)?;
+        // the functions take pointers they could write through, so they get copies
+        let mut blob = zeroize::Zeroizing::new(super::windows_value(name, value)?.to_vec());
+        let mut user: Vec<u16> = super::SERVICE.encode_utf16().chain([0]).collect();
+        let entry = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            // no more than WINDOWS_LONGEST
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: user.as_mut_ptr(),
+            ..CREDENTIALW::default()
+        };
+        // SAFETY: every pointer in `entry` is null or points at a buffer above that outlives the call;
+        // the two names end with a NUL and the blob has the length it says
+        let ok = unsafe { CredWriteW(&entry, 0) };
+        if ok == 0 {
+            let (code, why) = failed();
+            return Err(format!(
+                "the Windows Credential Manager did not take {name}: {why} (error {code})"
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn delete(name: &str) -> Result<(), String> {
+        let target = super::windows_target(name)?;
+        // SAFETY: `target` ends with a NUL and outlives the call
+        let ok = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+        match failed() {
+            (super::WINDOWS_NOT_FOUND, _) => Ok(()),
+            (code, why) => Err(format!(
+                "the Windows Credential Manager did not remove {name}: {why} (error {code})"
+            )),
         }
     }
 }
 
-fn windows_read(name: &str) -> Result<Option<String>, String> {
-    let script = windows_get_script(name);
-    let mut c = crate::ctx::command("powershell");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
-    let o = run_tool("PowerShell", &mut c, None, POWERSHELL_INSTALL)?;
-    powershell_answer(name, o.status.code(), &o.stdout, &o.stderr)
+/// `AZLIN_KEYCHAIN=windows` elsewhere: there is no Credential Manager to use.
+#[cfg(not(windows))]
+mod windows {
+    const ONLY: &str =
+        "the Windows Credential Manager exists only on Windows (AZLIN_KEYCHAIN=windows)";
+
+    pub(super) fn read(_name: &str) -> Result<Option<String>, String> {
+        Err(ONLY.into())
+    }
+
+    pub(super) fn write(_name: &str, _value: &str) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+
+    pub(super) fn delete(_name: &str) -> Result<(), String> {
+        Err(ONLY.into())
+    }
 }
 
 /// Runs `cmd`, a keychain's own tool `program`, with `stdin` written to it: its output. One that

@@ -47,6 +47,7 @@ use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::sealed_file::Recipients;
 use azlin_proto::units::{ByteSize, Days};
 use bytes::Bytes;
+use ed25519_dalek::SigningKey;
 
 use super::offsite::{self, DavClient};
 use super::Node;
@@ -193,14 +194,19 @@ pub fn due(last: Option<i64>, now: i64) -> bool {
     })
 }
 
-/// The export as the file the copy keeps: JSON, brotli as `azctl backup` compresses it, then
-/// sealed to `recipients` (a file `azctl backup drill --from` opens).
-pub fn seal(e: &Export, recipients: &Recipients) -> Result<Vec<u8>, String> {
-    seal_capped(e, recipients, backup::MAX_EXPORT_BYTES.get())
+/// The export as the file the copy keeps: JSON, brotli as `azctl backup` compresses it, signed with
+/// the server's own `key`, then sealed to `recipients` (a file `azctl backup drill --from` opens).
+pub fn seal(e: &Export, recipients: &Recipients, key: &SigningKey) -> Result<Vec<u8>, String> {
+    seal_capped(e, recipients, key, backup::MAX_EXPORT_BYTES.get())
 }
 
 /// [`seal`] with `cap` in place of [`backup::MAX_EXPORT_BYTES`].
-pub fn seal_capped(e: &Export, recipients: &Recipients, cap: u64) -> Result<Vec<u8>, String> {
+pub fn seal_capped(
+    e: &Export,
+    recipients: &Recipients,
+    key: &SigningKey,
+    cap: u64,
+) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(e).map_err(|e| e.to_string())?;
     if json.len() as u64 > cap {
         return Err(format!(
@@ -213,7 +219,9 @@ pub fn seal_capped(e: &Export, recipients: &Recipients, cap: u64) -> Result<Vec<
         let mut w = brotli::CompressorWriter::new(&mut packed, 4096, 9, 22);
         w.write_all(&json).map_err(|e| e.to_string())?;
     }
-    recipients.seal(&packed).map_err(|e| e.to_string())
+    recipients
+        .seal(&backup::sign(&packed, key))
+        .map_err(|e| e.to_string())
 }
 
 /// What one export did.
@@ -238,14 +246,21 @@ pub async fn export_to<H: HttpPost>(
     db: &Client<H>,
     dav: &DavClient,
     plan: &Plan,
+    key: &SigningKey,
     now: i64,
 ) -> Result<Done, String> {
+    let strange = backup::strange_tables(db)
+        .await
+        .map_err(|e| format!("the control database: {e}"))?;
+    if !strange.is_empty() {
+        log::warn!(target: "azlin::backup_export", "not in the export, since they are no tables of ours: {}", strange.join(", "));
+    }
     let e = backup::read_export(db, &plan.env, now)
         .await
         .map_err(|e| format!("the control database: {e}"))?;
     let (tables, rows) = (e.tables.len(), e.tables.iter().map(|t| t.rows.len()).sum());
-    let recipients = plan.recipients.clone();
-    let sealed = tokio::task::spawn_blocking(move || seal(&e, &recipients))
+    let (recipients, key) = (plan.recipients.clone(), key.clone());
+    let sealed = tokio::task::spawn_blocking(move || seal(&e, &recipients, &key))
         .await
         .map_err(|e| e.to_string())??;
     let size = ByteSize::of_len(sealed.len());
@@ -384,7 +399,7 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
-    export_to(&db, &dav, &plan, at).await
+    export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await
 }
 
 /// The daily export of a node node_config names: it looks every ten minutes whether one is due,

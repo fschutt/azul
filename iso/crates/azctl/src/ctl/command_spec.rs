@@ -254,6 +254,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .lease("node-provision"),
     change("node set-site").on(NODE),
     change("node sync-datacenters").on(ENV).plan(),
+    change("node strangers").on(ENV).plan(),
     destructive("node reset").on(NODE).plan(),
     destructive("node rescue").on(NODE).plan(),
     destructive("node replace")
@@ -493,6 +494,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("secrets anchor").on(SECRETS).plan(),
     change("secrets add-recipient").on(SECRETS),
     change("secrets remove-recipient").on(SECRETS),
+    read("secrets recipients"),
+    // changes what this computer keeps, not the environment; the fingerprint is the confirmation
+    local("secrets accept-recipients").on(SECRETS),
     read("secrets status"),
     change("secrets issuer-keys").on(SECRETS).plan(),
     read("providers types"),

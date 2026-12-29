@@ -1141,7 +1141,7 @@ pub(crate) fn unverified(what: &str, missing: bool) -> Response {
     Response::error(401, "unauthorized", format!("unknown {what}"))
 }
 
-/// The drive's block as a master's holder wrote it (RCONTROL17 RC1): once generations exist only a
+/// The drive's block as a master's holder wrote it (RCONTROL17 RC1): only a
 /// row one of the server's masters signed, so nothing is sealed to a box key a Turso writer chose.
 /// 503 `not_verified` otherwise (logged: a writer's change, or a block `azctl` has not signed).
 pub(crate) async fn verified_block<H: HttpPost>(
@@ -1160,24 +1160,22 @@ pub(crate) async fn verified_block<H: HttpPost>(
         .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
     let b = rows::row_block(r);
     let signers = svc.signers(now).await?;
-    if let Some(masters) = signers.as_deref() {
-        if !rowsig::block_signed(masters, &b, &rows::row_sig(r)) {
-            crate::log_err(&format!(
-                "block {block_id}: its row carries no signature of a master this server holds"
-            ));
-            return Err(unverified("block", true));
-        }
+    if !rowsig::block_signed(&signers, &b, &rows::row_sig(r)) {
+        crate::log_err(&format!(
+            "block {block_id}: its row carries no signature of a master this server holds"
+        ));
+        return Err(unverified("block", true));
     }
     Ok(b)
 }
 
 /// A `node_config` value: none when the row is missing (or the table, before `schema apply`),
-/// and once generations exist none unless a generation that counts signed it, so a Turso writer
+/// and none unless a generation that counts signed it, so a Turso writer
 /// cannot set a knob the server acts on.
 pub async fn signed_config<H: HttpPost>(
     svc: &Service<H>,
     key: &str,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> Result<Option<String>, Response> {
     // a database without the table is behind the code (503), not one without the setting: the
     // TLS domains to order, the failover domain to name (REVIEW28 X-AR3-N6)
@@ -1194,25 +1192,23 @@ pub async fn signed_config<H: HttpPost>(
         return Ok(None);
     };
     let value = r.str("value");
-    if let Some(masters) = signers {
-        let sig = rows::row_sig(r);
-        let msg = rowsig::config_msg(key, &value, sig.version);
-        if !rowsig::signed_by_any(masters, &msg, sig.sig.as_deref()) {
-            crate::log_err(&format!(
-                "node_config {key} is not signed by a master this server holds: ignored"
-            ));
-            return Ok(None);
-        }
+    let sig = rows::row_sig(r);
+    let msg = rowsig::config_msg(key, &value, sig.version);
+    if !rowsig::signed_by_any(signers, &msg, sig.sig.as_deref()) {
+        crate::log_err(&format!(
+            "node_config {key} is not signed by a master this server holds: ignored"
+        ));
+        return Ok(None);
     }
     Ok(Some(value))
 }
 
 /// The failover domain (D36, §7.12) the refresh names: node config `failover_domain`, signed by a
-/// master this server holds once generations exist (a Turso writer cannot send clients to a domain
+/// master this server holds (a Turso writer cannot send clients to a domain
 /// of its own); empty, missing or not a domain: off.
 pub async fn failover_domain<H: HttpPost>(
     svc: &Service<H>,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> Result<Option<String>, Response> {
     let key = azlin_proto::control::FAILOVER_DOMAIN_KEY;
     let Some(value) = signed_config(svc, key, signers).await? else {
@@ -1225,13 +1221,13 @@ pub async fn failover_domain<H: HttpPost>(
     Ok(Some(value))
 }
 
-/// The nodes of `block_id` in slot order: once generations exist, only rows a master this
+/// The nodes of `block_id` in slot order: only rows a master this
 /// server holds signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere, nor
 /// slip in a node key of its own).
 pub async fn signed_nodes<H: HttpPost>(
     svc: &Service<H>,
     block_id: i64,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> Result<Vec<Node>, Response> {
     let found = svc
         .dbs
@@ -1245,11 +1241,7 @@ pub async fn signed_nodes<H: HttpPost>(
     let mut nodes: Vec<Node> = Vec::new();
     for r in found.iter() {
         let n = rows::row_node(r);
-        let counts = match signers {
-            Some(masters) => rowsig::node_signed(masters, &n, &rows::row_sig(r)),
-            None => true,
-        };
-        if counts {
+        if rowsig::node_signed(signers, &n, &rows::row_sig(r)) {
             nodes.push(n);
         }
     }
@@ -1265,7 +1257,7 @@ pub async fn node_list<H: HttpPost>(
 ) -> Result<(Vec<J>, Vec<String>), Response> {
     // clients go to these addresses
     let signers = svc.signers(now).await?;
-    let nodes = signed_nodes(svc, block_id, signers.as_deref()).await?;
+    let nodes = signed_nodes(svc, block_id, &signers).await?;
     // a node that stopped reporting is not ready, whatever its last report said, and gets no
     // address clients dial (REVIEW28 X-AR2-C2: a dead node stayed "ready" for ever)
     let statuses: Vec<NodeStatus> = svc
@@ -1284,7 +1276,7 @@ pub async fn node_list<H: HttpPost>(
         })
         .collect();
     let ordered = ControlSnapshot::ordered_nodes(&nodes, &statuses, canary);
-    let fdomain = failover_domain(svc, signers.as_deref()).await?;
+    let fdomain = failover_domain(svc, &signers).await?;
     let failover_of = |n: &Node| {
         fdomain
             .as_deref()
@@ -4109,14 +4101,14 @@ mod tests {
     fn with_the_failover_domain_on_every_node_has_its_url_there_and_the_failover_list_ends_with_them(
     ) {
         let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
-        let nodes = vec![node_row(&n1, false), node_row(&n2, false)];
+        let nodes = vec![node_row(&n1, true), node_row(&n2, true)];
         let statuses = vec![status_row(1, true), status_row(2, true)];
         let (list_on, failover) = list(vec![
             ("from nodes where block_id", nodes.clone()),
             ("from node_status", statuses.clone()),
             (
                 "from node_config where key",
-                vec![failover_row("azlin-dns-failover.com", false)],
+                vec![failover_row("azlin-dns-failover.com", true)],
             ),
         ]);
         assert_eq!(
@@ -4138,7 +4130,7 @@ mod tests {
             "the primary names first, the failover domain's after them"
         );
         // off (no row, or an empty value): no failover_url, the list as before
-        for config in [vec![], vec![failover_row("", false)]] {
+        for config in [vec![], vec![failover_row("", true)]] {
             let (list_off, failover) = list(vec![
                 ("from nodes where block_id", nodes.clone()),
                 ("from node_status", statuses.clone()),
@@ -4158,9 +4150,9 @@ mod tests {
             (
                 "from nodes where block_id",
                 vec![
-                    node_row(&n1, false),
-                    node_row(&n2, false),
-                    node_row(&n3, false),
+                    node_row(&n1, true),
+                    node_row(&n2, true),
+                    node_row(&n3, true),
                 ],
             ),
             (
@@ -4200,7 +4192,7 @@ mod tests {
         quiet.push(("received_at", json!(1_791_255_600 - 3_600)));
         quiet.push(("reported_at", json!(1_791_255_600 - 3_600)));
         let (list, _) = list(vec![
-            ("from nodes where block_id", vec![node_row(&n1, false)]),
+            ("from nodes where block_id", vec![node_row(&n1, true)]),
             ("from node_status", vec![quiet]),
         ]);
         assert_eq!(list[0]["ready"], json!(false), "{list:?}");
@@ -4208,12 +4200,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failover_domain_no_master_signed_sends_no_client_anywhere_once_generations_exist() {
+    fn a_failover_domain_no_master_signed_sends_no_client_anywhere() {
         let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
-        let gens: Row = vec![("gen", json!(0))];
         let base = |config: Row| {
             vec![
-                ("from master_generations", vec![gens.clone()]),
                 (
                     "from nodes where block_id",
                     vec![node_row(&n1, true), node_row(&n2, true)],

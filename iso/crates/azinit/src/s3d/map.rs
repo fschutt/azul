@@ -467,7 +467,7 @@ impl MapState {
                 return report;
             }
         };
-        let keys: Vec<GenerationRow> = keys.iter().map(rows::row_generation).collect();
+        let keys: Vec<GenerationRow> = keys.iter().filter_map(rows::row_generation).collect();
         let maps: Vec<MapRow> = maps
             .iter()
             .map(|r| MapRow {

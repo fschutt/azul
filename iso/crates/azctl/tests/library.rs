@@ -260,7 +260,7 @@ fn a_typed_call_answers_the_error_documents_fields_and_prints_nothing() {
 /// A Turso variable left in a shell points trial at another control database, never live: a live
 /// run refuses and names it instead of connecting where it points (ENTERPRISE27 n10). The same for
 /// every stand-in a trial run takes (K10-2..K10-6, ctl/env.rs `live_refused()`): a provider stand-in,
-/// another domain, the adoption of unsigned rows, alert channels, the off-site login, a live
+/// another domain, alert channels, the off-site login, a live
 /// keychain entry.
 #[test]
 fn k10_a_live_run_refuses_the_stand_in_variables_a_trial_run_takes() {
@@ -272,7 +272,6 @@ fn k10_a_live_run_refuses_the_stand_in_variables_a_trial_run_takes() {
         "AZLIN_PROVIDER_API",
         "AZLIN_PROVIDER_FIXTURES",
         "AZLIN_DOMAIN",
-        "AZLIN_ADOPT_ROWS",
         "AZLIN_DISCORD_WEBHOOK",
         "AZLIN_ALERT_WEBHOOK",
         "AZLIN_HEALTHCHECKS_PING",

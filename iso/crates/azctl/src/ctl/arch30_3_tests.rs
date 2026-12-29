@@ -93,13 +93,15 @@ fn x_arch30_3_secrets_set_and_fill_stop_at_a_file_they_cannot_look_at_and_replac
 #[test]
 fn x_arch30_3_secrets_layout_leaves_an_entry_it_cannot_look_at_alone() {
     let repo = tempfile::tempdir().unwrap();
-    let key = age::x25519::Identity::generate().to_public().to_string();
-    secrets::lay_out(repo.path(), &key).expect("a new repo is laid out");
+    let own = secrets::Identity::generate();
+    let key = own.public();
+    let knows = super::sealed_to::Knows::Own(own);
+    secrets::lay_out(repo.path(), &key, &knows).expect("a new repo is laid out");
     let template = repo.path().join("trial").join("cloudflare.yaml.age");
     let readme = repo.path().join("README.md");
     plant_loop(&template);
     plant_loop(&readme);
-    secrets::lay_out(repo.path(), &key).expect("a second layout");
+    secrets::lay_out(repo.path(), &key, &knows).expect("a second layout");
     still_the_loop(&template, "the template of a secrets file");
     still_the_loop(&readme, "the README");
 }

@@ -872,7 +872,7 @@ async fn node_count<H: HttpPost>(
         return Ok(None);
     };
     let signers = svc.signers(now).await?;
-    let nodes = drives::signed_nodes(svc, drive.block_id, signers.as_deref()).await?;
+    let nodes = drives::signed_nodes(svc, drive.block_id, &signers).await?;
     let key_of = |id: i64| {
         nodes
             .iter()
