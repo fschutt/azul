@@ -383,38 +383,6 @@ fn what_was_left_out_is_named_without_a_login() {
     }
 }
 
-/// The settings that count for some repositories only: by the way to the repository and by the address of a remote.
-#[test]
-fn the_settings_of_the_person_for_this_repository_count_and_those_for_another_one_do_not() {
-    let bench = Bench::new("include-if");
-    let (work, other, home) = (bench.0.join("work/shop"), bench.0.join("other/shop"), bench.0.join("home"));
-    for folder in [&work, &other, &home] {
-        fs::create_dir_all(folder).unwrap();
-    }
-    let all = format!(
-        "[user]\n\tname = a\n[includeIf \"gitdir:{0}/work/\"]\n\tpath = work.inc\n[includeIf \"gitdir:{0}/elsewhere/\"]\n\tpath = elsewhere.inc\n",
-        bench.0.display().to_string().replace('\\', "/")
-    );
-    fs::write(home.join(".gitconfig"), all).unwrap();
-    for name in ["work", "elsewhere"] {
-        fs::write(home.join(format!("{name}.inc")), format!("[credential]\n\tusername = {name}\n")).unwrap();
-    }
-    let said = |repo: &Path| {
-        repository(repo);
-        // a program in the settings of the repository is no setting of the person, and git does not see it here
-        plain_git(repo, &["config", "credential.helper", "!false"]);
-        let open = Repository::at(repo).unwrap();
-        let (_shadow, mut command) = question_of_the_person(&open.folder, &open.settings).unwrap();
-        for name in ["GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"] {
-            command.env_remove(name);
-        }
-        Settings::listed(&String::from_utf8_lossy(&out(command.env("HOME", &home).env("USERPROFILE", &home).env("GIT_CONFIG_NOSYSTEM", "1")).unwrap()))
-    };
-    let (of_work, of_other) = (said(&work), said(&other));
-    assert_eq!((of_work.last("user", None, "name"), of_work.last("credential", None, "username"), of_work.last("credential", None, "helper")), (Some("a"), Some("work"), None));
-    assert_eq!((of_other.last("user", None, "name"), of_other.last("credential", None, "username")), (Some("a"), None));
-}
-
 /// git writes the times of files into the index when it only looks at them.
 #[test]
 fn a_look_at_the_files_does_not_change_the_index_of_the_person() {
@@ -518,7 +486,7 @@ fn the_names_of_what_was_fetched_or_checked_out_before_are_known() {
     fs::write(repo.join(".git/FETCH_HEAD"), &fetched).unwrap();
     fs::write(repo.join(".git/ORIG_HEAD"), format!("{first}\n")).unwrap();
     for (name, id) in [("FETCH_HEAD", &first), ("ORIG_HEAD", &first), ("main@{1}", &first), ("@{-1}", &second), ("stash@{0}", &stash), ("HEAD", &second)] {
-        assert_eq!(&Repository::at(&repo).unwrap().commit_of(name).unwrap(), id, "{name}");
+        assert_eq!(&Repository::at(&repo).unwrap().commit_of(name).unwrap().to_string(), id, "{name}");
     }
     // where HEAD was before is another commit than where its branch was before
     plain_git(&repo, &["checkout", "-q", "-B", "third", &first]);
@@ -526,14 +494,14 @@ fn the_names_of_what_was_fetched_or_checked_out_before_are_known() {
     plain_git(&repo, &["commit", "-q", "-am", "third"]);
     plain_git(&repo, &["checkout", "-q", "main"]);
     let was = plain_git(&repo, &["rev-parse", "third"]);
-    assert_eq!([plain_git(&repo, &["rev-parse", "HEAD@{1}"]), Repository::at(&repo).unwrap().commit_of("HEAD@{1}").unwrap()], [was.clone(), was]);
+    assert_eq!([plain_git(&repo, &["rev-parse", "HEAD@{1}"]), Repository::at(&repo).unwrap().commit_of("HEAD@{1}").unwrap().to_string()], [was.clone(), was]);
     plain_git(&repo, &["checkout", "-q", "--detach", &first]);
-    assert_eq!(Repository::at(&repo).unwrap().commit_of("HEAD@{1}").unwrap(), second);
+    assert_eq!(Repository::at(&repo).unwrap().commit_of("HEAD@{1}").unwrap().to_string(), second);
     plain_git(&repo, &["checkout", "-q", "main"]);
     fs::write(repo.join(".git/FETCH_HEAD"), &fetched).unwrap();
     fs::write(repo.join(".git/ORIG_HEAD"), format!("{first}\n")).unwrap();
     let open = Repository::at(&repo).unwrap();
-    assert_eq!((open.commit_of("FETCH_HEAD").unwrap(), open.commit_of("ORIG_HEAD").unwrap()), (first.clone(), first));
+    assert_eq!((open.commit_of("FETCH_HEAD").unwrap().to_string(), open.commit_of("ORIG_HEAD").unwrap().to_string()), (first.clone(), first));
     assert!(open.commit_of("--all").is_err() && open.commit_of("nothing").is_err());
     assert_eq!(fs::read_to_string(repo.join(".git/FETCH_HEAD")).unwrap(), fetched);
 }

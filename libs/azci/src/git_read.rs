@@ -729,7 +729,8 @@ impl Reader {
 
     /// The files that git knows, as `git ls-files --stage` lists them, each once.
     pub fn tracked(&self) -> Result<Vec<Tracked>, NotRead> {
-        self.entries(&self.index()?)
+        let index = self.index()?;
+        self.entries(&index)
     }
 
     /// What lies in the checkout and is neither known to git nor named by a `.gitignore`: `git ls-files --others --exclude-standard`.

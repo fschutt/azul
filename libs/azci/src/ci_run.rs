@@ -1623,7 +1623,7 @@ fn checkout_of(repo: &Path, reference: &str, dir: &Path) -> Result<PathBuf, Stri
     let repository = crate::git::Repository::at(repo)?;
     let sha = repository.commit_of(reference).map_err(|why| format!("--ref {reference}: {why}\nNext: azci run ci:push --ref a branch, a tag or a commit that this repository has"))?;
     let tree = dir.join("tree");
-    repository.add_worktree(&tree, &sha)?;
+    repository.add_worktree(&tree, &sha.to_string())?;
     Ok(tree)
 }
 

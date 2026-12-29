@@ -25,7 +25,9 @@ use std::{
 
 use crate::{
     git_config::{Fault, Settings},
-    git_read::{NotRead, Reader},
+    git_person,
+    git_read::{Leads, Named, NotRead, Reader},
+    git_wire::Id,
 };
 
 /// For `git status` and `git diff`: a submodule is judged by the commit it is at, and no git looks into its files.
@@ -34,7 +36,7 @@ pub static NOT_IN_SUBMODULES: &str = "--ignore-submodules=dirty";
 pub static FETCH: [&str; 4] = ["fetch", "--quiet", "--no-recurse-submodules", "--no-auto-gc"];
 
 /// The most that is read of a settings file, and of the small files that name a folder or a commit.
-const LARGEST_SETTINGS: u64 = 4 << 20;
+pub(crate) const LARGEST_SETTINGS: u64 = 4 << 20;
 const LARGEST_NAME: u64 = 16 << 10;
 /// What another git left behind that was ended while it wrote a ref of azci.
 const STALE: Duration = Duration::from_secs(60);
@@ -73,6 +75,10 @@ pub enum Trouble {
     Busy(PathBuf),
     /// A question that azci answers itself has no answer.
     Read(NotRead),
+    /// No commit has this name here.
+    NoCommit { name: String, why: String },
+    /// The repository has no remote of this name, or one without an address.
+    NoRemote(String),
 }
 
 /// What is not done in a repository that keeps its refs in a table.
@@ -106,6 +112,8 @@ impl fmt::Display for Trouble {
             }
             Trouble::Busy(at) => write!(to, "{} is there: another program writes this just now", at.display()),
             Trouble::Read(why) => why.fmt(to),
+            Trouble::NoCommit { name, why } => write!(to, "{name:?} is no commit here: {why}"),
+            Trouble::NoRemote(name) => write!(to, "the repository has no address for the remote {name:?}"),
         }
     }
 }
@@ -143,15 +151,13 @@ enum Reach {
     Public,
     /// The servers that the person can reach, with the logins of the person.
     Person,
-    /// Nothing but the settings of the person, which are printed.
-    Settings,
 }
 
 impl Reach {
     /// The ways that git may take. The variable is stronger than any setting.
     fn ways(self) -> &'static str {
         match self {
-            Reach::Nothing | Reach::Settings => "none",
+            Reach::Nothing => "none",
             Reach::Files => "file",
             Reach::Public => "https",
             Reach::Person => "https:http:ssh:git",
@@ -167,7 +173,6 @@ impl Reach {
             Reach::Person => {
                 ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_SSL_CERT", "GIT_SSL_KEY", "GIT_SSL_NO_VERIFY", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS"].contains(&name)
             }
-            Reach::Settings => name.starts_with("GIT_CONFIG"),
         }
     }
 }
@@ -191,7 +196,6 @@ fn started(reach: Reach) -> Command {
     }
     let none = if cfg!(windows) { "NUL" } else { "/dev/null" };
     match reach {
-        Reach::Settings => {}
         Reach::Person => {
             command.env("GIT_CONFIG_GLOBAL", none).env("GIT_CONFIG_NOSYSTEM", "1");
         }
@@ -391,27 +395,11 @@ static OF_A_SERVER: [(&str, &[&str]); 2] = [
     ("http", &["proxy", "proxyauthmethod", "proxysslcainfo", "sslcainfo", "sslcapath", "sslbackend", "sslverify", "sslversion", "sslcert", "sslkey", "version", "extraheader", "emptyauth", "schannelcheckrevoke", "schannelusesslcainfo", "postbuffer"]),
 ];
 
-/// The settings of the person and of the machine for the repository `folder`, printed by git: it reads the files that they are in and obeys none of
-/// them. A file that counts for some repositories only (`includeIf`) is chosen by the way to the repository, its branch or the addresses of its
-/// remotes. So git gets the real folder, and in place of the settings in it (`GIT_COMMON_DIR`) ones that have these addresses and nothing else.
+/// The settings of the person and of the machine for the repository `folder`, read by azci: see `git_person.rs`.
 fn of_the_person(folder: &Path, real: &Settings) -> Result<Settings, Trouble> {
-    let (_shadow, mut command) = question_of_the_person(folder, real)?;
-    Ok(Settings::listed(&String::from_utf8_lossy(&out(&mut command)?)))
-}
-
-/// The git that prints them, and the folder that it needs.
-fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Command), Trouble> {
-    let shadow = Shadow::new()?;
-    let mut known = Settings::default();
-    for remote in real.parts("remote") {
-        real.all("remote", Some(remote), "url").into_iter().filter_map(|one| one.value.as_deref()).for_each(|url| known.put("remote", Some(remote), "url", url));
-    }
-    shadow.filled(&known, None, "ref: refs/heads/main\n")?;
-    let refs = shadow.0.join("refs");
-    fs::create_dir(&refs).map_err(broken(&refs))?;
-    let mut command = started(Reach::Settings);
-    command.env("GIT_DIR", folder).env("GIT_COMMON_DIR", &shadow.0).arg("--no-pager").arg("-C").arg(&shadow.0).args(["config", "--list", "-z"]);
-    Ok((shadow, command))
+    let head = head_of(folder).unwrap_or_default();
+    let branch = head.trim_end().strip_prefix("ref: refs/heads/");
+    git_person::Person::here().settings(&git_person::Repository { folder, branch, settings: real })
 }
 
 /// The rules of settings that say one address for another: `[url "git@github.com:"] insteadOf = gh:`.
@@ -578,7 +566,7 @@ fn copied(from: &Path, to: &Path) -> Result<(), Trouble> {
 // the repository
 
 /// The text of a small file; `None`: there is none.
-fn small(file: &Path, most: u64) -> Result<Option<String>, Trouble> {
+pub(crate) fn small(file: &Path, most: u64) -> Result<Option<String>, Trouble> {
     match fs::metadata(file) {
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
         Err(e) => Err(broken(file)(e)),
@@ -603,7 +591,7 @@ fn first_line(file: &Path) -> Result<Option<String>, Trouble> {
 }
 
 /// A path as git takes it: Windows writes `\\?\` before one that it has looked up.
-fn plain(path: PathBuf) -> PathBuf {
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC")) {
         Some(text) => PathBuf::from(text),
         None => path,
@@ -762,6 +750,8 @@ pub struct Repository {
     pub common: PathBuf,
     /// What the repository says. It is data: git gets other settings.
     pub settings: Settings,
+    /// What git gets: the addresses of the remotes are in it as the rules of the settings say them.
+    told: Settings,
     /// It has files of the shadow open, so it stands before it: what stands first goes first.
     reader: OnceCell<Reader>,
     shadow: Shadow,
@@ -817,7 +807,7 @@ impl Repository {
         }
         // the folder itself: git finds the way from the top to it
         let asked = fs::canonicalize(from).map(plain).map_err(broken(from))?;
-        Ok(Repository { asked, top, folder, common, settings, reader: OnceCell::new(), shadow })
+        Ok(Repository { asked, top, folder, common, settings, told: own, reader: OnceCell::new(), shadow })
     }
 
     /// The repository, open for questions that no git is started for.
@@ -885,7 +875,7 @@ impl Repository {
     }
 
     /// The commit that a person means by a name: also by one of what was fetched last or checked out before (`FETCH_HEAD`, `HEAD@{1}`, `stash@{0}`).
-    pub fn commit_of(&self, name: &str) -> Result<String, Trouble> {
+    pub fn commit_of(&self, name: &str) -> Result<Id, Trouble> {
         let logs = self.shadow.0.join("logs");
         if fs::symlink_metadata(&logs).is_err() {
             fs::create_dir(&logs).map_err(broken(&logs))?;
@@ -899,14 +889,30 @@ impl Repository {
                 Ok(meta) if meta.len() > LARGEST_LOG => return Err(Trouble::Broken { at: log, why: format!("larger than {LARGEST_LOG} bytes") }),
                 Ok(_) => fs::copy(&log, &own).map(|_| ()).map_err(broken(&own))?,
             }
-            // a fetch writes the first of them: so it is a copy, of the line that counts
+            // a fetch writes the first of them, a line for each branch: the first one counts, and of it the commit
             for name in ["FETCH_HEAD", "ORIG_HEAD"] {
-                if let Some(line) = first_line(&self.folder.join(name))? {
-                    self.shadow.write(name, line)?;
+                let line = first_line(&self.folder.join(name))?.unwrap_or_default();
+                if let Some(id) = line.split_whitespace().next().filter(|id| is_id(id)) {
+                    self.shadow.write(name, format!("{id}\n"))?;
                 }
             }
         }
-        self.line(&["rev-parse", "--verify", "--end-of-options", &format!("{name}^{{commit}}")])
+        self.commit(name)
+    }
+
+    /// The commit that a name means: a branch, a tag, the beginning of the name of a commit, `HEAD~2`.
+    pub fn commit(&self, name: &str) -> Result<Id, Trouble> {
+        match self.reader()?.commit(name)? {
+            Named::Commit(id) => Ok(id),
+            Named::Nothing(why) => Err(Trouble::NoCommit { name: name.to_string(), why }),
+            Named::Missing(id) => Err(NotRead::Missing(id).into()),
+            Named::NoCommit { id, kind } => Err(Trouble::NoCommit { name: name.to_string(), why: format!("{id} is {kind}") }),
+        }
+    }
+
+    /// Whether there is a ref of this whole name: `refs/tags/v1`.
+    pub fn has_ref(&self, name: &str) -> Result<bool, Trouble> {
+        Ok(self.reader()?.leads(name)? != Leads::Absent)
     }
 
     /// The names of its remotes.
@@ -914,9 +920,27 @@ impl Repository {
         self.settings.parts("remote")
     }
 
-    /// The address of a remote. git is asked for it, because an address can be a short one of the person.
+    /// The address of a remote, also when its settings write a short one that a rule of the person makes whole: `gh:owner/name`.
     pub fn address(&self, remote: &str) -> Result<String, Trouble> {
-        self.line(&["remote", "get-url", "--", remote])
+        self.addresses(remote, "url").into_iter().next().ok_or_else(|| Trouble::NoRemote(remote.to_string()))
+    }
+
+    /// The addresses that a push to a remote goes to. It has some of its own (`pushurl`), or they are the ones of a fetch.
+    pub fn addresses_of_a_push(&self, remote: &str) -> Vec<String> {
+        let own = self.addresses(remote, "pushurl");
+        if own.is_empty() { self.addresses(remote, "url") } else { own }
+    }
+
+    fn addresses(&self, remote: &str, name: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for one in self.told.all("remote", Some(remote), name) {
+            match one.value.as_deref() {
+                // an empty one takes back what stands before it
+                None | Some("") => found.clear(),
+                Some(address) => found.push(address.to_string()),
+            }
+        }
+        found
     }
 
     /// The files of the repository itself, for a worktree of it; `None` for a repository without files and for a submodule.
