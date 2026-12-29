@@ -15,12 +15,12 @@ use azlin_sdt::{
     pack_walk::{walk, Excludes},
     pattern::Pattern,
     sitemeta::{SiteMeta, Source},
-    sitemeta_run::{MountSource, Run},
+    sitemeta_run::Run,
     Limits,
 };
 
 use super::{
-    browser::{served_folder, tree_root},
+    browser::served_folder,
     htaccess::{Effect, Rules},
     passwords::MODE,
     BUILD_MARKER,
@@ -101,25 +101,27 @@ struct Place {
     addresses: Vec<String>,
 }
 
-/// The folders of files that stay across versions and that the proxy sends itself (`"from": "mount:uploads"`). The package leaves them out, and their files
-/// come to the server in another way, but the `.htaccess` in them guarded them on the old server.
-fn kept_folders(meta: &SiteMeta, run: &Run, root: &Path) -> Vec<Place> {
+/// The folders of files that stay across versions and that the proxy sends itself (`"from": "mount:uploads"`). The app has them outside of its own files
+/// (`/data/uploads`), and their files come to the server in another way. On the old server they lay where their addresses say, below the folder that
+/// visitors saw, and the `.htaccess` in them guarded them there. `dirs`: the folders of the package.
+fn kept_folders(meta: &SiteMeta, run: &Run, root: &Path, dirs: &BTreeSet<&str>) -> Vec<Place> {
+    let served: Vec<String> = match served_folder(run) {
+        Some(served) => vec![format!("/{served}")],
+        // The command does not say which folder it serves: it may be each one.
+        None => dirs.iter().map(|dir| (*dir).to_string()).collect(),
+    };
     let mut out = Vec::new();
     for route in &meta.routes.statics {
-        let Source::Mount(name) = &route.from else { continue };
-        let guest = run.mounts.iter().find(|mount| matches!(&mount.source, MountSource::Persist { name: kept, .. } if kept == name)).map(|mount| mount.guest.trim_end_matches('/'));
-        // It lies over a folder of the app, or the app has it elsewhere (`/data/uploads`) and the files of before lie where their addresses say.
-        let of_app = guest.and_then(|guest| guest.strip_prefix(tree_root(run))).filter(|rest| rest.starts_with('/')).map(|rest| rest.trim_matches('/').to_string());
-        let of_address = served_folder(run).map(|served| format!("{served}{}", route.prefix.trim_matches('/')));
-        let inside: BTreeSet<String> = of_app.into_iter().chain(of_address).filter(|inside| !inside.is_empty()).collect();
-        for inside in inside {
-            let mut waiting = vec![(root.join(&inside), String::new())];
+        let Source::Mount(_) = &route.from else { continue };
+        for served in &served {
+            let top = format!("{served}{}", route.prefix.trim_start_matches('/'));
+            let mut waiting = vec![(root.join(top.trim_start_matches('/')), String::new())];
             while let Some((on_disk, below)) = waiting.pop() {
                 // One that cannot be read is told by the look at its `.htaccess`.
                 for entry in fs::read_dir(&on_disk).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
                     waiting.push((entry.path(), format!("{below}{}/", entry.file_name().to_string_lossy())));
                 }
-                out.push(Place { on_disk, dir: format!("/{inside}/{below}"), addresses: vec![format!("{}{below}", route.prefix)] });
+                out.push(Place { on_disk, dir: format!("{top}{below}"), addresses: vec![format!("{}{below}", route.prefix)] });
             }
         }
     }
@@ -162,8 +164,8 @@ pub fn look(folder: &Path, meta: &SiteMeta, limits: &Limits) -> Result<(), Failu
     };
     let mut places: Vec<Place> = root.ancestors().skip(1).take_while(|dir| dir.starts_with(folder)).map(|dir| place(dir.to_path_buf(), "/")).collect();
     places.reverse();
-    places.extend(inside.into_iter().map(|dir| place(root.join(&dir[1..]), dir)));
-    places.extend(meta.run.iter().flat_map(|run| kept_folders(meta, run, &root)));
+    places.extend(inside.iter().copied().map(|dir| place(root.join(&dir[1..]), dir)));
+    places.extend(meta.run.iter().flat_map(|run| kept_folders(meta, run, &root, &inside)));
     // The last file that closes the whole site, until one below it opens it again.
     let mut whole = None;
     for Place { on_disk, dir, addresses } in places {
