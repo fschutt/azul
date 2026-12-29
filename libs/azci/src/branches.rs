@@ -522,28 +522,73 @@ impl Branches {
         let links = self.repository.out(&["ls-tree", "-r", "-z", "--full-tree", commit])?;
         let links = links.split(|b| *b == 0).filter_map(|line| std::str::from_utf8(line).ok()?.strip_prefix("120000 blob ")?.split('\t').next().map(str::to_string)).collect();
         self.need(address, &links)?;
-        let scratch = Scratch::new(&self.scratch)?;
-        let git = |words: &[&str]| {
-            let mut command = self.repository.command();
-            command.env("GIT_WORK_TREE", folder).env("GIT_INDEX_FILE", scratch.0.join("index")).arg("-C").arg(folder).args(words);
-            command
-        };
-        git::out(&mut git(&["read-tree", commit]))?;
-        // drop: it ends with an error when a file is another one, and the next two say which
-        let _ = git::out(&mut git(&["update-index", "-q", "--refresh"]));
-        let changed = git::out(&mut git(&["diff-files", "--raw", "-z", "--no-renames"]))?;
-        let mut parts = changed.split(|b| *b == 0);
-        while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
-            let is_empty_submodule = about.starts_with(b":160000") && std::str::from_utf8(path).is_ok_and(|path| !path.is_empty() && std::fs::symlink_metadata(folder.join(path)).is_err());
-            if !about.is_empty() && !is_empty_submodule {
-                return Ok(false);
-            }
-        }
-        match others {
-            Others::Count => Ok(git::out(&mut git(&["ls-files", "--others", "-z"]))?.is_empty()),
-            Others::Overlook => Ok(true),
+        has_the_files(&self.repository, &Scratch::new(&self.scratch)?, folder, commit, others, 0)
+    }
+}
+
+/// How many submodules lie in one another.
+const MOST_IN_EACH_OTHER: usize = 10;
+
+/// Whether `folder` has the files of a commit of `repository`. git would start another git in each submodule, and the settings there would count for it. So
+/// it is told to leave them alone, and each submodule that has files is compared in the same way, with the settings that azci writes.
+fn has_the_files(repository: &Repository, scratch: &Scratch, folder: &Path, commit: &str, others: Others, depth: usize) -> Result<bool, String> {
+    let index = scratch.0.join(format!("index-{depth}"));
+    let git = |words: &[&str]| {
+        let mut command = repository.command();
+        command.env("GIT_WORK_TREE", folder).env("GIT_INDEX_FILE", &index).arg("-C").arg(folder).args(words);
+        command
+    };
+    git::out(&mut git(&["read-tree", commit]))?;
+    // drop: it ends with an error when a file is another one, and the next two say which
+    let _ = git::out(&mut git(&["update-index", "-q", "--ignore-submodules", "--refresh"]));
+    let changed = git::out(&mut git(&["diff-files", "--raw", "-z", "--no-renames", git::NOT_IN_SUBMODULES]))?;
+    let mut parts = changed.split(|b| *b == 0);
+    while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
+        let is_empty_submodule = about.starts_with(b":160000") && std::str::from_utf8(path).is_ok_and(|path| !path.is_empty() && std::fs::symlink_metadata(folder.join(path)).is_err());
+        if !about.is_empty() && !is_empty_submodule {
+            return Ok(false);
         }
     }
+    if others == Others::Count && !git::out(&mut git(&["ls-files", "--others", "-z"]))?.is_empty() {
+        return Ok(false);
+    }
+    for (path, commit) in submodules_of(&repository.out(&["ls-tree", "-r", "-z", "--full-tree", commit])?)? {
+        let below = folder.join(&path);
+        // one that was not fetched is an empty folder, or none
+        if std::fs::read_dir(&below).map_or(true, |mut entries| entries.next().is_none()) {
+            continue;
+        }
+        if depth >= MOST_IN_EACH_OTHER {
+            return Err(format!("{}: more than {MOST_IN_EACH_OTHER} submodules lie in one another", below.display()));
+        }
+        // files without a repository of their own belong to no commit
+        let is_own = |found: &Repository| found.top.as_ref().is_some_and(|top| std::fs::canonicalize(&below).is_ok_and(|below| std::fs::canonicalize(top).is_ok_and(|top| top == below)));
+        match Repository::at(&below) {
+            Ok(inner) if is_own(&inner) => {
+                if !has_the_files(&inner, scratch, &below, &commit, others, depth + 1)? {
+                    return Ok(false);
+                }
+            }
+            Ok(_) | Err(Trouble::NoRepository(_)) => return Ok(false),
+            Err(why) => return Err(why.into()),
+        }
+    }
+    Ok(true)
+}
+
+/// The submodules in a list of `git ls-tree -r -z`, each with its commit.
+fn submodules_of(listed: &[u8]) -> Result<Vec<(PathBuf, String)>, String> {
+    let mut found = Vec::new();
+    for line in listed.split(|b| *b == 0).filter(|line| line.starts_with(b"160000 commit ")) {
+        let line = std::str::from_utf8(line).map_err(|_| "the name of a submodule is no text".to_string())?;
+        let (about, path) = line.split_once('\t').ok_or("git printed a submodule without a name")?;
+        let is_below = Path::new(path).components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !is_below {
+            return Err(format!("a submodule has the name {path:?}"));
+        }
+        found.push((PathBuf::from(path), about.trim_start_matches("160000 commit ").to_string()));
+    }
+    Ok(found)
 }
 
 /// Whether a file that the commit does not have makes a folder another one.
