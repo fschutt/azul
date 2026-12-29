@@ -5521,9 +5521,13 @@ azworkspace-ci-allow-failed = Not allowed: { $why }
 azworkspace-ci-allow-not-known = azci.json could not be checked: { $why }
 azworkspace-ci-allow-silent = Allowed. Not reached: { $names }
 # The lines of azci.json, one for each thing that jobs may do
-azworkspace-ci-ask-open = Jobs without a secret reach any public host
-azworkspace-ci-ask-host = Reach { $host }
-azworkspace-ci-ask-host-classical = Reach { $host }, also without post-quantum encryption
+# $jobs: names of jobs with commas; $file: their workflow file, ci.yml
+azworkspace-ci-from-jobs = { $jobs } ({ $file })
+azworkspace-ci-from-commands = commands started by hand
+# $from: one of the two texts above; $hosts: names of hosts with commas
+azworkspace-ci-ask-open = Reach any public host from { $from }, in jobs without a secret
+azworkspace-ci-ask-host = Reach { $hosts } from { $from }
+azworkspace-ci-ask-host-classical = Reach { $hosts } from { $from }, also without post-quantum encryption
 azworkspace-ci-ask-redirect = Send calls for { $from } to { $to }
 azworkspace-ci-ask-github-here = Answer calls to GitHub on this computer
 azworkspace-ci-ask-github = Call GitHub with your token

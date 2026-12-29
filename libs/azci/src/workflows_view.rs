@@ -41,7 +41,7 @@ use crate::{
 pub use crate::{
     approval::{Approval, HasFile, Holds},
     azci_approve::{propose_there, Proposal, Switch, Waits},
-    azci_json::{name_of_workflow, Answer, Ask, How},
+    azci_json::{name_of_workflow, reached, Answer, Ask, Callers, How, Reached, Ways},
     github::written_name,
     verdict::Cause,
     workflow::Os,

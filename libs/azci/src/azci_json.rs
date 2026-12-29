@@ -38,6 +38,8 @@ pub static SCHEMA: &str = include_str!("azci_json.schema.json");
 /// The most bytes of the file.
 pub const LARGEST: u64 = 1 << 20;
 const MOST_ROWS: usize = 1000;
+/// The longest key of a job, with those of the jobs that call it.
+const LONGEST_KEY: usize = 300;
 /// The most bytes of a workflow file whose jobs the file names.
 const LARGEST_WORKFLOW: u64 = 4 << 20;
 
@@ -302,6 +304,62 @@ pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
     lines.sort();
     let of_group = |name: &String| format!("{name}: {}", groups[name].iter().map(|(host, classical)| shown_host(host, *classical)).collect::<Vec<_>>().join(", "));
     Told { groups: named.into_iter().map(of_group).collect(), lines: lines.into_iter().map(|(_, line)| line).chain(rest).collect() }
+}
+
+/// Who reaches the hosts of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Callers {
+    Jobs { file: String, jobs: Vec<String> },
+    /// The commands that a person starts by hand.
+    Commands,
+}
+
+/// What they reach.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ways {
+    /// Any public host, while the job holds no secret.
+    Any,
+    Hosts(BTreeSet<String>),
+    /// Also without a post-quantum key exchange.
+    Classical(BTreeSet<String>),
+}
+
+/// One line about hosts, for a window that has words of its own ([`told`] has the English ones).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reached {
+    pub callers: Callers,
+    pub ways: Ways,
+}
+
+/// The hosts in `asks`. The jobs of one file that reach the same ones share a line, and hosts that only few jobs reach come first.
+pub fn reached(asks: &BTreeSet<Ask>) -> Vec<Reached> {
+    let (mut open, mut hosts) = (BTreeSet::new(), BTreeMap::<(&Who, bool), BTreeSet<String>>::new());
+    for ask in asks {
+        match ask {
+            Ask::Open { who } => {
+                open.insert(who);
+            }
+            Ask::Allow { who, host, classical } => {
+                hosts.entry((who, *classical)).or_default().insert(host.clone());
+            }
+            Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
+        }
+    }
+    let named = hosts.into_iter().map(|((who, classical), hosts)| (who, if classical { Ways::Classical(hosts) } else { Ways::Hosts(hosts) }));
+    let mut alike: BTreeMap<(Option<&String>, Ways), Vec<String>> = BTreeMap::new();
+    for (who, ways) in open.into_iter().map(|who| (who, Ways::Any)).chain(named) {
+        let (file, job) = match who {
+            Who::Job { file, job } => (Some(file), Some(job.clone())),
+            Who::Command => (None, None),
+        };
+        alike.entry((file, ways)).or_default().extend(job);
+    }
+    let mut lines: Vec<Reached> = alike.into_iter().map(|((file, ways), jobs)| Reached { callers: file.map_or(Callers::Commands, |file| Callers::Jobs { file: file.clone(), jobs }), ways }).collect();
+    lines.sort_by_key(|line| match &line.callers {
+        Callers::Jobs { jobs, .. } => jobs.len(),
+        Callers::Commands => 0,
+    });
+    lines
 }
 
 /// Whether a host as the file names it means every host that the other one means.
@@ -681,7 +739,11 @@ fn jobs(value: &Value, file: &mut File) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for (job, value) in named {
             let shown = format!("{place}.{}", crate::textfmt::cut(&job.replace(char::is_control, "?"), 100));
-            text(&Value::String(job.clone()), &shown)?;
+            // GitHub takes no other key, and a person reads it in the line that is approved
+            let is_key = |part: &str| part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if job.len() > LONGEST_KEY || !job.split(" / ").all(is_key) {
+                return Err(format!("{shown} is no key of a job: it is a name like test, or publish / upload for a job of a called file"));
+            }
             hosts_of(&Who::Job { file: name.clone(), job: job.clone() }, value, &shown, &file.groups, &mut file.asks)?;
             seen.insert(job.clone());
         }
