@@ -569,10 +569,72 @@ pub(crate) fn cell_specified_border_box_height(
     })
 }
 
+/// The cells a layout pass has measured (`solver3::PassMemo::measured_cells`).
+///
+/// A table lays each cell out three times: with all its lines broken, with none, and at the width of
+/// its column. A table in the cell does the same with its cells each time, so the innermost of
+/// fifty tables inside each other was laid out three to the power of fifty times. Measured once, it
+/// is laid out about a hundred times.
+#[derive(Debug, Default)]
+pub struct MeasuredCells {
+    /// By the cell's index in the layout tree, one entry per surrounding it was measured in.
+    cells: HashMap<usize, Vec<MeasuredCell>>,
+}
+
+/// What the measurement of a cell says, and the box it leaves the cell with: the layout that
+/// follows reads both.
+#[derive(Debug, Clone, Copy)]
+struct MeasuredCell {
+    surrounding: CellSurrounding,
+    min_content: f32,
+    max_content: f32,
+    used_size: Option<LogicalSize>,
+    box_props: crate::solver3::geometry::PackedBoxProps,
+}
+
+/// What a cell's measured widths depend on besides the cell itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CellSurrounding {
+    /// The bits of the containing block's width and height.
+    containing_block: [u32; 2],
+    writing_mode: LayoutWritingMode,
+    text_align: TextAlign,
+}
+
+impl CellSurrounding {
+    const fn of(constraints: &LayoutConstraints<'_>) -> Self {
+        Self {
+            containing_block: [
+                constraints.containing_block_size.width.to_bits(),
+                constraints.containing_block_size.height.to_bits(),
+            ],
+            writing_mode: constraints.writing_mode,
+            text_align: constraints.text_align,
+        }
+    }
+}
+
+impl MeasuredCells {
+    /// Forgets all of them: the boxes of the tree have changed.
+    pub(crate) fn clear(&mut self) {
+        self.cells.clear();
+    }
+
+    fn find(&self, cell_index: usize, surrounding: CellSurrounding) -> Option<MeasuredCell> {
+        self.cells
+            .get(&cell_index)?
+            .iter()
+            .find(|cell| cell.surrounding == surrounding)
+            .copied()
+    }
+}
+
 /// Measure a cell's minimum and maximum content widths for its column (CSS
 /// 2.2 17.5.2.2): the content laid out with maximum wrapping and without
 /// wrapping, as border-box widths. The cell's own `width` is read beside
 /// them by the column model (`table_width::specified_width`).
+///
+/// Once per pass and surrounding ([`MeasuredCells`]).
 pub(super) fn measure_cell_widths<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
     tree: &mut LayoutTree,
@@ -580,6 +642,16 @@ pub(super) fn measure_cell_widths<T: ParsedFontTrait>(
     cell_index: usize,
     constraints: &LayoutConstraints<'_>,
 ) -> Result<(f32, f32)> {
+    let surrounding = CellSurrounding::of(constraints);
+    if let Some(measured) = ctx.pass_memo.measured_cells.find(cell_index, surrounding) {
+        // The cell as its measurement left it: nothing cached below it, its box the measured one.
+        clear_subtree_cache(tree, &mut ctx.cache_map, cell_index);
+        if let Some(cell) = tree.get_mut(LayoutNodeId::new(cell_index)) {
+            cell.used_size = measured.used_size;
+            cell.box_props = measured.box_props;
+        }
+        return Ok((measured.min_content, measured.max_content));
+    }
     let min_content = measure_cell_content_width(
         ctx,
         tree,
@@ -596,7 +668,23 @@ pub(super) fn measure_cell_widths<T: ParsedFontTrait>(
         constraints,
         text3::cache::AvailableSpace::MaxContent,
     )?;
-    Ok((min_content, max_content.max(min_content)))
+    let max_content = max_content.max(min_content);
+    if let Some(cell) = tree.get(LayoutNodeId::new(cell_index)) {
+        let measured = MeasuredCell {
+            surrounding,
+            min_content,
+            max_content,
+            used_size: cell.used_size,
+            box_props: cell.box_props,
+        };
+        ctx.pass_memo
+            .measured_cells
+            .cells
+            .entry(cell_index)
+            .or_default()
+            .push(measured);
+    }
+    Ok((min_content, max_content))
 }
 
 /// Calculate column widths using the auto table layout algorithm

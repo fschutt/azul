@@ -446,11 +446,11 @@ fn a_record_that_was_new_is_passed_on_to_the_other_devices_and_not_back() {
     let (mut net, sp, me) = linked_net();
     let author = identity();
     let record = record_of(&sp.id, &author, "m1");
-    let incoming = net.peer_message(&me, 1, &record.encode());
+    let incoming = net.peer_message(&me, 1, &record.encode(), NOW);
     assert_eq!(incoming.out.iter().map(|o| o.handle).collect::<Vec<_>>(), vec![2], "to the other one, not back to where it came from");
     assert_eq!(ChatRecord::decode(&incoming.out[0].bytes), Some(record.clone()));
     assert_eq!(incoming.took, 1, "the record was taken in, though no key opens it yet");
-    let again = net.peer_message(&me, 2, &record.encode());
+    let again = net.peer_message(&me, 2, &record.encode(), NOW);
     assert!(again.out.is_empty(), "a record already known is not passed on a second time");
     assert_eq!(again.took, 0, "and not taken a second time");
 }
@@ -459,15 +459,15 @@ fn a_record_that_was_new_is_passed_on_to_the_other_devices_and_not_back() {
 fn what_a_connection_has_no_business_sending_is_not_taken() {
     let (mut net, sp, me) = linked_net();
     let author = identity();
-    assert!(net.peer_message(&me, 77, &record_of(&sp.id, &author, "m1").encode()).out.is_empty(), "a handle that carries no conversation");
-    assert!(net.peer_message(&me, 1, &record_of("another-room", &author, "m2").encode()).out.is_empty(), "a record of another conversation");
+    assert!(net.peer_message(&me, 77, &record_of(&sp.id, &author, "m1").encode(), NOW).out.is_empty(), "a handle that carries no conversation");
+    assert!(net.peer_message(&me, 1, &record_of("another-room", &author, "m2").encode(), NOW).out.is_empty(), "a record of another conversation");
     let mut forged = record_of(&sp.id, &author, "m3");
     forged.sig = String::from("forged");
-    assert!(net.peer_message(&me, 1, &forged.encode()).out.is_empty(), "a signature that does not hold");
-    assert!(net.peer_message(&me, 1, b"nonsense").out.is_empty());
-    assert!(net.peer_message(&me, 1, &[]).out.is_empty());
+    assert!(net.peer_message(&me, 1, &forged.encode(), NOW).out.is_empty(), "a signature that does not hold");
+    assert!(net.peer_message(&me, 1, b"nonsense", NOW).out.is_empty());
+    assert!(net.peer_message(&me, 1, &[], NOW).out.is_empty());
     let other_have = ChatHave { room: String::from("another-room"), ids: Vec::new(), since_ts: 0 };
-    assert!(net.peer_message(&me, 1, &other_have.encode()).out.is_empty(), "a list for another conversation");
+    assert!(net.peer_message(&me, 1, &other_have.encode(), NOW).out.is_empty(), "a list for another conversation");
 }
 
 #[test]
@@ -537,14 +537,14 @@ fn a_connection_is_heard_only_in_the_conversations_a_member_signed_for_it() {
     net.track(&other, "Ada", false, NOW);
     let author = identity();
     let record = record_of(&other.id, &author, "m1");
-    let refused = net.peer_message(&me, 1, &record.encode());
+    let refused = net.peer_message(&me, 1, &record.encode(), NOW);
     assert_eq!((refused.took, refused.out.len()), (0, 0), "node-z1 did not announce itself for this one");
-    assert_eq!(net.peer_message(&me, 1, &super::super::typing_bytes(&other.id)).typing, None);
+    assert_eq!(net.peer_message(&me, 1, &super::super::typing_bytes(&other.id), NOW).typing, None);
     net.links.next(&other.id, NOW, true, false);
     net.links.listed(&other.id, &[verified("node-z1", "dev-1")], NOW + 1);
-    assert_eq!(net.peer_message(&me, 1, &record.encode()).took, 1, "now it did");
-    assert_eq!(net.peer_message(&me, 1, &super::super::typing_bytes(&other.id)).typing, Some((other.id.clone(), String::from("dev-1"))));
-    assert_eq!(net.peer_message(&me, 2, &super::super::typing_bytes(&other.id)).typing, None, "node-z2 still did not");
+    assert_eq!(net.peer_message(&me, 1, &record.encode(), NOW).took, 1, "now it did");
+    assert_eq!(net.peer_message(&me, 1, &super::super::typing_bytes(&other.id), NOW).typing, Some((other.id.clone(), String::from("dev-1"))));
+    assert_eq!(net.peer_message(&me, 2, &super::super::typing_bytes(&other.id), NOW).typing, None, "node-z2 still did not");
     assert_eq!(net.typing_out(&sp.id).len(), 2);
     assert_eq!(net.typing_out(&other.id).len(), 1);
 }
@@ -554,10 +554,10 @@ fn a_list_that_came_too_early_is_sent_once_more() {
     let (mut net, sp, me) = linked_net();
     net.peer_flush(&me);
     let have = ChatHave { room: sp.id.clone(), ids: vec![String::from("only-there")], since_ts: 0 };
-    net.peer_message(&me, 1, &have.encode());
+    net.peer_message(&me, 1, &have.encode(), NOW);
     let again = net.peer_flush(&me);
     assert_eq!(again.iter().map(|o| o.handle).collect::<Vec<_>>(), vec![1], "to the device that holds more");
-    net.peer_message(&me, 1, &have.encode());
+    net.peer_message(&me, 1, &have.encode(), NOW);
     assert!(net.peer_flush(&me).is_empty(), "once: a record nobody can send does not make the two talk for ever");
 }
 

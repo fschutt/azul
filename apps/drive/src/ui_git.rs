@@ -1126,7 +1126,7 @@ struct AnswerRef {
 fn confirm_view(
     app: &RefAny,
     branch: &str,
-    plan: Option<&Result<SwitchPlan, String>>,
+    plan: Option<&Result<SwitchPlan, NoPlan>>,
 ) -> Dom {
     let changes = |changed: usize, untracked: usize| {
         t_args(

@@ -10,7 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use azul_room_core::entry::{place, Attachment, Kind};
+use azul_room_core::{
+    entry::{place, Attachment, Kind},
+    limits::AHEAD_MS,
+};
 
 use crate::limits::{MAX_FACES, MAX_KEPT, MAX_ORPHANS, MAX_PINS, MAX_PLACES, MAX_REACTORS, MAX_SEARCH_HITS, MAX_TEAM_CHANNELS};
 use crate::record::Record;
@@ -532,11 +535,15 @@ impl Log {
         out
     }
 
-    /// The marker after the newest message.
-    pub fn marker_at_end(&self) -> Marker {
+    /// The marker after the newest message that is not dated ahead of time: a marker that stands in the future counts everything that is
+    /// written until then as read. Such a message is this device's own, from a day when its clock was wrong (the room dates those of
+    /// others when they arrive).
+    pub fn marker_at_end(&self, now_ms: u64) -> Marker {
+        let last = now_ms.saturating_add(AHEAD_MS);
         self.messages
             .keys()
-            .next_back()
+            .rev()
+            .find(|(ts, _)| *ts <= last)
             .map(|(ts, id)| Marker { ts: *ts, id: id.clone() })
             .unwrap_or_default()
     }

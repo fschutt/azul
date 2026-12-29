@@ -9,16 +9,16 @@ use super::chatroom_key_job_test::{room_in, seed_of, NOW};
 use super::*;
 use crate::crypto::{random_id, Invite};
 
-struct Pair {
-    ada: Identity,
-    ben: Identity,
+pub(super) struct Pair {
+    pub(super) ada: Identity,
+    pub(super) ben: Identity,
     /// Ada's view of the room, and Ben's.
-    ada_room: ChatRoom,
-    ben_room: ChatRoom,
+    pub(super) ada_room: ChatRoom,
+    pub(super) ben_room: ChatRoom,
 }
 
 /// Two devices of one room, both members, both holding one room key sealed to both.
-fn pair() -> Pair {
+pub(super) fn pair() -> Pair {
     let ada = Identity::from_seed_v2(seed_of(1)).unwrap();
     let ben = Identity::from_seed_v2(seed_of(2)).unwrap();
     let room = random_id().unwrap();
@@ -39,7 +39,7 @@ fn pair() -> Pair {
 
 /// A sync answer of the service for `chat`, naming the versions of the message text it checks
 /// (`None`: a service that has no such field).
-fn sync_with(chat: &mut ChatRoom, me: &Identity, texts: Option<&str>, now: u64) {
+pub(super) fn sync_with(chat: &mut ChatRoom, me: &Identity, texts: Option<&str>, now: u64) {
     let Some(Work::Call(call)) = chat.next_work(me, now, 0, false) else {
         panic!("a sync is due");
     };
@@ -54,7 +54,7 @@ fn sync_with(chat: &mut ChatRoom, me: &Identity, texts: Option<&str>, now: u64) 
 }
 
 /// What `me` posts for one message: its record, as the service gets it.
-fn posted(chat: &mut ChatRoom, me: &Identity, text: &str, now: u64) -> ChatRecord {
+pub(super) fn posted(chat: &mut ChatRoom, me: &Identity, text: &str, now: u64) -> ChatRecord {
     chat.send(me, text, now).expect("a message");
     let Some(Work::Call(call)) = chat.next_work(me, now + 1, 0, false) else {
         panic!("the message goes out");
