@@ -508,6 +508,8 @@ impl TeamState {
             seal_epoch,
             entitlement: latest_entitlement,
             pending_opens,
+            // What was at earlier places follows from the same entries and is not hashed.
+            past: _,
         } = self;
         let mut enc = Enc(Vec::new());
         enc.raw(account.as_bytes());

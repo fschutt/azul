@@ -43,6 +43,7 @@ use azlin_seams::{
     KeyId, MemberId, MemberKind, Stamp,
 };
 use azlin_space_log::UpTo;
+use azlin_teamlog::Loss;
 
 use crate::apply::Admitted;
 use crate::grant::{Grant, Grantee, Payer};
@@ -102,6 +103,17 @@ pub struct TakenOut {
     pub had: Vec<Grantee>,
 }
 
+impl From<&Loss> for TakenOut {
+    fn from(loss: &Loss) -> TakenOut {
+        let member = loss.member.map(Grantee::Member);
+        let groups = loss.groups.iter().copied().map(Grantee::Group);
+        TakenOut {
+            at: loss.at,
+            had: member.into_iter().chain(groups).collect(),
+        }
+    }
+}
+
 /// The account, as the space chain needs to see it: its policy, its members and groups, and who may
 /// create what. Built by the glue from the team log (S17c's `TeamState`) FOR THE ACCOUNT OF THE SPACE and
 /// for the signer: `policy()` is the signer's effective policy (`azlin_policy::effective`: a group may
@@ -115,7 +127,8 @@ pub struct TakenOut {
 /// AS OF WHEN: a node answers with what it knows now. A device that reads an old chain answers for each
 /// entry with the log of the team as it was then: all entries whose leader's stamp lies before that of
 /// the entry. A removal with the very same stamp is left out. One second does not say which of the two
-/// came first, and when it was the removal the node has refused the entry already.
+/// came first, and when it was the removal the node has refused the entry already. The place of that team
+/// is `azlin_teamlog::TeamState::last_place_before`, and `at_place` says who was there.
 ///
 /// Caller: `admit`; implemented by the SPACES-APPLY glue and, in the tests, by plain structs (an azul
 /// crate never names an iso type, COMMON-W1R R5; S46b's `AccountView` is another crate's own trait,
@@ -154,7 +167,8 @@ pub trait AccountView {
     /// The place of the newest entry of the team log that this view has read.
     fn team_log(&self) -> ChainSeq;
 
-    /// Everybody who was taken out after this place of the team log.
+    /// Everybody who was taken out after this place of the team log: `azlin_teamlog::Then::taken_out_after`
+    /// knows them.
     fn taken_out_after(&self, place: ChainSeq) -> Vec<TakenOut>;
 }
 

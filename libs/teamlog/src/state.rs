@@ -30,9 +30,11 @@ use azlin_seams::{
 };
 
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
+use crate::effects::RegistryDelta;
 use crate::groups::{Group, GroupFacts, Groups, MemberFacts};
 use crate::members::{Member, MemberState};
 use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, OpName};
+use crate::past::Past;
 use crate::roles::Role;
 
 /// The most members (of any state) an account may have (est.).
@@ -205,6 +207,7 @@ pub struct TeamState {
     pub(crate) seal_epoch: Epoch,
     pub(crate) entitlement: Option<EntitlementFacts>,
     pub(crate) pending_opens: BTreeMap<ChainSeq, PendingOpen>,
+    pub(crate) past: Past,
 }
 
 impl TeamState {
@@ -237,6 +240,7 @@ impl TeamState {
             seal_epoch: Epoch::FIRST,
             entitlement: None,
             pending_opens: BTreeMap::new(),
+            past: Past::default(),
         }
     }
 
@@ -273,6 +277,10 @@ impl TeamState {
             stamp,
             epoch,
         );
+        let members = state.members.values().cloned().map(RegistryDelta::Member);
+        let devices = state.devices.values().cloned().map(RegistryDelta::Device);
+        let rows: Vec<RegistryDelta> = members.chain(devices).collect();
+        state.past.note(ChainSeq::MIN, stamp, &rows, &state.groups);
         state
     }
 

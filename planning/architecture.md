@@ -3613,6 +3613,12 @@ that entry (`azlin-space-entry-v1`, suite 3).
 - A device takes a head only when the entry holds: the numbers and hashes fit, both signatures verify, and the author had
   the right to write there. Everything else is refused, and the window says why. When something cannot be read, the
   answer is "not known" and never "nothing new".
+- To look a place up, every device and every node keeps, beside the team as it is now, at which place each member, device
+  and group membership came and ended, and when each role in the space began. An author needs a role that reads and
+  writes: an uploader makes no entry. A place that was not read yet is "not known" and never "had no right".
+- A place says how much the author had read, and not what time it was. So a group membership with an end counts until one
+  of the two logs has an entry from after that day, and a new key of the space is one. A device in its hold (7.5) counts,
+  because no entry says when the hold is over; the nodes take nothing from it until then and give it no key.
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
 - A device that was away reads the checkpoints. Each names all entries since the one before it.
@@ -3986,8 +3992,8 @@ and a duplicate is recognized by its index.
   record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the
   off-site copy re-anchors every position at once through its restore record (2.17), and the head of a space may then
   point only to the entry that the record names. The restore of one space has one row, the log of that space. Member
-  lists and team logs do not go back with it, so a device goes on with them as before. An owner who sets one space back to
-  yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
+  lists and team logs do not go back with it, so a device goes on with them as before. An owner who sets one space back
+  to yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has

@@ -98,7 +98,10 @@ fn crate_hygiene() {
         "azlin-chain",
         "azlin-policy",
         "azlin-space-log",
+        "azlin-teamlog",
+        "azlin-known",
         "azlin-keys",
+        "azlin-regbase",
         "azlin-crypto",
         "subtle",
         "thiserror",
@@ -194,7 +197,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
     );
     let expected: BTreeSet<String> = [
         "access", "admit", "apply", "charge", "epochs", "grant", "kind", "ops", "proposal", "role",
-        "state",
+        "state", "writers",
     ]
     .iter()
     .map(|s| s.to_string())

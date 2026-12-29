@@ -28,6 +28,7 @@
 //! | `TeamState` and its plain `StateView`; the limits | [`state`] | 5.9, 5.3 |
 //! | the canonical `state_hash` and the entry hash | [`hash`] | 5.9 |
 //! | the company directory (`azlin-directory`) read from the state | [`directory`] | 5.3, 5.11 |
+//! | who was a member, had a device or was in a group at an earlier place of the log, and who was taken out since | [`past`] | 5.9, 5.6 |
 //! | the groups a member is in through nesting, the assertion's list, the members of a group | [`effective`] | 5.11, 7.2 |
 //! | `Effects`, `RegistryDelta`, `Notice` | [`effects`] | 5.9, 5.3 |
 //! | `apply` and the `Admitted` witness | [`apply`](mod@apply) | 5.9 |
@@ -76,6 +77,7 @@ pub mod groups;
 pub mod hash;
 pub mod members;
 pub mod ops;
+pub mod past;
 pub mod roles;
 pub mod state;
 
@@ -112,6 +114,7 @@ pub use ops::{
     GroupState, InviteSecret, Op, OpName, PolicyScope, UnknownOp, APP_BODY_MAX, APP_NAME_MAX_LEN,
     SEALED_MAX,
 };
+pub use past::{DeviceThen, Loss, MemberThen, NotReadSoFar, Then};
 pub use proposal::{
     AssertionVerdict, Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX,
     PREIMAGE_MAX, TEAM_LOG_DOMAIN,
@@ -134,6 +137,7 @@ mod tests {
     mod apply_tests;
     mod hash_tests;
     mod ops_tests;
+    mod past_tests;
     mod state_tests;
 
     mod admit_tests;
