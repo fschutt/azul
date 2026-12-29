@@ -457,7 +457,7 @@ pub fn split_key(key: &str) -> (&str, &str) {
 }
 
 /// Whether the key may make folders: its purpose is one of a name made in a folder of this computer.
-fn makes_folders(key: &impl MayMake) -> Result<(), BeneathError> {
+pub(crate) fn makes_folders(key: &impl MayMake) -> Result<(), BeneathError> {
     if key.makes_folders() {
         Ok(())
     } else {

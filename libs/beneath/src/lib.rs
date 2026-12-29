@@ -8,6 +8,7 @@
 //! - [`Foreign`] is an open folder that somebody else can write in, and [`Rel`] is a checked path below it. A `Foreign` gives no path back, so
 //!   a call of `std::fs` on it does not compile. New code uses these two.
 //! - [`Root`] and [`Dir`] are the walks of a folder that a person syncs. Which name may be made there is asked of the key ([`keys`]).
+//! - [`Ways`] asks the disk whether a folder has the name of the key, or only opens for it.
 //! - [`theirs::Folder`] is the layer below `Foreign`, for a service that works with bytes as names.
 //! - [`win`] and [`name`] hold what Windows does differently, as values that are tested on every system.
 
@@ -18,6 +19,8 @@ pub mod keys;
 /// What one name of a path may be on each system.
 pub mod name;
 mod root;
+/// Whether a folder has the name that a key gives it: a disk can open one folder for two names.
+mod ways;
 /// What std does not tell on Windows; the numbers in it are tested on every system.
 pub mod win;
 
@@ -44,6 +47,7 @@ pub use link::{InnerLink, NoInnerLink, WhyOut, LONGEST_LINK};
 #[cfg(any(unix, windows))]
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;
+pub use ways::{OtherName, Reached, There, Ways};
 #[cfg(any(unix, windows))]
 pub use theirs::Cleared;
 
