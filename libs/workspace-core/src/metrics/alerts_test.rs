@@ -573,3 +573,13 @@ fn the_rules_the_task_asks_for_are_there() {
         assert!(ids.iter().any(|i| i == wanted), "{wanted}");
     }
 }
+
+#[test]
+fn a_point_with_a_time_in_the_future_is_not_the_newest_one() {
+    let mut store = Store::standard();
+    store.push(&disk("web-1"), Kind::Gauge, 4_102_444_800, 10.0).unwrap();
+    store.set_clock(NOW);
+    at(&mut store, &disk("web-1"), 0, 97.0);
+    let (state, events) = step(&store, &[disk_rule()], &AlertState::default(), 0);
+    assert_eq!((events.len(), state.active.len()), (1, 1), "{events:?}");
+}

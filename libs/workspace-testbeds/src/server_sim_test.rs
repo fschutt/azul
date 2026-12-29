@@ -121,7 +121,7 @@ fn the_timer_is_the_real_sampler_and_its_ring_file_is_read_back_by_dump_and_chec
     let dump = ask(&sim, &source_server::dump_script(0));
     assert!(dump.stdout.contains("AZ-MONITOR=1"));
     let mut store = Store::standard();
-    let report = source_server::backfill(&sim, &target(), "srv-1", &mut store, 0).expect("backfill");
+    let report = source_server::backfill(&sim, &target(), "srv-1", &mut store, 0, sim.now()).expect("backfill");
     assert!(report.lines > 10 * 10, "ten looks of a dozen numbers: {report:?}");
     assert!(store.matching("server.cpu.pct", &[]).iter().any(|(k, _)| k.label("server") == Some("srv-1")));
     assert!(report.newest >= NOW + 9 * 60);
@@ -192,8 +192,8 @@ fn the_sampler_counts_the_spool_folder_by_names_sizes_and_ages_only() {
     sim.fail_spool("d");
     sim.advance_to(NOW + 120);
     let mut store = Store::standard();
-    let _ = source_server::backfill(&sim, &target(), "srv-1", &mut store, 0).expect("backfill");
-    let latest = |name: &str| store.matching(name, &[]).first().and_then(|(_, s)| s.latest());
+    let _ = source_server::backfill(&sim, &target(), "srv-1", &mut store, 0, sim.now()).expect("backfill");
+    let latest = |name: &str| store.matching(name, &[]).first().and_then(|(_, s)| s.last_until(sim.now()).map(|p| p.v));
     assert_eq!(latest("drive.spool.files"), Some(3.0));
     assert_eq!(latest("drive.spool.bytes"), Some(2200.0));
     // the oldest file that was not read back: a is 2 hours old (and two minutes more by now), c was acked
@@ -211,7 +211,7 @@ fn the_look_of_the_app_and_the_timer_are_the_same_numbers_on_the_same_series() {
     let got = source.collect(&Context::at(sim.now()));
     let app_cpu = got.samples.iter().find(|s| s.key.name == "server.cpu.pct").map(|s| s.value).unwrap_or(-1.0);
     let mut store = Store::standard();
-    let _ = source_server::backfill(&sim, &target(), "srv-1", &mut store, 0).expect("backfill");
-    let timer_cpu = store.matching("server.cpu.pct", &[]).first().and_then(|(_, s)| s.latest()).unwrap_or(-2.0);
+    let _ = source_server::backfill(&sim, &target(), "srv-1", &mut store, 0, sim.now()).expect("backfill");
+    let timer_cpu = store.matching("server.cpu.pct", &[]).first().and_then(|(_, s)| s.last_until(sim.now()).map(|p| p.v)).unwrap_or(-2.0);
     assert!((app_cpu - 50.0).abs() < 0.6 && (timer_cpu - 50.0).abs() < 0.6, "{app_cpu} {timer_cpu}");
 }

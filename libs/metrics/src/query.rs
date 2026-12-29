@@ -315,9 +315,8 @@ pub fn latest(store: &Store, name: &str, filters: &[Filter], within: u64, now: T
         .matching(name, filters)
         .into_iter()
         .filter_map(|(key, series)| {
-            let t = series.newest()?;
-            let v = series.latest()?;
-            (t >= oldest).then(|| (key.clone(), t, v))
+            let last = series.last_until(now)?;
+            (last.t >= oldest).then(|| (key.clone(), last.t, last.v))
         })
         .collect()
 }
