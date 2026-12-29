@@ -392,6 +392,10 @@ struct Refusing {
 
 impl Start for Refusing {
     fn start(&self, _: &Arc<FunctionSet>, _: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        panic!("a sandbox starts before its program is ready")
+    }
+
+    fn make_ready(&self, _: &Arc<FunctionSet>) -> Result<(), NoStart> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         // As long as a compiler works at least: the calls that wait meanwhile ask for no second one.
         thread::sleep(Duration::from_millis(100));
@@ -444,4 +448,61 @@ fn a_start_that_failed_for_another_reason_is_tried_again() {
     let (last, starts, log) = call_without_a_program(NoStart::Failed("the disk is full".to_string()));
     assert!(matches!(&last, Failure::Failed(why) if why.contains("the disk is full")), "{last:?}");
     assert!(starts >= 2, "{starts} {log}");
+}
+
+/// Has a compiler that begins when the test lets it.
+struct Waits {
+    direct: Direct,
+    begins: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Waits {
+    fn begin(&self) {
+        *self.begins.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
+impl Start for Waits {
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        self.direct.start(set, logs)
+    }
+
+    fn make_ready(&self, set: &Arc<FunctionSet>) -> Result<(), NoStart> {
+        match &set.runtime {
+            Runtime::FromTools { .. } => panic!("a package has nothing to compile for one site"),
+            Runtime::OfTheSite { .. } => drop(self.changed.wait_while(self.begins.lock().unwrap(), |begins| !*begins).unwrap()),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn after_a_restart_a_call_waits_for_its_program() {
+    let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
+    // Two sandboxes for all sites, and five sites that wait for the compiler.
+    let limits = PoolLimits { sandboxes: 2, queue_wait: Duration::from_millis(50), ..patient() };
+    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    for site in ["a.test", "b.test", "c.test", "d.test", "shop.test"] {
+        let mut set = set_of(Of::TheSite, site, 1, &rig.dir.path().join(site));
+        set.functions.iter_mut().for_each(|function| function.time_ms = if site == "a.test" { 400 } else { 30_000 });
+        rig.announce(set);
+    }
+    // The others notice nothing: a site without a program of its own gets its sandbox.
+    rig.announce(set_of(Of::Tools, "php.test", 1, rig.dir.path()));
+    rig.until_ready("php.test", 1, 1);
+    assert!(rig.call_of("php.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok());
+    // A call waits as long as its function may run, and longer than one that waits for its turn. Then it is told to come back.
+    let began = Instant::now();
+    let early = rig.call_of("a.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60));
+    assert_eq!(early, Err(Failure::Busy { retry_after_s: PROGRAM_AGAIN_S }));
+    assert!((Duration::from_millis(400)..Duration::from_secs(20)).contains(&began.elapsed()), "{:?}", began.elapsed());
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!waits.is_finished());
+        starter.begin();
+        assert!(waits.join().unwrap().unwrap().cold);
+    });
 }

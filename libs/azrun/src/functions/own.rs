@@ -222,16 +222,33 @@ impl Own {
         made
     }
 
+    /// Compiles the program, when it is not compiled yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Own::host`].
+    pub(super) fn make_ready(&self, with: &Sandboxes) -> Result<(), NoStart> {
+        let made = self.compiled(&mut locked(&self.stand), with);
+        if self.over.load(Ordering::SeqCst) { Err(over()) } else { made }
+    }
+
+    fn compiled(&self, stand: &mut Stand, with: &Sandboxes) -> Result<(), NoStart> {
+        match stand {
+            Stand::NotCompiled => {
+                self.compile(with)?;
+                *stand = Stand::Compiled;
+                Ok(())
+            }
+            Stand::Compiled | Stand::Runs(_) => Ok(()),
+        }
+    }
+
     fn host_at(&self, stand: &mut Stand, with: &Sandboxes) -> Result<Arc<Host>, NoStart> {
         match stand {
             Stand::Runs(host) if !host.gone() => return Ok(Arc::clone(host)),
             // What it had compiled is still there.
             Stand::Runs(_) => *stand = Stand::Compiled,
-            Stand::NotCompiled => {
-                self.compile(with)?;
-                *stand = Stand::Compiled;
-            }
-            Stand::Compiled => {}
+            Stand::NotCompiled | Stand::Compiled => self.compiled(stand, with)?,
         }
         let launch = self.to_serve(with);
         let place = with.caps.functions_of_one_site(with.caps.one_site_mib(), &|refused| launch.say(refused));

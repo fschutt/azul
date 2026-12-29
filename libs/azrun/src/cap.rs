@@ -497,7 +497,7 @@ impl Caps {
 
     /// What the server functions of all sites may hold together, in MiB: half of what the service gives, so that the apps keep the other half, and at
     /// least what the compiler needs, which is more than half on a small server.
-    fn functions_mib(&self) -> u64 {
+    pub(crate) fn functions_mib(&self) -> u64 {
         let half = self.slows_mib.or_else(room::total_mib).unwrap_or(0) / 2;
         half.max(start_mib(self.processors).min(self.slows_mib.unwrap_or(u64::MAX)))
     }

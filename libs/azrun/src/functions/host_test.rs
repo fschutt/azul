@@ -65,6 +65,15 @@ fn the_host_of_php_still_serves_all_sites() {
     assert_eq!(of("/home/me/shop"), "/home/me/shop");
 }
 
+#[test]
+fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
+    let limits = ProgramLimits::default();
+    let at_once = |cores: usize, all_mib: u64| turns_at_once(cores, all_mib, &limits);
+    assert_eq!([at_once(2, 1024), at_once(8, 8192), at_once(64, 1024)], [1, 1, 1]);
+    // Two of 768 MiB each are less than half of 4 GiB, three are more.
+    assert_eq!([at_once(64, 4096), at_once(64, 65_536)], [2, 4]);
+}
+
 struct Rig {
     pools: Arc<Pools>,
     logs: Arc<Logs>,

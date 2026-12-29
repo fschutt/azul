@@ -30,7 +30,7 @@ use std::{
 };
 
 use azlin_metrics::tally::count::{self, times};
-use azlin_sdt::sitemeta_web::{Scheme, ServerFunction, Who};
+use azlin_sdt::sitemeta_web::{CodeProgram, Scheme, ServerFunction, Who};
 use azrun::{
     bridge::{Link, NoAnswer},
     functions::pool::{Call, Done, Failure},
@@ -406,7 +406,13 @@ impl Functions {
     }
 
     fn run(&self, version: &Version, function: &ServerFunction, input: &Value, identity: &Value, hook: Option<(&Value, &[u8])>, until: Instant) -> Result<Done, CallError> {
-        let until = until.min(Instant::now() + TURN + Duration::from_millis(function.limits.time_ms));
+        let time = Duration::from_millis(function.limits.time_ms);
+        let turn = match function.code.program() {
+            CodeProgram::Php => TURN,
+            // After a restart of the runner a call waits for the compiler as long as the function may run, and then it has all of its time.
+            CodeProgram::Module(_) => TURN.max(time + Duration::from_secs(1)),
+        };
+        let until = until.min(Instant::now() + turn + time);
         let call = Call { site: &self.host, version: version.number, name: &function.name, input, identity, hook, until };
         match self.runs.run(&call) {
             Ok(Ok(done)) => Ok(done),

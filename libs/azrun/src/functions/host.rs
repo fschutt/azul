@@ -23,6 +23,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
+    num::NonZeroUsize,
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -204,9 +205,15 @@ pub struct Sandboxes {
     pub(super) landlock: Landlock,
 }
 
-/// How many programs of sites are compiled at the same moment, each with two threads: a small part of the processors.
-fn turns_at_once() -> usize {
-    thread::available_parallelism().map_or(1, |cores| cores.get() / 8).clamp(1, 4)
+/// How many programs of sites are compiled at the same moment, each with two threads: a small part of the processors, and never so many that together they
+/// could take more than half of the memory for the functions of all sites (`all_mib`). On most servers it is one after the other.
+fn turns_at_once(cores: usize, all_mib: u64, limits: &ProgramLimits) -> usize {
+    let by_memory = usize::try_from(all_mib / 2 / (limits.compile_bytes >> 20).max(1)).unwrap_or(usize::MAX);
+    (cores / 8).min(by_memory).clamp(1, 4)
+}
+
+fn turns(caps: &Caps, limits: &ProgramLimits) -> Turns {
+    Turns::new(turns_at_once(thread::available_parallelism().map_or(1, NonZeroUsize::get), caps.functions_mib(), limits))
 }
 
 impl Sandboxes {
@@ -240,7 +247,7 @@ impl Sandboxes {
             own: Mutex::default(),
             own_folder,
             next_folder: AtomicU64::new(0),
-            turns: Turns::new(turns_at_once()),
+            turns: turns(&caps, &ProgramLimits::default()),
             limits: ProgramLimits::default(),
             caps,
             refusals,
@@ -251,6 +258,7 @@ impl Sandboxes {
     /// Other limits for the programs that sites bring.
     #[must_use]
     pub fn with_limits(mut self, limits: ProgramLimits) -> Sandboxes {
+        self.turns = turns(&self.caps, &limits);
         self.limits = limits;
         self
     }
@@ -480,6 +488,13 @@ fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> R
 }
 
 impl Start for Sandboxes {
+    fn make_ready(&self, set: &Arc<FunctionSet>) -> Result<(), NoStart> {
+        match &set.runtime {
+            Runtime::FromTools { .. } => Ok(()),
+            Runtime::OfTheSite { module, called } => self.own_of(set, module, called)?.make_ready(self),
+        }
+    }
+
     fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
         let host = self.host_of(set)?;
         let mut random = [0u8; ID_DIGITS / 2];
