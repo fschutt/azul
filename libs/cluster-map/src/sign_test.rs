@@ -15,8 +15,8 @@ const T0: i64 = 1_760_000_000;
 
 /// How long the disputes here are open.
 const PAUSE: Pause = Pause {
-    from: T0,
-    until: T0 + 3 * 86_400,
+    from: T0 - 3 * 86_400,
+    until: T0,
 };
 
 fn chain(key: &MapKey, n: u64) -> Vec<(ClusterMap, MapRow)> {
@@ -504,6 +504,27 @@ fn the_root_key_settles_a_dispute() {
             let fifth = sides.key.sign(&fifth).expect("signs");
             assert_eq!(taken(&sides.look(&after, &[fifth]).0), Some((5, 0)));
         }
+    }
+}
+
+/// RED when a server believes a time that has not come yet: an operator whose clock is a month ahead would stop the trash for a month.
+#[test]
+fn a_dispute_was_open_until_the_look_that_ends_it_and_no_longer() {
+    let sides = TwoSides::new();
+    let held = memory(&sides.one[1].0);
+    let row = sides.key.sign(&sides.one[2].0.successor(T0)).expect("4");
+    let (day, month) = (86_400, 30 * 86_400);
+    for (signed, counted) in [
+        ((T0 - day, T0 - 60), (T0 - day, T0 - 60)),
+        ((T0 - day, T0 + month), (T0 - day, T0)),
+        ((T0 + day, T0 + month), (T0, T0)),
+    ] {
+        let of = |(from, until)| Pause { from, until };
+        let counts = [(2, sides.hashes(2)[0])].into_iter().collect();
+        let word = root().settle(&row, counts, of(signed)).expect("settles");
+        let (out, _) = sides.look(&held, &[sides.rows(&[], &[2]), vec![word]].concat());
+        assert_eq!(taken(&out), Some((4, 0)), "{:?}", out.refused);
+        assert_eq!(out.settled, [of(counted)]);
     }
 }
 

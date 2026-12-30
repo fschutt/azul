@@ -593,7 +593,8 @@ pub struct Outcome {
     /// The dispute that is open after this look: one that the memory had already, or a new one. The node writes it down with the
     /// map it has, or with the one in `take`.
     pub dispute: Option<Dispute>,
-    /// The disputes that the maps up to the one in `take` have settled, oldest first: from when to when each was open.
+    /// The disputes that the maps up to the one in `take` have settled, oldest first: from when to when each was open, as
+    /// the root key signed it, and no time after this look.
     pub settled: Vec<Pause>,
 }
 
@@ -988,7 +989,7 @@ fn take_from(
         }
         out.dispute = None;
         out.settled
-            .extend(next.settles.as_ref().map(Settlement::pause));
+            .extend(next.settles.as_ref().map(|word| word.pause().before(now)));
         last = Last {
             epoch: next.map.epoch,
             hash: Some(next.hash),

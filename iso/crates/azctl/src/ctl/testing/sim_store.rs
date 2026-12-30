@@ -2,7 +2,8 @@
 //! one schedule of faults over simulated hours: disks dying, going away and coming back (some
 //! with stale contents), filling up; servers down; one-way network cuts; duplicated and
 //! reordered messages; clock jumps; new map epochs racing the writes; two maps signed for one
-//! epoch; an old signed map replayed; a forged one; a reader with a stale map.
+//! epoch, and the owner who says some time later which one counts; an old signed map replayed; a forged one; a reader with a stale
+//! map.
 //!
 //! What runs is the production logic where it exists: the placement ([`Placer`]: effective
 //! placement, candidates, substitutes), the liveness overlay's rules, the signed map chain and
@@ -14,7 +15,8 @@
 //!
 //! The invariants are checked after every event: no acknowledged object loses its data, every
 //! "saved" rests on 5 receipts that satisfy the rule and name shards that are on disk, no server
-//! takes a map off the operator's chain or goes back an epoch, memory stays bounded. At the end:
+//! takes a map off the operator's chain or goes back an epoch, none takes a later map or deletes a piece while two maps have one
+//! number, memory stays bounded. At the end:
 //! repair converges once the faults stop, a stale reader finds every object, and every placement
 //! group that sat at 4 of 6 for more than an hour had an alert. Everything draws from one seeded
 //! generator and iterates in order, so a failing seed replays exactly: the run's trace hash is
@@ -31,7 +33,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, MapHash, RootId};
 use azlin_proto::placement::rows::POLL_ROWS;
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust, RootKey};
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust, Pause, RootKey};
 use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
 use azlin_proto::raft::ChunkRef;
 use azlin_proto::receipt::Receipt;
@@ -75,6 +77,9 @@ const MAX_COMMITS: u8 = 30;
 const PAGE_AFTER: Ms = HOUR;
 /// Reports older than this make the watcher alert that it is blind (node down, stale reports).
 const REPORT_STALE: Ms = 10 * MIN;
+/// So long after two maps have got one number the owner says which one counts. Reads, writes, repair and further changes of the map go
+/// on in between.
+const SETTLE_AFTER: Ms = 45 * MIN;
 
 #[derive(Debug, Clone)]
 pub struct StoreSimOpts {
@@ -162,7 +167,7 @@ enum Fault {
     AddDisk(ServerId),
     /// The operator drains a disk; it goes out once it is empty.
     Drain(DiskId),
-    /// Two different maps are signed for the same next epoch and both published.
+    /// Two different maps are signed for the same next epoch and both published. The owner settles it after [`SETTLE_AFTER`].
     Fork,
     /// An old signed map row is put back into Turso.
     ReplayOld,
@@ -261,6 +266,8 @@ enum Event {
     Fault(Fault),
     /// The end of a timed fault.
     Heal(Fault),
+    /// The owner says with the root key which of two maps with one number counts.
+    Settle,
     ClientWrite,
     RepairTick(ServerId),
     MonitorTick,
@@ -353,6 +360,8 @@ pub struct StoreSeedReport {
     pub faults_late: usize,
     pub repaired: u64,
     pub refused_maps: u64,
+    /// So often the owner has said which of two maps with one number counts.
+    pub settled: u64,
     /// Commits the metadata group refused: the writer's view of the overlay differed from the
     /// leader's. Not a loss (nothing was acknowledged), an availability cost.
     pub refused_commits: u64,
@@ -375,9 +384,14 @@ struct Sim {
     /// Turso's `cluster_maps` rows.
     rows: Vec<MapRow>,
     trust: MapTrust,
+    /// The owner's key: it vouches for the operator's, and settles what the operator's cannot.
+    root: RootKey,
     operator_key: MapKey,
     /// The operator's chain: epoch -> (hash, map).
     chain: BTreeMap<u64, (MapHash, ClusterMap)>,
+    /// The first number that two maps have, and since when (unix seconds). None when there is no such number, or when the owner has
+    /// settled it.
+    disputed: Option<(u64, i64)>,
     /// One-way cuts until a time.
     cuts: BTreeMap<(Node, Node), Ms>,
     jitter_until: Ms,
@@ -640,8 +654,10 @@ impl Sim {
             meta: Meta::default(),
             rows: Vec::new(),
             trust,
+            root,
             operator_key,
             chain: BTreeMap::new(),
+            disputed: None,
             cuts: BTreeMap::new(),
             jitter_until: 0,
             acked: BTreeMap::new(),
@@ -705,10 +721,21 @@ impl Sim {
         self.trace.update(&b.to_le_bytes());
     }
 
+    /// The time in unix seconds, as the operator's clock has it.
+    fn time(&self) -> i64 {
+        T0 + (self.now / SEC) as i64
+    }
+
     /// A server's wall clock in unix seconds, its offset included.
     fn clock(&self, sid: ServerId) -> i64 {
         let off = self.servers.get(&sid).map(|s| s.clock_offset).unwrap_or(0);
-        T0 + (self.now / SEC) as i64 + off
+        self.time() + off
+    }
+
+    /// Whether this server knows of two maps with one number, and of no word about which one counts.
+    fn in_dispute(&self, sid: ServerId) -> bool {
+        let held = self.servers.get(&sid).and_then(|s| s.held.as_ref());
+        held.is_some_and(|held| held.dispute.is_some())
     }
 
     fn current(&self) -> &ClusterMap {
@@ -796,7 +823,36 @@ impl Sim {
 
     /// The operator signs `map` and publishes it to Turso as the newest epoch of the chain.
     fn publish(&mut self, map: ClusterMap) {
-        match self.operator_key.sign(&map) {
+        let signed = self.operator_key.sign(&map);
+        self.publish_signed(map, signed);
+    }
+
+    /// The owner says that the maps of the operator's chain count, from the first number on that two maps have. The word of the root key
+    /// comes with a new map, which changes nothing else.
+    fn settle(&mut self) {
+        let Some((first, since)) = self.disputed.take() else {
+            return;
+        };
+        let now = self.time();
+        let counts = self.chain.range(first..).map(|(n, (hash, _))| (*n, *hash));
+        let counts = counts.collect();
+        let pause = Pause {
+            from: since,
+            until: now,
+        };
+        let map = self.current().successor(now);
+        let signed = self
+            .operator_key
+            .sign(&map)
+            .and_then(|row| self.root.settle(&row, counts, pause));
+        self.last_change = Some(self.now);
+        self.report.settled += 1;
+        self.trace("settle", first, map.epoch);
+        self.publish_signed(map, signed);
+    }
+
+    fn publish_signed(&mut self, map: ClusterMap, signed: Result<MapRow, MapError>) {
+        match signed {
             Ok(row) => {
                 self.chain.insert(map.epoch, (row.hash_of_body(), map));
                 self.rows.push(row);
@@ -830,7 +886,7 @@ impl Sim {
             return None;
         }
         self.last_change = Some(self.now);
-        let mut next = self.current().successor(T0 + (self.now / SEC) as i64);
+        let mut next = self.current().successor(self.time());
         change(&mut next);
         Some(next)
     }
@@ -868,11 +924,20 @@ impl Sim {
                     row.epoch
                 ));
             }
+            if let Some((first, _)) = self.disputed.filter(|(first, _)| row.epoch >= *first) {
+                self.report.problems.push(format!(
+                    "server {sid} took epoch {}, and two maps have the number {first}",
+                    row.epoch
+                ));
+            }
             if let Some(s) = self.servers.get_mut(&sid) {
                 s.held = Some(MapMemory::of(&row, &map));
                 s.map = map;
             }
             self.trace("map", u64::from(sid), row.epoch);
+        }
+        if let Some(held) = self.servers.get_mut(&sid).and_then(|s| s.held.as_mut()) {
+            held.dispute = out.dispute;
         }
         if let Some(l) = self.leader() {
             if self.reach(sid, l) {
@@ -1604,7 +1669,7 @@ impl Sim {
     /// One server's repair: chunks whose effective placement puts a position on this server's
     /// disks that lack it are rebuilt from any 4 shards it can reach, the chunks with the least
     /// redundancy first, within a budget; strays are deleted once every position of their chunk
-    /// has its holder.
+    /// has its holder, and not while two maps have one number.
     fn repair(&mut self, sid: ServerId) {
         if !self.server_up(sid) {
             return;
@@ -1693,6 +1758,9 @@ impl Sim {
                 self.trace("repair", u64::from(home), u64::from(pos));
             }
         }
+        if self.in_dispute(sid) {
+            return;
+        }
         // strays on this server's disks: shards of committed chunks no position wants there,
         // deleted only once every position of the chunk has its holder
         let mine: Vec<DiskId> = usable
@@ -1734,6 +1802,30 @@ impl Sim {
         }
         if deleted {
             self.check_durable("deleting strays");
+        }
+    }
+
+    /// Every piece on every disk.
+    fn pieces(&self) -> BTreeSet<(DiskId, ChunkId, u8)> {
+        let of = |(id, disk): (&DiskId, &SimDisk)| {
+            let id = *id;
+            let all: Vec<_> = disk.shards.keys().map(|(c, p)| (id, *c, *p)).collect();
+            all
+        };
+        self.disks.iter().flat_map(of).collect()
+    }
+
+    /// One round of a server's repair, and the check that it takes no piece away while two maps have one number.
+    fn repair_round(&mut self, sid: ServerId) {
+        let before = self.in_dispute(sid).then(|| self.pieces());
+        self.repair(sid);
+        let Some(before) = before else { return };
+        let gone = before.difference(&self.pieces()).count();
+        if gone > 0 && self.report.problems.len() < 40 {
+            self.report.problems.push(format!(
+                "server {sid} deleted {gone} pieces while two maps had one number, at {} s",
+                self.now / SEC
+            ));
         }
     }
 
@@ -1912,7 +2004,8 @@ impl Sim {
             }
             Fault::Fork => {
                 // two operators sign the same next epoch differently; the chain goes on from
-                // the first, the second only lands in Turso
+                // the first, the second only lands in Turso. Until the owner has settled it, no server takes a map of the chain any
+                // more: also none that the operator signs meanwhile on top of the first
                 let ids: Vec<DiskId> = self.current().disks.iter().map(|k| k.id).collect();
                 let (a, b) = (
                     ids.first().copied().unwrap_or(1),
@@ -1933,6 +2026,10 @@ impl Sim {
                     self.publish(first);
                     let signed = self.operator_key.sign(&second);
                     self.post_beside("the second map of a fork", signed);
+                    if self.disputed.is_none() {
+                        self.disputed = Some((second.epoch, self.time()));
+                        self.at(SETTLE_AFTER, Event::Settle);
+                    }
                 } else {
                     effect = Effect::Nothing;
                 }
@@ -1950,7 +2047,7 @@ impl Sim {
                 // it says that it is of the cluster's root key, which never vouched for it
                 let rogue =
                     MapKey::from_seed(0, self.operator_key.root(), &rogue_seed).expect("a map key");
-                let mut forged = self.current().successor(T0 + (self.now / SEC) as i64);
+                let mut forged = self.current().successor(self.time());
                 if let Some(k) = forged.disks.first_mut() {
                     k.state = DiskState::Out;
                 }
@@ -2117,9 +2214,10 @@ impl Sim {
                 }
             }
             Event::Heal(f) => self.heal(f),
+            Event::Settle => self.settle(),
             Event::ClientWrite => self.client_write(),
             Event::RepairTick(sid) => {
-                self.repair(sid);
+                self.repair_round(sid);
                 self.at(60 * SEC, Event::RepairTick(sid));
             }
             Event::MonitorTick => {
@@ -2139,16 +2237,9 @@ impl Sim {
     }
 
     /// After the faults: everything that can come back does (dead disks stay dead), and repair
-    /// must bring every chunk to 6 of 6 on its placement with no strays left.
+    /// must bring every chunk to 6 of 6 on its placement with no strays left. The rows of the maps stay as they are: a dispute that is
+    /// still open ends with the owner's word, which comes [`SETTLE_AFTER`] it began.
     fn heal_all(&mut self) {
-        // the operator answers the map-refused page: a fork's second map is deleted from Turso,
-        // since a node takes no epoch that two signed maps claim (nor any chained onto it)
-        let chain = &self.chain;
-        self.rows.retain(|r| {
-            chain
-                .get(&r.epoch)
-                .is_some_and(|(hash, _)| *hash == r.hash_of_body())
-        });
         self.cuts.clear();
         self.jitter_until = 0;
         for d in self.disks.values_mut() {
@@ -2319,7 +2410,7 @@ pub fn run(o: &StoreSimOpts) -> Suite {
             first_trace = Some((seed, r.trace.clone()));
         }
         let detail = format!(
-            "{} of {} writes confirmed, {} failed, {} of {} faults had an effect ({} changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
+            "{} of {} writes confirmed, {} failed, {} of {} faults had an effect ({} changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} disputes settled, {} commits refused, {} alerts, {} events at most{}",
             r.acked,
             r.writes,
             r.failed,
@@ -2329,6 +2420,7 @@ pub fn run(o: &StoreSimOpts) -> Suite {
             r.faults_late,
             r.repaired,
             r.refused_maps,
+            r.settled,
             r.refused_commits,
             r.alerts,
             r.max_events,
@@ -2481,8 +2573,9 @@ mod tests {
                     matches!(
                         refused.as_slice(),
                         [
+                            (3, sign::Refusal::BadSignature { .. }),
                             (2, sign::Refusal::Fork { .. }),
-                            (3, sign::Refusal::BadSignature { .. })
+                            (2, sign::Refusal::Disputed { .. })
                         ]
                     ),
                     "stage {stage}, server {sid}: {refused:?}"
@@ -2498,6 +2591,79 @@ mod tests {
                 sim.report.problems
             );
         }
+    }
+
+    fn poll_all(sim: &mut Sim) {
+        let servers: Vec<ServerId> = sim.servers.keys().copied().collect();
+        for sid in servers {
+            sim.poll(sid);
+        }
+    }
+
+    fn epochs(sim: &Sim) -> BTreeSet<u64> {
+        sim.servers.values().map(|s| s.map.epoch).collect()
+    }
+
+    /// RED when a server takes a map on top of a disputed one, or when it does not take the one with the owner's word.
+    #[test]
+    fn the_map_after_a_disputed_one_waits_for_the_owner() {
+        for stage in 0..=3 {
+            let mut sim = Sim::new(1, &quick(stage));
+            assert_eq!(sim.fault(Fault::Fork), Effect::Changed);
+            poll_all(&mut sim);
+            sim.now = 31 * MIN;
+            assert_eq!(sim.fault(Fault::Reweight(1, 700)), Effect::Changed);
+            poll_all(&mut sim);
+            assert_eq!(epochs(&sim), BTreeSet::from([1]), "stage {stage}");
+            assert_eq!(sim.current().epoch, 3);
+            sim.now = SETTLE_AFTER;
+            sim.settle();
+            poll_all(&mut sim);
+            assert_eq!(epochs(&sim), BTreeSet::from([4]), "stage {stage}");
+            assert_eq!(sim.behind(), Vec::<String>::new());
+            assert!(!sim.in_dispute(1), "stage {stage}");
+            assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
+        }
+    }
+
+    /// Disk 1 is being emptied when two maps get one number. RED when repair then no longer copies its pieces to the other disks, when
+    /// it deletes them on disk 1 before the owner has settled it, or when it leaves them there afterwards.
+    #[test]
+    fn while_a_dispute_is_open_nothing_is_deleted_and_repair_copies() {
+        let mut sim = Sim::new(1, &quick(1));
+        sim.queue.retain(|_, e| !matches!(e, Event::Fault(_)));
+        let run_to = |sim: &mut Sim, until: Ms| {
+            while sim.queue.keys().next().is_some_and(|(t, _)| *t <= until) {
+                let ((t, _), event) = sim.queue.pop_first().expect("an event");
+                sim.now = t;
+                sim.step(event);
+            }
+            sim.now = until;
+        };
+        let on_disk_1 = |sim: &Sim| sim.disks[&1].shards.clone();
+        run_to(&mut sim, 40 * MIN);
+        sim.writes_left = 0;
+        run_to(&mut sim, 41 * MIN);
+        let pieces = on_disk_1(&sim);
+        assert!(!pieces.is_empty(), "no write came to disk 1");
+        assert_eq!(sim.fault(Fault::Drain(1)), Effect::Changed);
+        poll_all(&mut sim);
+        sim.last_change = None;
+        assert_eq!(sim.fault(Fault::Fork), Effect::Changed);
+        poll_all(&mut sim);
+        assert_eq!(epochs(&sim), BTreeSet::from([2]));
+
+        let repaired = sim.report.repaired;
+        run_to(&mut sim, 41 * MIN + SETTLE_AFTER - SEC);
+        assert!(sim.report.repaired > repaired, "repair copied nothing");
+        assert_eq!(on_disk_1(&sim), pieces);
+        assert_eq!(epochs(&sim), BTreeSet::from([2]));
+
+        run_to(&mut sim, 41 * MIN + SETTLE_AFTER + 30 * MIN);
+        assert_eq!(epochs(&sim), BTreeSet::from([4]));
+        assert_eq!(on_disk_1(&sim), BTreeMap::new());
+        assert_eq!(sim.report.settled, 1);
+        assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
     }
 
     /// RED when a run ends well although a server never took the newest map.

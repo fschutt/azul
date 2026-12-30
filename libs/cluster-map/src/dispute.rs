@@ -22,7 +22,7 @@
 //!
 //! It also says from when to when the dispute was open ([`Pause`]). No time runs out in between: a file with three days left in the trash
 //! still has them afterwards. The times stand in the signed word because every server must count the same ones, also one that was
-//! off all the while.
+//! off all the while. A server believes them up to the time at which it takes the map.
 //!
 //! The root key and not the map key: the map key has signed both maps, so it may be the thing that was stolen.
 
@@ -103,6 +103,16 @@ pub struct Pause {
 pub const LONGEST_PAUSE_SECS: i64 = 366 * 86_400;
 
 impl Pause {
+    /// The part of it that lies before `now`. The word was signed with the operator's clock, and one that is a month ahead must not
+    /// keep the trash for a month longer.
+    #[must_use]
+    pub(crate) fn before(self, now: i64) -> Pause {
+        Pause {
+            from: self.from.min(now),
+            until: self.until.min(now),
+        }
+    }
+
     fn check(self) -> Result<Pause, MapError> {
         let secs = self.until.saturating_sub(self.from);
         if self.from > 0 && (0..=LONGEST_PAUSE_SECS).contains(&secs) {
