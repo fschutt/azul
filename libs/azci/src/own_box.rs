@@ -1311,9 +1311,8 @@ impl Sealed {
 
     /// The text of a file that the steps wrote for azci. A link there is none of theirs.
     pub fn told(&self, name: &str, most: u64) -> String {
-        let file = self.seen.join(name);
-        let own = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
-        own.then(|| fsio::read_text_capped(&file, most).ok()).flatten().unwrap_or_default()
+        // a program of the job can still run and put a link there: what is looked at is held open, and that is what is read
+        crate::step_read::file(&self.seen, name).and_then(|open| open.text(most)).unwrap_or_default()
     }
 
     /// The folder outside of the files that azci and the steps hand each other.
