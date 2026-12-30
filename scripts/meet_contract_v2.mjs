@@ -128,7 +128,7 @@ await call('A lets B in again', 'POST', `/rooms/${room}/members/${B.id}/admit`, 
 await call('the members', 'GET', `/rooms/${room}/members`, { expect: 200 });
 
 // ---- the iroh announcements ----
-const peerBody = async (sig) => ({ node_id: node, ticket, name: 'Guest', device: A.id, sig: sig ?? (await composite(A, lines('azmeet/v2/peer', room, node, ticket))) });
+const peerBody = async (sig) => ({ node_id: node, ticket, name: 'Guest', device: A.id, sig: sig ?? (await composite(A, lines('azmeet/v3/peer', new URL(base).host, room, node, ticket))) });
 await call('A announces', 'POST', `/rooms/${room}/peers`, { device: A, body: await peerBody(), expect: 200 });
 await call('an announcement without a signature', 'POST', `/rooms/${room}/peers`, { body: await peerBody(), expect: 401 });
 await call('an announcement with another signature', 'POST', `/rooms/${room}/peers`, { device: A, body: await peerBody(`${'0'.repeat(128)}.${b64(randomBytes(4750))}`), expect: 401 });
