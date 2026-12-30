@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use super::{
     args::Args,
-    servers::{starts_later, text_in, write_secret},
+    servers::{files_on_them, starts_later, text_in, write_secret},
     Output,
 };
 
@@ -83,7 +83,7 @@ fn makes(device: &ThisDevice, args: &Args) -> Result<Output> {
     let paper = if new_paper.is_some() { HerPaper::New } else { HerPaper::Stays };
     let file = new_paper.as_ref().map(|file| file.path().display().to_string());
     Ok(match device.makes_her_key(paper, others, print)? {
-        MadeKey::Made { paper } => {
+        MadeKey::Made { paper, files } => {
             let from = paper.and_then(starts_later);
             let mut text = String::from("you have a new key. What others have too opens as soon as one of their computers is on.\n");
             if let Some(file) = &file {
@@ -93,7 +93,17 @@ fn makes(device: &ThisDevice, args: &Args) -> Result<Output> {
                     None => text.push('\n'),
                 }
             }
-            (json!({"ok": true, "made": true, "recovery_code_file": file, "paper_counts_from": from}), text)
+            let mut value = json!({"ok": true, "made": true, "recovery_code_file": file, "paper_counts_from": from});
+            match others {
+                OldDevices::Stay => {}
+                OldDevices::Out { wipe } => {
+                    let (files, files_go_from, on_them) = files_on_them(files, wipe);
+                    text.push_str(&format!("Your other devices are out.\n{on_them}"));
+                    value["files"] = json!(files);
+                    value["files_go_from"] = json!(files_go_from);
+                }
+            }
+            (value, text)
         }
         MadeKey::OnlyLocked => (
             json!({"ok": true, "made": false, "recovery_code_file": Value::Null, "paper_counts_from": Value::Null}),
@@ -110,7 +120,7 @@ fn has_it(who: WhoHasHerKey) -> String {
     match who {
         WhoHasHerKey::ThisComputer => String::from("this computer has your key already"),
         WhoHasHerKey::AnotherOfHers => String::from(
-            "another device of yours is in the account and gives the key to this one as soon as you open AzDrive there. When you do not have that device \
+            "another device of yours is in the account and has your key. Open AzDrive there once, and this computer gets it. When you do not have that device \
              any more, run this again with --lock-others",
         ),
         WhoHasHerKey::OneThatComes { until } => {

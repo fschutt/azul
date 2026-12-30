@@ -664,7 +664,15 @@ fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Out
         NewKey::Made => (true, ""),
         NewKey::Later => (false, ". Your new key comes as soon as the servers know the time"),
     };
-    let (files, from, on_them) = match (gone.files, wipe) {
+    let (files, from, on_them) = files_on_them(gone.files, wipe);
+    let text = format!("{} devices are out. Each of them has to be let in again{later}\n{on_them}", ids.len());
+    let value = json!({"ok": true, "taken_out": ids, "new_key": new_key, "files": files, "files_go_from": from});
+    and_keys(device, settings, args, ((value, text), Keys::ToLookAfter))
+}
+
+/// What the devices that went do with their files: a word, the time from which on it counts, and a text.
+pub(super) fn files_on_them(files: FilesThere, wipe: Wipe) -> (&'static str, Option<String>, String) {
+    match (files, wipe) {
         (FilesThere::Stay, Wipe::Keep) => ("stay", None, String::new()),
         (FilesThere::Stay, Wipe::Erase) => (
             "stay",
@@ -680,10 +688,7 @@ fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Out
             );
             ("go", Some(from), text)
         }
-    };
-    let text = format!("{} devices are out. Each of them has to be let in again{later}\n{on_them}", ids.len());
-    let value = json!({"ok": true, "taken_out": ids, "new_key": new_key, "files": files, "files_go_from": from});
-    and_keys(device, settings, args, ((value, text), Keys::ToLookAfter))
+    }
 }
 
 fn refresh(device: &ThisDevice) -> Result<Output> {
