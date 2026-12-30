@@ -64,7 +64,7 @@ pub fn map_key_for(issuer: Issuer, gen: u32, n: u8) -> MapKey {
     MapKey::from_seed(gen, issuer, &seed).expect("a map key")
 }
 
-/// The row of `key` with the word of [`root`] for it: it may sign everything that a map key signs.
+/// The row of `key` with the word of [`root`] for it: it may sign everything that a map key signs, and it ends no generation at once.
 #[must_use]
 pub fn vouched(key: &MapKey, activated_at: i64) -> KeyRow {
     vouched_by(&root(), key, activated_at)
@@ -72,7 +72,8 @@ pub fn vouched(key: &MapKey, activated_at: i64) -> KeyRow {
 
 #[must_use]
 pub fn vouched_by(root: &RootKey, key: &MapKey, activated_at: i64) -> KeyRow {
-    root.vouch(key, Uses::ALL, activated_at).expect("a vouch")
+    root.vouch(key, Uses::ALL, 0, activated_at)
+        .expect("a vouch")
 }
 
 /// The first map of `cluster`, without a server.

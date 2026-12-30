@@ -262,7 +262,7 @@ impl PublicKeys {
     ///
     /// # Errors
     /// One of the two signatures does not hold or is missing, or the text is no signature of suite 3.
-    fn verify(
+    pub(crate) fn verify(
         &self,
         purpose: Purpose,
         message: &[u8],
@@ -436,9 +436,7 @@ impl RootKey {
             vouch: String::new(),
             activated_at,
         };
-        let signature = self
-            .0
-            .sign(Purpose::Vouch, row.vouched_text().as_bytes())?;
+        let signature = self.0.sign(Purpose::Vouch, row.vouched_text().as_bytes())?;
         row.vouch = format!("{}.{signature}", self.0.public);
         Ok(row)
     }
@@ -472,7 +470,9 @@ impl fmt::Debug for MapKey {
 
 /// Why a stored map key does not read. It never repeats the text, which holds the secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a map key is written as g<N>:<secret in base64>:<name of the root key>:<name of the cluster>")]
+#[error(
+    "a map key is written as g<N>:<secret in base64>:<name of the root key>:<name of the cluster>"
+)]
 pub struct NotAnEntry;
 
 impl MapKey {
