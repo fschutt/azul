@@ -416,6 +416,20 @@ fn when_the_rule_says_keep_nothing_is_deleted() {
     );
 }
 
+/// A link that leads to itself stands for a disk that does not answer.
+#[cfg(unix)]
+#[test]
+fn a_flag_that_cannot_be_looked_at_holds() {
+    let h = harness_with(0, Backlog::Undecided, true, 0);
+    fs::create_dir_all(&h.paths.state).unwrap();
+    assert!(!h.engine.held(&h.id()));
+    for flag in [h.paths.hold(None), h.paths.hold(Some(&h.id()))] {
+        std::os::unix::fs::symlink(&flag, &flag).unwrap();
+        assert!(h.engine.held(&h.id()));
+        fs::remove_file(flag).unwrap();
+    }
+}
+
 #[test]
 fn a_hold_flag_stops_deleting_and_releasing_it_goes_on() {
     let mut h = harness_with(0, Backlog::Undecided, true, 0);

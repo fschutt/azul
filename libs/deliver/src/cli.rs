@@ -7,7 +7,7 @@
 //! 2 a file is missing or refused, 64 usage, 75 Stalwart did not answer.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -406,20 +406,42 @@ fn journal_output(flags: &Flags) -> Output {
     }
 }
 
-fn hold_files(state: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(state) else {
-        return Vec::new();
+/// The flags in the folder `state`. A folder that is not there has none.
+fn hold_files(state: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(state) {
+        Ok(entries) => entries,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(why) => return Err(why),
     };
-    entries
-        .flatten()
-        .filter(|e| {
-            e.file_name().to_str().is_some_and(|n| {
-                n == crate::engine::HOLD_FILE
-                    || n.starts_with(&format!("{}.", crate::engine::HOLD_FILE))
-            })
-        })
-        .map(|e| e.path())
-        .collect()
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let is_flag = entry.file_name().to_str().is_some_and(|n| {
+            n == crate::engine::HOLD_FILE
+                || n.starts_with(&format!("{}.", crate::engine::HOLD_FILE))
+        });
+        if is_flag {
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
+}
+
+fn remove_flag(flag: &Path) -> io::Result<()> {
+    match fs::remove_file(flag) {
+        Ok(()) => Ok(()),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(why) => Err(why),
+    }
+}
+
+/// The mail is still held, or not held, against what was asked.
+fn flag_failed(what: &str, why: &io::Error) -> Output {
+    Output {
+        stdout: error_line("state-unusable"),
+        stderr: format!("azdrive deliver: cannot {what} the flag: {why}\n"),
+        code: 1,
+    }
 }
 
 fn hold_output(flags: &Flags, on: bool) -> Output {
@@ -430,23 +452,19 @@ fn hold_output(flags: &Flags, on: bool) -> Output {
         if let Err(why) =
             fs::create_dir_all(&paths.state).and_then(|()| fs::write(&flag, b"held\n"))
         {
-            return Output {
-                stdout: error_line("state-unusable"),
-                stderr: format!("azdrive deliver: cannot write the flag: {why}\n"),
-                code: 1,
-            };
+            return flag_failed("write", &why);
         }
         return out(0, "HOLD=on\n".to_string());
     }
-    let targets = if id.is_some() {
-        vec![flag]
+    let released = if id.is_some() {
+        remove_flag(&flag)
     } else {
-        hold_files(&paths.state)
+        hold_files(&paths.state).and_then(|flags| flags.iter().try_for_each(|flag| remove_flag(flag)))
     };
-    for target in targets {
-        let _ = fs::remove_file(target);
+    match released {
+        Ok(()) => out(0, "HOLD=off\n".to_string()),
+        Err(why) => flag_failed("remove", &why),
     }
-    out(0, "HOLD=off\n".to_string())
 }
 
 /// `run`: passes for ever. Prints a line to stderr when the set of problems changes. Returns only
