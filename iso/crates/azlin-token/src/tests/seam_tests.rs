@@ -38,11 +38,6 @@ pub(crate) const SEAM: &[(Db, &str, &str)] = &[
         "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
     ),
     (
-        Db::Ctl,
-        "payment_events",
-        "record_noted: the notes of the payment pages beside the events in one transaction (U3c)",
-    ),
-    (
         Db::Biz,
         "drive_pool",
         "the approval takes the pool's slot in the same transaction as the payment (the money flows, U3c)",

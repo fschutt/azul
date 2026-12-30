@@ -11,8 +11,8 @@
 //! A signature of the group alone is worth nothing here: whoever holds the servers has that key too,
 //! and could then take back whatever he likes. [`StrictTrust`] is the only trust of this crate.
 //!
-//! **What is signed.** The number of the restore, the time, how many rows there are, and the root of a
-//! Merkle tree over the rows ([`RestoreRecord::signed_bytes`]). There are two kinds of rows
+//! **What is signed.** The number of the restore, the time, what was set back ([`RestoreOf`]), how many rows there
+//! are, and the root of a Merkle tree over the rows ([`RestoreRecord::signed_bytes`]). There are two kinds of rows
 //! ([`RestoreRow`]):
 //! - the head of a chain: how far the team log of an account, or the member list of a space, goes;
 //! - the last entry of the log of a space: which state its files have.
@@ -39,8 +39,14 @@
 //!   ([`Reanchored::resend`]);
 //! - a chain without a row is never touched.
 //!
-//! **One space alone.** The operator can set back the files of one space and nothing else. Then the
-//! record has one row, the log of that space, and no chain went back. Such a record leaves the pins and
+//! **One space alone.** The operator can set back the files of one space and nothing else. The signed record
+//! says so ([`RestoreOf::Space`]), it has one row, the log of that space, and no chain went back. For every other
+//! list it is as if there were no such restore. Example: the space of another customer is set back, with the number
+//! 300. Somebody who has the key of the metadata group writes 300 into a head of Anna's team log and shows her laptop
+//! the true record. If the laptop believed the number, it would refuse every honest head after it, because they come
+//! from an earlier restore.
+//!
+//! Such a record leaves the pins and
 //! their floor as they are ([`VerifiedRestore::apply`]). Example: restore 1 set the whole server back,
 //! and restore 2 one space. If restore 2 raised the floor, the device would refuse every head of a chain
 //! that the group signed between the two, though all of them are still true. The log of the space has its
@@ -90,7 +96,7 @@ use crate::restores::{Common, Restores};
 /// and section 2.17.
 ///
 /// Caller: whoever signs a restore or checks one, through `RestoreSigVerifier`.
-pub const RESTORE_RECORD_V1: Domain = Domain::new("azlin-restore-record-v1");
+pub const RESTORE_RECORD_V2: Domain = Domain::new("azlin-restore-record-v2");
 
 /// The most rows that a device is shown for one restore: for every chain that it follows, the chain
 /// and the log of its space.
@@ -274,6 +280,40 @@ pub struct RestoreSig {
     pub sig: Vec<u8>,
 }
 
+/// What a restore set back.
+///
+/// Implements planning/architecture.md section 2.17 (what a restore re-anchors).
+///
+/// Caller: `RestoreRecord`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RestoreOf {
+    /// The whole storage, to a copy. A list without a row is younger than the copy.
+    Storage,
+    /// The files of this space, to an earlier entry of their log. Nothing else.
+    Space {
+        /// The space.
+        space: SpaceId,
+    },
+}
+
+impl RestoreOf {
+    /// Whether such a restore can have set back this chain or this log.
+    pub fn is_about(&self, list: &RowName) -> bool {
+        match self {
+            RestoreOf::Storage => true,
+            RestoreOf::Space { space } => *list == RowName::Log(*space),
+        }
+    }
+
+    /// 1 for the storage; 2 and the 16 bytes of its id for a space.
+    fn to_bytes(self) -> Vec<u8> {
+        match self {
+            RestoreOf::Storage => vec![1],
+            RestoreOf::Space { space } => [&[2u8][..], &space.as_bytes()[..]].concat(),
+        }
+    }
+}
+
 /// The signed record of a restore. The rows themselves are not in it, only the root of the tree over
 /// them.
 ///
@@ -293,6 +333,8 @@ pub struct RestoreRecord {
     pub epoch: RestoreEpoch,
     /// The leader's time of the record.
     pub at: Stamp,
+    /// What was set back.
+    pub of: RestoreOf,
     /// How many rows there are in all.
     pub rows: TreeSize,
     /// The root of the tree over all rows.
@@ -302,13 +344,14 @@ pub struct RestoreRecord {
 }
 
 impl RestoreRecord {
-    /// What is signed, after [`RESTORE_RECORD_V1`]: the number of the restore, the time in seconds and
-    /// the number of rows, each as 8 bytes big-endian, then the id of the tree's algorithm and the
-    /// root.
+    /// What is signed, after [`RESTORE_RECORD_V2`]: the number of the restore and the time in seconds, each as 8
+    /// bytes big-endian; what was set back, 1 for the storage or 2 and the 16 bytes of the space; the number of rows
+    /// as 8 bytes big-endian; the id of the tree's algorithm and the root.
     pub fn signed_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&self.epoch.get().to_be_bytes());
         out.extend_from_slice(&self.at.as_secs().to_be_bytes());
+        out.extend_from_slice(&self.of.to_bytes());
         out.extend_from_slice(&self.rows.0.to_be_bytes());
         out.push(self.root.alg().id());
         out.extend_from_slice(self.root.as_bytes());
@@ -384,17 +427,42 @@ impl From<TreeError> for RowsError {
 /// Caller: the restore from the off-site copy; the tests of this crate, of libs/sync-node, libs/sim
 /// and libs/space-log.
 pub struct RestoreRows {
+    of: RestoreOf,
     rows: Vec<RestoreRow>,
     tree: Tree<MemStore>,
 }
 
 impl RestoreRows {
-    /// The tree over these rows, in whatever order they come.
+    /// The rows of a restore of the whole storage, in whatever order they come.
     ///
     /// # Errors
     ///
     /// Two rows have the same name, or there are more rows than a tree can have.
     pub fn new(rows: impl IntoIterator<Item = RestoreRow>) -> Result<RestoreRows, RowsError> {
+        RestoreRows::of(RestoreOf::Storage, rows)
+    }
+
+    /// The one row of a restore of the files of `space`: the log ends with `end` now, an entry from the history that
+    /// began with the restore `before`.
+    ///
+    /// # Errors
+    ///
+    /// The tree cannot be made.
+    pub fn of_space(
+        space: SpaceId,
+        end: LogEnd,
+        before: RestoreEpoch,
+    ) -> Result<RestoreRows, RowsError> {
+        RestoreRows::of(
+            RestoreOf::Space { space },
+            [RestoreRow::Log { space, end, before }],
+        )
+    }
+
+    fn of(
+        of: RestoreOf,
+        rows: impl IntoIterator<Item = RestoreRow>,
+    ) -> Result<RestoreRows, RowsError> {
         let mut rows: Vec<RestoreRow> = rows.into_iter().collect();
         rows.sort_unstable_by_key(RestoreRow::name);
         let mut tree = Tree::with_alg(TreeAlg::NEW_LOGS, MemStore::new())?;
@@ -406,7 +474,7 @@ impl RestoreRows {
             before = Some(row.name());
             tree.append(&row.to_bytes())?;
         }
-        Ok(RestoreRows { rows, tree })
+        Ok(RestoreRows { of, rows, tree })
     }
 
     /// The record of a restore with these rows, without a signature yet.
@@ -421,6 +489,7 @@ impl RestoreRows {
         Ok(RestoreRecord {
             epoch,
             at,
+            of: self.of,
             rows: self.tree.size(),
             root: self.tree.root()?,
             signatures: Vec::new(),
@@ -491,6 +560,10 @@ pub enum RestoreRefusal {
     /// followed such numbers from record to record would go round in a circle.
     #[error("the row for {0} stands in the history of a restore that is not before this one")]
     NotBefore(RowName),
+    /// This row is about a list that the restore did not touch: the operator has set back one space, and the row is
+    /// about something else.
+    #[error("the restore set back one space, and has a row for {0}")]
+    NotAbout(RowName),
     /// The signed tree has two rows with this name, and they say two things. The operator's program made a wrong
     /// tree. Nobody can say which of the two rows holds.
     #[error("the restore has two different rows for {0}")]
@@ -528,6 +601,7 @@ impl RestoreRefusal {
             | RestoreRefusal::WeakTree
             | RestoreRefusal::NotInOrder(_)
             | RestoreRefusal::NotBefore(_)
+            | RestoreRefusal::NotAbout(_)
             | RestoreRefusal::TwoRows(_)
             | RestoreRefusal::EndsBelow { .. }
             | RestoreRefusal::TooManyRows => RefusalClass::Refuse,
@@ -553,7 +627,7 @@ pub fn rollback_alarm(pin: &HeadPin, notice: &RestoreNotice) -> Option<Alarm> {
     })
 }
 
-/// Checks one signature of a restore record: it knows the keys, puts [`RESTORE_RECORD_V1`] in front of
+/// Checks one signature of a restore record: it knows the keys, puts [`RESTORE_RECORD_V2`] in front of
 /// [`RestoreRecord::signed_bytes`], and verifies `sig`.
 ///
 /// Implements planning/architecture.md section 2.17 and section 12 E4.
@@ -641,6 +715,11 @@ impl VerifiedRestore {
     /// The leader's time of the record.
     pub fn at(&self) -> Stamp {
         self.record.at
+    }
+
+    /// What was set back.
+    pub fn of(&self) -> RestoreOf {
+        self.record.of
     }
 
     /// The row of a chain or of a log; `None` when it was not shown.
@@ -833,10 +912,14 @@ pub fn verify_record(
         {
             return Err(RestoreRefusal::NotInTheRecord(shown.row.name()));
         }
-        if shown.row.before() >= record.epoch && !mutant!("chain_restore_row_names_itself") {
-            return Err(RestoreRefusal::NotBefore(shown.row.name()));
+        let list = shown.row.name();
+        if !record.of.is_about(&list) && !mutant!("chain_restore_of_a_space_has_other_rows") {
+            return Err(RestoreRefusal::NotAbout(list));
         }
-        proved.insert(shown.row.name(), shown.row);
+        if shown.row.before() >= record.epoch && !mutant!("chain_restore_row_names_itself") {
+            return Err(RestoreRefusal::NotBefore(list));
+        }
+        proved.insert(list, shown.row);
     }
     Ok(VerifiedRestore {
         record: record.clone(),

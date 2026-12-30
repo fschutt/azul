@@ -191,10 +191,10 @@ fn what_only_asks_reads_and_connects() {
     }
 }
 
-/// The three that open nothing: they work with what they had before, and get no file, no socket and no connection of their own.
+/// Those that open nothing: they work with what they had before, and get no file, no socket and no connection of their own.
 #[test]
 fn what_opens_nothing_works_with_what_it_has() {
-    for node in [Node::Door, Node::Keys, Node::Installer] {
+    for node in [Node::Door, Node::Keys, Node::Installer, Node::Disks] {
         let (end, said) = child(move || {
             let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
             let (mut here, mut there) = std::os::unix::net::UnixStream::pair().unwrap();

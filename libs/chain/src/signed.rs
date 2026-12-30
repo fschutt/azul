@@ -1,46 +1,46 @@
 //! A document that the metadata group signed, and the one who checks it (planning/architecture.md section
 //! 5.9 and section 2.5 "each signed structure has its own domain string").
 //!
-//! There are four of them: the head of a team log ([`TeamHead`]), the head of a space ([`SpaceHead`]), the
-//! time ([`SignedTime`]) and the ends of the logs of a space ([`SignedEnds`]). Each has a type of its own
+//! There are four of them: the head of a team log ([`crate::TeamHead`]), the head of a space
+//! ([`crate::SpaceHead`]), the time ([`crate::SignedTime`]) and the ends of the logs of a space
+//! ([`crate::SignedEnds`]). Each has a type of its own
 //! and a name of its own in front of what is signed. So nobody takes one for another: a head of the space
 //! that somebody hands over as the head of the team does not compile, and its signature does not fit.
 
 use azlin_cbor::{Limits, Value};
-use azlin_regbase::{NotRead, SignerId};
-use azlin_seams::{signing_input, Domain, Stamp, VerifyError};
+use azlin_regbase::{MetaGroupId, NotRead, SignatureSet, SignerId, SignerPublic};
+use azlin_seams::{
+    mutant, signing_input, AccountId, Domain, SignatureVerifier, Stamp, VerifyError,
+};
 
-use crate::ends::SignedEnds;
-use crate::heads::{SpaceHead, TeamHead};
-use crate::signed_time::SignedTime;
 use crate::text;
 
-/// What is signed in front of the text of a [`TeamHead`].
+/// What is signed in front of the text of a [`crate::TeamHead`].
 ///
 /// Implements planning/architecture.md section 2.5 (each signed structure has its own domain string).
 ///
-/// Caller: the metadata group, which signs, and every [`DocumentVerifier`].
+/// Caller: the metadata group, which signs, and [`DocumentVerifier`].
 pub const TEAM_HEAD_V1: Domain = Domain::new("azlin-team-head-v1");
 
-/// What is signed in front of the text of a [`SpaceHead`].
+/// What is signed in front of the text of a [`crate::SpaceHead`].
 ///
 /// Implements planning/architecture.md section 2.5 (each signed structure has its own domain string).
 ///
-/// Caller: the metadata group, which signs, and every [`DocumentVerifier`].
+/// Caller: the metadata group, which signs, and [`DocumentVerifier`].
 pub const SPACE_HEAD_V1: Domain = Domain::new("azlin-space-head-v1");
 
-/// What is signed in front of the text of a [`SignedTime`].
+/// What is signed in front of the text of a [`crate::SignedTime`].
 ///
 /// Implements planning/architecture.md section 2.5 (each signed structure has its own domain string).
 ///
-/// Caller: the metadata group, which signs, and every [`DocumentVerifier`].
+/// Caller: the metadata group, which signs, and [`DocumentVerifier`].
 pub const TIME_V1: Domain = Domain::new("azlin-time-v1");
 
-/// What is signed in front of the text of [`SignedEnds`].
+/// What is signed in front of the text of [`crate::SignedEnds`].
 ///
 /// Implements planning/architecture.md section 2.5 (each signed structure has its own domain string).
 ///
-/// Caller: the metadata group, which signs, and every [`DocumentVerifier`].
+/// Caller: the metadata group, which signs, and [`DocumentVerifier`].
 pub const LOG_ENDS_V1: Domain = Domain::new("azlin-log-ends-v1");
 
 /// Why some bytes are no document, or why a document cannot be written.
@@ -184,7 +184,7 @@ impl<T: Document> Signed<T> {
     }
 
     /// The bytes under the signatures: the name of the document, a zero byte, and its text. A
-    /// [`DocumentVerifier`] takes them from here and builds none of its own.
+    /// [`DocumentVerifier`] takes them from here.
     pub fn signed_bytes(&self) -> Vec<u8> {
         signing_input(&T::DOMAIN, &self.text)
     }
@@ -219,37 +219,149 @@ pub enum DocumentRefusal {
     /// lie: the server gave the answer to another question.
     #[error("it is about another account or space")]
     OtherList,
-    /// The metadata group did not sign it, or it cannot be checked.
-    #[error("its signature does not verify: {0}")]
-    BadSignature(VerifyError),
+    /// The metadata group of the account did not sign it, or its key is not known here.
+    #[error("{0}")]
+    NotSigned(#[from] NotByTheGroup),
 }
 
-/// Checks what a metadata group signed. It knows the credential keys of each group, puts the domain of the
-/// document in front of its text, and verifies the signatures. An algorithm that it does not know is an
-/// error and never a yes.
+/// A key with which a metadata group signs its documents, and the time in which it does so.
 ///
-/// **Which group.** There are several metadata groups, and each signs for its own accounts. The signed map says
-/// which group has an account. So the one who implements this looks up the group of the account that the document
-/// names, and takes the keys of that group only. A verifier that takes the keys of every group in the map would let
-/// one group that was broken into speak for the accounts of all others.
+/// Implements planning/architecture.md section 2.4 (the identity key of the group certifies a credential key).
 ///
-/// There is one method for each document and none for "some document", so nobody checks one as another.
+/// Caller: `GroupsOfMap::keys_of`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialKey {
+    /// The key.
+    pub public: SignerPublic,
+    /// It signs from this time on.
+    pub from: Stamp,
+    /// And before this one. Somebody who finds an old key signs nothing with it that counts.
+    pub until: Stamp,
+}
+
+/// What the signed map says about the metadata groups. The answers are facts, and never "yes, this is right": which
+/// keys count for a document is decided in one place, [`DocumentVerifier`].
 ///
 /// Implements planning/architecture.md section 5.9 and section 2.4 (the identity key of the group certifies
 /// a credential key).
 ///
-/// Seam: the client and the node implement it over the keys that the signed map names; the tests use one
-/// over `FakeScheme`.
-pub trait DocumentVerifier {
-    /// `Ok(())` when the metadata group of `head.told().account` signed this head of a team log.
-    fn verify_team_head(&self, head: &Signed<TeamHead>) -> Result<(), VerifyError>;
+/// Seam: the client and the node implement it over the signed map; the tests over two groups of their own.
+pub trait GroupsOfMap {
+    /// The metadata group that signs for this account; `None` when it is not known here.
+    fn group_of(&self, account: &AccountId) -> Option<MetaGroupId>;
 
-    /// `Ok(())` when the metadata group of `head.told().account` signed this head of a space.
-    fn verify_space_head(&self, head: &Signed<SpaceHead>) -> Result<(), VerifyError>;
+    /// The keys with which this group signs. An identity key of the group that stands in the map has certified each
+    /// of them. Empty for a group that nobody knows.
+    fn keys_of(&self, group: MetaGroupId) -> &[CredentialKey];
+}
 
-    /// `Ok(())` when the metadata group `time.told().group` signed this time.
-    fn verify_time(&self, time: &Signed<SignedTime>) -> Result<(), VerifyError>;
+/// Checks what a metadata group signed.
+///
+/// There are several metadata groups, and each signs for its own accounts. So the group of the account that the
+/// document names is looked up first, and only the keys of this group count. If the keys of all groups did, one group
+/// that was broken into would speak for the accounts of all others.
+///
+/// Implements planning/architecture.md section 5.9 (what a device checks before it believes a head).
+///
+/// Caller: the `check` of each document, `HeadPin::offer_team`, `HeadPin::offer_space`, `TimeAnswer::check`; a
+/// record of a log that the group wrote (libs/sync-node).
+#[derive(Clone, Copy)]
+pub struct DocumentVerifier<'a> {
+    /// The groups and their keys.
+    pub groups: &'a dyn GroupsOfMap,
+    /// The algorithms.
+    pub signatures: &'a dyn SignatureVerifier,
+}
 
-    /// `Ok(())` when the metadata group of `ends.told().account` signed these ends.
-    fn verify_ends(&self, ends: &Signed<SignedEnds>) -> Result<(), VerifyError>;
+impl DocumentVerifier<'_> {
+    /// Whether the group of `account` signed the document.
+    pub(crate) fn of_account<T: Document>(
+        &self,
+        account: &AccountId,
+        document: &Signed<T>,
+    ) -> Result<(), NotByTheGroup> {
+        let group = self
+            .groups
+            .group_of(account)
+            .ok_or(NotByTheGroup::KeyNotKnown)?;
+        self.of_group(group, document)
+    }
+
+    /// Whether this group signed the document.
+    pub(crate) fn of_group<T: Document>(
+        &self,
+        group: MetaGroupId,
+        document: &Signed<T>,
+    ) -> Result<(), NotByTheGroup> {
+        let key = self
+            .groups
+            .keys_of(group)
+            .iter()
+            .find(|key| key.public.id() == document.signer())
+            .ok_or(NotByTheGroup::KeyNotKnown)?;
+        self.with(
+            key,
+            document.says.signed_at(),
+            &document.signed_bytes(),
+            &document.signatures,
+        )
+        .map_err(NotByTheGroup::BadSignature)
+    }
+
+    /// Whether the group of `account` signed these bytes at the time `at`. They do not name the key, so every key of
+    /// the group that signed at that time is tried. That is the record of a log that the group writes.
+    ///
+    /// # Errors
+    ///
+    /// [`NotByTheGroup`].
+    pub fn some_key_of(
+        &self,
+        account: &AccountId,
+        at: Stamp,
+        signed: &[u8],
+        signatures: &[u8],
+    ) -> Result<(), NotByTheGroup> {
+        let group = self.groups.group_of(account);
+        let keys = group.map_or(&[][..], |group| self.groups.keys_of(group));
+        // Without a key nothing was tried, and that is no bad signature.
+        let mut refusal = NotByTheGroup::KeyNotKnown;
+        for key in keys {
+            match self.with(key, at, signed, signatures) {
+                Ok(()) => return Ok(()),
+                Err(why) => refusal = NotByTheGroup::BadSignature(why),
+            }
+        }
+        Err(refusal)
+    }
+
+    fn with(
+        &self,
+        key: &CredentialKey,
+        at: Stamp,
+        signed: &[u8],
+        signatures: &[u8],
+    ) -> Result<(), VerifyError> {
+        if (at < key.from || at >= key.until) && !mutant!("chain_document_outside_of_its_time") {
+            return Err(VerifyError::BadKey);
+        }
+        let set = SignatureSet::from_bytes(signatures).map_err(|_| VerifyError::Malformed)?;
+        key.public.check(self.signatures, signed, &set)
+    }
+}
+
+/// Why something does not count as signed by a metadata group.
+///
+/// Implements planning/architecture.md section 5.9 (what a device checks before it believes a head).
+///
+/// Caller: `DocumentVerifier::some_key_of`, `DocumentRefusal`, `TimeRefusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotByTheGroup {
+    /// It names a key that is not known here as one of this group, or nobody here knows which group has the account.
+    /// The group can have a new key since yesterday. So the device gets the map and its credential anew, and says
+    /// "cannot tell yet" until then, never "the server lies".
+    #[error("the key of the metadata group that signs for this account is not known here")]
+    KeyNotKnown,
+    /// The signature is wrong, or it was made with this key outside of its time.
+    #[error("the signature does not verify: {0}")]
+    BadSignature(VerifyError),
 }
