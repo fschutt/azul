@@ -8,7 +8,7 @@
 # `PASS name` or `FAIL name`, and ends with `TESTBED-RESULT PASS` or `TESTBED-RESULT FAIL`. The sources of every
 # stand-in and the known deviations from a real deployment are in apps/drive-cli/testbeds/README.md.
 set -uo pipefail
-. "$(dirname "${BASH_SOURCE[0]}")/../../../libs/azci-tools/fetch.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/s3.sh"
 
 AZDRIVE="${AZDRIVE:?set AZDRIVE to the path of the azdrive program}"
 case "$AZDRIVE" in /*) ;; *) AZDRIVE="$PWD/$AZDRIVE" ;; esac
@@ -16,9 +16,10 @@ WORK="${WORK:-$(mktemp -d)}"
 BEDS=("$@")
 [ ${#BEDS[@]} -gt 0 ] || BEDS=(sqlite postgres sample mysql mariadb mongodb redis systemd cron container)
 
-S3_USER=azdriveadmin
-S3_PASS=azdrivesecret123
-S3_URL=http://127.0.0.1:9000
+# The images by their sums: a tag like mariadb:11 is another image next week.
+MARIADB=mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
+MONGO=mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+DEBIAN=debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 SECRET="$WORK/keys/backups.key"
 PUBLIC="$WORK/keys/backups.pub"
 FAILED=0
@@ -45,27 +46,6 @@ apt_install() { sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" 
 
 mkdir -p "$WORK/keys"
 chmod 700 "$WORK"
-
-# --- the S3 server: versitygw, one Go binary over a folder, from the releases of github.com/versity/versitygw -
-# (MinIO no longer publishes binaries or images: the download page answers 410 since 2025.) ---------------------
-setup_s3() {
-  if ! curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null; then
-    local url="${VERSITYGW_URL:-https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Linux_x86_64.tar.gz}"
-    note "s3: $url"
-    curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 "$url" | tar -xz --strip-components=1 -C "$WORK" || { fail "download of versitygw"; return 1; }
-    mkdir -p "$WORK/s3data"
-    ROOT_ACCESS_KEY=$S3_USER ROOT_SECRET_KEY=$S3_PASS nohup "$WORK/versitygw" --port 127.0.0.1:9000 posix "$WORK/s3data" >"$WORK/s3.log" 2>&1 &
-    for _ in $(seq 1 60); do curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
-  fi
-  check "the S3 server answers" curl -s -m 5 -o /dev/null "$S3_URL/"
-  # The bucket is made with the AWS CLI (on the runners of GitHub; pip install awscli==1.46.3 elsewhere).
-  command -v aws >/dev/null || python3 -m pip install --quiet --user awscli==1.46.3 >/dev/null 2>&1
-  # fetch: the password of the S3 server that this script has started on this machine
-  export AWS_ACCESS_KEY_ID=$S3_USER AWS_SECRET_ACCESS_KEY=$S3_PASS AWS_DEFAULT_REGION=us-east-1
-  aws --endpoint-url "$S3_URL" s3 mb s3://azdrive >/dev/null 2>&1 || true
-  check "the bucket is there" aws --endpoint-url "$S3_URL" s3 ls s3://azdrive
-  [ -s "$WORK/s3.log" ] && tail -3 "$WORK/s3.log" | sed 's/^/  | /'
-}
 
 # --- keys and the login of this user -------------------------------------------------------------------------
 setup_login() {
@@ -222,7 +202,7 @@ bed_mariadb() {
   docker rm -f azd-maria >/dev/null 2>&1
   printf 'azd-maria-secret\n' >"$WORK/maria.pw"; chmod 600 "$WORK/maria.pw"
   docker run -d --name azd-maria --network host -e MARIADB_ROOT_PASSWORD=azd-maria-secret -e MARIADB_DATABASE=shop \
-    -v "$AZDRIVE:/usr/local/bin/azdrive:ro" -v "$WORK:$WORK" mariadb:11 >/dev/null || { fail "mariadb: the container starts"; return 0; }
+    -v "$AZDRIVE:/usr/local/bin/azdrive:ro" -v "$WORK:$WORK" "$MARIADB" >/dev/null || { fail "mariadb: the container starts"; return 0; }
   for _ in $(seq 1 60); do docker exec azd-maria mariadb-admin -uroot -pazd-maria-secret -h127.0.0.1 ping >/dev/null 2>&1 && break; sleep 1; done
   check "mariadb: the server answers" docker exec azd-maria mariadb-admin -uroot -pazd-maria-secret -h127.0.0.1 ping
   docker exec azd-maria mariadb -uroot -pazd-maria-secret -h127.0.0.1 shop -e "create table orders(id int primary key, note text); insert into orders select seq, concat('row ', seq) from seq_1_to_5000;" >/dev/null 2>&1
@@ -244,7 +224,7 @@ bed_mongodb() {
     fetch https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2204-x86_64-100.9.4.deb 041e939a99a5b169930b705b8d422c748364aa293fdec0e0da47c5708e36f5dd "$WORK/mongotools.deb" && sudo dpkg -i "$WORK/mongotools.deb" >/dev/null 2>&1 || { fail "mongodb: install of the database tools"; return 0; }
   fi
   docker rm -f azd-mongo >/dev/null 2>&1
-  docker run -d --name azd-mongo -p 127.0.0.1:27017:27017 mongo:7 >/dev/null || { fail "mongodb: the container starts"; return 0; }
+  docker run -d --name azd-mongo -p 127.0.0.1:27017:27017 "$MONGO" >/dev/null || { fail "mongodb: the container starts"; return 0; }
   for _ in $(seq 1 60); do grep -q 1 <<< "$(docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null)" && break; sleep 1; done
   check "mongodb: the server answers" bash -c "docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' | grep -q 1"
   docker exec azd-mongo mongosh --quiet --eval 'db.getSiblingDB("shop").orders.insertMany(Array.from({length:5000},(_, i)=>({_id:i, note:"row "+i})))' >/dev/null 2>&1
@@ -282,7 +262,7 @@ env -i PATH=/usr/bin:/bin HOME=/root /bin/sh -c "$command" && echo "PASS contain
 azdrive backup list ctr | grep -q ctr && echo "PASS container: and the backup is on the drive"
 azdrive hook uninstall nightly --yes >/dev/null && test ! -e /etc/cron.d/azdrive-nightly && echo "PASS container: hook uninstall removes the file"
 INNER
-  docker run --rm --network host -e WORK="$WORK" -v "$AZDRIVE:/mnt/azdrive:ro" -v "$WORK:$WORK" debian:12-slim bash "$script" >"$WORK/container.out" 2>&1
+  docker run --rm --network host -e WORK="$WORK" -v "$AZDRIVE:/mnt/azdrive:ro" -v "$WORK:$WORK" "$DEBIAN" bash "$script" >"$WORK/container.out" 2>&1
   local code=$?
   cat "$WORK/container.out" | grep -E '^(PASS|FAIL)' || true
   [ "$code" -eq 0 ] && [ "$(grep -c '^PASS' "$WORK/container.out")" -ge 6 ] && pass "container: the whole script ended well" || { fail "container: the script (status $code)"; tail -20 "$WORK/container.out" | sed 's/^/  | /'; }

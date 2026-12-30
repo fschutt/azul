@@ -3338,6 +3338,7 @@ pub(crate) enum IoJob {
         account_id: String,
         mailboxes: space_mail::Mailboxes,
         place: space_mail::Place,
+        if_closed: ui_space::IfClosed,
     },
     /// The line that the other computer of the account showed.
     SpaceHears {
@@ -3611,8 +3612,8 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
         IoJob::MarkCodeShown { root, drive_id } => {
             IoDone::PendingCodeMarked(pending_code::shown(&root.path(), &drive_id))
         }
-        IoJob::SpaceBegin { account_id, mailboxes, place } => {
-            let result = space_mail::begin(&mailboxes, &place);
+        IoJob::SpaceBegin { account_id, mailboxes, place, if_closed } => {
+            let result = space_mail::begin(&mailboxes, &place, if_closed);
             IoDone::SpaceBegun { account_id, result }
         }
         IoJob::SpaceHears { account_id, mailboxes, coming, line } => {
@@ -4015,6 +4016,9 @@ pub fn start() {
         &args::APP_CATEGORIES,
         args.kit.clone(),
     );
+    for (what, license) in azlin_lookalike::CREDITS {
+        kit::add_data_credit(&kit_ref, what, license);
+    }
     let endpoints = resolve_endpoints(&kit_ref, &args.endpoints);
     if let Some(url) = &endpoints.token_url {
         eprintln!("[azmail] the Azlin token server of this run: {url}");

@@ -41,6 +41,7 @@ use crate::{
     group::GroupKey,
     never::NoWord,
     signed_in::{BadList, MemberList, TeamLog},
+    teller::Teller,
 };
 
 /// Why this device does not go by what a server says about a right. It closes, keeps everything, and asks again.
@@ -148,16 +149,49 @@ impl Client {
     /// The number of a space proves nothing about its list. So the program keeps [`MadeBy::first_entry`] with the address of the request, and another one
     /// in a later answer is an alarm.
     ///
+    /// When the entries of one server do not show it, another one is asked. Example: the disk of server 2 came back from a copy of Friday, and it does
+    /// not know yet that Carl manages the space. The next server does.
+    ///
     /// # Errors
     ///
-    /// [`NotShown`]. Then nothing is sent.
+    /// [`NotShown`]. Then nothing is sent. When one of the servers has lied, it is that ([`NotShown::is_alarm`]).
     pub async fn checked_request(
+        &self,
+        account: AccountId,
+        of: (SpaceId, RequestId),
+        log: Option<&TeamLog>,
+    ) -> Result<MadeBy, NotShown> {
+        let mut teller = Teller::default();
+        let mut alarm = None;
+        loop {
+            let why = match self.request_by(account, of, log, &mut teller).await {
+                Ok(made) => return Ok(made),
+                Err(why) => why,
+            };
+            let asks_another = match &why {
+                NotShown::Entries(_) => teller.goes_to_another(),
+                NotShown::Asked(why) => teller.asks_another(why),
+                NotShown::OnlyAWord | NotShown::OwnList(_) => false,
+            };
+            if why.is_alarm() && alarm.is_none() {
+                alarm = Some(why.clone());
+            }
+            if !asks_another {
+                return Err(alarm.unwrap_or(why));
+            }
+        }
+    }
+
+    /// The answer of one server, checked.
+    async fn request_by(
         &self,
         account: AccountId,
         (space, request): (SpaceId, RequestId),
         log: Option<&TeamLog>,
+        teller: &mut Teller,
     ) -> Result<MadeBy, NotShown> {
-        let proof = self.who_made_request(space, request).await?.to_check();
+        let proof = self.who_made_request_by(space, request, teller);
+        let proof = proof.await?.to_check();
         let now = self.time().await?.ok();
         let log = log.filter(|log| log.account() == account).cloned();
         let certificate = proof.certificate.clone();

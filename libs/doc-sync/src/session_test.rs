@@ -202,18 +202,107 @@ fn a_device_that_was_away_for_longer_than_the_document_remembers_merges_too() {
     assert_ne!(w.replica(2).me(), me, "its steps were done again");
 }
 
+/// A manager with a changed program says that everybody lets go of all lines, while Cleo's device is away with words that it has not sent. Nobody does: Ben
+/// can still take his steps back, and Cleo's words come in as they are, by their ids.
+#[test]
+fn a_floor_that_is_too_young_is_refused_by_everybody() {
+    let mut w = World::new(48, 3);
+    w.shared.borrow_mut().members.history = crate::HISTORY;
+    write(&mut w, 0, 0, "hello ");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 6, "FROM CLEO ");
+    let me = w.replica(2).me();
+    for k in 0..20 {
+        write(&mut w, k % 2, 0, "word ");
+        rounds(&mut w, &[2], 1, 5_000);
+    }
+    rounds(&mut w, &[2], 3, 5_000);
+    let covers = w.replica(0).line();
+    assert_eq!(covers, w.shared.borrow().log.len() as u64);
+    // The snapshot itself is right, so only the floor is wrong.
+    sign(&w, 0, 0, &Line::Mark { covers, digest: w.replica(0).settled().digest(), floor: covers });
+    write(&mut w, 1, 0, "and on ");
+    rounds(&mut w, &[2], 3, 5_000);
+    for site in 0..2 {
+        assert_eq!((w.replica(site).settled().horizon, tick(&mut w.sites[site]).standing), (0, Standing::Saved));
+    }
+    w.shared.borrow_mut().log_up[2] = true;
+    w.shared.borrow_mut().island[2] = 0;
+    w.settle();
+    w.check();
+    let all = text(w.replica(0));
+    assert!(all.starts_with("and on word ") && all.contains("FROM CLEO "), "{all}");
+    assert_eq!(w.replica(2).me(), me, "its steps count as they are");
+}
+
+/// The youngest floor that counts, line by line.
+#[test]
+fn a_floor_counts_from_so_many_lines_before_the_snapshot() {
+    let mut members = crate::sim::members(1);
+    members.history = crate::HISTORY;
+    let mut state = State::new();
+    for number in 1..=crate::HISTORY + 100 {
+        state.fold(&Entry { number, by: person(0), rights: 0, body: Vec::new() }, &members).expect("a line of no form");
+    }
+    for (before, counts) in [(crate::HISTORY - 1, false), (crate::HISTORY, true)] {
+        let covers = state.line;
+        let floor = covers - before;
+        let body = Line::Mark { covers, digest: state.digest(), floor }.encode();
+        let folded = state.fold(&Entry { number: covers + 1, by: person(0), rights: 0, body }, &members).expect("folds");
+        assert_eq!((folded.why.is_none(), state.horizon), (counts, if counts { floor } else { 0 }));
+    }
+}
+
+/// Cleo's device was away while more lines were written than stay. Her words are not lost: her program does her steps again on what is there now.
+#[test]
+fn who_comes_back_after_more_lines_than_stay_keeps_the_own_words() {
+    let mut w = World::new(49, 3);
+    w.shared.borrow_mut().members.history = crate::HISTORY;
+    w.set_pace(Pace { snapshot_every: 100, keep: 86_400_000, ..Pace::default() });
+    write(&mut w, 0, 0, "The first. The last.");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 11, "FROM CLEO. ");
+    let me = w.replica(2).me();
+    let lines = |w: &World| w.shared.borrow().log.len() as u64;
+    while lines(&w) < crate::HISTORY + 150 {
+        write(&mut w, 0, 0, "x");
+        rounds(&mut w, &[2], 1, 5_000);
+    }
+    w.shared.borrow_mut().now += 3 * 86_400_000;
+    for _ in 0..110 {
+        write(&mut w, 0, 0, "y");
+        rounds(&mut w, &[2], 1, 5_000);
+    }
+    let (line, horizon) = (w.replica(0).line(), w.replica(0).settled().horizon);
+    assert!(horizon > 100 && horizon + crate::HISTORY <= line, "{horizon} of {line}");
+    w.shared.borrow_mut().log_up[2] = true;
+    w.shared.borrow_mut().island[2] = 0;
+    w.settle();
+    w.check();
+    let all = text(w.replica(0));
+    assert!(all.ends_with("xThe first. FROM CLEO. The last."), "{all}");
+    assert_ne!(w.replica(2).me(), me, "its steps were done again");
+}
+
 #[test]
 fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
     let mut w = World::new(16, 3);
     write(&mut w, 0, 0, "hello");
     w.settle();
-    // An editor cannot stop the others.
-    sign(&w, 1, 0, &Line::Raise { level: 9 });
+    // An editor cannot stop the others, and a manager cannot with a level that no program will ever know.
+    sign(&w, 1, 0, &Line::Raise { level: 2 });
+    sign(&w, 0, 0, &Line::Raise { level: 3 });
+    sign(&w, 0, 0, &Line::Raise { level: u16::MAX });
     w.settle();
     assert_eq!(tick(&mut w.sites[2]).standing, Standing::Saved);
     write(&mut w, 2, 5, " and");
     tick(&mut w.sites[2]);
     let line = w.replica(0).line();
+    w.shared.borrow_mut().members.released_level = 2;
     sign(&w, 0, 0, &Line::Raise { level: 2 });
     sign(&w, 0, 0, &typed(&w, 0, 9, "from a new app"));
     rounds(&mut w, &[], 3, 5_000);
@@ -230,6 +319,92 @@ fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
     w.crash(2);
     tick(&mut w.sites[2]);
     assert_eq!(text(w.replica(2)), "hello and", "after a start, too");
+}
+
+/// "hello", then a manager raises the document to the level 2, which no program knows and no list of releases names. After that all three write.
+fn raised_too_early() -> World {
+    let mut w = World::new(51, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    sign(&w, 0, 0, &Line::Raise { level: 2 });
+    for k in 0..6 {
+        write(&mut w, k % 3, 0, "on ");
+        rounds(&mut w, &[], 2, 5_000);
+    }
+    w.settle();
+    w.check();
+    w
+}
+
+#[test]
+fn a_raise_to_a_level_that_no_release_names_stops_nobody() {
+    let mut w = raised_too_early();
+    let all = format!("{}hello", "on ".repeat(6));
+    for site in 0..3 {
+        assert_eq!(text(w.replica(site)), all);
+        assert_eq!((tick(&mut w.sites[site]).standing, w.replica(site).stopped()), (Standing::Saved, None));
+    }
+    w.crash(2);
+    assert_eq!((tick(&mut w.sites[2]).standing, text(w.replica(2))), (Standing::Saved, all), "after a start, too");
+}
+
+#[test]
+fn a_raise_that_a_newer_list_names_asks_for_an_update() {
+    let mut w = raised_too_early();
+    let all = text(w.replica(0));
+    w.shared.borrow_mut().members.released_level = 2;
+    for site in 0..3 {
+        assert_eq!(tick(&mut w.sites[site]).standing, Standing::NeedsNewerApp(2));
+        let now = w.now(site);
+        let edit = w.sites[site].session.replica.edit(now, false, |e| e.text(&body(), 0, "x", &Attrs::default()));
+        assert_eq!(edit, Err(crate::Refused::Stopped));
+        assert_eq!(text(w.replica(site)), all, "what was written meanwhile stays on the screen");
+        // (The first of these two hears what the others have sent.)
+        tick(&mut w.sites[site]);
+        assert!(!tick(&mut w.sites[site]).changed, "it waits before that line, and there is nothing to draw");
+    }
+    w.crash(2);
+    assert_eq!((tick(&mut w.sites[2]).standing, text(w.replica(2))), (Standing::NeedsNewerApp(2), all), "after a start, too");
+}
+
+/// Who passed a raise over may lack steps, so nobody gets a copy from this device. And whoever comes new believes no copy from behind the raise that opens in
+/// this program: a program that knows the level would have made one that does not.
+#[test]
+fn who_did_not_judge_a_raise_signs_no_snapshot() {
+    let mut w = World::new(52, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 5, ..Pace::default() });
+    let write_on = |w: &mut World| {
+        for k in 0..15 {
+            write(w, k % 2, 0, "on ");
+            rounds(w, &[2], 2, 5_000);
+        }
+    };
+    let marks = |w: &World| {
+        let shared = w.shared.borrow();
+        shared.log.iter().filter(|e| matches!(Line::decode(&e.body), Ok(Line::Mark { .. }))).map(|e| e.number).max().unwrap_or(0)
+    };
+    write(&mut w, 0, 0, "hello");
+    write_on(&mut w);
+    assert!(marks(&w) > 0, "without a raise there are snapshots");
+    let raise = w.shared.borrow().log.len() as u64 + 1;
+    sign(&w, 0, 0, &Line::Raise { level: 2 });
+    write_on(&mut w);
+    assert!(marks(&w) < raise, "{} is behind the raise {raise}", marks(&w));
+    assert_eq!(w.replica(0).settled().unjudged, Some(2));
+    rounds(&mut w, &[2], 2, 5_000);
+    // An editor signs one all the same. It is a right one but for the raise.
+    let mut state = w.replica(1).settled().clone();
+    state.unjudged = None;
+    let (covers, bytes) = (state.line, state.encode());
+    let digest = hash_role(HashRole::Content, &bytes);
+    w.shared.borrow_mut().store.insert(snapshot_name(covers, &digest), bytes);
+    sign(&w, 1, 0, &Line::Mark { covers, digest, floor: 0 });
+    rounds(&mut w, &[0, 1], 1, 100);
+    assert!(matches!(w.sites[2].session.basis(), Basis::Copy { by, .. } if by == person(1)));
+    rounds(&mut w, &[0, 1], 60, 1_000);
+    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (text(w.replica(0)), Basis::Log));
+    assert_eq!(w.replica(2).settled().unjudged, Some(2));
+    assert!(marks(&w) == covers + 1, "and nobody signs one after it");
 }
 
 #[test]
@@ -279,6 +454,34 @@ fn a_snapshot_nobody_named_or_somebody_rejected_is_not_opened() {
     w.settle();
     w.check();
     assert!(!text(w.replica(0)).contains("FORGED"));
+}
+
+/// Somebody who may write into the folder and not into the document puts files there that are called like snapshots. No line names them, so none is opened,
+/// and the log is not read once for each of them.
+#[test]
+fn files_that_no_line_names_are_not_opened() {
+    let mut w = World::new(47, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 1_000, ..Pace::default() });
+    for k in 0..30 {
+        write(&mut w, k % 2, 0, "word ");
+        rounds(&mut w, &[2], 2, 5_000);
+    }
+    rounds(&mut w, &[2], 4, 5_000);
+    let lines = w.shared.borrow().log.len();
+    assert!(lines > 20, "{lines}");
+    for k in 0..200u64 {
+        let bytes = k.to_le_bytes().to_vec();
+        let covers = if k == 0 { u64::MAX } else { 3 + k % (lines as u64 - 3) };
+        let name = snapshot_name(covers, &hash_role(HashRole::Content, &bytes));
+        w.shared.borrow_mut().store.insert(name, bytes);
+    }
+    w.shared.borrow_mut().lines_read = 0;
+    w.shared.borrow_mut().opened.clear();
+    tick(&mut w.sites[2]);
+    assert_eq!(text(w.replica(2)), text(w.replica(0)));
+    let shared = w.shared.borrow();
+    assert_eq!(shared.opened, Vec::<String>::new());
+    assert!(shared.lines_read <= 4 * lines, "{} lines read of a log of {lines}", shared.lines_read);
 }
 
 /// A long document, which site 2 opens for the first time while site 0 is away: 30 words, and then the newest copy, made by site 1.

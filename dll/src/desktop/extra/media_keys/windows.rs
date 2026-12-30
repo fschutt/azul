@@ -11,7 +11,10 @@ use azul_core::{
     window::VirtualKeyCode,
 };
 use azul_css::AzString;
-use azul_layout::managers::media_keys::MediaKeyQueues;
+use azul_layout::{
+    fetch::{route_of, UriRoute},
+    managers::media_keys::MediaKeyQueues,
+};
 use windows::{
     core::{Interface, HSTRING},
     Media::{
@@ -155,15 +158,21 @@ pub fn publish(info: &NowPlayingInfo) {
         music.SetArtist(&HSTRING::from(info.artist.as_str()))?;
         music.SetAlbumTitle(&HSTRING::from(info.album.as_str()))?;
 
-        // Windows SMTC accepts `artwork_url` as a URI (unlike macOS); skip invalid URIs without failing the metadata update.
-        if !info.artwork_url.as_str().is_empty() {
+        // Windows SMTC accepts `artwork_url` as a URI (unlike macOS); skip invalid URIs without failing the metadata update. A
+        // picture on another computer (`file://server/a.png`) is skipped too: Windows would sign in there.
+        let shows = match route_of(info.artwork_url.as_str()) {
+            UriRoute::LocalPath(path) => !path.is_empty(),
+            UriRoute::Remote(_) | UriRoute::Unsupported(_) => true,
+            UriRoute::OtherComputer(_) => false,
+        };
+        if shows {
             if let Ok(uri) =
                 windows::Foundation::Uri::CreateUri(&HSTRING::from(info.artwork_url.as_str()))
             {
                 if let Ok(stream) =
                     windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri(&uri)
                 {
-                    let _ = updater.SetThumbnail(&stream);
+                    let _ = updater.SetThumbnail(&stream); // drop: the title is shown without its picture
                 }
             }
         }

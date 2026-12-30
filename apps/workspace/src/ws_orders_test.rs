@@ -208,7 +208,7 @@ fn a_program_that_comes_after_the_lock_down_gets_its_ports() {
 fn a_lock_down_that_somebody_took_back_is_told() {
     let (mut ws, id) = window(Services::sample());
     let known = Known { server: ServerId([7; 32]), last: Number::new(3), changed: Number::NONE };
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1 }, opens: Opens::Shell };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1 }, opens: KeyOpens::Shell };
     let ports = BTreeSet::from([tcp(443)]);
     let _next = open(&mut ws, &id, &ports);
     assert!(matches!(ws.workspace.servers[0].orders, TakesOrders::Yes { lock: Lock::Open, .. }));
@@ -258,15 +258,15 @@ fn an_answer_about_an_address_of_before_is_not_kept() {
 #[test]
 fn the_highest_number_of_a_server_stays() {
     let record = |server: u8, last: u64, lock, opens| TakesOrders::Yes { known: Known { server: ServerId([server; 32]), last: Number::new(last), changed: Number::NONE }, lock, opens };
-    let yes = |server, last, lock| record(server, last, lock, Opens::Shell);
+    let yes = |server, last, lock| record(server, last, lock, KeyOpens::Shell);
     let (down, before) = (Lock::Down { at: 1 }, yes(1, 6, Lock::Open));
     assert_eq!(newer(before, yes(1, 9, Lock::Open), yes(1, 7, down)), yes(1, 9, down));
     assert_eq!(newer(before, yes(1, 7, Lock::Open), yes(1, 9, down)), yes(1, 9, down));
     // a look that began before the lock down ends after it, with the record from before
-    let locked = record(1, 8, down, Opens::OnlyOrders);
-    assert_eq!(newer(before, locked, yes(1, 9, Lock::Open)), record(1, 9, down, Opens::OnlyOrders));
+    let locked = record(1, 8, down, KeyOpens::OnlyOrders);
+    assert_eq!(newer(before, locked, yes(1, 9, Lock::Open)), record(1, 9, down, KeyOpens::OnlyOrders));
     // a look that saw the lock and then saw it gone says something new
-    assert_eq!(newer(locked, locked, record(1, 9, Lock::Open, Opens::OnlyOrders)), record(1, 9, Lock::Open, Opens::OnlyOrders));
+    assert_eq!(newer(locked, locked, record(1, 9, Lock::Open, KeyOpens::OnlyOrders)), record(1, 9, Lock::Open, KeyOpens::OnlyOrders));
     // the server was set up anew, and counts from the start
     assert_eq!(newer(before, locked, yes(2, 1, Lock::Open)), yes(2, 1, Lock::Open));
     assert_eq!(newer(before, yes(1, 9, down), TakesOrders::NotYet), yes(1, 9, down));
@@ -293,16 +293,16 @@ fn after_a_lock_down_the_key_opens_only_orders() {
     let mut out = Vec::new();
     reduce(&mut ws, LockAct::Down(id.clone()), &mut out);
     let next = apply(&mut ws, run(job(&mut out).expect("work starts")));
-    assert_eq!(opens_noted(&ws, &id), Opens::Shell);
+    assert_eq!(opens_noted(&ws, &id), KeyOpens::Shell);
     let mut follows: Vec<Effect> = next.jobs.into_iter().map(|job| Effect::Job(Box::new(job))).collect();
     let _next = apply(&mut ws, run(job(&mut follows).expect("the key is next")));
-    assert_eq!((opens_noted(&ws, &id), told_about_the_key(&door)), (Opens::OnlyOrders, vec!["opens only orders"]));
+    assert_eq!((opens_noted(&ws, &id), told_about_the_key(&door)), (KeyOpens::OnlyOrders, vec!["opens only orders"]));
     assert_eq!(ws.notice.as_ref().unwrap().key, "azworkspace-lock-done", "the ports are what the person asked about");
     assert_eq!(ws.workspace.servers[0].history[0].words.key, "azworkspace-lock-scripts-off");
 
     // the person takes it back, and the next lock down does it again
     press(&mut ws, LockAct::KeyOpens { server: id.clone(), opens: Opens::Shell });
-    assert_eq!((opens_noted(&ws, &id), ws.notice.take().unwrap().key.as_str()), (Opens::Shell, "azworkspace-lock-scripts-on"));
+    assert_eq!((opens_noted(&ws, &id), ws.notice.take().unwrap().key.as_str()), (KeyOpens::Shell, "azworkspace-lock-scripts-on"));
 }
 
 #[test]
@@ -325,6 +325,62 @@ fn a_key_that_something_still_needs_keeps_its_shell() {
     }));
 }
 
+/// The app ended while a script was at work. The key of this computer goes on opening a shell on the server, and nobody asked for that.
+#[test]
+fn a_shell_that_a_script_left_open_is_closed_at_the_next_look() {
+    let door = Arc::new(SampleDoor::default());
+    let (mut ws, id) = owner(door.clone());
+    locked(&mut ws, &id);
+    press(&mut ws, LockAct::KeyOpens { server: id.clone(), opens: Opens::OnlyOrders });
+    ws.notice = None;
+    let way = Way::to(&ws, &id).unwrap();
+    let mut out = Vec::new();
+    way.note_script(&mut ws, &mut out);
+    assert_eq!((opens_noted(&ws, &id), out), (KeyOpens::ShellForAScript, vec![Effect::Save]), "it is written down with the start of the script");
+    for looks in [Looks::Person, Looks::App] {
+        assert!(close_left_shell(&mut ws, &id, looks).is_none(), "nobody closes the shell under a script");
+    }
+
+    // the app starts again with what it saved
+    ws.ssh_ui.shells.clear();
+    let close = |ws: &mut Ws, looks| close_left_shell(ws, &id, looks).and_then(|work| job(&mut vec![Effect::Job(Box::new(work))]));
+    // a person pressed "Install" in the first minute, and the install has asked for a shell
+    ws.running = 1;
+    assert!(close(&mut ws, Looks::App).is_none(), "the app closes no shell under an install");
+    ws.running = 0;
+    // the person signs out before the work begins: it counts as not tried
+    let dropped = close(&mut ws, Looks::App).expect("the look closes it");
+    ws.ssh_ui.never_began(&KeyJob::Lock(Box::new(dropped)));
+    let work = close(&mut ws, Looks::App).expect("the look closes it");
+    let _next = apply(&mut ws, run(work));
+    assert_eq!((opens_noted(&ws, &id), told_about_the_key(&door).last()), (KeyOpens::OnlyOrders, Some(&"opens only orders")));
+    assert_eq!(ws.notice, None, "the person asked for nothing");
+    assert!(close(&mut ws, Looks::Person).is_none());
+
+    // a server that refuses is asked once by the app, and again when a person looks
+    ws.workspace.server_mut(&id).unwrap().orders = with_opens(ws.workspace.server(&id).unwrap().orders, KeyOpens::ShellForAScript);
+    ws.ssh_ui.shells.clear();
+    ws.services.door = Arc::new(SampleDoor::refusing(Words::new("azworkspace-orders-no-answer")));
+    let work = close(&mut ws, Looks::App).expect("the first try");
+    let _next = apply(&mut ws, run(work));
+    assert_eq!(opens_noted(&ws, &id), KeyOpens::ShellForAScript);
+    assert!(close(&mut ws, Looks::App).is_none() && close(&mut ws, Looks::Person).is_some());
+}
+
+/// Neither a sheet of an install nor "Adopt" takes the shell of a script for one that stays.
+#[test]
+fn what_needs_a_shell_for_longer_opens_it_again() {
+    let door = Arc::new(SampleDoor::default());
+    let (mut ws, id) = owner(door.clone());
+    locked(&mut ws, &id);
+    let orders = ws.workspace.server(&id).unwrap().orders;
+    ws.workspace.server_mut(&id).unwrap().orders = with_opens(orders, KeyOpens::ShellForAScript);
+    let mut out = Vec::new();
+    with_scripts(&mut ws, &id, Then::Nothing, &mut out);
+    let _next = apply(&mut ws, run(job(&mut out).expect("the key is first")));
+    assert_eq!((opens_noted(&ws, &id), told_about_the_key(&door)), (KeyOpens::Shell, vec!["opens a shell"]));
+}
+
 #[test]
 fn a_script_gets_its_shell_only_while_it_runs() {
     let door = Arc::new(SampleDoor::default());
@@ -337,7 +393,7 @@ fn a_script_gets_its_shell_only_while_it_runs() {
     assert_eq!(way.script(|_, _| Err::<(), _>(Words::new("x"))).unwrap_err().key, "x");
     assert_eq!(told_about_the_key(&door).last(), Some(&"opens only orders"), "also after a script that failed");
     keep_all(&mut ws, way.heard());
-    assert_eq!(opens_noted(&ws, &id), Opens::OnlyOrders);
+    assert_eq!(opens_noted(&ws, &id), KeyOpens::OnlyOrders);
 
     // a server that does not open the shell gets no script
     ws.services.door = Arc::new(SampleDoor::refusing(Words::new("azworkspace-orders-only-owner")));
@@ -427,7 +483,8 @@ fn the_reason_for_an_old_program_stays_until_there_is_another_version() {
 fn an_old_copy_of_the_disk_is_a_line_of_the_server() {
     let (mut ws, id) = window(Services::sample());
     let (of, at) = place_of(&ws, &id).unwrap();
-    let told = |disk| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(Says { disk, ..says(signers(Role::Owner, Role::Admin), Has::Newest) }) }];
+    let there = signers(Role::Owner, Role::Admin);
+    let told = |disk| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(Says { disk, ..says(there.clone(), Has::Newest) }) }];
     let _first = keep_looked(&mut ws, told(Disk::AsBefore));
     assert_eq!(keep_looked(&mut ws, told(Disk::AsBefore)), Learned::Numbers);
     assert_eq!(keep_looked(&mut ws, told(Disk::OlderCopy)), Learned::More);
@@ -436,13 +493,30 @@ fn an_old_copy_of_the_disk_is_a_line_of_the_server() {
     assert_eq!(ws.notice.as_ref().unwrap().key, "azworkspace-orders-set-back");
 }
 
+/// When Anna leaves, the app of another administrator reads in the book that the key is hers, and takes it out of the list of the server.
+#[test]
+fn a_look_notes_whose_the_key_of_this_computer_is() {
+    let (mut ws, id) = window(Services::sample());
+    let (of, at) = place_of(&ws, &id).unwrap();
+    let told = |signers: &Signers| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(says(signers.clone(), Has::Newest)) }];
+    let held = |ws: &Ws| ws.workspace.access.holdings.iter().map(|held| (held.person.clone(), held.item.clone())).collect::<Vec<_>>();
+    let (me, there) = (ws.actor(), signers(Role::Owner, Role::Admin));
+    let _first = keep_looked(&mut ws, told(&there));
+    assert_eq!(held(&ws), [(me.clone(), ways_in::item_of(there.own().unwrap()))], "the key of Clara stays with nobody until a person says whose it is");
+    assert_eq!(keep_looked(&mut ws, told(&there)), Learned::Numbers);
+    // a new key of this computer took the place of the old one, and the file of the workspace is written
+    let new = signers(Role::Owner, Role::Admin);
+    assert_eq!(keep_looked(&mut ws, told(&new)), Learned::More);
+    assert_eq!(held(&ws), [(me, ways_in::item_of(new.own().unwrap()))]);
+}
+
 #[test]
 fn a_server_that_knows_a_key_gets_no_order_with_a_new_one() {
     let (server, keyring) = (Arc::new(Linux::default()), Arc::new(SampleKeyring::default()));
     let door = RealDoor { keyring: keyring.clone(), home: None };
     let target = Target { host: "203.0.113.8".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
     let known = Known { server: ServerId([5; 32]), last: Number::new(7), changed: Number::NONE };
-    let orders = TakesOrders::Yes { known, lock: Lock::Open, opens: Opens::Shell };
+    let orders = TakesOrders::Yes { known, lock: Lock::Open, opens: KeyOpens::Shell };
     let mut at = Place { ssh: server.clone(), target, orders, own: String::new(), person: "Anna".to_string(), new_key: NewKey::TakesOver };
     let came = door.look(&at);
     assert_eq!((came.orders, came.result.unwrap_err().key.as_str()), (orders, "azworkspace-orders-no-key"));

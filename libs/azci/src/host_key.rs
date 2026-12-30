@@ -5,12 +5,13 @@
 
 use std::{
     fs,
-    io::Write,
     path::Path,
-    process::{Command, Stdio},
+    time::Duration,
 };
 
-use crate::{fsio, node, private};
+use azlin_run_program::{Cap, Env, Output, Program, Run, Time, SYSTEM};
+
+use crate::{fsio, node, private, question};
 
 /// `SHA256:` and the 43 characters of an unpadded base64, as `ssh-keygen -l` prints a key.
 pub fn valid_fingerprint(text: &str) -> bool {
@@ -85,8 +86,8 @@ fn with_ssh<T>(login: &str, port: u16, then: impl FnOnce(&Tools) -> T) -> T {
 /// What the `known_hosts` of the person has for the machine; empty without such a file.
 fn known_to_the_person(host: &str, port: u16) -> String {
     let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
-    let out = Command::new("ssh-keygen").args(["-F", &name]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default()
+    // (it ends with 1 when there is none)
+    question::answer(Program::on_path("ssh-keygen"), &["-F", &name]).unwrap_or_default()
 }
 
 /// Pins the key with the fingerprint `wanted` for the host of `login` at `port` in the `known_hosts` of the store at `root`.
@@ -137,28 +138,30 @@ pub fn confirm(root: &Path, login: &str, port: u16, wanted: &str) -> Result<(), 
     with_ssh(login, port, |tools| confirm_with(root, login, port, wanted, tools))
 }
 
+/// How long a machine has to show its keys.
+const SCAN_WITHIN: Duration = Duration::from_secs(40);
+/// The most that is read of what a machine shows. A key takes less than 1 KB.
+const MOST_SHOWN: usize = 64 * 1024;
+
 fn keyscan(host: &str, port: u16) -> Result<String, String> {
     // a host that starts with `-` would be an option of ssh-keyscan (-f reads a file)
     if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
         return Err(format!("{host:?} is empty, starts with a dash or holds a space"));
     }
-    let out = Command::new("ssh-keyscan")
-        .args(["-T", "8", "-p", &port.to_string(), "-t", "ed25519,ecdsa,rsa", "--", host])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("ssh-keyscan: {e}"))?;
-    if out.stdout.is_empty() {
+    let port = port.to_string();
+    let words = ["-T", "8", "-p", &port, "-t", "ed25519,ecdsa,rsa", "--", host];
+    // `-T` counts for each step of it, and a machine can let each one wait. A machine that shows some of its keys is not refused for the others.
+    let run = Run::new(Program::on_path("ssh-keyscan"), words, Env::ours(&[SYSTEM]), Time::AtMost(SCAN_WITHIN)).err(Output::Dropped);
+    let ran = run.out(Output::Kept(Cap::first(MOST_SHOWN))).run().map_err(|e| e.to_string())?;
+    if ran.out.bytes.is_empty() {
         return Err(format!("ssh-keyscan got no key from {host}:{port}"));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(ran.out.text().into_owned())
 }
 
 fn keygen_fingerprint(line: &str) -> Option<String> {
-    let mut child = Command::new("ssh-keygen").args(["-lf", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    child.stdin.take()?.write_all(format!("{line}\n").as_bytes()).ok()?;
-    let out = child.wait_with_output().ok()?;
-    fingerprint_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_string)
+    let said = question::answer_to_text(Program::on_path("ssh-keygen"), &["-lf", "-"], &format!("{line}\n"))?;
+    fingerprint_in(&said).map(str::to_string)
 }
 
 #[cfg(test)]

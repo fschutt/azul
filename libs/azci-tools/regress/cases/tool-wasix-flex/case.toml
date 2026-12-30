@@ -11,7 +11,7 @@ network = false
 
 [run]
 setup = "cp \"$AZCI_TOOL_WASIX_FLEX\" flex"
-command = "\"{wasmer}\" run \"{work}/flex\" -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_WORK/flex\" -- --version"
 timeout = 180
 
 [pass]

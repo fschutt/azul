@@ -45,6 +45,24 @@ fn an_attribute_is_found_by_its_whole_name() {
 }
 
 #[test]
+fn words_inside_a_value_are_no_attribute() {
+    // a sheet may be called so; the attribute after it is the one that counts
+    let tag = r#"<sheet name="a r:id='rId9' b" sheetId="1" r:id="rId1"/>"#;
+    assert_eq!(attr(tag, "r:id"), Some("rId1"));
+    assert_eq!(attrs(tag).map(|(name, _)| name).collect::<Vec<_>>(), vec!["name", "sheetId", "r:id"]);
+    assert_eq!(attr("<a\n\tb = \"1\"\r\n c\n=\n'2'>", "c"), Some("2"));
+    assert_eq!(attrs("<a>").count(), 0);
+    assert_eq!(attrs("<a b c='1'>").next(), Some(("b c", "1")), "no XML: a name that nobody asks for");
+}
+
+#[test]
+fn a_comment_goes_on_to_its_own_end() {
+    let tag = next_tag("<!--><hidden/>--><seen/>", 0).unwrap();
+    assert_eq!(tag.name, "seen");
+    assert_eq!(next_tag("<!-->", 0), None);
+}
+
+#[test]
 fn entities_are_decoded_and_the_rest_is_left_alone() {
     assert_eq!(unescape("a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;"), "a & b <c> \"d\" 'e'");
     assert_eq!(unescape("&#65;&#x42;&#X43;"), "ABC");

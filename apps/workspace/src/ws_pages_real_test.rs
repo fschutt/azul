@@ -187,6 +187,47 @@ fn the_first_website_of_a_network_makes_the_owner_key() {
     assert!(pages.azproxy.keychain_with_key(&failed).is_ok(), "the key is there: {said:?}");
 }
 
+/// An old PHP site was named and then refused: "WordPress needs a .sdt file. Create it with azproxy package" (S1044).
+#[test]
+fn s1044_a_php_site_is_packed_and_deployed_and_its_files_stay_as_they_are() {
+    let (dir, _home, _keyring, pages) = bench_with("pages-real-php", &["web1"], Some(Lists(vec![("web1", Vec::new())])));
+    drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
+    let folder = dir.path().join("shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("index.php"), "<?php echo 'Hello';\n").unwrap();
+    let path = folder.display().to_string();
+    assert!(matches!(pages.look_folder(&path).unwrap(), FolderLook::Php(_)));
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
+    let source = DeploySource::Php(path);
+    let said = pages.deploy(&plan, &source);
+    let build = folder.join(azproxy::package::walk::OUT_DIR).join("build");
+    assert_eq!(folder.join(azworkspace_core::pages_net::PHP_BUILD), build, "where azproxy writes it");
+    // the servers of this test take nothing: the deploy comes as far as they
+    assert!(build.join("azproxy.json").is_file(), "{said:?}");
+    assert!(!matches!(&said, Err(PagesError::Refused(_))), "{said:?}");
+    assert_eq!(std::fs::read_to_string(folder.join("index.php")).unwrap(), "<?php echo 'Hello';\n");
+}
+
+/// A settings file that nobody can read may close a folder. Nothing is deployed, and the sentence of azproxy names the file.
+#[cfg(unix)]
+#[test]
+fn s1044_a_php_site_that_azproxy_refuses_is_not_deployed_and_the_reason_is_shown() {
+    let (dir, _home, _keyring, pages) = bench_with("pages-real-php-refused", &["web1"], Some(Lists(vec![("web1", Vec::new())])));
+    drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
+    let folder = dir.path().join("shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("index.php"), "<?php echo 'Hello';\n").unwrap();
+    std::os::unix::fs::symlink("elsewhere", folder.join(".htaccess")).unwrap();
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
+    match pages.deploy(&plan, &DeploySource::Php(folder.display().to_string())) {
+        Err(PagesError::Refused(words)) => {
+            assert_eq!(words.key, "azworkspace-pages-deploy-php-not-packed");
+            assert!(words.get("why").is_some_and(|why| why.contains(".htaccess")), "{words:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
     let (dir, home, keyring, pages) = bench_with("pages-real-no-key", &["web1"], Some(Lists(vec![("web1", vec![site("blog.example.org", 1, &[])])])));

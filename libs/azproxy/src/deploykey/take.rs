@@ -89,10 +89,10 @@ pub fn previews_file(site: &Store) -> PathBuf {
     list::dir(site).join("previews.txt")
 }
 
-/// Whether the version in the folder `version` came with a key.
+/// Whether the version in the folder `version` came with a key. When the disk does not say it, it did: such a version may do less than one of the owner.
 #[must_use]
 pub fn is_of_key(version: &Path) -> bool {
-    version.join(KEY_FILE).exists()
+    version.join(KEY_FILE).try_exists().unwrap_or(true)
 }
 
 /// What [`KEY_FILE`] says of a version that `signed` brought: a line for each thing that it was taken for.
@@ -121,7 +121,7 @@ pub(crate) fn add_mark(version: &Path, signed: &Signed, what: Do) -> Result<(), 
 #[must_use]
 pub fn is_beside(version: &Path) -> bool {
     let file = version.join(KEY_FILE);
-    file.exists() && !Store::read_text(&file).is_ok_and(|text| text.lines().any(|line| line.ends_with(" live")))
+    file.try_exists().unwrap_or(true) && !Store::read_text(&file).is_ok_and(|text| text.lines().any(|line| line.ends_with(" live")))
 }
 
 /// The names of the versions that a site goes on to or back to: without the ones that are beside it ([`is_beside`]), and without the ones of a key
@@ -456,7 +456,7 @@ fn write_ticket(site: &Store, signed: &Signed) -> Result<PathBuf, Failure> {
 ///
 /// `refused` (2) with the sentence that says why, and the failures of the disk.
 pub fn take_in(site: &Store, limits: &Limits, now: u64, file: &Path, signed: &Signed) -> Result<Done, Failure> {
-    if site.place_file().exists() {
+    if Store::is_there(&site.place_file())? {
         return Err(failure("refused", "this site follows a link and takes no upload (deploy-follows)"));
     }
     let current = site.current()?.and_then(|dir| Live::read(&dir).ok());

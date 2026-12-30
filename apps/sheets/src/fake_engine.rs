@@ -27,6 +27,12 @@ const FAKE_WALK_ROWS: i32 = 10_000;
 const FAKE_WALK_COLUMNS: i32 = 1_000;
 /// How deep `=SUM` follows other `=SUM`s before it calls it a cycle.
 const MAX_DEPTH: u32 = 64;
+/// The engine panics when this is typed into a cell.
+#[cfg(test)]
+pub const PANICS_WHEN_TYPED: &str = "=PANIC.TYPED()";
+/// The engine takes this text and panics when it shows the cell.
+#[cfg(test)]
+pub const PANICS_WHEN_SHOWN: &str = "panic when shown";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct FakeSheet {
@@ -643,6 +649,8 @@ impl SheetEngine for FakeEngine {
 
     fn set_cell_input(&mut self, at: CellAddr, input: &str) -> Result<(), EngineError> {
         self.check_sheet(at.sheet)?;
+        #[cfg(test)]
+        assert_ne!(input, PANICS_WHEN_TYPED, "the panic a test asked for");
         if let Some(left) = self.refuse_inputs_after.as_mut() {
             if *left == 0 {
                 return Err(String::from("The engine refused this cell."));
@@ -688,6 +696,8 @@ impl SheetEngine for FakeEngine {
     }
 
     fn cell_formatted(&self, at: CellAddr) -> String {
+        #[cfg(test)]
+        assert_ne!(self.cell_value(at), CellValue::Text(PANICS_WHEN_SHOWN.into()), "the panic a test asked for");
         match self.cell_value(at) {
             CellValue::Empty => String::new(),
             CellValue::Number(n) => format_number(n, &self.cell_style(at).num_fmt),

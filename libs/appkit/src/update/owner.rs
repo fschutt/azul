@@ -7,7 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::InstallKind;
+use super::{audience_for, Audience, InstallKind};
+use crate::azlin_config::Channel;
 
 /// The name of a package that can stand in a line which the person copies into a terminal: with `a; reboot` in it the line would do more than it says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +74,7 @@ pub enum Owner {
     Flatpak,
     Snap,
     Winget,
+    /// An MSIX package, from the Microsoft Store or from winget.
     WindowsStore,
     /// It lies in a folder of the system, and it is not known who put it there.
     System,
@@ -179,33 +181,78 @@ fn is_of_homebrew(program: &Path) -> bool {
     })
 }
 
-/// winget unpacks a program into `…\WinGet\Packages\<id>_<source>\`, for one person in a folder of that person. Read as text: the tests run on
-/// systems where `\` divides nothing.
+/// winget unpacks a program into `…\WinGet\Packages\<id>_<source>\`, for one person in a folder of that person, and may start it through a link in
+/// `…\WinGet\Links\`. Read as text: the tests run on systems where `\` divides nothing.
 fn is_of_winget(program: &Path) -> bool {
-    program
+    let text = program
         .to_string_lossy()
         .replace('\\', "/")
-        .to_ascii_lowercase()
-        .contains("/winget/packages/")
+        .to_ascii_lowercase();
+    ["/winget/packages/", "/winget/links/"]
+        .iter()
+        .any(|folder| text.contains(folder))
 }
 
 impl Owner {
-    /// The lines that bring an app its new version through its owner, for the person to copy. They are never run by us. Empty: there is none to show,
-    /// or the name of the package is not plain. This is the only place where a name gets into such a line.
+    /// Who is asked for in the list. Only AzWorkspace's own copies take part in a slow rollout: the others hear of a version when everybody gets it.
+    #[must_use]
+    pub fn audience(self, channel: Channel) -> Audience {
+        let kind = match self {
+            Owner::Manager => InstallKind::UserWritable,
+            Owner::Homebrew
+            | Owner::Apt
+            | Owner::Dnf
+            | Owner::Pacman
+            | Owner::Flatpak
+            | Owner::Snap
+            | Owner::Winget
+            | Owner::WindowsStore
+            | Owner::System
+            | Owner::Elsewhere
+            | Owner::ReadOnly => InstallKind::ReadOnly,
+        };
+        audience_for(kind, channel)
+    }
+
+    /// Whether the person can put the new version in place, with AzWorkspace or with a download. Everybody else is only told of it.
+    #[must_use]
+    pub const fn is_of_the_person(self) -> bool {
+        match self {
+            Owner::Manager | Owner::Elsewhere => true,
+            Owner::Homebrew
+            | Owner::Apt
+            | Owner::Dnf
+            | Owner::Pacman
+            | Owner::Flatpak
+            | Owner::Snap
+            | Owner::Winget
+            | Owner::WindowsStore
+            | Owner::System
+            | Owner::ReadOnly => false,
+        }
+    }
+
+    /// The line that brings an app its new version through its owner, for the person to copy. It is never run by us. Empty: there is none to show, or
+    /// the name of the package is not plain.
+    ///
+    /// A value goes into a line for a shell here, and `shell_text_gate` does not see it: the beginning and the name are put together by a format that
+    /// has no mark of a shell. The check of the name makes this place safe, not the gate: `PackageName` lets no sign through that a shell reads. So
+    /// nothing but a `PackageName` may ever get into this line.
     #[must_use]
     pub fn update_command(self, packages: &Packages) -> String {
-        let (lines, name): (&[&str], _) = match self {
-            Owner::Homebrew => (&["brew upgrade --cask"], &packages.plain),
+        let (beginning, name) = match self {
+            Owner::Homebrew => ("brew upgrade --cask", &packages.plain),
+            // one line: of two lines that are pasted, the second can get lost while sudo asks for the password
             Owner::Apt => (
-                &["sudo apt update", "sudo apt install --only-upgrade"],
+                "sudo apt update && sudo apt install --only-upgrade",
                 &packages.plain,
             ),
-            Owner::Dnf => (&["sudo dnf upgrade"], &packages.plain),
+            Owner::Dnf => ("sudo dnf upgrade", &packages.plain),
             // pacman supports no update of one package alone
-            Owner::Pacman => (&["sudo pacman -Syu"], &packages.plain),
-            Owner::Snap => (&["sudo snap refresh"], &packages.plain),
-            Owner::Flatpak => (&["flatpak update"], &packages.flatpak),
-            Owner::Winget => (&["winget upgrade -e --id"], &packages.winget),
+            Owner::Pacman => ("sudo pacman -Syu", &packages.plain),
+            Owner::Snap => ("sudo snap refresh", &packages.plain),
+            Owner::Flatpak => ("flatpak update", &packages.flatpak),
+            Owner::Winget => ("winget upgrade -e --id", &packages.winget),
             Owner::Manager
             | Owner::WindowsStore
             | Owner::System
@@ -213,7 +260,7 @@ impl Owner {
             | Owner::ReadOnly => return String::new(),
         };
         name.as_ref()
-            .map(|name| format!("{} {}", lines.join("\n"), name.as_str()))
+            .map(|name| format!("{beginning} {}", name.as_str()))
             .unwrap_or_default()
     }
 
@@ -228,7 +275,8 @@ impl Owner {
             Owner::Flatpak => Some("Flatpak"),
             Owner::Snap => Some("Snap"),
             Owner::Winget => Some("winget"),
-            Owner::WindowsStore => Some("Microsoft Store"),
+            // winget installs an MSIX package into the same folder, and the path does not tell the two apart
+            Owner::WindowsStore => Some("Microsoft Store / winget"),
             Owner::Manager | Owner::System | Owner::Elsewhere | Owner::ReadOnly => None,
         }
     }

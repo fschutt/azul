@@ -3,9 +3,10 @@
 //! rest with real proofs.
 
 use azlin_guest_proof::testkit::{device, member, Company, Servers};
+use azlin_guest_proof::KeyNow;
 use azlin_known::Read;
 use azlin_regbase::Place;
-use azlin_seams::{ChainSeq, KeyId, RestoreEpoch, Span};
+use azlin_seams::{ChainSeq, Epoch, KeyId, RestoreEpoch, Span};
 use azlin_space_log::{Author, Home, Members, Position, Writer};
 use azlin_spaces::{
     write_entry, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
@@ -423,6 +424,59 @@ fn a_guest_writes_until_his_company_lets_him_go() {
     anna.asks_about(&world, &mut who, &phone, &at);
     let writer = who.writer(&phone, &at);
     assert!(matches!(writer, Read::Known(Writer::MayNot)), "{writer:?}");
+}
+
+/// Anna's laptop makes the next key of the folder. It seals that to the key which a device of Carol's has signed, and to none
+/// while Carol's stolen laptop still has the newest one.
+#[test]
+fn the_next_key_goes_to_the_key_that_the_guest_has_signed() {
+    let mut world = World::new();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let mut who = anna.who(&world);
+    let account = world.theirs.account();
+    let carol = member(CAROL);
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    let now = world.now();
+    assert_eq!(who.key_of_guest(&account, &carol, now), not_known);
+
+    // Only the guest is asked about. Bob's key stands in the log that Anna has read.
+    let asks = |anna: &mut Reader, who: &mut Who, world: &World| {
+        let (state, others) = anna.list.with_others();
+        let ask = others.keys_to_ask(state, world.now());
+        let of_carol = ToAsk::Member {
+            account,
+            member: carol,
+        };
+        assert_eq!(ask, [of_carol]);
+        anna.asks(world, &ask.into_iter().collect());
+        who.has_heard(&anna.list);
+        let (state, others) = anna.list.with_others();
+        assert_eq!(others.keys_to_ask(state, world.now()), []);
+    };
+    asks(&mut anna, &mut who, &world);
+    let keys = world.theirs.member_keys(CAROL, Epoch::FIRST);
+    let from = world.theirs.place().seq;
+    let good = Read::Known(KeyNow::Good { keys: &keys, from });
+    assert_eq!(who.key_of_guest(&account, &carol, now), good);
+
+    let stolen = 33;
+    world.theirs.gets_a_device(CAROL, stolen);
+    world.theirs.takes_out_device(CAROL, stolen);
+    world.waits(0);
+    asks(&mut anna, &mut who, &world);
+    let due = Read::Known(KeyNow::Due);
+    assert_eq!(who.key_of_guest(&account, &carol, world.now()), due);
+
+    let rekey = world.theirs.member_rekey(CAROL);
+    world.theirs.adds(CAROL, &[], rekey);
+    world.waits(HOUR);
+    asks(&mut anna, &mut who, &world);
+    let second = Epoch::FIRST.next().expect("a second number");
+    let keys = world.theirs.member_keys(CAROL, second);
+    let from = world.theirs.place().seq;
+    let good = Read::Known(KeyNow::Good { keys: &keys, from });
+    assert_eq!(who.key_of_guest(&account, &carol, world.now()), good);
 }
 
 /// The first order that let in somebody of the company says with which entry its log begins, and the servers have shown the

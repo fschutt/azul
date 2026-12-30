@@ -39,7 +39,7 @@ job_id() { gh run view "$1" --repo "$REPO" --json jobs --jq '.jobs[0].databaseId
 
 # run_state <id>: queued | in_progress | ... | <the conclusion of a finished run>. Every agent and coordinator shares ONE token with a
 # 5000/h REST quota; scripts/gh_cond.py asks with If-None-Match, and an answer 304 does NOT count against it (the ETag and the body are
-# cached in ${TMPDIR:-/tmp}/remote-sh-cache; python on purpose: bash 3.2 splitting a 400 KB answer is quadratic).
+# cached in ~/.cache/azul-gh-cond; python on purpose: bash 3.2 splitting a 400 KB answer is quadratic).
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 run_state() { python3 "$HERE/gh_cond.py" state "repos/$REPO/actions/runs/$1" "run-$(printf '%s' "$REPO" | tr '/' '_')-$1"; }
 # command_state <id>: like run_state, but the verdict of the COMMAND, as soon as its log and files are uploaded. The runner needs a minute

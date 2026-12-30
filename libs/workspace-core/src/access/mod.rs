@@ -22,7 +22,7 @@
 //! | The same, for a new password | sessions, grants, push subscriptions; the keys when the admin wants it | [`OwnedServer::new_password`] |
 //! | Keys on other mailboxes | app passwords and API keys an admin made for others, OAuth clients | [`OwnedServer::take_from_mail`], after a look at the list |
 //! | Mail administration | the administrator's password of the mail server | [`OwnedServer::new_administrator`] |
-//! | Server | a line in `authorized_keys`, open ssh sessions | [`OwnedServer::take_from_accounts`] |
+//! | Server | a line in `authorized_keys`, open ssh sessions; a key in the list of those that may give orders | [`OwnedServer::take_ways_in`] |
 //! | Site with sign-in | the team list; sessions end with it | `azproxy access` (the app's adapter) |
 //! | Preview links | bearer links | `azproxy site preview --revoke` (the app's adapter) |
 //! | Runners | the signed list of machines | `azci network remove` (the app's adapter) |
@@ -33,7 +33,7 @@
 //! [`OwnedServer::take_from_mail`]: crate::server_orders::OwnedServer::take_from_mail
 //! [`OwnedServer::new_password`]: crate::server_orders::OwnedServer::new_password
 //! [`OwnedServer::new_administrator`]: crate::server_orders::OwnedServer::new_administrator
-//! [`OwnedServer::take_from_accounts`]: crate::server_orders::OwnedServer::take_from_accounts
+//! [`OwnedServer::take_ways_in`]: crate::server_orders::OwnedServer::take_ways_in
 
 pub mod audit;
 pub mod fake;

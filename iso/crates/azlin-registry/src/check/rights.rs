@@ -33,7 +33,9 @@
 //! Links and file requests have rules of their own, in [`shares`].
 //!
 //! What the state of the account allows is another question ([`takes`](super::takes)): an unpaid
-//! account changes nobody's right.
+//! account changes nobody's right. In a closed one only its owners and admins have rights: they read its
+//! team log and who is in the account, they sign that the account is deleted, and they stop an order that
+//! waits, for example this deletion.
 
 pub mod shares;
 
@@ -200,10 +202,31 @@ impl Needs {
     }
 }
 
+/// Whether somebody with this role runs the account: its owners and its admins.
+pub(crate) const fn leads(role: AccountRole) -> bool {
+    match role {
+        AccountRole::Owner | AccountRole::Admin => true,
+        AccountRole::GroupAdmin
+        | AccountRole::Helpdesk
+        | AccountRole::Member
+        | AccountRole::Guest => false,
+    }
+}
+
+/// Whether an account is open to its people.
+#[derive(Clone, Copy)]
+enum Home {
+    Open,
+    /// The operator has marked it as archived, or the days of a ban are over. Nobody reads a file of it.
+    Shut,
+}
+
 /// Somebody whose credential counts.
 struct Caller<'a> {
     known: &'a Known,
     with: With<'a>,
+    /// His own account.
+    home: Home,
     /// In his own account.
     role: AccountRole,
     team: Arc<TeamState>,
@@ -211,6 +234,22 @@ struct Caller<'a> {
 }
 
 impl Caller<'_> {
+    /// Whether he may do this while his account is shut.
+    ///
+    /// Example: Emil's account is archived, because he has not paid for years. He deletes it, and a week later he
+    /// thinks better of it. Without this, nobody but the operator could do either. His device reads the team log for
+    /// that, and signs an entry about the account. Which entry it is, the order looks at: while the account is shut the
+    /// team log takes only these two.
+    fn ends_it(&self, whether: &Whether) -> bool {
+        leads(self.role)
+            && matches!(
+                (whether.right, &whether.about, &self.with),
+                (Right::Member, _, With::Device)
+                    | (Right::Signed, About::Account, With::Device)
+                    | (Right::Recovering, _, With::ComingBack)
+            )
+    }
+
     /// Yes, about this space.
     fn about(&self, space: &SpaceRow) -> Yes {
         Yes {
@@ -298,6 +337,12 @@ impl Look<'_> {
             ) => return Err(No::Is(May::Smaller)),
         };
         let caller = self.caller(known)?;
+        match caller.home {
+            Home::Open => {}
+            Home::Shut if caller.ends_it(whether) => return Ok(caller.at_home()),
+            // The answer to `session_refresh` says that the account is shut.
+            Home::Shut => return Err(No::Is(May::Expired)),
+        }
         match (whether.right, &caller.with) {
             (Right::Recovering, With::ComingBack) => Ok(caller.at_home()),
             (Right::Open, With::Link(_)) => self.link_opens(&caller, about),
@@ -425,16 +470,19 @@ impl Look<'_> {
         self.read_as_far(known, &place)?;
 
         let row = rows::account_as_new_as(&self.view, &who.account, known.rules)?;
-        // The rules have changed since, or the account is shut. What he hears then says the answer
-        // to `session_refresh`.
+        // The rules have changed since. What he hears then says the answer to `session_refresh`.
+        if row.policy_epoch != known.rules {
+            return Err(No::Is(May::Expired));
+        }
         let op = match with {
             With::Link(_) => BucketOp::Link,
             With::Device | With::App(_) | With::ComingBack => BucketOp::Read,
         };
-        let shut = account::takes(&row, self.now, op).is_err();
-        if row.policy_epoch != known.rules || shut {
-            return Err(No::Is(May::Expired));
-        }
+        let home = match (account::takes(&row, self.now, op), &with) {
+            (Ok(()), _) => Home::Open,
+            (Err(_), With::Device | With::ComingBack) => Home::Shut,
+            (Err(_), With::App(_) | With::Link(_)) => return Err(No::Is(May::Expired)),
+        };
         let of_account = Rules::from(&row);
 
         let revoked = |what| Err(No::Is(May::Revoked(what)));
@@ -444,6 +492,7 @@ impl Look<'_> {
             return Ok(Caller {
                 known,
                 with,
+                home,
                 role: AccountRole::Guest,
                 team,
                 place,
@@ -514,6 +563,7 @@ impl Look<'_> {
         Ok(Caller {
             known,
             with,
+            home,
             role,
             team,
             place,
@@ -754,16 +804,9 @@ impl Look<'_> {
     /// account and was never in "sales". She reads who is in it, and takes Bob out.
     fn oversees(&self, caller: &Caller<'_>, space: SpaceId, needs: Needs) -> Result<Yes, No> {
         let row = self.space(space)?.ok_or(No::Is(May::Never))?;
-        let leads = match caller.role {
-            AccountRole::Owner | AccountRole::Admin => true,
-            AccountRole::GroupAdmin
-            | AccountRole::Helpdesk
-            | AccountRole::Member
-            | AccountRole::Guest => false,
-        };
         let at_home = row.account == caller.known.who.account;
         // An app has what its grants say, also the app of an owner.
-        if leads && at_home && matches!(caller.with, With::Device) {
+        if leads(caller.role) && at_home && matches!(caller.with, With::Device) {
             return Ok(caller.about(&row));
         }
         self.by_grants(caller, &row, needs)

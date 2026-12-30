@@ -565,7 +565,7 @@ fn s9d_21_refusals_are_named_in_2_5() {
             "no_such_account",
         ),
         (AccountRefusal::NotDeleting, Code::Conflict, "not_deleting"),
-        (AccountRefusal::NotLocked, Code::Conflict, "not_locked"),
+        (AccountRefusal::StillPaid, Code::Conflict, "still_paid"),
         (
             AccountRefusal::AccountBanned,
             Code::Conflict,

@@ -1,12 +1,13 @@
 //! What the people of an account hear about it, and that it fits to what they can do.
 
+use azlin_contract::ReadOnlyWhy;
 use azlin_creds::AccountNotice;
 use azlin_keys::{Span, UnixTime};
 use azlin_regbase::{AccountKind, DayStart};
 
 use super::support::{account_id, at, day, paid_row, row_of};
 use crate::account::{derive_state, notice, WRITABLE_GRACE};
-use crate::rows::{AccountRow, AccountState};
+use crate::rows::{AccountRow, AccountState, Holds};
 
 /// Paid until the hundredth day.
 fn paid() -> AccountRow {
@@ -73,14 +74,28 @@ fn a_banned_account_says_when_it_closes_and_nothing_of_the_money() {
 }
 
 /// The owner is deleting his account, and it was paid until yesterday. A payment would not end the deletion, so nobody is
-/// asked for one. The same goes for an account that the operator has marked for the archive.
+/// asked for one.
+///
+/// Emil had not paid for years, and his files lie in the archive. He signs in and sees no file. He hears why, also after he
+/// has begun to delete the account, because stopping that does not bring the files back.
 #[test]
 fn an_account_that_a_payment_does_not_bring_back_says_nothing_of_the_money() {
-    for state in [AccountState::Deleting, AccountState::Archived] {
-        let account = AccountRow { state, ..paid() };
+    let state = |state| AccountRow { state, ..paid() };
+    let mut archived_and_deleting = state(AccountState::Deleting);
+    archived_and_deleting.holds = Holds::empty().with(ReadOnlyWhy::Archived).unwrap();
+    for (account, expected) in [
+        (state(AccountState::Deleting), None),
+        (state(AccountState::Archived), Some(AccountNotice::Archived)),
+        (archived_and_deleting, Some(AccountNotice::Archived)),
+    ] {
         for now in [at(95, 0), at(101, 0), at(200, 0)] {
-            assert_eq!(derive_state(&account, now).state, state);
-            assert_eq!(notice(&account, now), None, "{state:?} at {now:?}");
+            assert_eq!(derive_state(&account, now).state, account.state);
+            assert_eq!(
+                notice(&account, now),
+                expected,
+                "{:?} at {now:?}",
+                account.state
+            );
         }
     }
 }

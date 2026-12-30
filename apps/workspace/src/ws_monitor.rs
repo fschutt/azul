@@ -49,7 +49,7 @@ use crate::{
     ws_lines::{Line, Place},
     ws_nav::{Section, View},
     ws_monitor_sources,
-    ws_orders::{keep_looked, Learned, Told, Way},
+    ws_orders::{close_left_shell, keep_looked, Learned, Looks, Told, Way},
     ws_rule_editor::{RuleAct, RuleEditor},
     ws_servers::ServerTab,
 };
@@ -543,7 +543,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
     match answer {
         Answer::Looked { collected, looked, fetched, checked, heard, at } => {
+            let answered: BTreeSet<String> = heard.iter().map(|told| told.of.server.clone()).collect();
             next.save = keep_looked(ws, heard) == Learned::More;
+            next.jobs.extend(answered.iter().filter_map(|server| close_left_shell(ws, server, Looks::App)));
             let m = &mut ws.monitor;
             m.busy = false;
             for id in &looked {
@@ -998,8 +1000,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         }
         MonitorAct::ExportCopy => {
             if let Some(shown) = &ws.monitor.export {
-                out.push(Effect::Copy(shown.text.clone()));
-                say(ws, "azworkspace-graphs-copied");
+                out.push(Effect::CopySays(shown.text.clone(), Words::new("azworkspace-graphs-copied")));
             }
         }
         MonitorAct::ExportSave => {
@@ -1066,6 +1067,7 @@ fn go(ws: &mut Ws, place: &Place) {
         Place::Alerts => ws.open_view(Section::Overview, View::Alerts),
         Place::Runners => ws.open_view(Section::Runners, View::Runners),
         Place::Programs(id) => ws.show_server(id, ServerTab::Programs),
+        Place::Group(id) => crate::ws_groups::show(ws, id),
         Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => {}
     }
 }

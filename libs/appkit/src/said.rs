@@ -102,8 +102,10 @@ fn length(text: &str) -> String {
 }
 
 /// `text` with its control characters written out (`\n`, `\u{1b}`): a message cannot begin a line of its own, which a script would take
-/// for a line of the app, and cannot send orders to the terminal.
-fn one_line(text: &str) -> String {
+/// for a line of the app, and cannot send orders to the terminal. For what is no secret and comes from somebody else, as the reason that
+/// the other side gives for ending a connection.
+#[must_use]
+pub fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control() {

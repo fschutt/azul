@@ -62,6 +62,7 @@ pub mod bring;
 pub mod builds;
 pub mod changes;
 pub mod check;
+pub mod cert_out;
 pub mod certs;
 pub mod certshare;
 pub mod cli;

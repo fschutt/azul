@@ -641,6 +641,41 @@ fn x_ar3_n3_the_setup_page_says_the_key_could_not_be_read_not_that_it_is_missing
     assert!(why.contains(LOCKED), "{why}");
 }
 
+/// A link in the place of a file of the secrets repo (somebody who can push put it there) is not
+/// opened by the Setup page: it says why, and counts neither the link nor what it points at.
+#[cfg(unix)]
+#[test]
+fn s0843_the_setup_page_opens_no_link_of_the_secrets_repo() {
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init --local");
+    secrets::set(&cfg, "trial/cloudflare.token", "t1").unwrap();
+    let state = secrets_state(&cfg, "trial");
+    assert_eq!(state.set, ["cloudflare.token"]);
+    assert_eq!(state.problem, None);
+    let (sealed, all) = store_files(&cfg, "trial");
+    assert_eq!(sealed, all, "every file of a new repo is sealed");
+
+    let trial = secrets::repo(&cfg, false).unwrap().join("trial");
+    let elsewhere = dir.path().join("elsewhere.age");
+    std::fs::rename(trial.join("cloudflare.yaml.age"), &elsewhere).unwrap();
+    symlink(&elsewhere, trial.join("cloudflare.yaml.age")).unwrap();
+    let state = secrets_state(&cfg, "trial");
+    assert!(
+        state.set.is_empty(),
+        "read through the link: {:?}",
+        state.set
+    );
+    let why = state.problem.expect("the page says why");
+    assert!(why.contains("cloudflare.yaml.age"), "{why}");
+    assert_eq!(store_files(&cfg, "trial"), (sealed - 1, all - 1));
+}
+
 /// N-3: the Setup page's connect made the JWT seed and the token master when their public halves
 /// were not found, and a keychain that could not be read finds none. The step stops with the
 /// reason, before it changed anything, in its plan as in its run.

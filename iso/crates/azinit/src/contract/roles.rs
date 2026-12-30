@@ -15,6 +15,8 @@ pub const DOOR: &str = "door";
 pub const ROWS: &str = "rows";
 /// Copies to another provider for the store: the only program that has the password for it.
 pub const COPY: &str = "copy";
+/// Has the secret keys of the server, and signs with them for the store and the door. It reaches no network.
+pub const KEYS: &str = "keys";
 /// Asks one disk one question for init, for example for its label. It has this disk, open to read, and nothing else.
 pub const DISK: &str = "disk";
 /// Becomes the image's `mkfs.xfs` for one blank disk, behind locks.

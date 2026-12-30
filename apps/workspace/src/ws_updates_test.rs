@@ -24,9 +24,38 @@ fn every_installed_app_is_a_card_and_an_app_with_a_newer_version_has_update() {
         assert_eq!(has_id(&dom, &format!("workspace-update-{}", a.entry.key)), newer, "{}", a.entry.key);
         assert!(has_id(&dom, &format!("workspace-uninstall-{}", a.entry.key)));
     }
-    assert!(has_id(&dom, "workspace-check") && has_id(&dom, "workspace-update-all"));
+    assert!(has_id(&dom, "workspace-update-all"));
+    assert!(!has_id(&dom, "workspace-check"), "the app looks by itself");
     assert!(has_id(&dom, "workspace-install-start"), "another app can be installed");
     assert!(!has_id(&dom, "workspace-no-source"), "the invented apps need no source");
+}
+
+/// The switch "Keep apps up to date automatically" says who puts a new version in place. Without a look an old app was called up to date.
+#[test]
+fn the_apps_are_looked_at_also_when_none_updates_itself() {
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    for a in &mut m.apps {
+        a.autoupdate = false;
+    }
+    let now = 1_800_000_000;
+    m.last_check_unix = now - crate::CHECK_SOON_SECS;
+    assert!(!apps::look_is_due(&m, now), "all are known, and another page is open");
+    m.last_check_unix = now - crate::CHECK_EVERY_SECS;
+    assert!(apps::look_is_due(&m, now));
+
+    m.last_check_unix = now - crate::CHECK_SOON_SECS;
+    m.ws.open_section(crate::ws_nav::Section::Updates);
+    assert!(apps::look_is_due(&m, now), "somebody looks at the page");
+    m.last_check_unix = now - 1;
+    assert!(!apps::look_is_due(&m, now));
+    m.ws.open_section(crate::ws_nav::Section::Overview);
+    m.apps[0].status = Status::Unchecked;
+    m.last_check_unix = now - crate::CHECK_SOON_SECS;
+    assert!(apps::look_is_due(&m, now), "one is not known yet");
+    m.busy = true;
+    assert!(!apps::look_is_due(&m, now));
 }
 
 #[test]
@@ -49,7 +78,7 @@ fn an_update_of_the_invented_apps_puts_the_new_version_in_place_and_offers_rever
     assert_eq!(after.status, Status::UpToDate);
     assert_eq!(after.previous.as_deref(), Some(one.registration.version.as_str()));
     assert_eq!(apps::updatable_count(&m), before - 1);
-    assert_eq!(m.ws.updates_ready, before - 1, "the Overview counts what is left");
+    assert_eq!(m.ws.updates_ready, Some(before - 1), "the Overview counts what is left");
     let dom = apps_page(&m, &RefAny::new(0u8));
     assert!(has_id(&dom, &format!("workspace-revert-{}", one.entry.key)));
     assert!(!has_id(&dom, &format!("workspace-update-{}", one.entry.key)));
@@ -137,4 +166,45 @@ fn an_app_that_did_not_open_after_its_update_says_so_and_offers_the_version_befo
     // the version that is there now is another one
     m.did_not_open = vec![(key.to_string(), DidNotOpen { version: "9.9.9".into(), ..line })];
     assert!(!has_id(&apps_page(&m, &RefAny::new(0u8)), &format!("workspace-go-back-{key}")));
+}
+
+#[test]
+fn automatic_updates_that_are_off_are_said_and_the_apps_are_checked_all_the_same() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    assert!(!apps::has_one_to_check(&m), "no app is there");
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    let says = |m: &Manager| format!("{:?}", apps_page(m, &RefAny::new(0u8))).contains("Automatic updates are off");
+    for a in &mut m.apps {
+        a.autoupdate = true;
+    }
+    assert!(!says(&m));
+    for a in &mut m.apps {
+        a.autoupdate = false;
+    }
+    assert!(says(&m) && apps::has_one_to_check(&m));
+    for a in &mut m.apps {
+        a.entry = model::entry("azpasswordmanager").expect("still known");
+    }
+    assert!(!says(&m) && !apps::has_one_to_check(&m), "nobody updates these any more");
+}
+
+#[test]
+fn a_revert_to_a_version_with_a_hole_says_so_and_does_not_promise_a_skip() {
+    use azul_appkit::update::seen::Hole;
+    let _words = crate::l10n::in_english();
+    for (hole, says, is_skipped) in [
+        (Hole::Known, "has a known security hole", false),
+        (Hole::NoneKnown, "is skipped from now on", true),
+        (Hole::NotKnown, "is skipped from now on", true),
+    ] {
+        let mut m = manager();
+        m.apps = sample_installed(1_800_000_000);
+        let key = m.apps[0].entry.key;
+        let registration = m.apps[0].registration.clone();
+        apps::reverted(&mut m, key, Ok(("9.9.9".into(), registration)), hole);
+        assert!(m.notice.contains(says), "{hole:?}: {}", m.notice);
+        assert_eq!(matches!(m.apps[0].status, Status::Skipped(_)), is_skipped, "{hole:?}");
+    }
 }

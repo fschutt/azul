@@ -237,10 +237,25 @@ pub(crate) enum VerifiedSigner {
     },
 }
 
+/// How an order comes into the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Comes {
+    /// The entry is the order.
+    ByItself,
+    /// This device has signed the entry, and the order stands in it (`order_carry`).
+    Carried {
+        /// The device.
+        by: DeviceId,
+        /// The key that verified.
+        key: SignerId,
+    },
+}
+
 /// An entry whose signatures hold: the witness `admit` takes. Only `verify_signatures` makes one.
 ///
 /// It records who signed and who signed along, and for which members a passkey of the signed list said yes, and
-/// it keeps the entry.
+/// it keeps the entry. When the entry carries an order, all of them have signed that order, and [`Comes`] says whose
+/// device brings it.
 ///
 /// Implements planning/architecture.md section 5.9 ("every entry is signed by a device whose role
 /// allows it") and the brief's `Proposal` witness.
@@ -253,6 +268,7 @@ pub struct Proposal {
     signer: VerifiedSigner,
     cosigners: Vec<CosignedBy>,
     persons: BTreeSet<MemberId>,
+    comes: Comes,
 }
 
 impl Proposal {
@@ -262,12 +278,14 @@ impl Proposal {
         signer: VerifiedSigner,
         cosigners: Vec<CosignedBy>,
         persons: BTreeSet<MemberId>,
+        comes: Comes,
     ) -> Proposal {
         Proposal {
             entry,
             signer,
             cosigners,
             persons,
+            comes,
         }
     }
 
@@ -276,7 +294,12 @@ impl Proposal {
         &self.entry
     }
 
-    /// The signer as it was verified.
+    /// How the order of the entry comes into the log.
+    pub(crate) fn comes(&self) -> Comes {
+        self.comes
+    }
+
+    /// Whoever signed the order first, as it was verified.
     pub(crate) fn signer(&self) -> &VerifiedSigner {
         &self.signer
     }

@@ -5,7 +5,9 @@
 //! person is managed, so those two are empty here (`managed` is `None`, `devices` is empty): the
 //! team log fills them when a workspace has one.
 //!
-//! The directory is as of one day. A membership that ended on or before that day is left out.
+//! The directory is as of one day. A membership that ended on or before that day is left out, and of a project that ended everybody but its owners.
+
+use std::collections::BTreeMap;
 
 use azul_directory::{Directory, DirectoryError, Group, GroupKind as DirKind, ListDirectory, Member, MemberKind, Role as DirRole};
 
@@ -50,11 +52,13 @@ impl Workspace {
                 archived: g.state == GroupState::Archived,
             })
             .collect();
+        // By the id: a company has 50 000 memberships.
+        let by_id: BTreeMap<&str, &crate::groups::Group> = self.groups.groups.iter().map(|g| (g.id.as_str(), g)).collect();
         let pairs: Vec<(String, String)> = self
             .groups
             .memberships
             .iter()
-            .filter(|m| m.counts_on(today))
+            .filter(|m| m.counts_in(by_id.get(m.group.as_str()).copied(), today))
             .filter_map(|m| self.person(&m.person).map(|p| (m.group.clone(), p.id.clone())))
             .collect();
         (members, groups, pairs)

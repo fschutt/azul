@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_chain::TeamHead;
+use azlin_chain::{SpaceHead, TeamHead};
 use azlin_client::{
     proof::{Disk, Me, NoProof as NotProven, NotShown, OrderedBy, What},
     signed_in::TeamLog,
@@ -17,18 +17,24 @@ use azlin_client::{
 };
 use azlin_contract::native::Verb;
 use azlin_creds::RefreshAnswerWire;
-use azlin_guest_proof::testkit::{device, member, Company};
+use azlin_guest_proof::{
+    show_request,
+    testkit::{device, member, seal_key, Company, Servers, Space},
+};
 use azlin_mesh::{
     proof::{self, NoProof},
     NetworkKind, SUITE,
 };
-use azlin_seams::hash48;
+use azlin_regbase::document_verifier;
+use azlin_seams::{hash48, Stamp};
+use azlin_spaces::{Authority, FileRequest, SpaceOp};
 use azlin_teamlog::{Op, Role, TrustedKeys, Which, Wipe};
 use azlin_wire::{
     head::Header,
+    ids::RequestId,
     refuse::{ProofSent, Refusal, Revoked, WhatRevoked},
     values::{List, Setting, Signatures, TeamEntryBytes},
-    verbs::{RightProof, SessionRefreshAnswer, TeamEntry},
+    verbs::{Rest, RightProof, SessionRefreshAnswer, SpaceKeyGetAnswer, TeamEntry},
 };
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
@@ -344,12 +350,17 @@ fn new_one(answer: &RefreshAnswerWire) -> &[u8] {
     }
 }
 
-/// The servers that were asked for a new credential.
-fn asked_for_a_credential(storage: &Storage) -> Vec<usize> {
+/// The servers that heard this question, one for each time.
+fn nodes_that_heard(storage: &Storage, question: Verb) -> Vec<usize> {
     let state = storage.state();
     let asked = state.asked.iter();
-    let asked = asked.filter(|(_, verb)| *verb == Verb::SessionRefresh);
+    let asked = asked.filter(|(_, verb)| *verb == question);
     asked.map(|(node, _)| *node).collect()
+}
+
+/// The servers that were asked for a new credential.
+fn asked_for_a_credential(storage: &Storage) -> Vec<usize> {
+    nodes_that_heard(storage, Verb::SessionRefresh)
 }
 
 /// The answer to a `session_refresh` got lost. The key is still there, so the next server is asked at once, with a question that has a
@@ -769,6 +780,82 @@ async fn a_device_that_is_out_says_who_took_it_out() {
     };
     let why = client.was_taken_out(other, &log).await;
     assert_eq!(why, Err(NotShown::Entries(NotProven::NotAsked)));
+    client.stop().await;
+}
+
+/// Bob wants to send his invoice to a request of another department. One server leaves an entry out, and the heads of the next one are from yesterday.
+/// The third one shows it as it is, so the invoice goes to the right key. When all three leave the entry out, he hears that, and nothing is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_of_a_request_is_asked_at_another_server() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    let request = RequestId::from_bytes([0x71; 16]);
+    let mut company = Company::new(1);
+    company.waits(NOW.as_secs() - company.now().as_secs());
+    let mut space = Space::new(&company, 1, 7);
+    let invoices = SpaceOp::RequestSet(FileRequest {
+        request,
+        key: seal_key(1),
+        writer: None,
+        expires: None,
+        most_files: FileRequest::START_FILES,
+        most_bytes: FileRequest::START_SIZE,
+    });
+    space.adds(&company, 1, Authority::Manager, invoices);
+    let entries = show_request(
+        &company.settled(),
+        space.state(),
+        &request,
+        (&document_verifier(), company.now()),
+        &mut |place| company.entry_at(place),
+        &mut |place| space.entry_at(place),
+    );
+    let entries = entries.unwrap();
+
+    let group = Arc::clone(&storage.state().group);
+    let root = company.settled().rows().unwrap().root();
+    // Any servers: their signature is not used.
+    let list = *space.head(&company, &Servers::default()).told();
+    let shown = |signed: Stamp| {
+        let team = TeamHead {
+            signed,
+            ..company.head_with(root)
+        };
+        let list = Some(group.sign(SpaceHead { signed, ..list }));
+        let proof = entries.clone();
+        let proof = proof.with_heads(group.sign(team), list, group.certificate());
+        proof.unwrap()
+    };
+    let right = shown(NOW);
+    let of_yesterday = shown(Stamp::from_secs(NOW.as_secs() - 24 * 3_600));
+    let without_the_entry = RightProof {
+        space: List::new(Vec::new()).unwrap(),
+        ..right.clone()
+    };
+    let says = |proof: &RightProof| {
+        let rest = Rest::End;
+        let fate = Fate::says_with(SpaceKeyGetAnswer { rest }, &proof.encode().unwrap());
+        storage.state().fate(Verb::SpaceKeyGet, fate);
+    };
+    let asks = || client.checked_request(company.account(), (space.id(), request), None);
+
+    for proof in [&without_the_entry, &of_yesterday, &right] {
+        says(proof);
+    }
+    let made = asks().await.unwrap();
+    assert_eq!(made.request.key, seal_key(1));
+    assert_eq!(made.by, member(1));
+    let mut asked = nodes_that_heard(&storage, Verb::SpaceKeyGet);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1, 2]);
+
+    for _ in 0..3 {
+        says(&without_the_entry);
+    }
+    let why = asks().await.unwrap_err();
+    assert_eq!(why, NotShown::Entries(NotProven::NotAsked));
+    assert_eq!(nodes_that_heard(&storage, Verb::SpaceKeyGet).len(), 6);
     client.stop().await;
 }
 

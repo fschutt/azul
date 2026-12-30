@@ -39,15 +39,9 @@ fn a_set_of_suppressed_tags_is_a_list_without_case_or_blanks() {
 }
 
 #[test]
-fn the_diagnostic_dials_read_their_variables_and_the_alias() {
+fn the_diagnostic_dials_read_their_variables() {
     let diag = DiagSettings::from_lookup(&env(&[("AZ_SUPPRESS", "var_fallback")]));
     assert!(diag.suppress.contains("var_fallback"));
-    // Misspelled AZ_SUPRESS alias applies when AZ_SUPPRESS is unset.
-    let diag = DiagSettings::from_lookup(&env(&[("AZ_SUPRESS", "image_churn")]));
-    assert!(diag.suppress.contains("image_churn"));
-    // AZ_SUPPRESS takes precedence over AZ_SUPRESS even when set to an empty string.
-    let diag = DiagSettings::from_lookup(&env(&[("AZ_SUPPRESS", ""), ("AZ_SUPRESS", "all")]));
-    assert!(!diag.suppress.contains("all"));
     // Trace activates when set at all; flat widgets activate when non-empty and not "0".
     assert!(DiagSettings::from_lookup(&env(&[("AZ_CASCADE_TRACE", "")])).cascade_trace);
     assert!(!DiagSettings::from_lookup(&NoEnv).cascade_trace);
@@ -102,10 +96,6 @@ fn the_text_antialiasing_of_the_environment_keeps_its_defaults_and_overrides() {
     assert_eq!(asked.lcd_contrast, 40);
     assert_eq!(asked.lcd_coverage_gamma, 220, "garbage keeps the default");
     assert!(!asked.lcd_pretile);
-    let legacy = TextAntialiasing::from_lookup(&env(&[("AZ_LCD_BLEND", "Legacy")]));
-    assert_eq!(legacy.mode, TextAntialiasMode::LcdLegacy);
-    let no_tiles = TextAntialiasing::from_lookup(&env(&[("AZ_NO_LCD_PRETILE", "")]));
-    assert!(!no_tiles.lcd_pretile);
     // Closures matching the lookup signature also act as environments.
     let by_closure =
         TextAntialiasing::from_vars(|name| (name == "AZ_TEXT_AA").then(|| "none".into()));

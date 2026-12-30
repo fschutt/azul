@@ -292,6 +292,8 @@ pub struct AbsInterior {
     pub padding: [i16; 4],
     /// See `margin`.
     pub border: [i16; 4],
+    /// See `margin`: which of the edges are in whole pixels.
+    pub in_pixels: u16,
     /// `LayoutOutput::overflow_size.height` of that run, and the horizontal
     /// scrollbar's room under it (`horizontal_bar_at_the_foot`): the height
     /// an auto-height box takes its used height from (CSS 2.2 10.6.4).
@@ -403,6 +405,7 @@ impl AbsInterior {
             margin: box_props.margin,
             padding: box_props.padding,
             border: box_props.border,
+            in_pixels: box_props.in_pixels,
             overflow_height,
             placement: None,
         }
@@ -416,6 +419,7 @@ impl AbsInterior {
             && self.margin == box_props.margin
             && self.padding == box_props.padding
             && self.border == box_props.border
+            && self.in_pixels == box_props.in_pixels
     }
 }
 

@@ -43,6 +43,8 @@ pub const GARBAGE_FORGIVEN: u32 = 3;
 pub const MAX_DIAGNOSTICS: usize = 64;
 /// A dial that has been out this long is given up when the Mac announces itself: its address is probably the stale one, in milliseconds.
 const DIAL_GIVE_UP_FOR_KEY_MS: Millis = 1_000;
+/// How many dials that were given up are remembered until the link says how they ended.
+const MAX_GIVEN_UP: usize = 32;
 /// How many page keys one command may ask for at most (the Mac holds a command to the same).
 const MAX_PAGE_STEPS: i8 = 8;
 
@@ -75,8 +77,8 @@ enum Goal {
 enum Conn {
     /// No connection, and none being made.
     Down,
-    /// A dial is out.
-    Dialing { since: Millis },
+    /// A dial of `ticket` is out.
+    Dialing { since: Millis, ticket: String },
     /// Connected at the transport.
     Up(Up),
 }
@@ -136,6 +138,9 @@ pub struct PhoneClient<L: Link> {
     /// The failure on the screen ends the trying until the user asks again.
     halted: bool,
     conn: Conn,
+    /// The tickets of dials that were given up before the link said how they ended. The link cannot take a dial back: it says so later, while
+    /// another dial may be out, perhaps of the same ticket.
+    given_up: Vec<String>,
     /// Dials made since the link was last up (or since the user asked).
     attempt: u32,
     /// The link has been up in this run (a dial that follows is "lost", not "searching").
@@ -199,6 +204,7 @@ impl<L: Link> PhoneClient<L> {
             may_replace: None,
             halted: false,
             conn: Conn::Down,
+            given_up: Vec::new(),
             attempt: 0,
             was_up: false,
             next_dial,
@@ -303,12 +309,18 @@ impl<L: Link> PhoneClient<L> {
         self.show(Session::Failed { kind });
     }
 
-    /// Closes what is open (without a word to the Mac).
+    /// Closes what is open (without a word to the Mac), and gives up the dial that is out.
     fn drop_connection(&mut self) {
-        if let Conn::Up(up) = &self.conn {
-            self.link.disconnect(up.peer);
+        match std::mem::replace(&mut self.conn, Conn::Down) {
+            Conn::Up(up) => self.link.disconnect(up.peer),
+            Conn::Dialing { ticket, .. } => {
+                if self.given_up.len() >= MAX_GIVEN_UP {
+                    self.given_up.remove(0);
+                }
+                self.given_up.push(ticket);
+            }
+            Conn::Down => {}
         }
-        self.conn = Conn::Down;
         self.gestures.clear();
         self.thumb_missing = None;
         if self.view.latency_ms.take().is_some() {
@@ -355,7 +367,7 @@ impl<L: Link> PhoneClient<L> {
         self.attempt = self.attempt.saturating_add(1);
         self.show_trying();
         match self.link.connect(now, &ticket) {
-            Ok(()) => self.conn = Conn::Dialing { since: now },
+            Ok(()) => self.conn = Conn::Dialing { since: now, ticket },
             Err(why) => self.dial_failed(now, &why),
         }
     }
@@ -432,29 +444,37 @@ impl<L: Link> PhoneClient<L> {
                 }
             }
             LinkEvent::Received { peer, bytes, .. } => self.on_received(now, peer, &bytes),
-            LinkEvent::Failed { text } => {
-                if matches!(self.conn, Conn::Dialing { .. }) {
+            LinkEvent::DialFailed { ticket, text } => {
+                if let Some(at) = self.given_up.iter().position(|given_up| *given_up == ticket) {
+                    self.given_up.remove(at);
+                    self.diag(format!("a dial that was given up failed: {text}"));
+                } else if matches!(&self.conn, Conn::Dialing { ticket: out, .. } if *out == ticket) {
                     self.dial_failed(now, &text);
                 } else {
                     self.diag(format!("the network said: {text}"));
                 }
             }
+            LinkEvent::Failed { text } => self.diag(format!("the network said: {text}")),
         }
     }
 
     fn on_connected(&mut self, now: Millis, peer: PeerHandle, id: String) {
-        if !matches!(self.conn, Conn::Dialing { .. }) {
-            // nobody was dialed (a late answer to a dial that was given up, or a stranger): not served
+        let wanted = match (&self.conn, &self.goal) {
+            (Conn::Dialing { ticket, .. }, Goal::Pairing(_)) => Some(self.link.id_in_ticket(ticket)),
+            (Conn::Dialing { .. }, Goal::Saved) => self.stored.mac.as_ref().map(|mac| mac.mac_id.clone()),
+            // nobody is dialed (a late answer to a dial that was given up, or a stranger)
+            (Conn::Dialing { .. }, Goal::Nobody) | (Conn::Down | Conn::Up(_), _) => None,
+        };
+        if wanted.as_deref() != Some(id.as_str()) {
             self.link.disconnect(peer);
-            return;
-        }
-        if self.goal == Goal::Saved {
-            let known = self.stored.mac.as_ref().map(|m| m.mac_id.clone());
-            if known.as_deref() != Some(id.as_str()) {
-                self.link.disconnect(peer);
-                self.dial_failed(now, "another endpoint answered at the address of the Mac");
-                return;
+            if let Some(at) = self.given_up.iter().position(|ticket| self.link.id_in_ticket(ticket) == id) {
+                self.given_up.remove(at);
             }
+            if wanted.is_some() {
+                // a dial connects to the key of its ticket or not at all, so this one is of a dial that was given up: the one that is out goes on
+                self.diag("another endpoint answered than the Mac that is dialed".to_string());
+            }
+            return;
         }
         self.conn = Conn::Up(Up {
             peer,
@@ -814,8 +834,8 @@ impl<L: Link> PhoneClient<L> {
                 continue;
             }
             // a dial that has been out for a while is to an address that is probably stale: it is given up for the key
-            if matches!(self.conn, Conn::Dialing { since } if now.saturating_sub(since) >= DIAL_GIVE_UP_FOR_KEY_MS) {
-                self.conn = Conn::Down;
+            if matches!(self.conn, Conn::Dialing { since, .. } if now.saturating_sub(since) >= DIAL_GIVE_UP_FOR_KEY_MS) {
+                self.drop_connection();
             }
             if !matches!(self.conn, Conn::Down) {
                 continue;
@@ -835,10 +855,9 @@ impl<L: Link> PhoneClient<L> {
         if self.next_dial.is_some_and(|at| now >= at) && matches!(self.conn, Conn::Down) && !self.halted {
             self.dial(now);
         }
-        if let Conn::Dialing { since } = self.conn {
-            if now.saturating_sub(since) > DIAL_TIMEOUT_MS {
-                self.dial_failed(now, "no answer in time");
-            }
+        if matches!(self.conn, Conn::Dialing { since, .. } if now.saturating_sub(since) > DIAL_TIMEOUT_MS) {
+            self.drop_connection();
+            self.dial_failed(now, "no answer in time");
         }
         let up = if let Conn::Up(up) = &self.conn { Some((up.stage, up.since, up.last_rx, up.next_ping_at, up.peer)) } else { None };
         if let Some((stage, since, last_rx, next_ping_at, peer)) = up {

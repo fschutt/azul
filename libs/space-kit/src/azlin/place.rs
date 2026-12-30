@@ -10,21 +10,21 @@ use azcloud_kit::{
     devices::{HowNew as Newer, SpaceSeen, ThisDevice},
     space::SpaceDrive,
 };
-use azlin_chain::{Home as ChainHome, Position};
+use azlin_chain::{Home as ChainHome, Position, Restores};
 use azlin_client::signed_in::{NoSpaceKey, Who};
 use azlin_content::pack::SealKey;
 use azlin_known::{Read, Why};
-use azlin_regbase::{DocumentKey, Fits, LogName, Place, ReadList, RecordPlace};
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, Stamp};
+use azlin_regbase::{DocumentKey, EndOfList, FirstHad, Fits, LogName, Place, RecordPlace};
+use azlin_seams::{Epoch, SpaceId, Stamp};
 use azlin_space_log::{Author, Members, Position as At};
-use azlin_spaces::{SpaceRole, TableName};
+use azlin_spaces::SpaceRole;
 use azlin_sync_node::DeviceAuthor;
 use azlin_wire::body::Body;
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::DriveError;
 
 use super::{
-    known::{end_at, table_for, worse, Home, HowNew, Knows, Tables},
+    known::{end_at, fits_in_time, table_for, worse, Home, HowNew, Knows, Tables},
     log::AzlinLog,
     way::{OverClient, Way},
 };
@@ -73,7 +73,7 @@ impl AzlinSpace {
     pub fn new(device: ThisDevice, space: SpaceId, device_name: &str) -> AzlinSpace {
         let way = OverClient::new(Arc::clone(device.client()), device.account());
         AzlinSpace {
-            home: Arc::new(OnThisDevice { device, space, way, tables: Mutex::new(Tables::new()) }),
+            home: Arc::new(OnThisDevice { device, space, way, tables: Mutex::new(Tables::new()), restored: Mutex::default() }),
             device_name: device_name.to_string(),
             drive: Mutex::new(None),
             logs: Mutex::new(BTreeMap::new()),
@@ -186,6 +186,8 @@ struct OnThisDevice {
     space: SpaceId,
     way: OverClient,
     tables: Mutex<Tables>,
+    /// The restores of the storage by which the lists were read last.
+    restored: Mutex<Arc<Restores>>,
 }
 
 impl OnThisDevice {
@@ -196,6 +198,7 @@ impl OnThisDevice {
             HowNew::Now => Newer::Now,
         };
         let seen = self.device.space(self.space, how)?;
+        *held(&self.restored) = Arc::clone(seen.list.restores());
         let now = self.device.now()?;
         Ok(Now {
             who: seen.who(now)?,
@@ -225,19 +228,24 @@ impl Home for OnThisDevice {
         if held(&self.tables).contains_key(&which) {
             return Ok(());
         }
-        let named = list.epochs().find(|(number, _)| *number == which).and_then(|(_, key)| key.ends);
-        let came = self.way.ends(self.space, which)?;
-        let name = match &came {
-            Some(table) => Some(TableName::of(&table.write().map_err(|why| corrupt("the ends of the logs", why.to_string()))?)),
-            None => None,
+        let Some(named) = list.epochs().find(|(number, _)| *number == which).and_then(|(_, key)| key.ends) else {
+            return Ok(());
         };
-        match came {
-            Some(table) if name == named => {
-                held(&self.tables).insert(which, Arc::new(table.told().clone()));
-                Ok(())
-            }
-            Some(_) | None => Err(corrupt("the ends of the logs", format!("the storage shows another table for key {which} than the one that a manager has signed"))),
-        }
+        let Some(table) = self.way.ends(self.space, which, &named)? else {
+            return Err(corrupt("the ends of the logs", format!("no server shows the table for key {which} that a manager has signed")));
+        };
+        held(&self.tables).insert(which, Arc::new(table));
+        Ok(())
+    }
+
+    /// Whoever reads the lists of the space reads the signed record of each restore that they name. Before that there is none here, so a log whose lines are
+    /// from after a restore is read from the storage once more.
+    fn restores(&self) -> Arc<Restores> {
+        Arc::clone(&held(&self.restored))
+    }
+
+    fn time(&self) -> FirstHad {
+        self.device.now().map_or(FirstHad::NotKnown, FirstHad::At)
     }
 
     fn way(&self) -> &dyn Way {
@@ -263,8 +271,15 @@ impl Knows for Now {
         &self.who
     }
 
-    fn fits(&self, at: &Position) -> Fits {
-        worse(at.space_chain.fits(&self.seen.list), at.team_log.fits(&self.seen.team))
+    fn fits(&self, at: &Position, first_had: FirstHad) -> Fits {
+        let (list, team) = (&self.seen.list, &self.seen.team);
+        let end = |last: Option<Place>, signed_at: Option<Stamp>| Some(EndOfList { last: last?, signed_at: signed_at? });
+        let list_ends = end(list.place(), list.signed());
+        let team_ends = end(team.place(), team.signed());
+        worse(
+            fits_in_time(&at.space_chain, list, list_ends.as_ref(), first_had),
+            fits_in_time(&at.team_log, team, team_ends.as_ref(), first_had),
+        )
     }
 
     fn end(&self, epoch: Epoch, log: &LogName) -> Read<RecordPlace> {
@@ -296,6 +311,7 @@ impl Knows for Now {
             device,
             signer: self.device.signer().public().id(),
             position: Position { space_chain, team_log },
+            key_epoch: self.seen.keys.newest().map_or(Epoch::FIRST, |key| key.epoch),
         })
     }
 
@@ -305,9 +321,5 @@ impl Knows for Now {
 
     fn now(&self) -> Stamp {
         self.now
-    }
-
-    fn restores(&self) -> RestoreEpoch {
-        self.seen.list.restores()
     }
 }

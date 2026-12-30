@@ -585,7 +585,7 @@ fn own() -> Vec<OwnDevice> {
 }
 
 /// Each thing that the servers may say about an account.
-fn notices() -> [AccountNotice; 4] {
+fn notices() -> [AccountNotice; 5] {
     [
         AccountNotice::EndsSoon {
             ends_on: day(20_097),
@@ -600,6 +600,7 @@ fn notices() -> [AccountNotice; 4] {
         AccountNotice::Banned {
             closes_on: day(20_110),
         },
+        AccountNotice::Archived,
     ]
 }
 

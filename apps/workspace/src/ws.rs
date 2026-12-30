@@ -369,6 +369,8 @@ pub(crate) enum Field {
     LocalPassword,
     /// What the person calls the account.
     AccountName,
+    /// The folder that several people write to, on the card of the groups file.
+    SharedFolder,
     /// The folder of a shared workspace.
     TeamFolder,
     /// The code of somebody else's workspace. In memory only.
@@ -450,6 +452,8 @@ pub(crate) struct Drafts {
     pub(crate) recovery_code: String,
     pub(crate) local_password: crate::ws_person_ui::PasswordDraft,
     pub(crate) account_name: String,
+    /// The folder that several people write to, on the card of the groups file.
+    pub(crate) shared_folder: String,
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
     pub(crate) team_code: String,
@@ -499,6 +503,7 @@ impl Drafts {
             Field::RecoveryCode => &self.recovery_code,
             Field::LocalPassword => self.local_password.text(),
             Field::AccountName => &self.account_name,
+            Field::SharedFolder => &self.shared_folder,
             Field::TeamFolder => &self.team_folder,
             Field::TeamCode => &self.team_code,
             Field::InviteName => &self.invite_name,
@@ -556,6 +561,7 @@ impl Drafts {
                 return;
             }
             Field::AccountName => &mut self.account_name,
+            Field::SharedFolder => &mut self.shared_folder,
             Field::TeamFolder => &mut self.team_folder,
             Field::TeamCode => &mut self.team_code,
             Field::InviteName => &mut self.invite_name,
@@ -924,8 +930,10 @@ pub(crate) struct Ws {
     pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
     pub(crate) notice: Option<Words>,
-    /// How many apps have an update waiting (the manager's table).
-    pub(crate) updates_ready: usize,
+    /// What the clipboard answered to the last copy; `None`: nothing yet. The sheet with the lines of a domain says it.
+    pub(crate) copy_answer: Option<azul::dom::CopyAnswer>,
+    /// How many apps have an update waiting (the manager's table). `None`: not every app was looked at yet.
+    pub(crate) updates_ready: Option<usize>,
     /// The onboarding is on its pages (before the frame).
     pub(crate) onboarding_open: bool,
     /// Whether that key is being made now.
@@ -1339,7 +1347,8 @@ impl Ws {
             answers_for: None,
             holds: false,
             notice: None,
-            updates_ready: 0,
+            copy_answer: None,
+            updates_ready: None,
             onboard: crate::ws_onboard::Transient::default(),
             groups_ui: crate::ws_groups::GroupsUi::default(),
             runners_ui: crate::ws_runners::RunnersUi::default(),
@@ -1427,6 +1436,15 @@ impl Ws {
             crate::ws_sshkeys::step_back(self);
             return true;
         }
+        if self.view().is_of_a_website() {
+            self.open_view(Section::Pages, View::Pages);
+            return true;
+        }
+        if self.view() == View::Names {
+            crate::ws_cloudflare::open(self, None);
+            self.open_view(Section::Domains, View::Domains);
+            return true;
+        }
         let elsewhere = self.section != Section::Overview;
         if elsewhere {
             self.open_section(Section::Overview);
@@ -1510,7 +1528,7 @@ impl Ws {
 
     /// The lines of the looks alone, also what an alert says too or what is silenced.
     pub(crate) fn found_lines(&self) -> Vec<Line> {
-        let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        let mut lines = ws_lines::lines(&self.workspace, self.updates_ready.unwrap_or(0));
         lines.extend(self.recovery_line());
         lines.extend(crate::ws_versions::lines(self));
         lines.extend(crate::ws_sync::lines(self));
@@ -1522,6 +1540,7 @@ impl Ws {
         lines.extend(crate::ws_host_mesh::lines(self));
         lines.extend(crate::ws_host_fleet::lines(self));
         lines.extend(crate::ws_access::lines(self));
+        lines.extend(crate::ws_project_end::lines(self));
         lines.extend(crate::ws_recovery::lines(self));
         lines.extend(crate::ws_old_keys::lines(self));
         lines.extend(crate::ws_new_key::lines(self));

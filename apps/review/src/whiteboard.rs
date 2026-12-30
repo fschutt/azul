@@ -110,6 +110,8 @@ pub enum Notice {
     NoSuchBoard,
     /// The board that is open is not kept yet, or a board is being read: the whiteboard is not left until it is.
     BoardBusy,
+    /// The list of boards is of a newer version or could not be read: it is not written, so no board is made, named or deleted.
+    BoardListLocked,
     /// A snapshot cannot be added: the board keeps `snapshots` of them, or `items` items, or `megabytes` MB of text in all of them,
     /// at most.
     HistoryFull { snapshots: usize, items: usize, megabytes: usize },
@@ -159,6 +161,7 @@ impl Notice {
             Self::BoardNameEmpty => "A whiteboard needs a name.".to_string(),
             Self::NoSuchBoard => "There is no such whiteboard in this folder.".to_string(),
             Self::BoardBusy => "The whiteboard is being kept or opened: one moment.".to_string(),
+            Self::BoardListLocked => "The list of whiteboards of this folder was not read, so it cannot be changed now.".to_string(),
             Self::HistoryFull { snapshots, items, megabytes } => format!(
                 "The history of this whiteboard is full ({snapshots} snapshots, or {items} items, or {megabytes} MB of text in all of them, at most): it keeps what it has."
             ),
@@ -187,6 +190,7 @@ impl Notice {
             Self::BoardNameEmpty => "azreview-whiteboard-notice-board-name-empty",
             Self::NoSuchBoard => "azreview-whiteboard-notice-no-such-board",
             Self::BoardBusy => "azreview-whiteboard-notice-board-busy",
+            Self::BoardListLocked => "azreview-whiteboard-notice-board-list-locked",
             Self::HistoryFull { .. } => "azreview-whiteboard-notice-history-full",
             Self::NoSuchSnapshot => "azreview-whiteboard-notice-no-such-snapshot",
             Self::PicturesPending => "azreview-whiteboard-notice-pictures-pending",
@@ -216,6 +220,7 @@ impl Notice {
             | Self::BoardNameEmpty
             | Self::NoSuchBoard
             | Self::BoardBusy
+            | Self::BoardListLocked
             | Self::NoSuchSnapshot
             | Self::PicturesPending => Vec::new(),
         }

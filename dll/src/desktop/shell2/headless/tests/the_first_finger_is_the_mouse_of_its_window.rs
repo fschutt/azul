@@ -462,6 +462,148 @@ fn a_finger_on_windows_drops_what_it_drags() {
     assert_eq!(heard.count("dropped on the day"), 1);
 }
 
+/// Windows presses the button when the finger has moved already. The card is picked up once, from where the finger landed, and is
+/// dropped once.
+///
+/// Mutation: a drag starts without a held button (`no_drag_starts_before_a_button_is_held`): what lies under the old place of the
+/// mouse is picked up, and the card is not.
+#[test]
+fn a_finger_that_moves_before_windows_presses_the_button_drags_what_it_landed_on() {
+    let (heard, mut window) = settled_window();
+    mouse_of_windows(&mut window, OTHER, false);
+    pointer_of_windows(&mut window, TouchPhase::Began, CARD);
+    for step in [10.0, 20.0] {
+        pointer_of_windows(&mut window, TouchPhase::Moved, (CARD.0, CARD.1 + step));
+    }
+    assert_eq!(heard.count("card drag begins"), 0, "nothing is pressed yet");
+    mouse_of_windows(&mut window, CARD, true);
+    pointer_of_windows(&mut window, TouchPhase::Moved, DAY);
+    mouse_of_windows(&mut window, DAY, true);
+    pointer_of_windows(&mut window, TouchPhase::Ended, DAY);
+    mouse_of_windows(&mut window, DAY, false);
+    assert_eq!(heard.count("card drag begins"), 1, "{:?}", heard.all());
+    assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
+    assert_eq!(heard.count("dropped on the day"), 1);
+}
+
+/// Windows gives a finger to somebody else (a pan of its own) and tells no lift. The page hears the end, no finger is left, and
+/// one that lands next is alone: it turns and zooms nothing.
+///
+/// Mutation: no `the_finger_is_lost`: the finger stays in the list, and a mouse selects no text in this window any more.
+#[test]
+fn a_finger_that_the_system_takes_leaves_the_list() {
+    use azul_core::events::ProcessEventResult;
+    let (_, mut window) = settled_window();
+    pointer_of_windows(&mut window, TouchPhase::Began, CARD);
+    let result = first_finger::the_finger_is_lost(&mut window, 0);
+    window.service_frame(result);
+    let fingers = |window: &HeadlessWindow| {
+        window
+            .common
+            .current_window_state()
+            .touch_state
+            .touch_points
+            .as_ref()
+            .len()
+    };
+    assert_eq!(fingers(&window), 0);
+    let again = first_finger::the_finger_is_lost(&mut window, 0);
+    assert_eq!(again, ProcessEventResult::DoNothing, "it is gone already");
+    pointer_of_windows(&mut window, TouchPhase::Began, DAY);
+    let lw = window.common.layout_window.as_ref().expect("layout window");
+    assert!(lw.gesture_drag_manager.detect_rotation().is_none());
+    assert_eq!(fingers(&window), 1);
+}
+
+/// A finger lands while the window still has one whose end nobody told. The first finger ends every other one, a further finger
+/// only the one with its own number.
+#[test]
+fn a_finger_that_lands_ends_the_ones_that_cannot_be_down() {
+    use first_finger::Landing;
+    for (landing, id, left) in [
+        (Landing::First, 9, Vec::new()),
+        (Landing::Another, 1, vec![0]),
+        (Landing::Another, 9, vec![0, 1]),
+    ] {
+        let (_, mut window) = settled_window();
+        let touch_state = window.common.touch_state_mut();
+        touch_state.touch_points = vec![point(0, CARD), point(1, DAY)].into();
+        touch_state.num_touches = 2;
+        let result = first_finger::lost_fingers_end(&mut window, id, landing);
+        window.service_frame(result);
+        let state = &window.common.current_window_state().touch_state;
+        let ids: Vec<u64> = state.touch_points.as_ref().iter().map(|p| p.id).collect();
+        assert_eq!(ids, left, "{landing:?} {id}");
+        assert_eq!(state.num_touches, left.len());
+    }
+}
+
+/// The window loses the focus while a button is held. What the pointer did is over, and the finger that lands next is alone.
+///
+/// Mutation: only the buttons are cleared: the session of the mouse stays open, and one finger zooms.
+#[test]
+fn a_held_button_and_its_gesture_end_with_the_focus() {
+    let (_, mut window) = settled_window();
+    window.snapshot_window_state_baseline("headless.test.press");
+    window.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(LogicalPosition {
+        x: CARD.0,
+        y: CARD.1,
+    });
+    window.common.mouse_state_mut().left_down = true;
+    record_headless_input(&mut window, true, false);
+    tell_the_page(&mut window);
+    let session_is_open = |window: &HeadlessWindow| {
+        let lw = window.common.layout_window.as_ref().expect("layout window");
+        lw.gesture_drag_manager
+            .get_current_session()
+            .is_some_and(|session| !session.ended)
+    };
+    assert!(session_is_open(&window));
+
+    window.snapshot_window_state_baseline("headless.test.focus_lost");
+    first_finger::buttons_go_with_the_focus(&mut window.common);
+    tell_the_page(&mut window);
+    assert!(!session_is_open(&window));
+    nothing_is_held(&window);
+}
+
+fn nothing_is_held(window: &HeadlessWindow) {
+    assert!(!window
+        .common
+        .current_window_state()
+        .mouse_state
+        .mouse_down());
+}
+
+/// A move of the mouse that names fewer held buttons than the window knows tells of a lost release. One that names more does not:
+/// the button went down in another window.
+#[test]
+fn a_move_tells_that_a_button_was_lost() {
+    use azul_core::events::MouseButtonState;
+    let held = |left_down, right_down, middle_down| MouseButtonState {
+        left_down,
+        right_down,
+        middle_down,
+    };
+    let none = held(false, false, false);
+    let left = held(true, false, false);
+    assert!(first_finger::a_button_was_lost(left, none));
+    assert!(first_finger::a_button_was_lost(
+        left,
+        held(false, true, true)
+    ));
+    assert!(first_finger::a_button_was_lost(
+        held(false, true, false),
+        none
+    ));
+    assert!(first_finger::a_button_was_lost(
+        held(false, false, true),
+        none
+    ));
+    assert!(!first_finger::a_button_was_lost(left, left));
+    assert!(!first_finger::a_button_was_lost(none, left));
+}
+
 /// The button never comes up: a dialog, another window that takes the mouse, or a touch that the system calls off. The drag ends
 /// all the same, once, whether the finger or the button is lost first, and also when the release comes after all. Nothing is
 /// dropped or clicked, and the next tap is a click.

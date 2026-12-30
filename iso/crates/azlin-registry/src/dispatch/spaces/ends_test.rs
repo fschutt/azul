@@ -75,8 +75,8 @@ fn writes(bed: &mut Bed, n: u8, log: LogName, number: u64) {
                 },
                 team_log: bed.team_place(),
             },
+            key_epoch: list.key_epoch().expect("a first key"),
         }),
-        key_epoch: list.key_epoch().expect("a first key"),
         before: BeforeRecord::First,
         what: What::Message {
             sealed: vec![n; 40],

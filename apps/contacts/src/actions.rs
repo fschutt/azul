@@ -148,10 +148,11 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
         Action::CopyVcard => {
             if let Some(i) = s.at_hand() {
                 ui::copy_to_clipboard(info, &s.book[i].to_vcf(s.export_version));
-                s.notice = t_args(
+                let says = t_args(
                     "azcontacts-copied-vcard",
                     &[("name", Arg::from(ui::shown_name(&s.book[i]))), ("version", Arg::from(s.export_version.label()))],
                 );
+                s.copying.asked(says);
             }
         }
         Action::ExportContact => {

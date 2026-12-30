@@ -6,6 +6,8 @@
 
 use azul_css::env::EnvSource;
 
+use crate::dev_switches::{Build, DEV};
+
 /// `AZ_BACKEND`: the windowing or render backend, as typed.
 const BACKEND: &str = "AZ_BACKEND";
 /// `AZUL_HEADLESS`: `1` is another way to write `AZ_BACKEND=headless` ([`WithAliases`]).
@@ -14,6 +16,8 @@ const HEADLESS_ALIAS: &str = "AZUL_HEADLESS";
 const WINDOW: &str = "AZ_WINDOW";
 /// `AZ_E2E`: the script (a file or a directory) of an end-to-end run.
 const E2E: &str = "AZ_E2E";
+/// `CI`: every build server sets it (GitHub, GitLab and others). Nobody sits at such a machine ([`ShellSettings::unattended`]).
+const CI: &str = "CI";
 /// `AZ_LOG_STDERR`: `0`, `off`, `false`, `no` or `none` switch the stderr copy of the log off.
 const LOG_STDERR: &str = "AZ_LOG_STDERR";
 /// `AZ_LOG_FILE`: the file the log is written to.
@@ -42,10 +46,6 @@ const VALIDATE: &str = "AZ_VALIDATE";
 const NATIVE_BACKBUFFER: &str = "AZ_NATIVE_BACKBUFFER";
 /// `AZ_DUMP_PRESENT`: report whether the Android present is partial or full.
 const DUMP_PRESENT: &str = "AZ_DUMP_PRESENT";
-/// `AZ_PRESENT`: the variable `adb shell setprop debug.az.present 1` is on Android (the property
-/// is older than the variable's name): set to anything that is not empty, `0` or `false`, it asks
-/// for [`DUMP_PRESENT`] too.
-const PRESENT: &str = "AZ_PRESENT";
 /// `AZ_PACE_TRACE`: the frame-pacing timeline of the macOS shell.
 const PACE_TRACE: &str = "AZ_PACE_TRACE";
 /// `AZ_CPU_PRESENT`: how the macOS CPU view presents (`bitmap`, `twice`, `layer`).
@@ -122,21 +122,11 @@ struct GatedKnob {
     how: &'static str,
 }
 
-/// Whether a script or the debug server can drive this build: the libraries of developers and tests, not the one that ships. Such a
-/// build can also write a picture of a window into a file that a variable names.
-const SCRIPTING: bool = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
-
-/// The picture file of a headless run (`AZ_HEADLESS_SNAPSHOT_PATH`), for a build that a script can drive (`scripting`) or not. The
-/// library that ships takes none: a variable in a shell profile would write what the window shows, a mail for example, to that file.
-fn headless_snapshot_path(scripting: bool, env: &dyn EnvSource) -> Option<String> {
-    if !scripting {
-        return None;
-    }
-    env.var(HEADLESS_SNAPSHOT_PATH)
-}
+/// Whether a script or the debug server can drive this build: the libraries of developers and tests, not the one that ships.
+const SCRIPTING: bool = matches!(Build::THIS, Build::Scripted);
 
 /// Feature-gated knobs checked via `cfg!` (not `#[cfg]`) so every entry stays evaluated across builds.
-fn gated_knobs() -> [GatedKnob; 7] {
+fn gated_knobs() -> [GatedKnob; 5] {
     [
         GatedKnob {
             name: E2E,
@@ -159,24 +149,9 @@ fn gated_knobs() -> [GatedKnob; 7] {
             feature: "e2e-test",
             how: "cargo build -p azul-dll --features build-dll,e2e-test",
         },
-        // First-frame PNG snapshot (headless/mod.rs). `debug-server` and `e2e-scripting` bring the
-        // software renderer that paints it.
+        // The switches of developers (`crate::dev_switches`), pictures of a window in a folder among them.
         GatedKnob {
-            name: HEADLESS_SNAPSHOT_PATH,
-            compiled: SCRIPTING,
-            feature: "debug-server",
-            how: "cargo build -p azul-dll --features build-dll,debug-server",
-        },
-        // Per-frame PNGs and display lists out of CpuBackend::render_frame
-        // (`azul_layout::settings::render::CAN_DUMP`): the same two features.
-        GatedKnob {
-            name: "AZ_DUMP_FRAME_DIR",
-            compiled: SCRIPTING,
-            feature: "debug-server",
-            how: "cargo build -p azul-dll --features build-dll,debug-server",
-        },
-        GatedKnob {
-            name: "AZ_DUMP_DL_DIR",
+            name: DEV,
             compiled: SCRIPTING,
             feature: "debug-server",
             how: "cargo build -p azul-dll --features build-dll,debug-server",
@@ -236,6 +211,8 @@ pub struct ShellSettings {
     pub e2e_script: Option<String>,
     /// True when `AZ_E2E` is set; suppresses interactive dialogs such as the fatal-panic modal.
     pub e2e_run: bool,
+    /// `CI` is set and neither empty, `0` nor `false`: the app runs on a build server.
+    pub build_server: bool,
     /// `AZ_E2E_TEST`: the scenario file of a scripted resize / tick test run; `None` when it is
     /// unset, empty or not UTF-8.
     pub e2e_scenario: Option<String>,
@@ -245,7 +222,7 @@ pub struct ShellSettings {
     /// after the first rendered frame.
     pub exit_after_first_frame: bool,
     /// `AZ_HEADLESS_SNAPSHOT_PATH`: the PNG the first rendered frame of a headless run is written
-    /// to; `None` when it is unset or not UTF-8, and in a build without [`SCRIPTING`].
+    /// to; `None` when it is unset or not UTF-8.
     pub headless_snapshot_path: Option<String>,
     /// `NO_COLOR` is set: disable ANSI colors in the built-in stderr logger.
     pub no_color: bool,
@@ -271,9 +248,7 @@ pub struct ShellSettings {
     pub validate: bool,
     /// The CPU present goes through the native back buffer. On unless `AZ_NATIVE_BACKBUFFER=0`.
     pub native_backbuffer: bool,
-    /// `AZ_DUMP_PRESENT` is set (to anything), or `AZ_PRESENT` (the Android property
-    /// `debug.az.present`) is neither empty, `0` nor `false`: the Android shell reports whether a
-    /// present is partial or full.
+    /// `AZ_DUMP_PRESENT` is set (to anything): the Android shell reports whether a present is partial or full.
     pub dump_present: bool,
     /// `AZ_PACE_TRACE` is set (to anything): the macOS shell prints the timeline of its
     /// frame-pacing pipeline (display-link fire, dirty-marking, `drawRect:`, redraw requests).
@@ -346,10 +321,11 @@ impl ShellSettings {
             window: env.var(WINDOW),
             e2e_script: not_empty(E2E),
             e2e_run: env.is_set(E2E),
+            build_server: not_empty(CI).is_some_and(|v| v != "0" && v != "false"),
             e2e_scenario: not_empty(E2E_TEST),
             e2e_runtime: not_empty(E2E_RUNTIME),
             exit_after_first_frame: env.var(EXIT_AFTER_FIRST_FRAME).is_some(),
-            headless_snapshot_path: headless_snapshot_path(SCRIPTING, env),
+            headless_snapshot_path: env.var(HEADLESS_SNAPSHOT_PATH),
             no_color: env.is_set(NO_COLOR),
             rust_log: azul_core::rust_log::RustLog::from_lookup(env),
             log_stderr_off: env.var(LOG_STDERR).is_some_and(|v| {
@@ -367,10 +343,7 @@ impl ShellSettings {
                 .is_some_and(|v| !v.is_empty() && v != "0"),
             validate: validation_from_value(env.var(VALIDATE).as_deref()),
             native_backbuffer: !env.var(NATIVE_BACKBUFFER).is_some_and(|v| v == "0"),
-            dump_present: env.is_set(DUMP_PRESENT)
-                || env
-                    .var(PRESENT)
-                    .is_some_and(|v| !v.is_empty() && v != "0" && v != "false"),
+            dump_present: env.is_set(DUMP_PRESENT),
             pace_trace: env.is_set(PACE_TRACE),
             cpu_present: env.var(CPU_PRESENT),
             keep_caches_minimized: env.var_os(KEEP_CACHES_MINIMIZED).is_some_and(|v| v != "0"),
@@ -399,10 +372,17 @@ impl ShellSettings {
         cfg!(debug_assertions) || self.validate
     }
 
-    /// True when running unattended (`AZ_E2E` or `AZ_BACKEND=headless`), preventing blocking dialogs such as fatal-panic modals.
+    /// True when nobody is there to close a dialog: a scripted run (`AZ_E2E`), a build server (`CI`), no window at all
+    /// (`AZ_BACKEND=headless`) or an app that a browser shows (`AZ_BACKEND=web://..`). The message box of a panic or of a failed
+    /// start would hold the job until its time is over.
     #[must_use]
     pub fn unattended(&self) -> bool {
         self.e2e_run
+            || self.build_server
+            || self
+                .backend
+                .as_deref()
+                .is_some_and(|backend| backend.trim_start().starts_with("web://"))
             || crate::desktop::shell2::common::compositor::AzBackend::headless_selected_by(
                 self.backend.as_deref(),
             )

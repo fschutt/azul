@@ -181,10 +181,6 @@ impl AutofixMessages {
         self.messages.push(message);
     }
 
-    pub fn get_messages(&self) -> &[AutofixMessage] {
-        &self.messages
-    }
-
     pub fn count_by_level(&self) -> (usize, usize, usize) {
         let mut info = 0;
         let mut warnings = 0;

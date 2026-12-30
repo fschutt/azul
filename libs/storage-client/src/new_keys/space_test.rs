@@ -1,6 +1,6 @@
 //! A stolen laptop, and the keys of the space "Plans" afterwards. Every entry here is a real one, signed with real keys.
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 use azlin_chain::{LogRecordEnd, Restores, Signed, SignedEnds};
 use azlin_keys::strong::{recovery::WayForm, KeyBundle, StrongKeys};
@@ -10,7 +10,9 @@ use azlin_seams::{
     sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, EntropyError, Epoch, Hash48, KeyId, SpaceId, Stamp,
 };
 use azlin_space_log::UpTo;
-use azlin_spaces::{DueReason, EntryText, HistoryMode, SpaceKind, SpaceOp};
+use azlin_spaces::{
+    DueReason, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
+};
 use azlin_teamlog::{TrustedKeys, Wipe};
 use azlin_wire::{
     body::Body,
@@ -25,7 +27,7 @@ use super::{
     signed, wait_first, Files, JustRead, NextSpaceKey, NoNewKey, Outcome, ReadSoFar, Why, WAIT_MOST,
 };
 use crate::{
-    enroll::{DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, TakeOut, Whom, WithKey},
+    enroll::{DeviceNote, NewAccount, NewDevice, NewPerson, OwnDevice, SeenCode, TakeOut, Whom, WithKey},
     signed_in::{MemberList, NewSpace, NoSpaceKey, OpensWith, SpaceKeys, TeamLog},
     SpaceEnds,
 };
@@ -416,6 +418,89 @@ fn a_guest_makes_no_key_for_the_space_of_another_company() {
     let list = MemberList::of_another(PLANS, other_company, Hash48::from_bytes([1; 48]));
     let read = JustRead::of(&log, &list, Arc::new(Restores::new()), anna.phone(), at(210));
     assert_eq!(read.map(|_| ()), Err(NoNewKey::NotIn));
+}
+
+/// "Plans" shows older files to newcomers or not, and Bob, who was never in it, is its new manager. He has got no key.
+fn with_bob_as_manager(history: HistoryMode) -> (Anna, NewPerson) {
+    let mut anna = Anna::with_plans_in(AccountKind::Family);
+    let bob = anna.lets_bob_in(at(110));
+    anna.orders_for_plans(SpaceOp::History { mode: history }, at(120));
+    let named = SpaceOp::Grant {
+        to: GrantTo::Member(bob.invitation().member),
+        role: GrantRole::Manager,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    };
+    anna.orders_for_plans(named, at(130));
+    (anna, bob)
+}
+
+fn opens_as(bob: &NewPerson, anna: &Anna, now: Stamp) -> SpaceKeys {
+    let person = OpensWith::new(bob.invitation().member, [bob.person()]).unwrap();
+    SpaceKeys::open(anna.list(now).state(), &person, &anna.wraps, now).unwrap()
+}
+
+/// What is older is not for Bob, and he is the one who has to make the next key.
+#[test]
+fn a_new_manager_makes_the_next_key_where_newcomers_see_nothing_older() {
+    let (mut anna, bob) = with_bob_as_manager(HistoryMode::Forward);
+    let keys = opens_as(&bob, &anna, at(140));
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    assert_eq!(keys.newest().err(), Some(not_given));
+    let next = anna.reads(bob.first_device(), at(140), |lists| {
+        let due = lists.space_key_due().unwrap();
+        let why = Why::Due(due.first().unwrap().reason);
+        NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(50))
+    });
+    let next = next.unwrap().unwrap();
+    assert_eq!(next.key().epoch, second());
+    assert_eq!(next.key().dedup_epoch(), second(), "all of it is new");
+    let sealed = next.change().keys.as_slice().iter();
+    let sealed: BTreeSet<_> = sealed.map(|wrap| (wrap.kind, wrap.recipient)).collect();
+    let whom = [&anna.person[0], bob.person()].map(|person| (WrapKind::SpaceKey, key_of(person)));
+    assert_eq!(sealed, BTreeSet::from(whom), "one for each, and no link");
+
+    anna.servers_take(&next, at(141));
+    assert_eq!(next.outcome(&anna.list(at(142))), Outcome::Counts);
+    let his = opens_as(&bob, &anna, at(142));
+    assert_eq!(his.newest().unwrap().key_id(), next.key().key_id());
+    assert!(matches!(his.numbered(Epoch::FIRST), Read::NotThere));
+    // Anna was there before, so she reads on in both.
+    let hers = anna.opens_all(at(142));
+    assert_eq!(hers.newest().unwrap().key_id(), next.key().key_id());
+    assert!(matches!(hers.numbered(Epoch::FIRST), Read::Known(_)));
+    let due = anna.reads(anna.phone(), at(142), |lists| lists.space_key_due());
+    assert_eq!(due.unwrap(), Ok(Vec::new()));
+}
+
+/// Without key 1 no link can be made to it, and whoever comes later would find the older files closed. So Bob waits until
+/// somebody has sealed key 1 to him.
+#[test]
+fn a_new_manager_makes_no_key_that_would_close_the_older_files() {
+    let (anna, bob) = with_bob_as_manager(HistoryMode::Full);
+    let keys = opens_as(&bob, &anna, at(140));
+    let made = anna.reads(bob.first_device(), at(140), |lists| {
+        NextSpaceKey::make(lists, &keys, Why::Wanted, &NO_FILES, &mut drawn(50))
+    });
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    assert_eq!(made.unwrap().err(), Some(NoNewKey::NotMine(not_given)));
+}
+
+/// Newcomers see nothing older in "Plans", but Anna is no newcomer: key 1 is for her, and it has not come. If she made key 2 now,
+/// nobody would seal key 1 to her any more.
+#[test]
+fn whoever_waits_for_the_newest_key_does_not_make_the_next_one_over_it() {
+    let (mut anna, _bob) = with_bob_as_manager(HistoryMode::Forward);
+    anna.wraps.clear();
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    let made = anna.next_key(Why::Wanted, at(140));
+    assert_eq!(made.err(), Some(NoNewKey::NotMine(not_given)));
 }
 
 /// When somebody is out, a new name for each piece would mean that every file is uploaded again.

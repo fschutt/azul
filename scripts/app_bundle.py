@@ -141,7 +141,14 @@ def macos_app(meta, program, out, libs=(), version="", build="1", deployment_tar
     if sign and not codesign:
         raise app_meta.MetaError("codesign is not here: a macOS app is packed on a Mac")
     app = pathlib.Path(out) / f"{meta.name()}.app"
-    if app.exists():
+    if app.is_symlink() or app.exists():
+        # `out` can be a folder where a person keeps apps: only a bundle of this app goes
+        try:
+            was = plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier")
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            was = None
+        if app.is_symlink() or was != meta.id:
+            raise app_meta.MetaError(f"{app} is there already and is not {meta.id}. Choose another folder")
         shutil.rmtree(app)
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)

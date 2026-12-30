@@ -10,6 +10,7 @@ const ID: &str = "letter";
 
 /// A program with one document.
 struct Pad {
+    kit: RefAny,
     others: WithOthers,
     doc: RichTextDoc,
     file: File,
@@ -17,12 +18,16 @@ struct Pad {
 
 impl Pad {
     fn new(window: &str, file: File) -> Pad {
-        Pad { others: WithOthers::default(), doc: doc_of(window), file }
+        Pad { kit: RefAny::new(()), others: WithOthers::default(), doc: doc_of(window), file }
     }
 }
 
 impl Program for Pad {
     const NAME: &'static str = "Pad";
+
+    fn kit(&self) -> &RefAny {
+        &self.kit
+    }
 
     fn with_others(&self) -> &WithOthers {
         &self.others
@@ -104,4 +109,34 @@ fn the_file_of_a_document_that_was_opened_says_what_it_was_made_from() {
     pad.file.mark = None;
     mark_file(&mut pad, ID, &mut a, later + MARK_AGAIN_MS);
     assert_eq!(pad.file.mark, None);
+}
+
+/// The list of releases named the level 2 while a document was open, and a second one opens after that. Both ask for an update from then on, when a manager
+/// raises them to it.
+#[test]
+fn every_open_document_hears_the_level_of_the_list() {
+    let (w, another) = (World::new(), World::new());
+    let mut pad = Pad::new("one", file("one", None));
+    let levels = |pad: &Pad| pad.others.live.iter().map(|(_, live)| live.live.together.released_level()).collect::<Vec<_>>();
+    pad.others.live.push((ID.to_string(), w.begun("a", "one").0));
+    pad.others.tell_level();
+    assert_eq!(levels(&pad), [0], "no list named one");
+    pad.others.level = 2;
+    pad.others.tell_level();
+    pad.others.live.push(("second".to_string(), another.begun("b", "one").0));
+    assert_eq!(levels(&pad), [2, 0]);
+    pad.others.tell_level();
+    assert_eq!(levels(&pad), [2, 2]);
+    // The person follows another channel now, whose list names none: what was said stays said.
+    pad.others.level = 0;
+    pad.others.tell_level();
+    assert_eq!(levels(&pad), [2, 2]);
+}
+
+#[test]
+fn the_level_is_read_at_once_and_then_every_minute() {
+    let mut others = WithOthers::default();
+    assert!(others.is_level_due(5_000));
+    assert!(!others.is_level_due(5_080) && !others.is_level_due(64_999));
+    assert!(others.is_level_due(65_000) && !others.is_level_due(65_080));
 }

@@ -61,7 +61,7 @@ def body(args, logs, out):
     binary = e2e.find_binary("AzReview", args.bin, "AZREVIEW_BIN")
     data_dir = os.path.join(logs, "data")
     os.makedirs(data_dir, exist_ok=True)
-    env = {"AZREVIEW_PROFILE": "1", "AZ_DEBUG_DAMAGE": "1"}
+    env = {"AZREVIEW_PROFILE": "1", "AZ_DEV": "debug-damage"}
     spawn = time.perf_counter()
     app = e2e.App("symbols-perf", binary,
                   [args.folder, "--data-dir", data_dir, "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en",

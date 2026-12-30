@@ -79,7 +79,7 @@ fn an_order_that_waited_counts_when_its_time_has_come() {
         kind: WrapKind::SpaceKey,
         recipient: bed.key_of(&person(CAROL)).expect("her key"),
     };
-    let who = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let who = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     assert_eq!(who, Ok((vec![hers], Rest::End)));
 
     // It ended once. The next round has nothing to do, and a server without a memory reads the same list.
@@ -252,4 +252,46 @@ fn a_stop_after_a_head_without_agreed_time_counts() {
     let stop = bed.reg.log_end(&account(), &log).expect("a registry");
     assert_eq!(stop.expect("the entry").time, last);
     assert_eq!(head(&bed), at(bed.now), "nothing waits any more");
+}
+
+/// Carol becomes a manager at noon, and Dave ten seconds later. The rows contradicted each other, so the mark names a time an hour later, and the servers
+/// do not agree on the time since eleven. A head of half past twelve would let every device count Carol as a manager, and the servers do not.
+/// Then they agreed on a time between the two, and the regular work has not come yet. Now the end of Dave's wait is the next one.
+#[test]
+fn a_head_ends_before_a_wait_that_the_mark_does_not_name() {
+    let mut bed = carol_waits();
+    bed.does(ALICE, grant(person(DAVE), GrantRole::Manager), Vec::new());
+    let mut ends: Vec<u64> = bed
+        .list()
+        .waiting()
+        .map(|w| w.counts_from.as_secs())
+        .collect();
+    ends.sort_unstable();
+    let [carol, dave] = ends[..] else {
+        panic!("two orders that wait: {ends:?}");
+    };
+    let mark = bed.reg.log_mark(&account(), &LogOf::Space(SPACE));
+    let mark = LogMark {
+        due: Some(at(carol + 3_600)),
+        ..mark.expect("a registry that answers").expect("a list")
+    };
+    bed.commits(&[Change::PutLogMark(mark)]);
+    let head = |bed: &Bed| {
+        let checks = checks(bed.teams, &NoMemory);
+        let head = space_head_of(&bed.reg, &checks, &account(), &SPACE, at(bed.now));
+        head.expect("a registry that answers")
+            .expect("a space")
+            .signed
+    };
+    bed.sure = Sure::NotAgreed;
+    bed.now = carol + 1_800;
+    bed.reg.agree_until(at(carol - 3_600));
+    assert_eq!(head(&bed), at(carol - 1));
+    bed.reg.agree_until(at(carol));
+    assert_eq!(head(&bed), at(dave - 1));
+    // An entry gets the same time, so no device sees one that is older than a head without it.
+    bed.lets_in(person(BOB), GrantRole::Viewer);
+    let log = LogOf::Space(SPACE);
+    let newest = bed.reg.log_end(&account(), &log).expect("a registry");
+    assert_eq!(newest.expect("the entry").time, at(dave - 1));
 }

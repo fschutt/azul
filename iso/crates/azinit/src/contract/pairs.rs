@@ -290,8 +290,7 @@ fn node_toml_text(extra: &str) -> String {
 }
 
 /// The interface `config-dir`: the REAL producer in s3d (`persist` with `Persist::Init`, which
-/// admin-token rotation, `POST /admin/master-keys`, `/admin/vswitch`, `/admin/firewall` and the
-/// control token's renewal go through) against the REAL consumer in init (`answer_in`, the function
+/// admin-token rotation, `POST /admin/master-keys` and the control token's renewal go through) against the REAL consumer in init (`answer_in`, the function
 /// `answer_node_toml_changes` calls: the sweep of the directory, the refusal for a node.toml that
 /// is not the ESP's, `answer_requests`, which rewrites the node.toml of the ESP and the one in
 /// `/run/azlin`, the rights of init's copy and the site's release - the files, the copy and the
@@ -309,10 +308,8 @@ fn node_toml_text(extra: &str) -> String {
 #[tokio::test(start_paused = true)]
 async fn config_dir_pair() {
     use crate::init::config::{answer_in, changes_pending_in, refusal, ChangeSite, Source};
-    use crate::s3d::admin::{
-        persist, AdminError, ConfigRequest, Files, FirewallChange, Persist, VswitchChange,
-    };
-    use azlin_proto::node_toml::{NodeToml, Vswitch};
+    use crate::s3d::admin::{persist, AdminError, ConfigRequest, Files, Persist};
+    use azlin_proto::node_toml::NodeToml;
     use std::path::PathBuf;
 
     /// The machine under init's answering: the files it writes are the test's own, and what it
@@ -413,23 +410,12 @@ async fn config_dir_pair() {
     };
 
     // 1. every key s3d changes at runtime, in one request: both node.toml files hold it
-    let vswitch = Vswitch {
-        vlan_id: 4000,
-        address: "10.42.0.13/24".into(),
-        mtu: 1400,
-        iface: None,
-    };
     let all = ConfigRequest {
         id: "r1".into(),
         admin_token_sha256: Some("AB".repeat(32)),
         admin_token_set_at: Some(1_790_000_000),
         master_keys: Some(vec!["g0:AAAA".into(), "g1:BBBB".into()]),
         control_token: Some("t2".into()),
-        vswitch: Some(VswitchChange::Set(vswitch.clone())),
-        firewall: Some(FirewallChange {
-            enabled: true,
-            admin_from: Some(vec!["198.51.100.0/24".into()]),
-        }),
     };
     let (asked, answered) = tokio::join!(
         persist(&ask, &all),
@@ -446,9 +432,6 @@ async fn config_dir_pair() {
         assert_eq!(n.admin_token_set_at, Some(1_790_000_000));
         assert_eq!(n.master_keys, ["g0:AAAA", "g1:BBBB"]);
         assert_eq!(n.control_token.expose(), "t2");
-        assert_eq!(n.vswitch, Some(vswitch.clone()));
-        assert!(n.firewall.enabled);
-        assert_eq!(n.firewall.admin_from, ["198.51.100.0/24"]);
         assert_eq!(n.node_id, 7, "the rest of node.toml stays");
     }
     assert_eq!(
@@ -457,30 +440,27 @@ async fn config_dir_pair() {
         "the request, which holds the control token, and the answer are gone"
     );
 
-    // 2. the section removed, the firewall switched off with its list kept
-    let remove = ConfigRequest {
-        id: "r2".into(),
-        vswitch: Some(VswitchChange::Remove),
-        firewall: Some(FirewallChange {
-            enabled: false,
-            admin_from: None,
-        }),
-        ..Default::default()
-    };
-    let (asked, _) = tokio::join!(
-        persist(&ask, &remove),
-        round("r2", Some(Source::Esp), targets.clone())
-    );
-    assert_eq!(asked, Ok(()));
-    for n in read_all(&targets) {
-        assert_eq!(n.vswitch, None);
-        assert!(!n.firewall.enabled);
+    // 2. somebody took s3d over and asks init for a server without its firewall. init has no such request, and does not carry out the rest of it
+    //    either
+    for wish in [
+        serde_json::json!({ "firewall": { "enabled": false } }),
+        serde_json::json!({ "vswitch": "remove" }),
+    ] {
+        let before = texts(&targets);
+        let mut request = serde_json::json!({ "id": "r2", "admin_token_set_at": 4 });
+        request
+            .as_object_mut()
+            .expect("an object")
+            .extend(wish.as_object().expect("an object").clone());
+        std::fs::write(requests.join("r2.json"), request.to_string()).expect("a request");
         assert_eq!(
-            n.firewall.admin_from,
-            ["198.51.100.0/24"],
-            "None keeps the list"
+            round("r2", Some(Source::Esp), targets.clone()).await,
+            1,
+            "it is answered"
         );
-        assert_eq!(n.admin_token_sha256, Some("ab".repeat(32)));
+        assert_eq!(texts(&targets), before, "{wish}: nothing was written");
+        assert_eq!(entries(&requests), ["r2.failed"], "{wish}");
+        std::fs::remove_file(requests.join("r2.failed")).expect("the answer goes");
     }
 
     // 3. a node.toml that did not come from the ESP is not changed: init says why, in words the
@@ -800,8 +780,9 @@ fn firewall_peers_pair() {
 /// `/run/azlin/node.toml`; the answer to a change s3d asked for; `Supervisor::given_now`, what a child
 /// gets on its standard input at each start) against the REAL consumer in the children
 /// (`read_settings`, what `init::locks::begin` reads there). init's copy is its own read-only file
-/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper, and but the
-/// control token when a program beside it asks the control database; that program gets the token; the log
+/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper, but the
+/// control token when a program beside it asks the control database, and but the seed, instead of which it
+/// has the two keys that are its own; the program beside it gets the token; the log
 /// shipper gets its node id, its database and the roots, and never the seed; a node.toml that does not
 /// parse starts no s3d, and the log shipper still gets its token out of it (that is when the logs
 /// matter); and a control token s3d renewed is the one both get afterwards. Mutation checks, written
@@ -818,6 +799,7 @@ fn node_toml_pair() {
     use crate::init::supervisor::{Beside, Supervisor};
     use crate::s3d::admin::{answer_requests, ConfigRequest, Files};
     use crate::s3d::node_rows::RowsSettings;
+    use azlin_proto::keys::HasStoreKeys;
     use azlin_proto::node_toml::{LogsToml, Net, NodeToml};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -878,6 +860,10 @@ fn node_toml_pair() {
     let s3d = s3d_gets().expect("s3d is started");
     let mut its_own = n.clone();
     its_own.control_token = of_s3d("eyJ.the.token").into();
+    assert_ne!(s3d.node.seed.0, n.seed.0, "the store has the seed");
+    its_own.seed = s3d.node.seed.clone();
+    let of_the_seed = n.seed.store_keys().sign_pubkey();
+    assert_eq!(s3d.keys.sign_pubkey(), of_the_seed);
     assert_eq!(
         s3d.node.to_toml(),
         its_own.to_toml(),

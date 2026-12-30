@@ -11,7 +11,7 @@
 
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
@@ -94,7 +94,8 @@ pub struct ServerConfig {
     /// The time one read or write may take: 5 seconds.
     pub io_timeout: Duration,
     /// The header in which a proxy in front puts the address of the client (`Fly-Client-IP`);
-    /// `None`: the peer address is the client.
+    /// `None`: the peer address is the client. A value that is no address, or a header that is there twice, counts for the peer: a proxy
+    /// that only adds to the header of the client would else let the client choose the name it is counted by.
     pub client_header: Option<String>,
 }
 
@@ -217,14 +218,21 @@ pub fn read_request(reader: &mut impl Read, config: &ServerConfig, peer: &str, d
         }
     }
 
-    let client = config
-        .client_header
-        .as_deref()
-        .and_then(|name| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)))
-        .map(|(_, v)| v.chars().filter(|c| c.is_ascii_graphic()).take(64).collect::<String>())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| peer.to_string());
+    let client = config.client_header.as_deref().and_then(|name| client_in(&headers, name)).unwrap_or_else(|| peer.to_string());
     Ok(Request { method: method.to_string(), path: path.to_string(), query: query.to_string(), headers, body, client })
+}
+
+/// The client that the header `name` gives: an IPv4 address as it is, an IPv6 address by its /64, which one connection at home has whole.
+fn client_in(headers: &[(String, String)], name: &str) -> Option<String> {
+    let mut values = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim());
+    let (Some(value), None) = (values.next(), values.next()) else { return None };
+    match value.parse::<IpAddr>().ok()?.to_canonical() {
+        IpAddr::V4(ip) => Some(ip.to_string()),
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            Some(format!("{}/64", Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0)))
+        }
+    }
 }
 
 fn reason(status: u16) -> &'static str {

@@ -353,8 +353,7 @@ impl Workspace {
     fn domain_stands(&self, domain: &Domain) -> Stand {
         let has_addresses = self.has_addresses_at(&domain.name);
         let Some(server) = self.mail_server_for(domain) else {
-            let has_website = self.pages.list.iter().any(|page| self.page_zone(&page.address).as_deref() == Some(domain.name.as_str()));
-            return match (has_addresses, has_website) {
+            return match (has_addresses, !self.websites_at(&domain.name).is_empty()) {
                 (true, _) => Stand::Needs(Need::MailServer),
                 // the records of a website are the website's
                 (false, true) => Stand::Ready,

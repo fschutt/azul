@@ -3,13 +3,13 @@
 
 use azul::prelude::*;
 use azul_appkit::pieces;
-use azworkspace_core::{checks::Level, secret_stores::Zeroizing};
+use azworkspace_core::{checks::Level, secret_stores::Zeroizing, words::Words};
 
 use crate::{
     ws::{Field, Ws},
     ws_actions::{Act, Effect},
     ws_jobs::WsJob,
-    ws_look::{button, controls, dot, first_secret_field, idle_button, plain, primary},
+    ws_look::{self, button, controls, dot, first_secret_field, idle_button, plain, primary},
     ws_person::{PasswordField, SystemCheck},
 };
 
@@ -24,6 +24,11 @@ impl PasswordDraft {
 
     pub(crate) fn text(&self) -> &str {
         &self.0
+    }
+
+    /// The password for whoever checks it.
+    pub(crate) fn taken(self) -> Zeroizing<String> {
+        self.0
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -86,13 +91,23 @@ impl Ws {
 
 /// The field and its buttons. `cancel`: what "Cancel" does here.
 pub(crate) fn rows(ws: &Ws, app: &RefAny, field: PasswordField, cancel: Act) -> Vec<Dom> {
-    let password = "azworkspace-person-password";
-    let mut rows = vec![first_secret_field(app, Field::LocalPassword, ws.drafts.local_password.text(), password, "azworkspace-person-placeholder", "workspace-person-password", "gap: 3px; align-items: stretch;")];
+    let further = ws.services.secrets.system.as_ref().and_then(|system| system.further_question());
+    let (name, placeholder) = if further.is_some() { ("azworkspace-person-more", "azworkspace-person-more") } else { ("azworkspace-person-password", "azworkspace-person-placeholder") };
+    let mut rows = Vec::new();
+    if let Some(question) = further {
+        rows.push(plain(&ws_look::say(&Words::new("azworkspace-person-more-asked").arg("question", question))).with_id("workspace-person-more"));
+    }
+    rows.push(first_secret_field(app, Field::LocalPassword, ws.drafts.local_password.text(), name, placeholder, "workspace-person-password", "gap: 3px; align-items: stretch;"));
+    let wrong = |text: &str| pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&azul_appkit::l10n::t(text))]).with_id("workspace-person-wrong");
     let (label, id, confirm) = ("azworkspace-person-confirm", "workspace-person-confirm", Act::Person(PersonAct::Confirm));
     let confirm = match field {
-        PasswordField::Waits => primary(app, label, id, confirm),
+        PasswordField::Waits | PasswordField::WaitsForMore => primary(app, label, id, confirm),
         PasswordField::WasWrong => {
-            rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&azul_appkit::l10n::t("azworkspace-person-wrong"))]).with_id("workspace-person-wrong"));
+            rows.push(wrong("azworkspace-person-wrong"));
+            primary(app, label, id, confirm)
+        }
+        PasswordField::OneWasWrong => {
+            rows.push(wrong("azworkspace-person-one-wrong"));
             primary(app, label, id, confirm)
         }
         PasswordField::Checks => idle_button(app, label, id, confirm, "azworkspace-forget-checking"),

@@ -28,6 +28,9 @@ fi
 SCALA_LIB="${SCALA_LIB:-/opt/homebrew/Cellar/scala/3.8.3/libexec/maven2/org/scala-lang/scala-library/3.8.3/scala-library-3.8.3.jar}"
 SCALA3_LIB="${SCALA3_LIB:-/opt/homebrew/Cellar/scala/3.8.3/libexec/maven2/org/scala-lang/scala3-library_3/3.8.3/scala3-library_3-3.8.3.jar}"
 
+# the logs stay, so that a FAIL line can name one
+LOGS="$(mktemp -d)" || exit 2
+
 PASS_LIST=()
 FAIL_LIST=()
 SKIP_LIST=()
@@ -37,7 +40,7 @@ run_with_probe() {
     shift 2
     # Start the binary in the background; redirect output so we don't
     # see noise unless something fails.
-    local log_file="/tmp/test_e2e_${lang}.log"
+    local log_file="$LOGS/test_e2e_${lang}.log"
     rm -f "$log_file"
     ( "$@" ) > "$log_file" 2>&1 &
     local pid=$!
@@ -86,8 +89,8 @@ if command -v scalac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
     pushd "$ROOT/examples/scala" >/dev/null
     if [ ! -d "../java/target/classes" ]; then
         SKIP_LIST+=("scala: ../java/target/classes missing — run mvn package in examples/java first")
-    elif ! scalac -cp "../java/target/classes:$JNA_JAR" HelloWorld.scala -d HelloWorld.jar > /tmp/scala_compile.log 2>&1; then
-        echo "[scala] compile FAIL — see /tmp/scala_compile.log"
+    elif ! scalac -cp "../java/target/classes:$JNA_JAR" HelloWorld.scala -d HelloWorld.jar > "$LOGS/scala_compile.log" 2>&1; then
+        echo "[scala] compile FAIL — see $LOGS/scala_compile.log"
         FAIL_LIST+=("scala")
     else
         DYLD_LIBRARY_PATH=. AZ_DEBUG=18004 run_with_probe scala 18004 \
@@ -111,8 +114,8 @@ run_java() {
             SKIP_LIST+=("java: target/hello-world-1.0.0.jar missing and mvn not in PATH")
             popd >/dev/null; return
         fi
-        if ! mvn -q package > /tmp/java_compile.log 2>&1; then
-            echo "[java] mvn package FAIL — see /tmp/java_compile.log"
+        if ! mvn -q package > "$LOGS/java_compile.log" 2>&1; then
+            echo "[java] mvn package FAIL — see $LOGS/java_compile.log"
             FAIL_LIST+=("java")
             popd >/dev/null; return
         fi
@@ -138,8 +141,8 @@ run_kotlin() {
             popd >/dev/null; return
         fi
         if ! kotlinc -J-Xmx8g -cp "$JNA_JAR" Azul.kt HelloWorld.kt -include-runtime \
-                -d hello-world.jar > /tmp/kotlin_compile.log 2>&1; then
-            echo "[kotlin] kotlinc FAIL — see /tmp/kotlin_compile.log"
+                -d hello-world.jar > "$LOGS/kotlin_compile.log" 2>&1; then
+            echo "[kotlin] kotlinc FAIL — see $LOGS/kotlin_compile.log"
             FAIL_LIST+=("kotlin")
             popd >/dev/null; return
         fi

@@ -1013,6 +1013,8 @@ pub struct Advapi32Functions {
     pub CredWriteW: unsafe extern "system" fn(*mut CREDENTIALW, u32) -> BOOL,
     pub CredReadW: unsafe extern "system" fn(*const u16, u32, u32, *mut *mut CREDENTIALW) -> BOOL,
     pub CredDeleteW: unsafe extern "system" fn(*const u16, u32, u32) -> BOOL,
+    /// The filter, the flags, and where the count and the list go; the list is freed with `CredFree`.
+    pub CredEnumerateW: unsafe extern "system" fn(*const u16, u32, *mut u32, *mut *mut *mut CREDENTIALW) -> BOOL,
     pub CredFree: unsafe extern "system" fn(*mut core::ffi::c_void),
 }
 
@@ -1329,6 +1331,7 @@ impl Win32Libraries {
                 CredWriteW: dll.get_symbol("CredWriteW").ok()?,
                 CredReadW: dll.get_symbol("CredReadW").ok()?,
                 CredDeleteW: dll.get_symbol("CredDeleteW").ok()?,
+                CredEnumerateW: dll.get_symbol("CredEnumerateW").ok()?,
                 CredFree: dll.get_symbol("CredFree").ok()?,
             })
         });

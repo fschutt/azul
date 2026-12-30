@@ -116,7 +116,7 @@ fn the_levels_of_the_sections_follow_where_the_lines_belong() {
 fn the_tiles_name_the_sections_and_count_what_they_hold() {
     let ws = sample();
     let found = lines(&ws, 0);
-    let tiles = tiles(&ws, &found, 0, Some(0));
+    let tiles = tiles(&ws, &found, Some(0), Some(0));
     assert_eq!(tiles.len(), 6);
     let sections: Vec<Section> = tiles.iter().map(|tile| tile.section).collect();
     assert_eq!(sections, [Section::Domains, Section::Mail, Section::Pages, Section::People, Section::Servers, Section::Updates]);
@@ -125,13 +125,15 @@ fn the_tiles_name_the_sections_and_count_what_they_hold() {
     assert_eq!(tiles[1].words, "azworkspace-tile-mail-works");
     assert_eq!(tiles[5].words, "azworkspace-tile-updates-none");
     // "Up to date" is only said when somebody looked, and a server counts as well as an app
-    let updates = |ready: usize, servers: Option<usize>| {
+    let updates = |ready: Option<usize>, servers: Option<usize>| {
         let tile = super::tiles(&ws, &found, ready, servers).swap_remove(5);
         (tile.words, tile.count)
     };
-    assert_eq!(updates(0, None), ("azworkspace-fleet-not-looked", 0));
-    assert_eq!(updates(1, Some(2)), ("azworkspace-tile-updates", 3));
-    assert_eq!(updates(1, None), ("azworkspace-tile-updates", 1));
+    assert_eq!(updates(Some(0), None), ("azworkspace-fleet-not-looked", 0));
+    assert_eq!(updates(Some(1), Some(2)), ("azworkspace-tile-updates", 3));
+    assert_eq!(updates(Some(1), None), ("azworkspace-tile-updates", 1));
+    assert_eq!(updates(None, Some(0)), ("azworkspace-fleet-not-looked", 0));
+    assert_eq!(updates(None, Some(2)), ("azworkspace-tile-updates", 2));
     assert!(!tiles[4].empty() && !tiles[5].empty() && tiles[2].empty(), "no page yet is no page that is fine");
 }
 
@@ -139,7 +141,7 @@ fn the_tiles_name_the_sections_and_count_what_they_hold() {
 #[test]
 fn an_empty_workspace_has_no_tile_that_says_fine_but_the_updates() {
     let ws = Workspace::default();
-    let tiles = tiles(&ws, &lines(&ws, 0), 0, Some(0));
+    let tiles = tiles(&ws, &lines(&ws, 0), Some(0), Some(0));
     assert!(tiles.iter().all(|tile| tile.empty() || tile.section == Section::Updates), "{:?}", tiles.iter().map(|tile| (tile.words, tile.level)).collect::<Vec<_>>());
 }
 

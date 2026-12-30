@@ -4,6 +4,10 @@
 //! may come in through another program. Then no sign-in would be told, and that looks the same as a day on which nobody came. So the two are compared.
 //! Example: systemd has a session of `felix` from 203.0.113.5, its first process runs, and after a minute no process has said that `felix` is in. That is an
 //! alert of its own.
+//!
+//! A sign-in for one order, `ssh server true`, is over after a tenth of a second. No look sees its processes, and only the record tells it.
+//!
+//! Where `/proc` shows an account only its own processes, no process of ssh can be read. There the record of systemd tells the sign-in.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,6 +50,8 @@ pub enum Says {
     Elsewhere,
     /// The first process of the session has ended.
     Ended,
+    /// This account does not see the processes of others, so the record of systemd is all there is.
+    Hidden,
 }
 
 enum Known {
@@ -58,13 +64,22 @@ enum Known {
 #[derive(Default)]
 pub struct Sessions(BTreeMap<String, Known>);
 
-fn folder(root: &Path) -> PathBuf {
+/// The folder with the records. Systemd puts each new one there at once, so the kernel can say that somebody came.
+#[must_use]
+pub fn folder(root: &Path) -> PathBuf {
     root.join("run/systemd/sessions")
 }
 
 /// The number of a session. The other files beside them have a dot in their name.
 fn is_number(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The numbers of the sessions that are here.
+fn numbers(root: &Path) -> BTreeSet<String> {
+    // drop: a server without systemd has no such folder
+    let files = fs::read_dir(folder(root)).into_iter().flatten().flatten();
+    files.filter_map(|file| file.file_name().into_string().ok()).filter(|name| is_number(name)).take(MOST).collect()
 }
 
 /// The session with this number. Everybody can read it, and only root can write it.
@@ -94,25 +109,80 @@ pub fn is_ssh(by: &str) -> bool {
     by.starts_with("ssh")
 }
 
+/// A sign-in that no process has told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Late {
+    pub session: Session,
+    pub why: Why,
+}
+
+/// Why none did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// There was no process to ask: it had ended before a look, or this account does not see it. The record of systemd is as good as its words.
+    NoProcess,
+    /// The processes are there, and their words do not say it.
+    NotSaid,
+}
+
 impl Sessions {
-    /// One look. It gives the sessions from outside whose processes did not say who is in, each one once. `says`: what the processes say of the session with
-    /// this number and this first process.
-    pub fn look(&mut self, root: &Path, now_ms: u64, says: &dyn Fn(&str, u32) -> Says) -> Vec<Session> {
-        // drop: a server without systemd has no such folder
-        let files = fs::read_dir(folder(root)).into_iter().flatten().flatten();
-        let numbers: BTreeSet<String> = files.filter_map(|file| file.file_name().into_string().ok()).filter(|name| is_number(name)).take(MOST).collect();
-        self.0.retain(|number, _| numbers.contains(number));
+    /// The first look. Who is signed in already is no news.
+    pub fn begin(&mut self, root: &Path, now_ms: u64, says: &dyn Fn(&str, u32) -> Says) {
+        self.look(root, now_ms, says);
+        for (number, known) in &mut self.0 {
+            let is_through = match known {
+                Known::Through => true,
+                Known::Waits { session, .. } => match says(number, session.leader) {
+                    Says::Yes | Says::Ended | Says::Hidden => true,
+                    Says::NotYet | Says::Elsewhere => false,
+                },
+            };
+            if is_through {
+                *known = Known::Through;
+            }
+        }
+    }
+
+    /// Writes down the new sessions, and nothing else: the kernel said that there may be one. A sign-in for one short order is over before the next look, and
+    /// that one tells it.
+    pub fn hear(&mut self, root: &Path, now_ms: u64) {
+        for number in numbers(root) {
+            self.0.entry(number).or_insert_with_key(|number| Known::of(root, number, now_ms));
+        }
+    }
+
+    /// One look. It gives the sign-ins from outside that no process has told, each one once. `says`: what the processes say of the session with this number
+    /// and this first process.
+    pub fn look(&mut self, root: &Path, now_ms: u64, says: &dyn Fn(&str, u32) -> Says) -> Vec<Late> {
+        let numbers = numbers(root);
         let mut late = Vec::new();
+        let tell = |session: &Session, why: Why| Late { session: session.clone(), why };
+        self.0.retain(|number, known| {
+            let is_here = numbers.contains(number);
+            match known {
+                // it began and ended between two looks
+                Known::Waits { session, .. } if !is_here && is_ssh(&session.by) && says(number, session.leader) != Says::Yes => late.push(tell(session, Why::NoProcess)),
+                Known::Waits { .. } | Known::Through => {}
+            }
+            is_here
+        });
         for (number, known) in &mut self.0 {
             let is_through = match known {
                 Known::Through => true,
                 Known::Waits { session, since_ms } => {
                     let is_late = now_ms.saturating_sub(*since_ms) >= if is_ssh(&session.by) { WAIT_SSH_MS } else { WAIT_MS };
                     match says(number, session.leader) {
-                        Says::Yes | Says::Ended => true,
+                        Says::Yes => true,
+                        // systemd writes the record when ssh has let somebody in
+                        Says::Ended | Says::Hidden if is_ssh(&session.by) => {
+                            late.push(tell(session, Why::NoProcess));
+                            true
+                        }
+                        // what is over at once
+                        Says::Ended => true,
                         Says::Elsewhere => is_late,
-                        Says::NotYet => {
-                            late.extend(is_late.then(|| session.clone()));
+                        Says::NotYet | Says::Hidden => {
+                            late.extend(is_late.then(|| tell(session, Why::NotSaid)));
                             is_late
                         }
                     }
@@ -122,14 +192,23 @@ impl Sessions {
                 *known = Known::Through;
             }
         }
-        // the processes were read before the sessions, so the ones of a new session may be missing in this look
         for number in numbers {
-            self.0.entry(number).or_insert_with_key(|number| match read(root, number).filter(|session| session.is_from_outside) {
-                Some(session) => Known::Waits { session, since_ms: now_ms },
-                None => Known::Through,
+            self.0.entry(number).or_insert_with_key(|number| match Known::of(root, number, now_ms) {
+                // told in this look already. Otherwise the processes were read before the sessions, so the ones of a new session may be missing
+                Known::Waits { session, .. } if says(number, session.leader) == Says::Yes => Known::Through,
+                known @ (Known::Waits { .. } | Known::Through) => known,
             });
         }
         late
+    }
+}
+
+impl Known {
+    fn of(root: &Path, number: &str, now_ms: u64) -> Known {
+        match read(root, number).filter(|session| session.is_from_outside) {
+            Some(session) => Known::Waits { session, since_ms: now_ms },
+            None => Known::Through,
+        }
     }
 }
 

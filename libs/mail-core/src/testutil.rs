@@ -75,6 +75,39 @@ pub fn make_readable(file: &std::path::Path) {
     }
 }
 
+// ==== a mail that waits in the drive ====
+
+/// Turns the incoming mail of the encrypted drive `drive` on, as an app does it with the drive key in `keyring`, and puts `raw` into
+/// the drive's bucket as the mail server of the drive does: sealed, for the inbox, with the second `received` and the flags
+/// `keywords` (`$seen`).
+///
+/// # Panics
+///
+/// When a step fails.
+#[cfg(feature = "encryption")]
+pub fn leave_a_mail(
+    bucket: &dyn azul_storage::Drive,
+    keyring: &dyn azul_storage::keyring::KeyringStore,
+    drive: &str,
+    received: u64,
+    keywords: &[&str],
+    raw: &[u8],
+) {
+    use azlin_drop::{handover, plain, seal, DropMeta, Folder, Seeded};
+    use azul_storage::crypto::{device, hybrid_drop};
+    let drive_key = device::load_drive_key(keyring, drive).unwrap().unwrap();
+    // What an app asks before it turns incoming mail on: the key permit's `DropKey`.
+    let permit = device::drop_key_permit(bucket, keyring, drive, &drive_key).unwrap();
+    let record = hybrid_drop::enable(&permit, bucket, &drive_key, drive).unwrap();
+    let mut random = Seeded::new(raw);
+    let name = handover::new_name(&mut random).unwrap();
+    let keywords: Vec<String> = keywords.iter().map(|k| (*k).to_string()).collect();
+    let mail = plain::encode(&DropMeta::new(received, Folder::Inbox, &keywords), raw).unwrap();
+    let to = record.to_public().unwrap();
+    let sealed = seal::seal(&to, &hybrid_drop::context_of(&name), &mail, &mut random).unwrap();
+    bucket.put(&handover::object_key(&name).unwrap(), &sealed).unwrap();
+}
+
 // ==== a one-connection SMTP server on this computer, for the clients' tests ====
 
 /// What the test sink offers and answers. `Default`: the name and nothing else after EHLO,

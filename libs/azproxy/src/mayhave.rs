@@ -167,7 +167,8 @@ impl<'a> Peer<'a> {
     }
 
     /// What is live here, one line each: `HOST VERSION` for a site whose signed file is kept, `access HOST DIGEST` for its settings,
-    /// `deploys HOST DIGEST` for its deploy keys, `cert HOST DIGEST END` for its certificate, and `closed HOST` alone for one of the network whose
+    /// `deploys HOST DIGEST` for its deploy keys, `cert HOST DIGEST END` for its certificate, `out HOST DIGEST` for each
+    /// certificate whose key a server has that was taken out, and `closed HOST` alone for one of the network whose
     /// settings do not name the server that asks. A server that does not know a line reads no version in it and goes on. While a version of a
     /// deploy key is live, `HOST VERSION` is the last one of the owner: the other one is signed by the key, and what the owner let comes before it.
     #[must_use]
@@ -200,6 +201,7 @@ impl<'a> Peer<'a> {
                 text.push_str(&format!("{host} {version}\n"));
             }
             certificates.extend(limits.as_ref().and_then(|limits| certshare::line(self.proxy, host, self.list, limits)));
+            certificates.extend(certshare::out_lines(self.proxy, host, self.list, self.now));
         }
         text + &certificates
     }

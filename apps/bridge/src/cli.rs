@@ -21,6 +21,9 @@
 //!   join --code-file FILE
 //!        Joins a drive in a bucket with a code from `azdrive cloud invite` (a token family of the
 //!        bridge's own).
+//!   sign-out [--closed]
+//!        Takes the bridge out of its account on Azlin servers and deletes its keys on this computer.
+//!        `--closed`: also when the storage says that the account is closed.
 //!   serve [--imap-port N] [--smtp-port N] [--dav-port N] [--pim-port N] [--folder DIR | --memory]
 //!         [--calendar-folder DIR] [--idle-poll SECS]
 //!        Serves IMAP, SMTP submission, WebDAV and CalDAV / CardDAV on 127.0.0.1 (port 0: any free
@@ -75,7 +78,7 @@ use crate::{
     secrets::{self, KeyringChoice, KeyringStore, PASSWORD_ENTRY},
     sender::{AzMailSubmitter, Which, REPORTS_DIR},
     sent::SentRegistry,
-    single::{self, Asked, Now, Sent, Waiting},
+    single::{self, AllSent, Asked, Now, Sent, Waiting},
     smtp::{self, Smtp},
     store::{DriveMailStore, MailStore},
     uids::{UidMaps, UIDS_DIR},
@@ -99,6 +102,8 @@ pub struct Options {
     pub code_file: Option<PathBuf>,
     /// Where `join` puts the code and the words that it shows.
     pub out: Option<PathBuf>,
+    /// `sign-out` of an account that the storage calls closed: the keys go, also when no server can show who ended it.
+    pub closed: bool,
     /// Where `signup` puts the new recovery code (made before the drive is).
     pub recovery_out: Option<PathBuf>,
     pub name: Option<String>,
@@ -134,7 +139,7 @@ pub const USAGE: &str = "usage: azul-bridge [--state-dir DIR] [--token-url URL] 
      [--allow-plain-secrets] [--quiet] <init --address ADDR [--account ID] [--alias ADDR]... [--sending FILE] [--imap-port N] \
      [--smtp-port N] [--dav-port N] [--pim-port N] | password | stop | signup [--name NAME] [--tier TIER] \
      [--recovery-out FILE] | \
-     join [--out FILE | --code-file FILE] | autostart enable|disable|status | serve [--imap-port N] [--smtp-port N] [--dav-port N] \
+     join [--out FILE | --code-file FILE] | sign-out [--closed] | autostart enable|disable|status | serve [--imap-port N] [--smtp-port N] [--dav-port N] \
      [--pim-port N] [--folder DIR | --memory] [--calendar-folder DIR] [--idle-poll SECS] | status>";
 
 /// Reads the arguments (without the program's name).
@@ -177,6 +182,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             "--folder" => options.folder = Some(PathBuf::from(value(&mut i, arg)?)),
             "--calendar-folder" => options.calendar_folder = Some(PathBuf::from(value(&mut i, arg)?)),
             "--memory" => options.memory = true,
+            "--closed" => options.closed = true,
             // Every drive is encrypted as it is made: there is no plaintext one to ask for.
             "--plaintext" => {
                 return Err(String::from(
@@ -209,7 +215,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 if !matches!(
                     command,
-                    "init" | "password" | "signup" | "join" | "serve" | "status" | "autostart" | "stop"
+                    "init" | "password" | "signup" | "join" | "sign-out" | "serve" | "status" | "autostart" | "stop"
                 ) {
                     return Err(format!("unknown command {command}"));
                 }
@@ -232,6 +238,9 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
     }
     if options.memory && options.folder.is_some() {
         return Err(String::from("--folder or --memory, not both"));
+    }
+    if options.closed && options.command != "sign-out" {
+        return Err(String::from("--closed belongs to sign-out"));
     }
     Ok(options)
 }
@@ -548,6 +557,7 @@ pub fn run(options: &Options) -> Result<(), Failed> {
             let _lock = lock_drives(&state_dir)?;
             join(options, &state_dir, &*secrets, &token_url, &code)?;
         }
+        "sign-out" => sign_out(options, &state, &state_dir, &secrets)?,
         "autostart" => autostart(options, &state)?,
         "stop" => single::stop(&state)?,
         "status" => {
@@ -685,6 +695,36 @@ fn join_account(
 #[cfg(not(feature = "encryption"))]
 fn join_account(_: &Options, _: &Path, _: &StateDir, _: &Arc<dyn KeyringStore>) -> Result<(), String> {
     Err(String::from("this build of the bridge has no encryption, so it cannot join an account on Azlin servers"))
+}
+
+/// Takes the bridge out of its account on Azlin servers. Example: Anna sells the computer that the bridge ran on.
+#[cfg(feature = "encryption")]
+fn sign_out(options: &Options, state: &Path, state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> Result<(), String> {
+    use azcloud_kit::devices::IfClosed;
+    use azmail_core::space_account::Left;
+    // One that serves has the folder of the account open, and none may start until this is over.
+    let _alone = single::claim(state)?;
+    let if_closed = if options.closed { IfClosed::RemoveAnyway } else { IfClosed::Ask };
+    match crate::space::leave(state_dir, secrets, if_closed).map_err(|why| why.to_string())? {
+        Left::Nothing => {
+            say("AZUL_BRIDGE_ACCOUNT none");
+            say("The bridge is in no account on Azlin servers, and this computer has no key of one.");
+            Ok(())
+        }
+        Left::StillSends { uploads } => Err(format!(
+            "{uploads} files of the bridge are not in the storage yet. Nothing was done. Start the bridge, so that it sends them, and try it again"
+        )),
+        Left::AccountClosed => Err(String::from(
+            "the storage says that this account is closed. Nothing was done. With --closed as well the account is removed from this computer. If it \
+             opens again, another computer has to let the bridge in anew",
+        )),
+    }
+}
+
+/// This build joins no such account.
+#[cfg(not(feature = "encryption"))]
+fn sign_out(_: &Options, _: &Path, _: &StateDir, _: &Arc<dyn KeyringStore>) -> Result<(), String> {
+    Err(String::from("this build of the bridge has no encryption, so it is in no account on Azlin servers"))
 }
 
 /// Spends the join code `code`: the bridge is a device of its drive from now on.
@@ -1162,6 +1202,15 @@ pub fn turn_off(options: &Options, with: OffWith) -> Result<Off, String> {
     Ok(if left.mails == 0 { Off::Off } else { Off::OffWithMail(left) })
 }
 
+/// "Send first, then off" taken back ([`Off::StillSending`]): the bridge stays on.
+///
+/// # Errors
+///
+/// It cannot be told.
+pub fn stay_on(options: &Options) -> Result<(), String> {
+    single::go_on(&state_of(options)?)
+}
+
 /// The bridge ends, and no login starts it.
 fn end(options: &Options, state: &Path) -> Result<(), String> {
     single::stop(state)?;
@@ -1169,19 +1218,16 @@ fn end(options: &Options, state: &Path) -> Result<(), String> {
     // macOS keeps a job it loaded at the login until it is told, and would start it again after a crash.
     #[cfg(target_os = "macos")]
     {
+        use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
         let launchctl = |word: &str| {
-            std::process::Command::new("/bin/launchctl")
-                .args([word, autostart::LABEL])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|code| code.success())
-                .map_err(|e| format!("launchctl: {e}"))
+            let limit = Time::AtMost(std::time::Duration::from_secs(20));
+            Run::new(Program::file("/bin/launchctl"), [word, autostart::LABEL], Env::ours(&[SYSTEM]), limit).run().map(|ran| ran.end).map_err(|e| e.to_string())
         };
-        // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
-        if launchctl("list")? {
+        let loaded = || launchctl("list").and_then(autostart::loaded);
+        // `remove` ends a job a moment after it returned.
+        if loaded()? == autostart::Loaded::Yes {
             launchctl("remove")?;
-            if !single::until(|| launchctl("list") == Ok(false)) {
+            if !single::until(|| loaded() == Ok(autostart::Loaded::No)) {
                 return Err(String::from("macOS keeps the login item until the next login"));
             }
         }
@@ -1574,7 +1620,7 @@ fn wait(state: &Path, account: &str, time: Duration) -> Wait {
     let end = std::time::Instant::now() + time;
     while std::time::Instant::now() < end {
         match single::take_stop(state) {
-            Ok(Asked::Nothing) => std::thread::sleep(Duration::from_millis(500)),
+            Ok(Asked::Nothing | Asked::GoOn) => std::thread::sleep(Duration::from_millis(500)),
             Ok(Asked::Stop) => return Wait::Told,
             // It does not serve, so it does not send.
             Ok(Asked::SendThenStop) => {
@@ -1878,12 +1924,15 @@ impl Ready {
 fn until_told(state: &Path, account: &str, submitter: &AzMailSubmitter) {
     loop {
         match single::take_stop(state) {
-            Ok(Asked::Nothing) => std::thread::sleep(Duration::from_secs(2)),
+            Ok(Asked::Nothing | Asked::GoOn) => std::thread::sleep(Duration::from_secs(2)),
             Ok(Asked::Stop) => return,
             Ok(Asked::SendThenStop) => {
                 submitter.retry(Which::All);
                 match waiting_of(state, account) {
-                    Ok(left) if left.mails == 0 => return,
+                    Ok(left) if left.mails == 0 => match single::all_sent(state) {
+                        AllSent::End => return,
+                        AllSent::GoOn => {}
+                    },
                     Ok(left) => {
                         if let Err(why) = single::say_left(state, &left) {
                             eprintln!("azul-bridge: {why}");
@@ -2147,6 +2196,10 @@ mod tests {
         let joins = parse_args(&args("join --out /tmp/shown.json")).unwrap();
         assert_eq!((joins.code_file, joins.out), (None, Some(PathBuf::from("/tmp/shown.json"))));
         assert_eq!(parse_args(&args("join")).unwrap().out, None);
+        let out = parse_args(&args("sign-out --closed")).unwrap();
+        assert_eq!((out.command.as_str(), out.closed), ("sign-out", true));
+        assert!(!parse_args(&args("sign-out")).unwrap().closed);
+        assert!(parse_args(&args("join --closed")).is_err(), "only a sign-out ends something");
         let pim = parse_args(&args("serve --pim-port 0 --calendar-folder /data/AzCalendar")).unwrap();
         assert_eq!(pim.pim_port, Some(0));
         assert_eq!(pim.calendar_folder, Some(PathBuf::from("/data/AzCalendar")));

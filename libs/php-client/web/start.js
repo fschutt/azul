@@ -107,11 +107,13 @@
       if (Object.hasOwn(next.files, path) && !wanted.has(path) && (await files.match(`/_azl/f/${before.files[path][0]}`))) wanted.add(path);
     }
     const paths = [...wanted];
+    let wrong = null;
     await Promise.all(
       Array.from({ length: AT_ONCE }, async () => {
-        for (let path = paths.shift(); path; path = paths.shift()) await load(files, path, next.files[path], version, whole);
+        for (let path = paths.shift(); path && !wrong; path = paths.shift()) await load(files, path, next.files[path], version, whole).catch((error) => (wrong ??= error));
       }),
     );
+    if (wrong) throw wrong; // when nothing is on its way any more
     if (whole) return now;
     const flipped = { cur: version, prev: now.cur };
     await write("/_azl/state", flipped);
@@ -135,6 +137,20 @@
     const files = await caches.open(FILES);
     for (const request of await files.keys()) if (!named.has(pathOf(request))) await files.delete(request);
     (await worker())?.postMessage({ azl: "tabs" });
+  }
+
+  /** prepare(), and once more when the storage of the browser is full: then the version before the current one goes first. Without that it would keep its
+   *  place for good, because it goes only after a newer version came. A tab that still shows it gets its files from the server. */
+  async function fit(version) {
+    try {
+      return await prepare(version);
+    } catch (error) {
+      if (error?.name !== "QuotaExceededError") throw error;
+    }
+    const { cur } = await versions();
+    await sweep({ cur, prev: version }); // what has come of the new one stays
+    if (cur) await write("/_azl/state", { cur, prev: null });
+    return prepare(version);
   }
 
   /** Takes everything away that a site keeps here. The next page comes from the server. */
@@ -244,7 +260,7 @@
     if (failed?.v === v && Math.abs(Date.now() - failed.at) < TOO_LATE) return;
     let now;
     try {
-      now = await prepare(v);
+      now = await fit(v);
     } catch (error) {
       if (error?.name === "QuotaExceededError") await write("/_azl/failed", { v, at: Date.now() }).catch(() => {});
       throw error;

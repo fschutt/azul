@@ -906,10 +906,7 @@ impl Listener for ScriptListener {
 
 fn string_vec(words: &[String]) -> StringVec {
     let items: Vec<AzString> = words.iter().map(|w| AzString::from(w.as_str())).collect();
-    match items.first() {
-        Some(first) => StringVec::copy_from_ptr(first, items.len()),
-        None => StringVec::create(),
-    }
+    StringVec::copy_from_ptr(&items)
 }
 
 /// What the worker thread starts from.

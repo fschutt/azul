@@ -10,7 +10,7 @@ tools = ["wget"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WGET\" --entrypoint wget -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WGET\" --entrypoint wget -- --version"
 timeout = 180
 
 [pass]

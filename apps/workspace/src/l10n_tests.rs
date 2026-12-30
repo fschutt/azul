@@ -21,7 +21,7 @@ fn the_engine_gets_azworkspace_words_and_appkits_in_english_and_german() {
     let tags: Vec<&str> = sources.iter().map(|(tag, _)| tag.as_str()).collect();
     assert_eq!(tags, vec!["en", "de"]);
     for (tag, source) in &sources {
-        for key in ["kit-update-banner", "azworkspace-check"] {
+        for key in ["kit-update-banner", "azworkspace-update-all"] {
             assert!(source.contains(&format!("{key} = ")), "{tag} lacks {key}");
         }
     }

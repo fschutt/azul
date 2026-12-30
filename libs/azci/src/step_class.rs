@@ -762,7 +762,7 @@ fn execute_edge(command: &Command, cx: &Context<'_>) -> Judgement {
 /// class of its own (a shell function, a builtin).
 pub fn judge(command: &Command, cx: &Context<'_>) -> Option<Judgement> {
     match command.kind {
-        Kind::Dynamic => return Some(Judgement::unknown("the program is made up when the script runs")),
+        Kind::Dynamic => return command.unknown().map(Judgement::unknown),
         // `command cargo test` starts cargo, `command -v cargo` only asks where it is
         Kind::Builtin => {
             let starts = matches!(command.program.as_str(), "command" | "builtin") && command.args.first().is_some_and(|word| !word.starts_with('-'));

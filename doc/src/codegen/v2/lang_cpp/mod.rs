@@ -235,33 +235,6 @@ pub fn generate_cpp_header(
     generator.generate(ir, config)
 }
 
-/// Generate all C++ headers (all standards). C++20+ also yields a sibling
-/// `azul.cppm` module-partition file (one shared file across cpp20/cpp23,
-/// since the contents are identical re-exports).
-pub fn generate_all_cpp_headers(
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-) -> Result<Vec<(String, String)>> {
-    let mut results = Vec::new();
-    let mut module_emitted = false;
-
-    for &standard in CppStandard::all() {
-        let filename = standard.header_filename();
-        let code = generate_cpp_header(ir, config, standard)?;
-        results.push((filename, code));
-
-        if standard >= CppStandard::Cpp20 && !module_emitted {
-            results.push((
-                "azul.cppm".to_string(),
-                generate_module_partition(ir, config, standard),
-            ));
-            module_emitted = true;
-        }
-    }
-
-    Ok(results)
-}
-
 // ============================================================================
 // Field accessors (the field-access wave, 2026-10-05)
 // ============================================================================

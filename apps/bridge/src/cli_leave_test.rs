@@ -173,3 +173,19 @@ fn a_port_of_another_program_is_changed_and_the_free_ones_stay() {
     all.dedup();
     assert_eq!(all.len(), 4, "{config:?}");
 }
+
+/// Anna signs the bridge out before she sells the computer. A bridge that serves has the account open, so it ends first.
+#[test]
+fn a_bridge_signs_out_only_when_none_serves() {
+    let dir = TempDir::new("bridge-sign-out");
+    let options = Options {
+        command: String::from("sign-out"),
+        state_dir: Some(dir.0.clone()),
+        keyring: Some(String::from("file")),
+        ..Options::default()
+    };
+    let serves = single::claim(&dir.0).unwrap();
+    assert!(run(&options).is_err());
+    drop(serves);
+    assert_eq!(run(&options).is_ok(), cfg!(feature = "encryption"), "it is in no account, so there is nothing to end");
+}

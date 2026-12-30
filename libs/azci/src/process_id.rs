@@ -1,7 +1,7 @@
 //! Which process a number means. A number alone is no name: after the end of a process, and after a restart of the machine, another program can
 //! have it. Here a process is its number, the time it started and the boot it started in, and "the system does not say" is an answer of its own.
 //!
-//! [`Process`] and [`Runs`] have the shape and the words of `azlin_walls::Process`; they go, and that one is used, when azlin-walls answers on macOS
+//! [`Process`] and [`Runs`] have the shape and the words of `azlin_run_program::Process`; they go, and that one is used, when azlin-run-program answers on macOS
 //! and Windows too. The notes in the files of a run stay here.
 
 use std::{fmt, io, path::Path, str::FromStr};

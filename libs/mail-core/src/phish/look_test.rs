@@ -1,5 +1,6 @@
 use super::{
     measure_test::{person, set},
+    processor_time_test::takes_less_than,
     *,
 };
 
@@ -747,22 +748,18 @@ fn a_mail_arrived_when_the_server_says_so() {
 
 #[test]
 fn a_mail_made_to_take_long_does_not() {
-    let start = std::time::Instant::now();
     let around = person();
-    for text in [
-        "code an uns ".repeat(60_000) + " anyone",
-        "PayPal ".repeat(100_000),
-        "<a href=https://a.example>".repeat(30_000),
-        "www.paypal.com ".repeat(50_000),
-        "DE89 3704 0044 0532 0130 00 ".repeat(25_000),
-    ] {
-        let _ = look(&mail("PayPal <a@mailer.example>", "", &text), &around, &[]);
-    }
-    assert!(
-        start.elapsed().as_secs() < 20,
-        "{:?} without optimisation",
-        start.elapsed()
-    );
+    takes_less_than(20, || {
+        for text in [
+            "code an uns ".repeat(60_000) + " anyone",
+            "PayPal ".repeat(100_000),
+            "<a href=https://a.example>".repeat(30_000),
+            "www.paypal.com ".repeat(50_000),
+            "DE89 3704 0044 0532 0130 00 ".repeat(25_000),
+        ] {
+            let _ = look(&mail("PayPal <a@mailer.example>", "", &text), &around, &[]);
+        }
+    });
 }
 
 #[test]

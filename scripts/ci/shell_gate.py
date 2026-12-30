@@ -19,11 +19,15 @@ RULES = {
     "cd-into-a-command": "`cd \"$(find_it)\"` stays where it is when find_it fails, because cd takes the empty word. Take `d=\"$(find_it)\"; cd \"$d\"`",
     "request-without-limit": "curl and wget wait for ever for a server that is silent. Take --max-time, or --speed-limit with --speed-time (wget: --timeout), or fetch of libs/azci-tools/fetch.sh",
     "newest-version": "the newest version is another program tomorrow, and nobody has read it. Name the version, and its SHA-256 where it is a file",
-    "ssh-key-outside-ci": "a test that lets its own key in by ssh opens the computer of whoever starts it by hand. Before that line: `test -n \"${CI:-}\" || { echo \"for CI runners only\"; exit 1; }`",
+    "ssh-key-stays": "a key in ~/.ssh/authorized_keys stays there after the script, and it opens the ssh server of the computer. libs/azci/analysis/own_sshd.sh starts one of the user on 127.0.0.1 that knows only the key of the test",
+    "range-of-a-language": "in en_US.UTF-8 the bash of Linux finds `١` between 0 and 9 and, in a regular expression, `é` between a and z, so a check that wants digits lets other signs through. Set `export LC_ALL=C` at the top of the script; where its programs need the language of the user, write `(LC_ALL=C; [[ ... ]])` or `*[!0123456789]*`",
     "job-without-limit": "a job that hangs holds its machine for six hours. Give it timeout-minutes, three times of what it takes",
 }
 REASON = re.compile(r"# shell: \S+(?: \S+){2,}")
 PIPEFAIL = re.compile(r"set -[a-zA-Z]*o pipefail|set -[a-zA-Z]+ -o pipefail|shopt -so pipefail")
+# a check of a word: `*[!0-9]*` in a case or an if, `=~ ^[0-9a-f]+$`. C.UTF-8 compares the signs by their numbers too
+RANGE = re.compile(r"\*\[[!^][^\]]*\w-\w|=~[^;]*\[\^?[^\]]*\w-\w")
+ONE_LANGUAGE = re.compile(r"^\s*(?:export\s[^#\n]*\b)?LC_ALL=(?:C|C\.UTF-8)(?=\s*(?:[;#]|$)|\s+\w+=)", re.M)
 # where a command begins: at the start of a line, behind a sign of the shell, behind a word such as `if`, and behind `NAME=value`
 BEGIN = r"(?:^|[;&|({`!]|\$\(|\b(?:if|then|do|else|while|until|sudo|exec|nice|env|run:)(?=\s))\s*(?:\w+=\S*\s+)*"
 
@@ -40,15 +44,16 @@ def commands(lines):
 
 def shell(text, strict):
     """`strict`: the shell runs with pipefail."""
-    found = []
+    found, one_language = [], bool(ONE_LANGUAGE.search(text))
     for n, code in commands(text.splitlines()):
+        if RANGE.search(code) and not one_language and "(LC_ALL=C;" not in code: found.append(("range-of-a-language", n))
         # `bash -c "a | grep -q b"` is a shell of its own, without pipefail
         here = re.sub(r"\b(?:ba|da|z)?sh -c \"(?:[^\"\\]|\\.)*\"", "", code)
         if strict and re.search(r"(?<!\|)\|&?\s*[ef]?grep\s+(?:-\S+\s+)*(?:-[a-zA-Z]*q|--quiet)", here): found.append(("grep-q-after-a-pipe", n))
         if re.search(BEGIN + r"cd \"?\$\((?!\s*dirname\b)", code): found.append(("cd-into-a-command", n))
         if re.search(BEGIN + r"curl\s", code) and not re.search(r"--max-time|--speed-time|\s-[a-zA-Z]*m\s*\d|\bcurl --(?:version|help)", code): found.append(("request-without-limit", n))
         if re.search(BEGIN + r"wget\s", code) and not re.search(r"--timeout|--read-timeout|\s-T\s*\d|\bwget --(?:version|help)", code): found.append(("request-without-limit", n))
-        if re.search(r">\s*\"?(?:~|\$HOME|\$\{HOME\})/\.ssh/authorized_keys", code) and not re.search(r"^\s*test -n \"\$\{CI:-\}\" \|\| \{.*exit", "\n".join(text.splitlines()[:n]), re.M): found.append(("ssh-key-outside-ci", n))
+        if re.search(r">\s*\"?(?:~|\$HOME|\$\{HOME\})/\.ssh/authorized_keys", code): found.append(("ssh-key-stays", n))
         if re.search(r"@latest\b|/releases/latest/", code): found.append(("newest-version", n))
     return found
 
@@ -73,7 +78,7 @@ def workflow(text):
         while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > column): body.append(lines[i]); i += 1
         # GitHub starts bash with pipefail when a step says `shell: bash`, and without it when the step says no shell
         strict = everywhere or bool(re.search(r"^\s*(?:- )?shell:\s*bash\s*$", step(lines, first, column), re.M)) or bool(PIPEFAIL.search("\n".join(body)))
-        found += [(rule, first + n) for rule, n in shell("\n".join(body), strict) if rule != "ssh-key-outside-ci"]   # a workflow runs on a runner only
+        found += [(rule, first + n) for rule, n in shell("\n".join(body), strict) if rule != "ssh-key-stays"]   # the runner of a workflow is thrown away
     return found + endless_jobs(lines)
 
 
@@ -140,7 +145,12 @@ CASES = [  # (file, text, the rules it must find): a rule that a change has brok
     ("a.sh", "curl -fsSL -m 60 -o a https://example.org/a\ncurl -f --speed-limit 1000 \\\n  --speed-time 60 https://example.org/a\nneeds curl wget\nwget -q --timeout=30 https://example.org/b\ncurl --version\n", []),
     ("a.sh", "# shell: the server of this test\ncurl http://127.0.0.1/\ncurl http://127.0.0.1/ # shell: our server\n", ["request-without-limit"]),
     ("a.sh", "npx --yes tool@latest\n# not tool@latest\nfetch https://example.org/a/b/releases/latest/download/c\n", ["newest-version"] * 2),
-    ("a.sh", "cat key.pub >> ~/.ssh/authorized_keys\ntest -n \"${CI:-}\" || { echo no; exit 1; }\ncat key.pub >> \"$HOME/.ssh/authorized_keys\"\n", ["ssh-key-outside-ci"]),
+    ("a.sh", "cat key.pub >> ~/.ssh/authorized_keys\ntest -n \"${CI:-}\" || { echo no; exit 1; }\ncat key.pub >> \"$HOME/.ssh/authorized_keys\"\n", ["ssh-key-stays"] * 2),
+    ("a.sh", "case \"$1\" in '' | *[!0-9]*) exit 2 ;; esac\n[[ $1 =~ ^[0-9a-f]{40}$ ]] || exit 2\n# LC_ALL=C\n", ["range-of-a-language"] * 2),
+    ("a.sh", "LC_ALL=C sort a\ncase \"$1\" in *[!0-9]*) exit 2 ;; esac\n", ["range-of-a-language"]),
+    ("a.sh", "export LC_ALL=C TZ=UTC\ncase \"$1\" in *[!0-9]*) exit 2 ;; esac\n", []),
+    ("a.sh", "(LC_ALL=C; [[ $1 =~ ^[0-9]+$ ]]) || exit 2\n", []),
+    ("a.sh", "ls x-[0-9]*\ncase \"$1\" in *[!0123456789]*) exit 2 ;; esac\n[[ $1 =~ ^v ]] || exit 2\n", []),
     (".github/workflows/a.yml", "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n        timeout-minutes: 3\n  b:\n    timeout-minutes: 5\n    steps: []\n  c:\n    uses: ./d.yml\n", ["job-without-limit"]),
     (".github/workflows/a.yml", "jobs:\n  a:\n    timeout-minutes: 5\n    steps:\n      - shell: bash\n        run: ls | grep -q x\n      - run: ls | grep -q x\n      - run: |\n          curl -O https://example.org/a\n", ["grep-q-after-a-pipe", "request-without-limit"]),
 ]

@@ -105,6 +105,7 @@ pub use azlin_registry::check::{About, Asker, Known, May, Part, Reach, Whether, 
 pub mod news;
 pub mod objects;
 pub mod orders;
+pub mod sent;
 
 /// What somebody hears who never had a right there: the same as when it does not exist. So nobody finds out which ids
 /// are taken.

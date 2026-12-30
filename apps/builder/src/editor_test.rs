@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 
-use super::{copy_label, line, start, Link, Offer, Outcome};
+use azul::dom::{CopyAnswer, CopyRefusal};
+
+use super::{line, start, Link, LinkCopy, Offer, Outcome};
 
 const ADDRESS: &str = "http://127.0.0.1:41000/?enter=0123456789abcdef0123456789abcdef";
 
@@ -47,7 +49,11 @@ fn a_terminal_gets_a_link() {
 }
 
 #[test]
-fn the_copy_button_says_that_the_link_was_copied() {
-    assert_eq!(copy_label(false), "Copy link");
-    assert_eq!(copy_label(true), "Link copied");
+fn the_copy_button_says_what_became_of_the_link() {
+    assert_eq!(LinkCopy::default().label(), "Copy link");
+    assert_eq!(LinkCopy::of(CopyAnswer::Accepted).label(), "Link copied");
+    for why in [CopyRefusal::Content, CopyRefusal::System] {
+        assert_eq!(LinkCopy::of(CopyAnswer::Refused(why)).label(), "Link not copied. Try again");
+    }
+    assert_eq!(LinkCopy::of(CopyAnswer::NotKnown).label(), "Copy link");
 }

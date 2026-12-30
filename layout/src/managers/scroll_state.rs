@@ -984,6 +984,21 @@ impl ScrollManager {
         }
     }
 
+    /// The sign for an input of `device`. The preference is for wheels and touchpads: under a finger on the screen the content
+    /// always goes with the finger.
+    const fn sign_of(&self, device: ScrollInputDevice) -> f32 {
+        match device {
+            ScrollInputDevice::Touchscreen => -1.0,
+            ScrollInputDevice::MouseWheel
+            | ScrollInputDevice::Touchpad
+            | ScrollInputDevice::Keyboard
+            | ScrollInputDevice::Accessibility
+            | ScrollInputDevice::TestDriver
+            | ScrollInputDevice::Programmatic
+            | ScrollInputDevice::Unknown => self.scroll_sign(),
+        }
+    }
+
     /// Sizes of the internal maps — used by `AZ_E2E_TEST` to watch for
     /// unbounded growth across resize/tick iterations.
     #[must_use]
@@ -1148,7 +1163,7 @@ impl ScrollManager {
         if input.source.is_user_scroll() {
             self.note_user_scroll();
         }
-        let sign = self.scroll_sign();
+        let sign = self.sign_of(input.device);
         input.delta.x *= sign;
         input.delta.y *= sign;
         let was_empty = !self.scroll_input_queue.has_pending();
@@ -1293,7 +1308,7 @@ impl ScrollManager {
                     .next()
             })
         });
-        let sign = self.scroll_sign();
+        let sign = self.sign_of(device);
         let (eff_x, eff_y) = (delta_x * sign, delta_y * sign);
         let (dom_id, node_id) =
             self.latched_scroll_target(source, under_pointer, pointer, eff_x, eff_y, &now)?;
@@ -3081,6 +3096,28 @@ mod natural_scroll_tests {
         assert_eq!(q.len(), 2);
         assert_eq!(q[0].delta.y, -5.0, "traditional first");
         assert_eq!(q[1].delta.y, 5.0, "natural after toggle");
+    }
+
+    /// A finger on a touch screen pulls the content, whatever is set for wheels: with "natural" scrolling on, a list ran away
+    /// from the finger.
+    #[test]
+    #[allow(clippy::float_cmp)] // test asserts exact float equality on deterministic values
+    fn a_finger_takes_the_content_with_it_in_both_directions_of_the_wheel() {
+        for natural in [false, true] {
+            let mut m = ScrollManager::new();
+            m.set_natural_scroll(natural);
+            m.record_scroll_input(ScrollInput {
+                source: ScrollInputSource::TrackpadContinuous,
+                device: ScrollInputDevice::Touchscreen,
+                ..raw_input(3.0, 10.0)
+            });
+            let q = m.get_input_queue().take_all();
+            assert_eq!(
+                (q[0].delta.x, q[0].delta.y),
+                (-3.0, -10.0),
+                "natural: {natural}"
+            );
+        }
     }
 
     // MWA-B2: nested-scroll target selection (innermost-first + handoff).

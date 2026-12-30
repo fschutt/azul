@@ -71,7 +71,6 @@ fn rotated() -> AnchorSet {
                 revoked_from: None,
             },
         ],
-        operator: Vec::new(),
         identity: Vec::new(),
         from: from_map(3),
     }

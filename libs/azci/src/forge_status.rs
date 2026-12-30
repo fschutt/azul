@@ -266,7 +266,9 @@ fn of_workflow(document: &Value, file: &str) -> Result<(Mark, String), String> {
                 return Ok((Verdict::Lost.mark(), format!("the jobs passed, but {}", why.as_str().unwrap_or("a file is missing"))));
             }
             // and the summary as a whole has to say what its jobs say
-            end::of_run(document)?;
+            if end::of_run(document)? == Verdict::Cancelled {
+                return Ok((Verdict::Cancelled.mark(), "the run was cancelled".to_string()));
+            }
             let (unchanged, skipped) = (count(Standing::Unchanged), count(Standing::Skipped));
             let good = count(Standing::Passed) + unchanged;
             let mut text = if good == 0 { "no job is for this event".to_string() } else { plural(good, "passed") };

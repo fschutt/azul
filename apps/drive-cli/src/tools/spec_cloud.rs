@@ -321,14 +321,20 @@ programs made.",
     CommandSpec {
         name: "cloud mail-server",
         summary: "let your own mail server store a copy of each mail",
-        usage: "cloud mail-server <file|-> --out FILE",
+        usage: "cloud mail-server [<file|-> --out FILE | REQUEST --end --yes]",
         details: "Lets a mail server of your own put a copy of each mail into the drive, in an account on storage servers. On the server, \
 azdrive deliver key prints one line with its public key; that line is no secret, and it comes in as a file or on standard input. The server \
 can put mails into its mailbox in the drive, and it can read nothing there. --out gets one line for AzWorkspace, which writes the \
 settings on the server. This line is a secret: whoever has it can sign in as this server. So it goes into a file that only you can read. The \
-command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.",
-        flags: &[valued("out", "FILE", "the file for the line that AzWorkspace takes")],
-        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt"],
+command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.\n\n\
+Without more words it lists the mail servers. REQUEST --end --yes takes one out: it stores no mail any more, and the mails that are there stay. \
+REQUEST is the first eight digits in the list; AzWorkspace shows the same ones.",
+        flags: &[
+            valued("out", "FILE", "the file for the line that AzWorkspace takes"),
+            switch("end", "take the mail server out"),
+            switch("yes", "confirm it"),
+        ],
+        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt", "azdrive cloud mail-server", "azdrive cloud mail-server 49c1a0b2 --end --yes"],
     },
     CommandSpec {
         name: "cloud people",
@@ -384,7 +390,8 @@ git-remote-azlin runs it for git clone azlin::drive://<drive id>; git starts it.
         summary: "get new credentials and the node list at once",
         usage: "cloud refresh",
         details: "Gets new credentials and the list of nodes from the token server at once, ahead of \
-the next command that finds them due.",
+the next command that finds them due. On storage servers the answer also says when the paid time of the \
+account ends; after a payment this command takes that line away.",
         flags: &[],
         examples: &["azdrive cloud refresh"],
     },

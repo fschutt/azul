@@ -23,6 +23,8 @@ pub struct Limits {
     pub xml_bytes: usize,
     /// A file a WebDAV PUT writes (held in memory until the drive takes it).
     pub put_bytes: u64,
+    /// How much of a file a WebDAV GET holds in memory: a larger file is read and sent in pieces of this size.
+    pub get_piece_bytes: u64,
     /// An HTTP request's header block.
     pub header_bytes: usize,
     /// Header lines of one HTTP request.
@@ -60,6 +62,7 @@ impl Default for Limits {
             recipients: 200,
             xml_bytes: 1024 * 1024,
             put_bytes: 1024 * 1024 * 1024,
+            get_piece_bytes: 8 * 1024 * 1024,
             header_bytes: 64 * 1024,
             header_count: 100,
             commands_per_second: 200,

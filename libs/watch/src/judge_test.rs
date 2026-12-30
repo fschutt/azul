@@ -73,6 +73,40 @@ fn the_ports_of_a_job_are_one_line_and_a_port_that_nobody_explains_is_told_at_on
     assert!(!read.waits());
 }
 
+#[test]
+fn a_job_names_its_ports_and_too_many_jobs_are_one_line() {
+    let (mut told, nothing) = (Told::default(), Items::default());
+    let named = |told: &mut Told, open: &Items, now: u64| {
+        // each port is one of a job with the number of the port as its name, and those up to 200 are of job 12
+        let name = |item: &Item| item.name.rsplit(':').next().unwrap().to_string();
+        let of = |item: &Item| Cause::Job { name: if name(item).len() < 4 { "12".to_string() } else { name(item) } };
+        told.judge(open, &nothing, now, &|_, _| false, &mut |item, _| of(item))
+    };
+    let here = |number: usize| (Item::new(Kind::Port, format!("tcp 127.0.0.1:{number}")), Mark::Open { by: 1_001 });
+    let mut open = Items((100..150).map(here).collect());
+    open.0.extend(ports(180, 2).0);
+    assert_eq!(named(&mut told, &open, NOW), [News { what: What::PortsOfJob { name: "12".into() }, times: 52 }]);
+    let names: Vec<&str> = told.ports_of_job("12").iter().map(|item| item.name.as_str()).collect();
+    assert_eq!((names.len(), &names[..3]), (PORTS_OF_JOB, &["tcp 0.0.0.0:180", "tcp 0.0.0.0:181", "tcp 127.0.0.1:100"][..]));
+    // a new name for each of 100 ports
+    open.0.extend(ports(1_000, 100).0);
+    let news = named(&mut told, &open, NOW + 500);
+    assert_eq!(news.len(), NAMES, "19 of them, and one for the others: {news:?}");
+    assert_eq!(news[0], News { what: What::PortsOfJob { name: String::new() }, times: 100 - (NAMES as u32 - 1) });
+    assert_eq!(told.ports_of_job("").len(), PORTS_OF_JOB);
+}
+
+#[test]
+fn ports_of_a_job_that_wait_for_the_next_line_are_told_after_a_new_start() {
+    let (mut told, nothing) = (Told::default(), Items::default());
+    let look = |told: &mut Told, open: &Items, now: u64| told.judge(open, &nothing, now, &|_, _| false, &mut |_, _| Cause::Job { name: "12".into() });
+    look(&mut told, &ports(10_000, 1), NOW);
+    assert_eq!(look(&mut told, &ports(10_000, 4), NOW + 500), []);
+    let mut read: Told = serde_json::from_str(&serde_json::to_string(&told).unwrap()).unwrap();
+    // the first one too: whether it was told is known for the job as a whole
+    assert_eq!(look(&mut read, &ports(10_000, 4), NOW + 1_000), [News { what: What::PortsOfJob { name: "12".into() }, times: 4 }]);
+}
+
 /// The same with ports that only this server reaches: nobody explains them, and they are notes.
 #[test]
 fn notes_of_an_account_take_no_place_from_what_weighs_more_and_no_sum_waits_behind_theirs() {

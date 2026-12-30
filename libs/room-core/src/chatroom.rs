@@ -208,6 +208,12 @@ impl Call {
         }
     }
 
+    /// The request as it is signed for the meeting server `server`.
+    #[must_use]
+    pub fn to_sign<'a>(&'a self, server: &'a str, ts: u64) -> crypto::SignedRequest<'a> {
+        crypto::SignedRequest { server, method: self.method, path: &self.path, ts, body: &self.body }
+    }
+
     /// The request's address on the meeting server `server`.
     #[must_use]
     pub fn url(&self, server: &str) -> String {
@@ -1346,20 +1352,13 @@ impl ChatRoom {
         let (device, sig) = (device?, sig?);
         let member = self.members.get(device)?;
         // A member of version 2 signs with its signature set; one of version 1, bare.
-        let text = if member.sig_pk.is_empty() {
-            crypto::peer_input(&self.room, node_id, ticket)
-        } else {
-            strong::peer_input(&self.room, node_id, ticket)
-        };
-        crypto::verify_member(device, &member.sig_pk, sig, &text).then_some(member)
+        crypto::verify_member(device, &member.sig_pk, sig, &self.announcement(node_id, ticket).text()).then_some(member)
     }
 
-    /// This device's signature of its iroh announcement (`lib.rs` signs `crypto::peer_input`
-    /// itself when it announces; the tests sign with this).
-    #[cfg(test)]
+    /// The announcement of an endpoint in this room, on its service.
     #[must_use]
-    pub fn peer_sig(&self, me: &Identity, node_id: &str, ticket: &str) -> String {
-        me.sign_peer(&self.room, node_id, ticket)
+    pub fn announcement<'a>(&'a self, node_id: &'a str, ticket: &'a str) -> crypto::Announcement<'a> {
+        crypto::Announcement { server: &self.server, room: &self.room, node_id, ticket }
     }
 
     // ---- what the user does ----
@@ -3419,9 +3418,9 @@ mod tests {
             }
             let mut caller = None;
             if call.signed {
-                let headers = me.request_headers(call.method, &call.path, self.now, &call.body);
+                let headers = me.request_headers(&call.to_sign("http://meet.test", self.now));
                 let ts: u64 = headers[1].1.parse().unwrap();
-                let input = crypto::request_input(call.method, &call.path, ts, &call.body);
+                let input = call.to_sign("http://meet.test", ts).text();
                 if !crypto::verify(&headers[0].1, &headers[2].1, &input) {
                     return answer(401, json!({ "error": "bad_signature" }));
                 }
@@ -4287,7 +4286,7 @@ mod tests {
         let mut w = FakeWorker::new();
         let (ada, ben, _, _) = ada_and_ben(&mut w);
         let node = "ab".repeat(32);
-        let sig = ben.room.peer_sig(&ben.me, &node, "endpointben");
+        let sig = ben.me.sign_peer(ben.room.announcement(&node, "endpointben"));
         let found = ada
             .room
             .verify_peer(&node, "endpointben", Some(ben.me.device()), Some(&sig));
@@ -4301,11 +4300,23 @@ mod tests {
             .verify_peer(&node, "endpointben", None, None)
             .is_none());
         let stranger = Identity::from_seed([7; 32]);
-        let theirs = stranger.sign(&crypto::peer_input(&ada.room.room, &node, "endpointx"));
+        let theirs = stranger.sign_peer(ada.room.announcement(&node, "endpointx"));
         assert!(ada
             .room
             .verify_peer(&node, "endpointx", Some(stranger.device()), Some(&theirs))
             .is_none());
+    }
+
+    /// Whoever sends an invitation chooses its service. What Ben signs for that one said nothing of it: it could list his endpoint in
+    /// the room of the same number on the service that he uses.
+    #[test]
+    fn what_ben_signs_for_the_service_of_an_invitation_counts_at_no_other() {
+        let mut w = FakeWorker::new();
+        let (ada, ben, _, _) = ada_and_ben(&mut w);
+        let node = "ab".repeat(32);
+        let there = crypto::Announcement { server: "https://meet.evil.example", ..ben.room.announcement(&node, "endpointben") };
+        let sig = ben.me.sign_peer(there);
+        assert!(ada.room.verify_peer(&node, "endpointben", Some(ben.me.device()), Some(&sig)).is_none());
     }
 
     #[test]

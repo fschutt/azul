@@ -275,7 +275,7 @@ impl Plan {
         }
         let run = meta.run.clone().ok_or("sdt.toml has no [run] table")?;
         if !run.server {
-            return Err("[run] server = false (a program that builds files and has no port) is not run by this version of azrun".to_string());
+            return Err(crate::words::NO_PORT.to_string());
         }
         let host = meta.site.hosts.first().cloned().ok_or("sdt.toml names no host")?;
         if !meta.site.hosts.iter().any(|name| *name == announce.site) {

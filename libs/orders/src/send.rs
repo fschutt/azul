@@ -176,7 +176,7 @@ impl Command {
     /// `IFS= read -r name` takes, and never stands in the text:
     ///
     /// ```
-    /// use azlin_orders::Command;
+    /// use azlin_orders::send::Command;
     /// static FREE: Command = Command::fixed("IFS= read -r folder; df -Pk -- \"$folder\"");
     /// ```
     ///

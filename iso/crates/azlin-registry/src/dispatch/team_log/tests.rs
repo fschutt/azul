@@ -866,6 +866,72 @@ fn a_deletion_that_waits_is_stopped() {
     assert_eq!(state(&bed), Some(AccountState::Writable));
 }
 
+/// Nobody has paid for years, and the operator has marked the account as archived. Alice deletes it, and a week later she thinks better of
+/// it. The mark stays through both, and the account takes nothing else: no group, and also no new phone. Next month a thief deletes it with
+/// her laptop. Her paper is enough for the stop.
+#[test]
+fn an_archived_account_takes_its_deletion_and_the_stop_of_it() {
+    let mut bed = Bed::open();
+    bed.alice_gets_a_passkey(20);
+    let mark = Holds::empty()
+        .with(ReadOnlyWhy::Archived)
+        .expect("a reason that is kept");
+    assert!(bed.fx.set_account(bed.account, |row| {
+        row.state = AccountState::Archived;
+        row.holds = mark;
+    }));
+    let is = |bed: &Bed| {
+        let row = bed.fx.reg.account(&bed.account);
+        row.expect("the store answers")
+            .map(|row| (row.state, row.holds))
+    };
+    let takes_nothing_else = |bed: &mut Bed, now| {
+        let group = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), now);
+        for change in [group, bed.phone_comes(now)] {
+            assert_eq!(
+                bed.refused(AddsAs::Member, change, now),
+                NotAdded::Account(AccountSays::Closed)
+            );
+        }
+    };
+
+    let now = 20 + A_DAY;
+    takes_nothing_else(&mut bed, now);
+    let deletes = bed.change(vec![alice_says(Op::AccountDelete)], Vec::new(), now);
+    bed.must(AddsAs::Member, deletes, now);
+    assert_eq!(is(&bed), Some((AccountState::Deleting, mark)));
+    let (seq, hash) = bed.end.expect("a log with an entry");
+
+    let later = now + 7 * A_DAY;
+    takes_nothing_else(&mut bed, later);
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
+    let stop = says(ALICES_LAPTOP, Op::Stop { entry });
+    let stop = bed.change(vec![stop], Vec::new(), later);
+    bed.must(AddsAs::Member, stop, later);
+    assert_eq!(is(&bed), Some((AccountState::Archived, mark)));
+    assert_eq!(settles(&mut bed, now + 15 * A_DAY), 0);
+
+    let next_month = now + 30 * A_DAY;
+    let deletes = bed.change(vec![alice_says(Op::AccountDelete)], Vec::new(), next_month);
+    bed.must(AddsAs::Member, deletes, next_month);
+    assert_eq!(is(&bed), Some((AccountState::Deleting, mark)));
+    let (seq, hash) = bed.end.expect("a log with an entry");
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
+    let stop = says(ALICES_PAPER, Op::Stop { entry });
+    let stop = bed.change(vec![stop], Vec::new(), next_month + 60);
+    bed.must(AddsAs::Recovering, stop, next_month + 60);
+    assert_eq!(is(&bed), Some((AccountState::Archived, mark)));
+    assert_eq!(settles(&mut bed, next_month + 15 * A_DAY), 0);
+}
+
 /// Alice makes Bob an admin and Carol a manager of the photos on the same afternoon, both without a passkey. The next day one run lets both count.
 #[test]
 fn a_team_and_a_space_of_it_come_out_of_one_run() {

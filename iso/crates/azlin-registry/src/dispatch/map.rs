@@ -377,7 +377,7 @@ fn keys_and_voters(
         NotForTheRegistry::NoVoters => MapRefused::NoVoters,
     })?;
     let mark = row.mark().map_err(|_| MapRefused::Unreadable)?;
-    let named = keys_of(map, mark, stored)?;
+    let named = keys_of(map, mark)?;
     let mut anchors = carry_revocations(stored, named);
     // a key that a map in between has left out is not in `stored`
     revoked.mark(&mut anchors);
@@ -393,15 +393,13 @@ fn keys_and_voters(
 }
 
 /// The keys that `map` names, each with its time.
-fn keys_of(map: &ClusterMap, mark: MapMark, stored: &AnchorSet) -> Result<AnchorSet, MapRefused> {
+fn keys_of(map: &ClusterMap, mark: MapMark) -> Result<AnchorSet, MapRefused> {
     let mut payments = Vec::with_capacity(map.payments.len());
     for one in &map.payments {
         payments.push(window(&one.key, one.from, one.until)?);
     }
     Ok(AnchorSet {
         payments,
-        // the map does not say which key signs the orders of the operator, so it changes none
-        operator: stored.operator.clone(),
         ..identity_keys(map, mark)?
     })
 }
@@ -425,7 +423,6 @@ pub fn identity_keys(map: &ClusterMap, mark: MapMark) -> Result<AnchorSet, MapRe
     }
     Ok(AnchorSet {
         payments: Vec::new(),
-        operator: Vec::new(),
         identity,
         from: AnchorsFrom::Map(mark),
     })

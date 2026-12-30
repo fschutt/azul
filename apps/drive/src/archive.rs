@@ -627,7 +627,7 @@ pub(crate) fn account_key_ready(info: &mut CallbackInfo, s: &mut DriveState, res
                 link: OptionString::None,
                 concealed: false,
             });
-            s.success(Phrase::new("azdrive-account-key-copied"));
+            s.copying.asked(crate::copying::Copied::Success(Phrase::new("azdrive-account-key-copied").into()));
         }
         Err(why) => s.error(Phrase::new("azdrive-account-key-failed").arg("why", why)),
     }

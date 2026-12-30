@@ -10,7 +10,7 @@ tools = ["m4"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_M4\" --entrypoint m4 -- /src/libs/azci-tools/m4-wasix/smoke.m4"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_M4\" --entrypoint m4 -- /src/libs/azci-tools/m4-wasix/smoke.m4"
 timeout = 180
 
 [pass]

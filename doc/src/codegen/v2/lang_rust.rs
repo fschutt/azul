@@ -617,10 +617,12 @@ impl RustGenerator {
             builder.indent();
             builder.line("let type_id = Self::get_type_id_static::<T>();");
             builder.line("if !self.is_type(type_id) { return None; }");
-            builder.line("if !self.sharing_info.can_be_shared() { return None; }");
+            builder.line(&format!(
+                "if self.sharing_info.try_borrow() != {}BorrowAnswer::Taken {{ return None; }}",
+                prefix
+            ));
             builder.line("let ptr = self.get_data_ptr();");
-            builder.line("if ptr.is_null() { return None; }");
-            builder.line("self.sharing_info.increase_ref();");
+            builder.line("if ptr.is_null() { self.sharing_info.decrease_ref(); return None; }");
             builder.line(&format!("Some({}Ref {{", prefix));
             builder.indent();
             builder.line("ptr: unsafe { &*(ptr as *const T) },");
@@ -642,10 +644,12 @@ impl RustGenerator {
             builder.indent();
             builder.line("let type_id = Self::get_type_id_static::<T>();");
             builder.line("if !self.is_type(type_id) { return None; }");
-            builder.line("if !self.sharing_info.can_be_shared_mut() { return None; }");
+            builder.line(&format!(
+                "if self.sharing_info.try_borrow_mut() != {}BorrowAnswer::Taken {{ return None; }}",
+                prefix
+            ));
             builder.line("let ptr = self.get_data_ptr();");
-            builder.line("if ptr.is_null() { return None; }");
-            builder.line("self.sharing_info.increase_refmut();");
+            builder.line("if ptr.is_null() { self.sharing_info.decrease_refmut(); return None; }");
             builder.line(&format!("Some({}RefMut {{", prefix));
             builder.indent();
             builder.line("ptr: unsafe { &mut *(ptr as *mut T) },");
@@ -829,10 +833,7 @@ impl RustGenerator {
         builder.line("#[inline]");
         builder.line("pub fn as_str(&self) -> &str {");
         builder.indent();
-        builder.line("// SAFETY: ptr/len come from the library-owned AzString buffer.");
-        builder.line(
-            "let bytes = unsafe { core::slice::from_raw_parts(self.vec.ptr, self.vec.len) };",
-        );
+        builder.line("let bytes = self.vec.as_slice();");
         builder.line("match core::str::from_utf8(bytes) {");
         builder.indent();
         builder.line("Ok(s) => s,");
@@ -863,7 +864,7 @@ impl RustGenerator {
         builder.line("#[inline]");
         builder.line("pub fn as_bytes(&self) -> &[u8] {");
         builder.indent();
-        builder.line("unsafe { core::slice::from_raw_parts(self.vec.ptr, self.vec.len) }");
+        builder.line("self.vec.as_slice()");
         builder.dedent();
         builder.line("}");
         builder.blank();
@@ -1958,6 +1959,8 @@ impl RustGenerator {
                 prefixed_inner
             ));
             builder.indent();
+            // An empty vec can have a null pointer, and a slice must not.
+            builder.line("if self.ptr.is_null() || self.len == 0 { return &[]; }");
             builder.line("unsafe { core::slice::from_raw_parts(self.ptr, self.len) }");
             builder.dedent();
             builder.line("}");
@@ -1974,6 +1977,7 @@ impl RustGenerator {
                 prefixed_inner
             ));
             builder.indent();
+            builder.line("if self.ptr.is_null() || self.len == 0 { return &mut []; }");
             builder
                 .line("unsafe { core::slice::from_raw_parts_mut(self.ptr as *mut _, self.len) }");
             builder.dedent();
@@ -2520,7 +2524,19 @@ impl RustGenerator {
                 | FunctionKind::MethodMut
         );
 
-        for arg in &func.args {
+        // How many of the next arguments the one before has already answered for.
+        let mut answered = 0_usize;
+        for (at, arg) in func.args.iter().enumerate() {
+            if answered > 0 {
+                answered -= 1;
+                continue;
+            }
+            if let Some(list) = ListArgument::at(&func.args, at) {
+                args.push(list.parameter(&config.apply_prefix(&arg.type_name)));
+                call_args.push(list.call().to_string());
+                answered = list.numbers();
+                continue;
+            }
             // An argument is "self" if:
             // 1. Its name is "self", OR
             // 2. Its name is the lowercase class name AND its type matches the class name, OR
@@ -2664,6 +2680,69 @@ impl RustGenerator {
 // ============================================================================
 // Helper Methods - Type Aliases
 // ============================================================================
+
+/// A list that a C function takes as a pointer and numbers. The method of the Rust binding is a safe
+/// function, so it takes the list itself: a number of the caller's own could be larger than the list
+/// is, and the function would read foreign memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListArgument {
+    /// `(ptr: *const T, len: usize)`
+    Length,
+    /// `(ptr: *const T, start: usize, len: usize)`
+    StartAndLength,
+    /// `(ptr: *const i8)`: a C string, which ends at its first zero.
+    CString,
+}
+
+impl ListArgument {
+    /// The list that begins with `args[at]`, if one does.
+    fn at(args: &[FunctionArg], at: usize) -> Option<Self> {
+        let arg = args.get(at)?;
+        if arg.ref_kind != ArgRefKind::Ptr || arg.type_name == "c_void" {
+            return None;
+        }
+        let number = |after: usize, name: &str| {
+            args.get(at + after).is_some_and(|next| {
+                next.name == name && next.type_name == "usize" && next.ref_kind == ArgRefKind::Owned
+            })
+        };
+        if number(1, "len") {
+            Some(Self::Length)
+        } else if number(1, "start") && number(2, "len") {
+            Some(Self::StartAndLength)
+        } else if arg.type_name == "i8" {
+            Some(Self::CString)
+        } else {
+            None
+        }
+    }
+
+    /// The parameter of the method, for a list of `item`.
+    fn parameter(self, item: &str) -> String {
+        match self {
+            Self::Length | Self::StartAndLength => format!("items: &[{item}]"),
+            Self::CString => "text: &core::ffi::CStr".to_string(),
+        }
+    }
+
+    /// The arguments of the C function.
+    const fn call(self) -> &'static str {
+        match self {
+            Self::Length => "items.as_ptr(), items.len()",
+            Self::StartAndLength => "items.as_ptr(), 0, items.len()",
+            Self::CString => "text.as_ptr().cast()",
+        }
+    }
+
+    /// How many arguments after the pointer belong to the list.
+    const fn numbers(self) -> usize {
+        match self {
+            Self::Length => 1,
+            Self::StartAndLength => 2,
+            Self::CString => 0,
+        }
+    }
+}
 
 impl RustGenerator {
     fn generate_gl_type_aliases(&self, builder: &mut CodeBuilder) {
@@ -5653,3 +5732,7 @@ fn escape_rust_keyword(s: &str) -> String {
 #[cfg(test)]
 #[path = "lang_rust_tables_test.rs"]
 mod tables_tests;
+
+#[cfg(test)]
+#[path = "lang_rust_slices_test.rs"]
+mod slices_tests;

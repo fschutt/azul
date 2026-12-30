@@ -382,7 +382,7 @@ fn print_subcommand_help(cmd: &str) -> Result<(), String> {
             println!("  --no-src          Omit source file appendix (saves tokens)");
             println!("  --no-spec         Omit W3C spec paragraph context");
             println!();
-            println!("Output: /tmp/agent-run-review-prompt.md (feed to Gemini)");
+            println!("Output: doc/target/agent-run-review-prompt.md (feed to Gemini)");
         }
         "review-arch" => {
             println!("azul-doc spec review-arch --review-md <REVIEW.md> [options] <patch-dir>");
@@ -406,7 +406,7 @@ fn print_subcommand_help(cmd: &str) -> Result<(), String> {
             println!("Options:");
             println!("  --no-src                 Omit source file appendix");
             println!();
-            println!("Output: /tmp/agent-review-arch-prompt.md");
+            println!("Output: doc/target/agent-review-arch-prompt.md");
             println!("Feed to Gemini, save output, pass to agent-apply via --review-arch");
         }
         "refactor-md" => {
@@ -428,7 +428,7 @@ fn print_subcommand_help(cmd: &str) -> Result<(), String> {
             println!("Options:");
             println!("  --no-src                   Omit source file appendix");
             println!();
-            println!("Output: /tmp/agent-refactor-prompt.md");
+            println!("Output: doc/target/agent-refactor-prompt.md");
             println!("Feed to Gemini, save output, pass to agent-apply via --refactor-md");
         }
         "groups-json" => {
@@ -454,7 +454,7 @@ fn print_subcommand_help(cmd: &str) -> Result<(), String> {
             println!("Options:");
             println!("  --no-src                   Omit source file appendix");
             println!();
-            println!("Output: /tmp/agent-groups-json-prompt.md");
+            println!("Output: doc/target/agent-groups-json-prompt.md");
             println!("Feed to Gemini, save JSON output, pass to agent-apply via --groups-json");
         }
         "agent-apply" => {

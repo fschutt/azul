@@ -1577,7 +1577,11 @@ pub fn determine_all_events(
         // `is_dragging()` first: once the drag has started, the detection (a
         // walk over every sample of the session for its total distance) is
         // not asked again on every move of it.
-        if !manager.is_dragging() && manager.detect_drag().is_some() {
+        // Only while a button is held: Windows tells the finger first and
+        // presses the button when the finger has moved already. Until then
+        // the pointer is still where the mouse was left, and the drag would
+        // pick up the node there instead of the one under the finger.
+        if current_mouse_down && !manager.is_dragging() && manager.detect_drag().is_some() {
             events.push(SyntheticEvent::new(
                 EventType::DragStart,
                 EventSource::User,
@@ -4267,6 +4271,41 @@ mod autotest_generated {
         };
         let start = only(&run(&held(100.0), &held(5.0), &hover, Some(&g), None), EventType::DragStart);
         assert_eq!(start.target, pressed, "not the node under the cursor, {under_the_cursor:?}");
+    }
+
+    /// A finger moves before the system has pressed the button for it (Windows), or a second finger goes on after the first has
+    /// lifted. No button is held, so nothing was picked up. The drag begins with the button, on the node that it pressed.
+    ///
+    /// Mutation: `detect_drag` alone decides: the node under the old place of the mouse is dragged.
+    #[test]
+    fn no_drag_starts_before_a_button_is_held() {
+        let pressed = node(0, 1);
+        let mut g = GestureAndDragManager::new();
+        g.start_input_session(
+            LogicalPosition::new(5.0, 5.0),
+            ts(0),
+            1,
+            WindowPosition::Uninitialized,
+            LogicalPosition::new(5.0, 5.0),
+        );
+        g.record_input_sample(
+            LogicalPosition::new(5.0, 100.0),
+            ts(1),
+            1,
+            LogicalPosition::new(5.0, 100.0),
+        );
+        assert!(g.detect_drag().is_some(), "the finger has moved far enough");
+
+        let old_place_of_the_mouse = hover_with(hits(&[(0, 9)]), hits(&[(0, 9)]));
+        let up = cursor_at(300.0, 300.0);
+        let told = run(&up, &up, &old_place_of_the_mouse, Some(&g), None);
+        assert_eq!(count(&told, EventType::DragStart), 0, "nothing is held");
+
+        let mut down = cursor_at(5.0, 100.0);
+        down.mouse_state.left_down = true;
+        let hover = hover_with_press(hits(&[(0, 1)]), hits(&[(0, 1)]), pressed);
+        let told = run(&down, &up, &hover, Some(&g), None);
+        assert_eq!(only(&told, EventType::DragStart).target, pressed);
     }
 
     #[test]

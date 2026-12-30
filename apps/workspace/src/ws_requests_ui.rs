@@ -78,10 +78,10 @@ fn size(bytes: u64) -> String {
 
 // ---- the page ----
 
-/// The page of the requests.
-pub(crate) fn page(st: &RequestsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
+/// The page of the requests. `folders`: the ones the workspace uses already.
+pub(crate) fn page(st: &RequestsUi, model: &Workspace, folders: &[String], f: &Facts<'_>, app: &RefAny) -> Dom {
     let may = f.may_manage_servers(model);
-    let mut parts = vec![place_card(st, may, app)];
+    let mut parts = vec![place_card(st, may, folders, app)];
     if let Some(words) = &st.trouble {
         parts.push(plain(&ws_look::say(words)).with_id("workspace-requests-trouble"));
     }
@@ -98,7 +98,7 @@ pub(crate) fn page(st: &RequestsUi, model: &Workspace, f: &Facts<'_>, app: &RefA
 }
 
 /// Where the requests come through.
-fn place_card(st: &RequestsUi, may: bool, app: &RefAny) -> Dom {
+fn place_card(st: &RequestsUi, may: bool, folders: &[String], app: &RefAny) -> Dom {
     let not = "azworkspace-pages-not-allowed";
     let mut rows = vec![heading(&t("azworkspace-requests-place"))];
     if let Some(me) = &st.me {
@@ -109,7 +109,7 @@ fn place_card(st: &RequestsUi, may: bool, app: &RefAny) -> Dom {
             gbutton(app, "azworkspace-requests-stop", "workspace-requests-stop", act(RequestsAct::Stop), may && !st.busy, if may { "azworkspace-busy" } else { not }),
         ]));
     } else {
-        rows.push(field(app, key(RequestField::Folder), &st.drafts.folder, "azworkspace-requests-folder", "azworkspace-requests-folder-placeholder", "workspace-requests-folder-field", "gap: 3px; min-width: 0px;"));
+        rows.extend(crate::ws_folder::question(app, folders, key(RequestField::Folder), &st.drafts.folder, "workspace-requests-folder-field"));
         rows.push(field(app, key(RequestField::Name), &st.drafts.name, "azworkspace-requests-name", "azworkspace-requests-name-placeholder", "workspace-requests-name-field", "gap: 3px; min-width: 0px;"));
         rows.push(controls(vec![if may && !st.busy {
             primary(app, "azworkspace-requests-take", "workspace-requests-take", act(RequestsAct::Take))

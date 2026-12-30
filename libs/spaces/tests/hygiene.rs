@@ -736,6 +736,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "admin_override_needs_the_admin_quorum",
     ),
     (
+        "spaces_override_stopped_by_a_guest",
+        "a_guest_who_manages_alone_does_not_stop_an_administrator",
+    ),
+    (
         "spaces_person_never_asked",
         "only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person",
     ),
