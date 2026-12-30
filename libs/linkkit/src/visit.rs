@@ -36,7 +36,7 @@ use azlin_regbase::LeaderTime;
 use azlin_wire::{
     bad::NotWritten,
     head::Header as _,
-    ids::{DeviceToken, LogName, LoginId, RequestId},
+    ids::{DeviceToken, LogName, LoginId},
     question::{Answer, Answered, Ask as _},
     refuse::{Forbidden, Missing, NotFound, NotReady, Refusal, RetryAfter, WhyForbidden},
     values::{
@@ -54,6 +54,7 @@ use zeroize::Zeroizing;
 use crate::{
     list::{Need, NotRead, SharedList},
     open_key,
+    request::SendBack,
     text::{open_message, open_title},
     LinkUrl,
 };
@@ -242,8 +243,8 @@ pub struct Files {
     pub rights: Rights,
     /// Whether the program writes over a preview who looks at it.
     pub watermark: Switch,
-    /// Where he can put files, when the link takes some.
-    pub request: Option<RequestId>,
+    /// Where he can put files.
+    pub request: SendBack,
     /// Where he can write comments.
     pub comments: Option<LogName>,
 }
@@ -288,8 +289,8 @@ pub enum Stop {
     SignIn,
     /// It is for other people.
     NotForYou,
-    /// The one who made it has to let the person in. With a request he can be asked there.
-    AskFirst { request: Option<RequestId> },
+    /// The one who made it has to let the person in. [`Visit::request`] says where he can be asked.
+    AskFirst,
     /// It opens in our apps only.
     AppOnly,
     /// This visitor has typed too many wrong passwords.
@@ -333,7 +334,7 @@ impl Stop {
             | Stop::TooManyDevices
             | Stop::SignIn
             | Stop::NotForYou
-            | Stop::AskFirst { .. }
+            | Stop::AskFirst
             | Stop::AppOnly
             | Stop::Closed
             | Stop::Newer => false,
@@ -437,6 +438,8 @@ pub struct Visit {
     /// The list that is shown.
     list: Option<Arc<SharedList>>,
     fresh_starts: u8,
+    /// Where he can ask to be let in.
+    asks_at: SendBack,
     state: State,
 }
 
@@ -483,6 +486,7 @@ impl Visit {
             opened: None,
             list: None,
             fresh_starts: 0,
+            asks_at: SendBack::No,
             state: State::Asking(Asked::Look),
         }
     }
@@ -491,6 +495,12 @@ impl Visit {
     #[must_use]
     pub fn link(&self) -> &LinkUrl {
         &self.link
+    }
+
+    /// Where the person can ask to be let in, after [`Stop::AskFirst`].
+    #[must_use]
+    pub fn request(&self) -> &SendBack {
+        &self.asks_at
     }
 
     /// What to do now. It says the same until something has happened.
@@ -821,9 +831,10 @@ impl Visit {
             LinkOpened::OldCredential => self.fresh_start(),
             LinkOpened::SignIn => stopped(Stop::SignIn),
             LinkOpened::NotForYou => stopped(Stop::NotForYou),
-            LinkOpened::AskFirst { request } => stopped(Stop::AskFirst {
-                request: set(request),
-            }),
+            LinkOpened::AskFirst { request } => {
+                self.asks_at = SendBack::open(self.link.key(), &request);
+                stopped(Stop::AskFirst)
+            }
             LinkOpened::Ended => stopped(Stop::Ended),
             LinkOpened::Used => stopped(Stop::Used),
             LinkOpened::Blocked => stopped(Stop::Blocked),
@@ -958,7 +969,7 @@ impl Visit {
             list,
             rights: opened.rights,
             watermark: opened.watermark,
-            request: set(opened.request),
+            request: SendBack::open(self.link.key(), &opened.request),
             comments: set(opened.comments.clone()),
         }))
     }
