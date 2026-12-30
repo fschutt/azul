@@ -3,9 +3,7 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::strong::{
-    space::{
-        first_space_key, make_missing, NamedSpaceKey, OlderKey, SpaceKey, SpaceNow, StillToCome,
-    },
+    space::{first_space_key, make_missing, NamedSpaceKey, OlderKey, SpaceKey, SpaceNow},
     KeyError, Signer, StrongError, StrongKeys,
 };
 use azlin_regbase::Place;
@@ -97,7 +95,6 @@ impl NewSpace {
         let first = SpaceNow {
             newest: NamedSpaceKey::of(&key),
             receivers: vec![to],
-            still_to_come: StillToCome::Nobody,
         };
         let stored = BTreeSet::new();
         let made = make_missing(
@@ -113,7 +110,7 @@ impl NewSpace {
             Some(WrappedKey {
                 kind: WrapKind::SpaceKey,
                 epoch: wrap.name.epoch(),
-                recipient: wrap.to,
+                recipient: wrap.name.to(),
                 of: KeyOf::Space { space },
                 envelope: Envelope::new(wrap.envelope.to_bytes())?,
             })
