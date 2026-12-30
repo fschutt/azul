@@ -6,7 +6,8 @@
 //! |---|---|
 //! | [`NotDone::NoNode`], [`NotDone::NoMapYet`], [`NotDone::Map`] | no: the question never left this device |
 //! | [`NotDone::Refused`], [`NotDone::NoRightAnyMore`], [`NotDone::Later`] | no: a node said so |
-//! | [`NotDone::Unknown`] | nobody knows: it left, and no answer came |
+//! | [`NotDone::NoAnswer`] | no: it only asked for something, and no answer came |
+//! | [`NotDone::Unknown`] | nobody knows: a write left, and no answer came |
 //! | [`NotDone::Stopped`], [`NotDone::Disk`] | nobody knows, when it was on its way |
 
 use std::{fmt, io, time::Duration};
