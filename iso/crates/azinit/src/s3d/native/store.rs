@@ -44,6 +44,7 @@ use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::right;
+use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::offsite::journal;
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
@@ -156,6 +157,9 @@ pub trait Store: Send + Sync + 'static {
         &self,
         asked: AskedPaper,
     ) -> impl Future<Output = Result<Paper, NodeError>> + Send;
+
+    /// Has the leader of the metadata group answer somebody who has the address of a link.
+    fn visit(&self, asked: AskedVisit) -> impl Future<Output = Result<Visited, NodeError>> + Send;
 
     /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
@@ -406,6 +410,10 @@ impl Store for NodeStore {
 
     async fn assert_member(&self, asked: AskedPaper) -> Result<Paper, NodeError> {
         self.node.assert_member(&asked).await
+    }
+
+    async fn visit(&self, asked: AskedVisit) -> Result<Visited, NodeError> {
+        self.node.visit(&asked).await
     }
 
     async fn proof(&self, _: &Whether) -> Read<Ended> {
