@@ -247,7 +247,7 @@ fn change<T>(file: &Path, edit: impl FnOnce(&mut SentList) -> Result<T, Text>) -
 pub(crate) fn run(work: Work, owner: &dyn KeyringStore) -> Done {
     match work {
         Work::Admins { drives, file, now } => {
-            // a list that cannot be read is said when the page is sent; until then every admin is a new one
+            // drop: a list that cannot be read is said when the page is sent; until then every admin is a new one
             let sent = SentList::load(&file).unwrap_or_default();
             let met = |card: &Card| if sent.list.iter().any(|sent| sent.admin == card.id) { Met::Before } else { Met::Never };
             let mut admins = Vec::new();

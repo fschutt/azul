@@ -770,11 +770,12 @@ nl.addEventListener("scroll", draw); draw();</script></body></html>`;
     await x.close();
   },
   async films_sounds_and_files() {
-    const body = `see <video src="/film.mp4" controls></video><audio controls><source src="/voice.m4a"></audio><object data="/scan.pdf" type="application/pdf"></object><embed src="/sheet.pdf"><canvas width="20" height="20"></canvas><video title="live"></video><iframe src="/map"></iframe><a href="/paper.docx">paper.docx</a><a href="/page">a link</a><div style="background-image: url('/back.png')"></div><img srcset="/one.png 1x, /two.png 2x"><svg width="16"><path d="M0 0"/></svg><svg width="300"><path d="M0 0"/></svg>`;
-    const types = { "/film.mp4": "video/mp4", "/voice.m4a": "audio/mp4", "/scan.pdf": "application/pdf", "/sheet.pdf": "application/pdf", "/paper.docx": "application/octet-stream", "/back.png": "image/png", "/one.png": "image/png" };
+    const body = `see <video src="/film.mp4" controls></video><audio controls><source src="/voice.m4a"></audio><object data="/scan.pdf" type="application/pdf"></object><embed src="/sheet.pdf"><canvas width="20" height="20"></canvas><video title="live"></video><iframe src="/map"></iframe><a href="/paper.docx">paper.docx</a><a href="/page">a link</a><a download="setup.exe" href="/setup">setup</a><div style="background-image: url('/back.png')"></div><img srcset="/one.png 1x, /two.png 2x"><svg width="16"><path d="M0 0"/></svg><svg width="300"><path d="M0 0"/></svg>`;
+    const types = { "/film.mp4": "video/mp4", "/voice.m4a": "audio/mp4", "/scan.pdf": "application/pdf", "/sheet.pdf": "application/pdf", "/paper.docx": "application/octet-stream", "/setup": "application/octet-stream", "/back.png": "image/png", "/one.png": "image/png" };
     const x = await extension(notesPage([{ id: "n-1", title: "Alpha", body }]), { routes: Object.fromEntries(Object.entries(types).map(([p, type]) => [p, (q, a) => a.writeHead(200, { "content-type": type }).end("BYTES OF " + p)])) });
     const site = await x.start(); await x.question(site); await site.press("go"); const run = await x.ended(60000), n = readNotes(x, run)[0];
     check("films, sounds, embedded and linked files are saved beside the note", n.files.map((f) => f.src).sort().join() === Object.keys(types).sort().join() && n.files.every((f) => fs.readFileSync(path.join(x.dir(run), f.file), "utf8") === "BYTES OF " + f.src), n.files);
+    check("a program in a shared note has an ending that no double click starts, a document keeps its own", /\.exe\.bin$/.test(n.files.find((f) => f.src === "/setup").file) && /\.docx$/.test(n.files.find((f) => f.src === "/paper.docx").file), n.files);
     check("what has no file is named: a drawing, a film without an address, an embedded page", n.missing.map((m) => m.name).sort().join() === "/map,a drawing,a drawing,live", n.missing);
     await x.close();
   },

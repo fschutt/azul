@@ -539,7 +539,9 @@
           const blob = await this.download(url);
           if (!blob.size) throw new Error(this.say("empty"));
           const own = /\.([A-Za-z0-9]{1,8})$/.exec(w.name) || /\.([A-Za-z0-9]{1,8})$/.exec(/^https?:/.test(url) ? new URL(url).pathname : "");
-          const ext = (own && own[1].toLowerCase()) || EXT[blob.type.split(";")[0]] || "bin";
+          // The ending comes from the note, and a stranger can have shared that one: "setup.exe" becomes "….exe.bin", which no double click starts.
+          const said = own ? own[1].toLowerCase() : "", isDocument = FILE_LINK.test("." + said);
+          const ext = isDocument ? said : EXT[blob.type.split(";")[0]] || (said ? said + ".bin" : "bin");
           const file = await this.put(blob, `files/${safeId}-${files.length + 1}.${ext}`);
           files.push({ src: w.src, file: "files/" + file, name: w.name, size: blob.size });
         } catch (e) {
