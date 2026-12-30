@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
+use azlin_proto::placement::map::{AccountKind, FreeAccount, SignUp};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::units::ByteSize;
 use serde::{Deserialize, Serialize};
@@ -1582,6 +1583,14 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
     Ok(rows)
 }
 
+/// What whoever asks gets on a local cluster. A cluster on real servers begins with invitations; here nobody else can
+/// ask, and an app that is tried out needs an account at once. `azctl map sign-up` changes it as on any other cluster.
+const FREE_ACCOUNT: FreeAccount = FreeAccount {
+    kind: AccountKind::Personal,
+    bytes: ByteSize::gib(8).get(),
+    seats: 1,
+};
+
 /// The first map of the v1 store's `nodes`, the operator's flow in a few seconds: every
 /// server's disks burned in at once ([`burn_in_all`]), then one map with all of them `In` under
 /// the rule of `shape` ([`super::devsim::first_map_of`]), signed with the dev map key and published. The
@@ -1625,7 +1634,7 @@ async fn first_map(
         // the datacenter's id is the map's to give; first_map_of sets it
         servers.push((super::map::server_from_node(&row, 0, udp)?, tags));
     }
-    let m = super::devsim::first_map_of(
+    let mut m = super::devsim::first_map_of(
         DEV_CLUSTER,
         dcs,
         key.root(),
@@ -1634,6 +1643,7 @@ async fn first_map(
         STAGE0_DISK_GB,
         servers,
     )?;
+    super::map::set_sign_up(&mut m, SignUp::Free(FREE_ACCOUNT))?;
     // no named voters: every server of the map votes, so the servers `dev node add` adds later
     // join the metadata group when a map lists them
     let signed = key
