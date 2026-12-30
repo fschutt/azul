@@ -46,7 +46,8 @@
 //! Known gaps:
 //!
 //! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
-//! - Without cgroups azci adds up the memory of a job from its processes, and a file in memory that no process has mapped is in none of them.
+//! - Without cgroups azci adds up the memory of a job from its processes and the files in memory that they have open ([`crate::job_memory`]). An engine that
+//!   was broken out of can hide such a file: it sends the file into a socket and closes it.
 //! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
 //!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
 //!   has no internet sockets.

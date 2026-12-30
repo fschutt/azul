@@ -51,8 +51,57 @@ fn a_job_names_its_memory_in_a_variable_and_a_word_that_is_no_number_stops_it() 
 #[test]
 fn a_module_that_is_mapped_from_a_file_is_not_counted() {
     let status = "Name:\twasmer\nVmRSS:\t  900000 kB\nRssAnon:\t  200000 kB\nRssFile:\t  650000 kB\nRssShmem:\t   50000 kB\nVmSwap:\t    1000 kB\n";
-    assert_eq!(held_kb(status), 251_000);
-    assert_eq!(held_kb("Name:\tkthread\n"), 0);
+    assert_eq!(held(status), Held { own_kb: 201_000, mapped_kb: 50_000 });
+    assert_eq!(held("Name:\tkthread\n"), Held::default());
+}
+
+#[test]
+fn a_file_in_memory_counts_once_whether_it_is_mapped_or_only_open() {
+    let processes = Held { own_kb: 1000, mapped_kb: 50 };
+    assert_eq!([0, 50, 70].map(|open| together_kb(processes, open)), [1050, 1050, 1070]);
+}
+
+/// Tells the test program that it is the process that holds a file in memory.
+#[cfg(target_os = "linux")]
+static HOLDS: &str = "AZCI_TEST_HOLDS_A_FILE_IN_MEMORY";
+
+/// Writes 96 MB into a file in memory, maps nothing, and waits until its input ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_process_that_holds_a_file_in_memory() {
+    use std::{io::Write, os::fd::FromRawFd};
+    if std::env::var_os(HOLDS).is_none() {
+        return;
+    }
+    // SAFETY: the name is a C string, and the new file belongs to nobody else.
+    let mut file = unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"held".as_ptr(), libc::MFD_CLOEXEC)) };
+    let piece = vec![1u8; 1 << 20];
+    (0..96).for_each(|_| file.write_all(&piece).unwrap());
+    // the same file under a second number
+    let _second = file.try_clone().unwrap();
+    println!("READY");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+/// A job could fill the machine that way: the limit looked at the mapped memory of its processes only.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_in_memory_that_nobody_has_mapped_counts_for_the_job() {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["job_memory::tests::the_process_that_holds_a_file_in_memory", "--exact", "--nocapture", "--test-threads", "1"])
+        .env(HOLDS, "x")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|line| line.contains("READY"));
+    let used = used_mb(child.id());
+    // its input ends with this
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success() && ready);
+    // the program itself takes a few MB; a second count of the file would make 192
+    assert!((96..180).contains(&used), "{used} MB");
 }
 
 #[test]
