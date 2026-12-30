@@ -22,13 +22,13 @@ const STACK: usize = 16 << 20;
 /// until the program ends, so that much is counted.
 ///
 /// # Errors
-/// [`Refusal::Unreadable`] when the reader panicked, or when files before this one have stopped so many readers that their memory is
-/// not to be spent again.
+/// [`Refusal::Unreadable`] when the reader panicked, when files before this one have stopped so many readers that their memory is
+/// not to be spent again, or when the system starts no more threads.
 pub(crate) fn read<S: Send + 'static, T: Send + 'static>(file: S, holds: u64, reader: impl FnOnce(S) -> T + Send + 'static) -> Result<T, Refusal> {
     let work = move |_: &Parts<'_, ()>| if azlin_contain::will_hold(holds) { Ok(reader(file)) } else { Err(Fault::Full) };
     azlin_contain::run_with_stack(STACK, work, |()| true).and_then(|made| made).map_err(|fault| match fault {
         Fault::Panicked(_) | Fault::Declined => Refusal::Unreadable(STOPPED.to_string()),
-        Fault::Full => Refusal::Unreadable(fault.to_string()),
+        Fault::Full | Fault::NoThread => Refusal::Unreadable(fault.to_string()),
     })
 }
 
