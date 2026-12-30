@@ -344,8 +344,10 @@ impl Client {
         Q::Answer: Send,
     {
         loop {
+            let asked = self.once(sending, tour, time).await;
+            // The one that has answered, which need not be the first that was tried.
             let node = tour.node()?;
-            let next = match self.once(sending, &node, time).await {
+            let next = match asked {
                 Ok((Answered::Done(said), body)) => {
                     self.nodes.has_answered(node);
                     return Ok(Answer {
@@ -385,14 +387,23 @@ impl Client {
     async fn once<Q: Ask>(
         &self,
         sending: &Sending<Q>,
-        node: &NodeAt,
+        tour: &mut Tour,
         time: Duration,
     ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
-        let link = self
-            .pool
-            .link(node, self.chart.has())
-            .await
-            .map_err(NotAsked::NoLink)?;
+        let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
+        let linked = Box::pin(self.pool.link(to, &self.nodes, self.chart.has())).await;
+        let link = match linked {
+            Ok((node, link)) => {
+                tour.goes_to(&node);
+                link
+            }
+            Err((node, why)) => {
+                if let Some(node) = node {
+                    tour.is_at(&node);
+                }
+                return Err(NotAsked::NoLink(why));
+            }
+        };
         self.chart.hear_of(link.node().map);
         link.ask(sending, time).await.map_err(|why| match why {
             Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
