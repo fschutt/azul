@@ -27,6 +27,7 @@ const ADDITIONS: &[(&str, &str, &str)] = &[
     ("reg_family", "created_at", "D-1"),
     ("reg_family", "last_used", "D-1"),
     ("reg_account", "holds", "D-3"),
+    ("reg_account", "held_bytes", "D-3"),
     ("reg_account", "entitlement_version", "D-3"),
     ("reg_account", "period_until", "D-3"),
     ("reg_account", "retention", "D-3"),

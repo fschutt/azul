@@ -9,7 +9,7 @@ use azul_crypto::sig::{sign, verify};
 use super::person::*;
 use super::recovery::*;
 use super::*;
-use crate::ids::{AccountId, ChainSeq, MemberId};
+use crate::ids::{AccountId, ChainSeq, KeyId, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 
 /// The name of a signed text that exists only here.
@@ -120,12 +120,12 @@ impl Server {
     }
 
     fn for_way(&self, number: Epoch, keys: &WayKeys) -> Option<&StrongEnvelope> {
-        let to = keys.public().expect("public").seal.key_id();
+        let to = KeyId::of_kem(&keys.public().expect("public").seal);
         self.0.get(&WrapName::Key { epoch: number, to })
     }
 
     fn for_device(&self, number: Epoch, device: &Laptop) -> Option<&StrongEnvelope> {
-        self.0.get(&WrapName::Key { epoch: number, to: device.in_the_log().kem.key_id() })
+        self.0.get(&WrapName::Key { epoch: number, to: KeyId::of_kem(&device.in_the_log().kem) })
     }
 }
 
@@ -412,19 +412,19 @@ fn a_new_key_of_the_person_that_leaves_out_a_way_is_refused() {
     assert_eq!(check_nobody_left_out(&now, &names), Ok(()));
     assert_eq!(names.len(), 6, "two devices and two ways of two sets");
 
-    let without = |to: AzxKeyId| {
+    let without = |to: KeyId| {
         let mut fewer = names.clone();
         assert!(fewer.remove(&WrapName::Key { epoch: epoch(1), to }));
         check_nobody_left_out(&now, &fewer)
     };
     for ways in [&counts, &waits] {
         for way in &ways.keys {
-            let to = way.public().expect("public").seal.key_id();
+            let to = KeyId::of_kem(&way.public().expect("public").seal);
             assert_eq!(without(to), Err(LeftOut::Way { set: ways.set.number(), way: way.way() }));
         }
     }
     for device in [&laptop, &phone] {
-        assert_eq!(without(device.in_the_log().kem.key_id()), Err(LeftOut::Device(device.id)));
+        assert_eq!(without(KeyId::of_kem(&device.in_the_log().kem)), Err(LeftOut::Device(device.id)));
     }
     // The envelopes of the key before do not count for the new one.
     let (_, named_2) = person_key(2);
@@ -487,7 +487,7 @@ fn a_thief_who_seals_rubbish_to_the_paper_does_not_close_it() {
     let to = paper.public().expect("public");
     let (rubbish, _) = person_key(99);
     let envelope = seal_to_way(&policy(), &rubbish, &anna(), &to, &phone.signer(), &mut ent(3)).expect("sealed");
-    server.0.insert(WrapName::Key { epoch: epoch(2), to: to.seal.key_id() }, envelope);
+    server.0.insert(WrapName::Key { epoch: epoch(2), to: KeyId::of_kem(&to.seal) }, envelope);
     server.delete_what_may_go(&after);
 
     // The paper sees that this is not the key in the log, and the one from before is still there.

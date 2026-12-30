@@ -916,7 +916,11 @@ fn rollback_record(
     if positions.is_empty() {
         return None;
     }
-    let rows = RestoreRows::new(positions.into_iter().map(RestoreRow::Chain)).ok()?;
+    let rows = positions.into_iter().map(|head| RestoreRow::Chain {
+        head,
+        before: floor,
+    });
+    let rows = RestoreRows::new(rows).ok()?;
     Some(RestoreNotice {
         record: rows.record(floor.next()?, now).ok()?,
         rows: rows.show(|_| true).ok()?,

@@ -10,7 +10,7 @@ use azlin_chain::{
 };
 use azlin_merkle::{Hash, LeafIndex, TreeSize};
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
-use azlin_seams::Stamp;
+use azlin_seams::{RestoreEpoch, Stamp};
 
 use crate::{
     ids::{HeadNumber, TreeHash},
@@ -70,42 +70,49 @@ impl From<RestoreSigned> for RestoreSig {
 impl From<RestoredRow> for ShownRow {
     fn from(sent: RestoredRow) -> ShownRow {
         ShownRow {
-            row: sent.row.into(),
+            row: row_of(sent.row, sent.before),
             index: LeafIndex(sent.place.get()),
             path: sent.path.into_vec().into_iter().map(Hash::from).collect(),
         }
     }
 }
 
-impl From<Survived> for RestoreRow {
-    fn from(sent: Survived) -> RestoreRow {
-        match sent {
-            Survived::TeamLog { account, seq, hash } => RestoreRow::Chain(Head {
+/// `before` is signed together with the row, so the two come out of one message.
+fn row_of(sent: Survived, before: RestoreEpoch) -> RestoreRow {
+    match sent {
+        Survived::TeamLog { account, seq, hash } => RestoreRow::Chain {
+            head: Head {
                 chain: ChainId::team_log(account),
                 seq,
                 hash,
-            }),
-            Survived::SpaceChain { space, seq, hash } => RestoreRow::Chain(Head {
+            },
+            before,
+        },
+        Survived::SpaceChain { space, seq, hash } => RestoreRow::Chain {
+            head: Head {
                 chain: ChainId::space(space),
                 seq,
                 hash,
-            }),
-            Survived::SpaceLog {
-                space,
-                number,
+            },
+            before,
+        },
+        Survived::SpaceLog {
+            space,
+            number,
+            hash,
+        } => RestoreRow::Log {
+            space,
+            end: LogEnd::Entry {
+                number: number.non_zero(),
                 hash,
-            } => RestoreRow::Log {
-                space,
-                end: LogEnd::Entry {
-                    number: number.non_zero(),
-                    hash,
-                },
             },
-            Survived::EmptyLog { space } => RestoreRow::Log {
-                space,
-                end: LogEnd::Empty,
-            },
-        }
+            before,
+        },
+        Survived::EmptyLog { space } => RestoreRow::Log {
+            space,
+            end: LogEnd::Empty,
+            before,
+        },
     }
 }
 
@@ -169,6 +176,7 @@ impl TryFrom<ShownRow> for RestoredRow {
             .map(TreeHash::try_from)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(RestoredRow {
+            before: shown.row.before(),
             row: shown.row.into(),
             place: TreePlace::new(shown.index.0).ok_or(NotSendable::Proof)?,
             path: List::new(path).ok_or(NotSendable::Proof)?,
@@ -176,10 +184,14 @@ impl TryFrom<ShownRow> for RestoredRow {
     }
 }
 
+/// The number `before` is lost here. It travels beside the row, in [`RestoredRow::before`].
 impl From<RestoreRow> for Survived {
     fn from(row: RestoreRow) -> Survived {
         match row {
-            RestoreRow::Chain(Head { chain, seq, hash }) => match chain.kind {
+            RestoreRow::Chain {
+                head: Head { chain, seq, hash },
+                ..
+            } => match chain.kind {
                 ChainKind::TeamLog => Survived::TeamLog {
                     account: AccountId::from_bytes(chain.id),
                     seq,
@@ -191,7 +203,7 @@ impl From<RestoreRow> for Survived {
                     hash,
                 },
             },
-            RestoreRow::Log { space, end } => match end {
+            RestoreRow::Log { space, end, .. } => match end {
                 LogEnd::Empty => Survived::EmptyLog { space },
                 LogEnd::Entry { number, hash } => Survived::SpaceLog {
                     space,

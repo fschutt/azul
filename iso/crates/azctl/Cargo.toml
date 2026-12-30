@@ -25,7 +25,7 @@ host = ["dep:clap", "dep:azlin-clusterkeys", "azlin-token", "dep:azul-pay-method
 # node role `s3d` for loopback addresses only. AzCtl ships with it. It trusts and makes no key: a build with this
 # feature alone is a release build (`release::trusted_pubkeys`, `relkey::signer_with` ask for `dev`).
 local = ["host", "azinit/local"]
-dev = ["local", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs", "dep:azlin-client", "dep:azlin-content", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-mesh", "dep:azlin-regbase", "dep:azlin-space-log", "dep:azlin-wire"]
+dev = ["local", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs", "dep:azlin-client", "dep:azlin-content", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-mesh", "dep:azlin-regbase", "dep:azlin-seams", "dep:azlin-space-log", "dep:azlin-wire"]
 # The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
 # eric-rs repository), not in the lockfile yet: after its review add
 # `eric-sdk = { version = "0.7.2", optional = true }` and make this `["host", "dep:eric-sdk"]`.
@@ -53,6 +53,7 @@ azlin-creds = { workspace = true, optional = true }
 azlin-keys = { workspace = true, features = ["os-rng"], optional = true }
 azlin-mesh = { workspace = true, optional = true }
 azlin-regbase = { workspace = true, optional = true }
+azlin-seams = { workspace = true, optional = true }
 azlin-space-log = { workspace = true, optional = true }
 azlin-wire = { workspace = true, optional = true }
 # the payment methods registry: `test purchase` pays every local method the token server offers

@@ -40,6 +40,7 @@ fn claims_of(facts: &GrantFacts, key_epoch: KeyEpoch) -> CredentialClaims {
         }),
         holder: Holder::Key(facts.holder),
         hardware: facts.hardware,
+        place: facts.place,
     }
 }
 
@@ -64,6 +65,7 @@ fn facts_of(claims: &CredentialClaims) -> GrantFacts {
         }),
         holder,
         hardware: claims.hardware,
+        place: claims.place,
     }
 }
 

@@ -19,8 +19,8 @@ use azlin_regbase::{
     written::{case, case_of, fields, group, parts},
     DropId, LeaderTime, NotRead, RequestId, SealPublic, Written,
 };
-use azlin_seams::Hash48;
 use azul_crypto::{
+    ct::ct_eq,
     kem::{KemPublic, KemSecret},
     seal as envelope, CryptoError, Policy, Rng,
 };
@@ -31,6 +31,9 @@ const CONTEXT: &[u8] = b"azlin-azd2";
 /// The most bytes of contents in one piece. The head and the envelope come on top, and an object may have 64 KiB
 /// more than this.
 pub const PIECE_MOST: usize = 4 * 1024 * 1024;
+/// The most pieces of one file, so 4,000 MiB. A device deletes all pieces of a file with one signed order, and
+/// an order names at most 1,000 objects.
+pub const PIECES_MOST: u32 = 1000;
 /// The most bytes of a head.
 const HEAD_MOST: usize = 8 * 1024;
 const LENGTH: usize = 4;
@@ -163,11 +166,46 @@ pub enum What {
     Mail(Mail),
 }
 
-/// Stands in the last piece of a file.
+/// Whether another piece follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct End {
-    /// The hash of the contents of all pieces ([`crate::pieces::Sending`]).
-    pub hash: Hash48,
+pub enum Rest {
+    /// This is the last one.
+    Last,
+    /// Another one follows.
+    More,
+}
+
+/// 32 random bytes that all pieces of one file have in their sealed heads. The id of the first piece is known
+/// to the servers, and somebody else could name it in a piece of his own. These bytes he does not have, so
+/// his piece is left out and the file stays whole.
+#[derive(Clone)]
+pub struct FileSecret([u8; 32]);
+
+impl FileSecret {
+    /// New ones for one file.
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::NotSealed`]: there are no random bytes.
+    pub fn draw(rng: &mut dyn Rng) -> Result<FileSecret, SealError> {
+        let mut bytes = [0; 32];
+        rng.fill(&mut bytes).map_err(|_| SealError::NotSealed)?;
+        Ok(FileSecret(bytes))
+    }
+}
+
+impl PartialEq for FileSecret {
+    fn eq(&self, other: &FileSecret) -> bool {
+        ct_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for FileSecret {}
+
+impl core::fmt::Debug for FileSecret {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str("FileSecret(..)")
+    }
 }
 
 /// The head of a piece.
@@ -177,25 +215,28 @@ pub enum Head {
     First {
         /// What the file is.
         what: What,
-        /// There when no other piece follows.
-        end: Option<End>,
+        /// What the other pieces show. Without it there are none, and the file is whole.
+        more: Option<FileSecret>,
     },
     /// A later one.
     Next {
         /// The first piece of the same file.
         first: DropId,
-        /// Its number, from 2.
+        /// The bytes that stand in the first piece.
+        secret: FileSecret,
+        /// Its number, from 2 to [`PIECES_MOST`].
         number: u32,
-        /// There when no other piece follows.
-        end: Option<End>,
+        /// Whether another one follows.
+        rest: Rest,
     },
 }
 
 /// Why something was not sealed or not opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SealError {
-    /// A name of more than [`NAME_MOST`] bytes or of none, or contents of more than [`PIECE_MOST`] bytes.
-    #[error("the name or the contents are too long")]
+    /// A name of more than [`NAME_MOST`] bytes or of none, contents of more than [`PIECE_MOST`] bytes, or a
+    /// file of more than [`PIECES_MOST`] pieces.
+    #[error("the name or the file is too long")]
     TooLong,
     /// The envelope does not open: another key, another request, another drop, or changed bytes.
     #[error("the file does not open with the key of this request")]
@@ -449,31 +490,56 @@ impl Written for What {
     }
 }
 
-impl Written for End {
+impl Written for FileSecret {
     fn to_value(&self) -> Value {
-        group([self.hash.to_value()])
+        Value::Bytes(self.0.to_vec())
     }
 
-    fn from_value(value: &Value) -> Result<End, NotRead> {
-        let [hash] = fields(value)?;
-        Ok(End {
-            hash: Hash48::from_value(hash)?,
+    fn from_value(value: &Value) -> Result<FileSecret, NotRead> {
+        let bytes = value.as_bytes().ok_or(NotRead::OtherKind)?;
+        bytes
+            .try_into()
+            .map(FileSecret)
+            .map_err(|_| NotRead::OverLimit)
+    }
+}
+
+impl Written for Rest {
+    fn to_value(&self) -> Value {
+        Value::Uint(match self {
+            Rest::Last => 1,
+            Rest::More => 2,
         })
+    }
+
+    fn from_value(value: &Value) -> Result<Rest, NotRead> {
+        match value.as_uint().ok_or(NotRead::OtherKind)? {
+            1 => Ok(Rest::Last),
+            2 => Ok(Rest::More),
+            _ => Err(NotRead::UnknownCase),
+        }
     }
 }
 
 impl Written for Head {
     fn to_value(&self) -> Value {
         match self {
-            Head::First { what, end } => {
-                case(1, [what.to_value(), maybe(end.as_ref(), End::to_value)])
-            }
-            Head::Next { first, number, end } => case(
+            Head::First { what, more } => case(
+                1,
+                [what.to_value(), maybe(more.as_ref(), FileSecret::to_value)],
+            ),
+            Head::Next {
+                first,
+                secret,
+                number,
+                rest,
+            } => case(
                 2,
                 [
                     first.to_value(),
+                    secret.to_value(),
                     Value::Uint(u64::from(*number)),
-                    maybe(end.as_ref(), End::to_value),
+                    rest.to_value(),
                 ],
             ),
         }
@@ -482,23 +548,24 @@ impl Written for Head {
     fn from_value(value: &Value) -> Result<Head, NotRead> {
         match case_of(value)? {
             (1, rest) => {
-                let [what, end] = parts(rest)?;
+                let [what, more] = parts(rest)?;
                 Ok(Head::First {
                     what: What::from_value(what)?,
-                    end: read_maybe(end, End::from_value)?,
+                    more: read_maybe(more, FileSecret::from_value)?,
                 })
             }
             (2, rest) => {
-                let [first, number, end] = parts(rest)?;
+                let [first, secret, number, rest] = parts(rest)?;
                 let number = number.as_uint().ok_or(NotRead::OtherKind)?;
                 let number = u32::try_from(number).map_err(|_| NotRead::OverLimit)?;
-                if number < 2 {
+                if !(2..=PIECES_MOST).contains(&number) {
                     return Err(NotRead::OverLimit);
                 }
                 Ok(Head::Next {
                     first: DropId::from_value(first)?,
+                    secret: FileSecret::from_value(secret)?,
                     number,
-                    end: read_maybe(end, End::from_value)?,
+                    rest: Rest::from_value(rest)?,
                 })
             }
             _ => Err(NotRead::UnknownCase),
