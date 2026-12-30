@@ -478,8 +478,10 @@ impl Ask for LinkRevoke {
     const VERB: Verb = Verb::LinkRevoke;
     type Answer = LinkRevokeAnswer;
 
+    /// The links can lie in several spaces. So the node looks for each one by itself whether he may manage it, and [`LinkEnded::NotAllowed`] is its
+    /// answer for the others.
     fn right(&self) -> Right {
-        Right::Manage
+        Right::Own
     }
 }
 
@@ -592,8 +594,12 @@ impl Ask for LinkList {
     const VERB: Verb = Verb::LinkList;
     type Answer = LinkListAnswer;
 
+    /// [`LinksOf::Everything`] names no space. There the node looks for each link by itself whether he may see it, and leaves out the others.
     fn right(&self) -> Right {
-        Right::Read
+        match self.of {
+            LinksOf::Everything => Right::Own,
+            LinksOf::Space { .. } | LinksOf::One { .. } => Right::Read,
+        }
     }
 }
 

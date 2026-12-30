@@ -411,7 +411,7 @@ fn take(restores: &mut Restores, document: &[u8]) -> Result<(), StoreError> {
 }
 
 /// The record, when each row that it shows stands in the tree whose root the operator signed.
-fn in_its_tree(record: &wire::SignedRestore) -> Result<VerifiedRestore, RestoreRefusal> {
+pub(crate) fn in_its_tree(record: &wire::SignedRestore) -> Result<VerifiedRestore, RestoreRefusal> {
     verify_record(&RestoreNotice::from(record.clone()), &CountedAlready)
 }
 
