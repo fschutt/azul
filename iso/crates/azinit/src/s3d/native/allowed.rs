@@ -89,6 +89,7 @@ pub use azlin_proto::contract4::native::Right;
 /// more, in the step in which it applies the change.
 pub use azlin_registry::check::{About, Asker, Known, May, Part, Reach, Whether, Who, Yes};
 
+pub mod news;
 pub mod objects;
 pub mod orders;
 

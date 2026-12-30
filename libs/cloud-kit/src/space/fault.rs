@@ -10,8 +10,9 @@ use azlin_space_log::{EntryNumber, Unknown};
 use azlin_wire::refuse::Refusal;
 use azul_storage::{AzlinError, DriveError, ServiceError};
 
-/// Why the storage did not do something with `key`.
-pub(super) fn not_done(key: &str, why: NotDone) -> DriveError {
+/// Why the storage did not do something with `key`, in the words that every drive uses. The logs of a space (`libs/space-kit`) ask the same
+/// client and answer with it too, so an app sees one kind of error for one kind of answer.
+pub fn not_done(key: &str, why: NotDone) -> DriveError {
     match why {
         NotDone::Refused(refusal) | NotDone::NoNode(NoLink::Refused(refusal)) => refused(key, &refusal),
         NotDone::NoNode(NoLink::TurnedAway(status)) => by_status(key, status),

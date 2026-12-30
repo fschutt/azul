@@ -29,6 +29,7 @@ use super::names::{Bucket, Place, Shelf};
 use super::pay::Prices;
 use super::room::Used;
 use crate::s3d::control::Looked;
+use crate::s3d::feed::Feed;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
@@ -134,6 +135,9 @@ pub trait Store: Send + Sync + 'static {
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
 
+    /// Tells the connections that `watch` what changes in the metadata group.
+    fn feed(&self) -> &Arc<Feed>;
+
     /// Who leads the metadata group, as far as this server knows.
     fn leader(&self) -> impl Future<Output = Leader> + Send;
 
@@ -224,12 +228,13 @@ pub struct Shares {
 pub struct NodeStore {
     node: Arc<Node>,
     shares: Shares,
+    feed: Arc<Feed>,
 }
 
 impl NodeStore {
     #[must_use]
-    pub fn new(node: Arc<Node>, shares: Shares) -> NodeStore {
-        NodeStore { node, shares }
+    pub fn new(node: Arc<Node>, shares: Shares, feed: Arc<Feed>) -> NodeStore {
+        NodeStore { node, shares, feed }
     }
 }
 
@@ -352,6 +357,10 @@ impl Store for NodeStore {
     fn prices(&self) -> Read<Arc<Prices>> {
         // nobody hands the signed list to this server yet
         Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn feed(&self) -> &Arc<Feed> {
+        &self.feed
     }
 
     async fn leader(&self) -> Leader {

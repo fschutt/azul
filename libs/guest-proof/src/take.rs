@@ -69,7 +69,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`NoProof`]: the answer shows nothing, and this account is as it was before. Whoever was asked about
+    /// [`NoProof`]: the answer is not taken, and this account is as it was before. Whoever was asked about
     /// stays "not known". [`NoProof::who_is_wrong`] says whether to ask again.
     ///
     /// Implements planning/architecture.md section 5.12.
@@ -196,7 +196,7 @@ impl Account {
             if !goes_up || place > head.place.seq || entry.epoch > head.place.restores {
                 return Err(NoProof::OutOfOrder { place });
             }
-            // A place that was named before the newest restore may be lost, so it says nothing here.
+            // A place that was named before the newest restore may be lost, so it does not count here.
             let least = self
                 .least
                 .filter(|least| least.restores == head.place.restores);

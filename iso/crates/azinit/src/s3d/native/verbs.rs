@@ -23,7 +23,7 @@ use super::reply::{tell, Reply};
 use super::session::Guest;
 use super::store::Store;
 use super::uploads::{Keep, Uploads};
-use super::{objects, packs, pay, refresh};
+use super::{objects, packs, pay, refresh, watch};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -164,8 +164,8 @@ impl<S: Store> Inner<S> {
         body: &mut impl Body,
     ) -> Result<Reply<S>, Refused> {
         match question {
-            // it changes the connection, so it is answered before this
-            Question::Hello(_) => Err(Refused::SecondCaller),
+            // the first changes the connection and the second one goes on for days, so both are answered before this
+            Question::Hello(_) | Question::Watch(_) => Err(Refused::SecondCaller),
             Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
             Question::PackPut(ask) => {
@@ -186,9 +186,11 @@ impl<S: Store> Inner<S> {
                 pay::entitlement_put(self.enter(guest, &ask).await?, ask, body).await
             }
             Question::PriceList(_) => pay::price_list(self.free.prices()),
+            Question::PushRegister(ask) => {
+                watch::push_register(self.enter(guest, &ask).await?, ask, body).await
+            }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::Watch(_)
-            | Question::ObjectDelete(_)
+            Question::ObjectDelete(_)
             | Question::ObjectList(_)
             | Question::ObjectRestore(_)
             | Question::HeadGet(_)
@@ -197,7 +199,6 @@ impl<S: Store> Inner<S> {
             | Question::DeviceEnrollBegin(_)
             | Question::DeviceRemove(_)
             | Question::MemberAssert(_)
-            | Question::PushRegister(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
@@ -254,6 +255,7 @@ impl<S: Store> Behind for Verbs<S> {
         let inner = &self.inner;
         let said = match question {
             Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
+            Question::Watch(ask) => return watch::answer(inner, guest, ask, body, out).await,
             question if question.verb().only_reads() => {
                 let work = inner.said(guest, question, body);
                 in_time(inner.rules.answer, Refused::TooFew, work).await

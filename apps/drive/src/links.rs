@@ -138,8 +138,10 @@ fn dialog(s: &mut DriveState) -> Option<&mut Dialog> {
 }
 
 /// Whether Share makes such a link for the drive: an encrypted one, whose names the bucket does not know.
+///
+/// A link of a space is another one: its files are not in a bucket that a web address could point into.
 pub(crate) fn offered(slot: &crate::Slot) -> bool {
-    crate::names_from_drive_index(slot)
+    crate::names_from_drive_index(slot) && slot.entry.space().is_none()
 }
 
 /// The words on the button for [`actions::Action::Share`] on the open drive: here it opens a dialog, on every other

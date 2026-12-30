@@ -406,8 +406,8 @@ pub fn settle_to_head(
     account: &dyn AccountView,
     head: Stamp,
 ) -> Result<SpaceEffects, SpaceRefusal> {
-    if let Some(newest) = state.chain.head() {
-        came_before(newest.at, head)?;
+    if let Some(entry) = state.chain.last_at() {
+        came_before(entry, head)?;
     }
     settle(state, account, head)
 }

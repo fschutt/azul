@@ -14,7 +14,7 @@ use azlin_wire::{
 };
 use bytes::Bytes;
 
-use super::{odd, odd_after_a_write, written};
+use super::{checked, odd, odd_after_a_write};
 use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NotDone},
@@ -122,7 +122,7 @@ impl Client {
         &self,
         wraps: &NewWraps,
     ) -> Result<Claimed<Vec<(WrappedKey, WrapAdded)>>, NotDone> {
-        let body = written(wraps)?;
+        let body = checked(wraps)?;
         self.until_stopped(Box::pin(async {
             let make = |_| Ok(KeysAdd {});
             let answer = self.ask(make, body, WrapsAdded::MOST, Whom::Leader).await;

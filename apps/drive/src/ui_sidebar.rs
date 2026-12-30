@@ -440,6 +440,9 @@ enum SideAction {
     /// "My links": the links of an encrypted drive.
     #[cfg(feature = "encryption")]
     Links(String),
+    /// "Computers of the account...": of the account of a space.
+    #[cfg(feature = "encryption")]
+    Devices(String),
     /// "Recover with trusted contacts...".
     #[cfg(feature = "encryption")]
     ContactsRecover(String),
@@ -573,6 +576,10 @@ fn keyed_entries(slot: &crate::Slot) -> Vec<(String, SideAction)> {
     if crate::links::offered(slot) {
         entries.push((String::from("azdrive-weblink-mine"), SideAction::Links(id.clone())));
     }
+    #[cfg(feature = "encryption")]
+    if slot.entry.space().is_some() {
+        entries.push((String::from("azdrive-devices-menu"), SideAction::Devices(id.clone())));
+    }
     if crate::backup_host::offered(&slot.entry) {
         entries.push((String::from("azdrive-side-backup-hosts"), SideAction::BackupHosts(id.clone())));
     }
@@ -655,6 +662,8 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
         SideAction::BackupHosts(drive_id) => crate::backup_host::open(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::Links(drive_id) => crate::links::open_mine(info, app, s, &drive_id),
+        #[cfg(feature = "encryption")]
+        SideAction::Devices(drive_id) => crate::account_devices::open(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::ContactsRecover(drive_id) => {
             crate::add_flow::read_cards(info, app, s, &drive_id);
@@ -1110,6 +1119,8 @@ fn entry_icon(action: &SideAction) -> &'static str {
         SideAction::BackupHosts(_) => "dns",
         #[cfg(feature = "encryption")]
         SideAction::Links(_) => "link",
+        #[cfg(feature = "encryption")]
+        SideAction::Devices(_) => "devices",
         SideAction::Eject(_) => "eject",
         _ => "more_horiz",
     }

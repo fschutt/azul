@@ -17,10 +17,11 @@
 use std::{fmt, io::Read as _, path::PathBuf, sync::Arc};
 
 pub use azul_appkit_config::operators::{
-    fingerprint, Adding, CardError, Operator, OperatorLink, Pin, LINK_PREFIX, MAX_CARD_BYTES,
+    check_name, fingerprint, skeleton, Adding, CardError, Operator, OperatorLink, Pin, LINK_PREFIX,
+    MAX_CARD_BYTES,
 };
 use azul_appkit_config::operators::{
-    is_operator_id, judge, skeleton, test_cluster_card, Pins, CARD_PATH, MAX_OPERATORS,
+    is_operator_id, judge, test_cluster_card, Pins, CARD_PATH, MAX_OPERATORS,
 };
 use azul_storage::{
     keyring::KeyringStore, operator::OperatorTrust, CallLimits, HttpCall, Method, Transport,

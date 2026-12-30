@@ -10,10 +10,10 @@ use azlin_known::{Read, Why};
 use azlin_seams::ChainSeq;
 use azlin_space_log::{Position, Writer};
 use azlin_spaces::{GrantRole, GrantTo, InGroup, Moment, OtherTeam, ToAsk};
-use azlin_teamlog::rows::{is_in, is_in_everyone, GroupRow};
+use azlin_teamlog::rows::{is_in, is_in_everyone, open, GroupRow, NoRow, Row, RowWay};
 use azlin_teamlog::{read_entry, GroupKind, GroupRole, Op, Role, SentEntry, TeamState};
 use azlin_wire::values::Setting;
-use azlin_wire::verbs::WhoIs;
+use azlin_wire::verbs::{ProvenRow, WhoIs};
 
 use common::*;
 
@@ -260,6 +260,93 @@ fn rows_say(state: &TeamState, n: u8, of: u8, now: azlin_seams::Stamp) -> bool {
         }
         way.last().is_some_and(|highest| highest.id == group(of)) && is_in(&who, &row, &way, now)
     })
+}
+
+/// Somebody asks for people who are there, who have left, and who never were. The open rows are those of the one
+/// who was asked for and of member 1, who let in all of them. What stands beside a missing row comes closed.
+#[test]
+fn a_guest_sees_no_row_of_somebody_else() {
+    let mut ours = Company::new(1);
+    ours.makes_group(2, None);
+    for n in 5..12 {
+        ours.lets_in(1, n, Role::Member, &[2]);
+    }
+    ours.puts(6, 2, false);
+    ours.takes_out(7);
+    let root = ours.settled().rows().expect("a tree").root();
+    for n in [5, 6, 7, 100, 101, 102] {
+        for who in [whose(n), who(n), is_in_group(n, 2)] {
+            let proof = ours.shows(&who).expect("an answer");
+            let size = proof.size.get();
+            for row in proof.rows.as_slice() {
+                let row = open(&way_of(row), size, &root).expect("a right row");
+                let is_about = match row {
+                    Row::Member(row) => [member(1), member(n)].contains(&row.id),
+                    Row::Device(row) => [member(1), member(n)].contains(&row.member),
+                    Row::InGroup(row) => row.member == member(n),
+                    Row::Group(row) => row.id == group(2),
+                    Row::State(_) => false,
+                };
+                assert!(is_about, "{who:?} brought {row:?}");
+            }
+            let Setting::Is(beside) = &proof.neighbours else {
+                continue;
+            };
+            for beside in [&beside.before, &beside.after] {
+                if let Setting::Is(row) = beside {
+                    let opened = open(&way_of(row), size, &root);
+                    assert_eq!(opened, Err(NoRow::Closed), "{who:?}");
+                }
+            }
+        }
+    }
+}
+
+fn way_of(row: &ProvenRow) -> RowWay {
+    RowWay {
+        row: row.row.as_bytes().to_vec(),
+        place: row.place.get(),
+        path: row.path.as_slice().to_vec(),
+    }
+}
+
+/// A folder in which everybody of the company writes. Bob wrote in it until he left. His entries from that time
+/// count on a phone that Carol bought today.
+#[test]
+fn somebody_who_wrote_because_everybody_may_still_counts_after_he_left() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    ours.makes_group(2, None);
+    let everybody = Op::GroupKind {
+        group: group(2),
+        kind: GroupKind::Everyone,
+    };
+    ours.adds(1, &[], everybody);
+    ours.lets_in(1, 5, Role::Member, &[]);
+    ours.lets_in(1, 6, Role::Member, &[]);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in(&ours, GrantTo::Group(group(2)), GrantRole::Editor);
+    let within = ours.place().seq;
+    ours.takes_out(6);
+    let after = ours.place().seq;
+    let mut carols = Phone::of(&servers, &ours);
+    for n in [5, 6] {
+        carols.asks(&ours, &whose(n)).expect("a right answer");
+        let answer = carols.asks(&ours, &is_in_group(n, 2));
+        answer.expect("a right answer");
+    }
+    let says = |n, team_log| {
+        let at = Position {
+            team_log,
+            ..folder.place(&ours)
+        };
+        let author = colleague(&ours, n);
+        let says = folder.writer(&[], &[&carols.knows], &author, &at, ours.now());
+        may(&says, &author)
+    };
+    assert!(says(6, within));
+    assert!(!says(6, after));
+    assert!(says(5, after));
 }
 
 /// The whole way back through a proof says the same.
