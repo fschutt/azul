@@ -13,6 +13,7 @@
 //! | is newer, and this device has new work too | [`HeadStep::Merge`] |
 //! | the storage was set back to a copy, and said so with its signature | [`HeadStep::Restored`] |
 //! | goes on without the entry that this device took last, whose author had lost the right to write | [`HeadStep::OursFell`] |
+//! | goes on without it too, and does not show another one that it names as the one before | [`HeadStep::NotShown`] |
 //! | was set back to a copy too, and before that a server had shown this device another history than the others | [`HeadStep::OnAnotherHistory`] |
 //! | is not to be believed | [`HeadStep::Refused`] |
 //! | something that decides cannot be read now | [`HeadStep::NotKnown`] |
@@ -43,6 +44,11 @@ use crate::memory::BadHead;
 /// packs through the same client, and they may not look at the head of the same space.
 pub trait History: Sync {
     /// What this device has. [`Read::NotThere`]: nothing yet, it is new in this space.
+    ///
+    /// The files have to be those of this entry. When a program was stopped while it took over an entry,
+    /// it finishes that or undoes it before it calls the client again. Example: an entry that turns out
+    /// false later has no `b.txt`. The program takes `b.txt` off the disk and is stopped before it writes
+    /// the entry down. Measured from the older entry, it looks as if this person had deleted `b.txt`.
     fn ours(&self) -> impl Future<Output = Read<Ours>> + Send;
 
     /// Fetches an entry of the log and opens its seal. The caller believes nothing of it: this crate
@@ -50,6 +56,23 @@ pub trait History: Sync {
     ///
     /// It is asked for old entries of this device too, which the storage may not have any more. So a
     /// caller keeps the entries that he has taken and made, and looks there first.
+    ///
+    /// [`Read::NotThere`] is an answer that counts: two servers of the storage have said it, or the only
+    /// one that the client knows. One server alone could hide an entry of somebody else with that word.
+    /// [`Client::part`](crate::Client::part) asks the second one, so its
+    /// [`Found::NotThere`](crate::Found::NotThere) can be passed on as it is. Whatever went wrong on the
+    /// way is [`Read::NotKnown`].
+    ///
+    /// [`Why::Unreadable`] says that this device will never open the seal. The key that belongs to it
+    /// does not open it, or the member list of the space does not name the key that it asks for, or that
+    /// is an old one that this device does not get. An entry that only a false one names is passed over
+    /// then, and also when it is too long ([`HeadStep::NotShown`]).
+    ///
+    /// With every other reason the look ends, and a later one asks again. So a missing key is such a
+    /// reason, for example [`Why::NoAnswer`], only when the member list names it and this device will
+    /// still get it. The number of the key stands beside the seal, and nobody has signed it there.
+    /// Example: Bob stores an entry with key 4,000,000,000 and leaves. A program that waits for this key
+    /// never looks past his entry.
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.
@@ -275,12 +298,50 @@ pub enum HeadStep {
     /// to write, and a server gave it out before the new key of the space was there. The storage
     /// goes on without it. That is no alarm.
     ///
-    /// `common` is the newest entry that both histories have. What this device itself has changed
-    /// since then stays, and is offered again on top of theirs. What the false entry has changed is
-    /// left out, so a file that it took away comes back. Without a common entry everything on this
-    /// device counts as new. When there was a restore too, the look after this one says so.
+    /// What this device itself has added, changed and deleted **since the entry in `ours`**, the one that
+    /// fell, stays so and is offered again on top of theirs. What the false entry has changed is left out,
+    /// so a file that it took away comes back. When there was a restore too, the look after this one says
+    /// so.
+    ///
+    /// `common` is the newest entry that both histories have, as far as this device can say. It can be
+    /// older than the last one that both had, so nothing counts as deleted because `common` has it.
+    /// Example: entry 2 has `list.txt`, Anna's entry 3 deletes it, and her entry 4 brings it back. This
+    /// device stands on a false entry that was built on 3, and `common` is 2. Compared with that one the
+    /// file looks deleted here, and it would go for everybody. Without a common entry everything on this
+    /// device counts as new.
     OursFell {
         why: log::Refusal,
+        common: Option<Checked>,
+        ours: Ours,
+        theirs: Theirs,
+    },
+    /// The entry on which this device stands does not count any more, as with [`HeadStep::OursFell`].
+    /// And it names another one before it that the storage does not show, or that this device cannot
+    /// judge. Nobody else says that there is such a one. So the author of the false entry can have made it
+    /// up, and just as well a server can hide good work of somebody else. The person has to hear this.
+    ///
+    /// **The caller takes no file away, neither here nor in the storage.** He goes on from `common`, the
+    /// newest entry that both histories have, as with [`HeadStep::OnAnotherHistory`]: a file that is gone
+    /// here since then comes back. What this device has more than `common` stays, and the person sees it
+    /// before it is offered. Without a common entry everything on this device counts as new.
+    ///
+    /// Example: Anna adds `b.txt` with entry 3. Bob makes entry 4 on top of it, and Carl's computer takes
+    /// both with that one. Then Bob is taken out of the space, his entry falls, and the server says that
+    /// there is no entry 3. If Carl's computer left out all that has come with Bob's entry, `b.txt` would
+    /// be gone without a word.
+    ///
+    /// Every look says this until the files stand on `theirs`, as long as the entry is not shown.
+    NotShown {
+        /// The entry that is not shown.
+        entry: LogPoint,
+        /// Why it cannot be judged. It is not there, it has another hash or another number than the false
+        /// entry says, its seal does not open, or it is too long: then something may be missing. With
+        /// [`Unknown::Newer`] a newer program has made it, and the person hears that an update may help.
+        /// With [`log::Refusal::NotAnnounced`] it was made after a restore, and this device does not have
+        /// the signed notice of that one.
+        why: log::NotTaken,
+        /// Why the entry on which this device stands does not count any more.
+        fell: log::Refusal,
         common: Option<Checked>,
         ours: Ours,
         theirs: Theirs,
@@ -456,6 +517,14 @@ pub(crate) struct Fell {
     pub(crate) why: log::Refusal,
     /// The newest entry that the history of this device and that of the storage both have.
     pub(crate) common: Option<Checked>,
+    pub(crate) not_shown: Option<NotShown>,
+}
+
+/// An entry that only a false one names, and that cannot be judged. It can be a good one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NotShown {
+    pub(crate) entry: LogPoint,
+    pub(crate) why: log::NotTaken,
 }
 
 /// An entry that this device took from another history than the one of the others, before the storage
@@ -527,12 +596,27 @@ pub(crate) fn step(accepted: Accepted) -> HeadStep {
     // Before the restore: what a false entry has changed is no work of this device, and is not to be
     // offered again as if it were.
     let (common, theirs) = match (stands, theirs) {
-        (Stands::Fell(Fell { why, common }), Some(theirs)) => {
-            return HeadStep::OursFell {
-                why,
+        (Stands::Fell(fell), Some(theirs)) => {
+            let Fell {
+                why: fell,
                 common,
-                ours,
-                theirs,
+                not_shown,
+            } = fell;
+            return match not_shown {
+                None => HeadStep::OursFell {
+                    why: fell,
+                    common,
+                    ours,
+                    theirs,
+                },
+                Some(NotShown { entry, why }) => HeadStep::NotShown {
+                    entry,
+                    why,
+                    fell,
+                    common,
+                    ours,
+                    theirs,
+                },
             };
         }
         (Stands::Misled(misled), Some(theirs)) => {
