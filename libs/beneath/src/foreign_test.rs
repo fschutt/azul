@@ -213,6 +213,69 @@ fn a_copy_keeps_the_rights_and_the_time_and_takes_no_more_than_it_may() {
     assert_eq!(names(&dir.path().join("person")), ["bin", "link", "own"]);
 }
 
+/// The trick of a job: its folder becomes a link to a folder of the person, or another folder.
+#[test]
+fn a_folder_that_was_replaced_is_said_and_the_open_one_is_still_the_first() {
+    let dir = world("replaced");
+    let at = dir.path().join("job");
+    fs::write(at.join("own"), "of the job").unwrap();
+    let job = job(&dir);
+    job.still_there().unwrap();
+    fs::rename(&at, dir.path().join("kept")).unwrap();
+    assert!(matches!(job.still_there().unwrap_err().why, Refused::Missing));
+    symlink(dir.path().join("person"), &at).unwrap();
+    assert!(matches!(job.still_there().unwrap_err().why, Refused::Another));
+    assert_eq!(text(&job, "own"), "of the job");
+    job.write(&rel("new"), &mut "x".as_bytes(), MODES).unwrap();
+    assert_eq!(names(&dir.path().join("person")), ["own"]);
+    fs::remove_file(&at).unwrap();
+    fs::create_dir(&at).unwrap();
+    assert!(matches!(job.still_there().unwrap_err().why, Refused::Changed));
+}
+
+#[test]
+fn only_the_file_that_was_looked_at_is_copied() {
+    let dir = world("same");
+    let at = dir.path().join("job");
+    for name in ["same", "written", "anew", "linked"] {
+        fs::write(at.join(name), "1").unwrap();
+    }
+    fs::create_dir(at.join("folder")).unwrap();
+    let job = job(&dir);
+    let was = |name: &str| job.look(&rel(name)).unwrap();
+    let (same, written, anew, linked, folder) = (was("same"), was("written"), was("anew"), was("linked"), was("folder"));
+    fs::write(at.join("written"), "longer").unwrap();
+    fs::remove_file(at.join("anew")).unwrap();
+    fs::hard_link(dir.path().join("person/own"), at.join("anew")).unwrap();
+    fs::remove_file(at.join("linked")).unwrap();
+    symlink(dir.path().join("person/own"), at.join("linked")).unwrap();
+    fs::write(at.join("folder/new"), "x").unwrap();
+    let copy = |name: &str, was| job.copy_same(&rel(name), was, &job, &rel(&format!("copy-of-{name}")), HOW).map_err(|stopped| stopped.why);
+    assert_eq!(copy("same", &same).unwrap(), Copied::File { bytes: 1 });
+    assert_eq!(copy("folder", &folder).unwrap(), Copied::Folder, "a new file in it makes it no other folder");
+    for (name, was) in [("written", &written), ("anew", &anew), ("linked", &linked)] {
+        assert!(matches!(copy(name, was).unwrap_err(), Refused::Changed), "{name}");
+    }
+    assert!(!names(&at).iter().any(|name| ["copy-of-written", "copy-of-anew", "copy-of-linked"].contains(&name.as_str())));
+}
+
+#[test]
+fn rights_are_given_to_a_file_or_a_folder_and_through_no_link() {
+    let dir = world("rights");
+    let at = dir.path().join("job");
+    fs::write(at.join("tool"), "x").unwrap();
+    fs::create_dir(at.join("folder")).unwrap();
+    symlink(dir.path().join("person/own"), at.join("link")).unwrap();
+    let before = fs::metadata(dir.path().join("person/own")).unwrap().mode();
+    let job = job(&dir);
+    for name in ["tool", "folder"] {
+        job.set_rights(&rel(name), 0o770).unwrap();
+        assert_eq!(fs::metadata(at.join(name)).unwrap().mode() & 0o7777, 0o770, "{name}");
+    }
+    assert!(matches!(job.set_rights(&rel("link"), 0o777).unwrap_err().why, Refused::Another));
+    assert_eq!(fs::metadata(dir.path().join("person/own")).unwrap().mode(), before);
+}
+
 #[test]
 fn a_folder_in_the_place_of_a_file_stays_or_goes_as_the_caller_says() {
     let dir = world("over");

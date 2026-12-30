@@ -264,6 +264,35 @@ impl Foreign {
         Foreign::of(self.held.again(), &self.opened_by, self.who)
     }
 
+    /// Whether the path that this folder was opened by still leads to it. A program of its owner may have renamed it and put something else there.
+    ///
+    /// Example: a job has the folder `files`. It renames it to `old` and makes the link `files -> /Users/me/.ssh`. All steps of this value still go to
+    /// `old`, the folder that was opened, and never to `.ssh`. But whoever starts the next program with the path has to ask here first.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Another`] for a link, [`Refused::Changed`] for another folder, [`Refused::Missing`] when the name is free.
+    pub fn still_there(&self) -> Result<(), Stopped> {
+        let same = || -> Result<Tri, Refused> { Ok(Folder::open_itself(&self.opened_by)?.itself()?.id().same(&self.held.itself()?.id())) };
+        let why = match same() {
+            Ok(Tri::Same) => return Ok(()),
+            Ok(Tri::Different | Tri::Unknown) => Refused::Changed,
+            Err(refused) => refused,
+        };
+        Err(Stopped { at: String::new(), who: self.who, why })
+    }
+
+    /// Gives the file or the folder at `at` these rights, and looks whether it has them then: macOS can say "done" and leave a bit away.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Another`] for a link, and the error of the system for a file that this user may not read.
+    #[cfg(unix)]
+    pub fn set_rights(&self, at: &Rel, mode: u32) -> Result<(), Stopped> {
+        let place = self.place(at, Missing::Ends)?;
+        place.set_rights(mode, at.git()).map_err(|why| self.stopped(at, why))
+    }
+
     /// The folder at `at`.
     ///
     /// # Errors
@@ -430,12 +459,37 @@ impl Foreign {
     ///
     /// [`Refused::Another`] for a named pipe, a socket or a device, and for a link on the way.
     pub fn copy_to(&self, at: &Rel, target: &Foreign, to: &Rel, how: Copying) -> Result<Copied, Stopped> {
+        self.copy(at, None, target, to, how)
+    }
+
+    /// As [`Foreign::copy_to`], but only what the caller looked at before, for example in a [`Walk`]. The comparison is made with the open file, so
+    /// nobody can change the name after it.
+    ///
+    /// Example: the walk found the file `report` with one name. Then a program of the job made `report` anew, as a second name of a file elsewhere on
+    /// this machine. The numbers of the two files differ, and `report` is not copied.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Changed`] for another file, or for the same one when somebody wrote to it; otherwise as [`Foreign::copy_to`].
+    pub fn copy_same(&self, at: &Rel, was: &Stat, target: &Foreign, to: &Rel, how: Copying) -> Result<Copied, Stopped> {
+        self.copy(at, Some(was), target, to, how)
+    }
+
+    fn copy(&self, at: &Rel, was: Option<&Stat>, target: &Foreign, to: &Rel, how: Copying) -> Result<Copied, Stopped> {
         let here = self.place(at, Missing::Ends)?;
         let mine = |why| self.stopped(at, why);
         let theirs = |why| target.stopped(to, why);
+        // a folder changes when something is put in it, and stays the same folder
+        let same = |now: &Stat| match was {
+            None => Ok(()),
+            Some(was) if was.kind == Kind::Dir && now.same_file(was) => Ok(()),
+            Some(was) if was.kind != Kind::Dir && now.unchanged(was) => Ok(()),
+            Some(_) => Err(mine(Refused::Changed)),
+        };
         let stat = here.look(at.git()).map_err(mine)?;
         match stat.kind {
             Kind::Dir => {
+                same(&stat)?;
                 let there = target.place(to, Missing::Made(how.folders))?;
                 if how.over == Over::Goes {
                     there.free_for_folder(to.git()).map_err(theirs)?;
@@ -445,6 +499,7 @@ impl Foreign {
             }
             Kind::File => {
                 let (file, stat) = here.read(at.git()).map_err(mine)?;
+                same(&stat)?;
                 if stat.size > how.most {
                     return Err(mine(Refused::Io(io::ErrorKind::FileTooLarge.into())));
                 }
@@ -453,11 +508,13 @@ impl Foreign {
                     Time::OfSource => Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(stat.mtime_ns)),
                 };
                 let there = target.place(to, Missing::Made(how.folders))?;
-                let bytes = there.write(&mut file.take(stat.size), stat.mode & 0o777, time, how.over, to.git()).map_err(theirs)?;
+                let bytes = there.copy(&file, stat.size, stat.mode & 0o777, time, how.over, to.git()).map_err(theirs)?;
                 Ok(Copied::File { bytes })
             }
             Kind::Link => {
                 let text = here.folder.link_text(here.name).map_err(mine)?;
+                // the text of a link never changes, only the link can be another one
+                same(&here.look(at.git()).map_err(mine)?)?;
                 target.place(to, Missing::Made(how.folders))?.link(&text, how.over, to.git()).map_err(theirs)?;
                 Ok(Copied::Link)
             }
@@ -550,6 +607,49 @@ impl Place<'_> {
         match self.not_git(git)? {
             None | Some(Kind::Dir) => Ok(()),
             Some(kind) => take_away(&self.folder, self.name, kind),
+        }
+    }
+
+    #[cfg(unix)]
+    fn set_rights(&self, mode: u32, git: Git) -> Result<(), Refused> {
+        let bits = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        let has = match self.look(git)?.kind {
+            Kind::Dir => {
+                let folder = self.folder.folder(self.name)?;
+                folder.set_rights(mode)?;
+                folder.itself()?.mode
+            }
+            Kind::File => {
+                let (file, _) = self.read(git)?;
+                file.set_permissions(bits)?;
+                crate::stat_of(&file)?.mode
+            }
+            Kind::Link | Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other => return Err(Refused::Another),
+        };
+        if has & 0o7777 == mode {
+            Ok(())
+        } else {
+            Err(Refused::Io(io::Error::other(format!("its rights are {:o} and not {mode:o}", has & 0o7777))))
+        }
+    }
+
+    /// Copies an open file here, at most `size` bytes.
+    fn copy(&self, file: &File, size: u64, mode: u32, time: Option<SystemTime>, over: Over, git: Git) -> Result<u64, Refused> {
+        self.free(over, git)?;
+        let part = OsString::from(format!(".azl-part-{:016x}", random_seed()));
+        match self.folder.cloned(file, &part) {
+            Ok((made, stat)) if stat.size == size => {
+                // a clone has the time of its source
+                let done = finish(&made, mode, Some(time.unwrap_or_else(SystemTime::now)));
+                self.into_place(&part, done.map(|()| size).map_err(Refused::from))
+            }
+            // somebody writes to the file just now: no more than `size` bytes are taken
+            Ok(_) => {
+                self.folder.remove_file(&part)?;
+                self.write(&mut file.take(size), mode, time, over, git)
+            }
+            // another disk, or a system that has no clones
+            Err(_) => self.write(&mut file.take(size), mode, time, over, git),
         }
     }
 
