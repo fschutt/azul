@@ -562,8 +562,12 @@ impl HttpStore {
         read_number(&self.rate_marker()).filter(|v| *v > 0).unwrap_or(DEFAULT_BYTES_PER_S)
     }
 
-    /// Whether the last request of any process failed a short while ago.
+    /// Whether the last request of any process failed a short while ago, so that a compile goes on without the host. A pull asks all the same:
+    /// it counts its failures itself and stops at the third in a row.
     pub fn marked_down(&self) -> bool {
+        if self.pull {
+            return false;
+        }
         self.down.get() || read_number(&self.down_marker()).is_some_and(|until| until > self.now())
     }
 

@@ -629,6 +629,60 @@ fn the_sender_of_a_pull_counts_its_requests_and_notes_a_429() {
     assert_eq!((requests.load(Ordering::SeqCst), limited.load(Ordering::SeqCst)), (2, true));
 }
 
+/// A sender that gives no answer to the first requests, as many as `silent` says, and 200 to the next ones.
+struct Late {
+    silent: AtomicUsize,
+}
+
+impl Sender for Late {
+    fn send(&self, _call: &Call) -> Result<Reply, String> {
+        match self.silent.load(Ordering::SeqCst) {
+            0 => Ok(Reply { status: 200, retry_after: None, headers: Vec::new(), body: b"[]".to_vec() }),
+            left => {
+                self.silent.store(left - 1, Ordering::SeqCst);
+                Err("timeout: global".to_string())
+            }
+        }
+    }
+}
+
+#[test]
+fn one_late_answer_does_not_end_a_pull() {
+    let asked = |silent: usize| {
+        let requests = Arc::new(AtomicU64::new(0));
+        let late = Box::new(Late { silent: AtomicUsize::new(silent) });
+        let mut sender = Paced::new(late, Arc::new(Pace::new(1000)), Instant::now(), Arc::new(AtomicBool::new(false)), requests.clone());
+        sender.pause = Duration::ZERO;
+        let answered = sender.send(&get_call("https://cache.test/v2/index")).is_ok();
+        (answered, requests.load(Ordering::SeqCst))
+    };
+    assert_eq!(asked(0), (true, 1));
+    assert_eq!(asked(TRIES - 1), (true, TRIES as u64));
+    assert_eq!(asked(TRIES), (false, TRIES as u64), "a host that is down is not asked for ever");
+}
+
+#[test]
+fn a_store_of_a_pull_asks_again_after_a_failure() {
+    let (held, key) = (folder("again"), key_of("k"));
+    let remote = Remote { url: "https://cache.test".to_string(), seconds: 4 };
+    let store = |pull: bool| {
+        let store = HttpStore::new(remote.clone(), &held, true, None, false).with_sender(Box::new(Late { silent: AtomicUsize::new(1) }));
+        if pull { store.for_pull() } else { store }
+    };
+    let (pulling, compiling) = (store(true), store(false));
+    assert!(pulling.entries(&key).is_err() && compiling.entries(&key).is_err());
+    assert!(pulling.entries(&key).unwrap().is_empty());
+    assert!(compiling.entries(&key).is_err(), "a compile leaves the host alone");
+}
+
+#[test]
+fn a_pull_waits_longer_than_a_lookup_of_a_compile() {
+    let remote = |seconds| Remote { url: "https://cache.test".to_string(), seconds };
+    assert_eq!(patient(remote(cache_http::DEFAULT_SECONDS), None), remote(cache_http::MOST_SECONDS));
+    assert_eq!(patient(remote(cache_http::DEFAULT_SECONDS), Some(" ")), remote(cache_http::MOST_SECONDS));
+    assert_eq!(patient(remote(2), Some("2")), remote(2), "the time that a person names counts");
+}
+
 /// A sender that records the addresses it was asked for and answers 200 with a fixed body.
 struct Recorder {
     urls: Arc<Mutex<Vec<String>>>,
