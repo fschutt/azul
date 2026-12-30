@@ -32,6 +32,7 @@ use super::answer::Ended;
 use super::limits::Fair;
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
 use super::proofs::Proofs;
 use super::room::Used;
@@ -192,6 +193,9 @@ pub trait Store: Send + Sync + 'static {
     /// The keys whose signature this server believes when it is about the map.
     fn map_keys(&self) -> MapTrust;
 
+    /// The desks for the orders of the operator. `None`: this store has none.
+    fn desks(&self) -> Option<&Desks>;
+
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
 
@@ -308,12 +312,14 @@ pub struct NodeStore {
     feed: Arc<Feed>,
     signs: GroupSigns,
     proofs: Arc<Proofs>,
+    desks: Desks,
 }
 
 impl NodeStore {
     #[must_use]
     pub fn new(node: Arc<Node>, shares: Shares, fair: Fair, feed: Arc<Feed>) -> NodeStore {
         let signs = GroupSigns::new(node.keys.clone());
+        let desks = Desks::of(&node);
         NodeStore {
             node,
             shares,
@@ -321,6 +327,7 @@ impl NodeStore {
             feed,
             signs,
             proofs: Arc::new(Proofs::new()),
+            desks,
         }
     }
 }
@@ -476,6 +483,10 @@ impl Store for NodeStore {
         let map = self.node.control.map();
         // without a map no key counts
         map.map_or_else(MapTrust::default, |map| map.trust(&[]))
+    }
+
+    fn desks(&self) -> Option<&Desks> {
+        Some(&self.desks)
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {

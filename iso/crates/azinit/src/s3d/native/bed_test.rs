@@ -69,6 +69,7 @@ use super::limits::pace::Rates;
 use super::limits::{Fair, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
@@ -765,6 +766,10 @@ impl Store for Arc<Desk> {
 
     fn map_keys(&self) -> MapTrust {
         MapTrust::default()
+    }
+
+    fn desks(&self) -> Option<&Desks> {
+        None
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
