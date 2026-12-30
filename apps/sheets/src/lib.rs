@@ -435,8 +435,8 @@ pub struct AppState {
     pub autosave: autosave::Autosave,
     /// The workbooks that close as soon as their write has landed.
     pub closing: Vec<String>,
-    /// The workbook the person was told about: its engine has stopped, and it closes without its last changes when they close it again.
-    pub told_unsaved: Option<String>,
+    /// The person was told that a workbook can only close without its last changes.
+    pub told_unsaved: Option<ToldUnsaved>,
     /// The newest write of each workbook, for the threads that write them.
     pub written: Written,
     /// What the workbooks of the data folder were when this window last saw them: a write goes over nothing else.
@@ -544,20 +544,27 @@ impl AppState {
             | Pending::Copy(_) => {}
         }
         self.engine = None;
-        self.message = t("azsheets-engine-stopped");
+        self.message = t_args("azsheets-engine-stopped", &[("title", Arg::from(self.doc.title.as_str()))]);
     }
 
-    /// What closing the workbook `id` does when it has changes and no write of them is on its way.
-    fn close_unsaved(&mut self, id: &str) -> CloseUnsaved {
-        let stopped = self.with_book(id, |s| s.engine.is_none().then(|| s.doc.title.clone())).flatten();
-        let Some(title) = stopped else {
+    /// What the person was told about closing the workbook `id`, when the sentence is still on screen.
+    fn still_told(&mut self, id: &str) -> Option<ToldUnsaved> {
+        self.told_unsaved.take().filter(|told| told.book == id && told.sentence == self.message)
+    }
+
+    /// What closing the workbook `id` does when it has changes that its file does not have, and no write of them is on its way. `told`: what
+    /// was on screen when the person closed it.
+    fn close_unsaved(&mut self, id: &str, told: Option<ToldUnsaved>) -> CloseUnsaved {
+        let stopped = self.with_book(id, |s| s.engine.is_none().then(|| (s.doc.title.clone(), s.kept, s.last_change))).flatten();
+        let Some((title, kept, last_change)) = stopped else {
             return CloseUnsaved::Stays;
         };
-        if self.told_unsaved.take().is_some_and(|told| told == id) {
+        // everything is in the data folder: the list has it, marked as ahead of its file
+        if told.is_some() || may_close(true, kept, last_change) {
             return CloseUnsaved::Goes;
         }
-        self.told_unsaved = Some(id.to_string());
         self.message = t_args("azsheets-close-unsaved", &[("title", Arg::from(title.as_str()))]);
+        self.told_unsaved = Some(ToldUnsaved { book: id.to_string(), sentence: self.message.clone() });
         CloseUnsaved::Stays
     }
 
@@ -1317,7 +1324,7 @@ fn send_viewing(
     };
     if engine.send(msg).is_err() {
         s.engine = None;
-        s.message = t("azsheets-engine-stopped");
+        s.message = t_args("azsheets-engine-stopped", &[("title", Arg::from(s.doc.title.as_str()))]);
         return;
     }
     if let Some((verb, at_once)) = verb {
@@ -2388,6 +2395,8 @@ fn switch_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str
 fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     s.sheet_book = None;
     s.sheet_menu = None;
+    // before the write below says something of its own
+    let told = s.still_told(id);
     if !s.is_open(id) {
         return;
     }
@@ -2406,7 +2415,7 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     }
     if s.with_book(id, |s| s.doc.dirty).unwrap_or(false) {
         // nothing could be sent: what is on screen is the last there is of it
-        match s.close_unsaved(id) {
+        match s.close_unsaved(id, told) {
             CloseUnsaved::Stays => return,
             CloseUnsaved::Goes => {}
         }
@@ -2414,12 +2423,20 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     let_go(info, app, s, id);
 }
 
+/// The sentence that said that the workbook `book` can only close without its last changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToldUnsaved {
+    book: String,
+    sentence: String,
+}
+
 /// Whether a workbook whose changes cannot be written closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloseUnsaved {
     /// The message says why.
     Stays,
-    /// Its engine has stopped, so nothing can save the changes any more, and the person closed it again after they were told.
+    /// Its engine has stopped, so nothing can save the changes any more, and the person closed it again while the sentence about it was on
+    /// screen. Or the data folder has all of them.
     Goes,
 }
 
@@ -4885,6 +4902,8 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Some(VirtualKeyCode::N) if command => {
             with_app(&mut data, &mut info, |info, app, s| new_workbook(info, app, s, false))
         }
+        // held down, the key comes again and again: one press closes one workbook
+        Some(VirtualKeyCode::W) if command && info.is_key_repeat() => Update::DoNothing,
         // Close the workbook on screen (written first when it has changes); the one that slid into its place is shown.
         Some(VirtualKeyCode::W) if command => with_app(&mut data, &mut info, |info, app, s| {
             let id = s.doc.id.clone();
