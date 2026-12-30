@@ -96,9 +96,7 @@ pub(crate) fn wraps_of(policy: &Policy, keys: &[WrappedKey], of: &KeyOf) -> Vec<
                 WrapName::Key { epoch, to }
             }
             WrapKind::Older => WrapName::Older { epoch, to },
-            WrapKind::GroupKey | WrapKind::Escrow | WrapKind::Names | WrapKind::RequestAddress => {
-                return None
-            }
+            WrapKind::GroupKey | WrapKind::Escrow | WrapKind::Names => return None,
         };
         let envelope = StrongEnvelope::from_bytes(policy, key.envelope.as_bytes()).ok()?;
         Some(KeyWrap { name, envelope })

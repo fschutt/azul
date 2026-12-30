@@ -352,6 +352,8 @@ fn logged(row: RecordRow) -> Result<LoggedRecord, StoreError> {
         number: row.place.number,
         time: row.time,
         record: wire::Record::decode(&row.record).map_err(|_| DAMAGED)?,
+        // Every order that is taken counts when its time has come.
+        without_effect: Setting::Unset,
     })
 }
 

@@ -74,6 +74,23 @@ fn external_grant_refused_when_policy_is_same_workspace_only() {
     w.do_by(1, grant_op(m(5), SpaceRole::Editor));
 }
 
+/// A secret opens the folder for whoever has it, and anybody can pass it on.
+#[test]
+fn a_company_that_shares_with_nobody_outside_gives_no_secret() {
+    let mut w = team();
+    w.do_by(1, grant_op(cap(1), SpaceRole::Viewer));
+    w.account.policy.external_sharing = ExternalSharing::SameWorkspaceOnly;
+    for role in [SpaceRole::Viewer, SpaceRole::Editor] {
+        assert_eq!(
+            w.refused_by(1, grant_op(cap(2), role)),
+            SpaceRefusal::ExternalSharingForbidden,
+            "{role:?}"
+        );
+    }
+    // One from before can still be taken back.
+    w.do_by(1, revoke_op(cap(1)));
+}
+
 #[test]
 fn external_grant_allowed_when_policy_allows() {
     for kind in [

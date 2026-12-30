@@ -140,7 +140,7 @@ pub(crate) fn recompress_with<D: Drive>(
         Err(DriveError::NotFound { .. }) => return Ok(RecompressOutcome::Skipped),
         Err(e) => return Err(e),
     };
-    let Some(object) = entry.object.as_ref() else {
+    let Some(object) = entry.object() else {
         return Ok(RecompressOutcome::Ineligible);
     };
     // A packed file is small and compressed on its own in its pack; repacking keeps it.
@@ -250,7 +250,7 @@ impl RecompressState {
 
 /// Whether the pass under way looks at `entry` at `path`.
 fn in_pass(state: &RecompressState, path: &str, entry: &IndexEntry) -> bool {
-    entry.object.is_some()
+    entry.object().is_some()
         && entry.modified.unwrap_or(0) >= state.since
         && state.cursor.as_deref().is_none_or(|done| path > done)
 }

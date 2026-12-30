@@ -1501,7 +1501,7 @@ impl Play {
             Box::new(|d| {
                 let open = d.open().unwrap();
                 for (path, entry) in open.drive.all_entries("").unwrap() {
-                    if entry.object.is_some() {
+                    if entry.is_file() {
                         open.drive.get(&path).unwrap();
                     }
                 }

@@ -64,7 +64,7 @@ mod words;
 
 pub use azlin_client::enroll::{Cards, NoCards, NoPaper, Paper, SeenCode, Vouched, Whom};
 pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
-pub use azlin_client::new_keys::names::{Name, Names};
+pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::Wipe;

@@ -653,6 +653,12 @@ pub(crate) enum Job {
     /// "Computers of the account".
     #[cfg(feature = "encryption")]
     Devices(crate::account_devices::DeviceJob),
+    /// The window for a link that somebody has sent.
+    #[cfg(feature = "encryption")]
+    OpenLink(Box<crate::link_window::LinkJob>),
+    /// Share and "My links" of a drive that is a space.
+    #[cfg(feature = "encryption")]
+    SpaceLinks(crate::storage_links::SpaceJob),
 }
 
 impl Job {
@@ -700,6 +706,10 @@ impl Job {
             Job::Storage { work, .. } => work.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Devices(job) => job.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::OpenLink(job) => job.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::SpaceLinks(job) => job.wanted.cuts_data(),
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -784,6 +794,12 @@ impl Job {
             Job::Storage { .. } => KeyringUse::None,
             #[cfg(feature = "encryption")]
             Job::Devices(_) => KeyringUse::Person("the computers of an account"),
+            #[cfg(feature = "encryption")]
+            Job::OpenLink(job) if job.asks_keyring() => KeyringUse::Person("open a link"),
+            #[cfg(feature = "encryption")]
+            Job::OpenLink(_) => KeyringUse::None,
+            #[cfg(feature = "encryption")]
+            Job::SpaceLinks(_) => KeyringUse::Person("share by link"),
             // A storage operator's card is read with the keyring; Azlin's token server needs nothing of it.
             Job::Tiers { token_url, .. } | Job::Options { token_url, .. } | Job::Surface { token_url, .. } => {
                 match crate::way::operator_of(token_url) {
@@ -1224,6 +1240,10 @@ pub(crate) enum Outcome {
     },
     #[cfg(feature = "encryption")]
     Devices(crate::account_devices::DeviceOutcome),
+    #[cfg(feature = "encryption")]
+    OpenLink(crate::link_window::LinkOutcome),
+    #[cfg(feature = "encryption")]
+    SpaceLinks(crate::storage_links::SpaceOutcome),
 }
 
 /// A thread's start data: the job, taken out once, and the claim a job that a close must wait
@@ -1423,7 +1443,7 @@ fn create_empty_file(drive: &dyn Drive, key: &str) -> Result<(), DriveError> {
 }
 
 /// The preview of `key`, made on the worker thread.
-fn make_preview(
+pub(crate) fn make_preview(
     drive: &dyn Drive,
     key: &str,
     size: Option<u64>,
@@ -5020,6 +5040,10 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
         },
         #[cfg(feature = "encryption")]
         Job::Devices(job) => Outcome::Devices(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
+        #[cfg(feature = "encryption")]
+        Job::OpenLink(job) => Outcome::OpenLink(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
+        #[cfg(feature = "encryption")]
+        Job::SpaceLinks(job) => Outcome::SpaceLinks(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
         Job::Operators { serial, work } => Outcome::Operators {
             serial,
             done: work.run(&keyrings.user().operators(), keyrings.operators(), &|operator| {

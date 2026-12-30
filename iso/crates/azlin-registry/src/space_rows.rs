@@ -315,7 +315,6 @@ const fn number_of(kind: WrapKind) -> u8 {
         WrapKind::Older => 5,
         WrapKind::Names => 6,
         WrapKind::Recovery => 7,
-        WrapKind::RequestAddress => 8,
     }
 }
 
