@@ -606,6 +606,7 @@ dependencies = [
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
  "azlin-sync-node",
@@ -945,9 +946,8 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
- "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
  "thiserror 2.0.21",
 ]
 

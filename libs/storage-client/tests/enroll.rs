@@ -9,11 +9,11 @@ use std::{
 use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
-        arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
-        DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
-        NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
-        SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom,
-        CODE_LIFE, IN_TIME,
+        arrived, missing_wraps, new_ways, paper_text, person_key, shown, take_app_out, Arrived,
+        BadNote, DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry,
+        NoKeys, NoLock, NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper,
+        Renewed, SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack,
+        WayStanding, Whom, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
 };
@@ -36,8 +36,8 @@ use azlin_seams::{
 use azlin_sync_node::{Served, Version};
 use azlin_teamlog::{
     admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, DecodedEntry,
-    EntryCodec, EntryDecoder, Op, Refusal, Role, SentEntry, Signer, TeamState, TrustedKeys, Wipe,
-    TEAM_LOG_DOMAIN,
+    EntryCodec, EntryDecoder, MemberState, Op, Refusal, Role, SentEntry, Signer, TeamState,
+    TrustedKeys, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, SealedNote, Setting, Signatures, TeamEntryBytes},
@@ -996,7 +996,12 @@ fn a_mail_server_comes_into_the_account_with_a_key_of_its_own() {
         .devices_of(&app.member())
         .map(|device| KeyId::of_kem(&strong(&device.keys).kem))
         .collect();
-    let sealed: Vec<KeyId> = change.keys.as_slice().iter().map(|key| key.recipient).collect();
+    let sealed: Vec<KeyId> = change
+        .keys
+        .as_slice()
+        .iter()
+        .map(|key| key.recipient)
+        .collect();
     assert_eq!((devices.len(), sealed), (1, devices));
 }
 
@@ -1017,4 +1022,21 @@ fn a_second_key_for_the_mail_server_makes_a_second_app() {
     let [first, _] = &apps;
     let again = first.let_in(&inside, &mut drawn(22));
     assert!(matches!(again, Err(NoEntry::Refused(Refusal::Invalid(_)))));
+}
+
+#[test]
+fn a_program_goes_out_and_a_person_does_not_go_this_way() {
+    let (new, mut server) = anna();
+    let app = NewApp::draw(&mut drawn(20)).unwrap();
+    let inside = server.inside(new.first_device(), new.person(), at(60));
+    let change = app.let_in(&inside, &mut drawn(21)).unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let inside = server.inside(new.first_device(), new.person(), at(120));
+    let anna = take_app_out(&inside, &new.member(), &mut drawn(22));
+    assert!(matches!(anna, Err(NoEntry::NotIn)));
+    let out = take_app_out(&inside, &app.member(), &mut drawn(23)).unwrap();
+    server.take(&out, at(120)).unwrap();
+    let row = server.log.member(&app.member()).unwrap();
+    assert_eq!(row.state, MemberState::Removed);
 }
