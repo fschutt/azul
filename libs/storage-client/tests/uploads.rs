@@ -5,7 +5,7 @@ mod common;
 use std::{sync::Arc, time::Duration};
 
 use azlin_client::{
-    Client, ClientSettings, Found, Limits, Lost, NotDone, Resumed, Step, Stored, Uploads,
+    Client, ClientSettings, Committed, Found, Limits, Lost, NotDone, Resumed, Step, Uploads,
 };
 use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::{Status, Verb};
@@ -17,7 +17,6 @@ use azlin_wire::{
         WhyWait,
     },
     values::Wait,
-    verbs::{After, Deleted, ObjectClass, Rest},
 };
 use azul_testroom::Room;
 use common::{
@@ -200,7 +199,7 @@ impl Uploads for DiesAt {
 async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
     for (step, bytes_are_needed) in [
         (Step::Begun, true),
-        (Step::Stored, false),
+        (Step::Sent, false),
         (Step::Committed, false),
     ] {
         let storage = Storage::start(1);
@@ -221,7 +220,7 @@ async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
             assert_eq!(resumed, [Resumed::Missing(id)], "{step:?}");
             next.store(SPACE, pack).await.unwrap();
         } else {
-            let there = matches!(resumed.as_slice(), [Resumed::Committed(Stored { pack, .. })] if *pack == id);
+            let there = matches!(resumed.as_slice(), [Resumed::Committed(Committed { pack, .. })] if *pack == id);
             assert!(there, "{step:?}: {resumed:?}");
         }
         assert_eq!(
@@ -238,7 +237,7 @@ async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
 
 /// The program ends when the bytes are on a node, and says which node that is.
 async fn ends_after_the_put(storage: &Storage, folder: &Room, pack: &SealedPack) -> usize {
-    let dying = client_with(storage, folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(storage, folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack.clone()).await.unwrap_err(),
         NotDone::Stopped
@@ -347,8 +346,10 @@ async fn after_a_restart_a_person_hears_why_he_is_refused() {
 
         let stored = next.store(SPACE, pack).await;
         let what = if was_taken_out { "taken out" } else { "silent" };
-        let expected = NotDone::Refused(no_reader().into());
-        assert_eq!(stored, Err(expected), "the node is {what}");
+        let Err(NotDone::Refused(why)) = stored else {
+            panic!("the node is {what}: {stored:?}");
+        };
+        assert_eq!(why.to_show(), &no_reader().into(), "the node is {what}");
         next.stop().await;
     }
 }
@@ -379,7 +380,7 @@ async fn an_upload_that_the_node_forgot_is_sent_again() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     let id = pack.id();
-    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack.clone()).await.unwrap_err(),
         NotDone::Stopped
@@ -508,53 +509,12 @@ async fn one_server_alone_does_not_hide_a_pack() {
         assert_eq!(client.pack(SPACE, id).await.unwrap(), expected);
 
         // What is on no server is not there, and each of them was asked once.
-        client
-            .delete(SPACE, vec![ObjectName::Pack { id }])
-            .await
-            .unwrap();
+        let name = ObjectName::Pack { id };
+        storage.state().objects.remove(&(SPACE, name)).unwrap();
         let before = storage.state().count(Verb::ObjectGet);
         assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::NotThere);
         assert_eq!(storage.state().count(Verb::ObjectGet) - before, nodes);
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn what_is_stored_is_listed_and_what_is_deleted_is_gone() {
-    let storage = Storage::start(1);
-    let folder = Room::new("client");
-    let client = client(&storage, &folder).await;
-    let mut names = Vec::new();
-    for plain in [b"one", b"two", b"six"] {
-        let stored = client.store(SPACE, sealed(SPACE, plain)).await.unwrap();
-        names.push(ObjectName::Pack { id: stored.pack });
-    }
-    names.sort();
-    let page = client
-        .list(SPACE, ObjectClass::Pack, After::Start)
-        .await
-        .unwrap();
-    let listed: Vec<ObjectName> = page.objects.into_iter().map(|object| object.name).collect();
-    assert_eq!((&listed, page.rest), (&names, Rest::End));
-    let after = After::Name {
-        name: names[0].clone(),
-    };
-    let page = client.list(SPACE, ObjectClass::Pack, after).await.unwrap();
-    assert_eq!(page.objects.len(), 2);
-
-    let gone = client.delete(SPACE, names[..2].to_vec()).await.unwrap();
-    assert_eq!(
-        gone,
-        [
-            (names[0].clone(), Deleted::Gone),
-            (names[1].clone(), Deleted::Gone)
-        ]
-    );
-    let page = client
-        .list(SPACE, ObjectClass::Pack, After::Start)
-        .await
-        .unwrap();
-    assert_eq!(page.objects.len(), 1);
-    client.stop().await;
 }
 
 /// Somebody gives an upload up. The node throws away what it has, and nothing is left here that a
@@ -565,7 +525,7 @@ async fn an_upload_that_was_given_up_is_nowhere() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     let id = pack.id();
-    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack).await.unwrap_err(),
         NotDone::Stopped
@@ -588,7 +548,7 @@ async fn an_upload_on_a_server_that_was_taken_out_can_be_given_up() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     let id = pack.id();
-    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack).await.unwrap_err(),
         NotDone::Stopped

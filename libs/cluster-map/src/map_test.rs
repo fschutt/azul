@@ -218,3 +218,43 @@ fn the_loosening_goes_server_first_then_datacenter() {
     assert_eq!(Rule::named("one-server"), Some(Rule::ONE_SERVER));
     assert_eq!(Rule::THREE_DCS.name(), "three-dcs");
 }
+
+/// How many servers have to say "I hold it". One server has 1; three servers hold 2 pieces each, and 2 of them give the data back; with one
+/// piece on a server it is 4.
+#[test]
+fn the_receipts_follow_the_rule_and_the_servers() {
+    let by_rule = |map: ClusterMap| map.receipts_by_rule();
+    assert_eq!(by_rule(grid(1, 1, 12, Rule::ONE_SERVER, even)), 1);
+    assert_eq!(by_rule(grid(1, 3, 2, Rule::THREE_SERVERS, even)), 2);
+    assert_eq!(by_rule(grid(3, 1, 2, Rule::THREE_DCS_ONE_SERVER, even)), 2);
+    assert_eq!(by_rule(grid(3, 3, 2, Rule::THREE_DCS, even)), 4);
+    // two servers that take data, whatever the rule would like
+    let mut two = grid(3, 1, 1, Rule::MANY_DCS, even);
+    two.disks[2].state = DiskState::Draining;
+    assert_eq!(by_rule(two), 2);
+    // and none yet
+    assert_eq!(by_rule(grid(1, 1, 0, Rule::ONE_SERVER, even)), 1);
+}
+
+/// Under a map that asks for more receipts than there can be no app frees a copy, ever. So there is no such map, and none that asks for
+/// no receipt.
+#[test]
+fn a_map_that_asks_for_receipts_nobody_can_give_is_refused() {
+    let judge = |map: &ClusterMap, receipts_needed: u8| {
+        let map = ClusterMap {
+            receipts_needed,
+            ..map.clone()
+        };
+        map.validate().is_ok()
+    };
+    let one = grid(1, 1, 12, Rule::ONE_SERVER, even);
+    assert!(judge(&one, 1));
+    assert!(!judge(&one, 0) && !judge(&one, 2));
+    // 6 pieces with 2 on each server lie on 3 servers, also when there are 5
+    let five = grid(1, 5, 1, Rule::THREE_SERVERS, even);
+    assert!(judge(&five, 3) && !judge(&five, 4));
+    // a server without a disk that takes data holds nothing
+    let mut three = grid(1, 3, 1, Rule::THREE_SERVERS, even);
+    three.disks[0].state = DiskState::Draining;
+    assert!(judge(&three, 2) && !judge(&three, 3));
+}

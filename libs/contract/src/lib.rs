@@ -40,6 +40,8 @@
 //! and the types and golden vectors of the content and key formats are their crates' (`azlin-keys`,
 //! `azlin-content`).
 //!
+//! [`silent`]: when a storage server counts as silent, for the watcher of the operator and for the apps.
+//!
 //! [`FIXTURES`] are the golden JSON answers: the crate's tests prove the types read and write
 //! exactly them, and the services check [`fixtures_digest`] against the digest they were built
 //! for, so both sides cannot drift apart unnoticed.
@@ -70,6 +72,7 @@ pub mod links;
 pub mod members;
 pub mod native;
 pub mod signed;
+pub mod silent;
 
 pub use archive::{
     archive_statement, device_key_statement, months_owed, paid_through, pay_through,

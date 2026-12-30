@@ -21,7 +21,7 @@ use azlin_links::{
 use azlin_links::{LogId, PolicyViolation};
 use azlin_policy::LinkPolicy;
 use azlin_seams::sim::Rng;
-use azlin_seams::{Entropy, EntropyError, GroupId, Hash48, KeyId, MemberId, SpaceId, Span, Stamp};
+use azlin_seams::{Entropy, EntropyError, GroupId, Hash32, KeyId, MemberId, SpaceId, Span, Stamp};
 
 /// The leader's stamp of every test: 2027-01-15.
 pub const NOW: Stamp = Stamp::from_secs(1_800_000_000);
@@ -185,9 +185,9 @@ pub fn key(n: u8) -> KeyId {
     KeyId::from_bytes([n; 32])
 }
 
-/// The object named by the hash of 32 bytes of `n`.
+/// The object that is called by the hash of 32 bytes `n`.
 pub fn object(n: u8) -> ObjectRef {
-    ObjectRef::from_hash(Hash48::from_bytes([n; 48]))
+    ObjectRef::from_hash(&Hash32::from_bytes([n; 32]))
 }
 
 /// A sealed value of `len` bytes of `n`.
@@ -238,9 +238,9 @@ pub fn people(ns: &[u8]) -> Audience {
     }
 }
 
-/// A `members` audience of the groups `ns`.
+/// The members of the groups `ns`.
 pub fn groups(ns: &[u8]) -> Audience {
-    Audience::Members {
+    Audience::Groups {
         groups: ns.iter().map(|n| group(*n)).collect(),
     }
 }

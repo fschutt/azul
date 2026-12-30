@@ -745,6 +745,7 @@ fn x_delta_ops_cmd_25_the_map_key_is_not_made_over_one_that_did_not_read() {
             &ctl,
             "trial",
             super::super::map::Root::Open(&fixture::root()),
+            super::super::map::OldKey::SignsOneMoreDay,
         )
         .await
         .expect_err("a rotation of a key that did not read");

@@ -15,9 +15,12 @@
 //! | `SpaceKind`, `HistoryMode` | [`kind`] | 5.4 |
 //! | `SpaceRole`, `Caps`, `role_caps`, `union`: THE ONLY role table (R14) | [`role`] | 5.4, 7.2 |
 //! | `Grantee`, `Grant`, `Payer`, `Source`, `capability_hash` | [`grant`] | 5.4, 5.12, 5.15 M6 |
-//! | `SpaceOp`, `RekeyReason`: the five ops of the chain | [`ops`] | 5.9 |
+//! | `SpaceOp`, `GrantTo`, `RekeyReason`: the ten ops of the chain | [`ops`] | 5.9 |
+//! | `write_entry`, `read_entry`: the one way to write an entry | [`codec`] | 5.9, 2.5 |
+//! | `Keep`, `HistoryDays`, `LockRule`: how long versions stay, and the lock of new objects | [`keep`] | 5.8 |
+//! | `FileRequest`: a place to send files to | [`request`] | 5.12 |
 //! | `SpaceState`, `EntryRecord`, `SpaceRow`, the limits | [`state`] | 5.4, 5.9 |
-//! | `SpaceEntry`, `SpaceProposal`, `verify_entry`: the entry and its signatures | [`proposal`] | 5.9, 2.5 |
+//! | `EntryText`, `SpaceEntry`, `SpaceProposal`, `verify_entry`: the entry and its signatures | [`proposal`] | 5.9, 2.5 |
 //! | `admit`, `SignerFacts`, `AccountView`, `TakenOut`, `SpaceRefusal`: the permission check | [`admit`](mod@admit) | 5.9, 5.10, 12 E1 |
 //! | `apply`, `Admitted`, `SpaceEffects`, `replay`: the deterministic apply | [`apply`](mod@apply) | 5.9, 5.5, 5.6 |
 //! | `epoch_authorized`, `SpaceChains`, `chain_visible_to`: authorized key epochs | [`epochs`] | 5.5, 5.4 |
@@ -41,8 +44,8 @@
 //! manager; an app principal (the key agent) signs a rekey and its own leaving, nothing else.
 //!
 //! A NEW KEY AFTER A REMOVAL (section 5.6): somebody who was taken out keeps the old key, and what he
-//! writes with it looks right. So a `space_rekey` says two more things: the last entry of the space's log
-//! that its author had seen, and how far the author had read the log of the team. A new key from before a
+//! writes with it looks right. So a `space_rekey` names the last entry of the space's log that its author had
+//! seen, and like every entry it says how far the author had read the log of the team. A new key from before a
 //! removal is refused (`TakenOutAfterThePlace`). [`Writers`] gives `azlin-space-log` the new keys and who
 //! could write at a place, and that library checks each entry with it.
 //!
@@ -137,38 +140,47 @@ pub mod access;
 pub mod admit;
 pub mod apply;
 pub mod charge;
+pub mod codec;
 pub mod epochs;
 pub mod grant;
+pub mod keep;
 pub mod kind;
 pub mod ops;
 pub mod proposal;
+pub mod request;
 pub mod role;
 pub mod state;
 pub mod writers;
 
 pub use access::{access, Principal};
-pub use admit::{admit, AccountView, SignerFacts, SpaceRefusal, TakenOut};
+pub use admit::{
+    admit, AccountView, GuestSays, PersonSays, SignerFacts, SpaceRefusal, Standing, TakenOut,
+};
 pub use apply::{
     apply, replay, Admitted, ChainWrapNeed, Obligation, ReplayRefusal, ReplayStep, SpaceDelta,
-    SpaceEffects, SpaceNotice, StopServing, WrapNeed,
+    SpaceEffects, SpaceNotice, StopServing, WaitEnd, WrapNeed,
 };
 pub use charge::{charge, Charge, ChargeRefusal};
+pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
 // `SpaceOp::Rekey` and `SpaceState::key_changes` speak of the space's log in the words of its own crate.
 pub use azlin_space_log::{KeyChange, UpTo};
 pub use grant::{
-    capability_hash, Grant, GrantState, Grantee, Payer, ShareId, Source, CAPABILITY_HASH_DOMAIN,
+    capability_hash, Deletes, Grant, GrantState, Grantee, Payer, ShareId, Source,
+    CAPABILITY_HASH_DOMAIN,
 };
+pub use keep::{HistoryDays, Keep, LockDays, LockRule};
 pub use kind::{HistoryMode, SpaceKind};
-pub use ops::{RekeyReason, SpaceOp, SpaceOpName};
+pub use ops::{GrantTo, RekeyReason, SpaceOp, SpaceOpName, TableName};
 pub use proposal::{
-    entry_hash, verify_entry, Cosig, SpaceEntry, SpaceProposal, COSIGS_MAX, ENTRY_HASH_DOMAIN,
-    PREIMAGE_MAX, SPACE_CHAIN_DOMAIN,
+    entry_hash, verify_entry, verify_entry_in_another_form, Cosig, EntryText, SpaceEntry,
+    SpaceProposal, COSIGS_MAX, ENTRY_HASH_DOMAIN, PASSKEYS_MAX, SPACE_CHAIN_DOMAIN,
 };
-pub use role::{role_caps, union, Caps, SpaceRole};
+pub use request::{FileRequest, RequestRow};
+pub use role::{role_caps, union, Caps, GrantRole, SpaceRole};
 pub use state::{
-    Actor, Authority, EntryRecord, SpaceRow, SpaceState, MAX_CAPABILITIES, MAX_ENTRIES, MAX_GRANTS,
-    STATE_HASH_DOMAIN,
+    Actor, Authority, EntryRecord, LogEndRow, SpaceRow, SpaceState, Waiting, MAX_CAPABILITIES,
+    MAX_ENTRIES, MAX_GRANTS, STATE_HASH_DOMAIN,
 };
 pub use writers::{Due, DueReason, Writers};
 

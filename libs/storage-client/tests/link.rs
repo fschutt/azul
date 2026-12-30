@@ -533,8 +533,12 @@ async fn a_device_that_was_taken_out_says_hello_once() {
         state.fate(Verb::Hello, Fate::Refused(revoked.clone()));
     }
     let ends = three_questions(&storage, 1000).await;
-    let no = Err(NotDone::NoNode(NoLink::Refused(revoked)));
-    assert_eq!(ends, [no.clone(), no.clone(), no]);
+    for end in ends {
+        let Err(NotDone::NoNode(NoLink::Refused(why))) = end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(why.to_show(), &revoked);
+    }
     assert_eq!(storage.state().count(Verb::Hello), 2);
 }
 

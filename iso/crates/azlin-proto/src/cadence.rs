@@ -25,8 +25,9 @@ pub const DISK_LOOK: Secs = Secs::mins(10);
 /// look once this much passed.
 pub const DISK_ROW: Secs = Secs::hours(1);
 
-/// A node whose last heartbeat is older than four of its intervals is down (paging, alerts).
-pub const HEARTBEAT_DOWN: Secs = HEARTBEAT.saturating_mul(4);
+/// A node whose last heartbeat is older than this is silent (paging, alerts). The apps that ask the nodes themselves go by
+/// the same number. It is four of the intervals, which the test below holds.
+pub const HEARTBEAT_DOWN: Secs = Secs::new(azlin_contract::silent::SILENT_AFTER.as_secs());
 /// A heartbeat says what its node speaks (its Raft protocol) while no older than ten intervals.
 pub const HEARTBEAT_FRESH: Secs = HEARTBEAT.saturating_mul(10);
 /// A server's PG report says whether it settled while no older than twenty heartbeat intervals
@@ -48,7 +49,7 @@ mod tests {
     /// The derived bounds keep their slack over what they are derived from.
     #[test]
     fn every_bound_outlasts_the_cadence_it_reads() {
-        const { assert!(HEARTBEAT_DOWN.get() > 2 * HEARTBEAT.get()) };
+        const { assert!(HEARTBEAT_DOWN.get() == 4 * HEARTBEAT.get()) };
         const { assert!(HEARTBEAT_FRESH.get() > HEARTBEAT_DOWN.get()) };
         const { assert!(SETTLED_FRESH.get() > HEARTBEAT_FRESH.get()) };
         const { assert!(DISK_ROW_STALE.get() > DISK_ROW.get() + DISK_LOOK.get()) };

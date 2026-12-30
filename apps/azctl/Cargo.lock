@@ -605,8 +605,11 @@ dependencies = [
  "azlin-creds",
  "azlin-known",
  "azlin-mesh",
+ "azlin-metabatch",
+ "azlin-metasafety",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
@@ -927,6 +930,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-metabatch"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-registry",
+ "azlin-seams",
+ "blake3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-metasafety"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "blake3",
+ "ed25519-dalek 3.0.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
@@ -1055,6 +1082,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-registry"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "blake3",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-run-program"
 version = "0.1.0"
 dependencies = [
@@ -1128,7 +1171,10 @@ dependencies = [
 name = "azlin-sync-node"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",

@@ -29,6 +29,7 @@ use noq::{
 };
 
 use crate::{
+    claimed::Claimed,
     fault::{Lost, NoLink},
     node::NodeId,
     tasks::Tasks,
@@ -127,7 +128,7 @@ impl Proven {
             Ok((Answered::Done(node), _)) => {
                 return Ok(Link {
                     connection: self.connection,
-                    node,
+                    node: Claimed::new(node),
                     since: Instant::now(),
                     usage: Mutex::new(Usage {
                         running: 0,
@@ -136,7 +137,7 @@ impl Proven {
                     }),
                 });
             }
-            Ok((Answered::Refused(why), _)) => NoLink::Refused(why),
+            Ok((Answered::Refused(why), _)) => NoLink::Refused(Claimed::new(why)),
             Err(Broke::Lost(Lost::Late)) => NoLink::Silent,
             Err(Broke::NotSent | Broke::Lost(_)) => match self.connection.close_reason() {
                 Some(reason) => reason.into(),
@@ -161,7 +162,7 @@ struct Usage {
 pub(crate) struct Link {
     connection: Connection,
     /// What the node said about itself at the beginning.
-    node: HelloAnswer,
+    node: Claimed<HelloAnswer>,
     since: Instant,
     usage: Mutex<Usage>,
 }
@@ -200,7 +201,7 @@ pub(crate) enum Broke {
 pub(crate) type Reply<A> = (Answered<A>, Vec<u8>);
 
 impl Link {
-    pub(crate) const fn node(&self) -> &HelloAnswer {
+    pub(crate) const fn node(&self) -> &Claimed<HelloAnswer> {
         &self.node
     }
 
@@ -332,7 +333,7 @@ impl Outgoing {
         .await;
         match sent {
             Ok(()) => {
-                // It fails only on a stream that the node has stopped: its answer is there then.
+                // drop: it fails only on a stream that the node has stopped, and then its answer is there
                 let _ = self.stream.finish();
                 self.is_whole = true;
                 Ok(())
@@ -351,6 +352,7 @@ impl Outgoing {
 impl Drop for Outgoing {
     fn drop(&mut self) {
         if !self.is_whole {
+            // drop: it fails only on a stream that has ended already
             let _ = self.stream.reset(VarInt::from_u32(0));
         }
     }
