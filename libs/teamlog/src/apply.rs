@@ -32,8 +32,8 @@ use azlin_seams::{
 use crate::authority::Gives;
 use crate::devices::{Device, DeviceState, EnrolledBy};
 use crate::effects::{
-    subject_of, Effects, Notice, PersonChange, PersonNotice, RegistryDelta, RevocationReason,
-    RevocationSubject,
+    subject_of, Audience, Effects, Notice, PersonChange, PersonNotice, RegistryDelta,
+    RevocationReason, RevocationSubject,
 };
 use crate::groups::{Group, GroupFacts, MemberFacts};
 use crate::members::{
@@ -180,6 +180,17 @@ pub struct Admitted {
     seen: Seen,
     when: When,
     gives: Gives,
+    bars: Bars,
+}
+
+/// Whether a stop bars the ways back in that had signed the order which it ends
+/// ([`crate::order::BARRED_AFTER_A_STOP`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bars {
+    /// All of them: whoever stopped it stands higher than they do.
+    TheWays,
+    /// It ends that one order, or it is no stop.
+    NoWay,
 }
 
 /// Whether the signer used a passkey of his list for the entry.
@@ -212,6 +223,7 @@ impl Admitted {
             seen: Seen::ByNobody,
             when: When::AtOnce,
             gives: Gives::Gives,
+            bars: Bars::NoWay,
         }
     }
 
@@ -230,6 +242,11 @@ impl Admitted {
             gives,
             ..self
         }
+    }
+
+    /// The same entry; when it is a stop, `bars` says what else it does.
+    pub(crate) fn barring(self, bars: Bars) -> Admitted {
+        Admitted { bars, ..self }
     }
 
     /// An order whose wait is over, as if its entry came now.
@@ -391,6 +408,7 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
         place: a.meta.seq,
     };
     let before = state.reaches_of(&a.op, &a.actor, a.stamp);
+    let audience = audience_of(state, &a.op);
     let out = match a.when {
         When::AtOnce => apply_op(state, &a, mark),
         When::From(from) => begin_to_wait(state, &a, from, mark),
@@ -402,7 +420,7 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
             state
                 .past
                 .note(a.meta.seq, a.stamp, a.meta.at, &out.registry, &state.groups);
-            settled.and_then(effects_of(&a.op, out))
+            settled.and_then(effects_of(&a.op, audience, out))
         }
         None => settled.and_then(Effects::not_applied()),
     }
@@ -422,8 +440,21 @@ pub(crate) fn note_losses(state: &mut TeamState, op: &Op, before: &[Reach], out:
     }
 }
 
-pub(crate) fn effects_of(op: &Op, out: Out) -> Effects {
-    let (subject, audience) = subject_of(op);
+/// Whom the notice of an entry goes to. `state` is the one before it. Whoever heard that the account ends hears also
+/// that somebody has stopped it.
+fn audience_of(state: &TeamState, op: &Op) -> Audience {
+    if let Op::Stop { entry } = op {
+        let stopped = state.waiting.get(&entry.seq);
+        let heard = stopped.map(|waiting| subject_of(&waiting.order).1);
+        if heard == Some(Audience::Everybody) {
+            return Audience::Everybody;
+        }
+    }
+    subject_of(op).1
+}
+
+pub(crate) fn effects_of(op: &Op, audience: Audience, out: Out) -> Effects {
+    let (subject, _) = subject_of(op);
     Effects {
         registry: out.registry,
         notices: vec![Notice {
@@ -1238,7 +1269,10 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }
             let mut registry = Vec::new();
             end_wait(state, entry.seq, WaitEnd::Stopped, mark, &mut registry);
-            bar_the_ways(state, &stopped, &a.actor, mark, &mut registry);
+            match a.bars {
+                Bars::TheWays => bar_the_ways(state, &stopped, &a.actor, mark, &mut registry),
+                Bars::NoWay => {}
+            }
             Out::rows(registry)
         }
         Op::AccountDelete => {
@@ -1259,11 +1293,15 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
 /// `member_resume`: he is in again with the devices that he had. The time in which he was out stays in his row, because
 /// what his devices signed in it counts for nobody.
 ///
-/// While he was out he could stop no order. So what waits for his devices, his passkeys and his ways back in ends, and
-/// whoever began it begins again. Example: a thief brings in a laptop with Anna's paper, and an hour later the helpdesk
-/// suspends her. With 47 of the 48 hours gone she would come back to a laptop that is in before she sees the notice.
+/// Three kinds of orders that wait end with it, and whoever began one of them begins it again:
 ///
-/// An older order that brings him back ends as well. Otherwise it would end the next suspension.
+/// - Those about him. While he was out he could stop none of them, and their time ran. Example: a thief brings in a laptop
+///   with Anna's paper, and an hour later the helpdesk suspends her. With 47 of the 48 hours gone she would come back to a
+///   laptop that is in before she sees the notice.
+/// - Those that he alone had begun. Example: a program on Bob's laptop makes a stranger an admin, and that waits for a day.
+///   Carl sees it after an hour and suspends Bob, clears up the laptop, and brings him back at noon. In the night the
+///   stranger would be an admin.
+/// - An older order that brings him back. Otherwise it would end the next suspension.
 fn member_resume(state: &mut TeamState, member: &MemberId, mark: Mark) -> Option<Out> {
     let found = state.members.get_mut(member)?;
     if found.state != MemberState::Suspended || found.away.len() >= MOST_AWAY {
@@ -1287,13 +1325,19 @@ fn member_resume(state: &mut TeamState, member: &MemberId, mark: Mark) -> Option
     }
     found.log_seq = mark.seq;
     let mut registry = vec![RegistryDelta::Member(found.clone())];
-    let nobody_could_stop = waits(state, |waiting| {
-        matches!(&waiting.order,
-            Op::DeviceAdd { member: of, .. }
-            | Op::PasskeysSet { member: of, .. }
-            | Op::RecoverySet { member: of, .. } if of == member)
+    let of_before = waits(state, |waiting| {
+        let he_could_not_stop = matches!(&waiting.order,
+            Op::DeviceAdd { member: about, .. }
+            | Op::PasskeysSet { member: about, .. }
+            | Op::RecoverySet { member: about, .. }
+            | Op::MemberRole { member: about, .. }
+            | Op::MemberSuspend { member: about }
+            | Op::MemberRemove { member: about }
+            | Op::EscrowOpen { member: about, .. } if about == member);
+        let he_began_it = waiting.by.member() == Some(*member) && waiting.began_alone();
+        he_could_not_stop || he_began_it
     });
-    for asked in nobody_could_stop {
+    for asked in of_before {
         end_wait(
             state,
             asked,
@@ -1325,8 +1369,10 @@ fn end_older_resumes(
 /// Somebody who stands higher has stopped what a way back in had begun, alone or beside a device. Everything else that
 /// this way has waiting ends too, and until [`BARRED_AFTER_A_STOP`] is over it signs no order but `stop`.
 ///
-/// `admit` has made sure that he stands higher: nobody else can stop a new device or a new set of ways that a way back
-/// in signed.
+/// A new set of ways that the person made with her phone and this very paper ends with the rest. The thief may have both,
+/// so nobody can tell her order from his. She makes the set again, and somebody above signs it along.
+///
+/// `admit` has made sure that he stands higher ([`Bars::TheWays`]).
 fn bar_the_ways(
     state: &mut TeamState,
     stopped: &Waiting,
@@ -1334,11 +1380,11 @@ fn bar_the_ways(
     mark: Mark,
     registry: &mut Vec<RegistryDelta>,
 ) {
-    let (Op::DeviceAdd { member, .. } | Op::RecoverySet { member, .. }) = &stopped.order else {
+    let Some(member) = whom_it_is_about(state, &stopped.order) else {
         return;
     };
     let ways = stopped.ways();
-    let Some(mine) = standing_of(by, member) else {
+    let Some(mine) = standing_of(by, &member) else {
         return;
     };
     if ways.is_empty() {
@@ -1346,7 +1392,7 @@ fn bar_the_ways(
     }
     let until = mark.stamp.checked_add(BARRED_AFTER_A_STOP);
     let until = until.unwrap_or(Stamp::from_secs(u64::MAX));
-    if let Some(found) = state.members.get_mut(member) {
+    if let Some(found) = state.members.get_mut(&member) {
         if let Some(set) = &mut found.recovery {
             let there = ways.iter().filter(|way| set.ways.contains_key(*way));
             let there: Vec<Way> = there.copied().collect();
@@ -1356,7 +1402,7 @@ fn bar_the_ways(
         }
     }
     let of_these_ways = waits(state, |waiting| {
-        whom_it_is_about(state, &waiting.order) == Some(*member)
+        whom_it_is_about(state, &waiting.order) == Some(member)
             && !waiting.ways().is_disjoint(&ways)
             && who_wins(mine, waiting.standing()) == Wins::First
     });

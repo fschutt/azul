@@ -85,8 +85,12 @@ impl From<SealError> for NotSent {
     fn from(why: SealError) -> NotSent {
         match why {
             SealError::TooLong => NotSent::TooLong,
-            // The other three are errors of opening.
-            SealError::NotSealed | SealError::NotOpened | SealError::Newer | SealError::NoFile => {
+            // The others are errors of opening.
+            SealError::NotSealed
+            | SealError::NotOpened
+            | SealError::OtherKey
+            | SealError::Newer
+            | SealError::NoFile => {
                 NotSent::NotSealed
             }
         }

@@ -34,7 +34,14 @@ use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use super::{account::open_state, args::Args, files, mail_server::mail_server, Output};
+use super::{
+    account::open_state,
+    args::Args,
+    files,
+    mail_server::mail_server,
+    people::{self, Keys},
+    Output,
+};
 use crate::this_program;
 
 /// The longest code or line that is read. A code has about 6 KB.
@@ -53,6 +60,10 @@ pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<b
     // in shows a code itself.
     if command == "join" {
         return Ok(args.value("--code-file").is_none() && args.rest().is_empty());
+    }
+    // Whoever was invited comes into an account that is not here yet.
+    if command == "people" && people::is_for_a_newcomer(args) {
+        return Ok(true);
     }
     let state = settings.state_path()?;
     if !state.is_dir() {
@@ -85,6 +96,9 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "refresh" => with_device(settings, args, refresh),
         "status" => status(settings, args),
         "devices" => with_device(settings, args, devices),
+        "people" if people::is_for_a_newcomer(args) => people::comes(&folder_of(settings, args)?, args),
+        "people" => with_device(settings, args, |device| and_keys(device, settings, args, people::people(device, args)?)),
+        "share" => with_device(settings, args, |device| and_keys(device, settings, args, people::share(device, device.first_space()?, args)?)),
         "mail-server" => with_device(settings, args, |device| mail_server(device, args)),
         "up" => writes(settings, args, |drive| up(drive, args)),
         "down" => {
@@ -106,7 +120,7 @@ fn folder_of(settings: &Settings, args: &Args) -> Result<AccountFolder> {
 }
 
 /// How this program starts the client of a storage.
-fn starts(folder: PathBuf, way: Way) -> ClientSettings {
+pub(super) fn starts(folder: PathBuf, way: Way) -> ClientSettings {
     ClientSettings {
         folder,
         anchors: way.anchors,
@@ -187,12 +201,23 @@ fn all_keys(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Vec
     Ok(says)
 }
 
+/// The change is made. What is left to do with the keys is no reason to say anything else.
+fn and_keys(device: &ThisDevice, settings: &Settings, args: &Args, (done, keys): (Output, Keys)) -> Result<Output> {
+    Ok(match keys {
+        Keys::AreGood => done,
+        Keys::ToLookAfter => with_note(done, &all_keys(device, settings, args).unwrap_or_else(|why| vec![format!("the keys: {why:#}")])),
+    })
+}
+
 const NO_TIME: &str = "the servers do not know the time now, so new keys wait until they do";
 
 fn account_keys(device: &ThisDevice) -> Option<String> {
     match device.keep_keys() {
         Ok(KeysNow::Good) => None,
         Ok(KeysNow::NoSignedTime) => Some(String::from(NO_TIME)),
+        Ok(KeysNow::NobodyHasHerKey) => Some(String::from(
+            "this computer does not have your key, and you have no other computer in the account that could give it. Your paper has it",
+        )),
         Err(why) => Some(format!("the keys of the account: {why}")),
     }
 }
@@ -294,7 +319,7 @@ fn signup(settings: &Settings, args: &Args) -> Result<Output> {
 }
 
 /// A name that others will read. Nothing is guessed when the flag is missing.
-fn named(args: &Args, flag: &str) -> Result<Option<Name>> {
+pub(super) fn named(args: &Args, flag: &str) -> Result<Option<Name>> {
     args.value(flag).map(|name| Name::new(name).with_context(|| format!("{flag} {name:?}"))).transpose()
 }
 
@@ -358,7 +383,7 @@ fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress)
     joining.hears(folder, address, Arc::clone(&client), this_program::version()).inspect_err(|_| stop(&client))
 }
 
-fn stop(client: &azlin_client::Client) {
+pub(super) fn stop(client: &azlin_client::Client) {
     // drop: without a runtime there is no client that could be running
     drop(azul_storage::runtime::block_on(client.stop()));
 }
@@ -605,7 +630,7 @@ fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
 }
 
 /// The words as a person types them: small or capital letters, one space or two.
-fn same_words(said: &str, shown: &str) -> bool {
+pub(super) fn same_words(said: &str, shown: &str) -> bool {
     let words = |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_lowercase).collect() };
     words(said) == words(shown)
 }
@@ -654,10 +679,8 @@ fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Out
         }
     };
     let text = format!("{} devices are out. Each of them has to be let in again{later}\n{on_them}", ids.len());
-    // The devices are out. What is left to do with the keys is no reason to say anything else.
-    let keys = all_keys(device, settings, args).unwrap_or_else(|why| vec![format!("the keys: {why:#}")]);
     let value = json!({"ok": true, "taken_out": ids, "new_key": new_key, "files": files, "files_go_from": from});
-    Ok(with_note((value, text), &keys))
+    and_keys(device, settings, args, ((value, text), Keys::ToLookAfter))
 }
 
 fn refresh(device: &ThisDevice) -> Result<Output> {

@@ -47,7 +47,7 @@ use azlin_seams::{
 };
 
 use crate::account::account_number;
-use crate::apply::{Actor, Admitted, EntryMeta, Link, Seen};
+use crate::apply::{Actor, Admitted, Bars, EntryMeta, Link, Seen};
 use crate::authority::{
     role_assignable, role_touchable, row, Gives, Grant, Person, PersonFacts, QuorumFacts, Reach,
     Row,
@@ -1282,14 +1282,11 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         When::AtOnce => {}
     }
     let helpers = person::helpers(&c, &counted);
-    Ok(
-        Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here()).counting(
-            when,
-            gives,
-            helpers,
-            person::seen(&c),
-        ),
-    )
+    let bars = orders::bars(&c);
+    let admitted = Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here());
+    Ok(admitted
+        .counting(when, gives, helpers, person::seen(&c))
+        .barring(bars))
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of
@@ -1626,22 +1623,19 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
     require(c, row(OpName::MemberSuspend), facts)
 }
 
-/// `member_resume` | admin, group_admin in scope; helpdesk never, no key of a service | somebody who is suspended, and
-/// for the 16th time at most; an owner only by another owner | AdminChange for an admin or owner subject.
+/// `member_resume` | admin; no group_admin, no helpdesk, no key of a service | somebody who is suspended, and for the
+/// 16th time at most; an owner only by another owner | AdminChange for an admin or owner subject.
 ///
 /// Whoever is new in his role may do it: he brings back what was there, and the one who comes back begins his first 7
 /// days anew.
 fn member_resume(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refusal> {
-    let g = gate(c, row(OpName::MemberResume), None)?;
+    gate(c, row(OpName::MemberResume), None)?;
     let subject = c.subject(member)?;
     if subject.state != MemberState::Suspended {
         return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
     }
     if subject.away.len() >= MOST_AWAY {
         return Err(limit("times that one person was suspended and came back"));
-    }
-    if !reach_member(c, &g, member) {
-        return Err(c.out_of_scope());
     }
     if !may_touch(c, subject.role) {
         return Err(c.no_role());

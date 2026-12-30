@@ -4,8 +4,10 @@ mod common;
 
 use std::{sync::Arc, time::Duration};
 
-use azlin_client::{Anchors, Client, ClientSettings, Found, Limits, NoMap, NodeAt, NotDone};
-use azlin_cluster_map::fixture;
+use azlin_client::{
+    Anchors, Client, ClientSettings, Found, Limits, NoMap, NodeAt, NotDone, Seller,
+};
+use azlin_cluster_map::{fixture, map::SignUp, pay_at::PayAt};
 use azlin_contract::native::Verb;
 use azlin_wire::{
     ids::MapEpoch,
@@ -168,5 +170,35 @@ async fn an_older_map_is_refused_also_after_a_restart() {
         })
     );
     assert_eq!(bytes_of_folder(folder.path())["map"], before["map"]);
+    client.stop().await;
+}
+
+/// Anna wants more room, and her app shows the site where she pays. The name comes out of the signed map alone: before the first map there is none, and
+/// after the operator has changed it, it is the new one. A start without the network still knows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn where_a_person_pays_stands_in_the_map() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let seller = |pay_at| {
+        Some(Seller {
+            issuer: fixture::issuer(),
+            sign_up: SignUp::Invited,
+            pay_at,
+        })
+    };
+    let client = start(&storage, settings(&storage, &folder)).await;
+    assert_eq!(client.seller(), None);
+    client.ping().await.unwrap();
+    assert_eq!(client.seller(), seller(PayAt::Nobody));
+
+    storage.state().pay_at = fixture::pay_at();
+    storage.publish_map(2);
+    client.store(SPACE, sealed(SPACE, b"a file")).await.unwrap();
+    assert_eq!(client.seller(), seller(fixture::pay_at()));
+    client.stop().await;
+    storage.kill(0);
+
+    let client = start(&storage, settings(&storage, &folder)).await;
+    assert_eq!(client.seller(), seller(fixture::pay_at()));
     client.stop().await;
 }

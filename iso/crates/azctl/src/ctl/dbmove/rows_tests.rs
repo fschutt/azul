@@ -112,6 +112,26 @@ async fn a_database_with_rows_of_its_own_is_not_taken() {
     write(&ctl, &[part(1, "the old tables are open")]).await;
 }
 
+/// Two people begin in the same second, each with an address of his own. RED when the second one copies to his address and then says that the
+/// rows are at the first one, where a part of them is missing.
+#[tokio::test]
+async fn the_address_of_the_first_run_is_the_one_that_counts() {
+    let (ctl, rel) = both().await;
+    write(&ctl, &[part(0, "bytes")]).await;
+    // both have seen that there was no move, and the other one was faster
+    close(&ctl, Db::Rel, "https://other.test")
+        .await
+        .expect("his");
+    close(&ctl, Db::Rel, AT_REL)
+        .await
+        .expect("no error, and no row");
+    let refused = bring_over(&ctl, &rel, Db::Rel, AT_REL).await;
+    let refused = refused.expect_err("his address counts").to_string();
+    assert!(refused.contains("other.test"), "{refused}");
+    assert_eq!(parts_at(&rel).await, 0);
+    assert_eq!(where_are(&ctl, Db::Rel).await.expect("said"), Rows::Closed);
+}
+
 /// Two databases, each at its own address.
 struct TwoPlaces {
     ctl: Direct,
@@ -164,6 +184,7 @@ async fn a_computer_that_does_not_know_the_new_address_is_told() {
     let rel_is = Elsewhere {
         db: "rel".to_string(),
         url: AT_REL.to_string(),
+        why: Why::NotKnown,
     };
     let found = elsewhere(&ctl, None).await.expect("moved");
     assert_eq!(found, [rel_is.clone()]);
@@ -172,7 +193,15 @@ async fn a_computer_that_does_not_know_the_new_address_is_told() {
     assert_eq!(found, [rel_is], "it looks at a third address");
     let finds_it = elsewhere(&ctl, Some(Db::Rel)).await;
     assert!(finds_it.expect("`azctl db move rel`").is_empty());
+    // somebody has written the address into ctl.toml by hand, and only a part of the rows is there
     let knows = knows_rel(&ctl, &rel);
+    let half = elsewhere(&knows, None).await.expect("known");
+    assert_eq!(half.len(), 1, "{half:?}");
+    assert_eq!(half[0].why, Why::HalfCopied);
+    let moves = elsewhere(&knows, Some(Db::Rel)).await;
+    assert!(moves.expect("`azctl db move rel`").is_empty());
+    let copied = bring_over(&ctl, &rel, Db::Rel, AT_REL).await;
+    copied.expect("the rest of the rows");
     let known = elsewhere(&knows, None).await.expect("known");
     assert!(known.is_empty(), "{known:?}");
     // a name that this version has never heard of
