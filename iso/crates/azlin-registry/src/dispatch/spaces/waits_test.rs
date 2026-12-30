@@ -57,6 +57,13 @@ fn an_order_that_waited_counts_when_its_time_has_come() {
         assert!(matches!(bed.may_fetch(CAROL), Err(NoRight)));
     }
     bed.now = begins;
+    // The key for her is still missing. Somebody who can bring it has to hear of it, and no entry comes.
+    let applied = bed.ends_waits(&bed.reg, &NoMemory);
+    let hears = |event: &DerivedEvent| {
+        event.subject == EventSubject::Space(SPACE)
+            && event.audience == Audience::AllDevicesOfAccount
+    };
+    assert!(applied.is_ok_and(|applied| applied.events.iter().any(hears)));
     bed.does_the_regular_work();
     assert_eq!(her_right(&bed), Some(GrantRole::Manager));
     assert_eq!(how_it_ended(&bed), Some(WaitEnd::Counts));

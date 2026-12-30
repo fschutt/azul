@@ -2012,7 +2012,7 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     let Started {
         settings: StoreSettings { node: mut cfg, .. },
         locks,
-        handed,
+        mut handed,
         // the line to init stays open while the node runs
         init,
     } = started;
@@ -2051,7 +2051,9 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
         ),
         None => None,
     };
-    let node = start(cfg, a).await?;
+    let beside = node_rows::Beside::take(&mut handed.lines)
+        .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
+    let node = start_beside(cfg, a, beside).await?;
     let native = match judge {
         Some(judge) => native_door(handed.native, judge, &node)?,
         None => None,
@@ -2275,6 +2277,15 @@ fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
 
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
+    start_beside(cfg, a, node_rows::Beside::default()).await
+}
+
+/// [`start`] beside the programs that init started: they have the token of the control database and the password of the other provider.
+async fn start_beside(
+    cfg: NodeToml,
+    a: Args,
+    beside: node_rows::Beside,
+) -> anyhow::Result<Arc<Node>> {
     // where this node runs, decided once for the whole run (ARCH27 RF7) by `main_with`; the nodes of a
     // test cluster inside one process are plain processes
     let platform = platform::Platform::current();
@@ -2347,7 +2358,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     );
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
     // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
-    let rows = node_rows::Rows::Itself(node_rows::RowsSettings::of(&cfg));
+    let rows = node_rows::Rows::of(beside.rows, &cfg);
     let client = rows.client(&dns, a.kind);
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
@@ -2509,14 +2520,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         &meta_dir.join("snapshots"),
         snap_mirror.as_deref(),
         purged,
+        // a registry that follows another root key than this server was set up with answers no question
+        &maps,
     )
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
-    let sm = sm
-        .with_cache(cache.clone())
-        .with_pins(key_pins.clone())
-        // a registry that follows another root key than this server was set up with answers no question
-        .with_maps(maps.clone());
+    let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
     // an entry that stopped this node three times is left alone, and one that the operator had passed over is not applied. A node that
     // cannot read its notes about them does not start
     let sm = raft::stops_door::guarded(sm, &meta_dir, &cfg.map.cluster, Some(&maps), &release)
@@ -2680,7 +2689,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         placed: OnceLock::new(),
         meta_log: log,
         meta_paths,
-        offsite: offsite::Offsite::kept_in(Some(offsite_tried)).with_restore_file(offsite_restore),
+        offsite: offsite::Offsite::kept_in(Some(offsite_tried))
+            .with_restore_file(offsite_restore)
+            .beside(beside.copies),
         memory: budget,
         cache,
         pressure: memory::pressure::Guard::new(budget.available_floor),

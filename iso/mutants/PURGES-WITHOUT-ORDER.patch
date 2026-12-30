@@ -1,0 +1,15 @@
+# row: meta-db
+# why: the purges of a tick are numbered as an index happens to have the rows, and the off-site copy leaves some out after a change of the leader
+# killers: azinit:s3d::meta::db::page_tests::the_purges_of_a_tick_have_the_same_numbers_on_every_server
+# replay: iso/scripts/mutants.sh --patch iso/mutants/PURGES-WITHOUT-ORDER.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/db.rs
++++ b/iso/crates/azinit/src/s3d/meta/db.rs
+@@ -1181,7 +1181,7 @@
+                 let mut objects = 0;
+                 let mut bytes = 0;
+                 for (bucket, before) in purge {
+-                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2 order by deleted_at, key, version", params![bucket, before], *at)?;
++                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2", params![bucket, before], *at)?;
+                     objects += o;
+                     bytes += b;
+                 }

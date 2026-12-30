@@ -15,16 +15,13 @@
 
 use std::collections::BTreeSet;
 
-use azlin_chain::{
-    Document, DocumentVerifier, Signed, SignedEnds, SignedTime, SpaceHead, TeamHead,
-};
+use azlin_chain::{CredentialKey, DocumentVerifier, GroupsOfMap, Signed};
 use azlin_cluster_map::map::{ClusterMap, GroupNumbers};
 use azlin_creds::{verify_cert, CertError, Certificate, Credential};
 use azlin_regbase::{
-    document_verifier, AccountId, AnchorSet, KeyWindow, LeaderTime, MetaGroupId, SignatureSet,
-    SignerId, SignerPublic,
+    document_verifier, AccountId, AnchorSet, KeyWindow, LeaderTime, MetaGroupId, SignerId,
+    SignerPublic,
 };
-use azlin_seams::{Stamp, VerifyError};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 /// What the map says about the keys of the metadata groups.
@@ -108,9 +105,11 @@ impl GroupKeys {
         Ok(GroupKey {
             group,
             id: certificate.cred_pub.id(),
-            public: certificate.cred_pub.clone(),
-            from: certificate.not_before,
-            until: certificate.not_after,
+            key: CredentialKey {
+                public: certificate.cred_pub.clone(),
+                from: certificate.not_before,
+                until: certificate.not_after,
+            },
             signs_for: if self.groups == 1 {
                 SignsFor::Everybody
             } else {
@@ -134,9 +133,7 @@ enum SignsFor {
 pub(crate) struct GroupKey {
     group: MetaGroupId,
     id: SignerId,
-    public: SignerPublic,
-    from: Stamp,
-    until: Stamp,
+    key: CredentialKey,
     signs_for: SignsFor,
 }
 
@@ -161,50 +158,26 @@ impl GroupKey {
         }
     }
 
-    /// The same for a document about an account.
-    fn check_of<T: Document>(
-        &self,
-        document: &Signed<T>,
-        account: AccountId,
-    ) -> Result<(), VerifyError> {
-        self.signs_for(account).map_err(|_| VerifyError::BadKey)?;
-        self.check(document)
-    }
-
-    fn check<T: Document>(&self, document: &Signed<T>) -> Result<(), VerifyError> {
-        if !self.is_named_by(document) {
-            return Err(VerifyError::BadKey);
-        }
-        // Somebody who stole an old key signs nothing outside of its time.
-        let at = document.told().signed_at();
-        if at < self.from || at >= self.until {
-            return Err(VerifyError::BadSignature);
-        }
-        let signatures =
-            SignatureSet::from_bytes(document.signatures()).map_err(|_| VerifyError::Malformed)?;
-        self.public
-            .check(&document_verifier(), &document.signed_bytes(), &signatures)
+    /// Checks a document of the storage with this key: who signed it, when, and whether the signature is right.
+    pub(crate) fn checks<T>(&self, check: impl FnOnce(DocumentVerifier<'_>) -> T) -> T {
+        check(DocumentVerifier {
+            groups: self,
+            signatures: &document_verifier(),
+        })
     }
 }
 
-impl DocumentVerifier for GroupKey {
-    fn verify_team_head(&self, head: &Signed<TeamHead>) -> Result<(), VerifyError> {
-        self.check_of(head, head.told().account)
+impl GroupsOfMap for GroupKey {
+    fn group_of(&self, account: &AccountId) -> Option<MetaGroupId> {
+        self.signs_for(*account).is_ok().then_some(self.group)
     }
 
-    fn verify_space_head(&self, head: &Signed<SpaceHead>) -> Result<(), VerifyError> {
-        self.check_of(head, head.told().account)
-    }
-
-    fn verify_time(&self, time: &Signed<SignedTime>) -> Result<(), VerifyError> {
-        if time.told().group != self.group {
-            return Err(VerifyError::BadKey);
+    fn keys_of(&self, group: MetaGroupId) -> &[CredentialKey] {
+        if group == self.group {
+            std::slice::from_ref(&self.key)
+        } else {
+            &[]
         }
-        self.check(time)
-    }
-
-    fn verify_ends(&self, ends: &Signed<SignedEnds>) -> Result<(), VerifyError> {
-        self.check_of(ends, ends.told().account)
     }
 }
 

@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use azlin_chain::{
     verify_record, ChainId, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
     RestoreSig, RestoreSigVerifier, RestoreSigner, RowName, StrictTrust, VerifiedRestore,
-    RESTORE_RECORD_V1,
+    RESTORE_RECORD_V2,
 };
 use azlin_merkle::Hash;
 use azlin_seams::{
@@ -18,7 +18,7 @@ use azlin_wire::{
     limits::{RESTORE_SIGNERS_MOST, SIGNATURES_MOST},
     restore::NotSendable,
     values::Switch,
-    verbs::{RestoreAsOf, Restoring, SignedRestore},
+    verbs::{RestoreAsOf, RestoreOf, Restoring, SignedRestore},
 };
 
 fn account(byte: u8) -> AccountId {
@@ -88,7 +88,7 @@ fn signature(record: &RestoreRecord, by: RestoreSigner) -> RestoreSig {
         key: name_of(&key),
         sig: FakeScheme::sign(
             &key,
-            &signing_input(&RESTORE_RECORD_V1, &record.signed_bytes()),
+            &signing_input(&RESTORE_RECORD_V2, &record.signed_bytes()),
         ),
     }
 }
@@ -133,7 +133,7 @@ impl RestoreSigVerifier for Known {
         FakeScheme.verify(
             SigAlg::Ed25519,
             &FakeScheme::public_key(&map_key()),
-            &signing_input(&RESTORE_RECORD_V1, &record.signed_bytes()),
+            &signing_input(&RESTORE_RECORD_V2, &record.signed_bytes()),
             &one.sig,
         )
     }
@@ -199,12 +199,7 @@ fn a_restore_with_one_changed_bit_does_not_count() {
 /// The operator sets one space back: he makes a record with one row, and the node reads the entry out of it.
 #[test]
 fn a_restore_of_one_space_counts_and_names_its_entry() {
-    let rows = RestoreRows::new([RestoreRow::Log {
-        space: space(1),
-        end: SIXTH,
-        before: OLDER,
-    }])
-    .unwrap();
+    let rows = RestoreRows::of_space(space(1), SIXTH, OLDER).unwrap();
     let mut record = rows
         .record(RestoreEpoch::new(4), Stamp::from_secs(1_798_520_400))
         .unwrap();
@@ -238,6 +233,16 @@ fn a_restore_of_one_space_counts_and_names_its_entry() {
     let restore = believed(&bytes).unwrap();
     assert_eq!(restore.log(&space(1)), Some(SIXTH));
     assert!(!restore.covers(&ChainId::space(space(1))));
+
+    // The signature is over what was set back. A server that calls it a restore of the whole storage, or of another space, gets nothing by it.
+    for of in [RestoreOf::Storage, RestoreOf::Space { space: space(2) }] {
+        let other = SignedRestore {
+            of,
+            ..document.clone()
+        };
+        assert!(!document.says_the_same(&other), "{of:?}");
+        assert!(believed(&other.encode().unwrap()).is_none(), "{of:?}");
+    }
 }
 
 #[test]

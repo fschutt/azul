@@ -24,6 +24,8 @@ azlin-pim = { path = "../pim" }
 azlin-storage = { path = "../storage" }
 # The reading of a room code, which rooms.rs (compiled in by path) shares with AzMeet.
 azlin-readcode = { path = "../readcode" }
+# The one reader of `azlin://` texts, for the same file.
+azlin-cluster-map = { path = "../cluster-map" }
 
 [dev-dependencies]
 # The shared temporary folder for tests (azul_pim::testing::TempDir).
