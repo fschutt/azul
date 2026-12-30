@@ -14,7 +14,7 @@ use std::{
     fmt,
 };
 
-use crate::name::{name_problem, NameProblem, System};
+use crate::name::{name_problem, reads_as, NameProblem, System};
 
 /// The most names in one path.
 pub const MOST_NAMES: usize = 128;
@@ -230,15 +230,11 @@ fn split(path: &OsStr, system: System) -> Vec<OsString> {
     wide.split(between).map(OsString::from_wide).collect()
 }
 
-/// Whether some disk reads `name` as `.git`. The rules are those of git itself (`is_hfs_dotgit`, `is_ntfs_dotgit`): upper and lower case, code
-/// points that a Mac does not see, a stream of Windows behind a colon, dots and spaces at the end, and the short name `GIT~1`.
+/// Whether some disk reads `name` as `.git`, see [`reads_as`].
 ///
 /// A disk can know one more name for the folder. For that the open folder is compared as well, see [`crate::Foreign`].
 pub(crate) fn is_git(name: &str) -> bool {
-    let unseen = |c: char| matches!(u32::from(c), 0x200c..=0x200f | 0x202a..=0x202e | 0x206a..=0x206f | 0xfeff);
-    let seen: String = name.chars().take_while(|c| *c != ':').filter(|c| !unseen(*c)).collect();
-    let seen = seen.trim_end_matches(['.', ' ']).to_lowercase();
-    seen == ".git" || seen.strip_prefix("git~").is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    reads_as(name, "git")
 }
 
 #[cfg(test)]

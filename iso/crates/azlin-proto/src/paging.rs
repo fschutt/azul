@@ -64,11 +64,7 @@ impl NodeHealth {
     /// clock ran ahead and then stopped would stay up for as long as it ran ahead (TESTREVIEW27
     /// paging.rs:260).
     pub fn is_down_after(&self, down_secs: crate::units::Secs) -> bool {
-        let down_secs = down_secs.to_i64();
-        self.heartbeat_age
-            .map(|a| a > down_secs || a < -down_secs)
-            .unwrap_or(true)
-            || !self.ready
+        !self.ready || crate::watcher::is_silent(self.heartbeat_age, down_secs)
     }
 }
 

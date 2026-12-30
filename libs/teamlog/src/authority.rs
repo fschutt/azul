@@ -389,6 +389,69 @@ const APP: Row = Row {
     quorum: QuorumRule::Never,
 };
 
+/// `device_refuse`: an own device, or an owner or admin.
+const DEVICE_REFUSE: Row = Row {
+    op: OpName::DeviceRefuse,
+    signers: ADMINS,
+    own_member: true,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+/// `member_rekey`: an own device.
+const MEMBER_REKEY: Row = Row {
+    op: OpName::MemberRekey,
+    signers: NOBODY,
+    own_member: true,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+/// `group_rekey`: an owner or admin, and whoever administers the group.
+const GROUP_REKEY: Row = Row {
+    op: OpName::GroupRekey,
+    signers: ADMINS_AND_GROUP_ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+/// `passkeys_set`: an own device.
+const PASSKEYS_SET: Row = Row {
+    op: OpName::PasskeysSet,
+    signers: NOBODY,
+    own_member: true,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+/// `recovery_set`: an own device. Who signs along decides how long the set waits.
+const RECOVERY_SET: Row = Row {
+    op: OpName::RecoverySet,
+    signers: NOBODY,
+    own_member: true,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+/// `stop`: who may end a wait depends on what waits, so no role stands here.
+const STOP: Row = Row {
+    op: OpName::Stop,
+    signers: NOBODY,
+    own_member: true,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+/// `account_delete`: the owners and admins, as many as an escrow opening asks for.
+const ACCOUNT_DELETE: Row = Row {
+    op: OpName::AccountDelete,
+    signers: ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Always(QuorumClass::AdminChange),
+};
+
 /// The authority table v0, one row for each op, in the order of `OpName::ALL`.
 ///
 /// Implements planning/architecture.md section 5.9 (the table "Who may sign"), section 7.2, section 7.3
@@ -426,6 +489,21 @@ pub const TABLE: [Row; 20] = [
 /// Caller: `row`, the tests.
 pub const TABLE_GROUPS_NEXT_TO_V0: [Row; 4] = [GROUP_KIND, GROUP_RENAME, GROUP_STATE, GROUP_ROLE];
 
+/// The rows of the orders that came with azlin/1.
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: the tests, which hold each order to one row.
+pub const TABLE_LATER: [Row; 7] = [
+    DEVICE_REFUSE,
+    MEMBER_REKEY,
+    GROUP_REKEY,
+    PASSKEYS_SET,
+    RECOVERY_SET,
+    STOP,
+    ACCOUNT_DELETE,
+];
+
 /// The row of an op. Total: every `OpName` has one (the `match` names them all).
 ///
 /// Implements planning/architecture.md section 5.9.
@@ -457,6 +535,13 @@ pub fn row(op: OpName) -> &'static Row {
         OpName::GroupRename => &GROUP_RENAME,
         OpName::GroupState => &GROUP_STATE,
         OpName::GroupRole => &GROUP_ROLE,
+        OpName::DeviceRefuse => &DEVICE_REFUSE,
+        OpName::MemberRekey => &MEMBER_REKEY,
+        OpName::GroupRekey => &GROUP_REKEY,
+        OpName::PasskeysSet => &PASSKEYS_SET,
+        OpName::RecoverySet => &RECOVERY_SET,
+        OpName::Stop => &STOP,
+        OpName::AccountDelete => &ACCOUNT_DELETE,
     }
 }
 

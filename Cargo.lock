@@ -1800,6 +1800,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-chain",
  "azlin-policy",
+ "azlin-regbase",
  "azlin-seams",
  "azlin-teamlog",
 ]
@@ -2044,6 +2045,9 @@ dependencies = [
 [[package]]
 name = "azlin-lookalike"
 version = "0.1.0"
+dependencies = [
+ "azlin-beneath",
+]
 
 [[package]]
 name = "azlin-mail"
@@ -2876,7 +2880,10 @@ dependencies = [
 name = "azlin-sync-node"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
@@ -2928,9 +2935,11 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-webauthn",
  "thiserror 2.0.21",
  "zeroize",
 ]
