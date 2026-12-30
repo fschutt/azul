@@ -75,7 +75,16 @@ impl PasskeyKey {
     }
 
     /// Whether this passkey said yes to the entry with this hash, and a person was there.
-    pub(crate) fn said_yes(
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the answer.
+    ///
+    /// Implements planning/architecture.md section 5.9.
+    ///
+    /// Caller: `verify_signatures`; `azlin_spaces` for the entries of a member list, whose passkeys stand in the
+    /// same signed list.
+    pub fn said_yes(
         &self,
         answer: &PasskeyProof,
         entry: &[u8],

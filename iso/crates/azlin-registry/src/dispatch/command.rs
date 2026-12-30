@@ -6,6 +6,7 @@ use super::enroll::{EnrollCmd, EnrollReply};
 use super::guests::{GuestsCmd, GuestsReply};
 use super::kinds::Kind;
 use super::links::{LinksCmd, LinksReply};
+use super::map::{MapCmd, MapReply};
 use super::requests::{RequestsCmd, RequestsReply};
 use super::spaces::{SpacesCmd, SpacesReply};
 use super::sync::{SyncCmd, SyncReply};
@@ -62,6 +63,8 @@ pub enum Command {
     GroupKey(KeyCmd),
     /// The regular work.
     Tick(TickCmd),
+    /// A signed map of the cluster.
+    Map(MapCmd),
 }
 
 impl Command {
@@ -82,6 +85,7 @@ impl Command {
             Command::KeyRevocation(_) => Kind::KeyRevocation,
             Command::GroupKey(_) => Kind::GroupKey,
             Command::Tick(_) => Kind::Tick,
+            Command::Map(_) => Kind::Map,
         }
     }
 
@@ -105,7 +109,8 @@ impl Command {
             Command::Operator(_)
             | Command::KeyRevocation(_)
             | Command::GroupKey(_)
-            | Command::Tick(_) => None,
+            | Command::Tick(_)
+            | Command::Map(_) => None,
         }
     }
 }
@@ -141,6 +146,8 @@ pub enum Answer {
     GroupKey(KeyOutcome),
     /// See [`Command::Tick`].
     Tick(Ticked),
+    /// See [`Command::Map`].
+    Map(MapReply),
 }
 
 impl Answer {
@@ -174,6 +181,10 @@ impl Answer {
                 KeyOutcome::Refused(refusal) => Some(refusal),
             },
             Answer::Tick(_) => None,
+            Answer::Map(reply) => match reply {
+                MapReply::Taken | MapReply::Settled | MapReply::Same => None,
+                MapReply::Refused(refusal) => Some(refusal),
+            },
         }
     }
 }

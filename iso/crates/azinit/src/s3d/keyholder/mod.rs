@@ -4,9 +4,11 @@
 //!   keys. A question that gives a key out, or signs any bytes, does not exist.
 //! - [`holder`]: opens and seals with the node's own key, for the servers that the newest signed map names as voters.
 //! - [`others`]: the box keys of the other voters. The map names the hash of each.
-//! - [`lead`]: what the leader does for the keys of the group, once a minute.
+//! - [`ask`]: how the leader gets them.
 //! - [`pins`]: the numbers of the keys in a file beside the database, so that a database of last week brings no old key back.
 //! - [`identity`]: a new identity key until the signed map names it.
+//!
+//! What the leader does with them, and when, stands in `meta::registry::upkeep`.
 //!
 //! All of it runs in the process of the node now.
 
@@ -23,12 +25,12 @@
     )
 )]
 
+pub mod ask;
 #[cfg(test)]
 mod bed;
 pub mod here;
 pub mod holder;
 pub mod identity;
-pub mod lead;
 pub mod others;
 pub mod pins;
 
