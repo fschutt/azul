@@ -35,8 +35,11 @@ use crate::util::line::{Line, Shared, Wire};
 /// How long a door may take for the question itself. It has read it before it asks.
 const ASKS_WITHIN: Duration = Duration::from_secs(10);
 
-/// The bytes with which the door names a connection, and asks for its proof.
-const LINK: usize = size_of::<ExporterValue>();
+/// The bytes with which the door names a connection.
+const LINK: usize = Link::LEN;
+
+/// The bytes with which it asks for the proof of one.
+const TO_PROVE: usize = size_of::<ExporterValue>();
 
 /// How long the line is left alone after something on it that is no message of ours.
 const PAUSE: Duration = Duration::from_millis(100);
@@ -144,10 +147,9 @@ async fn connections<B: Behind>(
     loop {
         tokio::select! {
             came = line.receive::<LINK>(), if open.len() < inside.most.connections => {
-                let came = came.and_then(|(exporter, end)| Ok((exporter, Line::of(end)?)));
+                let came = came.and_then(|(link, end)| Ok((Link::from_bytes(&link), Line::of(end)?)));
                 match came {
-                    Ok((exporter, line)) => {
-                        let link = Link { exporter };
+                    Ok((link, line)) => {
                         open.spawn(connection(Arc::clone(&inside), link, line, phase.clone()));
                     }
                     Err(why) => {
@@ -440,7 +442,7 @@ async fn proofs<P: Prove>(line: Line, prover: Arc<P>) {
     let mut running: JoinSet<()> = JoinSet::new();
     loop {
         tokio::select! {
-            came = line.receive::<LINK>(), if running.len() < PROOFS => {
+            came = line.receive::<TO_PROVE>(), if running.len() < PROOFS => {
                 let came = came.and_then(|(exporter, end)| Ok((exporter, Wire::of(end)?)));
                 match came {
                     Ok((exporter, wire)) => {

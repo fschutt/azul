@@ -22,13 +22,13 @@ use crate::s3d::meta::db::MetaDb;
 /// Range, DELETE, MOVE, PROPFIND at Depth 0, 1 and infinity (a request without a Depth is one at
 /// infinity). The quirks of servers in the field can be switched on.
 #[derive(Default)]
-pub(super) struct Dav {
+pub(in crate::s3d) struct Dav {
     pub(super) files: BTreeMap<String, Vec<u8>>,
     dirs: std::collections::BTreeSet<String>,
     /// A ranged GET is answered with the whole file.
     ignore_range: bool,
     /// Every request is answered with this status (a target that is down or full).
-    refuse: Option<u16>,
+    pub(super) refuse: Option<u16>,
     /// The login can only read: whatever writes is answered with 403.
     only_reads: bool,
     /// Every request waits this long first (a slow target).
@@ -61,7 +61,7 @@ fn remove_tree(d: &mut Dav, dir: &str) {
     d.files.retain(|k, _| !k.starts_with(dir));
 }
 
-pub(super) type Shared = Arc<Mutex<Dav>>;
+pub(in crate::s3d) type Shared = Arc<Mutex<Dav>>;
 
 fn parent(path: &str) -> String {
     let p = path.trim_end_matches('/');
@@ -277,7 +277,7 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
 }
 
 /// Starts the stand-in; returns its base URL (with a `/copy/` prefix collection) and its state.
-pub(super) async fn dav_server() -> (String, Shared) {
+pub(in crate::s3d) async fn dav_server() -> (String, Shared) {
     let (root, dav) = dav_server_empty().await;
     dav.lock().unwrap().dirs.insert("/copy/".into());
     (format!("{root}copy/"), dav)
@@ -344,7 +344,7 @@ pub(super) fn node_that_copies(
 
 /// The client of a store that has no login: a program obeys its orders, and lets `deletes_an_hour`
 /// files leave the copy.
-pub(super) fn beside(url: &str, key: Option<[u8; 32]>, deletes_an_hour: u32) -> DavClient {
+pub(in crate::s3d) fn beside(url: &str, key: Option<[u8; 32]>, deletes_an_hour: u32) -> DavClient {
     crate::util::install_crypto_provider();
     let node = node_that_copies(url, key);
     let settings = program::CopySettings::of(&node).unwrap();
@@ -357,6 +357,23 @@ pub(super) fn beside(url: &str, key: Option<[u8; 32]>, deletes_an_hour: u32) -> 
         ..node.offsite
     };
     DavClient::beside(&cfg, Arc::new(Line(Arc::new(program)))).unwrap()
+}
+
+/// Puts the database at `file` into the copy as a snapshot that was made at `cut_at`.
+pub(in crate::s3d) async fn has_snapshot(
+    dav: &DavClient,
+    file: &std::path::Path,
+    index: u64,
+    cut_at: i64,
+) {
+    let snapshot = VerifiedSnapshot {
+        path: file.to_path_buf(),
+        index: Some(index),
+        blake3: crate::s3d::meta::sm::file_blake3(file).unwrap(),
+        cut_at: Some(UnixSecs::new(cut_at)),
+    };
+    let put = upload_snapshot(dav, &snapshot, cut_at + 60, || MayDelete::Yes);
+    put.await.unwrap();
 }
 
 fn client(url: &str) -> DavClient {
@@ -5686,6 +5703,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
             snap: &snap,
             frozen_bytes: &std::collections::HashMap::new(),
             now: 1000,
+            sure: azlin_proto::raft::Sure::Agreed,
             me: 1,
             group_speaks_6: true,
         };

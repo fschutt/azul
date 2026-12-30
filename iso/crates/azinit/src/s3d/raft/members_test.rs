@@ -20,16 +20,24 @@ use azlin_proto::raft::{
     ChunkRef, ObjectMeta, Proof, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, PROTOCOL,
 };
 use azlin_proto::rpc;
-use azlin_timeguard::VoterSays;
+use azlin_regbase::LeaderTime;
+use azlin_seams::Span;
+use azlin_timeguard::{Stamp, Sure, VoterSays};
 use bytes::Bytes;
 use hyper::StatusCode;
-use openraft::BasicNode;
+use openraft::raft::AppendEntriesRequest;
+use openraft::{BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Vote};
 use tokio::time::Instant;
 
-use super::clock::testing::{keeper, tick, wait_until_certain, word_of, Clock, World, FAR_AHEAD};
+use super::clock::testing::{
+    keeper, tick, wait_until_certain, word_of, Clock, World, DAY, FAR_AHEAD,
+};
 use super::clock::TimeKeeper;
 use super::tests::put;
-use super::{network, Earlier, Group, OwnCopy, ProposeError, RaftNode, Voters, VotersStay};
+use super::{
+    network, Earlier, Group, HandedOver, NotAppended, OwnCopy, ProposeError, RaftNode, Voters,
+    VotersStay,
+};
 use crate::s3d::cluster::net::id_of;
 use crate::s3d::cluster::{bind, serve, Client, ControlPlane, Net, Peer, RpcHandler};
 use crate::s3d::control::Control;
@@ -472,7 +480,7 @@ async fn tick_with_clocks(
                 match word_of(time, server.id) {
                     Some(VoterSays::NoTrustedClock) => *ahead != 0,
                     Some(VoterSays::Clock(_)) => *ahead == 0,
-                    None => false,
+                    Some(VoterSays::NotCompared(_)) | None => false,
                 }
             });
             heard || !first.raft.is_leader().await
@@ -486,15 +494,10 @@ async fn tick_with_clocks(
     }
 }
 
-/// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
-/// the signed time servers contradict them. RED when the voters alone decide (iso/mutants/TIME-VOTERS-NOT-ASKED.patch leaves them out), or
-/// when a server says what its clock shows although it does not trust it (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
-    let world = World::at_noon();
-    let clocks = [world.clock(0), world.clock(0), world.clock(0)];
+/// Three servers with these clocks, which have asked the time servers of `world`. One of them leads.
+async fn three_with(world: &Arc<World>, clocks: &[Arc<Clock>; 3]) -> Vec<Server> {
     let mut servers = Vec::new();
-    for (id, clock) in (1u64..).zip(&clocks) {
+    for (id, clock) in (1u64..).zip(clocks) {
         servers.push(Server::with_clocks(id, keeper(id, clock)).await);
     }
     introduce(&servers);
@@ -505,6 +508,125 @@ async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
     let alone = group(&servers[..1]).voting();
     servers[0].raft.initialize(alone).await.unwrap();
     becomes(&servers, &group(&servers)).await;
+    servers
+}
+
+/// The time for the next entry, from whoever leads.
+async fn next_time(servers: &[Server]) -> (u64, Stamp) {
+    let deadline = Instant::now() + SOON;
+    loop {
+        let first = leader(servers).await;
+        match first.raft.stamp().await {
+            Ok(stamp) => return (first.id, stamp),
+            Err(why) => assert!(Instant::now() < deadline, "no time: {why}"),
+        }
+    }
+}
+
+/// The clock of the leader jumps a day ahead. No entry gets a time of tomorrow, so nobody's 48 hours are over. After a minute another
+/// server leads, and the time goes on. RED when the leader takes the time from its own clock (iso/mutants/TIME-LEADER-ALONE.patch), and
+/// also when it keeps the lead and the time of the group stands still for good (iso/mutants/TIME-READS-KEEP-THE-LEAD.patch).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead() {
+    let world = World::at_noon();
+    let clocks = [world.clock(0), world.clock(0), world.clock(0)];
+    let servers = three_with(&world, &clocks).await;
+    let noon = LeaderTime::from_secs(u64::try_from(world.secs()).unwrap());
+    let sure = |(_, stamp): (u64, Stamp)| stamp.sure == Sure::Agreed;
+    until("the group is sure of the time", || async {
+        sure(next_time(&servers).await)
+    })
+    .await;
+
+    let (id, _) = next_time(&servers).await;
+    let place = usize::try_from(id).unwrap() - 1;
+    clocks[place].set_ahead(DAY);
+    let first = &servers[place].raft;
+    let stamp = first.stamp().await.unwrap();
+    assert_eq!((stamp.time, stamp.sure), (noon, Sure::NotAgreed));
+    assert_eq!(first.look_who_should_lead().await, HandedOver::Not);
+    // what people save goes on
+    save(&servers, 1).await;
+
+    world.pass(Duration::from_secs(61));
+    // somebody lists files all the time, and for each list the leader asks the others whether it still leads
+    let (reader, reads) = (Arc::clone(first), Arc::new(AtomicBool::new(true)));
+    let goes_on = Arc::clone(&reads);
+    let reading = tokio::spawn(async move {
+        while goes_on.load(Ordering::Relaxed) {
+            let _: Result<(), ProposeError> = reader.ensure_linearizable().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    until("another server leads", || async {
+        first.look_who_should_lead().await == HandedOver::Done
+    })
+    .await;
+    reads.store(false, Ordering::Relaxed);
+    reading.await.unwrap();
+    until("the time goes on", || async {
+        let (now, stamp) = next_time(&servers).await;
+        assert!(now != id || stamp.sure == Sure::NotAgreed, "{stamp:?}");
+        stamp.sure == Sure::Agreed && stamp.time.elapsed_since(noon) >= Some(Span::secs(60))
+    })
+    .await;
+    save(&servers, 2).await;
+    for server in &servers {
+        server.raft.shutdown().await;
+    }
+}
+
+/// A leader sends an entry of tomorrow, because its program has a fault. A server that knows what time it is does not write it into its
+/// log, and it takes the next one. RED when it writes it: every wait that ends until tomorrow would be over.
+#[tokio::test]
+async fn an_entry_of_tomorrow_is_not_taken() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let server = Server::with_clocks(1, keeper(1, &clock)).await;
+    server.raft.time().begin(world.clone());
+    wait_until_certain(server.raft.time()).await;
+    // server 2 leads in term 5
+    let from_two = |at: i64, counts: Option<u64>| {
+        let mut request = put("k", 0);
+        request.stamp(at, Sure::Agreed);
+        let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
+        AppendEntriesRequest {
+            vote: Vote::new_committed(5, 2),
+            prev_log_id: None,
+            entries: vec![Entry {
+                log_id: of(0),
+                payload: EntryPayload::Normal(request),
+            }],
+            leader_commit: counts.map(of),
+        }
+    };
+    let tomorrow = world.secs() + DAY;
+    let answer = server.raft.append(from_two(tomorrow, None)).await;
+    assert!(
+        matches!(
+            answer,
+            Err(NotAppended::Ahead {
+                index: 0,
+                leader: 2,
+                secs: 86_400
+            })
+        ),
+        "{answer:?}"
+    );
+    let in_a_moment = world.secs() + 20;
+    let answer = server.raft.append(from_two(in_a_moment, None)).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
+/// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
+/// the signed time servers contradict them. RED when the voters alone decide (iso/mutants/TIME-VOTERS-NOT-ASKED.patch leaves them out), or
+/// when a server says what its clock shows although it does not trust it (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
+    let world = World::at_noon();
+    let clocks = [world.clock(0), world.clock(0), world.clock(0)];
+    let servers = three_with(&world, &clocks).await;
 
     // a file was deleted an hour ago and can be restored for thirty days
     let first = leader(&servers).await;

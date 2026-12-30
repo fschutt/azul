@@ -155,6 +155,11 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         }
     }
 
+    /// The time of everything that is written from here on.
+    pub(super) fn goes_on_at(&mut self, now: LeaderTime) {
+        self.ctx.now = now;
+    }
+
     pub(super) fn account(&self) -> AccountId {
         self.account
     }
@@ -232,7 +237,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 account,
                 group: group.id,
                 parent: group.parent,
-                name_sealed: sealed(group.name_sealed.as_deref())?,
+                name_sealed: sealed(group.name.as_ref())?,
                 log_seq: group.log_seq.get(),
             }),
             RegistryDelta::GroupFacts {
@@ -480,7 +485,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 None => (DeviceState::Pending, None),
             },
         };
-        let label_sealed = sealed(device.label_sealed.as_deref())?;
+        let label_sealed = sealed(device.label.as_ref())?;
         let enrolled_by = match device.enrolled_by {
             log::EnrolledBy::Genesis => EnrolledBy::Genesis,
             log::EnrolledBy::Invite => EnrolledBy::Invite,
@@ -895,8 +900,8 @@ fn what_the_rows_show(order: &Op) -> Shows {
 }
 
 /// A sealed name as a column has it. An entry with an empty one has no name.
-fn sealed(bytes: Option<&[u8]>) -> Result<Option<SealedBlob>, ApplyError> {
-    match bytes {
+fn sealed(names: Option<&log::Names>) -> Result<Option<SealedBlob>, ApplyError> {
+    match names.and_then(log::Names::sealed) {
         None | Some([]) => Ok(None),
         Some(bytes) => match SealedBlob::from_slice(bytes) {
             Ok(blob) => Ok(Some(blob)),

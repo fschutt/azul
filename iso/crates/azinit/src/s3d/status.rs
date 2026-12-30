@@ -439,7 +439,17 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         heartbeat: HeartbeatStatus { signals_failing },
         shape: node.shape.clone(),
         meta_log,
+        time_check: Some(node.raft.time().status()),
     }
+}
+
+/// Lets days go by for this program, or takes them back: the clock of the fault door. A drill waits for the end of a retention with it.
+async fn move_clock(node: &Node, to: i64) {
+    if crate::util::clock_offset() == to {
+        return;
+    }
+    crate::util::set_clock_offset(to);
+    node.raft.time().moved_by_a_test().await;
 }
 
 /// Whether `label` names one of this node's data disks: the block store's or the shard store's,
@@ -1550,6 +1560,7 @@ async fn dispatch(
                 "application/json",
             )
         }
+        Some(Route::OffsiteBegin) => disk_answer(super::restore::order(&node, &body).await),
         Some(Route::Snapshot) => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(
@@ -1612,7 +1623,7 @@ async fn dispatch(
             if v.clear {
                 node.store.faults.clear();
                 node.cluster.blackhole.store(false, Ordering::Relaxed);
-                crate::util::set_clock_offset(node.cfg.dev.clock_offset_secs);
+                move_clock(&node, node.cfg.dev.clock_offset_secs).await;
                 node.control.extra_age.store(0, Ordering::Relaxed);
             }
             if let Some(a) = v.control_age_secs {
@@ -1658,7 +1669,7 @@ async fn dispatch(
                 node.store.faults.corrupt_parity.store(n, Ordering::Relaxed);
             }
             if let Some(off) = v.clock_offset {
-                crate::util::set_clock_offset(off);
+                move_clock(&node, off).await;
             }
             if let Some(r) = v.refuse_writes {
                 node.store.faults.refuse_writes.store(r, Ordering::Relaxed);
@@ -3413,12 +3424,17 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             // the Raft protocol this node speaks: what a bucket move waits for (OD21)
             let protocol = [raft_protocol_stmt(node.node_id as i64)];
             send_signal(client, SIGNAL_RAFT_PROTOCOL, &protocol, &mut sent).await;
-            // the cluster-map epoch this node holds: how `azctl map progress` sees a new epoch
-            // spread
-            if let Some(mem) = node.control.map().and_then(|m| m.memory()) {
+            // which map this node holds: how `azctl map progress` sees a new one spread. The number and the hash go in one
+            // statement, so a reader never sees the number of one map beside the hash of another
+            let held = node.control.map().and_then(|m| m.memory());
+            if let Some(Ok(mark)) = held.map(|held| held.mark()) {
                 let set = Stmt::new(
-                    "update node_status set map_epoch = ?1 where node_id = ?2",
-                    args![mem.epoch, node.node_id as i64],
+                    "update node_status set map_epoch = ?1, map_hash = ?2 where node_id = ?3",
+                    args![
+                        mark.number().get(),
+                        mark.hash().to_string(),
+                        node.node_id as i64
+                    ],
                 );
                 send_signal(client, SIGNAL_MAP_EPOCH, &[set], &mut sent).await;
             }

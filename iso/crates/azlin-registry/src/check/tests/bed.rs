@@ -5,15 +5,15 @@
 //! it came there, and nobody looks at its signatures again.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use azlin_chain::{ChainId, Head};
 use azlin_contract::native::Right;
-use azlin_keys::{Epoch, UnixTime};
+use azlin_keys::{Epoch, KeyId, UnixTime};
 use azlin_policy::Policy;
 use azlin_regbase::{
     AccountId, AccountKind, AccountRole, CosignedBy, CredentialNonce, DeviceId, GroupId,
-    LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, SpaceId,
+    LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, SignatureSet, SpaceId,
 };
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_spaces::{
@@ -22,7 +22,7 @@ use azlin_spaces::{
 };
 use azlin_teamlog::{
     account_number, entry_bytes, entry_hash, invite_hash, AccountRandom, DecodedEntry,
-    InviteSecret, Op, Role, Signer, TeamState, Which, Wipe,
+    InviteSecret, Op, Role, Signer, TeamState, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::Cosigner;
@@ -33,11 +33,11 @@ use crate::check::{may, About, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::keys;
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
-use crate::rows::{DeviceState, MemberState};
+use crate::rows::{AccountDoor, AccountRow, DeviceState, MemberState};
 use crate::share_rows::{ShareFact, ShareRowOf};
 use crate::space_rows::{SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
-use crate::testkit::Fixture;
+use crate::testkit::{signing_key, Fixture, SeededEntropy};
 
 /// Owns the account and manages the photos.
 pub const ANNA: u8 = 1;
@@ -95,6 +95,17 @@ fn signatures() -> Signatures {
     Signatures::new(vec![1; 40]).expect("a few bytes")
 }
 
+/// The signatures of whoever signs along. A list of them is only read when each set is whole, so these
+/// are real ones, of nobody and under another text.
+fn signatures_along() -> SignatureSet {
+    static MADE: OnceLock<SignatureSet> = OnceLock::new();
+    let sign = || {
+        let set = signing_key(1).sign(&TEAM_LOG_DOMAIN, b"nobody", &mut SeededEntropy::new(1));
+        set.expect("a signature")
+    };
+    MADE.get_or_init(sign).clone()
+}
+
 /// The registry, and the teams that this server has in its memory.
 pub struct Bed {
     pub fx: Fixture,
@@ -144,6 +155,7 @@ impl Bed {
             device_keys: keys(owner),
             random: RANDOM,
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         self.adds(account, owner, &[], genesis);
     }
@@ -216,6 +228,15 @@ impl Bed {
         self.fx.reg.seed(&[Change::PutDevice(row)]);
     }
 
+    /// The operator closes the account, or opens it again.
+    pub fn the_operator_makes_it(&mut self, door: AccountDoor) {
+        let row = self.fx.reg.account(&account()).expect("a good disk");
+        let row = row.expect("the account of Anna");
+        self.fx
+            .reg
+            .seed(&[Change::PutAccount(AccountRow { door, ..row })]);
+    }
+
     pub fn in_sales(&mut self, n: u8, present: bool) {
         let op = Op::GroupMember {
             group: SALES,
@@ -266,11 +287,12 @@ impl Bed {
             epoch: RestoreEpoch::ZERO,
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         });
         let bytes = bytes.expect("a short entry");
         let along = cosigners.iter().map(|n| Cosigner {
             by: CosignedBy::Device { device: device(*n) },
-            signatures: signatures(),
+            signatures: signatures_along(),
         });
         let whole = TeamEntry {
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),

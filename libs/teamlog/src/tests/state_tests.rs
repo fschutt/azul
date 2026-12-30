@@ -159,7 +159,7 @@ fn a_damaged_tree_grants_no_scope_and_has_no_depth() {
         assert!(groups.insert(Group {
             id: group(n),
             parent: if n == 0 { None } else { Some(group(n - 1)) },
-            name_sealed: None,
+            name: None,
             log_seq: ChainSeq::MIN,
         }));
     }
@@ -180,13 +180,13 @@ fn a_damaged_tree_grants_no_scope_and_has_no_depth() {
     assert!(groups.insert(Group {
         id: group(100),
         parent: Some(group(101)),
-        name_sealed: None,
+        name: None,
         log_seq: ChainSeq::MIN,
     }));
     assert!(groups.insert(Group {
         id: group(101),
         parent: Some(group(100)),
-        name_sealed: None,
+        name: None,
         log_seq: ChainSeq::MIN,
     }));
     assert_eq!(groups.depth_of(&group(100)), None);
@@ -200,7 +200,7 @@ fn a_group_is_inserted_once_and_a_membership_is_kept_in_both_directions() {
     let row = Group {
         id: group(1),
         parent: None,
-        name_sealed: None,
+        name: None,
         log_seq: ChainSeq::MIN,
     };
     assert!(groups.insert(row.clone()));

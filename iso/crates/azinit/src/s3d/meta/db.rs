@@ -31,6 +31,7 @@ use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
 use azlin_proto::restore_status::RestoreRan;
 use azlin_proto::rpc::UploadMeta;
+use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::By;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -642,6 +643,10 @@ impl MetaDb {
         req: &RaftRequest,
         checker: &Checker,
     ) -> Result<RaftResponse> {
+        // The order itself asks for the time that the servers agree on, so that comes first.
+        if let Some(t) = req.agreed_time() {
+            note_time(tx, AGREED_TIME, t)?;
+        }
         let resp = match req {
             RaftRequest::Proposed {
                 id,
@@ -652,13 +657,13 @@ impl MetaDb {
             other => Self::apply_any(tx, index, other, By::Cluster, checker)?,
         };
         if let Some(t) = req.time() {
-            note_leader_time(tx, t)?;
+            note_time(tx, LEADER_TIME, t)?;
         }
         Ok(resp)
     }
 
     /// The latest leader time an applied entry carried (K8-8): a leader stamps no earlier than
-    /// it ([`azlin_proto::raft::leader_stamp`]). 0 before any.
+    /// it ([`RaftNode::stamp`](crate::s3d::raft::RaftNode::stamp)). 0 before any.
     pub fn leader_time(&self) -> Result<i64> {
         Self::leader_time_in(&self.conn)
     }
@@ -670,6 +675,18 @@ impl MetaDb {
         Ok(time
             .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
             .map_or(0, i64::from_be_bytes))
+    }
+
+    /// The latest time on which the servers agreed ([`Sure::Agreed`](azlin_proto::raft::Sure::Agreed)). It stands in the entries of the
+    /// registry. Before the first one it is 1970, so no wait has ended yet.
+    pub fn agreed_time(&self) -> Result<LeaderTime> {
+        agreed_time_of(Self::agreed_time_row(&self.conn)?)
+    }
+
+    /// [`MetaDb::agreed_time`] as it stands in the table. [`agreed_time_of`] reads it.
+    pub(super) fn agreed_time_row(conn: &Connection) -> rusqlite::Result<Option<Vec<u8>>> {
+        let mut time = conn.prepare_cached("select value from sm_meta where key=?1")?;
+        time.query_row([AGREED_TIME], |row| row.get(0)).optional()
     }
 
     /// An order of the registry, a change that somebody asked for, or any other request. `by` says by which right an order comes. For an
@@ -685,12 +702,14 @@ impl MetaDb {
             RaftRequest::Registry {
                 from,
                 at,
+                sure,
                 order,
                 objects,
             } => {
                 let logged = Logged {
                     from: *from,
                     at: *at,
+                    sure: *sure,
                     order,
                     objects: objects.as_deref(),
                 };
@@ -2572,6 +2591,9 @@ pub const SESSION_CHUNKS_MAX: usize = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY;
 /// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
 const LEADER_TIME: &str = "leader_time";
 
+/// `sm_meta`'s key of [`MetaDb::agreed_time`]: eight bytes, big endian.
+const AGREED_TIME: &str = "agreed_time";
+
 /// `sm_meta`'s key of [`MetaDb::away_mark`]: eight bytes, big endian.
 const AWAY_MARK: &str = "away_mark";
 
@@ -2850,15 +2872,30 @@ fn end_unopened(tx: &Transaction<'_>, id: &[u8; 16], at: i64) -> Result<()> {
     Ok(())
 }
 
-/// Keeps `t` as the group's leader time when it is later (K8-8). Big-endian bytes of a time after
+/// The time in a row of [`AGREED_TIME`]. A row that does not read is an error and no time: with an early one a wait that is over would
+/// begin again.
+pub(super) fn agreed_time_of(row: Option<Vec<u8>>) -> Result<LeaderTime> {
+    let Some(row) = row else {
+        return Ok(LeaderTime::from_secs(0));
+    };
+    let secs = <[u8; 8]>::try_from(row.as_slice())
+        .ok()
+        .map(i64::from_be_bytes);
+    let secs = secs.and_then(|secs| u64::try_from(secs).ok());
+    secs.map(LeaderTime::from_secs).ok_or_else(|| {
+        MetaError::Encoding("the last time on which the servers agreed is no time".into())
+    })
+}
+
+/// Keeps `t` in the row `key` of `sm_meta` when it is later: [`LEADER_TIME`] (K8-8) or [`AGREED_TIME`]. Big-endian bytes of a time after
 /// 1970 compare as the times do, so the row only moves forward.
-fn note_leader_time(tx: &Transaction<'_>, t: i64) -> Result<()> {
+fn note_time(tx: &Transaction<'_>, key: &str, t: i64) -> Result<()> {
     if t <= 0 {
         return Ok(());
     }
     tx.execute(
         "insert into sm_meta(key, value) values(?1, ?2) on conflict(key) do update set value = excluded.value where excluded.value > sm_meta.value",
-        params![LEADER_TIME, &t.to_be_bytes()[..]],
+        params![key, &t.to_be_bytes()[..]],
     )?;
     Ok(())
 }
@@ -3788,6 +3825,10 @@ mod quota_tests;
 #[cfg(test)]
 #[path = "db_request_tests.rs"]
 mod request_tests;
+
+#[cfg(test)]
+#[path = "db_agreed_test.rs"]
+mod agreed_tests;
 
 #[cfg(test)]
 #[path = "db_page_tests.rs"]
@@ -4760,9 +4801,8 @@ mod tests {
         assert_eq!(db.leader_time().unwrap(), 0, "no entry yet");
         apply(&mut db, 1, put("v1", 1, 1000));
         assert_eq!(db.leader_time().unwrap(), 1000, "the old leader's write");
-        // the new leader's clock says 900
-        let stamped = azlin_proto::raft::leader_stamp(900, db.leader_time().unwrap());
-        assert_eq!(stamped, 1000, "K8-8: stamped before the last applied entry");
+        // the new leader's clock says 900, and its entry gets the time of the one before it (`RaftNode::stamp`)
+        let stamped = db.leader_time().unwrap();
         apply(&mut db, 2, put("v2", 2, stamped));
         let r = apply(
             &mut db,

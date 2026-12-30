@@ -12,17 +12,28 @@
 //! The status code of a refusal is azlin-contract's: [`Code`] is `azlin_contract::native::Status`
 //! and [`Class`] is `StatusClass` (COMMON-W1R R3e): the registry defines neither.
 
+use azlin_keys::Span;
 use azlin_regbase::{LeaderTime, LogIndex, MetaGroupId};
 
 pub use azlin_contract::native::{Status as Code, StatusClass as Class};
+/// Whether the servers agree on the time of an entry.
+pub use azlin_proto::raft::Sure;
 
+use crate::error::StoreError;
 use crate::events::{DerivedEvent, Effect};
-use crate::store::Change;
+use crate::store::{Change, RegistryRead};
 
 /// ALL an apply may know about its entry: the metadata group it runs in, the entry's Raft log
-/// index and the leader's stamp of the entry. No clock, no randomness, no node-local state
-/// (planning/architecture.md section 1.4 rule 1: every voter applies the same entry to the same
-/// state and must reach the same verdict).
+/// index, the leader's stamp of the entry and whether the servers agree on that stamp. No clock, no
+/// randomness, no node-local state (planning/architecture.md section 1.4 rule 1: every voter applies
+/// the same entry to the same state and must reach the same verdict).
+///
+/// **The rule about waits.** An entry whose time is not agreed neither begins nor ends a wait. Whatever counts at once goes on: a
+/// file is saved, a stolen laptop is thrown out, a wait is stopped.
+/// - *Ends:* somebody who cuts the servers off from the time servers and sends them a false time would have his new device before
+///   Anna can say no. [`ApplyCtx::has_ended`] says so.
+/// - *Begins:* the time of the group can stand still, for example for thirty hours, and then go on. A wait of 48 hours that began in
+///   hour 29 would be over 29 hours early. [`ApplyCtx::waits_begin`] says so.
 ///
 /// Implements planning/architecture.md section 2.4 ("Time is the leader's stamp, checked").
 ///
@@ -35,12 +46,99 @@ pub struct ApplyCtx {
     pub index: LogIndex,
     /// The time the leader stamped into the entry.
     pub now: LeaderTime,
+    /// Whether the servers agree that this time has passed.
+    pub sure: Sure,
 }
+
+/// A second, the smallest step of the leader's time.
+const ONE_SECOND: Span = Span::secs(1);
 
 impl ApplyCtx {
     /// The context of one entry.
-    pub const fn new(group: MetaGroupId, index: LogIndex, now: LeaderTime) -> ApplyCtx {
-        ApplyCtx { group, index, now }
+    pub const fn new(group: MetaGroupId, index: LogIndex, now: LeaderTime, sure: Sure) -> ApplyCtx {
+        ApplyCtx {
+            group,
+            index,
+            now,
+            sure,
+        }
+    }
+
+    /// Whether a wait that lasts until `end` is over with this entry.
+    ///
+    /// Example: Anna's new phone counts from Sunday noon on. An entry of Sunday evening ends that, and one of Sunday evening whose time
+    /// is not agreed does not: the phone waits until the servers know the time again.
+    pub fn has_ended(&self, end: LeaderTime) -> bool {
+        match self.sure {
+            Sure::Agreed => end <= self.now,
+            Sure::NotAgreed => false,
+        }
+    }
+
+    /// Whether a wait may begin with this entry.
+    ///
+    /// # Errors
+    ///
+    /// The servers do not know the time. Whoever asked hears that and tries again later. What he wants to begin did not begin.
+    pub fn waits_begin(&self) -> Result<(), TimeNotAgreed> {
+        match self.sure {
+            Sure::Agreed => Ok(()),
+            Sure::NotAgreed => Err(TimeNotAgreed),
+        }
+    }
+
+    /// The time that an entry of a signed log gets, the log of an account or the member list of a space. `first_end` is the end of the
+    /// first wait that is open in that log ([`LogMark::due`](crate::entries::LogMark)).
+    ///
+    /// Devices work out from the times in such a log what counts. So the time of an entry that ends no wait has to lie before the end of
+    /// the first one, or they would come to another result than the servers.
+    ///
+    /// Example: the thief's device counts from 12:00 on. At 12:30, while the servers do not agree on the time, Anna stops it. Her entry
+    /// gets the time 11:59:59. For the servers and for each device that reads the log later, the stop came before the end.
+    pub fn time_in_log(&self, first_end: Option<LeaderTime>) -> LeaderTime {
+        match (self.sure, first_end) {
+            (Sure::NotAgreed, Some(end)) if end <= self.now => {
+                // The first second of 1970 has no second before it, and no wait ends there.
+                end.checked_sub(ONE_SECOND).unwrap_or(end)
+            }
+            (Sure::NotAgreed, _) | (Sure::Agreed, _) => self.now,
+        }
+    }
+}
+
+/// The time up to which the waits in the rows are over, for whoever looks at `now`: never later than the time on which the servers agreed.
+///
+/// Example: the clock of one server runs a day ahead. Bob becomes an admin in twelve hours, and this server would say that he is one
+/// already. The others said ten seconds ago how late it is, and his wait goes by that.
+///
+/// # Errors
+///
+/// The store did not answer.
+///
+/// Caller: whoever settles a signed list or asks whether a lock is over, for an entry and for a question alike.
+pub fn settles_to(
+    view: &(impl RegistryRead + ?Sized),
+    now: LeaderTime,
+) -> Result<LeaderTime, StoreError> {
+    Ok(now.min(view.agreed_time()?))
+}
+
+/// The servers do not agree on the time, so no wait begins now. This is for the moment, and the same request can come again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the servers do not agree on the time now, so no wait can begin")]
+pub struct TimeNotAgreed;
+
+impl Refusal for TimeNotAgreed {
+    fn code(&self) -> Code {
+        Code::NotReady
+    }
+
+    fn reason(&self) -> &'static str {
+        "time_not_agreed"
+    }
+
+    fn spent_nothing(&self) -> bool {
+        true
     }
 }
 

@@ -399,6 +399,12 @@ impl Look<'_> {
         match self.open_to(who.account)? {
             // Whose account has spaces that stay, still reads them.
             OpenTo::All | OpenTo::KeptSpaces => {}
+            // The operator has closed it. Whoever comes back with his paper goes on, and the device of the thief does not.
+            OpenTo::WaysBack => {
+                if !matches!(with, With::ComingBack) {
+                    return Err(No::Is(May::Expired));
+                }
+            }
             // The answer to `session_refresh` says that the account is gone.
             OpenTo::Nobody => return Err(No::Is(May::Expired)),
         }
@@ -578,7 +584,7 @@ impl Look<'_> {
         Ok(match self.open_to(account)? {
             OpenTo::All => true,
             OpenTo::KeptSpaces => kept(&self.view, account, space)?.is_some(),
-            OpenTo::Nobody => false,
+            OpenTo::WaysBack | OpenTo::Nobody => false,
         })
     }
 
@@ -795,7 +801,7 @@ impl Look<'_> {
     fn takes_somebody_in(&self, account: &AccountId) -> Result<(), No> {
         match self.open_to(*account)? {
             OpenTo::All => Ok(()),
-            OpenTo::KeptSpaces | OpenTo::Nobody => Err(No::Is(May::Never)),
+            OpenTo::KeptSpaces | OpenTo::WaysBack | OpenTo::Nobody => Err(No::Is(May::Never)),
         }
     }
 

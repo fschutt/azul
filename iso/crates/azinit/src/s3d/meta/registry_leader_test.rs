@@ -9,8 +9,9 @@ use azlin_proto::placement::fixture::{dc, first, map_key, map_key_of, root, vouc
 use azlin_proto::placement::map::{GroupKey, PaymentsKey, Rule};
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, ServerId};
-use azlin_proto::raft::RaftResponse;
+use azlin_proto::raft::{RaftRequest, RaftResponse, Sure};
 use azlin_regbase::{LeaderTime, MetaGroupId};
+use azlin_registry::check::Whether;
 use azlin_registry::dispatch::{Answer, Checks, Command};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows};
 use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
@@ -21,7 +22,8 @@ use tempfile::TempDir;
 use super::issue::{Leads, Signs};
 use super::look::look_with;
 use super::map::{Bringer, Brought};
-use super::{order, SqlRegistry};
+use super::visitors::Opens;
+use super::{order, right, SqlRegistry};
 use crate::s3d::keyholder::bed::{clock_of, server_of};
 use crate::s3d::keyholder::{Before, Keys, Pins, Step};
 use crate::s3d::map::MapState;
@@ -67,8 +69,22 @@ impl Leads for Leader {
     }
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
-        let mut entry = order::request_of_the_leader(order);
-        entry.stamp(i64::try_from(self.now.load(Ordering::SeqCst)).unwrap());
+        self.applies(order::request_of_the_leader(order)).await
+    }
+}
+
+impl Opens for Leader {
+    async fn log_for(&self, whether: &Whether, order: &Command) -> Result<Answer, NodeError> {
+        self.applies(right::asked(whether, order::request(order)))
+            .await
+    }
+}
+
+impl Leader {
+    /// The next entry of the log, with the time of now.
+    async fn applies(&self, mut entry: RaftRequest) -> Result<Answer, NodeError> {
+        let now = i64::try_from(self.now.load(Ordering::SeqCst)).unwrap();
+        entry.stamp(now, Sure::Agreed);
         let index = self.log.fetch_add(1, Ordering::SeqCst) + 1;
         let entry = openraft::Entry {
             log_id: LogId::new(CommittedLeaderId::new(1, u64::from(ME)), index),

@@ -29,6 +29,7 @@ use crate::{
 header! {
     /// How far the log of one metadata group was told. An older `epoch` than the one of the group means a restore or a move, and the numbers begin
     /// anew.
+    #[derive(Copy)]
     Position {
         1 must group: MetaGroupId,
         2 must epoch: MetaGroupEpoch,

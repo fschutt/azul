@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use azlin_keys::Epoch;
 use azlin_regbase::SpaceId;
-use azlin_teamlog::{NextGroupKey, Op, Which, Wipe};
+use azlin_teamlog::{NextGroupKey, Op, Role, Which, Wipe};
 use azlin_wire::verbs::{KeyOf, WhyUnsound, WrapAdded, WrapKind, WrappedKey};
 
 use super::super::bed::*;
@@ -122,6 +122,73 @@ fn a_wrap_for_somebody_without_a_claim_is_not_taken() {
         bed.brings_later(ALICES_LAPTOP, &for_the_phone, 30),
         WrapAdded::Stored
     );
+}
+
+/// Bob has joined, and sees numbers in the place of his colleagues until somebody seals him the key of the names. Mallory has stolen a laptop of
+/// the company and is faster: she draws a key of her own, writes other names with it, and seals it to Bob. RED when the server takes any key
+/// that says "the names of this account": it would lie in the place of the right one for good.
+#[test]
+fn the_key_of_the_names_is_the_one_of_the_first_entry() {
+    let mut bed = Bed::with_bob();
+    let wrong = bed.wrap_of_names(BOBS_LAPTOP, &bed.wrong_names_key(), BOB);
+    assert_eq!(
+        bed.brings_later(BOBS_LAPTOP, &wrong, 20),
+        unsound(WhyUnsound::Context)
+    );
+    let mut second = bed.wrap_of_names(ALICES_LAPTOP, &bed.names_key(), BOB);
+    second.epoch = Epoch::new(2).expect("a number from 1 on");
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &second, 20),
+        WrapAdded::NotNewest
+    );
+    let right = bed.wrap_of_names(ALICES_LAPTOP, &bed.names_key(), BOB);
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &right, 21),
+        WrapAdded::Stored
+    );
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &right, 22),
+        WrapAdded::AlreadyThere
+    );
+}
+
+/// A guest sees one folder. With the key of the names he would know who else is in the company, and somebody who is in no team at all would too.
+#[test]
+fn a_guest_gets_no_names_and_brings_none() {
+    let mut bed = Bed::open();
+    let guest = match invitation() {
+        Op::MemberInvite {
+            member,
+            kind,
+            invite_hash,
+            groups,
+            app,
+            role: _,
+        } => Op::MemberInvite {
+            member,
+            kind,
+            role: Role::Guest,
+            invite_hash,
+            groups,
+            app,
+        },
+        other => panic!("another order: {other:?}"),
+    };
+    let invites = bed.change(vec![says(ALICES_LAPTOP, guest)], Vec::new(), 10);
+    bed.must(AddsAs::Member, invites, 10);
+    let join = bed.join(11);
+    bed.must(bed.invited(), join, 11);
+    let names = bed.names_key();
+    for (by, to) in [
+        (ALICES_LAPTOP, BOB),
+        (ALICES_LAPTOP, MALLORY),
+        (BOBS_LAPTOP, ALICE),
+        (MALLORY, ALICE),
+    ] {
+        let wrap = bed.wrap_of_names(by, &names, to);
+        let says = bed.brings_later(by, &wrap, 20);
+        assert_eq!(says, WrapAdded::NoClaim, "from {by} for {to}");
+    }
 }
 
 /// Alice's phone makes her second key, and the link to the first one does not come with it. The phone brings it later, sealed to the second

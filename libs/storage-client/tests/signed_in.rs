@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Instant};
 use azlin_chain::{Restores, TeamHead};
 use azlin_client::{
     enroll::{
-        DeviceNote, Inside, NewAccount, NewDevice, OwnDevice, SeenCode, SpaceNote, TakeOut, Whom,
+        DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, SpaceNote, TakeOut, Whom, WithKey,
     },
     signed_in::{
         read_team, BadList, List, MemberList, NewSpace, NoSpaceKey, NotRead, OpensWith, Remembered,
@@ -151,13 +151,13 @@ impl Anna {
     }
 
     /// What the phone does with everything that it has read.
-    fn inside<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
+    fn inside<T>(&self, now: Stamp, does: impl FnOnce(&WithKey<'_>) -> T) -> T {
         let mut log = self.log();
         // The end of the log is signed at this moment, also when nothing new is in it.
         log.take(&[], now).unwrap();
         // It does not know what the servers have, so it makes every envelope again.
         let stored = BTreeSet::new();
-        does(&Inside::of(&log, self.phone(), self.new.person(), &stored, now).unwrap())
+        does(&WithKey::of(&log, self.phone(), self.new.person(), &stored, now).unwrap())
     }
 
     /// The phone takes the laptop out. Gives the new keys of Anna.
@@ -181,6 +181,7 @@ impl Anna {
             epoch: place.restores,
             signer: By::Device(self.phone().id()),
             op,
+            names: None,
         });
         let bytes = bytes.unwrap();
         let key = self.phone().signing_key().unwrap();

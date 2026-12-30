@@ -52,14 +52,28 @@ impl SpaceReads {
         }
         Ok(seen)
     }
+
+    /// The lists, and who may write by them now.
+    fn who(&self) -> Result<(Arc<SpaceSeen>, Who), Fault> {
+        let seen = self.seen()?;
+        if let Ok(who) = seen.who(self.device.now()?) {
+            return Ok((seen, who));
+        }
+        // The time of an order has come that waited, and these lists were read before. Newer ones say whether it counts.
+        self.behind.store(true, Ordering::Release);
+        let seen = self.seen()?;
+        let who = seen.who(self.device.now()?);
+        if who.is_err() {
+            self.behind.store(true, Ordering::Release);
+        }
+        Ok((seen, who?))
+    }
 }
 
 impl Lists for SpaceReads {
     fn now(&self) -> Result<ListsNow, DriveError> {
         self.device.ready()?;
-        let seen = self.seen()?;
-        let now = self.device.now()?;
-        let who = seen.who(now)?;
+        let (seen, who) = self.who()?;
         let ends = (seen.list.place(), seen.team.place());
         let (Some(space_chain), Some(team_log)) = ends else {
             return Err(DriveError::Transport(

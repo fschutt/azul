@@ -244,12 +244,14 @@ async fn records<S: Store, R: Reads>(
     };
     let (account, space) = (allowed.account(), allowed.space());
     let now = allowed.free().now();
+    // the registry gives a page of its own size to whoever asks for more
+    let most = u32::try_from(most.get()).unwrap_or(u32::MAX);
     let read = allowed.look(move |rows| {
         // The right to write or to manage says nothing about an account that is closed. Then nobody reads in it.
         let row = rows.account(&account)?;
         let row = row.ok_or(StoreError::Corrupt("a space without its account"))?;
         match takes(&row, now, BucketOp::Read) {
-            Ok(()) => read::log_page(rows, &account, &space, log, from, most.get()).map(Ok),
+            Ok(()) => read::log_page(rows, &account, &space, log, from, most).map(Ok),
             Err(says) => Ok(Err(NoSync::Account(says))),
         }
     });
@@ -288,11 +290,6 @@ async fn now<S: Store>(
         &signed,
     )
 }
-
-const _: () = assert!(
-    Record::MOST == LOG_APPEND_MOST,
-    "a record that a message can carry, and that this server does not read"
-);
 
 #[cfg(test)]
 #[path = "log_test.rs"]

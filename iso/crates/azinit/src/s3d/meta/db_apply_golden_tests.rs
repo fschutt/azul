@@ -8,6 +8,7 @@
 use azlin_proto::contract4::native::Right;
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::placement::liveness::{Liveness, Subject};
+use azlin_proto::raft::Sure;
 use azlin_regbase::{KeyEpoch, LeaderTime, MetaGroupId};
 use azlin_registry::check::{About, Asker, Whether};
 use azlin_registry::dispatch::Command;
@@ -47,7 +48,7 @@ fn begin(req: &RaftRequest) -> MetaDb {
         let key = KeyEpochRow {
             group: MetaGroupId::FIRST,
             kind: KeyKind::Credential,
-            epoch: KeyEpoch::FIRST,
+            epoch: KeyEpoch::new(1),
             public: filler_signer(1),
             cert: None,
             not_before: LeaderTime::from_secs(10),
@@ -498,12 +499,10 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
 /// The last credential of the group's first key has ended.
 fn key_retired() -> RaftRequest {
     let order = Command::GroupKey(KeyCmd::Retire {
-        epoch: KeyEpoch::FIRST,
+        epoch: KeyEpoch::new(1),
     });
     let mut request = order::request(&order);
-    if let RaftRequest::Registry { at, .. } = &mut request {
-        *at = 40;
-    }
+    request.stamp(40, Sure::Agreed);
     request
 }
 

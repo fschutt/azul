@@ -16,7 +16,7 @@
 
 use azlin_keys::ChainSeq;
 use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
-use azlin_seams::{hash48, Hash48, RestoreEpoch};
+use azlin_seams::{hash48, Hash48, Hash48Writer, RestoreEpoch};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
@@ -323,7 +323,7 @@ where
 /// The hash over all entries of an account and the marks of its logs, or nothing when it has none. Two servers of the metadata group
 /// compare it: a server that kept another signature under the same entry is found.
 ///
-/// It is not a part of [`account_digest`](crate::digest::account_digest), because the entries move to another group in parts of their own.
+/// It is not a part of [`account_digest`](crate::digest::account_digest), so an account without entries keeps the hash that it had.
 ///
 /// # Errors
 ///
@@ -331,9 +331,8 @@ where
 pub fn entries_digest<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(ENTRIES_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(ENTRIES_DOMAIN);
     let mut log: Option<LogOf> = None;
     let mut next = Some(EntryKey::first_of(LogOf::Team));
     while let Some(from) = next {
@@ -347,12 +346,12 @@ pub fn entries_digest<R: RegistryRead + ?Sized>(
             last = Some(row.key);
             if let Some(before) = log.replace(row.key.log) {
                 if before != row.key.log {
-                    hash_mark(r, account, &before, &mut hasher)?;
+                    hash_mark(r, account, &before, &mut hash)?;
                 }
             }
             let mut w = Writer::new();
             row.put(&mut w);
-            hasher.update(w.as_bytes());
+            hash.part(w.as_bytes());
         }
         next = if full {
             last.and_then(EntryKey::next)
@@ -363,8 +362,8 @@ pub fn entries_digest<R: RegistryRead + ?Sized>(
     let Some(last) = log else {
         return Ok(None);
     };
-    hash_mark(r, account, &last, &mut hasher)?;
-    Ok(Some(*hasher.finalize().as_bytes()))
+    hash_mark(r, account, &last, &mut hash)?;
+    Ok(Some(hash.finish()))
 }
 
 /// Adds the mark of a log behind its last entry.
@@ -372,10 +371,10 @@ fn hash_mark<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
     log: &LogOf,
-    hasher: &mut blake3::Hasher,
+    hash: &mut Hash48Writer,
 ) -> Result<(), StoreError> {
     let mut w = Writer::new();
     r.log_mark(account, log)?.put(&mut w);
-    hasher.update(w.as_bytes());
+    hash.part(w.as_bytes());
     Ok(())
 }

@@ -1,0 +1,15 @@
+# row: SAFETY-zf-a-block-on-a-link-of-nobody
+# why: an order about the wrong account sounds as if it had blocked the link
+# killers: azlin-registry:a_block_finds_only_a_link_of_the_account_that_it_names
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -371,7 +371,7 @@ fn link_today(
+         match under_id(view, account, &link)? {
+             Some(UnderId::Link(_)) => return Ok(Some(link)),
+             Some(UnderId::Replaced(old)) => link = old.to,
+-            None => return Ok(None),
++            None => return Ok(Some(link)),
+         }
+     }
+     Ok(None)

@@ -11,6 +11,9 @@
 //! group of a thousand people has a thousand signatures. And it looks at what must not lie in the log of the group: the secret of an invitation
 //! that opens nothing.
 //!
+//! Whoever takes a device or a person out waits a moment longer: "it is out" comes when that also stands beside the off-site copies. All servers can
+//! burn, and the storage comes back from a copy of yesterday, but the stolen phone does not come back with it.
+//!
 //! A refusal is a word of the protocol and no sentence. The device has the same rules and the same log, so it finds out by itself which rule it
 //! is, and can say "Bob is an admin since Monday, so he can do this from next Monday on".
 
@@ -40,7 +43,7 @@ use azlin_wire::refuse::{BadRequest, Lost, Missing, WhyBad, WhyForbidden, WhyNoA
 use azlin_wire::values::{Rows, Setting};
 use azlin_wire::verbs::{
     Adding, DeviceRemove, EntryAdded, KeyOf, Rest, TeamChange, TeamEntry, TeamLogAppend,
-    TeamLogGet, TeamLogGetAnswer, TeamRow,
+    TeamLogGet, TeamLogGetAnswer, TeamRow, WrapKind,
 };
 use bytes::Bytes;
 
@@ -142,9 +145,17 @@ where
         allowed.catch_up().await?;
         (looked, cmd) = look(allowed, cmd).await?;
     }
+    let somebody_out = cmd.takes_somebody_out();
     let signatures = match looked {
         Ok(signatures) => signatures,
-        Err(why) => return Reply::header(stays(why)?),
+        Err(why) => {
+            let added = stays(why)?;
+            // the first time, the line beside the copies did not get there, or only the answer was lost
+            if somebody_out {
+                allowed.tell_who_is_out().await?;
+            }
+            return Reply::header(added);
+        }
     };
     let checked = tokio::task::spawn_blocking(move || {
         let held = signatures.hold(cmd.change());
@@ -157,7 +168,11 @@ where
             return Err(Refused::NotReadable);
         }
     };
-    Reply::header(allowed.take(cmd).await?)
+    let added = allowed.take(cmd).await?;
+    if somebody_out {
+        allowed.tell_who_is_out().await?;
+    }
+    Reply::header(added)
 }
 
 type Looked = Result<Signatures, Stays>;
@@ -273,10 +288,19 @@ fn refused(why: NotAdded) -> Refused {
         NotAdded::Account(says) => Stopped::Account(says).into(),
         NotAdded::Deletion(_) => Refused::ReadOnly,
         NotAdded::NotNewest { seq, hash } => Refused::Lost(Lost::Entry { seq, hash }),
-        NotAdded::LeftOut { member, place } => Refused::Lost(Lost::NoWrap {
-            of: KeyOf::Member { member },
-            place,
-        }),
+        NotAdded::LeftOut { member, place } => {
+            let of = match place.kind {
+                WrapKind::Names => KeyOf::Names,
+                WrapKind::MemberKey
+                | WrapKind::GroupKey
+                | WrapKind::SpaceKey
+                | WrapKind::Escrow
+                | WrapKind::Older
+                | WrapKind::Recovery
+                | WrapKind::RequestAddress => KeyOf::Member { member },
+            };
+            Refused::Lost(Lost::NoWrap { of, place })
+        }
         NotAdded::Key(why) => {
             // The change fits to the newest entry, so the device had the same log before its eyes.
             log::info!(target: "azlin::native", "azlin/1: a wrapped key in a change of a team log: {}", why.as_str());
@@ -299,6 +323,7 @@ fn refused(why: NotAdded) -> Refused {
             not_allowed("entries")
         }
         NotAdded::Rules(rule) => by_a_rule(rule),
+        NotAdded::TimeNotAgreed => Refused::TimeNotKnown,
     }
 }
 
