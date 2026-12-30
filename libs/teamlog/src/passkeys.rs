@@ -118,6 +118,39 @@ impl fmt::Debug for PasskeyKey {
 pub struct PasskeyParty {
     /// The domain that the passkeys belong to. Example: `azlin.io`.
     pub name: String,
-    /// The programs that may ask, as the browser or the system names them. Example: `https://app.azlin.io`.
+    /// The programs that may ask, as the browser or the system names them. Example: `https://drive.azlin.io`.
     pub origins: Vec<String>,
+}
+
+/// The domain of our own apps.
+const OUR_NAME: &str = "azlin.io";
+
+/// Who may ask a passkey of our own apps. Each one is written out. "Every name below azlin.io" would let in a page that
+/// somebody puts under such a name one day.
+///
+/// The place for Android is here: `android:apk-key-hash:` with the SHA-256 of the certificate that signs the app. Until
+/// it is known, a passkey on Android is refused.
+const OUR_ORIGINS: [&str; 3] = [
+    "https://workspace.azlin.io",
+    "https://drive.azlin.io",
+    // Our app on Windows writes this into the answer, and so do the systems of Apple for an app.
+    "https://azlin.io",
+];
+
+impl PasskeyParty {
+    /// Our own apps: the same on every server and every device, because all of them have to come to the same answer
+    /// about an entry. A company with servers of its own uses the same apps, so its passkeys are made for them too.
+    ///
+    /// A name may be added and never taken away. An entry of last year keeps the answer that was made then, and a
+    /// device that reads the log from its first entry checks that answer again.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: the check of the servers, and every device that reads the log.
+    pub fn of_our_apps() -> PasskeyParty {
+        PasskeyParty {
+            name: OUR_NAME.to_owned(),
+            origins: OUR_ORIGINS.map(str::to_owned).to_vec(),
+        }
+    }
 }
