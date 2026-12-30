@@ -1274,7 +1274,6 @@ impl Checker<'_> {
         let words = command.args.iter().map(|word| shell::unquote(word));
         let scripts: Vec<String> = words.filter(|word| word.ends_with(".py") && !word.contains('$')).map(|word| word.trim_start_matches("./").to_string()).collect();
         for file in scripts {
-            let Some(files) = &self.files else { return };
             // as a script of the shell, it is walked once for each step
             if !self.python_walked.insert((site.cell.clone(), site.step, file.clone())) {
                 continue;
@@ -1282,6 +1281,7 @@ impl Checker<'_> {
             if !self.keeps(site, file.len()) {
                 return;
             }
+            let Some(files) = &self.files else { return };
             let programs = match self.python.programs(files, &file) {
                 Programs::Known(programs) => programs,
                 Programs::TooMany => {
