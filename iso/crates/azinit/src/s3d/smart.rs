@@ -327,12 +327,6 @@ pub fn device_for_mount(dir: &Path) -> Option<PathBuf> {
         }
     }
     let src = best?.1;
-    let name = src.trim_start_matches("/dev/");
-    let whole = if name.starts_with("nvme") {
-        name.split('p').next().unwrap_or(name).to_string()
-    } else {
-        name.trim_end_matches(|c: char| c.is_ascii_digit())
-            .to_string()
-    };
+    let whole = super::inventory::whole_disk(src.trim_start_matches("/dev/"));
     Some(PathBuf::from(format!("/dev/{whole}")))
 }
