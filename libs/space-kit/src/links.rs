@@ -47,7 +47,7 @@ use azlin_linkpass::{
 };
 use azlin_policy::LinkPolicy;
 use azlin_seams::{hash48, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
-use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, rng::OsRng};
+use azul_crypto::{kdf::blake3_derive_key, rng::OsRng};
 use azul_storage::{
     crypto::{
         share::{manifest_key, ShareEntry, ShareManifest},
@@ -519,7 +519,7 @@ impl Doc {
         for (member, wrap) in &self.marks.wraps {
             let member = MemberId::from_bytes(id16(what, member)?);
             let sealed = Sealed::new(unb64(what, &wrap.sealed)?).map_err(|e| corrupt(what, e.to_string()))?;
-            let key = KeyId::from_bytes(blake3_256(member.as_bytes()));
+            let key = person_key_id(&member);
             wraps.insert(member, Wrap::new(member, key, sealed).map_err(|e| corrupt(what, e.to_string()))?);
         }
         let password = self
@@ -571,6 +571,13 @@ impl Doc {
         }
         self.marks.opens.push(Event { at, who });
     }
+}
+
+/// The number of the key that a wrap for `member` is sealed to: the front of a SHA-384.
+fn person_key_id(member: &MemberId) -> KeyId {
+    let mut id = [0; KeyId::LEN];
+    id.copy_from_slice(hash48("azlin-space-kit person of a link v1", &[member.as_bytes()]).as_bytes().get(..KeyId::LEN).unwrap_or(&[0; KeyId::LEN]));
+    KeyId::from_bytes(id)
 }
 
 /// What azlin-links calls an object of a link: it only compares the names.
@@ -859,7 +866,7 @@ impl LinkDesk {
         let used_up = self.step(id, visit, |doc, record, ctx, _| {
             let now = ctx.now.as_secs();
             doc.marks.visits.retain(|_, from| now.saturating_sub(*from) < VISIT_SECS);
-            let this = hex(&blake3_256(&visit.visit));
+            let this = hex(hash48("azlin-space-kit visit of a link v1", &[&visit.visit]).as_bytes());
             let goes_on = doc.marks.visits.contains_key(&this);
             match resolve(record, ctx) {
                 Ok(_) => {}

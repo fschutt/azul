@@ -39,7 +39,7 @@ use std::{
     sync::Arc,
 };
 
-use azlin_seams::{DeviceId, Domain, MemberId, SpaceId};
+use azlin_seams::{hash48, DeviceId, Domain, MemberId, SpaceId};
 use azlin_spaces::role_caps;
 use azul_crypto::{ct::ct_eq, hash::blake3_256, kdf::blake3_keyed};
 use azul_storage::{
@@ -96,6 +96,16 @@ struct Proved {
     proof: String,
 }
 
+/// What the note of an upload calls the bytes of the file.
+fn data_hash(data: &[u8]) -> String {
+    hex(hash48("azlin-space-kit uploaded file v1", &[data]).as_bytes())
+}
+
+/// What a signed entry calls the sealed bytes of an upload.
+pub(crate) fn box_hash(sealed: &[u8]) -> String {
+    hex(hash48("azlin-space-kit box of an upload v1", &[sealed]).as_bytes())
+}
+
 fn context(space: &SpaceId, name: &str) -> Vec<u8> {
     format!("space/{}/upload/{name}", hex(space.as_bytes())).into_bytes()
 }
@@ -122,7 +132,7 @@ pub(crate) fn leave(
         space: hex(space.as_bytes()),
         path: path.to_string(),
         size: data.len() as u64,
-        hash: hex(&blake3_256(data)),
+        hash: data_hash(data),
         at: now(),
         from,
     };
@@ -177,7 +187,7 @@ pub(crate) fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> R
     if note.v != 1
         || note.space != hex(space.id.as_bytes())
         || note.size != data.len() as u64
-        || !ct_eq(&unhex::<32>(what, &note.hash)?, &blake3_256(data))
+        || note.hash != data_hash(data)
     {
         return Err(bad("its bytes are not the ones it describes"));
     }
@@ -273,7 +283,8 @@ fn holds(files: &Files, path: &str, hash: &[u8; 32]) -> Result<bool> {
 
 /// Adds the file of an upload, and answers the name it got.
 pub(crate) fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<String> {
-    let hash = unhex::<32>("an upload", &opened.note.hash)?;
+    // The index of the space calls the bytes of a file so.
+    let hash = blake3_256(&opened.data);
     if replace {
         // The same file again: a box whose delete failed.
         if !holds(files, path, &hash)? {
@@ -427,7 +438,7 @@ pub(crate) fn hashes(space: &Space, some: &[String]) -> Result<BTreeMap<String, 
     let mut boxes = BTreeMap::new();
     for at in some {
         match space.bucket.get_limited(at, BOX_LIMIT) {
-            Ok(sealed) => drop(boxes.insert(at.clone(), hex(&blake3_256(&sealed)))),
+            Ok(sealed) => drop(boxes.insert(at.clone(), box_hash(&sealed))),
             Err(e) if of_the_drive(&e) => return Err(e),
             // Its sender took it back, somebody took it in, or it is no upload.
             Err(_) => {}
@@ -541,7 +552,7 @@ enum Found<'a> {
 /// Opens the box that lies at `key` and looks who sent it, with the notes about these very bytes.
 fn look_at<'a>(space: &Space, ready: &Ready, key: &'a str, sealed: &[u8]) -> Result<Found<'a>> {
     let name = name_of(BOXES, key).ok_or_else(|| corrupt(key, "it is no upload"))?;
-    let hash = hex(&blake3_256(sealed));
+    let hash = box_hash(sealed);
     let (is_taken_in, notes): (bool, Vec<Noted>) = space.with_chain(|chain, _| {
         Ok((chain.is_taken_in(key), chain.notes_of(key).iter().filter(|noted| noted.hash == hash).cloned().collect()))
     })?;
