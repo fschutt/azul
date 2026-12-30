@@ -2,7 +2,6 @@
 # `NUMBER FILE | why it is right`. foreign_name_gate.rs reads this list. A name of somebody else goes through `step_read`, `step_place` or `disk_names`.
 11 libs/azci/src/action_fetch.rs | files are named by a digest; the action itself is unpacked by `safe_tar` into a new folder
 1 libs/azci/src/action_files.rs | makes `.azci-job`, and only when nothing stands there
-1 libs/azci/src/action_js.rs | a list of azci's own in the folder of a step
 1 libs/azci/src/action_live.rs | makes `.azci-job/temp` in the work folder before a step has run
 5 libs/azci/src/apt_index.rs | files are named by a digest or by the name of an image that azci knows
 3 libs/azci/src/apt_library.rs | files are named by a digest or by the name of an image that azci knows
