@@ -3,8 +3,8 @@
 
     python3 -I scripts/ci/mail_stranger.py --server STALWART --cli STALWART-CLI --dir NEW-FOLDER
 
-The server is the real one, set up with the plan the app applies (libs/workspace-core/testdata/mail-server-plan.ndjson and
-mail-server-doors.ndjson; a test of the crate compares both with the app). Everything runs in a network of its own (`unshare -rn`): the real ports, addresses
+The server is the real one, with the settings that our root program makes (libs/root-program/testdata/mail-server-plan.ndjson and
+mail-server-doors.ndjson; a test of the crate compares both with the program). Everything runs in a network of its own (`unshare -rn`): the real ports, addresses
 of 192.0.2.0/24 that are not the loopback (the server's rules never count there), and no way out or in. So it needs no root and opens nothing
 to the world. It needs a Linux that lets a user make a network of his own, ip, openssl and python3. Each question comes from an address of its own: the
 server bans one that asks too much.
@@ -25,7 +25,7 @@ import sys
 import time
 import urllib.parse
 
-DATA = pathlib.Path(__file__).resolve().parents[2] / 'libs/workspace-core/testdata'
+DATA = pathlib.Path(__file__).resolve().parents[2] / 'libs/root-program/testdata'
 HOST, SERVER, ADMIN, DOMAIN = 'mail.example.org', '192.0.2.1', 'admin', 'example.org'
 USER, PASSWORD, SECRET = 'anna@example.org', 'Quiet-Otter-Lamp-91-field', '0123456789abcdef0123456789abcdef'
 EVIL = 'https://evil.example/'

@@ -84,7 +84,7 @@ fn after_lock(sheet: &Sheet) -> AfterLock {
         // the question before something that cannot be taken back is asked anew
         Sheet::Question(_) | Sheet::NewPassword(_) => Closes,
         Sheet::Ssh(sheet) => match sheet {
-            SshSheet::RemoveClassical { .. } | SshSheet::Key(SshKeySheet::Delete { .. } | SshKeySheet::Replace { .. } | SshKeySheet::PasswordOff { .. }) => Closes,
+            SshSheet::RemoveClassical { .. } | SshSheet::Key(SshKeySheet::Delete { .. } | SshKeySheet::Replace { .. } | SshKeySheet::LockDown { .. } | SshKeySheet::NewKey) => Closes,
             SshSheet::Key(SshKeySheet::New | SshKeySheet::Put { .. } | SshKeySheet::FirstLogin { .. }) => Stays,
         },
         Sheet::SiteKeys(sheet) => match sheet {

@@ -23,6 +23,7 @@ use crate::{
     groups::Groups,
     pages::Pages,
     runners::Runners,
+    server_orders::{accounts::Opens, Known},
     dns_records::{mail_records, mail_today, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, MailToday, State},
     limits::{cap_text, Limits},
     policy::PeerRule,
@@ -223,6 +224,37 @@ pub struct Server {
     /// What was done on it from this app, the newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Done>,
+    /// Whether it takes orders from this computer.
+    #[serde(default)]
+    pub orders: TakesOrders,
+}
+
+/// Whether a server takes the signed orders of this workspace ([`crate::server_orders`]). Each computer keeps this for itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TakesOrders {
+    /// The program for them was not put there from this computer.
+    #[default]
+    NotYet,
+    Yes {
+        known: Known,
+        lock: Lock,
+        /// What the SSH key of this computer opens there.
+        #[serde(default = "a_shell")]
+        opens: Opens,
+    },
+}
+
+/// A new key opens a shell. So does a key of which this was not written down.
+fn a_shell() -> Opens {
+    Opens::Shell
+}
+
+/// Whether a server was locked down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lock {
+    Open,
+    /// At this time (seconds since 1970), or that is when this computer saw that it was.
+    Down { at: u64 },
 }
 
 /// How work on a server went.
@@ -276,6 +308,7 @@ impl Server {
             openssh: String::new(),
             order: None,
             history: Vec::new(),
+            orders: TakesOrders::NotYet,
         }
     }
 
@@ -820,6 +853,9 @@ pub struct Workspace {
     /// The keys moved into the keyring and the agent's policies. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::ssh_vault::SshVault::is_empty")]
     pub ssh: crate::ssh_vault::SshVault,
+    /// Another signing key for this computer, after the recovery code brought the one of the computer before. Left out while there is nothing to do.
+    #[serde(default, skip_serializing_if = "crate::signing_change::SigningChange::is_over")]
+    pub signing: crate::signing_change::SigningChange,
     /// Who holds what, the access that is being taken away and what is still open. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::access::Book::is_empty")]
     pub access: crate::access::Book,
@@ -844,7 +880,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), folder: String::new(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), folder: String::new(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), signing: crate::signing_change::SigningChange::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 
@@ -988,6 +1024,8 @@ impl Workspace {
             server.checks.clear();
             server.checked_at = 0;
             server.openssh.clear();
+            server.orders = TakesOrders::NotYet;
+            self.signing.gone(id);
             self.plan_lines_of(id);
         }
         Ok(moved)
@@ -1027,6 +1065,8 @@ impl Workspace {
         }
         self.forget_server_in_pages(id);
         self.ssh.forget_server(id);
+        self.signing.gone(id);
+        self.access.stopped.retain(|one| one.server != id);
         self.servers.len() != before
     }
 

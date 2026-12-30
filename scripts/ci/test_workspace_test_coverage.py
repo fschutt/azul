@@ -33,7 +33,7 @@ class MemberCoverage(unittest.TestCase):
             shutil.copy(SCRIPT, top / "scripts")
             (top / "scripts/workspace_test_members.txt").write_text("".join(f"{kind}: {name}   # why\n" for name, kind in kinds.items()) + extra)
             names = [*(MEMBERS if commands is None else commands), *(f"other-{n}" for n in range(100))]
-            (top / "scripts/ci/own_ci.py").write_text(f"class Unit:\n    packages = {names!r}\n\n\ndef units():\n    return [Unit]\n")
+            (top / "scripts/ci/own_ci.py").write_text(f"def named_here():\n    return set({names!r})\n")
             (top / "bin").mkdir()
             packages = [{"name": name, "manifest_path": str(top / path / "Cargo.toml")} for name, path in MEMBERS.items()]
             (top / "members.json").write_text(json.dumps({"packages": packages}))

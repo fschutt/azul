@@ -1,166 +1,105 @@
-//! The files the app writes for the two sides of the program on the server, read with the
-//! program's own types. The core crate does not depend on `azlin-deliver` or `azdrive`; a field
-//! that drifts between the writer and the reader fails here, and not on a customer's server.
+//! The files that the program for root makes out of an order, read by `azdrive` itself. A field that drifts between the writer and the reader fails here,
+//! and not on somebody's server.
 
-use std::{fs, path::PathBuf};
+use std::{fs, path::Path};
 
-use azdrive_cli::link::DriveLink as AzdriveLink;
-use azlin_deliver::{dropfile::load_drop, rules::Rules as DeliverRules};
-use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
-use azworkspace_core::{
-    limits::Limits,
-    server_files::{deliver_script, Backlog, DriveLink, DropFile, DropKey, MailboxRule, Rules, ServerBinary},
-    server_key::{give_script, UploadKey, LOADED_KEY},
-    stalwart_plan::{Mode, Secret},
+use azdrive_cli::link::DriveLink;
+use azlin_deliver::{
+    dropfile::load_drop,
+    rules::{Backlog, Rules as DeliverRules},
 };
+use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
+use azlin_root::server::drive::{drive_files, key_text, rules_file, OPEN_KEY};
+use azworkspace_core::{
+    server_files::{chosen_binary, program, DropKey, ServerBinary},
+    server_orders::drive::{drive, key, rules, Drive, OldMail, Seconds, Then},
+};
+use azul_storage::{
+    testing::TempDir,
+    transport::{HttpCall, HttpReply, Transport},
+};
+
+/// Every address has a file that is not the one of the list.
+struct Other;
+
+impl Transport for Other {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        assert!(call.url.starts_with("https://"), "{}", call.url);
+        Ok(HttpReply { status: 200, headers: Vec::new(), body: b"another file".to_vec() })
+    }
+}
 
 fn drop_public() -> DropPublic {
     let (_secret, public): (DropSecret, DropPublic) = DropSecret::generate(&mut OsEntropy).unwrap();
     public
 }
 
-fn drive_link() -> DriveLink {
-    DriveLink::new("d_1234", "https://s3.example.org", "auto", "azlin-team")
-}
-
-fn drop_file(public: &DropPublic) -> DropFile {
+fn sealed_to(public: &DropPublic) -> Drive {
     let record = DropPublicRecord::of(public);
-    DropFile::new("d_1234", DropKey { suite: record.suite, key_id: record.key_id, public: record.public })
+    let seal_to = DropKey { suite: record.suite, key_id: record.key_id, public: record.public };
+    drive("d_1234", "https://s3.example.org", "auto", "azlin-team", &seal_to).unwrap()
 }
 
 #[test]
-fn the_rules_the_app_writes_are_read_by_azlin_deliver_with_no_note_and_no_drift() {
-    let mut first = MailboxRule::new("anna@example.org");
-    first.backlog = Backlog::Copy;
-    let mut second = MailboxRule::new("ben@example.org");
-    second.delete_after_sync = true;
-    second.delay_seconds = 3 * 24 * 3600;
-    second.backlog = Backlog::CopyDelete;
-    let mut third = MailboxRule::new("cora@example.org");
-    third.delete_after_sync = false;
-    let rules = Rules { mailboxes: vec![first, second, third], ..Rules::default() };
-
-    let text = rules.text(&Limits::default()).unwrap();
-    let loaded = DeliverRules::parse(text.as_bytes()).unwrap();
-    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
-    assert!(loaded.drift.is_empty(), "{:?}", loaded.drift);
-    let read = &loaded.rules;
-    assert_eq!(read.mailboxes.len(), 3);
-    assert_eq!(read.jmap, rules.jmap);
-    assert_eq!(read.poll_seconds, rules.poll_seconds);
-    assert_eq!(read.spool_max_bytes, rules.spool_max_bytes);
-    assert_eq!(read.min_free_bytes, rules.min_free_bytes);
-    assert_eq!(read.max_message_bytes, rules.max_message_bytes);
-    for (ours, theirs) in rules.mailboxes.iter().zip(&read.mailboxes) {
-        assert_eq!(ours.address, theirs.address);
-        assert_eq!(ours.login, theirs.login);
-        assert_eq!(ours.password_file, theirs.password_file);
-        assert_eq!(ours.delete_after_sync, theirs.delete_after_sync);
-        assert_eq!(ours.delay_seconds, theirs.delay_seconds);
-        // the same word on the wire for the same choice
-        assert_eq!(serde_json::to_value(ours.backlog).unwrap(), serde_json::to_value(theirs.backlog).unwrap(), "{}", ours.address);
-    }
+fn azdrive_reads_the_rules_with_no_note_and_no_drift() {
+    let after = Seconds::try_from(3 * 24 * 3600).unwrap();
+    let given = [("anna@example.org", Then::Stays), ("ben@example.org", Then::Goes { after, old: OldMail::Goes }), ("cora@example.org", Then::Goes { after, old: OldMail::Stays })];
+    let loaded = DeliverRules::parse(&rules_file(&rules(given).unwrap()).unwrap().bytes).unwrap();
+    assert!(loaded.notes.is_empty() && loaded.drift.is_empty(), "{:?} {:?}", loaded.notes, loaded.drift);
+    let read: Vec<_> = loaded.rules.mailboxes.iter().map(|rule| (rule.address.as_str(), rule.login.as_str(), rule.delete_after_sync, rule.delay_seconds, rule.backlog)).collect();
+    assert_eq!(
+        read,
+        [
+            ("anna@example.org", "anna@example.org", false, 0, Backlog::Copy),
+            ("ben@example.org", "ben@example.org", true, 259_200, Backlog::CopyDelete),
+            ("cora@example.org", "cora@example.org", true, 259_200, Backlog::Copy),
+        ]
+    );
+    // no mailbox is a rule file too
+    let none = DeliverRules::parse(&rules_file(&rules([]).unwrap()).unwrap().bytes).unwrap();
+    assert!(none.rules.mailboxes.is_empty() && none.notes.is_empty(), "{:?}", none.notes);
 }
 
 #[test]
-fn every_backlog_choice_has_the_same_name_on_both_sides() {
-    for (ours, name) in [(Backlog::Undecided, "undecided"), (Backlog::Copy, "copy"), (Backlog::CopyDelete, "copy_delete")] {
-        assert_eq!(serde_json::to_value(ours).unwrap(), serde_json::json!(name));
-        let theirs: azlin_deliver::rules::Backlog = serde_json::from_value(serde_json::json!(name)).unwrap();
-        assert_eq!(serde_json::to_value(theirs).unwrap(), serde_json::json!(name));
-    }
-}
-
-#[test]
-fn a_rule_file_with_no_mailbox_is_read_too() {
-    let text = Rules::default().text(&Limits::default()).unwrap();
-    let loaded = DeliverRules::parse(text.as_bytes()).unwrap();
-    assert!(loaded.rules.mailboxes.is_empty());
-    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
-}
-
-#[test]
-fn the_two_files_of_the_drive_are_each_read_by_their_own_side_of_the_program() {
+fn each_side_of_azdrive_reads_its_own_file_and_has_nothing_of_the_other() {
     let public = drop_public();
-    let link = drive_link();
-    let link_text = link.text(&Limits::default()).unwrap();
-    let drop_text = drop_file(&public).text(&Limits::default()).unwrap();
+    let [link, seal_to] = drive_files(&sealed_to(&public)).unwrap();
+    let found = load_drop(&seal_to.bytes).unwrap().key;
+    assert_eq!((found.key_id_hex(), found.suite()), (public.key_id_hex(), public.suite()));
 
-    // azdrive deliver reads the drop key out of drop.json and finds the key the app wrote
-    let key = load_drop(drop_text.as_bytes()).unwrap().key;
-    assert_eq!(key.key_id_hex(), public.key_id_hex());
-    assert_eq!(key.suite(), public.suite());
+    let read = DriveLink::parse(&link.bytes).unwrap();
+    assert_eq!((read.endpoint.as_str(), read.bucket.as_str(), read.region.as_str(), read.drive.as_str(), read.path_style), ("https://s3.example.org", "azlin-team", "auto", "d_1234", true));
+    assert_eq!(read.credentials_file.as_deref(), Some(OPEN_KEY));
+    assert!(read.credentials.is_none(), "the file holds no secret");
 
-    // azdrive sync reads the rest out of drive.json
-    let theirs = AzdriveLink::parse(link_text.as_bytes()).unwrap();
-    assert_eq!(theirs.endpoint, link.endpoint);
-    assert_eq!(theirs.bucket, link.bucket);
-    assert_eq!(theirs.region, link.region);
-    assert_eq!(theirs.drive, link.drive);
-    assert_eq!(theirs.path_style, link.path_style);
-    assert_eq!(theirs.credentials_file.as_deref(), Some(LOADED_KEY));
-    assert!(theirs.credentials.is_none(), "the file the app writes holds no secret");
-
-    // each side is given only its own file: drive.json has no drop key, drop.json has no endpoint
+    let (link_text, seal_text) = (String::from_utf8(link.bytes.to_vec()).unwrap(), String::from_utf8(seal_to.bytes.to_vec()).unwrap());
     assert!(!link_text.contains("key_id") && !link_text.contains("\"drop\""), "{link_text}");
-    assert!(!drop_text.contains("endpoint") && !drop_text.contains("bucket") && !drop_text.contains("credentials"), "{drop_text}");
-    // a drive.json is no drop file and a drop.json is no drive link
-    let refused = load_drop(link_text.as_bytes()).err().unwrap_or_default();
+    assert!(!seal_text.contains("credentials"), "{seal_text}");
+    // neither is taken for the other
+    let refused = load_drop(&link.bytes).err().unwrap_or_default();
     assert!(refused.starts_with("drop-file-bad"), "{refused}");
-    assert!(AzdriveLink::parse(drop_text.as_bytes()).is_err());
+    assert!(DriveLink::parse(&seal_to.bytes).is_err());
 }
 
 #[test]
-fn after_a_change_of_the_drive_key_only_the_drop_file_changes_and_both_sides_still_read_theirs() {
-    let old = drop_public();
-    let new = drop_public();
-    assert_ne!(old.key_id_hex(), new.key_id_hex());
-    let limits = Limits::default();
-    let old_text = drop_file(&old).text(&limits).unwrap();
-    let new_text = drop_file(&new).text(&limits).unwrap();
-    assert_ne!(old_text, new_text, "a look at the Drive step sees the file differ");
-    assert_eq!(load_drop(new_text.as_bytes()).unwrap().key.key_id_hex(), new.key_id_hex());
-    // drive.json does not name the key, so the sync side's file is the same before and after
-    assert_eq!(drive_link().text(&limits).unwrap(), drive_link().text(&limits).unwrap());
-    assert!(AzdriveLink::parse(drive_link().text(&limits).unwrap().as_bytes()).is_ok());
-    // the check script of the step carries the text it compares with
-    let script = azworkspace_core::server_files::drive_script(&drive_link(), &drop_file(&new), 1_800_000_000, Mode::Check, &limits).unwrap();
-    assert!(script.script.contains(&new.key_id_hex()));
-    assert!(!script.script.contains(&old.key_id_hex()));
-}
-
-/// The key a script hands over: the one line `KEY='...'` (no sign of this test's key needs a quote of its own).
-fn key_text(script: &str) -> String {
-    let line = script.lines().find_map(|l| l.strip_prefix("KEY='")).unwrap();
-    line.strip_suffix('\'').unwrap().to_string()
-}
-
-fn temp_file(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("azworkspace-testbeds-{}-{name}", std::process::id()))
+fn another_key_of_the_drive_changes_only_the_file_of_the_side_that_seals() {
+    let (old, new) = (drop_public(), drop_public());
+    let ([old_link, old_seal], [new_link, new_seal]) = (drive_files(&sealed_to(&old)).unwrap(), drive_files(&sealed_to(&new)).unwrap());
+    assert_eq!(old_link.bytes, new_link.bytes);
+    assert_ne!(old_seal.bytes, new_seal.bytes);
+    assert_eq!(load_drop(&new_seal.bytes).unwrap().key.key_id_hex(), new.key_id_hex());
 }
 
 #[test]
-fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_refused() {
-    let credentials = UploadKey {
-        access_key_id: Secret::new("AKIAEXAMPLE"),
-        secret_access_key: Secret::new("secret-example"),
-        session_token: Some(Secret::new("token-example")),
-        expires: Some(1_900_000_000),
-    };
-    let script = give_script(&credentials).unwrap();
-    let text = key_text(script.expose());
-
-    let path = temp_file("credentials.json");
-    fs::write(&path, &text).unwrap();
-    let drive = drive_link().text(&Limits::default()).unwrap();
-    let mut theirs = AzdriveLink::parse(drive.as_bytes()).unwrap();
-    theirs.credentials_file = Some(path.to_string_lossy().into_owned());
-
-    let (read, expire) = theirs.credentials(1_800_000_000).unwrap();
-    assert_eq!(expire, Some(1_900_000_000), "azdrive must see the expiry the app wrote");
-    assert_eq!(read.access_key_id, "AKIAEXAMPLE");
-    assert_eq!(theirs.credentials(1_900_000_001).unwrap_err(), "credentials-expired");
-    let _ = fs::remove_file(&path);
+fn azdrive_reads_the_key_of_the_storage() {
+    let room = TempDir::create();
+    let path = room.0.join("drive-key");
+    fs::write(&path, &*key_text(&key("AKIAEXAMPLE", "secret-example").unwrap()).unwrap()).unwrap();
+    let [link, _] = drive_files(&sealed_to(&drop_public())).unwrap();
+    let mut read = DriveLink::parse(&link.bytes).unwrap();
+    read.credentials_file = Some(path.to_string_lossy().into_owned());
+    let (credentials, ends) = read.credentials(1_800_000_000).unwrap();
+    assert_eq!((credentials.access_key_id.as_str(), ends), ("AKIAEXAMPLE", None));
 }
 
 #[test]
@@ -175,15 +114,15 @@ fn the_server_binaries_the_program_lists_are_read_by_the_app_and_installable_onc
         assert_eq!(one.sha256.len(), 64, "azdrive {target}");
         assert!(one.size > 0);
     }
-    // an unpublished list has no address: the step refuses it by field. A published list has real addresses and both CPUs install.
+    // an unpublished list has no address: the program is refused by that field. In a published list both have one, and what comes from there is compared.
     for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
-        let result = deliver_script(&binaries, target, Mode::Apply);
+        let binary = chosen_binary(&binaries, target).unwrap();
+        assert!(binary.number().is_ok(), "{target}: {}", binary.version);
+        let refused = program(binary, Path::new("/"), &Other).unwrap_err();
         if file["published"] == false {
-            assert!(result.unwrap_err().to_string().contains("url"), "{target}");
+            assert!(refused.to_string().contains("url"), "{target}: {refused}");
         } else {
-            let script = result.unwrap_or_else(|e| panic!("{target}: {e}"));
-            assert!(script.script.contains("want_unit azlin-deliver deliver 'azdrive'") && script.script.contains("want_unit azlin-sync sync 'azdrive'"), "{target}");
-            assert!(binaries.iter().filter(|b| b.target == target).all(|b| b.url.starts_with("https://") && script.script.contains(&b.sha256)), "{target}");
+            assert_eq!(refused.key, "azworkspace-install-checksum", "{target}: {refused}");
         }
     }
 }

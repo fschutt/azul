@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_upgrade_steps",
-    "description": "The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), before anything is changed: the look at the server with the check of the room, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, the room that is not enough, and a server that cannot be reached.",
+    "description": "The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), before anything is changed: the look at the server, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, a mail server that does not run, and a server that cannot be reached.",
     "only_on": [
       "linux",
       "windows",
@@ -83,19 +83,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-row-space"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-upgrade-row-backup"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-row-hold"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-row-marker"
       },
       {
         "op": "assert_exists",
@@ -111,7 +99,11 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-unfinished"
+        "selector": "#workspace-upgrade-row-runs"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-row-last"
       },
       {
         "op": "find_node_by_text",
@@ -123,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The mail server runs v1.2.4."
+        "text": "The mail server runs 1.2.4."
       },
       {
         "op": "assert_response",
@@ -131,7 +123,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The new version is v1.4.0."
+        "text": "The new version is 1.4.0."
       },
       {
         "op": "assert_response",
@@ -139,15 +131,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Enough space for the copies"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "No unfinished upgrade on the server"
+        "text": "The copy goes to /var/lib/azlin-root/mail."
       },
       {
         "op": "assert_response",
@@ -175,7 +159,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_rows",
-        "equals": 7
+        "equals": 4
       },
       {
         "op": "azworkspace_state"
@@ -187,14 +171,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT The look at the server: what runs, the new version, the check of the room, where the copy is made, the firewall and that no earlier upgrade waits; nothing is changed, and Continue is the way on"
+        "text": "SHOT The look at the server: what runs, the new version and where the copy is made; nothing was changed"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "sheet-upgrade-space"
+        "name": "sheet-upgrade-unhealthy"
       },
       {
         "op": "wait_frame"
@@ -211,7 +195,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-row-space"
+        "selector": "#workspace-upgrade-row-runs"
       },
       {
         "op": "assert_exists",
@@ -227,7 +211,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "There is not enough space on the server"
+        "text": "The mail server does not work right now."
       },
       {
         "op": "assert_response",
@@ -251,7 +235,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The room is not enough: the line of the room is red with the megabytes needed and free, and there is no Continue"
+        "text": "SHOT The mail server does not run: its line is red, and there is no Continue"
       },
       {
         "op": "take_screenshot"
@@ -295,7 +279,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Nothing was changed on the server."
+        "text": "Your mail server was not changed."
       },
       {
         "op": "assert_response",
@@ -379,7 +363,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Upgrade v1.2.4 to v1.4.0"
+        "text": "Upgrade 1.2.4 to 1.4.0"
       },
       {
         "op": "assert_response",
@@ -423,7 +407,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_step",
-        "equals": "confirm-upgrade"
+        "equals": "confirm"
       },
       {
         "op": "azworkspace_state"
@@ -499,7 +483,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_step",
-        "equals": "confirm-upgrade"
+        "equals": "confirm"
       },
       {
         "op": "azworkspace_state"

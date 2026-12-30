@@ -119,7 +119,7 @@ fn a_server_shows_its_own_keys_only() {
     let dom = server_keys(&ws, &app, &server);
     assert!(has_id(&dom, "workspace-server-key-0") && !has_id(&dom, "workspace-server-key-1"));
     // the menu of the title, then the one of the key
-    assert_eq!(&offered(&dom)[..2], ["workspace-server-first-login", "workspace-server-password-off"]);
+    assert_eq!(&offered(&dom)[..2], ["workspace-server-first-login", "workspace-server-lock-down"]);
     ws.workspace.servers[0].key = None;
     let server = ws.workspace.servers[0].clone();
     let without = server_keys(&ws, &app, &server);
@@ -148,6 +148,7 @@ fn the_question_before_a_key_is_deleted_names_the_servers() {
     let of = |name: &str| listed(&ws).into_iter().find(|key| key.name == name).unwrap().id;
     let (_title, body) = sheet(&ws, &app, &KeySheet::Delete { key: of("work_rsa") });
     assert!(has_id(&body, "workspace-key-delete-yes") && said(&body).join(" ").contains("build, vps"));
+    assert!(has_id(&body, "workspace-key-delete-files") && said(&body).join(" ").contains("work_rsa"));
     // one that ssh offers to every server, and one that nothing names
     assert!(said(&sheet(&ws, &app, &KeySheet::Delete { key: of("id_ed25519") }).1).join(" ").contains("every other server"));
     assert!(said(&sheet(&ws, &app, &KeySheet::Delete { key: of("old_dsa") }).1).join(" ").contains("does not know"));

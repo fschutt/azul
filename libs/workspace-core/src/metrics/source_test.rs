@@ -13,7 +13,7 @@ use super::{
     source_mail::{self, MailSource},
     source_other::{page_readings, runner_readings, NoPages, NoRunners, NoStorage, NoWatch, PageReading, PagesApi, PagesSource, Reach, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WatchApi, WatchSource, WorkspaceSource},
     source_server::{self, Sampler, ServerSource},
-    testkit::{ok, target, FakeSsh, Ports, NOW},
+    testkit::{services, Ports, Server, NOW},
 };
 use crate::{
     admin_model::sample,
@@ -21,6 +21,11 @@ use crate::{
     dns_records::{Expected, Need, Role, State},
     mesh::{Machine, MachineKind, MachineState, UpdateState},
     runs::{Run, RunJob, RunState},
+    server_orders::{
+        drive::Looked,
+        watch::{self, unreadable, Done, History, Mail, Measured, Order, Timer},
+        Seen,
+    },
     site_day::{Certificate, SiteDay},
     words::{Outcome, Words},
 };
@@ -29,31 +34,40 @@ fn value(samples: &[Sample], name: &str, label: Option<(&str, &str)>) -> Option<
     samples.iter().find(|s| s.key.name == name && label.is_none_or(|(k, v)| s.key.label(k) == Some(v))).map(|s| s.value)
 }
 
-const HOST_TEXT: &str = "AZ-BEGIN stat1\ncpu  100 0 100 800 0 0 0 0\nAZ-END stat1\nAZ-BEGIN stat2\ncpu  150 0 150 900 0 0 0 0\nAZ-END stat2\nAZ-BEGIN loadavg\n0.5 0.4 0.3 1/2 3\nAZ-END loadavg\n\
-    AZ-BEGIN units\nstalwart.service active\nAZ-END units\nAZ-BEGIN ss\nLISTEN 0 1 0.0.0.0:25 0.0.0.0:*\nAZ-END ss\n";
+fn measured(name: &str, labels: &[(&str, &str)], kind: Kind, value: f64) -> Measured {
+    Measured { name: name.to_string(), labels: labels.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(), kind, value }
+}
+
+fn server(asks: Server, is: watch::Server) -> ServerSource {
+    ServerSource { id: "srv-1".to_string(), asks: Arc::new(asks), is }
+}
 
 #[test]
 fn a_server_gives_its_numbers_with_its_id_and_that_it_answered() {
-    let ssh = Arc::new(FakeSsh::says(HOST_TEXT));
-    let source = ServerSource::new("srv-1", ssh.clone(), target(), true);
-    let got = source.collect(&Context::at(NOW));
+    let numbers = vec![
+        measured("server.cpu.pct", &[], Kind::Gauge, 50.0),
+        measured("mail.port.closed", &[("port", "443"), ("from", "server")], Kind::State, 1.0),
+        // it cannot speak for another server
+        measured("server.uptime.seconds", &[("server", "srv-2")], Kind::Gauge, 9.0),
+        // and what no metric can be called is left out
+        measured("Server CPU; $(id)", &[], Kind::Gauge, 1.0),
+        measured("server.load.1m", &[], Kind::Gauge, f64::NAN),
+    ];
+    let asks = Arc::new(Server::says(Done::Looked(numbers)));
+    let got = ServerSource { id: "srv-1".to_string(), asks: asks.clone(), is: watch::Server::Mail }.collect(&Context::at(NOW));
     assert_eq!(got.gaps, Vec::new());
     assert_eq!(value(&got.samples, "server.cpu.pct", Some(("server", "srv-1"))), Some(50.0));
     assert_eq!(value(&got.samples, "server.reach.down", Some(("server", "srv-1"))), Some(0.0));
     assert!(value(&got.samples, "server.reach.ms", None).is_some());
     assert_eq!(value(&got.samples, "mail.port.closed", Some(("port", "443"))), Some(1.0));
     assert!(got.samples.iter().all(|s| s.key.label("server") == Some("srv-1")));
-    // a mail server reads its three services
-    let script = &ssh.calls()[0];
-    for unit in source_server::MAIL_UNITS {
-        assert!(script.contains(unit), "{unit}");
-    }
+    assert_eq!(got.samples.len(), 5);
+    assert_eq!(asks.orders(), [Order::Look { server: watch::Server::Mail }]);
 }
 
 #[test]
 fn a_server_that_does_not_answer_is_a_sample_and_a_gap_never_a_zero() {
-    let ssh = Arc::new(FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout"))));
-    let got = ServerSource::new("srv-1", ssh, target(), false).collect(&Context::at(NOW));
+    let got = server(Server::down(), watch::Server::Other).collect(&Context::at(NOW));
     assert_eq!(got.samples.len(), 1);
     assert_eq!(value(&got.samples, "server.reach.down", None), Some(2.0));
     assert_eq!(got.gaps.len(), 1);
@@ -63,39 +77,30 @@ fn a_server_that_does_not_answer_is_a_sample_and_a_gap_never_a_zero() {
 
 #[test]
 fn a_server_that_answers_with_nothing_readable_is_to_look_at_not_down() {
-    let ssh = Arc::new(FakeSsh::says("sh: 1: not found\n"));
-    let got = ServerSource::new("srv-1", ssh, target(), false).collect(&Context::at(NOW));
+    let got = server(Server::says(Done::Looked(Vec::new())), watch::Server::Other).collect(&Context::at(NOW));
     assert_eq!(value(&got.samples, "server.reach.down", None), Some(1.0));
-    assert_eq!(got.gaps[0].kind, GapKind::NotAvailable);
+    assert_eq!((got.gaps[0].kind, &got.gaps[0].why), (GapKind::NotAvailable, &unreadable()));
 }
 
 #[test]
-fn the_check_and_the_timer_script_name_the_program_and_its_user() {
-    for script in [source_server::dump_script(7), source_server::check_script()] {
-        assert!(script.contains("/usr/local/bin/azdrive") && script.contains("runuser -u azlin-monitor"), "{script}");
-        assert!(script.contains("AZ-SAMPLER=missing") && script.contains("AZ-SAMPLER=none"));
+fn a_server_that_was_not_asked_is_not_called_dead() {
+    for key in ["azworkspace-key-store-missing", "azworkspace-orders-not-yet", "azworkspace-orders-waiting"] {
+        let got = server(Server::new(move |_| Err(Words::new(key))), watch::Server::Other).collect(&Context::at(NOW));
+        assert!(got.samples.is_empty(), "{key}");
+        assert_eq!((got.gaps[0].kind, got.gaps[0].why.key.as_str()), (GapKind::NotAvailable, key));
     }
-    assert!(source_server::dump_script(1_800_000_000).contains("monitor dump --since 1800000000"));
-    let install = source_server::install_script();
-    assert!(install.contains("monitor print-unit") && install.contains("monitor print-timer"));
-    assert!(install.contains("enable --now azlin-monitor.timer"));
-    assert!(install.contains("install -d -m 0755 -o root -g root /var/lib/azlin\n"), "the folder of the other two units keeps its owner");
-    assert!(!install.contains("rm "), "the install deletes nothing");
 }
 
 #[test]
-fn the_state_of_the_timer_is_read_from_what_check_prints() {
-    assert_eq!(source_server::parse_check("STATE=ok\nSERIES=5\n"), Sampler::Ok);
-    assert_eq!(source_server::parse_check("STATE=stale\n"), Sampler::Stale);
-    assert_eq!(source_server::parse_check("STATE=none\n"), Sampler::None);
-    assert_eq!(source_server::parse_check("AZ-SAMPLER=missing\n"), Sampler::Missing);
-    assert_eq!(source_server::parse_check("AZ-SAMPLER=none\n"), Sampler::None);
-    assert_eq!(source_server::parse_check(""), Sampler::Old);
-    assert_eq!(source_server::parse_check("AZ-SAMPLER=old\n"), Sampler::Old);
+fn a_server_without_a_live_timer_says_so_on_the_page() {
     assert!(source_server::sampler_gap("srv-1", Sampler::Ok).is_none());
     let gap = source_server::sampler_gap("srv-1", Sampler::Missing).unwrap();
     assert_eq!((gap.what.as_str(), gap.kind), ("history", GapKind::NotAvailable));
     assert_eq!(gap.why.key, "azworkspace-gap-sampler-missing");
+}
+
+fn page(text: String) -> Done {
+    Done::History(History::Page(text))
 }
 
 fn dump_of(count: u64, from: u64) -> String {
@@ -109,77 +114,88 @@ fn dump_of(count: u64, from: u64) -> String {
 
 #[test]
 fn a_backfill_reads_what_the_timer_wrote_with_the_label_of_the_server() {
-    let ssh = FakeSsh::says(&dump_of(10, NOW - 3600));
+    let asks = Server::says(page(dump_of(10, NOW - 3600)));
     let mut store = Store::standard();
-    let report = source_server::backfill(&ssh, &target(), "srv-1", &mut store, 0, NOW).unwrap();
+    let report = source_server::backfill(&asks, "srv-1", &mut store, 0, NOW).unwrap();
     assert_eq!((report.lines, report.skipped, report.sampler), (10, 0, None));
     assert_eq!(report.newest, NOW - 3600 + 9 * 60);
     assert_eq!(store.iter().next().unwrap().0.label("server"), Some("srv-1"));
-    assert!(ssh.calls()[0].contains("--since 0"));
+    assert_eq!(asks.orders(), [Order::History { since: 0 }]);
 }
 
 #[test]
 fn a_long_history_is_read_in_pages() {
-    let ssh = FakeSsh::new(|script| {
-        let since: u64 = script.split("--since ").nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse().ok()).unwrap();
+    let asks = Server::new(|order| {
+        let Order::History { since } = *order else { panic!("{order:?}") };
         let first = if since == 0 { NOW - 7200 } else { since + 60 };
         let mut text = dump_of(5, first);
-        if since < NOW - 7200 + 60 {
+        if since == 0 {
             text = text.replace("AZ-TRUNCATED=0", "AZ-TRUNCATED=1");
         }
-        Ok(ok(&text))
+        Ok(page(text))
     });
     let mut store = Store::standard();
-    let report = source_server::backfill(&ssh, &target(), "srv-1", &mut store, 0, NOW).unwrap();
+    let report = source_server::backfill(&asks, "srv-1", &mut store, 0, NOW).unwrap();
     assert_eq!(report.lines, 10, "two pages, the second one is the last");
-    assert_eq!(ssh.calls().len(), 2);
+    assert_eq!(asks.orders(), [Order::History { since: 0 }, Order::History { since: NOW - 7200 + 4 * 60 }]);
 }
 
 #[test]
 fn a_server_without_the_timer_has_no_history_and_the_page_says_so() {
-    for (text, expected) in [("AZ-SAMPLER=missing\n", Sampler::Missing), ("AZ-SAMPLER=none\n", Sampler::None), ("", Sampler::Old)] {
+    for (history, expected) in [(History::NoProgram, Sampler::Missing), (History::NoTimer, Sampler::None), (History::OldProgram, Sampler::Old)] {
         let mut store = Store::standard();
-        let report = source_server::backfill(&FakeSsh::says(text), &target(), "srv-1", &mut store, 0, NOW).unwrap();
+        let report = source_server::backfill(&Server::says(Done::History(history)), "srv-1", &mut store, 0, NOW).unwrap();
         assert_eq!(report.sampler, Some(expected));
         assert!(store.is_empty());
     }
-    let mut store = Store::standard();
-    let error = source_server::backfill(&FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout"))), &target(), "srv-1", &mut store, 0, NOW).unwrap_err();
+    let error = source_server::backfill(&Server::down(), "srv-1", &mut Store::standard(), 0, NOW).unwrap_err();
     assert_eq!(error.key, "azworkspace-ssh-timeout");
 }
 
+fn mail(waiting: Seen<u64>, certificate_ends: Seen<&str>) -> Mail {
+    let certificate_ends = match certificate_ends {
+        Seen::Known(text) => Seen::Known(text.into()),
+        Seen::NotKnown => Seen::NotKnown,
+    };
+    Mail { waiting, certificate_ends, now: Seen::Known(1_804_586_400) }
+}
+
+fn mail_source(asks: Server, mail_host: &str, ports: Vec<u16>) -> MailSource {
+    MailSource { server: "srv-1".to_string(), asks: Arc::new(asks), host: "203.0.113.7".to_string(), reach: Arc::new(Ports(ports)), mail_host: mail_host.to_string() }
+}
+
 #[test]
-fn the_mail_script_reads_the_queue_and_the_certificate_and_refuses_a_bad_host() {
-    let script = source_mail::script("mail.example.org").unwrap();
-    assert!(script.contains("cli query QueuedMessage") && script.contains("openssl s_client") && script.contains("-servername 'mail.example.org'"));
+fn a_mail_server_without_a_name_is_not_asked() {
     for bad in ["", "a b", "x'; reboot; '", "$(id)", "a/b"] {
-        assert!(source_mail::script(bad).is_none(), "{bad:?}");
+        let got = mail_source(Server::new(|order| panic!("{order:?}")), bad, Vec::new()).collect(&Context::at(NOW));
+        assert_eq!(got.gaps[0].why.key, "azworkspace-gap-mail-host", "{bad:?}");
     }
 }
 
 #[test]
 fn the_queue_and_the_days_of_the_certificate_are_read() {
-    let got = source_mail::parse("QUEUE=12\nCERT_END=1810000000\nNOW=1800000000\n", "srv-1", &Limits::default());
+    let got = source_mail::samples_of(&mail(Seen::Known(12), Seen::Known("Mar 19 10:00:00 2027 GMT")), "srv-1", &Limits::default());
     assert_eq!(value(&got.samples, "mail.queue.length", None), Some(12.0));
-    let days = value(&got.samples, "mail.cert.days", None).unwrap();
-    assert!((days - 10_000_000.0 / 86_400.0).abs() < 1e-6, "{days}");
+    // the clock of the server is at the 9th of March, 10:00
+    assert_eq!(value(&got.samples, "mail.cert.days", None), Some(10.0));
     assert!(got.gaps.is_empty());
 }
 
 #[test]
-fn a_queue_the_tool_cannot_count_is_a_gap_and_a_missing_certificate_too() {
-    let got = source_mail::parse("QUEUE=unknown\nCERT_END=none\nNOW=1\n", "srv-1", &Limits::default());
-    assert!(got.samples.is_empty());
-    let whats: Vec<&str> = got.gaps.iter().map(|g| g.what.as_str()).collect();
-    assert_eq!(whats, ["queue", "certificate"]);
-    assert!(got.gaps.iter().all(|g| g.kind == GapKind::NotAvailable));
+fn a_queue_that_is_not_known_is_a_gap_and_a_certificate_too() {
+    for ends in [Seen::NotKnown, Seen::Known("soon")] {
+        let got = source_mail::samples_of(&mail(Seen::NotKnown, ends), "srv-1", &Limits::default());
+        assert!(got.samples.is_empty());
+        let whats: Vec<&str> = got.gaps.iter().map(|g| g.what.as_str()).collect();
+        assert_eq!(whats, ["queue", "certificate"]);
+        assert!(got.gaps.iter().all(|g| g.kind == GapKind::NotAvailable));
+    }
 }
 
 #[test]
 fn the_mail_ports_are_looked_at_from_the_app_and_say_from_app() {
-    let ssh = Arc::new(FakeSsh::says("QUEUE=0\nCERT_END=1810000000\nNOW=1800000000\n"));
-    let source = MailSource { server: "srv-1".to_string(), ssh, target: target(), reach: Arc::new(Ports(vec![25, 993])), mail_host: "mail.example.org".to_string() };
-    let got = source.collect(&Context::at(NOW));
+    let asks = Server::says(Done::Mail(mail(Seen::Known(0), Seen::Known("Mar 19 10:00:00 2027 GMT"))));
+    let got = mail_source(asks, "mail.example.org", vec![25, 993]).collect(&Context::at(NOW));
     let closed = |port: &str| value(&got.samples, "mail.port.closed", Some(("port", port)));
     assert_eq!((closed("25"), closed("465"), closed("993"), closed("443")), (Some(0.0), Some(1.0), Some(0.0), Some(1.0)));
     assert!(got.samples.iter().filter(|s| s.key.name == "mail.port.closed").all(|s| s.key.label("from") == Some("app")));
@@ -188,9 +204,7 @@ fn the_mail_ports_are_looked_at_from_the_app_and_say_from_app() {
 
 #[test]
 fn the_ports_are_still_looked_at_when_the_server_cannot_be_asked() {
-    let ssh = Arc::new(FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout"))));
-    let source = MailSource { server: "srv-1".to_string(), ssh, target: target(), reach: Arc::new(Ports(vec![])), mail_host: "mail.example.org".to_string() };
-    let got = source.collect(&Context::at(NOW));
+    let got = mail_source(Server::down(), "mail.example.org", Vec::new()).collect(&Context::at(NOW));
     assert_eq!(got.samples.len(), 4);
     assert_eq!(got.gaps[0].kind, GapKind::Unreachable);
 }
@@ -207,13 +221,9 @@ fn the_numbers_only_the_app_can_take_are_listed_as_gaps() {
 const UPLOAD_DOWN: &str = r#"{"version":1,"updated":1,"started":1,"pid":4,"state":"running","waiting":null,"drive":"d","pending_files":3,"pending_bytes":99,"oldest_pending_age":5400,"uploaded":9,"acked":8,"failed_files":2,"unreachable_since":1799990000,"credentials_expire":null,"last_error":"storage-down"}"#;
 const DELIVER_OK: &str = r#"{"version":1,"mailboxes":[{"counts":{"seen":9,"sealed":1,"verified":3,"deleted":4,"kept":1,"skipped":0,"failed":2}},{"counts":{"seen":1,"sealed":0,"verified":0,"deleted":1,"kept":0,"skipped":0,"failed":0}}]}"#;
 
-fn drive_text(upload: &str, deliver: &str) -> String {
-    format!("AZ-DRIVE=ok\nAZ-UPLOAD-BEGIN\n{upload}\nAZ-UPLOAD-END\nAZ-DELIVER-BEGIN\n{deliver}\nAZ-DELIVER-END\n")
-}
-
 #[test]
 fn the_drive_gives_the_link_the_lag_the_stuck_files_and_the_mail_counts() {
-    let got = source_drive::parse(&drive_text(UPLOAD_DOWN, DELIVER_OK), "srv-1", &Limits::default());
+    let got = source_drive::samples_of(&services(UPLOAD_DOWN, DELIVER_OK), "srv-1", &Limits::default());
     assert!(got.gaps.is_empty(), "{:?}", got.gaps);
     assert_eq!(value(&got.samples, "drive.storage.down", None), Some(2.0));
     assert_eq!(value(&got.samples, "drive.unsynced.oldest.seconds", None), Some(5400.0));
@@ -228,31 +238,29 @@ fn the_drive_gives_the_link_the_lag_the_stuck_files_and_the_mail_counts() {
 fn a_link_that_waits_is_to_look_at_and_a_link_that_works_is_fine() {
     let waiting = r#"{"state":"waiting","waiting":"credentials-expired","unreachable_since":null}"#;
     let fine = r#"{"state":"running","waiting":null,"unreachable_since":null,"oldest_pending_age":null}"#;
-    let got = source_drive::parse(&drive_text(waiting, "{}"), "s", &Limits::default());
+    let got = source_drive::samples_of(&services(waiting, "{}"), "s", &Limits::default());
     assert_eq!(value(&got.samples, "drive.storage.down", None), Some(1.0));
-    let got = source_drive::parse(&drive_text(fine, "{}"), "s", &Limits::default());
+    let got = source_drive::samples_of(&services(fine, "{}"), "s", &Limits::default());
     assert_eq!(value(&got.samples, "drive.storage.down", None), Some(0.0));
     assert_eq!(value(&got.samples, "drive.unsynced.oldest.seconds", None), Some(0.0));
 }
 
 #[test]
 fn a_side_that_is_not_readable_is_a_gap_not_a_zero() {
-    let got = source_drive::parse(&drive_text("", "not json"), "srv-1", &Limits::default());
+    let got = source_drive::samples_of(&services("", "not json"), "srv-1", &Limits::default());
     assert!(got.samples.is_empty());
     let whats: Vec<&str> = got.gaps.iter().map(|g| g.what.as_str()).collect();
     assert_eq!(whats, ["upload", "deliver"]);
-    let missing = source_drive::parse("AZ-DRIVE=missing\n", "srv-1", &Limits::default());
+    let missing = source_drive::samples_of(&Looked::NoProgram, "srv-1", &Limits::default());
     assert_eq!(missing.gaps[0].why.key, "azworkspace-gap-drive-missing");
 }
 
 #[test]
-fn the_drive_script_asks_each_side_as_its_user() {
-    let script = source_drive::script();
-    assert!(script.contains("runuser -u azlin-sync -- /usr/local/bin/azdrive sync status --json"));
-    assert!(script.contains("runuser -u azlin-deliver -- /usr/local/bin/azdrive deliver status --json"));
-    let ssh = Arc::new(FakeSsh::says(&drive_text(UPLOAD_DOWN, DELIVER_OK)));
-    let got = DriveSource { server: "srv-1".to_string(), ssh, target: target() }.collect(&Context::at(NOW));
-    assert!(got.samples.iter().all(|s| s.key.label("server") == Some("srv-1")));
+fn the_numbers_of_the_drive_have_the_label_of_the_server() {
+    let asks = |asks: Server| DriveSource { server: "srv-1".to_string(), asks: Arc::new(asks) }.collect(&Context::at(NOW));
+    let got = asks(Server::down().with_drive(services(UPLOAD_DOWN, DELIVER_OK)));
+    assert!(!got.samples.is_empty() && got.samples.iter().all(|s| s.key.label("server") == Some("srv-1")));
+    assert_eq!(asks(Server::down()).gaps[0].kind, GapKind::Unreachable);
 }
 
 fn record(role: Role, need: Need, state: State) -> Expected {
@@ -484,40 +492,35 @@ fn a_registry_that_says_no_such_name_or_has_no_service_gives_no_date_and_a_failu
     assert_eq!(broken.calls.load(Ordering::SeqCst), 1, "a failed question is not asked again at once");
 }
 
-fn answers_with(code: i32, stdout: &str) -> FakeSsh {
-    let stdout = stdout.to_string();
-    FakeSsh::new(move |_| Ok(crate::ssh::Output { code, stdout: stdout.clone(), ..crate::ssh::Output::default() }))
-}
-
 #[test]
-fn the_timer_is_put_on_a_server_and_a_server_that_cannot_take_it_says_why_in_words() {
-    assert_eq!(source_server::install(&answers_with(0, "AZ-STATE=changed\n"), &target()), Ok(()));
-    let why = |code| source_server::install(&answers_with(code, ""), &target()).unwrap_err().key;
-    assert_eq!(why(20), "azworkspace-monitor-install-no-program");
-    assert_eq!(why(21), "azworkspace-monitor-install-old-program");
-    assert_eq!(why(1), "azworkspace-monitor-install-failed");
-    let unreachable = FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout")));
-    assert_eq!(source_server::install(&unreachable, &target()).unwrap_err().key, "azworkspace-ssh-timeout");
-}
-
-#[test]
-fn a_check_of_the_timer_reads_what_the_program_said() {
-    assert_eq!(source_server::check(&answers_with(0, "STATE=ok\n"), &target(), NOW), Ok(Sampler::Ok));
-    assert_eq!(source_server::check(&answers_with(0, "STATE=stale\n"), &target(), NOW), Ok(Sampler::Stale));
-    assert_eq!(source_server::check(&answers_with(0, "AZ-SAMPLER=missing\n"), &target(), NOW), Ok(Sampler::Missing));
-    // the server judges by its own clock, and that one is wrong
-    assert_eq!(source_server::check(&answers_with(0, "STATE=ok\nNEWEST=4102444800\nAGE=0\n"), &target(), NOW), Ok(Sampler::ClockAhead));
+fn a_check_of_the_timer_reads_what_the_server_said() {
+    let check = |timer| source_server::check(&Server::says(Done::Timer(timer)), NOW);
+    let year_2100 = 4_102_444_800;
+    for (timer, sampler) in [
+        (Timer::NoProgram, Sampler::Missing),
+        (Timer::OldProgram, Sampler::Old),
+        (Timer::NoTimer, Sampler::None),
+        (Timer::Empty, Sampler::None),
+        (Timer::Stale { newest: NOW - 3600 }, Sampler::Stale),
+        (Timer::Alive { newest: NOW - 60 }, Sampler::Ok),
+        // the server judges by its own clock, and that one is wrong
+        (Timer::Alive { newest: year_2100 }, Sampler::ClockAhead),
+        (Timer::Stale { newest: year_2100 }, Sampler::ClockAhead),
+    ] {
+        assert_eq!(check(timer), Ok(sampler), "{timer:?}");
+    }
+    assert_eq!(source_server::check(&Server::says(Done::TimerSet), NOW), Err(unreadable()));
 }
 
 #[test]
 fn what_a_worker_fetched_is_put_in_by_the_thread_that_owns_the_history_and_the_result_equals_a_direct_backfill() {
     let text = dump_of(10, NOW - 3600);
-    let fetched = source_server::fetch(&FakeSsh::says(&text), &target(), "srv-1", 0, NOW).unwrap();
+    let fetched = source_server::fetch(&Server::says(page(text.clone())), "srv-1", 0, NOW).unwrap();
     assert_eq!(fetched.pages.len(), 1);
     let mut store = Store::standard();
     let report = source_server::absorb(&mut store, "srv-1", &fetched, NOW);
     let mut direct = Store::standard();
-    let same = source_server::backfill(&FakeSsh::says(&text), &target(), "srv-1", &mut direct, 0, NOW).unwrap();
+    let same = source_server::backfill(&Server::says(page(text)), "srv-1", &mut direct, 0, NOW).unwrap();
     assert_eq!(report, same);
     assert_eq!(store.len(), direct.len());
 }

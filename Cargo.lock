@@ -1047,6 +1047,7 @@ dependencies = [
  "aegis",
  "azlin-agent-kit",
  "azlin-beneath",
+ "azlin-build-marker",
  "azlin-compress",
  "azlin-contract",
  "azlin-credits",
@@ -1106,6 +1107,7 @@ dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
  "azlin-beneath",
+ "azlin-build-marker",
  "azlin-contain",
  "azlin-crypto",
  "azlin-drive-cli",
@@ -1206,10 +1208,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-build-marker"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-builder"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
+ "azlin-build-marker",
  "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
@@ -1530,6 +1537,7 @@ dependencies = [
 name = "azlin-dav-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-build-marker",
  "azlin-calendar-core",
  "azlin-contacts-core",
  "azlin-crypto",
@@ -1569,6 +1577,7 @@ name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [
  "azlin-drop",
+ "azlin-metrics",
  "azlin-storage",
  "azlin-testroom",
  "base64 0.22.1",
@@ -1636,6 +1645,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "azlin-appkit-config",
+ "azlin-build-marker",
  "azlin-cloud-kit",
  "azlin-crypto",
  "azlin-deliver",
@@ -2295,6 +2305,7 @@ dependencies = [
 name = "azlin-pay"
 version = "0.1.0"
 dependencies = [
+ "azlin-build-marker",
  "azlin-contract",
  "serde_json",
 ]
@@ -2490,14 +2501,16 @@ dependencies = [
 
 [[package]]
 name = "azlin-root"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "azlin-crypto",
  "azlin-known",
+ "azlin-metrics",
  "azlin-orders",
  "azlin-run-program",
  "azlin-testroom",
  "base64 0.22.1",
+ "flate2",
  "libc",
  "serde",
  "serde_json",
@@ -2739,6 +2752,7 @@ version = "0.1.0"
 dependencies = [
  "aegis",
  "azlin-beneath",
+ "azlin-build-marker",
  "azlin-compress",
  "azlin-contract",
  "azlin-crypto",
@@ -3054,7 +3068,6 @@ dependencies = [
  "azlin-sdt",
  "azlin-secrets",
  "azlin-storage",
- "azlin-testroom",
  "azlin-watch",
  "base64 0.22.1",
  "getrandom 0.2.17",
@@ -3097,6 +3110,7 @@ dependencies = [
  "azlin-workspace-core",
  "azlin-workspace-signer",
  "base64 0.22.1",
+ "flate2",
  "microdns 0.2.1",
  "russh",
  "rustls",

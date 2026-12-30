@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, rc::Rc};
 
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
 
@@ -6,9 +6,9 @@ use super::*;
 use crate::{
     seal,
     server::NoTimer,
-    testing::{claim_with, content, keys, read, unreadable, Bed, Owned, HOSTILE},
+    testing::{claim_with, content, keys, line, read, unreadable, Bed, Owned, HOSTILE},
     testkit::{owned, Toy, ToyDone, ToyNo, ToyWork, Way, LIMIT, RULE},
-    NoKey, OwnerKey, Part, ServerId, Unsure,
+    HexBytes, NoKey, NoKeys, Part, Proof, PublicKey, ServerId, Unsure,
 };
 
 type Own = Ended<ToyDone, ToyNo>;
@@ -57,6 +57,22 @@ fn an_order_of_somebody_else_or_for_another_machine_is_refused() {
     assert_eq!(owned.own(name("a")), Ended::Refused(Refusal::NotRoot));
 }
 
+/// The app looks once a minute, and the owner wants to know who changed something last.
+#[test]
+fn an_order_that_only_looks_uses_its_number_and_leaves_the_record_of_the_last_change() {
+    let owned = owned("serve-look");
+    assert_eq!(owned.own(name("first")), Ended::Done(ToyDone::Named("first".into())));
+    let last = owned.look().last;
+    let before = owned.bed.home.record().unwrap().number;
+    let bytes = owned.bytes(&Act::Own(Toy::Look));
+    assert_eq!(read::<_, Own>(&owned.take(&bytes)), Ended::Done(ToyDone::Named("looked".into())));
+    assert!(owned.bed.home.record().unwrap().number > before);
+    // nobody can send the same look a second time
+    assert_eq!(read::<_, Own>(&owned.take(&bytes)), Ended::Refused(Refusal::Used { last: owned.now() }));
+    assert_eq!(owned.look().last, last);
+    assert!(matches!(last, LastOrder::Was(last) if last.order == "name"));
+}
+
 /// Otherwise anybody who can start the program could use up all numbers and lock the owner out.
 #[test]
 fn only_an_order_of_the_owner_uses_up_a_number() {
@@ -74,6 +90,22 @@ fn only_an_order_of_the_owner_uses_up_a_number() {
     assert_eq!(owned.bed.home.record().unwrap(), Record { number: Number::NONE, last: LastOrder::None });
     assert_eq!(owned.own(name("first")), Ended::Done(ToyDone::Named("first".into())));
     assert_eq!(owned.bed.home.record().unwrap().number, Number::new(1));
+}
+
+/// An admin with a grudge gives one order with the highest number of all, and no owner could take their key out any more.
+#[test]
+fn nobody_uses_up_all_numbers_at_once() {
+    let mut owned = owned("serve-far");
+    let anna = owned.keys.clone();
+    owned.keys = owned.let_in("Clara", Role::Admin);
+    let last = owned.now();
+    for number in [u64::MAX, last.get() + Number::AHEAD_MOST + 1] {
+        let far = seal::<Toy>(&owned.keys, owned.server, Number::new(number), &Act::Own(name("a")), &mut OsRng).unwrap();
+        assert_eq!(read::<_, Own>(&owned.take(&far)), Ended::Refused(Refusal::TooFar { last }));
+    }
+    assert_eq!(owned.bed.home.record().unwrap().number, last);
+    owned.keys = anna;
+    assert_eq!(owned.set_keys(owned.lines()[..1].to_vec()), Ended::Done(frame::Done::KeysSet));
 }
 
 #[test]
@@ -190,10 +222,11 @@ fn a_program_that_stopped_in_the_middle_is_seen_and_its_change_goes_back() {
     let owned = owned("serve-crash");
     let number = Number::new(1);
     {
-        let desk = Desk::<ToyWork> { home: &owned.bed.home, machine: &owned.bed.machine, number, file: FileOf::Nothing, work: PhantomData };
+        let by = Digest::of(b"a key");
+        let desk = Desk::<ToyWork> { home: &owned.bed.home, machine: &owned.bed.machine, number, by, file: FileOf::Nothing, work: PhantomData };
         let mut change = desk.with_undo(&[Path::new(RULE)], Vec::new(), LIMIT).unwrap();
         change.put(Path::new(RULE), &content("half")).unwrap();
-        let last = Last { number, order: "rule".into(), came_to: CameTo::Begun };
+        let last = Last { number, order: "rule".into(), by: Signer { name: "Anna".into(), key: by }, came_to: CameTo::Begun };
         owned.bed.home.set_record(&Record { number, last: LastOrder::Was(last) }).unwrap();
     }
     owned.number.set(1);
@@ -214,7 +247,7 @@ fn a_new_program_starts_here_and_is_the_right_one_before_it_counts() {
         let act = Act::Frame(frame::Order::NewProgram { sha384: Digest::of(file), bytes: file.len() as u64 });
         read::<_, Ended<frame::Done, frame::No>>(&owned.take(&[&owned.bytes(&act)[..], file].concat()))
     };
-    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file) };
+    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file), built_for: BuiltFor::THIS };
     for says in [Err(Fails::NotStarted), Ok(facts("azproxy", b"newer")), Ok(facts("toy", b"another"))] {
         *owned.bed.machine.says.borrow_mut() = says;
         assert_eq!(send(b"newer"), Ended::No(frame::No::ProgramFails));
@@ -229,16 +262,116 @@ fn a_new_program_starts_here_and_is_the_right_one_before_it_counts() {
     assert_eq!(owned.bed.text(place), "newer");
 }
 
+/// Anna gives her machine to Clara, and is not in the list any more.
 #[test]
-fn a_machine_goes_to_a_new_owner_and_the_old_one_is_out() {
+fn a_new_key_brings_a_proof_for_this_machine_and_this_role() {
     let mut owned = owned("serve-owner");
-    let new = keys();
-    let proof_for = |server| frame::Order::new_owner(server, &new, &mut OsRng).unwrap();
-    assert_eq!(owned.frame(proof_for(ServerId([9; 32]))), Ended::No(frame::No::NoProof));
-    assert_eq!(owned.frame(proof_for(owned.server)), Ended::Done(frame::Done::OwnerChanged));
+    let (anna, clara) = (owned.lines().remove(0), Rc::new(keys()));
+    let mut other_role = line(owned.server, "Clara", Role::Admin, &clara);
+    other_role.entry.role = Role::Owner;
+    let mut none = other_role.clone();
+    none.proof = Proof::WasThere;
+    let mut cut = line(owned.server, "Clara", Role::Owner, &clara);
+    cut.proof = Proof::Signed(HexBytes(Vec::new()));
+    let other_machine = line(ServerId([9; 32]), "Clara", Role::Owner, &clara);
+    for wrong in [other_role, none, cut, other_machine] {
+        assert_eq!(owned.set_keys(vec![anna.clone(), wrong]), Ended::No(frame::No::NoProof));
+    }
+    assert_eq!(owned.lines(), [anna]);
+    assert_eq!(owned.set_keys(vec![line(owned.server, "Clara", Role::Owner, &clara)]), Ended::Done(frame::Done::KeysSet));
     assert_eq!(owned.own(name("a")), Ended::Refused(Refusal::NotSigned));
-    owned.keys = new;
+    owned.keys = clara;
     assert_eq!(owned.own(name("a")), Ended::Done(ToyDone::Named("a".into())));
+}
+
+#[test]
+fn an_admin_gives_no_order_of_an_owner() {
+    let mut owned = owned("serve-admin");
+    owned.keys = owned.let_in("Clara", Role::Admin);
+    let lines = owned.lines();
+    let needs = Role::Owner;
+    // her own line as an owner, with a good proof, and a friend as an admin
+    let up = vec![lines[0].clone(), line(owned.server, "Clara", Role::Owner, &owned.keys)];
+    let friend = [lines.clone(), vec![line(owned.server, "Dora", Role::Admin, &keys())]].concat();
+    for new in [up, friend, lines.clone()] {
+        assert_eq!(owned.set_keys(new), Ended::Refused(Refusal::NotAllowed { needs }));
+    }
+    assert_eq!(owned.lines(), lines);
+
+    *owned.bed.machine.says.borrow_mut() = Ok(Facts { name: "toy".into(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(b"hers"), built_for: BuiltFor::THIS });
+    let program = [&owned.bytes(&Act::Frame(frame::Order::NewProgram { sha384: Digest::of(b"hers"), bytes: 4 }))[..], b"hers"].concat();
+    assert_eq!(read::<_, Ended<frame::Done, frame::No>>(&owned.take(&program)), Ended::Refused(Refusal::NotAllowed { needs }));
+    assert_eq!(owned.bed.text("/usr/local/bin/toy"), "the program");
+    // and one of the program's own list
+    let package = [&owned.bytes(&Act::Own(Toy::Package { sha384: Digest::of(b"hers"), bytes: 4 }))[..], b"hers"].concat();
+    assert_eq!(read::<_, Own>(&owned.take(&package)), Ended::Refused(Refusal::NotAllowed { needs }));
+
+    assert_eq!(owned.own(name("a")), Ended::Done(ToyDone::Named("a".into())));
+    let looked = owned.look();
+    let LastOrder::Was(last) = looked.last else { panic!() };
+    assert_eq!((last.by, last.order.as_str()), (lines[1].entry.signer(), "name"), "the record says who it was");
+    assert_eq!(looked.keys.entries().len(), 2);
+}
+
+#[test]
+fn a_list_that_was_changed_in_between_or_has_no_owner_is_refused() {
+    let owned = owned("serve-list");
+    let before = owned.bed.home.access().unwrap().keys.digest();
+    owned.let_in("Clara", Role::Admin);
+    let lines = owned.lines();
+    // it was made before Clara came in, and would take her out unseen
+    assert_eq!(owned.frame(frame::Order::SetKeys { was: before, keys: vec![lines[0].clone()] }), Ended::No(frame::No::ListChanged));
+    assert_eq!(owned.set_keys(vec![lines[1].clone()]), Ended::No(frame::No::Keys(NoKeys::NoOwner)));
+    let mut down = lines.clone();
+    down[0].entry.role = Role::Admin;
+    assert_eq!(owned.set_keys(down), Ended::No(frame::No::Keys(NoKeys::NoOwner)));
+    assert_eq!(owned.set_keys(Vec::new()), Ended::No(frame::No::Keys(NoKeys::NoOwner)));
+    assert_eq!(owned.set_keys(vec![lines[0].clone(), lines[0].clone()]), Ended::No(frame::No::Keys(NoKeys::Twice)));
+    assert_eq!(owned.lines(), lines);
+}
+
+#[test]
+fn a_key_that_was_taken_out_gives_no_order_also_none_from_before_when_it_is_back() {
+    let mut owned = owned("serve-out");
+    let anna = owned.keys.clone();
+    let clara = owned.let_in("Clara", Role::Admin);
+    owned.keys = clara.clone();
+    let kept = owned.bytes(&Act::Own(name("from before")));
+    owned.keys = anna.clone();
+    let alone = owned.lines()[..1].to_vec();
+    assert_eq!(owned.set_keys(alone.clone()), Ended::Done(frame::Done::KeysSet));
+    assert_eq!(read::<_, Own>(&owned.take(&kept)), Ended::Refused(Refusal::NotSigned));
+    owned.keys = clara.clone();
+    assert_eq!(owned.own(name("a")), Ended::Refused(Refusal::NotSigned));
+    owned.keys = anna;
+    assert_eq!(owned.set_keys([alone, vec![line(owned.server, "Clara", Role::Admin, &clara)]].concat()), Ended::Done(frame::Done::KeysSet));
+    assert_eq!(read::<_, Own>(&owned.take(&kept)), Ended::Refused(Refusal::Used { last: owned.now() }));
+}
+
+/// The question is whether Clara still gets in, and Anna cannot answer it.
+#[test]
+fn a_change_gets_its_yes_only_from_who_made_it() {
+    let mut owned = owned("serve-other-yes");
+    let anna = owned.keys.clone();
+    let clara = owned.let_in("Clara", Role::Admin);
+    owned.keys = clara.clone();
+    assert_eq!(rule(&owned, "new rule", Way::Made), Ended::Done(ToyDone::Ruled));
+    let of = owned.now();
+    owned.bed.later(LIMIT / 2);
+    owned.keys = anna.clone();
+    assert_eq!(owned.frame(frame::Order::Keep { of }), Ended::No(frame::No::OtherKey));
+    assert_eq!(owned.look().undo, Undo::Waits { of });
+    owned.keys = clara;
+    assert_eq!(owned.frame(frame::Order::Keep { of }), Ended::Done(frame::Done::Kept));
+
+    // while a change waits, an owner can take the key out that made it. Then nobody can say yes, and it goes back
+    assert_eq!(rule(&owned, "hers", Way::Made), Ended::Done(ToyDone::Ruled));
+    let of = owned.now();
+    owned.keys = anna;
+    assert_eq!(owned.set_keys(owned.lines()[..1].to_vec()), Ended::Done(frame::Done::KeysSet));
+    owned.bed.later(LIMIT);
+    assert_eq!(owned.timer(), Ok(Undo::CameBack { of }));
+    assert_eq!(owned.bed.text(RULE), "new rule");
 }
 
 #[test]
@@ -251,17 +384,17 @@ fn a_machine_takes_one_owner_once() {
     assert_eq!(claim_with(&bed, &first, b"the program"), Ended::Done(Claimed::Already { server, program: Digest::of(b"the program") }));
     assert_eq!(claim_with(&bed, &second, b"the program"), Ended::No(ClaimNo::OtherOwner));
 
-    let weak = Claim { program: Digest::of(b"the program"), owner: OwnerKey { suite: 1, key: crate::HexBytes(vec![1; 32]) } }.to_bytes().unwrap();
+    let weak = Claim { program: Digest::of(b"the program"), name: "Anna".into(), key: PublicKey { suite: 1, key: HexBytes(vec![1; 32]) } }.to_bytes().unwrap();
     assert_eq!(claim(&bed.home, &bed.machine, &mut OsRng, &mut &weak[..]), Ended::No(ClaimNo::Key(NoKey::Kind)));
     // a damaged record does not make it a new machine
-    bed.put("/var/lib/toy/owner", "{}");
-    assert_eq!(claim_with(&bed, &second, b"the program"), Ended::Refused(Refusal::State(StatePart::Owner)));
+    bed.put("/var/lib/toy/keys", "{}");
+    assert_eq!(claim_with(&bed, &second, b"the program"), Ended::Refused(Refusal::State(StatePart::Keys)));
 }
 
 #[test]
 fn a_record_that_cannot_be_read_stops_everything() {
     let owned = owned("serve-damaged");
-    for (file, part) in [("undo", StatePart::Undo), ("last", StatePart::LastOrder), ("owner", StatePart::Owner)] {
+    for (file, part) in [("undo", StatePart::Undo), ("last", StatePart::LastOrder), ("keys", StatePart::Keys)] {
         owned.bed.put(&format!("/var/lib/toy/{file}"), "{");
         assert_eq!(owned.own(name("a")), Ended::Refused(Refusal::State(part)), "{file}");
         assert!(check::<ToyWork>(&owned.bed.home, &owned.bed.machine).is_err(), "{file}");

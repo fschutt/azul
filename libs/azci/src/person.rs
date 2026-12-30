@@ -139,6 +139,7 @@ pub fn asks(question: &Question) -> Answer {
 /// The person of a test run (`secrets-smoke.sh`). A build for users has none, whatever its variables say.
 #[cfg(feature = "test-hooks")]
 fn of_the_test() -> Option<Answer> {
+    azlin_build_marker::weakened!("test-hooks", "a-variable-answers-for-the-person");
     std::env::var("AZCI_TEST_PERSON").ok().map(|word| if word == "yes" { Answer::Yes } else { Answer::Nobody("nobody is there".to_string()) })
 }
 

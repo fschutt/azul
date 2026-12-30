@@ -155,7 +155,14 @@ fn each_thing_that_is_wrong_is_found() {
 #[test]
 fn a_card_in_a_bridge_has_the_addresses_of_the_bridge() {
     let (bed, image) = good("look-bridge");
-    std::os::unix::fs::symlink("../br0", bed.at("sys/class/net/eth0/master")).unwrap();
+    let is_in = |card: &str, over: &str| {
+        let folder = bed.at("sys/class/net").join(card);
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(format!("../{over}"), folder.join("master")).unwrap();
+    };
+    // the cards that work together are in the bridge
+    is_in("eth0", "bond0");
+    is_in("bond0", "br0");
     *bed.kernel.ip.borrow_mut() =
         Some([ADDRESSES, ROUTES, ROUTES6].map(|printed| printed.replace("eth0", "br0")));
     let server = bed.look(image);

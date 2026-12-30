@@ -291,7 +291,7 @@ if [ "$COMMAND" = statement ]; then
   [ -f "$ROOT_SEC" ] || die "no root key at $ROOT_SEC: run init-root on the offline machine"
   [ -f "$SIGN_PUB" ] || die "no signing key at $SIGN_PUB: copy the signing key's .pub here, or pass --keys"
   [ -n "$GENERATION" ] || die "--generation N is required (1 for the first signing key; one more for each replacement)"
-  case "$GENERATION$EXPIRES_DAYS" in *[!0-9]*|"") die "--generation and --expires-days are whole numbers" ;; esac
+  case "$GENERATION$EXPIRES_DAYS" in *[!0123456789]*|"") die "--generation and --expires-days are whole numbers" ;; esac
   DEST="${OUT:-$KEYS_DIR}"
   mkdir -p "$DEST"
   WORK="$(mktemp -d)"
@@ -351,9 +351,9 @@ KEY_STATEMENT_SIG_FILE="$STATEMENT_DIR/signing-key-statement.txt.minisig"
 
 KEY_STATEMENT="$(cat "$KEY_STATEMENT_FILE")"
 KEY_GENERATION="$(printf '%s' "$KEY_STATEMENT" | tr '|' '\n' | sed -n 's/^generation=//p')"
-case "$KEY_GENERATION" in ""|*[!0-9]*) die "the key statement has no generation" ;; esac
+case "$KEY_GENERATION" in ""|*[!0123456789]*) die "the key statement has no generation" ;; esac
 MIN_GENERATION="${MIN_GENERATION:-$KEY_GENERATION}"
-case "$MIN_GENERATION" in ""|*[!0-9]*) die "--min-generation is a whole number" ;; esac
+case "$MIN_GENERATION" in ""|*[!0123456789]*) die "--min-generation is a whole number" ;; esac
 [ "$MIN_GENERATION" -le "$KEY_GENERATION" ] \
   || die "--min-generation $MIN_GENERATION is above the key statement's generation $KEY_GENERATION: no client would accept the release"
 

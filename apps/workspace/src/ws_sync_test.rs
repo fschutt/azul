@@ -1,26 +1,25 @@
-use std::sync::{Arc, Mutex};
+use std::{collections::BTreeMap, sync::Arc};
 
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     admin_model::{sample, StorageAnswer},
     limits::Limits,
-    ssh::{HostKey, Output, SshTransport, Target},
+    server_orders::drive::{Order, Service, Services},
     ssh_keys::KeyRef,
-    words::Outcome,
 };
 
 use super::*;
 use crate::{
-    ws::Services,
+    ws::Services as WindowServices,
     ws_actions::{reduce, Effect},
-    ws_fakes::{SampleSsh, SyncSample},
+    ws_fakes::{SampleDoor, SyncSample},
     ws_jobs,
     ws_nav::View,
 };
 
 /// The sample workspace with the key of its server and a storage linked.
 fn window() -> Ws {
-    let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), Services::sample(), None);
+    let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), WindowServices::sample(), None);
     ws.workspace.servers[0].key = Some(KeyRef {
         label: "mail".to_string(),
         path: "/keys/mail.key".to_string(),
@@ -34,25 +33,31 @@ fn window() -> Ws {
     ws
 }
 
-/// A server that writes down every script and answers well (or does not answer at all).
-#[derive(Default)]
-struct Recording {
-    scripts: Mutex<Vec<String>>,
-    down: bool,
+/// Doors that never answer, or that write down the orders.
+fn doors(ws: &mut Ws, door: SampleDoor) -> Arc<SampleDoor> {
+    let door = Arc::new(door);
+    ws.services.door = door.clone();
+    door
 }
 
-impl SshTransport for Recording {
-    fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
-        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
-    }
+/// The rules the servers got last, by address.
+fn rules_given(door: &SampleDoor) -> BTreeMap<String, Then> {
+    let last = door.drive_orders().into_iter().rev().find_map(|order| if let Order::SetRules { rules } = order { Some(rules) } else { None });
+    last.expect("rules").iter().map(|(address, then)| (address.to_string(), *then)).collect()
+}
 
-    fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-        self.scripts.lock().expect("the list").push(script.to_string());
-        if self.down {
-            return Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host));
-        }
-        Ok(Output { stdout: "AZ-STATE=changed\n".to_string(), ..Output::default() })
-    }
+/// What a server answers whose reading service wrote `status`.
+fn there(status: &str) -> Services {
+    let service = |status: &str| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status.to_string()) };
+    Services { reads: service(status), sends: service("null"), record: Seen::Known(String::new()), now: Seen::NotKnown, version: Seen::NotKnown }
+}
+
+fn seen(services: Services) -> Look {
+    look_at(Looked::There(Box::new(services)))
+}
+
+fn json(status: &Status) -> String {
+    serde_json::to_string(status).unwrap()
 }
 
 /// A press of a button with the work done at once, as the worker would; the jobs an answer asks
@@ -77,16 +82,6 @@ fn look(ws: &Ws) -> &Look {
 }
 
 #[test]
-fn the_read_script_only_reads_and_runs_the_program_as_its_own_user() {
-    let script = read_script();
-    assert!(script.contains("deliver status --json") && script.contains("sync status --json") && script.contains("deliver journal --tail 50"));
-    assert!(script.contains("runuser -u azlin-deliver -- /usr/local/bin/azdrive deliver") && script.contains("runuser -u azlin-sync -- /usr/local/bin/azdrive sync"));
-    for change in ["hold", "release", "systemctl st", "systemctl re", "able ", " rm ", "rules.json", "once", "backlog"] {
-        assert!(!script.contains(change), "{change}");
-    }
-}
-
-#[test]
 fn a_look_finds_the_two_mailboxes_and_the_log_newest_first() {
     let mut ws = window();
     press(&mut ws, SyncAct::Look);
@@ -103,36 +98,37 @@ fn a_look_finds_the_two_mailboxes_and_the_log_newest_first() {
 #[test]
 fn a_server_without_the_program_says_so() {
     let mut ws = window();
-    ws.services.ssh = Arc::new(SampleSsh::with_sync(SyncSample::Missing));
+    doors(&mut ws, SampleDoor::with_sync(SyncSample::Missing));
     press(&mut ws, SyncAct::Look);
     assert_eq!(look(&ws).program, Program::Missing);
 }
 
 #[test]
 fn a_program_that_wrote_no_status_yet_is_idle_and_a_damaged_status_is_no_status() {
-    let idle = parse("AZ-SYNC=ok\nAZ-STATUS-BEGIN\nnull\nAZ-STATUS-END\nAZ-UPLOAD-BEGIN\nnull\nAZ-UPLOAD-END\nAZ-JOURNAL-BEGIN\nAZ-JOURNAL-END\n");
-    assert_eq!(idle.program, Program::Idle);
-    assert_eq!(idle.upload, None);
-    assert_eq!(parse("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{not json\nAZ-STATUS-END\n").program, Program::Idle);
-    assert_eq!(parse("").program, Program::Idle);
+    let idle = seen(there("null"));
+    assert_eq!((&idle.program, &idle.upload, idle.stopped), (&Program::Idle, &None, false));
+    assert_eq!(seen(there("{not json")).program, Program::Idle);
+    let mut not_read = there("null");
+    not_read.reads.status = Seen::NotKnown;
+    not_read.record = Seen::NotKnown;
+    assert_eq!(seen(not_read), idle);
 }
 
 #[test]
 fn lines_of_the_log_that_are_damaged_or_about_a_mailbox_are_left_out() {
-    let text = "AZ-SYNC=ok\nAZ-JOURNAL-BEGIN\n{\"t\":1,\"m\":\"ab12cd34\",\"s\":\"seen\",\"h\":\"aaaaaaaa\"}\nnot a line\n{\"t\":2,\"m\":\"ab12cd34\",\"s\":\"cursor\",\"v\":\"x\"}\n{\"t\":3,\"m\":\"ab12cd34\",\"s\":\"deleted\",\"h\":\"bbbbbbbb\"}\nAZ-JOURNAL-END\n";
-    let found = parse(text);
+    let record = "{\"t\":1,\"m\":\"ab12cd34\",\"s\":\"seen\",\"h\":\"aaaaaaaa\"}\nnot a line\n{\"t\":2,\"m\":\"ab12cd34\",\"s\":\"cursor\",\"v\":\"x\"}\n{\"t\":3,\"m\":\"ab12cd34\",\"s\":\"deleted\",\"h\":\"bbbbbbbb\"}\n";
+    let found = seen(Services { record: Seen::Known(record.to_string()), ..there("null") });
     let hashes: Vec<&str> = found.journal.iter().map(|e| e.h.as_str()).collect();
     assert_eq!(hashes, vec!["bbbbbbbb", "aaaaaaaa"]);
 }
 
 #[test]
 fn the_log_shows_no_more_than_fifty_lines() {
-    let mut text = String::from("AZ-SYNC=ok\nAZ-JOURNAL-BEGIN\n");
+    let mut record = String::new();
     for i in 0..120 {
-        text.push_str(&format!("{{\"t\":{i},\"m\":\"ab12cd34\",\"s\":\"seen\",\"h\":\"aaaaaaaa\"}}\n"));
+        record.push_str(&format!("{{\"t\":{i},\"m\":\"ab12cd34\",\"s\":\"seen\",\"h\":\"aaaaaaaa\"}}\n"));
     }
-    text.push_str("AZ-JOURNAL-END\n");
-    assert_eq!(parse(&text).journal.len(), LOG_SHOWN);
+    assert_eq!(seen(Services { record: Seen::Known(record), ..there("null") }).journal.len(), LOG_SHOWN);
 }
 
 #[test]
@@ -141,7 +137,7 @@ fn the_default_is_to_delete_after_a_day_when_a_storage_is_linked_and_not_to_dele
     let setting = setting_of(&ws, ANNA);
     assert!(setting.delete_after_sync);
     assert_eq!(setting.delay_seconds, 24 * 3600);
-    assert_eq!(setting.backlog, Backlog::Copy, "old mail is part of the copy and is never deleted unasked");
+    assert_eq!(setting.backlog, OldMail::Stays, "old mail is part of the copy and is never deleted unasked");
     ws.workspace.onboarding.storage = StorageAnswer::default();
     assert!(!linked(&ws));
     assert!(!setting_of(&ws, ANNA).delete_after_sync);
@@ -149,34 +145,39 @@ fn the_default_is_to_delete_after_a_day_when_a_storage_is_linked_and_not_to_dele
 
 #[test]
 fn a_rule_is_never_longer_than_thirty_days_and_a_mailbox_that_keeps_its_mail_keeps_the_old_mail() {
-    let setting = Setting { address: ANNA.to_string(), delete_after_sync: true, delay_seconds: u64::MAX, backlog: Backlog::CopyDelete };
-    assert_eq!(setting.rule().delay_seconds, MAX_DELAY_SECONDS);
+    let setting = Setting { address: ANNA.to_string(), delete_after_sync: true, delay_seconds: u64::MAX, backlog: OldMail::Goes };
+    assert_eq!(setting.rule(), Then::Goes { after: Seconds::try_from(Seconds::MOST).unwrap(), old: OldMail::Goes });
     let keeping = Setting { delete_after_sync: false, ..setting };
-    assert_eq!(keeping.rule().backlog, Backlog::Copy);
+    assert_eq!(keeping.rule(), Then::Stays);
 }
 
 #[test]
-fn the_rule_file_has_a_rule_for_every_mailbox_and_the_program_accepts_its_text() {
-    let ws = window();
-    let rules = rules_of(&ws, &[]);
-    let addresses: Vec<&str> = rules.mailboxes.iter().map(|r| r.address.as_str()).collect();
-    assert_eq!(addresses, vec![ANNA, BEN]);
-    assert!(rules.text(&Limits::default()).is_ok());
+fn every_mailbox_has_a_rule_and_one_address_that_is_none_stops_them_all() {
+    let mut ws = window();
+    assert_eq!(ruled(&ws), [ANNA, BEN]);
+    ws.workspace.people.iter_mut().find(|p| p.is(ANNA)).and_then(|p| p.mail.as_mut()).expect("anna").local_part = "$(reboot)".to_string();
+    assert!(rules_of(&ws, &[]).is_err());
+    // the page keeps the setting that the server has
+    let before = ws.sync.settings.clone();
+    press(&mut ws, SyncAct::Delay(BEN.to_string(), 3600));
+    assert_eq!((ws.sync.settings.clone(), ws.notice.is_some()), (before, true));
+}
+
+fn ruled(ws: &Ws) -> Vec<String> {
+    rules_of(ws, &[]).expect("rules").iter().map(|(address, _)| address.to_string()).collect()
 }
 
 #[test]
-fn a_change_writes_the_whole_rule_file_and_keeps_the_setting_only_after_the_server_took_it() {
+fn a_change_gives_the_server_all_rules_and_keeps_the_setting_only_after_the_server_took_it() {
     let dir = TempDir::create();
     let mut ws = window();
     ws.dir = dir.0.clone();
     ws.services.sample_dns = None;
-    let server = Arc::new(Recording::default());
-    ws.services.ssh = server.clone();
+    let door = doors(&mut ws, SampleDoor::default());
     press(&mut ws, SyncAct::Delete(ANNA.to_string(), false));
-    let scripts = server.scripts.lock().expect("the list").clone();
-    let write = scripts.iter().find(|s| s.contains("AZLIN_SYNC_RULES")).expect("the rule file was written");
-    assert!(write.contains("\"delete_after_sync\": false"), "{write}");
-    assert!(write.contains(BEN), "the rule of the other mailbox is in the file too");
+    let given = rules_given(&door);
+    assert_eq!(given.get(ANNA), Some(&Then::Stays));
+    assert!(matches!(given.get(BEN), Some(Then::Goes { .. })), "the rule of the other mailbox goes with it: {given:?}");
     assert!(!setting_of(&ws, ANNA).delete_after_sync);
     let saved = load_settings(&dir.0);
     assert_eq!(saved.len(), 1);
@@ -189,7 +190,7 @@ fn a_server_that_does_not_answer_gets_no_setting_and_the_page_goes_back() {
     let mut ws = window();
     ws.dir = dir.0.clone();
     ws.services.sample_dns = None;
-    ws.services.ssh = Arc::new(Recording { down: true, ..Recording::default() });
+    doors(&mut ws, SampleDoor::refusing(Words::new("azworkspace-ssh-unreachable").arg("host", "h")));
     press(&mut ws, SyncAct::Delay(ANNA.to_string(), 3600));
     assert_eq!(setting_of(&ws, ANNA).delay_seconds, 24 * 3600, "the setting went back");
     assert!(load_settings(&dir.0).is_empty(), "nothing was saved");
@@ -199,38 +200,30 @@ fn a_server_that_does_not_answer_gets_no_setting_and_the_page_goes_back() {
 #[test]
 fn the_choice_for_the_old_mail_is_kept_and_deleting_it_needs_deleting_to_be_on() {
     let mut ws = window();
-    press(&mut ws, SyncAct::Backlog(ANNA.to_string(), Backlog::CopyDelete));
-    assert_eq!(setting_of(&ws, ANNA).backlog, Backlog::CopyDelete);
+    press(&mut ws, SyncAct::Backlog(ANNA.to_string(), OldMail::Goes));
+    assert_eq!(setting_of(&ws, ANNA).backlog, OldMail::Goes);
     press(&mut ws, SyncAct::Delete(ANNA.to_string(), false));
-    assert_eq!(setting_of(&ws, ANNA).backlog, Backlog::Copy, "a mailbox that keeps its mail keeps the old mail");
+    assert_eq!(setting_of(&ws, ANNA).backlog, OldMail::Stays, "a mailbox that keeps its mail keeps the old mail");
 }
 
 #[test]
 fn a_delay_is_cut_to_thirty_days() {
     let mut ws = window();
     press(&mut ws, SyncAct::Delay(ANNA.to_string(), u64::MAX));
-    assert_eq!(setting_of(&ws, ANNA).delay_seconds, MAX_DELAY_SECONDS);
+    assert_eq!(setting_of(&ws, ANNA).delay_seconds, Seconds::MOST);
 }
 
 #[test]
 fn stopping_the_deleting_is_one_press_and_going_on_is_the_next() {
     let mut ws = window();
-    press(&mut ws, SyncAct::Hold(ANNA.to_string(), true));
+    press(&mut ws, SyncAct::Hold(ANNA.to_string(), Deleting::Stops));
     press(&mut ws, SyncAct::Look);
     let Program::Running(status) = &look(&ws).program else { panic!("the program runs") };
     assert!(status.mailboxes[0].held);
     assert!(!status.mailboxes[1].held, "only the mailbox that was named");
-    press(&mut ws, SyncAct::Hold(ANNA.to_string(), false));
+    press(&mut ws, SyncAct::Hold(ANNA.to_string(), Deleting::GoesOn));
     let Program::Running(status) = &look(&ws).program else { panic!("the program runs") };
     assert!(!status.mailboxes[0].held);
-}
-
-#[test]
-fn an_address_with_a_quote_or_a_space_is_never_written_into_a_script() {
-    assert!(hold_script("anna@example.org", true).is_some());
-    for bad in ["a'b@example.org", "a b@example.org", "a;rm@example.org", "no-at-sign", "a@b@c", "", "a$(x)@example.org"] {
-        assert!(hold_script(bad, true).is_none(), "{bad:?}");
-    }
 }
 
 #[test]
@@ -272,12 +265,12 @@ fn the_settings_file_is_read_with_care() {
     assert!(load_settings(&dir.0).is_empty(), "no file, no settings");
     std::fs::write(dir.0.join(SETTINGS_FILE), "not json").expect("a file");
     assert!(load_settings(&dir.0).is_empty());
-    let good = Setting { address: ANNA.to_string(), delete_after_sync: true, delay_seconds: u64::MAX, backlog: Backlog::Copy };
+    let good = Setting { address: ANNA.to_string(), delete_after_sync: true, delay_seconds: u64::MAX, backlog: OldMail::Stays };
     let bad = Setting { address: "a b@example.org".to_string(), ..good.clone() };
     std::fs::write(dir.0.join(SETTINGS_FILE), serde_json::to_vec(&[good, bad]).expect("json")).expect("a file");
     let loaded = load_settings(&dir.0);
-    assert_eq!(loaded.len(), 1, "an address that cannot go into a script is left out");
-    assert_eq!(loaded[0].delay_seconds, MAX_DELAY_SECONDS);
+    assert_eq!(loaded.len(), 1, "an address that no rule can name is left out");
+    assert_eq!(loaded[0].delay_seconds, Seconds::MOST);
     std::fs::write(dir.0.join(SETTINGS_FILE), vec![b' '; usize::try_from(SETTINGS_FILE_MAX).expect("a size") + 1]).expect("a file");
     assert!(load_settings(&dir.0).is_empty(), "a file over the cap is no answer");
 }
@@ -339,8 +332,9 @@ fn the_upload_side_is_read_and_its_trouble_with_the_storage_is_a_line() {
     let upload = look(&ws).upload.clone().expect("the sample upload side");
     assert_eq!(upload.state, "running");
     assert_eq!(upload.pending_files, 2);
-    let text = "AZ-SYNC=ok\nAZ-UPLOAD-BEGIN\n{\"state\":\"waiting\",\"waiting\":\"credentials-expired\",\"unreachable_since\":100,\"unknown_field\":1}\nAZ-UPLOAD-END\n";
-    let found = parse(text);
+    let mut services = there("null");
+    services.sends.status = Seen::Known("{\"state\":\"waiting\",\"waiting\":\"credentials-expired\",\"unreachable_since\":100,\"unknown_field\":1}".to_string());
+    let found = seen(services);
     assert_eq!(found.program, Program::Idle, "the deliver side wrote nothing");
     let side = found.upload.clone().expect("the upload side");
     assert_eq!(side.waiting.as_deref(), Some("credentials-expired"));
@@ -370,19 +364,19 @@ fn the_settings_file_is_0600_in_a_folder_of_0700_under_umask_002() {
 /// The status file of a program that ended is still there. The page says that it does not run.
 #[test]
 fn a_program_that_ended_is_not_shown_as_one_that_runs() {
-    let text = |units: &str, late: u64| {
+    let stopped = |reads: Seen<Runs>, sends: Seen<Runs>, now: Seen<u64>| {
         let mut status = Status::new(1_000_000, 1, 1);
         status.state = "running".to_string();
-        format!("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{}\nAZ-STATUS-END\nAZ-UNITS-BEGIN\n{units}AZ-UNITS-END\nAZ-NOW={}\n", serde_json::to_string(&status).unwrap(), 1_000_000 + late)
+        let mut services = there(&json(&status));
+        (services.reads.runs, services.sends.runs, services.now) = (reads, sends, now);
+        seen(services).stopped
     };
-    assert!(!parse(&text("active\nactive\n", 30)).stopped);
-    for units in ["active\ninactive\n", "activating\nactive\n", "failed\nfailed\n"] {
-        assert!(parse(&text(units, 30)).stopped, "{units}");
-    }
-    assert!(parse(&text("active\nactive\n", STILL_AFTER + 1)).stopped, "a program that hangs");
-    // a server that does not answer the question (an older script in a test, no systemctl) is no alarm
-    assert!(!parse(&text("", 30)).stopped);
-    assert!(read_script().contains("is-active"));
+    let (yes, no, soon) = (Seen::Known(Runs::Yes), Seen::Known(Runs::No), Seen::Known(1_000_030));
+    assert!(!stopped(yes.clone(), yes.clone(), soon.clone()));
+    assert!(stopped(yes.clone(), no.clone(), soon.clone()) && stopped(no.clone(), yes.clone(), soon.clone()) && stopped(no.clone(), no, soon.clone()));
+    assert!(stopped(yes.clone(), yes, Seen::Known(1_000_000 + STILL_AFTER + 1)), "a program that hangs");
+    // what the server could not find out is no alarm
+    assert!(!stopped(Seen::NotKnown, Seen::NotKnown, soon) && !stopped(Seen::NotKnown, Seen::NotKnown, Seen::NotKnown));
 }
 
 /// A mailbox that was made after the rules were written has no rule on the server, so its mail is not copied: the
@@ -390,21 +384,18 @@ fn a_program_that_ended_is_not_shown_as_one_that_runs() {
 #[test]
 fn a_mailbox_without_a_rule_gets_one_after_the_next_look() {
     let mut ws = window();
-    let server = Arc::new(Recording::default());
-    ws.services.ssh = server.clone();
+    let door = doors(&mut ws, SampleDoor::default());
     let id = ws.workspace.servers[0].id.clone();
-    ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1, expires: None });
+    ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1 });
     let mut status = Status::new(1_000_000, 1, 1);
     status.state = "running".to_string();
-    let text = format!("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{}\nAZ-STATUS-END\n", serde_json::to_string(&status).unwrap());
-    let looked = |ws: &mut Ws| apply(ws, Answer::Looked { server: id.clone(), result: Ok(Box::new(parse(&text))), at: 1 }).jobs;
+    let looked = |ws: &mut Ws| apply(ws, Answer::Looked { server: id.clone(), result: Ok(Box::new(seen(there(&json(&status))))), at: 1 }).jobs;
     let jobs = looked(&mut ws);
     assert_eq!(jobs.len(), 1);
     for job in jobs {
         let _answer = ws_jobs::run(job, &ws.limits);
     }
-    let sent = server.scripts.lock().expect("the list").join("");
-    assert!(sent.contains("AZLIN_SYNC_RULES") && sent.contains(ANNA) && sent.contains(BEN), "{sent}");
+    assert_eq!(rules_given(&door).into_keys().collect::<Vec<_>>(), [ANNA, BEN]);
     assert!(looked(&mut ws).is_empty(), "the program needs a moment: the same mailboxes do not ask again");
 }
 
@@ -415,17 +406,16 @@ fn a_failed_change_or_a_cut_status_takes_no_mailbox_out_of_the_rules() {
     let mut ws = window();
     press(&mut ws, SyncAct::Look);
     ws.workspace.people.iter_mut().find(|p| p.is(ANNA)).and_then(|p| p.mail.as_mut()).expect("anna").mailbox = Mailbox::Failed(Words::new("azworkspace-ssh-unreachable"));
-    assert_eq!(rules_of(&ws, &[]).mailboxes.iter().map(|r| r.address.as_str()).collect::<Vec<_>>(), vec![ANNA, BEN]);
+    assert_eq!(ruled(&ws), [ANNA, BEN]);
     let id = ws.workspace.servers[0].id.clone();
-    ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1, expires: None });
+    ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1 });
     for (state, error) in [("waiting", None), ("running", Some("spool-write")), ("running", Some("journal-write"))] {
         let mut status = Status::new(1_000_000, 1, 1);
         status.state = state.to_string();
         status.last_error = error.map(str::to_string);
-        let text = format!("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{}\nAZ-STATUS-END\n", serde_json::to_string(&status).unwrap());
-        let next = apply(&mut ws, Answer::Looked { server: id.clone(), result: Ok(Box::new(parse(&text))), at: 1 });
+        let next = apply(&mut ws, Answer::Looked { server: id.clone(), result: Ok(Box::new(seen(there(&json(&status))))), at: 1 });
         assert!(next.jobs.is_empty(), "{state} {error:?}");
-        assert_eq!(rules_of(&ws, &[]).mailboxes.len(), 2, "{state} {error:?}");
+        assert_eq!(ruled(&ws).len(), 2, "{state} {error:?}");
     }
 }
 

@@ -9,23 +9,22 @@
 //! ```text
 //! azlin-mail-server 1
 //! program stalwart
-//! serial 2026122101
-//! issued 1797890000
-//! version v1.3.2
-//! tool v2.0.1
+//! serial 2026123001
+//! issued 1798667600
+//! version v1.4.0
 //! file server x86_64-unknown-linux-musl <sha256> <size> <https address> [<https address>...]
-//! file tool x86_64-unknown-linux-musl <sha256> <size> <https address>
 //! source <sha256> <size> <https address>
-//! hole GHSA-qx64-f4gw-9jmj high - 1.3.2
+//! hole GHSA-v5rf-93jj-pxw5 high - 1.4.0
 //! ```
 //!
-//! More than one `file server` line for one CPU are builds of the same version with different bytes (the project's own, then ours):
-//! they are tried in the order of the list, each with its own hash. A `hole` line names the first version with the hole (`-`: all
+//! The file is our own build of the Community edition, in our store. The app tries the files of the list first and then the ones it was
+//! built with, which are the project's own. More than one `file server` line for one CPU are builds of the same version with different
+//! bytes: they are tried in the order of the list, each with its own hash. A `hole` line names the first version with the hole (`-`: all
 //! before) and the first without it. The `source` line names the source of our own build; the app does not need it, the check of our
 //! store does. A line with another first word is left out, so a later list may say more.
 
 use crate::{
-    stalwart_files::{self, Program, ReleaseFile},
+    stalwart_files::{self, ReleaseFile},
     stalwart_holes::{self, Hole, Severity},
     stalwart_plan::{valid_version, Release},
     upgrade::{parse_version, Version},
@@ -66,19 +65,14 @@ fn bad(line: usize) -> Words {
     Words::new("azworkspace-upgrade-list-bad").arg("line", line)
 }
 
-/// `1.3.2`, three numbers and nothing else.
+/// `1.4.0`, three numbers and nothing else.
 fn version_of(text: &str) -> Option<Version> {
     valid_version(&format!("v{text}")).then(|| parse_version(text)).flatten()
 }
 
-fn read_file(words: &[&str]) -> Option<(Program, String, String, u64, Vec<String>)> {
-    let [program, triple, sha256, size, addresses @ ..] = words else { return None };
-    let program = match *program {
-        "server" => Program::Server,
-        "tool" => Program::Tool,
-        _ => return None,
-    };
-    Some((program, (*triple).to_string(), (*sha256).to_string(), size.parse().ok()?, addresses.iter().map(|a| (*a).to_string()).collect()))
+fn read_file(words: &[&str]) -> Option<(String, String, u64, Vec<String>)> {
+    let ["server", triple, sha256, size, addresses @ ..] = words else { return None };
+    Some(((*triple).to_string(), (*sha256).to_string(), size.parse().ok()?, addresses.iter().map(|a| (*a).to_string()).collect()))
 }
 
 fn read_hole(words: &[&str]) -> Option<Hole> {
@@ -105,7 +99,7 @@ impl Approved {
         if text.len() > MAX_BYTES || text.lines().next() != Some(FIRST_LINE) {
             return Err(bad(1));
         }
-        let (mut program, mut serial, mut issued, mut version, mut tool) = (None, None, None, None, None);
+        let (mut program, mut serial, mut issued, mut version) = (None, None, None, None);
         let mut lines = Vec::new();
         let mut holes = Vec::new();
         for (at, line) in text.lines().enumerate().skip(1) {
@@ -117,7 +111,6 @@ impl Approved {
                 ["serial", value] => once(&mut serial, value)?,
                 ["issued", value] => once(&mut issued, value)?,
                 ["version", value] => once(&mut version, value)?,
-                ["tool", value] => once(&mut tool, value)?,
                 ["file", rest @ ..] => lines.push(read_file(rest).ok_or_else(|| bad(number))?),
                 ["hole", rest @ ..] => holes.push(read_hole(rest).ok_or_else(|| bad(number))?),
                 _ => {}
@@ -136,18 +129,15 @@ impl Approved {
         if issued > now.saturating_add(AHEAD_SECONDS) || now.saturating_sub(issued) > MAX_AGE_DAYS * 86_400 {
             return Err(Words::new("azworkspace-upgrade-list-old"));
         }
-        let release = Release { stalwart: whole(version)?, cli: whole(tool)? };
-        if !valid_version(&release.stalwart) || !valid_version(&release.cli) {
+        let release = Release { stalwart: whole(version)? };
+        if !valid_version(&release.stalwart) {
             return Err(bad(end));
         }
         let files: Vec<ReleaseFile> = lines
             .into_iter()
-            .map(|(program, triple, sha256, size, addresses)| {
-                let version = if program == Program::Server { release.stalwart.clone() } else { release.cli.clone() };
-                ReleaseFile { program, version, triple, sha256, size, addresses }
-            })
+            .map(|(triple, sha256, size, addresses)| ReleaseFile { version: release.stalwart.clone(), triple, sha256, size, addresses })
             .collect();
-        let complete = TRIPLES.iter().all(|triple| [(Program::Server, &release.stalwart), (Program::Tool, &release.cli)].iter().all(|(program, version)| stalwart_files::find(&files, *program, version, triple).is_some()));
+        let complete = TRIPLES.iter().all(|triple| stalwart_files::find(&files, &release.stalwart, triple).is_some());
         if !complete || !files.iter().all(ReleaseFile::is_sound) {
             return Err(bad(end));
         }
@@ -159,8 +149,7 @@ impl Approved {
     #[must_use]
     pub fn with_list(self, list: Option<Approved>) -> Approved {
         let Some(list) = list else { return self };
-        let both = |release: &Release| (parse_version(&release.stalwart), parse_version(&release.cli));
-        let newer = both(&list.release) >= both(&self.release);
+        let newer = parse_version(&list.release.stalwart) >= parse_version(&self.release.stalwart);
         let mut holes = self.holes;
         for hole in list.holes {
             match holes.iter_mut().find(|known| known.advisory == hole.advisory) {

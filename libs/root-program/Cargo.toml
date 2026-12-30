@@ -1,7 +1,7 @@
 [package]
 name = "azlin-root"
 # An app replaces an older program on a server by its own. So this goes up with every change that has to reach the servers.
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
@@ -14,6 +14,8 @@ publish = false
 [dependencies]
 # The signature, the number that only rises, the claim of a new server, the undo.
 azlin-orders = { path = "../orders" }
+# What is looked at on a machine, and the units of the program that looks once a minute.
+azlin-metrics = { path = "../metrics" }
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -21,6 +23,8 @@ azlin-crypto = { path = "../crypto" }
 azlin-known = { path = "../known" }
 azlin-run-program = { path = "../run-program" }
 base64 = "0.22"
+# The mail server comes in a .tar.gz.
+flate2 = "1"
 libc = "0.2"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }

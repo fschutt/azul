@@ -18,14 +18,20 @@ use std::{
 };
 
 use azlin_orders::{server::kernel, Ended};
+use azlin_run_program::Input;
 
 use super::*;
 use crate::{
     mail::{
+        relays::{OldRelays, Relay, Relays, Tls},
         ways::{Lock, Mailbox, Next, Sends, Way},
         Locked, Others, Renewed, WaysIn,
     },
-    server::{bed::Bed, system::Answered},
+    names::{DnsName, Host},
+    server::{
+        bed::Bed,
+        system::{text_of, Answered, Said},
+    },
     No as RootNo, Order as RootOrder, Seen,
 };
 
@@ -66,7 +72,7 @@ impl Service {
         panic!("no mail server in {}", self.dir.display())
     }
 
-    fn restart(&self) {
+    fn stop(&self) {
         let number = fs::read_to_string(self.dir.join("stalwart.pid")).unwrap();
         assert!(azul_testroom::signal(number.trim().parse().unwrap(), 15));
         let mut tries = 0;
@@ -77,6 +83,9 @@ impl Service {
         }
         // it closes its database a moment after its ports
         std::thread::sleep(Duration::from_secs(2));
+    }
+
+    fn start(&self) {
         let environment = fs::read_to_string(self.place.at(Path::new(ENVIRONMENT))).unwrap();
         let log = fs::OpenOptions::new().append(true).create(true).open(self.dir.join("stalwart.log")).unwrap();
         let child = Command::new(self.program())
@@ -91,6 +100,41 @@ impl Service {
             .unwrap();
         fs::write(self.dir.join("stalwart.pid"), child.id().to_string()).unwrap();
     }
+
+    fn restart(&self) {
+        self.stop();
+        self.start();
+    }
+
+    /// Puts a copy of all its data in the place of `to`, while it is stopped.
+    fn copy(from: &Path, to: &Path) {
+        if to.exists() {
+            fs::remove_dir_all(to).unwrap();
+        }
+        copy_folder(from, to);
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    fs::set_permissions(to, fs::metadata(from).unwrap().permissions()).unwrap();
+    for entry in fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let (kind, to) = (entry.file_type().unwrap(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            assert!(kind.is_file(), "{} is no file", entry.path().display());
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+impl Service {
+    fn answer(&self, program: &str, words: &[&str], _input: &str) -> Answered {
+        assert_eq!((program, words), ("systemctl", &["restart", "stalwart.service"][..]));
+        self.restart();
+        Answered::Well(String::new())
+    }
 }
 
 impl System for Service {
@@ -98,10 +142,8 @@ impl System for Service {
         Read::NotThere
     }
 
-    fn run(&self, program: &str, words: &[&str], _input: &str, _time: Duration) -> Answered {
-        assert_eq!((program, words), ("systemctl", &["restart", "stalwart.service"][..]));
-        self.restart();
-        Answered::Well(String::new())
+    fn said(&self, program: &str, words: &[&str], input: Input, _time: Duration) -> Said {
+        self.answer(program, words, text_of(&input)).into()
     }
 }
 
@@ -165,8 +207,13 @@ impl Live {
     fn first_administrator(&self) {
         self.bed.owned.bed.put(ENVIRONMENT, &format!("STALWART_RECOVERY_ADMIN=admin:{FIRST}\nSTALWART_PUBLIC_URL={URL}\n"));
         self.service().restart();
+        self.is_up();
+    }
+
+    /// Waits until the mail server is up and takes its first administrator.
+    fn is_up(&self) {
         for _ in 0..150 {
-            if Service::listens("127.0.0.1:8080") == Door::Open && self.basic("admin", FIRST) == Door::Open {
+            if [IMAP, "127.0.0.1:8080"].iter().all(|address| Service::listens(address) == Door::Open) && self.basic("admin", FIRST) == Door::Open {
                 return;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -442,6 +489,48 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     assert_eq!(account["list"][0]["description"], again.mark.as_str());
 }
 
+/// A person who was removed gets everything back when the mail server is put back from a copy of before. The lock is gone from the list then, so the app
+/// sees it at its next look, and the same order ends all of it once more.
+#[test]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real mail server: AZ_ACCESS_STALWART")]
+fn a_removed_person_who_comes_back_with_an_old_copy_is_seen_and_goes_again() {
+    let live = Live::new("live-old-copy");
+    let own = live.mailbox("restored");
+    let (old, had) = (own.password.expose().to_string(), own.fill());
+    let (service, data, copy) = (live.service(), live.dir.join("data"), live.dir.join("data.before"));
+    service.stop();
+    Service::copy(&data, &copy);
+    service.start();
+    live.is_up();
+    let mut open = own.connect(&old);
+
+    let lock = || match live.done(Order::LockMailbox { address: own.address.clone() }) {
+        Done::Locked(locked) => locked.mark,
+        other => panic!("{other:?}"),
+    };
+    let key = format!("Bearer {}", had.key);
+    let is_out = |when: &str| {
+        assert_eq!([own.door(&old), own.door(&had.app), live.door(&key)], [Door::Shut; 3], "{when}");
+        live.is_out(&had.phone);
+    };
+    let mark = lock();
+    assert_eq!(open.ask("NOOP"), Door::Shut, "a connection that was open is closed");
+    is_out("after the lock");
+    assert_eq!(own.listed().lock, Lock::With(mark.clone()));
+
+    service.stop();
+    Service::copy(&copy, &data);
+    service.start();
+    live.is_up();
+    let mut open = own.connect(&old);
+    assert_eq!((own.door(&old), own.door(&had.app), own.listed().lock), (Door::Open, Door::Open, Lock::None));
+
+    assert_ne!(lock(), mark);
+    assert_eq!(open.ask("NOOP"), Door::Shut);
+    is_out("after the old copy");
+    fs::remove_dir_all(copy).unwrap();
+}
+
 #[test]
 #[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real mail server: AZ_ACCESS_STALWART")]
 fn the_lists_name_every_way_in_and_each_one_ends_alone() {
@@ -498,6 +587,42 @@ fn the_lists_name_every_way_in_and_each_one_ends_alone() {
     assert_eq!(end(&[&Way::Registered { id: found[0].id.clone() }]), Seen::Known(BTreeSet::new()));
     phones.iter().for_each(|phone| live.is_out(phone));
     assert_eq!(live.token(&other.phone), Door::Open);
+}
+
+#[test]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real mail server: AZ_ACCESS_STALWART")]
+fn the_mail_server_takes_the_relays_and_gives_the_old_ones_up() {
+    let live = Live::new("live-relays");
+    let relay = |domain: &str, tls: Tls| Relay {
+        domain: DnsName::try_from(domain.to_string()).unwrap(),
+        host: Host::try_from("smtp.relay.example").unwrap(),
+        port: std::num::NonZeroU16::new(2525).unwrap(),
+        tls,
+        user: "sender".to_string(),
+        password: SecretText::new("$(id) '\"\\ {\"a\":1}".to_string()),
+    };
+    let set = |relays: Vec<Relay>| assert_eq!(live.done(Order::SetRelays { relays: Relays::try_from(relays).unwrap() }), Done::Relays(OldRelays::Gone));
+    let ours = |of: &str| -> Vec<Value> {
+        let all = live.admin(&format!("{of}/get"), json!({ "ids": null }));
+        all["list"].as_array().unwrap().iter().filter(|one| one["name"].as_str().is_some_and(|name| name.starts_with("relay-"))).cloned().collect()
+    };
+    let rules = || live.admin("x:MtaOutboundStrategy/get", json!({ "ids": ["singleton"] }))["list"][0].to_string();
+
+    set(vec![relay("example.org", Tls::StartTls), relay("second.example", Tls::FromTheStart)]);
+    let (routes, strategies) = (ours("x:MtaRoute"), ours("x:MtaTlsStrategy"));
+    assert_eq!((routes.len(), strategies.len()), (2, 2), "{routes:?} {strategies:?}");
+    assert!(routes.iter().all(|route| route["host"] == "smtp.relay.example" && route["port"] == 2525 && route["allowInvalidCerts"] == false), "{routes:?}");
+    assert_eq!(routes.iter().filter(|route| route["implicitTls"] == true).count(), 1);
+    assert!(strategies.iter().any(|strategy| strategy["startTls"] == "require") && strategies.iter().all(|strategy| strategy["allowInvalidCerts"] == false), "{strategies:?}");
+    let text = rules();
+    assert!(text.contains("sender_domain == 'example.org'") && routes.iter().chain(&strategies).all(|one| text.contains(one["name"].as_str().unwrap())), "{text}");
+
+    set(vec![relay("example.org", Tls::StartTls)]);
+    let next = ours("x:MtaRoute");
+    assert!(next.len() == 1 && routes.iter().all(|route| route["name"] != next[0]["name"]), "{next:?}");
+    set(Vec::new());
+    assert_eq!((ours("x:MtaRoute").len(), ours("x:MtaTlsStrategy").len()), (0, 0));
+    assert!(!rules().contains("example.org"));
 }
 
 #[test]

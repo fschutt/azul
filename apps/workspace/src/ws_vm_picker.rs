@@ -794,7 +794,7 @@ fn ended(ws: &mut Ws) {
     ws.vm.sign_in = None;
     ws.vm.tasks.clear();
     ws.vm.added = None;
-    ws.ssh_ui.drafts.password.clear();
+    azworkspace_core::secrets_flow::wipe(&mut ws.ssh_ui.drafts.password);
     ws.flows.end(Flow::Server);
 }
 

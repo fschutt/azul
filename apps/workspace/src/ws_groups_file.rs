@@ -13,7 +13,7 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::Workspace,
     groups::{GroupAction, GroupCtx},
-    groups_settings::{publish_groups_now, read_groups_file_now, GroupsFile, PublishedGroups},
+    groups_settings::{publish_groups_now, read_groups_file_now, sign_again_now, GroupsFile, PublishedGroups, SignedAgain},
     words::Words,
 };
 
@@ -67,6 +67,13 @@ impl Ws {
         let folder = self.workspace.folder.trim();
         (!folder.is_empty()).then(|| PathBuf::from(folder))
     }
+}
+
+/// The work after a new signing key: the file in the folder gets its signature. `None`: there is no folder, or somebody else publishes the groups.
+pub(crate) fn again(ws: &Ws) -> Option<WsJob> {
+    let folder = ws.publish_folder().filter(|_| may(ws))?;
+    let task = Task::SignAgain(Box::new(ws.workspace.clone()));
+    Some(WsJob::GroupsFile(Box::new(Job { task, folder, keyring: ws.services.keyring.clone() })))
 }
 
 /// `act` on the state.
@@ -155,6 +162,8 @@ fn import(ws: &mut Ws, out: &mut Vec<Effect>) {
 pub(crate) enum Task {
     /// Signs this workspace's groups and writes them.
     Write(Box<Workspace>),
+    /// Signs the file again that this computer signed with a key of before.
+    SignAgain(Box<Workspace>),
     /// Reads and checks the file.
     Read,
 }
@@ -172,7 +181,7 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match &self.task {
             Task::Read => Kind::Looks,
-            Task::Write(_) => Kind::Changes,
+            Task::Write(_) | Task::SignAgain(_) => Kind::Changes,
         }
     }
 }
@@ -182,6 +191,7 @@ impl Job {
 pub(crate) enum Answer {
     /// What was written, or why not.
     Written(Result<PublishedGroups, Words>),
+    SignedAgain(Result<SignedAgain, Words>),
     /// What the file holds and who signed it, or why it cannot be read.
     Read(Result<GroupsFile, Words>),
 }
@@ -191,6 +201,7 @@ pub(crate) fn run(job: Job) -> Answer {
     let keys = KeyringKeys::new(job.keyring);
     match job.task {
         Task::Write(workspace) => Answer::Written(publish_groups_now(&workspace, &job.folder, &keys)),
+        Task::SignAgain(workspace) => Answer::SignedAgain(sign_again_now(&workspace, &job.folder, &keys)),
         Task::Read => Answer::Read(read_groups_file_now(&job.folder, &keys)),
     }
 }
@@ -206,7 +217,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             ws.notice = None;
             ws.sheet = Sheet::Groups(GroupSheet::Import);
         }
-        Answer::Written(Err(words)) | Answer::Read(Err(words)) => ws.notice = Some(words),
+        // the person asked for a new key, and the page of the groups shows whose signature the file has
+        Answer::SignedAgain(Ok(SignedAgain::Yes(_) | SignedAgain::Not)) => {}
+        Answer::Written(Err(words)) | Answer::SignedAgain(Err(words)) | Answer::Read(Err(words)) => ws.notice = Some(words),
     }
     Next::default()
 }

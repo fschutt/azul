@@ -1,15 +1,20 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, rc::Rc};
 
 use azlin_known::Why;
-use azlin_orders::testing::HOSTILE;
+use azlin_orders::{
+    frame::{self, Undo},
+    server::NoTimer,
+    testing::HOSTILE,
+    Ended,
+};
 
 use super::{
-    bed::{claras_number, login, print, Bed, Unit, APP, BEN, BENS_NUMBER, CLARA, OURS},
+    bed::{claras_list, claras_number, login, print, Bed, Unit, APP, BEN, BENS_NUMBER, CLARA, OURS},
     *,
 };
 use crate::{
     accounts::{By, Connection, Key},
-    SignIn,
+    SignIn, UndoNo,
 };
 
 const FILE: &str = "/home/clara/.ssh/authorized_keys";
@@ -73,8 +78,16 @@ fn a_look_says_what_it_could_not_read() {
     assert_eq!((ben.keys.len(), &ben.unread), (0, &vec!["/home/ben/.ssh/authorized_keys".into()]));
     let ways = [OtherWay::Command("/usr/bin/keys %u".into()), OtherWay::Authority("/etc/ssh/ca.pub".into()), OtherWay::Match("Match User anna Address 10.0.0.0/8".into())];
     assert_eq!(found.other_ways, Seen::Known(BTreeSet::from(ways)));
-    // another file has more settings, and this program does not read it
-    bed.owned.bed.put("/etc/ssh/sshd_config", "Include /srv/more.conf\n");
+    // a file that is named by itself is read, also through a link as on Fedora, and one that is not there is passed over as sshd does it
+    bed.owned.bed.put("/etc/ssh/sshd_config", "Include /etc/ssh/Policy.config more.conf /etc/ssh/gone.conf\n");
+    bed.owned.bed.put("/etc/ssh/policy.txt", "Match Address 10.0.0.0/8\n");
+    bed.owned.bed.put("/etc/ssh/more.conf", "Include /etc/ssh/more.conf\nMatch Host x\n");
+    std::os::unix::fs::symlink("/etc/ssh/policy.txt", bed.at("/etc/ssh/Policy.config")).unwrap();
+    let matches = ["Match Address 10.0.0.0/8", "Match Host x"].map(|line| OtherWay::Match(line.into()));
+    let Seen::Known(found) = looked(&bed).other_ways else { panic!("every file can be read") };
+    assert!(matches.iter().all(|line| found.contains(line)), "{found:?}");
+    // which files a pattern names is not worked out here
+    bed.owned.bed.put("/etc/ssh/sshd_config", "Include /srv/*.conf\n");
     assert_eq!(looked(&bed).other_ways, Seen::NotKnown);
 }
 
@@ -107,6 +120,117 @@ fn a_key_goes_with_its_connections_and_the_rest_stays() {
     assert_eq!([OURS, 4800, 4801, 4900, 4901].map(is_there), [true, false, false, true, true]);
     // once more: it is gone already, and that is no error
     assert_eq!(took(&bed, keys(&[CLARA])), TookKeys { still: vec![], open: Seen::Known(vec![]) });
+}
+
+fn let_in(key: &str) -> Order {
+    Order::LetIn { key: KeyLine::try_from(format!("ssh-ed25519 {key}")).unwrap(), like: print(APP) }
+}
+
+#[test]
+fn a_new_key_opens_what_the_key_of_the_app_opens() {
+    let bed = Bed::new("accounts-let-in");
+    let ours = "/root/.ssh/authorized_keys";
+    // the app signs in as root and at clara's account
+    bed.claras(FILE, &format!("ssh-ed25519 {CLARA} clara\nno-pty ssh-ed25519 {APP} azlin-workspace\n"));
+    let there = format!("ssh-ed25519 {APP} azlin-workspace\nssh-ed25519 {BEN} azlin-workspace\n");
+    // once more changes nothing
+    for _ in 0..2 {
+        assert_eq!(bed.done(let_in(BEN)), Done::LetIn { not: vec![] });
+        assert_eq!(bed.text(ours), there);
+        assert_eq!(bed.text(FILE), format!("ssh-ed25519 {CLARA} clara\nno-pty ssh-ed25519 {APP} azlin-workspace\nno-pty ssh-ed25519 {BEN} azlin-workspace\n"));
+    }
+    // then the old one goes, and the new one stays
+    let old_out = Order::TakeKeys { keys: BTreeSet::from([print(APP)]), keep: print(BEN) };
+    assert_eq!(took(&bed, old_out).still, []);
+    assert_eq!(bed.text(ours), format!("ssh-ed25519 {BEN} azlin-workspace\n"));
+}
+
+#[test]
+fn a_key_is_let_in_only_beside_the_key_of_the_app() {
+    let bed = Bed::new("accounts-let-in-not");
+    let before = bed.text(FILE);
+    // clara's file has the key of the app, and the app signs in as root
+    bed.claras(FILE, &format!("ssh-ed25519 {APP} azlin-workspace\n"));
+    bed.owned.bed.put("/root/.ssh/authorized_keys", &format!("ssh-ed25519 {BEN} ben\n"));
+    assert_eq!(bed.no(let_in(CLARA)), No::NotKept);
+    assert_eq!(bed.text(FILE), format!("ssh-ed25519 {APP} azlin-workspace\n"));
+    bed.claras(FILE, &before);
+    assert_eq!(bed.no(let_in(&BEN[..40])), No::NoKey);
+}
+
+#[test]
+fn the_server_says_which_key_opened_the_connection_of_an_order() {
+    let bed = Bed::new("accounts-own-connection");
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::Key(print(APP))));
+    // a line of an older process with the same number does not count
+    bed.server.journal.borrow_mut().clear();
+    bed.wrote(OURS, 3_000, &format!("Accepted publickey for root from 192.0.2.7 port 50412 ssh2: ED25519 {}", print(BEN).as_str()));
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NotKnown));
+    bed.wrote(OURS, 6_000, "Accepted password for root from 192.0.2.7 port 50412 ssh2");
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NoKey));
+    bed.server.fails.borrow_mut().insert("journalctl");
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NotKnown));
+}
+
+fn opens(key: &str, opens: Opens) -> Order {
+    Order::KeyOpens { key: print(key), opens }
+}
+
+const ONLY: &str = "restrict,command=\"/usr/local/bin/azlin-root order\"";
+const ROOTS: &str = "/root/.ssh/authorized_keys";
+
+#[test]
+fn a_key_that_opens_only_orders_needs_the_yes_of_a_new_connection() {
+    let bed = Bed::new("accounts-only-orders");
+    let before = format!("# ours\nssh-ed25519 {APP} azlin-workspace\nssh-ed25519 {BEN} ben\n");
+    let after = format!("# ours\n{ONLY} ssh-ed25519 {APP} azlin-workspace\nssh-ed25519 {BEN} ben\n");
+    bed.owned.bed.put(ROOTS, &before);
+    assert_eq!(bed.done(opens(APP, Opens::OnlyOrders)), Done::KeyOpens(Opens::OnlyOrders));
+    assert_eq!(bed.text(ROOTS), after);
+    // nobody says yes
+    bed.owned.bed.later(Duration::from_secs(301));
+    assert!(matches!(bed.owned.timer(), Ok(Undo::CameBack { .. })));
+    assert_eq!(bed.text(ROOTS), before);
+
+    assert_eq!(bed.done(opens(APP, Opens::OnlyOrders)), Done::KeyOpens(Opens::OnlyOrders));
+    let of = bed.owned.now();
+    bed.owned.bed.later(Duration::from_secs(1));
+    assert_eq!(bed.owned.frame(frame::Order::Keep { of }), Ended::Done(frame::Done::Kept));
+    bed.owned.bed.later(Duration::from_secs(301));
+    assert_eq!(bed.owned.timer(), Ok(Undo::Quiet));
+    assert_eq!(bed.text(ROOTS), after);
+    // once more changes nothing, and nothing waits for a yes
+    assert_eq!(bed.done(opens(APP, Opens::OnlyOrders)), Done::KeyOpens(Opens::OnlyOrders));
+    assert_eq!(bed.owned.look().undo, Undo::Quiet);
+    // a new key opens no more than the old one
+    bed.done(let_in(CLARA));
+    assert!(bed.text(ROOTS).contains(&format!("\n{ONLY} ssh-ed25519 {CLARA} azlin-workspace\n")));
+
+    for key in [APP, CLARA] {
+        assert_eq!(bed.done(opens(key, Opens::Shell)), Done::KeyOpens(Opens::Shell));
+    }
+    assert_eq!(bed.text(ROOTS), before.replace(&format!("{APP} azlin-workspace\n"), &format!("{APP} azlin-workspace\nssh-ed25519 {CLARA} azlin-workspace\n")));
+}
+
+#[test]
+fn what_a_key_opens_stays_when_the_server_could_not_take_it_back() {
+    let bed = Bed::new("accounts-only-orders-not");
+    let refused = |key: &str, no: No| {
+        let before = bed.text(ROOTS);
+        assert_eq!(bed.no(opens(key, Opens::OnlyOrders)), no);
+        assert_eq!(bed.text(ROOTS), before);
+    };
+    refused(BEN, No::NotKept);
+    bed.owned.bed.machine.timer.set(Err(NoTimer::NoSystemd));
+    refused(APP, No::Undo(UndoNo::NoTimer));
+    bed.owned.bed.machine.timer.set(Ok(()));
+    // somebody wrote options for this key, and they would be lost
+    bed.owned.bed.put(ROOTS, &format!("from=\"192.0.2.7\" ssh-ed25519 {APP} azlin-workspace\n"));
+    refused(APP, No::OtherOptions);
+    // the app signs in at an account that can change its own key file
+    bed.claras(FILE, &format!("ssh-ed25519 {APP} azlin-workspace\n"));
+    bed.owned.bed.machine.came_by.set(Read::Known(CameBy { process: 4800, user: claras_number() }));
+    refused(APP, No::NotAsRoot);
 }
 
 #[test]
@@ -315,8 +439,8 @@ fn an_end_that_is_refused_changes_nothing() {
     bed.server.fails.borrow_mut().insert("systemctl list-unit-files");
     assert_eq!(bed.no(end("clara")), No::Runs);
     bed.server.fails.borrow_mut().clear();
-    // the list of what is stopped belongs to an account that had this number before, or a person changed it
-    let list = format!("/var/lib/azlin-root/ended/{}.json", claras_number());
+    // a person changed the list of what is stopped
+    let list = claras_list("clara");
     bed.place().make_folder(Path::new("/var/lib/azlin-root/ended"), 0o700).unwrap();
     for text in [r#"{"login":"anna","units":[],"lingers":"no","files":[]}"#, "{}"] {
         bed.owned.bed.put(&list, text);

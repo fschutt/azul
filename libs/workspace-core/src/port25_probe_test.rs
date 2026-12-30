@@ -1,88 +1,56 @@
 use super::*;
+use crate::{
+    metrics::testkit::Server,
+    server_orders::watch::{Done, Order},
+};
 
-fn limits() -> Limits {
-    Limits::default()
+fn answer(knocked: &[Knock]) -> Port25 {
+    Port25 { hosts: knocked.iter().enumerate().map(|(at, knock)| (format!("h{at}.example"), *knock)).collect() }
 }
 
-fn answer(lines: &[&str]) -> Port25 {
-    let text: String = lines.iter().map(|l| format!("AZ-P25={l}\n")).collect();
-    parse_port25(&text, &limits())
+const GREETED: Knock = Knock::Greeted { code: 220 };
+
+#[test]
+fn the_server_calls_the_hosts_and_its_answers_stay_with_their_names() {
+    let server = Server::says(Done::Knocked(vec![GREETED, Knock::Refused, Knock::TimedOut, Knock::NoName]));
+    let found = probe(&server).unwrap();
+    assert_eq!(found.hosts.iter().map(|(host, _)| host.as_str()).collect::<Vec<_>>(), HOSTS);
+    assert_eq!(found.hosts.iter().map(|(_, knock)| *knock).collect::<Vec<_>>(), [GREETED, Knock::Refused, Knock::TimedOut, Knock::NoName]);
+    let [Order::Knock { hosts }] = &server.orders()[..] else { panic!("one question") };
+    assert_eq!(hosts.len(), HOSTS.len());
+    // an answer for fewer hosts belongs to none of them
+    assert_eq!(probe(&Server::says(Done::Knocked(vec![GREETED]))).unwrap_err().key, "azworkspace-gap-answer-unreadable");
+    assert_eq!(probe(&Server::down()).unwrap_err().key, "azworkspace-ssh-timeout");
 }
 
 #[test]
-fn the_script_only_connects_and_reads_the_greeting() {
-    let script = port25_script(&HOSTS, SMTP_PORT).unwrap();
-    assert!(script.contains("/dev/tcp/\"$0\"/25"));
-    for host in HOSTS {
-        assert!(script.contains(&format!("try '{host}'")), "{host}");
-    }
-    // nothing is written to the connection: no HELO, no EHLO, no MAIL
-    for word in ["HELO", "EHLO", "MAIL FROM", ">&3", "QUIT"] {
-        assert!(!script.contains(word), "{word}");
-    }
-    assert!(script.contains(&format!("timeout {HOST_SECONDS}")) && script.contains(&format!("read -r -t {GREETING_SECONDS}")));
-}
-
-#[test]
-fn a_name_the_shell_could_read_is_left_out_and_no_name_is_no_script() {
-    let script = port25_script(&["a.example", "b c", "d'e", "$(x)", "f;g", ""], 25).unwrap();
-    assert!(script.contains("try 'a.example'") && !script.contains("b c") && !script.contains("d'e") && !script.contains("$(x)") && !script.contains("f;g"));
-    assert!(port25_script(&["a b"], 25).is_none());
-    assert!(port25_script(&[], 25).is_none());
-    let many: Vec<String> = (0..20).map(|i| format!("h{i}.example")).collect();
-    let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    assert_eq!(port25_script(&many, 25).unwrap().matches("\ntry '").count(), MAX_HOSTS);
-}
-
-#[test]
-fn the_answers_are_read_one_per_host() {
-    let a = answer(&["a.example=greeted:220", "b.example=refused", "c.example=timeout", "d.example=silent", "e.example=noname", "f.example=error"]);
-    assert_eq!(
-        a.hosts,
-        vec![
-            ("a.example".to_string(), HostResult::Greeted(220)),
-            ("b.example".to_string(), HostResult::Refused),
-            ("c.example".to_string(), HostResult::Timeout),
-            ("d.example".to_string(), HostResult::Silent),
-            ("e.example".to_string(), HostResult::NoName),
-            ("f.example".to_string(), HostResult::Error),
-        ]
-    );
-}
-
-#[test]
-fn a_line_that_is_not_understood_is_an_error_or_left_out() {
-    let a = answer(&["a.example=greeted:abc", "b.example=greeted:999", "c.example=whatever", "no equals sign", "bad host=refused", "d.example=greeted:554"]);
-    assert_eq!(a.hosts.len(), 4, "the line with a bad host and the one with no host are left out");
-    assert_eq!(a.hosts[0].1, HostResult::Error);
-    assert_eq!(a.hosts[1].1, HostResult::Error);
-    assert_eq!(a.hosts[2].1, HostResult::Error);
-    assert_eq!(a.hosts[3].1, HostResult::Greeted(554), "a host that speaks, even to refuse, shows the way is open");
+fn a_host_that_speaks_shows_the_way_is_open_also_when_it_refuses() {
+    assert_eq!(answer(&[Knock::Greeted { code: 554 }]).verdict(), Port25Verdict::Open);
 }
 
 #[test]
 fn one_greeting_is_open_whatever_the_others_said() {
-    assert_eq!(answer(&["a=refused", "b=timeout", "c=greeted:220"]).verdict(), Port25Verdict::Open);
+    assert_eq!(answer(&[Knock::Refused, Knock::TimedOut, GREETED]).verdict(), Port25Verdict::Open);
 }
 
 #[test]
 fn two_hosts_that_did_not_greet_are_shut() {
-    assert_eq!(answer(&["a=refused", "b=timeout", "c=noname"]).verdict(), Port25Verdict::Shut);
-    assert_eq!(answer(&["a=silent", "b=silent"]).verdict(), Port25Verdict::Shut);
+    assert_eq!(answer(&[Knock::Refused, Knock::TimedOut, Knock::NoName]).verdict(), Port25Verdict::Shut);
+    assert_eq!(answer(&[Knock::Silent, Knock::Silent]).verdict(), Port25Verdict::Shut);
 }
 
 #[test]
 fn too_few_answers_are_unclear_never_shut() {
     assert_eq!(answer(&[]).verdict(), Port25Verdict::Unclear);
-    assert_eq!(answer(&["a=noname", "b=noname", "c=noname"]).verdict(), Port25Verdict::Unclear, "no DNS at all is not a closed port");
-    assert_eq!(answer(&["a=timeout", "b=noname"]).verdict(), Port25Verdict::Unclear);
-    assert_eq!(answer(&["a=error", "b=error"]).verdict(), Port25Verdict::Unclear);
+    assert_eq!(answer(&[Knock::NoName, Knock::NoName, Knock::NoName]).verdict(), Port25Verdict::Unclear, "no DNS at all is not a closed port");
+    assert_eq!(answer(&[Knock::TimedOut, Knock::NoName]).verdict(), Port25Verdict::Unclear);
+    assert_eq!(answer(&[Knock::Failed, Knock::Failed]).verdict(), Port25Verdict::Unclear);
 }
 
 #[test]
 fn the_words_are_the_same_whatever_the_provider() {
-    assert_eq!(answer(&["a=greeted:220"]).words().key, "azworkspace-port25-open");
-    assert_eq!(answer(&["a=refused", "b=refused"]).words().key, "azworkspace-port25-shut");
+    assert_eq!(answer(&[GREETED]).words().key, "azworkspace-port25-open");
+    assert_eq!(answer(&[Knock::Refused, Knock::Refused]).words().key, "azworkspace-port25-shut");
     assert_eq!(answer(&[]).words().key, "azworkspace-port25-unclear");
 }
 

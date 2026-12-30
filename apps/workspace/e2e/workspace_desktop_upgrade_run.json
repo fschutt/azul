@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_upgrade_run",
-    "description": "The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), while the work runs and after: the steps, the way it ended (the new version runs, the old one is back, the old one could not be put back, the connection broke), an upgrade that was begun and not ended with Continue and Go back, and what each of them does.",
+    "description": "The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), while the server is at it and after: the steps, the way it ended (the new version runs, the old one is back), and a server that gives no answer any more.",
     "only_on": [
       "linux",
       "windows",
@@ -57,35 +57,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-preflight"
+        "selector": "#workspace-upgrade-step-fetch"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-hold"
+        "selector": "#workspace-upgrade-step-copies"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-stop"
+        "selector": "#workspace-upgrade-step-tests"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-backup"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-replace"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-start"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-health"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-open"
+        "selector": "#workspace-upgrade-step-opens"
       },
       {
         "op": "assert_exists",
@@ -97,11 +81,11 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-step-rollback"
+        "selector": "#workspace-upgrade-step-goes-back"
       },
       {
         "op": "find_node_by_text",
-        "text": "Keep the app open."
+        "text": "the server goes on by itself"
       },
       {
         "op": "assert_response",
@@ -109,7 +93,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Back up mail and settings"
+        "text": "Copy mail and settings"
       },
       {
         "op": "assert_response",
@@ -121,7 +105,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_step",
-        "equals": "running-upgrade"
+        "equals": "running"
       },
       {
         "op": "azworkspace_state"
@@ -129,11 +113,11 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_steps",
-        "equals": "preflight:done,hold:done,stop:done,backup:running"
+        "equals": "fetch:done,copies:running"
       },
       {
         "op": "print",
-        "text": "SHOT The steps while the work runs: four are done or running, the ones to come are grey, and Hide shuts the sheet without stopping the work"
+        "text": "SHOT The steps while the server is at it: the new version is there, the copy runs, the ones to come are grey, and Hide shuts the sheet without stopping the work"
       },
       {
         "op": "take_screenshot"
@@ -165,11 +149,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-preflight"
+        "selector": "#workspace-upgrade-step-fetch"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-open"
+        "selector": "#workspace-upgrade-step-opens"
       },
       {
         "op": "assert_exists",
@@ -185,7 +169,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your mail server runs v1.4.0-v2.0.1 now."
+        "text": "Your mail server runs 1.4.0 now."
       },
       {
         "op": "assert_response",
@@ -193,7 +177,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The backup is in /var/backups/azlin/v1.2.4-v2.0.1."
+        "text": "The backup is in /var/lib/azlin-root/mail/1.2.4-"
       },
       {
         "op": "assert_response",
@@ -205,7 +189,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_step",
-        "equals": "ended-upgrade"
+        "equals": "ended"
       },
       {
         "op": "azworkspace_state"
@@ -261,11 +245,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-health"
+        "selector": "#workspace-upgrade-step-tests"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-rollback"
+        "selector": "#workspace-upgrade-step-goes-back"
       },
       {
         "op": "assert_exists",
@@ -276,8 +260,12 @@
         "selector": "#workspace-upgrade-go"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-step-opens"
+      },
+      {
         "op": "find_node_by_text",
-        "text": "The upgrade failed."
+        "text": "The mail server did not answer."
       },
       {
         "op": "assert_response",
@@ -305,7 +293,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_finish",
-        "equals": "rolled-back"
+        "equals": "went-back"
       },
       {
         "op": "azworkspace_state"
@@ -317,79 +305,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The new version did not start: the check step is red, the old version runs again with the mail as it was, and the data of the failed try is kept"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-upgrade-rollback-failed"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-why-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-why-1"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-finish-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-rollback"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-close"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-go"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Do not delete anything on the server."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_finish",
-        "equals": "rollback-failed"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_pending",
-        "equals": 1
-      },
-      {
-        "op": "print",
-        "text": "SHOT The old version could not be put back: red lines, incoming mail stays paused, and the words say not to delete anything"
+        "text": "SHOT The new version did not answer: its test is red, the old version runs again with the mail as it was, and the data of the failed try is kept"
       },
       {
         "op": "take_screenshot"
@@ -417,7 +333,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-upgrade-step-backup"
+        "selector": "#workspace-upgrade-step-fetch"
       },
       {
         "op": "assert_exists",
@@ -437,7 +353,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The server may still be working on it."
+        "text": "The server goes on with the upgrade by itself."
       },
       {
         "op": "assert_response",
@@ -461,299 +377,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The connection broke after the copy: the steps so far, the sentence that Azlin does nothing more by itself, and Look at the server"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-upgrade-unfinished"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-unfinished"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-backup"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-resume"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-back"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-close"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-continue"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-go"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "was begun and not finished."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Your mail and settings were copied."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_step",
-        "equals": "listed"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_marker",
-        "equals": "backed-up"
-      },
-      {
-        "op": "print",
-        "text": "SHOT An upgrade that was begun and not ended: how far it got, where the copy is, and the two ways on: Continue the upgrade and Go back"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-upgrade-resume-confirm"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-change-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-change-1"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-go"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-cancel"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-tick"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Continue upgrade to v1.4.0"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Azlin does the remaining steps."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_step",
-        "equals": "confirm-resume"
-      },
-      {
-        "op": "print",
-        "text": "SHOT What Continue does: the steps that are left, not the ones that are done, and that Azlin goes back by itself if one fails"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-upgrade-back-confirm"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-change-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-change-3"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-go"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-cancel"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-tick"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Roll back to v1.2.4"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Port 25 is opened again."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_step",
-        "equals": "confirm-back"
-      },
-      {
-        "op": "print",
-        "text": "SHOT What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-upgrade-back-done"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-finish-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-upgrade-close"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-go"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-upgrade-why-0"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The mail server runs v1.2.4 again, with your mail as it was before the upgrade."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_step",
-        "equals": "ended-back"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_finish",
-        "equals": "rolled-back"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.upgrade_pending",
-        "equals": 0
-      },
-      {
-        "op": "print",
-        "text": "SHOT After Go back: the old version runs again with the mail as it was, and nothing says that something failed"
+        "text": "SHOT The server gives no answer after the upgrade began: the steps so far, the sentence that the server goes on by itself, and Check server"
       },
       {
         "op": "take_screenshot"
