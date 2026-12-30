@@ -41,7 +41,7 @@ fn space_head() -> SpaceHead {
     }
 }
 
-/// The time of the metadata group `of`, for three questions: `{1: of, 2: 60, 3: 3, 4: the root}`.
+/// The time of the metadata group `of` (the first one is 0), for three questions: `{1: of, 2: 60, 3: 3, 4: the root}`.
 fn the_time(of: u8) -> SignedTime {
     let mut text = vec![0xa4, 1, of, 2, 0x18, 60, 3, 3, 4, 0x58, 48];
     text.extend([8; 48]);
@@ -72,7 +72,7 @@ async fn the_active_key_signs_the_four_documents() {
     assert!(holds(&team, &team_head(7), &key));
     let space = bed.keys.space_head(space_head()).await.unwrap();
     assert!(holds(&space, &space_head(), &key));
-    let time = the_time(1);
+    let time = the_time(0);
     let signed = bed.keys.signed_time(time).await.unwrap();
     assert!(holds(&signed, &time, &key));
     let logs = bed.keys.log_ends(ends()).await.unwrap();
@@ -100,6 +100,6 @@ async fn a_document_that_breaks_its_rules_is_not_signed() {
 #[tokio::test]
 async fn the_time_of_another_group_is_not_signed() {
     let bed = Bed::founded().await;
-    let answer = bed.keys.signed_time(the_time(2)).await;
+    let answer = bed.keys.signed_time(the_time(1)).await;
     assert!(matches!(answer, Err(NotSigned::Fault(_))), "{answer:?}");
 }
