@@ -7,6 +7,7 @@ use azlin_proto::placement::fixture::{
 use azlin_proto::placement::map::{DiskState, GroupNumbers, LaterRelease, Rule, ServerState};
 use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::open::{open, open_seeds, Anchors, Seen};
+use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{Dispute, MapKey, Refusal, KEY_OVERLAP_SECS};
 
 const T0: i64 = 1_760_000_000;
@@ -420,6 +421,9 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::Disputed { .. }
             | Refusal::BadSettlement { .. }
             | Refusal::BrokenChain { .. }
+            | Refusal::Unsigned
+            | Refusal::HashMismatch
+            | Refusal::WrongRow { .. }
             | Refusal::BadSignature { .. }
             | Refusal::NotItsUse { .. }
             | Refusal::OtherCluster
@@ -435,13 +439,10 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::LowerKeyNumbers { .. }
             | Refusal::DroppedKeyNumbers { .. } => EventKind::MapRefused,
             Refusal::NoTrustedKey
-            | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
             | Refusal::RetiredKey { .. }
             | Refusal::NewerRelease { .. }
-            | Refusal::BadBody { .. }
-            | Refusal::HashMismatch
-            | Refusal::WrongRow { .. } => EventKind::Map,
+            | Refusal::BadBody { .. } => EventKind::Map,
         };
         assert_eq!(event_kind(r), want, "{r:?}");
         assert_eq!(
@@ -907,12 +908,23 @@ fn a_copy_that_was_changed_on_the_disk_is_not_used() {
     assert!(s.current().is_some());
 }
 
-/// ARCH27 K8 PATTERN (map POLL_ROWS 16 x MAX_BODY 1 MiB vs sqld's 10 MB): a poll read the newest
-/// 16 rows whatever their size, up to 16 MiB of bodies, which sqld refuses (10 MB): every poll
-/// failed and the node kept its old map for good. The poll's read stops at POLL_BUDGET of bodies,
-/// newest first, the newest row always; a body over MAX_BODY arrives empty and counts nothing.
+/// A row without a signature is no map of a careless operator: `azctl` writes none. Somebody else writes into the database, and the
+/// operator is called.
 #[test]
-fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_first() {
+fn a_row_without_a_signature_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = map_key(0);
+    let mut row = map(1, &key).remove(0).1;
+    row.sig = String::new();
+    let report = node(dir.path()).judge(&[vouched(&key, T0)], &[row], T0);
+    let refusals: Vec<Refusal> = report.refused.into_iter().map(|r| r.refusal).collect();
+    assert_eq!(refusals, [Refusal::Unsigned]);
+    let kind = event_kind(&refusals[0]);
+    assert_eq!(kind.class(), azlin_proto::events::EventClass::Paged);
+}
+
+/// The table of the maps, as the control database has it.
+fn maps_table() -> rusqlite::Connection {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(
         "create table cluster_maps (cluster text not null, epoch integer not null, body text not \
@@ -920,6 +932,104 @@ fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_fi
          integer not null, primary key (cluster, epoch));",
     )
     .unwrap();
+    db
+}
+
+fn insert(db: &rusqlite::Connection, row: &MapRow) {
+    db.execute(
+        "insert into cluster_maps values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            row.cluster,
+            row.epoch as i64,
+            row.body,
+            row.hash,
+            row.key_gen,
+            row.sig,
+            row.created_at
+        ],
+    )
+    .unwrap();
+}
+
+/// The page that a poll reads, from the highest number `top` down.
+fn page(db: &rusqlite::Connection, top: i64) -> Vec<MapRow> {
+    let mut statement = db.prepare(&poll_maps_sql()).unwrap();
+    let args = rusqlite::params![MAX_BODY as i64, "eu1", POLL_BUDGET.to_i64(), top];
+    let read = |r: &rusqlite::Row<'_>| {
+        Ok(MapRow {
+            cluster: r.get(0)?,
+            epoch: r.get::<_, i64>(1)? as u64,
+            body: r.get(2)?,
+            hash: r.get(3)?,
+            key_gen: r.get(4)?,
+            sig: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    };
+    let rows = statement.query_map(args, read).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// Somebody writes 16 rows with high numbers into the database, and later 40. The newest 16 rows have no map then. The node finds the
+/// new map below them, also when it lies more than two pages down: each look goes on where the last one stopped.
+#[test]
+fn sixteen_bad_rows_do_not_hide_the_good_map() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let key = map_key(0);
+    let maps = map(4, &key);
+    let keys = [vouched(&key, T0)];
+    let db = maps_table();
+    let s = node(dir.path());
+    let look = || {
+        runtime.block_on(async {
+            let read = |top| {
+                let rows = page(&db, top);
+                async move { Ok::<_, String>(rows) }
+            };
+            let rows = s.read_maps(&keys, T0, read).await.unwrap();
+            (rows.len(), s.judge(&keys, &rows, T0).took)
+        })
+    };
+    let bad = |epoch: u64| MapRow {
+        epoch,
+        sig: String::new(),
+        ..maps[0].1.clone()
+    };
+    insert(&db, &maps[0].1);
+    assert_eq!(look(), (1, Some(1)));
+
+    (901..=916).for_each(|epoch| insert(&db, &bad(epoch)));
+    insert(&db, &maps[1].1);
+    assert_eq!(look(), (18, Some(2)), "below one page of bad rows");
+
+    // 56 bad rows lie above map 3 now, more than three pages
+    (917..=956).for_each(|epoch| insert(&db, &bad(epoch)));
+    insert(&db, &maps[2].1);
+    let took: Vec<Option<u64>> = (0..3).map(|_| look().1).collect();
+    assert_eq!(took, [None, None, Some(3)]);
+
+    // a new map is found again from the top, and a look never reads more than two pages
+    insert(&db, &maps[3].1);
+    let looks: Vec<(usize, Option<u64>)> = (0..3).map(|_| look()).collect();
+    assert_eq!(looks[2].1, Some(4), "{looks:?}");
+    assert!(looks.iter().all(|(read, _)| *read <= 2 * rows::POLL_ROWS));
+
+    // the rows are taken away: the first look sees the maps
+    db.execute("delete from cluster_maps where epoch > 900", [])
+        .unwrap();
+    assert_eq!(look(), (4, None));
+}
+
+/// ARCH27 K8 PATTERN (map POLL_ROWS 16 x MAX_BODY 1 MiB vs sqld's 10 MB): a poll read the newest
+/// 16 rows whatever their size, up to 16 MiB of bodies, which sqld refuses (10 MB): every poll
+/// failed and the node kept its old map for good. The poll's read stops at POLL_BUDGET of bodies,
+/// newest first, the newest row always; a body over MAX_BODY arrives empty and counts nothing.
+#[test]
+fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_first() {
+    let db = maps_table();
     let big = MAX_BODY - 100;
     for epoch in 1..=20i64 {
         let len = if epoch == 18 { MAX_BODY + 1 } else { big };
@@ -945,7 +1055,7 @@ fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_fi
     };
     let limit = MAX_BODY as i64;
     let budget = POLL_BUDGET.to_i64();
-    let rows = read(&poll_maps_sql(), &[&limit, &"eu1", &budget]);
+    let rows = read(&poll_maps_sql(), &[&limit, &"eu1", &budget, &FROM_THE_TOP]);
     let bodies: usize = rows.iter().map(|(_, n)| n).sum();
     assert!(
         bodies as u64 <= POLL_BUDGET.get(),
@@ -965,11 +1075,15 @@ fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_fi
         rows.iter().find(|(e, _)| *e == 18).map(|(_, n)| *n),
         Some(0)
     );
-    assert!(epochs.len() >= 6 && epochs.len() < POLL_ROWS, "{epochs:?}");
+    assert!(
+        epochs.len() >= 6 && epochs.len() < rows::POLL_ROWS,
+        "{epochs:?}"
+    );
     // the old read: 16 rows, about 16 MiB of bodies, past sqld's answer limit
+    let page = rows::POLL_ROWS;
     let old = format!(
         "select cluster, epoch, case when length(body) <= ?1 then body else '' end as body from \
-         cluster_maps where cluster = ?2 order by epoch desc limit {POLL_ROWS}"
+         cluster_maps where cluster = ?2 order by epoch desc limit {page}"
     );
     let old_bodies: usize = read(&old, &[&limit, &"eu1"]).iter().map(|(_, n)| n).sum();
     assert!(
@@ -980,8 +1094,8 @@ fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_fi
     db.execute("update cluster_maps set body = '{}'", [])
         .unwrap();
     assert_eq!(
-        read(&poll_maps_sql(), &[&limit, &"eu1", &budget]).len(),
-        POLL_ROWS
+        read(&poll_maps_sql(), &[&limit, &"eu1", &budget, &FROM_THE_TOP]).len(),
+        rows::POLL_ROWS
     );
 }
 

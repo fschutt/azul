@@ -274,7 +274,7 @@ fn cert_rows() -> Vec<Row> {
     ]
 }
 
-/// The claims of an app principal's credential: scopes and an sso fact, no device, no family.
+/// The claims of an app principal's credential: scopes and an sso fact, no device.
 fn app_claims() -> CredentialClaims {
     let scopes = Scopes::new(vec![
         Scope::App(AppScope {

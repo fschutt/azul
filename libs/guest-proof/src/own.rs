@@ -2,9 +2,8 @@
 
 use azlin_chain::{Signed, TeamHead};
 use azlin_regbase::{Beside, Place};
-use azlin_seams::Stamp;
 use azlin_teamlog::rows::NoRow;
-use azlin_teamlog::{settle, TeamState};
+use azlin_teamlog::{settle_to_head, EntryAfterHead, TeamState};
 
 /// How the root in a signed head of the own team compares with the team as this device has read it.
 ///
@@ -19,6 +18,9 @@ pub enum OwnRoot {
     NotThere,
     /// The head names another entry at this place than the one that was read. The log has two histories.
     OtherEntry,
+    /// The newest entry has a later time than the head that covers it. A time that lies in two weeks ends every
+    /// wait that is not over yet, so this is a lie as well: do the same as for [`OwnRoot::Lie`].
+    LaterThanTheHead(EntryAfterHead),
     /// The entries are the same and the root is another one. The storage shows the guests of this account
     /// another team than it has. The signed head is the proof: keep it, and tell the person and the managers.
     Lie,
@@ -35,7 +37,7 @@ pub enum OwnRoot {
 ///
 /// # Errors
 ///
-/// [`NoRow::Tree`]: the tree could not be made. That says nothing about the head.
+/// [`NoRow::Tree`]: the tree could not be made. That is no verdict about the head.
 ///
 /// Implements planning/architecture.md section 5.12.
 ///
@@ -65,16 +67,14 @@ pub fn compare(team: &TeamState, head: &Signed<TeamHead>) -> Result<OwnRoot, NoR
             return Ok(OwnRoot::NotThere)
         }
     }
-    let root = at_the_time(team, signed).rows()?.root();
-    Ok(if root == state {
+    let mut then = team.clone();
+    let _what_counts_now = match settle_to_head(&mut then, signed) {
+        Ok(counts) => counts,
+        Err(late) => return Ok(OwnRoot::LaterThanTheHead(late)),
+    };
+    Ok(if then.rows()?.root() == state {
         OwnRoot::Right
     } else {
         OwnRoot::Lie
     })
-}
-
-fn at_the_time(team: &TeamState, time: Stamp) -> TeamState {
-    let mut then = team.clone();
-    let _what_counts_now = settle(&mut then, time);
-    then
 }

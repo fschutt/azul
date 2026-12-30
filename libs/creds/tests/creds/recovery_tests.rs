@@ -6,7 +6,7 @@ use azlin_creds::{
     verify_credential, AppPerms, AppScope, CredError, CredentialClaims, CredentialIssuer,
     GrantClaims, Holder, IssueError, LinkRef, Scope, ScopedOp, Scopes, Shown, RECOVERY_LIFETIME,
 };
-use azlin_regbase::{DocumentKey, FamilyId, HardwareChip, HelloFrom, ProofError, SpaceId};
+use azlin_regbase::{DocumentKey, HardwareChip, HelloFrom, ProofError, SpaceId};
 
 use crate::support::*;
 
@@ -18,7 +18,6 @@ fn code_key() -> DocumentKey {
 fn recovering() -> CredentialClaims {
     let mut claims = claims_of(grant());
     claims.device = None;
-    claims.family = None;
     claims.scopes = Some(Scopes::new(vec![Scope::Recovering]).expect("one scope"));
     claims.holder = Holder::Key(code_key().public().id());
     claims.expires_at = at(ISSUED + RECOVERY_LIFETIME.as_secs());
@@ -137,13 +136,6 @@ fn a_recovering_credential_stands_alone() {
             c.scopes = Some(Scopes::new(scopes).expect("two scopes"));
         }),
         ("a device", |c| c.device = Some(DEVICE)),
-        ("a family", |c| {
-            c.family = Some(FamilyId::from_bytes([0x44; 16]));
-        }),
-        ("a device and its family", |c| {
-            c.device = Some(DEVICE);
-            c.family = Some(FamilyId::from_bytes([0x44; 16]));
-        }),
         ("whoever has it", |c| c.holder = Holder::WhoeverHasIt),
         ("a chip", |c| {
             c.hardware = Some(chip_key(HardwareChip::ALL[0]));
@@ -171,7 +163,6 @@ fn granted(c: CredentialClaims) -> GrantClaims {
         account: c.account,
         member: c.member,
         device: c.device,
-        family: c.family,
         policy_epoch: c.policy_epoch,
         scopes: c.scopes,
         issued_at: c.issued_at,

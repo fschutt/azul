@@ -706,6 +706,7 @@ pub fn refusals() -> Vec<Refusal> {
         .into(),
         Revoked {
             what: WhatRevoked::Device,
+            proof: ProofSent::Follows,
         }
         .into(),
         QuotaExceeded {

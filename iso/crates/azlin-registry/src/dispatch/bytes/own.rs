@@ -11,7 +11,6 @@ use crate::canon::{Canon, Reader, Writer};
 use crate::devices;
 use crate::error::CanonError;
 use crate::keys::{KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
-use crate::session;
 
 /// The most bytes that are read as a certificate: a public key, the signatures of the identity key
 /// and a few numbers. The strongest suite needs about 8 KB.
@@ -147,30 +146,6 @@ impl Canon for devices::SweepReport {
             activated: r.count()?,
             expired: r.count()?,
             pruned: r.count()?,
-            more: bool::get(r)?,
-        })
-    }
-}
-
-impl Canon for session::SweepReport {
-    fn put(&self, w: &mut Writer) {
-        let session::SweepReport {
-            examined,
-            never_opened,
-            idle,
-            more,
-        } = self;
-        w.count(*examined);
-        w.count(*never_opened);
-        w.count(*idle);
-        more.put(w);
-    }
-
-    fn get(r: &mut Reader<'_>) -> Result<session::SweepReport, CanonError> {
-        Ok(session::SweepReport {
-            examined: r.count()?,
-            never_opened: r.count()?,
-            idle: r.count()?,
             more: bool::get(r)?,
         })
     }

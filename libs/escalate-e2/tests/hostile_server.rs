@@ -158,6 +158,49 @@ fn a_time_that_was_put_back() -> Result<(), Fault> {
     check("he is not in", !account.works(&his)?)
 }
 
+/// And the other way round. Two contacts work against Anna, and their laptop waits 14 days. A server that helps them
+/// writes a day in two weeks beside the next entry, whoever has signed it, and the wait would be over. Whoever reads
+/// the log knows the time, and does not take the entry.
+#[test]
+fn a_time_that_was_put_ahead() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::Alone, Has::OnlyALaptop, 4010)?;
+    let anna = &people.anna;
+    let contacts = anna.two_cards()?;
+    let theirs = Device::draw(anna.id, account.dice())?;
+    let sent = account.takes("their laptop", Draft::new(&contacts, add(&theirs)))?;
+    account.waits_until(&sent, OpName::DeviceAdd, order::CONTACTS)?;
+    account.passes(Span::days(1))?;
+    let phone = Device::draw(anna.id, account.dice())?;
+    let draft = Draft::new(&anna.device, add(&phone)).seen_by(&anna.passkey);
+    account.takes("something else that Anna does", draft)?;
+
+    let now = account.now();
+    let (place, _) = last(&account.log().to_vec())?;
+    let with_the_time = |ahead: Span| -> Result<Log, Fault> {
+        let mut log = account.log().to_vec();
+        let stamp = now
+            .checked_add(ahead)
+            .ok_or_else(|| Fault::new("the end of time"))?;
+        if let Some((_, at)) = log.last_mut() {
+            *at = stamp;
+        }
+        Ok(log)
+    };
+    for ahead in [order::CONTACTS, Span::days(400), Span::secs(601)] {
+        let log = with_the_time(ahead)?;
+        is_refused_at("a day in two weeks", read(&account, &log), place, |why| {
+            matches!(why, Refusal::StampedAhead { .. })
+        })?;
+    }
+    // Two honest clocks are never quite the same.
+    let state = read(&account, &with_the_time(Span::minutes(10))?)
+        .map_err(Fault::at("ten minutes are no lie"))?;
+    check(
+        "their laptop still waits",
+        state.waiting().any(|row| row.place == sent.place),
+    )
+}
+
 /// Anna's paper signs for her laptop, and the server writes another laptop into the entry. Or it writes another
 /// order: every one that the paper could have signed.
 #[test]
