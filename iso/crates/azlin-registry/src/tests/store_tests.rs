@@ -70,7 +70,7 @@ fn registry() -> (MemRegistry, Keys) {
     (fixture.reg, keys)
 }
 
-/// Every method of the trait once, in this order, as a unit result (32 methods: 22 before the user groups, 7 for them, 3 for the entries of the signed logs).
+/// Every method of the trait once, in this order, as a unit result (34 methods: 22 before the user groups, 7 for them, 5 for the signed logs).
 fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<(), StoreError>)> {
     let limit = PageLimit::MAX;
     let group = UserGroupId::from_bytes([1; 16]);
@@ -174,6 +174,14 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             )
             .map(drop),
         ),
+        (
+            "log_mark",
+            view.log_mark(&k.account, &LogOf::Team).map(drop),
+        ),
+        (
+            "logs_due",
+            view.logs_due(at(1_900_000_000), limit).map(drop),
+        ),
     ]
 }
 
@@ -188,17 +196,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 34);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        32,
+        34,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=32 {
+    for fail_at in 1..=34 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -211,7 +219,7 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 32);
+        assert_eq!(faulty.calls(), 34);
     }
 }
 
@@ -242,7 +250,7 @@ fn s9a_04_sample_transitions_return_the_error_of_a_failed_read() {
         &fixture.reg,
         &family,
         &token,
-        TokenHash::from_bytes([9; 32]),
+        TokenHash::from_bytes([9; 34]),
     );
     assert_eq!(healthy.unwrap().unwrap().generation.get(), 1);
     assert_eq!(
@@ -486,7 +494,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
     changes.push(Change::PutVoters(
         VoterSet::new(vec![VoterId::new(7)]).unwrap(),
     ));
-    for epoch in 1..=3u32 {
+    for epoch in 1..=3u34 {
         changes.push(Change::PutKeyEpoch(key_row(
             MetaGroupId::FIRST,
             KeyKind::Credential,
@@ -513,7 +521,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
     (fixture.reg, accounts)
 }
 
-fn key_row(group: MetaGroupId, kind: KeyKind, epoch: u32) -> KeyEpochRow {
+fn key_row(group: MetaGroupId, kind: KeyKind, epoch: u34) -> KeyEpochRow {
     KeyEpochRow {
         group,
         kind,
@@ -949,7 +957,7 @@ fn s9a_07_pages_are_bounded_and_stable() {
         let id = DeviceId::from_bytes(fixture.rng.bytes::<16>());
         let member = member_ids[i % member_ids.len()];
         let row = fixture.device_row(account, member, id, DeviceState::Active);
-        let token = TokenHash::from_bytes(fixture.rng.bytes::<32>());
+        let token = TokenHash::from_bytes(fixture.rng.bytes::<34>());
         let family = crate::family::first(
             account,
             member,
