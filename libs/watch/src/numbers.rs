@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{alert::Weight, room::Room};
+use crate::{alert::Weight, room::Room, tell::MOST_WAITING};
 
 /// The alerts that are kept of one server. Each server has its own count, so a flood of one leaves the alerts of the others where they are.
 pub const MOST_ALERTS: usize = 500;
@@ -28,8 +28,10 @@ const SEEN_STAY_MS: u64 = 7 * 86_400_000;
 const MOST_STARTS: usize = 256;
 /// A start that is further ahead of the clock here is not a real one.
 const AHEAD_MS: u64 = 86_400_000;
-/// The ranges of numbers for one start. More than one range means that a number in between has not come yet.
-const MOST_RANGES: usize = 64;
+/// The ranges of numbers for one start. More than one range means that a number in between has not come yet: its alert waits on the other server while one
+/// that needs more rights goes first. Each alert that can wait like this has a place here, so it still counts as new when it comes.
+const MOST_RANGES: usize = 192;
+const _: () = assert!(MOST_RANGES > MOST_WAITING / 2);
 
 /// Where an alert stands in the order of its server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

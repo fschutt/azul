@@ -74,6 +74,16 @@ fn the_numbers_take_a_limited_room_and_what_is_forgotten_stays_known() {
 }
 
 #[test]
+fn every_alert_that_can_wait_behind_others_still_counts_when_it_comes() {
+    // the other server took nothing for a while, and then what needs more rights went first: all odd numbers still wait
+    let (mut numbers, waiting) = (Numbers::default(), MOST_WAITING as u64 / 2);
+    (1..=waiting).for_each(|number| numbers.write_down(at(1, number * 2), NOW));
+    for number in 1..=waiting {
+        assert_eq!(numbers.turn(at(1, number * 2 - 1)), Turn::Late, "{number}");
+    }
+}
+
+#[test]
 fn starts_of_the_far_future_do_not_push_the_real_watch_out() {
     let mut numbers = Numbers::default();
     numbers.write_down(at(NOW, 1), NOW);
