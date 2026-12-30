@@ -43,8 +43,9 @@ use crate::{
 
 /// A line that ended after less than this was no good, so the next one waits a little.
 const SOON: Duration = Duration::from_secs(10);
-/// How long it waits then.
+/// How long it waits then. After each further line that was no good the wait is twice as long, up to [`LONGEST`].
 const PAUSE: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(300);
 /// How often a node says something, whatever it promises. With less each line would end at once, and with more a dead one would stay.
 const ALIVE_LEAST: Duration = Duration::from_secs(5);
 const ALIVE_MOST: Duration = Duration::from_secs(300);
@@ -108,7 +109,8 @@ pub enum Reads {
 pub struct Differing {
     /// Their heads have another number there, or none.
     pub spaces: Vec<SpaceId>,
-    /// The storage has spaces for this device that the device has not named.
+    /// The storage has spaces of the own account for this device that the device has not named. A space of another account does not show here:
+    /// the device hears of it as [`News::SpaceLog`] when it is let in.
     pub others: bool,
 }
 
@@ -142,6 +144,8 @@ pub struct Changes {
     waiting: VecDeque<WatchNews>,
     open: Option<Open>,
     begins: Begins,
+    /// How many lines in a row ended after less than [`SOON`].
+    short: u32,
     not_before: Instant,
 }
 
@@ -165,6 +169,7 @@ impl Client {
             waiting: VecDeque::new(),
             open: None,
             begins: Begins::Anywhere,
+            short: 0,
             not_before: Instant::now(),
         }
     }
@@ -266,7 +271,8 @@ impl Changes {
     }
 
     /// Says which spaces are not the same here and in the storage. `heads` has every space that this device knows, with the number of the head
-    /// that it has read last.
+    /// that it has read last. A space of another account is compared only when the program wants to hear of it ([`Changes::wants`]), and
+    /// belongs into `heads` only then.
     ///
     /// Only a few hundred bytes go over the line when nothing has changed, also for thousands of spaces.
     ///
@@ -407,8 +413,11 @@ impl Changes {
         let _ = OsRng.fill(&mut byte);
         let by_chance = Duration::from_secs(1).mul_f64(f64::from(byte[0]) / 255.0);
         let pause = if open.since.elapsed() < SOON {
-            PAUSE
+            let pause = PAUSE.saturating_mul(1 << self.short.min(16));
+            self.short = self.short.saturating_add(1);
+            pause.min(LONGEST)
         } else {
+            self.short = 0;
             Duration::ZERO
         };
         self.not_before = Instant::now() + pause + by_chance;
