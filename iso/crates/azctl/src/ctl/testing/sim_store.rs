@@ -2160,8 +2160,8 @@ impl Sim {
     }
 
     /// Where the pieces of a chunk lie at this moment, and where a reader looks for them, for the text of a failed
-    /// check. An example of one position: `position 2: home disk 14 (server 2), a server asks 2, lies on disk 31
-    /// (server 3, in)`.
+    /// check. An example of one position: `position 2: home disk 14 (server 2), a server asks [2], by the map alone disk
+    /// 40 (server 4, dead), lies on disk 14 (server 2, in)`.
     fn describe_pieces(&self, c: &CommittedChunk) -> String {
         let pg = pg_of(&c.id);
         let newest = self.current();
@@ -2180,7 +2180,20 @@ impl Sim {
         );
         let placer = Placer::with_out(newest, &self.overlay_sets().0);
         let placement = placer.place(pg);
+        // the seats that the map alone gives, which know nothing of the disks that are dead or away
+        let by_map = Placer::new(newest).place(pg);
         for pos in 0..SHARDS as u8 {
+            let seat = match &by_map {
+                Ok(pl) => {
+                    let seat = pl.disks.get(usize::from(pos)).copied().unwrap_or(0);
+                    let (on, dead) = match self.disks.get(&seat) {
+                        Some(d) => (d.server, if d.dead { ", dead" } else { "" }),
+                        None => (0, ", no such disk"),
+                    };
+                    format!("by the map alone disk {seat} (server {on}{dead})")
+                }
+                Err(e) => format!("by the map alone no placement ({e})"),
+            };
             let looked = match &placement {
                 Ok(pl) => {
                     let mut asked: Vec<ServerId> = Vec::new();
@@ -2218,7 +2231,9 @@ impl Sim {
             } else {
                 lies.join(" and ")
             };
-            text.push_str(&format!("; position {pos}: {looked}, lies on {lies}"));
+            text.push_str(&format!(
+                "; position {pos}: {looked}, {seat}, lies on {lies}"
+            ));
         }
         text
     }
