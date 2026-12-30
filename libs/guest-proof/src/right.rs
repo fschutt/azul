@@ -21,25 +21,40 @@
 //! to which it was read. Example: Eve was an administrator until March, and the laptop was online in April. An order that
 //! Eve signs in May with her old phone does nothing, whatever a hacked server leaves out of the proof.
 //!
+//! What the log has asked about an entry, the entry alone does not show. So for an entry that the device has not read, it
+//! asks more:
+//!
+//! - **An order against an administrator needs people whom the device knows.** Where the rules ask for two, it counts only
+//!   owners and administrators of its own log. Example: Eve makes a friend an administrator, and both sign.
+//! - **A device belongs to whoever has brought it.** Eve lets in "a new telephone of Carl". What it signs is not Carl's
+//!   word, unless he says yes with a passkey that this device knows ([`Brought`]).
+//! - **Whoever takes a role gets its power after seven days**, as in the log (`azlin_teamlog::counts_in_the_order`).
+//! - **Whoever signs writes any time into his entry.** An entry that the device has not read came after the newest signed
+//!   head that it has seen, whatever stands in it.
+//!
 //! ## What a proof cannot show
 //!
 //! A server that somebody has taken over can leave out an entry that the device has not read either. Alone it achieves
 //! nothing with that, because it cannot sign one of the entries. Together with somebody else it can:
 //!
 //! - **with a former administrator:** it hides that he was let go, when the device was offline since then;
-//! - **with one administrator, where the rules ask for two:** when the device has read nothing of the log. Otherwise it
-//!   asks for as many people as the log did when it read it last;
+//! - **with one administrator, where the rules ask for two:** when the device has read nothing of the log. The administrator
+//!   can also give the role to a friend, and a week after the last signed head that the device has seen the friend takes out
+//!   somebody who is no administrator. He could do that himself;
 //! - **with an order that somebody stopped before it counted:** it hides the `stop`;
 //! - **with a program on the computer of an administrator:** it gives an order the time of yesterday. So an order to delete
 //!   without a passkey that this device knows counts a day after the device has read it, by its own clock ([`Disk`]).
-//!   In that day everybody can see it.
+//!   In that day everybody can see it;
+//! - **with an administrator of one group:** he takes somebody out who is in none of his groups, or into one of them who
+//!   belongs to another department. The groups of that person are not shown. No file is deleted by the one, and by the
+//!   other he gets nothing that the administrator could not give away himself.
 //!
 //! In every other doubt the answer is "not shown". Then the device stays closed and keeps everything.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
-use azlin_chain::{Fresh, Proven, SpaceHead, TeamHead};
+use azlin_chain::{Fresh, Proven, SeenHead, SpaceHead, TeamHead};
 use azlin_regbase::{Beside, CosignedBy, EntryRead, Place, ReadList};
 use azlin_seams::{
     AccountId, ChainSeq, DeviceId, Hash48, MemberId, MemberKind, SignatureVerifier, SpaceId, Stamp,
@@ -54,8 +69,8 @@ use azlin_teamlog::{
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::{RightProof, TeamEntry};
 
-use crate::account::Account;
-use crate::entries::{read, signs, By, Check, RolesBy};
+use crate::account::{Account, Brought};
+use crate::entries::{as_read, is_long_enough, read, signs, By, Check, Orders, RolesBy};
 use crate::refuse::NoProof;
 
 /// Whom a proof has to be about.
@@ -96,6 +111,8 @@ pub struct OwnLog<'a> {
     pub team: &'a TeamState,
     /// The hashes of the entries.
     pub log: &'a dyn ReadList,
+    /// When the servers signed the newest head with which it was read. Every entry that is not in it came later.
+    pub signed: Stamp,
 }
 
 /// The member list of a space as this device has read and checked it.
@@ -191,7 +208,7 @@ pub enum What {
     },
     /// The member was taken out, with every device.
     Member,
-    /// The member was locked out.
+    /// The member was locked out. That can be taken back, so the device keeps its files and its keys and asks again.
     Suspended,
     /// The whole account was deleted.
     Account,
@@ -279,9 +296,11 @@ impl<'a> Reader<'a> {
     /// administrator signed, so each of them hears an error here and keeps its files.
     ///
     /// How old the head is does not matter. A device that is out gets no other answer than `revoked`, so it can ask nobody
-    /// what time it is. And an old head says nothing else than a new one: neither a device that was taken out nor a member
-    /// who was locked out ever comes back. An order that waits is counted by the time of the head, so an old one makes a
-    /// wait longer and never shorter.
+    /// what time it is. And an old head says the same as a new one: no device that was taken out ever comes back. An order
+    /// that waits is counted by the time of the head, so an old one makes a wait longer and never shorter.
+    ///
+    /// Only a member who was locked out ([`What::Suspended`]) can be let in again, and an old head does not say that. So
+    /// this device closes, throws no file and no key away, and asks again when it starts the next time.
     ///
     /// # Errors
     ///
@@ -376,7 +395,7 @@ impl<'a> Reader<'a> {
             account: Account::new(self.account, first.hash),
             check: Check {
                 signatures: self.signatures,
-                roles: RolesBy::Orders(self.own_until(ends).map(|own| own.team)),
+                roles: RolesBy::Orders(self.orders(ends)),
                 hands: Vec::new(),
             },
             out: None,
@@ -415,6 +434,20 @@ impl<'a> Reader<'a> {
             .filter(|own| own.team.tip().epoch() == ends.team.restores)
     }
 
+    fn orders(&self, ends: &Ends) -> Orders<'a> {
+        let own = self.own_until(ends);
+        let seen = |own: OwnLog<'a>| {
+            let place = own_place(own.team)?;
+            let signed = own.signed;
+            Some(SeenHead { place, signed })
+        };
+        Orders {
+            own: own.and_then(|own| Some((own.team, own.team.head()?.seq))),
+            seen: self.own.and_then(seen),
+            now: ends.now,
+        }
+    }
+
     /// The order that took this one out. It counts when its signer may give it.
     fn ended(
         &self,
@@ -424,7 +457,7 @@ impl<'a> Reader<'a> {
         ends: &Ends,
     ) -> Result<Out, NoProof> {
         let ReadTeam { account, check, .. } = team;
-        let place = entry.seq;
+        let (place, came) = check.at(entry);
         let what = what_ends(&entry.op, me).ok_or(NoProof::NotAsked)?;
         let by = account.signed_by(entry, check)?;
         let device = account.devices.get(&me.device);
@@ -433,34 +466,37 @@ impl<'a> Reader<'a> {
         }
         let person = account.members.get(&me.member).ok_or(NoProof::NotAsked)?;
         let stands = check
-            .role_at(person, &me.member, (place, entry.at))
+            .role_at(person, &me.member, (place, came))
             .ok_or(NoProof::NotAsked)?;
         let op = entry.op.name();
         let is_above = |role: Role| signs(op, role) && at_most(stands, role);
         let may = match (&what, &by) {
-            (Ended::Device(_), By::Member { member, role }) => {
+            (Ended::Device(_), By::Member { member, role, .. }) => {
                 *member == me.member || is_above(*role)
             }
             (Ended::Member | Ended::Suspended, By::Member { role, .. }) => is_above(*role),
             (Ended::Account, By::Member { role, .. }) => signs(op, *role),
-            (Ended::Device(_), By::Way(member)) => *member == me.member,
+            (Ended::Device(_), By::Way(member, _)) => *member == me.member,
             (Ended::Member | Ended::Suspended, By::Service) => {
                 row(op).delegable && stands != Role::Owner
             }
             (Ended::Device(_) | Ended::Account, By::Service)
-            | (Ended::Member | Ended::Suspended | Ended::Account, By::Way(_)) => false,
-        };
-        if !may {
-            return Err(NoProof::NoRight { place });
-        }
-        let by_himself = match by {
-            By::Member { member, .. } | By::Way(member) => member == me.member,
-            By::Service => false,
+            | (Ended::Member | Ended::Suspended | Ended::Account, By::Way(..)) => false,
         };
         // Whose role has to be above that of the one whom it is about.
         let subject = match what {
             Ended::Account => None,
             Ended::Device(_) | Ended::Member | Ended::Suspended => Some((me.member, stands)),
+        };
+        if !may || !is_long_in_the_role(account, check, (entry, what, &by), subject) {
+            return Err(NoProof::NoRight { place });
+        }
+        let by_himself = match by {
+            By::Member { member, device, .. } => {
+                member == me.member && self.is_his_word(&member, device, entry)
+            }
+            By::Way(member, way) => member == me.member && way == Brought::ByHimself,
+            By::Service => false,
         };
         let asks_for_more = match what {
             Ended::Account => true,
@@ -468,8 +504,10 @@ impl<'a> Reader<'a> {
                 !by_himself && is_admin_class(stands)
             }
         };
-        let people = self.people(account, check, entry, &by, (subject, ends));
+        let mut people = self.people(account, check, (entry, what, &by), (subject, ends));
         let needed = if asks_for_more {
+            let read_it = check.has_read(place);
+            people.retain(|id| read_it || self.is_known_above(id, subject, (place, came)));
             self.needed(subject)
         } else {
             1
@@ -477,13 +515,13 @@ impl<'a> Reader<'a> {
         if asks_for_more && people.len() < needed {
             return Err(NoProof::NoRight { place });
         }
-        // Some orders wait, and until then somebody can stop them. The time of the entry is the one of whoever signed it.
+        // Some orders wait, and until then somebody can stop them.
         let waits = match what {
             Ended::Account => Some(BEFORE_THE_ACCOUNT_IS_DELETED),
             Ended::Member | Ended::Suspended if stands == Role::Owner => Some(AN_OWNER_CAN_SAY_NO),
             Ended::Device(_) | Ended::Member | Ended::Suspended => None,
         };
-        let gone = ends.now.elapsed_since(entry.at);
+        let gone = ends.now.elapsed_since(came);
         if waits.is_some_and(|wait| gone.is_none_or(|gone| gone < wait)) {
             return Err(NoProof::NoRight { place });
         }
@@ -491,7 +529,7 @@ impl<'a> Reader<'a> {
             entry: place_of(entry),
             by: match by {
                 By::Member { member, .. } => OrderedBy::Member(member),
-                By::Way(_) => OrderedBy::WayBack,
+                By::Way(..) => OrderedBy::WayBack,
                 By::Service => OrderedBy::Service,
             },
             at: entry.at,
@@ -514,23 +552,54 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Whether this is the word of the member himself: he has brought the device that signed, or he said yes with a passkey
+    /// that this device knows.
+    ///
+    /// Example: Carl has lost his laptop, and an administrator let in a new one for him. With that he orders the lost one to
+    /// delete everything. His finger says that it is Carl.
+    fn is_his_word(&self, member: &MemberId, device: Brought, entry: &RawEntry) -> bool {
+        match device {
+            Brought::ByHimself => true,
+            Brought::ByAnother => self.used_a_passkey(member, entry),
+        }
+    }
+
+    /// Whether this device has read in the log that somebody is an owner or an administrator who stands above the one whom an
+    /// order is about. A device that has read nothing goes by the proof alone.
+    fn is_known_above(
+        &self,
+        id: &MemberId,
+        subject: Option<(MemberId, Role)>,
+        at: (ChainSeq, Stamp),
+    ) -> bool {
+        let Some(own) = self.own else {
+            return true;
+        };
+        as_read(own.team, id, at).is_some_and(|(_, read)| {
+            read.state == MemberState::Active
+                && is_admin_class(read.role)
+                && subject.is_none_or(|(_, stands)| at_most(stands, read.role))
+        })
+    }
+
     /// The people whose signatures count for an order: whoever signed it, and every owner or administrator beside him who
-    /// stands above the one whom it is about.
+    /// stands above the one whom it is about, for long enough.
     fn people(
         &self,
         account: &Account,
         check: &Check<'_>,
-        entry: &RawEntry,
-        by: &By,
+        (entry, what, by): (&RawEntry, Ended, &By),
         (subject, ends): (Option<(MemberId, Role)>, &Ends),
     ) -> BTreeSet<MemberId> {
         let is_person = |id: &MemberId| {
             let person = account.members.get(id);
             person.is_some_and(|person| person.kind == MemberKind::Person)
         };
+        let at = check.at(entry);
         let mut people = BTreeSet::new();
-        if let By::Member { member, .. } = by {
-            people.extend(Some(*member).filter(is_person));
+        if let By::Member { member, device, .. } = by {
+            let is_he = |id: &MemberId| is_person(id) && self.is_his_word(id, *device, entry);
+            people.extend(Some(*member).filter(is_he));
         }
         for (who, set) in &entry.cosigs {
             let CosignedBy::Device { device } = who else {
@@ -539,17 +608,23 @@ impl<'a> Reader<'a> {
             let Some(found) = account.devices.get(device) else {
                 continue;
             };
-            let member = found.member;
+            let (member, brought) = (found.member, found.brought);
             let role = account.members.get(&member);
-            let role =
-                role.and_then(|person| check.role_at(person, &member, (entry.seq, entry.at)));
+            let role = role.and_then(|person| check.role_at(person, &member, at));
             let is_above = role.is_some_and(|role| {
+                let he = By::Member {
+                    member,
+                    role,
+                    device: brought,
+                };
                 is_admin_class(role)
                     && subject.is_none_or(|(id, stands)| id != member && at_most(stands, role))
+                    && is_long_in_the_role(account, check, (entry, what, &he), subject)
             });
-            let was_there = || self.was_there(account, (*device, entry.seq), Some(entry.at), ends);
+            let was_there = || self.was_there(account, (*device, at.0), Some(at.1), ends);
             if is_above
                 && is_person(&member)
+                && self.is_his_word(&member, brought, entry)
                 && check.holds(&found.key, entry, set)
                 && was_there().is_ok()
             {
@@ -603,7 +678,7 @@ impl<'a> Reader<'a> {
         stopped: &Place,
     ) -> Result<(), NoProof> {
         match team.account.signed_by(entry, &mut team.check)? {
-            By::Member { .. } | By::Way(_) => {}
+            By::Member { .. } | By::Way(..) => {}
             By::Service => return Err(NoProof::NoRight { place: entry.seq }),
         }
         if let Some(out) = &mut team.out {
@@ -616,7 +691,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Whoever signed was there before the entry at `place`, as far as this device has read the log itself. `at` is the time
-    /// that he gave himself; an entry of a space has none.
+    /// at which it came; an entry of a space has none, and `place` is then the one after the last that its signer had read.
     pub(crate) fn was_there(
         &self,
         account: &Account,
@@ -664,8 +739,15 @@ impl<'a> Reader<'a> {
             }
             None => {}
         }
-        // The entry came after the one at that place, whatever time it gives itself.
-        let at = at.map_or(then.stamp(), |at| at.max(then.stamp()));
+        // The entry came after the one at that place, whatever time it gives itself. When its signer had read more than this
+        // device, it came after the newest head that this device has seen, too.
+        let has_read_more = before.is_some_and(|before| before > newest);
+        let earliest = if has_read_more {
+            own.signed.max(then.stamp())
+        } else {
+            then.stamp()
+        };
+        let at = at.map_or(earliest, |at| at.max(earliest));
         match then.member_at(&machine.member, at).map(|it| it.state) {
             Some(MemberState::Suspended | MemberState::Removed) => {
                 Err(NoProof::SignerWasOut { place })
@@ -675,6 +757,39 @@ impl<'a> Reader<'a> {
                 Ok(())
             }
         }
+    }
+}
+
+/// Whether the signer has his role for long enough, by the same rules as in the log. Whoever takes out a device of somebody
+/// else has it for seven days. Whoever takes out or locks an administrator has it for seven days, or for longer than that one.
+/// `subject` is whom the order is about, with his role.
+fn is_long_in_the_role(
+    account: &Account,
+    check: &Check<'_>,
+    (entry, what, by): (&RawEntry, Ended, &By),
+    subject: Option<(MemberId, Role)>,
+) -> bool {
+    // As many people as the rules ask for sign that the account is deleted, and then it waits for two weeks.
+    let Some((id, stands)) = subject else {
+        return true;
+    };
+    match what {
+        Ended::Device(_) => {
+            return account.is_long_in_the_role(entry, by, (id, Some(stands)), check);
+        }
+        Ended::Member | Ended::Suspended if is_admin_class(stands) => {}
+        Ended::Member | Ended::Suspended | Ended::Account => return true,
+    }
+    let (place, came) = check.at(entry);
+    match (&check.roles, by) {
+        (RolesBy::Orders(orders), By::Member { member, .. }) if !check.has_read(place) => {
+            let his = account.since_when(orders, &id, (stands, place));
+            let since = account.since_when(orders, member, (stands, place));
+            since.is_some_and(|since| {
+                is_long_enough(since, came) || his.is_some_and(|his| since <= his)
+            })
+        }
+        (RolesBy::Orders(_) | RolesBy::Rows(_), _) => true,
     }
 }
 

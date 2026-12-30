@@ -132,7 +132,7 @@ impl Server {
         let answer = match applied.reply {
             RefreshOutcome::Granted(grant) => {
                 let credential = self.credential(&grant);
-                RefreshAnswerWire::granted(credential, Vec::new(), grant.own)
+                RefreshAnswerWire::granted(credential, None, grant.own)
             }
             RefreshOutcome::Refused(why) => RefreshAnswerWire::refused(why.word(), None, None),
             RefreshOutcome::NotTheNewest { attempt } => RefreshAnswerWire::NotTheNewest { attempt },

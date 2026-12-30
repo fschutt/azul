@@ -20,12 +20,16 @@ use azlin_regbase::{
     SpaceId, UserGroupId,
 };
 use azlin_wire::ids::HeadNumber;
+use azlin_wire::verbs::KeysAt;
 
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState};
 use crate::store::{PageLimit, RegistryRead, PAGE_MAX};
 
 pub mod from_changes;
+pub mod keys;
+
+pub use keys::KeyPeople;
 
 /// The most devices an audience resolves to: a larger audience is `TooLarge`, never truncated (the
 /// watcher registry of a node fans out to watchers, it does not hold an account's whole fleet).
@@ -34,7 +38,8 @@ pub const AUDIENCE_DEVICES_MAX: usize = 4_096;
 closed_enum! {
     /// The kinds of event (planning/architecture.md section 5.13, the events table: `head_changed`,
     /// `log_appended`, `revoked`, `key_epoch`, `policy_changed`, `inbox_item`, `objects_written`,
-    /// `peer_online`, `link_used`, `wipe_requested`). A test parses the table.
+    /// `peer_online`, `link_used`, `key_arrived`, `key_awaited`). A test parses the table. `wipe_requested` is not in it, because no device is
+    /// told of it: a device reads the signed entry that takes it out.
     ///
     /// Caller: `DerivedEvent::kind`; S9b (`revoked`), S9c (`log_appended`, `revoked`,
     /// `wipe_requested`), later the sync units.
@@ -59,6 +64,10 @@ closed_enum! {
         LinkUsed = 8 => "link_used",
         /// A device is asked to wipe itself.
         WipeRequested = 9 => "wipe_requested",
+        /// A sealed key lies there for somebody who had none, or only one that does not open. No key has a new number.
+        KeyArrived = 10 => "key_arrived",
+        /// Somebody says that a sealed key does not open, so another device has to seal it again.
+        KeyAwaited = 11 => "key_awaited",
     }
 }
 
@@ -138,6 +147,20 @@ pub enum EventSubject {
         group: UserGroupId,
         /// The new epoch.
         epoch: Epoch,
+    },
+    /// A sealed key has come (`key_arrived`).
+    KeyArrived {
+        /// Where its reader looks. A device hears no more than that.
+        at: KeysAt,
+        /// Who opens it.
+        to: KeyPeople,
+    },
+    /// Somebody waits for a sealed key (`key_awaited`).
+    KeyAwaited {
+        /// Where whoever has the key asks who misses it. A device hears no more than that.
+        at: KeysAt,
+        /// Who may bring it.
+        from: KeyPeople,
     },
     /// The new policy epoch (`policy_changed`).
     Policy(PolicyEpoch),

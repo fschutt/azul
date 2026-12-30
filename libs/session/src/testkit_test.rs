@@ -217,7 +217,7 @@ pub(crate) fn own() -> Vec<OwnDevice> {
 
 /// The server gives a credential with these claims.
 pub(crate) fn granted(claims: CredentialClaims) -> RefreshAnswerWire {
-    RefreshAnswerWire::granted(credential(claims), Vec::new(), own())
+    RefreshAnswerWire::granted(credential(claims), None, own())
 }
 
 /// A place in the memory. A clone of it is the same place, as two programs of one computer see it.

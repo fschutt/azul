@@ -264,7 +264,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `space_chain_get` | `Read` | and owners and admins of the account |
 | `space_history_set` | `Signed` | - |
 | `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too; a wrap is called damaged only by the one to whom it is sealed |
-| `space_list` | `Own` | only the spaces in which this person or this app has a role now |
+| `space_list` | `Own` | only the spaces in which this person or this app has a role now; the list of those without a manager: `Member`, and only owners and admins of the account |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
 | `link_revoke` | `Own` | then `Manage` for each link by itself, or whoever made it |
@@ -466,7 +466,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway / 6 Time / 7 SetBack) | 9 |
 | Returns | `object_restore` body | 1 outcomes: 1 to 1000 times [(1 There / 2 Erased / 3 NotThere / 4 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 3005 |
-| Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account); 2 proof: (1 Follows / 2 NotHere) | 5 |
+| Revoked | `revoked` refusal | 1 what: (1 Device / 2 Member / 3 Account); 2 proof: (1 Follows / 2 NotHere) | 5 |
 | RightProof | `forbidden` body, `space_key_get` body | 1 team: 0 to 32 times [{1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)}]; 2 space: 0 to 32 times [{1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]}]; 3 team_head: {1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 3 state: 48 bytes; 4 signed: 0 to 253402300799; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}; 4 space_head: (1 Unset / 2 Is: value {1 account: 16 bytes; 2 space: 16 bytes; 3 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 4 log: (1 Never: restores number / 2 At: entry {1 number: number from 1; 2 hash: 48 bytes}, restores number); 5 signed: 0 to 253402300799; 6 signer: 48 bytes; 7 signatures: 1 to 7168 bytes}); 5 certificate: 1 to 12288 bytes | 46274072 |
 | SessionRefresh | `session_refresh` question | none | 1 |
 | SessionRefreshAnswer | `session_refresh` answer | none | 1 |
@@ -485,7 +485,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | SpaceKeyGet | `space_key_get` question | 1 of: (1 Owner / 2 Space: space 16 bytes / 3 Group: group 16 bytes / 4 Note / 5 Missing: of (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names) / 6 Request: space 16 bytes, request 16 bytes); 2 from: 1 to 4294967295; 3 after: (1 Unset / 2 Is: value {1 epoch: 1 to 4294967295; 2 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 3 recipient: 32 bytes}) | 91 |
 | SpaceKeyGetAnswer | `space_key_get` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpaceKeyRotate | `space_key_rotate` question | 1 space: 16 bytes | 19 |
-| SpaceList | `space_list` question | 1 after: (1 Unset / 2 Is: value 16 bytes) | 21 |
+| SpaceList | `space_list` question | 1 which: (1 Mine / 2 WithoutManager: without (1 Unset / 2 Is: value 16 bytes)); 2 after: (1 Unset / 2 Is: value 16 bytes) | 43 |
 | SpaceListAnswer | `space_list` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpacePromote | `space_promote` question | 1 space: 16 bytes | 19 |
 | SpacePromoteAnswer | `space_promote` answer | 1 again: (1 Now / 2 Already); 2 head: (1 Never / 2 Head: number number from 1); 3 time: 0 to 253402300799 | 25 |
@@ -496,6 +496,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | TeamLogGet | `team_log_get` question | 1 from: number; 2 most: 1 to 256; 3 reading: (1 Member / 2 Recovering) | 17 |
 | TeamLogGetAnswer | `team_log_get` answer | 1 head: {1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 3 state: 48 bytes; 4 signed: 0 to 253402300799; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}; 2 rows: 0 to 1000; 3 rest: (1 End / 2 More) | 7384 |
 | TeamRow | `team_log_get` body | 1 seq: number; 2 time: 0 to 253402300799; 3 entry: {1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)} | 749259 |
+| UnmanagedSpaces | `space_list` body | 1 spaces: 0 to 1000 times [{1 space: 16 bytes; 2 state: (1 InUse / 2 Archived: since 0 to 253402300799); 3 others: (1 SomebodyIsIn / 2 Nobody)}] | 33005 |
 | UnsupportedVerb | `unsupported_verb` refusal | none | 1 |
 | Watch | `watch` question | 1 cursor: 0 to 64 times [{1 group: 0 to 65535; 2 epoch: number; 3 index: number}]; 2 first: number | 1614 |
 | WatchAnswer | `watch` answer | 1 alive: 1 to 315360000 | 7 |
@@ -1317,6 +1318,8 @@ original layout). The bullet versions are in architecture.md.
 | `objects_written` | object keys before the commit (others prefetch) |
 | `peer_online` | device, iroh id (LAN sync) |
 | `link_used` | link, downloads |
+| `key_arrived` | account or space |
+| `key_awaited` | account or space |
 
 ### 5.13 table: `watch` levels (level, when, delivery)
 (also in bullets in architecture.md)

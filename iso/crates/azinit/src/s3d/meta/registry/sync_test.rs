@@ -131,6 +131,7 @@ fn every_question_about_these_rows_gets_the_answer_of_the_registry_in_memory() {
                 end: place_of(300),
                 time: at(3),
                 packed: None,
+                gone: None,
             },
         ),
     });
