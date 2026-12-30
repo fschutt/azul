@@ -4,7 +4,10 @@
 //! copy, it never touches it. Then what the worker reports back.
 
 use azul::{dom::ClipboardContent, option::OptionString, prelude::*, str::String as AzString, vec::StyledTextRunVec};
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    update::seen::Hole,
+};
 
 use crate::{
     jobs::{self, Job},
@@ -97,6 +100,11 @@ pub(crate) extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo)
     }
     start_update(&mut m, &mut info, &app, apps);
     Update::RefreshDom
+}
+
+/// Whether AzWorkspace looks for new versions by itself: for every app that is still updated, whoever installed it.
+pub(crate) fn has_one_to_check(m: &Manager) -> bool {
+    m.apps.iter().any(|a| !a.entry.is_retired())
 }
 
 /// Updates `apps` on the worker, or at once for the invented apps of a scene.
@@ -295,18 +303,24 @@ pub(crate) fn updated(m: &mut Manager, key: &str, result: Result<azul_appkit::up
     }
 }
 
-/// An app was rolled back.
+/// An app was rolled back. The version that was left is skipped from now on. That does not hold for one that closes a hole, so with a known hole the
+/// notice says that instead, and the row waits for the next check.
 pub(crate) fn reverted(
     m: &mut Manager,
     key: &str,
     result: Result<(String, azul_appkit::update::Registration), String>,
+    hole: Hole,
 ) {
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok((from, registration)) => {
             println!("AZWORKSPACE_REVERTED {key} {}", registration.version);
+            let sentence = match hole {
+                Hole::Known => "azworkspace-reverted-has-hole",
+                Hole::NoneKnown | Hole::NotKnown => "azworkspace-reverted",
+            };
             m.notice = t_args(
-                "azworkspace-reverted",
+                sentence,
                 &[
                     ("app", Arg::from(name)),
                     ("version", Arg::from(registration.version.as_str())),
@@ -318,7 +332,7 @@ pub(crate) fn reverted(
             if let Some(a) = find(m, key) {
                 a.previous = None;
                 a.registration = registration;
-                a.status = if from.is_empty() {
+                a.status = if from.is_empty() || hole == Hole::Known {
                     Status::Unchecked
                 } else {
                     Status::Skipped(from)
