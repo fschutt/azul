@@ -219,10 +219,12 @@ ghost_link="$(sed -n 's/^LINK_ID=//p' "$base/ghost-keys")"
 test "${#ghost_link}" = 96 || { echo "FAIL: the ghost has no key for links"; exit 1; }
 test "${#ghost_key}" = 3330 || { echo "FAIL: the key of the ghost is not the 3,330 digits of a key of suite 3"; exit 1; }
 sed -i "s/^ssh-port .*/ssh-port 2/; s/^bridge-public .*/bridge-public $ghost_key/; s/^link .*/link $ghost_link/; /^instance /d" "$AZPROXY_HOME/proxies/ghost"
-if "$azproxy" network move ghost main > "$base/move-ghost.log" 2>&1; then echo "FAIL: a server that has not taken the list was moved with the exit status 0"; cat "$base/move-ghost.log"; exit 1; fi
+before="$(cat "$AZPROXY_HOME/networks/main")"
+if "$azproxy" network move ghost main > "$base/move-ghost.log" 2>&1; then echo "FAIL: a server that does not answer was put into a network"; cat "$base/move-ghost.log"; exit 1; fi
 cat "$base/move-ghost.log"
-has 'network main: ghost is in it now, 3 servers' "$base/move-ghost.log"
-has 'Next: azproxy network move ghost main' "$base/move-ghost.log"
+test "$(cat "$AZPROXY_HOME/networks/main")" = "$before" || { echo "FAIL: a refused move changed the network"; cat "$AZPROXY_HOME/networks/main"; exit 1; }
+# a member that went off later: it answered when it was put in
+printf 'azproxy-network 1\nepoch 0\nmember ghost\nmember one\nmember two\n' > "$AZPROXY_HOME/networks/main"
 printf '<h1>c two</h1>' > "$base/c/index.html"
 if "$azproxy" deploy "$base/c" --network main --site c.test --version 2 > "$base/deploy-c2.log" 2>&1; then echo "FAIL: a deploy with an unreachable proxy exited 0"; cat "$base/deploy-c2.log"; exit 1; fi
 cat "$base/deploy-c2.log"
