@@ -44,6 +44,9 @@ pub struct AppShared {
     /// The marks of this app's start (`AZ_STARTUP=1`): shared with every window and worker thread
     /// of the app, off (and free) unless the settings asked.
     startup: Arc<StartupTimeline>,
+    /// The components of the app (`AppConfig::component_libraries`), for a debug server that is started while the app runs.
+    #[cfg(feature = "debug-server")]
+    component_libraries: azul_core::xml::ComponentLibraryVec,
 }
 
 /// The startup timeline an app that was not handed one makes for itself: recording when its
@@ -102,6 +105,8 @@ impl AppShared {
             gpu_provision: None,
             settings,
             startup,
+            #[cfg(feature = "debug-server")]
+            component_libraries: config.component_libraries.clone(),
         }
     }
 
@@ -147,6 +152,13 @@ impl AppShared {
     #[must_use]
     pub fn startup_handle(&self) -> Arc<StartupTimeline> {
         Arc::clone(&self.startup)
+    }
+
+    /// The components the app was started with, the built-in ones and its own, as a map of its own to look up and change.
+    #[cfg(feature = "debug-server")]
+    #[must_use]
+    pub fn component_map(&self) -> azul_core::xml::ComponentMap {
+        azul_core::xml::ComponentMap::from_libraries(&self.component_libraries)
     }
 
     /// The app's mode: `None` follows the desktop.
