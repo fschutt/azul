@@ -5963,7 +5963,7 @@ criteria = "safe-to-deploy"
 [[exemptions.zbus_macros]]
 version = "5.19.1"
 criteria = "safe-to-deploy"
-notes = "The macros of zbus: only version numbers changed. Lands with zbus. Approved by the owner on 2026-12-29."
+notes = "The macros of zbus. Changed besides the version numbers: eight lines in src/iface.rs, which put a doc comment on the generated signal functions. Lands with zbus. Approved by the owner on 2026-12-29."
 
 [[exemptions.zbus_names]]
 version = "4.3.5"
