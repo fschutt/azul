@@ -117,14 +117,8 @@ impl Anna {
     }
 
     fn phone_says<T>(&self, now: Stamp, says: impl FnOnce(&Inside<'_>) -> T) -> T {
-        let log = self.log(now).at(now);
-        says(&Inside {
-            log: &log,
-            me: self.phone(),
-            person: &self.person[0],
-            stored: &std::collections::BTreeSet::new(),
-            now,
-        })
+        let (log, stored) = (self.log(now), std::collections::BTreeSet::new());
+        says(&Inside::of(&log, self.phone(), &self.person[0], &stored, now).unwrap())
     }
 
     fn team_takes(&mut self, change: &TeamChange, time: Stamp) {
