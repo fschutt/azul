@@ -171,6 +171,7 @@ fn a_plan_names_the_new_keys_beside_a_new_disk() {
         "server s3 joins in dc1",
         &server.sign_pubkey,
         &server.link.to_string()[..16],
+        &server.seal.to_string()[..16],
         "10.0.0.3:9001",
     ]);
 }

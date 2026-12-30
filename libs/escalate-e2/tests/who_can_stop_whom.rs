@@ -5,7 +5,7 @@
 //! says stop. `order.rs` says whether he may, and the log has to say the same.
 
 use azlin_escalate_e2::account::{add, remove_all, remove_one, Account, Draft, Sent};
-use azlin_escalate_e2::order::{self, Beside, Counts, Passkey, Row};
+use azlin_escalate_e2::order::{self, Beside, Counts, Passkey, Row, SecondYes};
 use azlin_escalate_e2::people::{Device, OpenWay, Signs};
 use azlin_escalate_e2::world::{new_set, team, AnnaIs, Has, NewSet, People};
 use azlin_escalate_e2::{check, Fault};
@@ -27,14 +27,31 @@ impl Ways {
     }
 }
 
-/// Who says stop for this row. For row 1 it is Carl: he had no part in anything that waits here.
-fn stopper<'a>(people: &'a People, ways: &'a Ways, row: Row) -> Result<&'a dyn Signs, Fault> {
+/// This row signs an order against something that `begun` has begun. For row 1 it is Carl, who had no part in
+/// anything that waits here, and as many admins with him as it takes.
+fn by_row<'a>(
+    people: &'a People,
+    ways: &'a Ways,
+    row: Row,
+    begun: Row,
+    order: Op,
+) -> Result<Draft<'a>, Fault> {
     Ok(match row {
-        Row::Above => &people.other(0)?.device,
-        Row::Paper => &ways.paper,
-        Row::Contacts => &ways.contacts,
+        Row::Above => by_carl(people, begun, order)?,
+        Row::Paper => Draft::new(&ways.paper, order),
+        Row::Contacts => Draft::new(&ways.contacts, order),
         // The laptop signs what waits, so the phone is another device of hers.
-        Row::OwnDevice => people.phone()?,
+        Row::OwnDevice => Draft::new(people.phone()?, order),
+    })
+}
+
+/// Carl signs, and Dora with him where one of them is not enough. The rule asks for two, and three stand above
+/// Anna.
+fn by_carl(people: &People, begun: Row, order: Op) -> Result<Draft<'_>, Fault> {
+    let carl = Draft::new(&people.other(0)?.device, order);
+    Ok(match order::needed_to_stop(begun, 2, 3) {
+        1 => carl,
+        _ => carl.with(&people.other(1)?.device),
     })
 }
 
@@ -90,6 +107,30 @@ fn may_not_stop(why: &Refusal) -> bool {
     )
 }
 
+/// This row says stop to what `begun` has begun, and the log says what `order.rs` says. In the end it is stopped.
+fn somebody_says_stop(
+    account: &mut Account,
+    people: &People,
+    ways: &Ways,
+    row: Row,
+    begun: Row,
+    sent: &Sent,
+) -> Result<(), Fault> {
+    let stop = by_row(people, ways, row, begun, sent.stop())?;
+    if order::stops(row, begun) {
+        account.takes("a stop", stop)?;
+        return Ok(());
+    }
+    let why = account.refuses("a stop by somebody who stands lower", stop)?;
+    check(
+        "the refusal says that he may not stop it",
+        may_not_stop(&why),
+    )?;
+    check("it still waits", account.waits(sent))?;
+    account.takes("a stop from above", by_carl(people, begun, sent.stop())?)?;
+    Ok(())
+}
+
 /// Everybody tries to stop a device that `begun` brings in.
 fn a_device_of(begun: Row, number: u64) -> Result<(), Fault> {
     let (mut account, people) = team(AnnaIs::Colleague, Has::LaptopAndPhone, number)?;
@@ -97,22 +138,7 @@ fn a_device_of(begun: Row, number: u64) -> Result<(), Fault> {
     for row in Row::ALL {
         let (new, sent) = begins_a_device(&mut account, &people, &ways, begun)?;
         check("the new device waits", account.waits(&sent))?;
-        let says_stop = stopper(&people, &ways, row)?;
-        if order::stops(row, begun) {
-            account.takes("a stop", Draft::new(says_stop, sent.stop()))?;
-        } else {
-            let why = account.refuses(
-                "a stop by somebody who stands lower",
-                Draft::new(says_stop, sent.stop()),
-            )?;
-            check(
-                "the refusal says that he may not stop it",
-                may_not_stop(&why),
-            )?;
-            check("it still waits", account.waits(&sent))?;
-            let above = stopper(&people, &ways, Row::Above)?;
-            account.takes("a stop from above", Draft::new(above, sent.stop()))?;
-        }
+        somebody_says_stop(&mut account, &people, &ways, row, begun, &sent)?;
         check("it waits no more", !account.waits(&sent))?;
         account.passes(Span::days(60))?;
         check(
@@ -131,22 +157,7 @@ fn a_set_of(begun: Row, number: u64) -> Result<(), Fault> {
     for row in Row::ALL {
         let (_, sent) = begins_a_set(&mut account, &people, &ways, begun)?;
         check("the new set waits", account.waits(&sent))?;
-        let says_stop = stopper(&people, &ways, row)?;
-        if order::stops(row, begun) {
-            account.takes("a stop", Draft::new(says_stop, sent.stop()))?;
-        } else {
-            let why = account.refuses(
-                "a stop by somebody who stands lower",
-                Draft::new(says_stop, sent.stop()),
-            )?;
-            check(
-                "the refusal says that he may not stop it",
-                may_not_stop(&why),
-            )?;
-            check("it still waits", account.waits(&sent))?;
-            let above = stopper(&people, &ways, Row::Above)?;
-            account.takes("a stop from above", Draft::new(above, sent.stop()))?;
-        }
+        somebody_says_stop(&mut account, &people, &ways, row, begun, &sent)?;
         check("it waits no more", !account.waits(&sent))?;
         account.passes(Span::days(60))?;
         check(
@@ -300,15 +311,15 @@ fn who_may_not_stop_a_device_cannot_throw_it_out_either() -> Result<(), Fault> {
 fn who_may_stop_a_device_may_throw_it_out() -> Result<(), Fault> {
     let (mut account, people) = team(AnnaIs::Colleague, Has::LaptopAndPhone, 1013)?;
     let ways = Ways::of(&people)?;
-    let carl = &people.other(0)?.device;
-    let throws_out: [(Row, &str, &dyn Signs); 3] = [
-        (Row::Contacts, "the paper", &ways.paper),
-        (Row::Contacts, "Carl", carl),
-        (Row::Paper, "Carl", carl),
+    let throws_out = [
+        (Row::Contacts, "the paper", Row::Paper),
+        (Row::Contacts, "Carl and Dora", Row::Above),
+        (Row::Paper, "Carl and Dora", Row::Above),
     ];
-    for (begun, what, who) in throws_out {
+    for (begun, what, row) in throws_out {
         let (new, sent) = begins_a_device(&mut account, &people, &ways, begun)?;
-        account.takes(what, Draft::new(who, remove_one(new.id)))?;
+        let out = by_row(&people, &ways, row, begun, remove_one(new.id))?;
+        account.takes(what, out)?;
         check(what, !account.waits(&sent) && account.is_out(&new))?;
         account.passes(Span::days(60))?;
         check(what, !account.works(&new)?)?;
@@ -396,6 +407,40 @@ fn what_a_device_alone_had_begun_ends_with_it() -> Result<(), Fault> {
     account.a_sleeper_reads_the_same()
 }
 
+/// The rule asks for two admins to let somebody in, and it asks for two to keep somebody out. *Example:* Dora does
+/// not like Anna. Alone she ends neither Anna's paper nor her contacts, with a `stop` or by throwing the new laptop
+/// out. Only what waits because nobody was behind the signature she ends alone, and that is for Anna's good.
+#[test]
+fn one_admin_of_two_keeps_nobody_out() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::Colleague, Has::LaptopAndPhone, 1018)?;
+    let ways = Ways::of(&people)?;
+    let dora = people.other(1)?;
+    let too_few = |why: &Refusal| matches!(why, Refusal::QuorumShort { have: 1, need: 2 });
+    assert_eq!(order::needed_to_stop(Row::Paper, 2, 3), 2);
+    assert_eq!(order::needed_to_stop(Row::Above, 2, 3), 1);
+    for begun in [Row::Paper, Row::Contacts] {
+        let (new, sent) = begins_a_device(&mut account, &people, &ways, begun)?;
+        for order in [sent.stop(), remove_one(new.id)] {
+            let draft = Draft::new(&dora.device, order).seen_by(&dora.passkey);
+            let why = account.refuses("Dora alone", draft)?;
+            check("one is too few", too_few(&why))?;
+        }
+        account.passes(order::CONTACTS)?;
+        check("Anna is in", account.works(&new)?)?;
+    }
+    for begun in [Row::Paper, Row::Contacts, Row::OwnDevice] {
+        let (_, sent) = begins_a_set(&mut account, &people, &ways, begun)?;
+        let draft = Draft::new(&dora.device, sent.stop()).seen_by(&dora.passkey);
+        let why = account.refuses("Dora alone", draft)?;
+        check("one is too few for a set", too_few(&why))?;
+        account.takes("Carl and Dora", by_carl(&people, begun, sent.stop())?)?;
+    }
+    let (_, sent) = begins_a_device(&mut account, &people, &ways, Row::Above)?;
+    let stop = Draft::new(&dora.device, sent.stop());
+    account.takes("Dora alone, and nobody was behind it", stop)?;
+    account.a_sleeper_reads_the_same()
+}
+
 /// What the paper signed along is the word of the paper, and it goes on without the laptop. *Example:* Anna is
 /// about to replace her paper, and the thief of her phone throws the laptop out.
 #[test]
@@ -444,6 +489,76 @@ fn a_rule_of_two_does_not_lock_anybody_out_when_one_is_left() -> Result<(), Faul
     )
 }
 
+/// Somebody says yes to a device that waits already. Whoever could let it in at once does; else the second yes
+/// must not make the order weaker than the first one was.
+#[test]
+fn a_second_yes_never_makes_a_waiting_device_easier_to_stop() -> Result<(), Fault> {
+    let seconds = [
+        (Row::Above, Passkey::With),
+        (Row::Above, Passkey::Without),
+        (Row::Paper, Passkey::Without),
+        (Row::Contacts, Passkey::Without),
+        (Row::OwnDevice, Passkey::With),
+    ];
+    for (number, begun) in [
+        (1021, Row::Above),
+        (1022, Row::Paper),
+        (1023, Row::Contacts),
+    ] {
+        let (mut account, people) = team(AnnaIs::Colleague, Has::LaptopAndPhone, number)?;
+        let ways = Ways::of(&people)?;
+        for (by, passkey) in seconds {
+            let (new, first) = begins_a_device(&mut account, &people, &ways, begun)?;
+            account.passes(Span::secs(1))?;
+            let (dora, emil) = (people.other(1)?, people.other(2)?);
+            let yes = match (by, passkey) {
+                (Row::Above, Passkey::With) => Draft::new(&dora.device, add(&new))
+                    .seen_by(&dora.passkey)
+                    .with(&emil.device)
+                    .seen_by(&emil.passkey),
+                (Row::Above, Passkey::Without) => {
+                    Draft::new(&dora.device, add(&new)).with(&emil.device)
+                }
+                (Row::Paper, _) => Draft::new(&ways.paper, add(&new)),
+                (Row::Contacts, _) => Draft::new(&ways.contacts, add(&new)),
+                (Row::OwnDevice, _) => {
+                    Draft::new(&people.anna.device, add(&new)).seen_by(&people.anna.passkey)
+                }
+            };
+            let what = format!("{by:?}, {passkey:?} a passkey, after {begun:?}");
+            match order::second_yes(begun, by, passkey) {
+                SecondYes::AtOnce => {
+                    account.takes(&what, yes)?;
+                    check("the first order waits no more", !account.waits(&first))?;
+                    check("the device is in", account.works(&new)?)?;
+                    let out = Draft::new(people.phone()?, remove_one(new.id));
+                    account.takes("Anna takes it out again", out)?;
+                }
+                SecondYes::Sooner(wait) => {
+                    let second = account.takes(&what, yes)?;
+                    check("the first order waits no more", !account.waits(&first))?;
+                    account.waits_until(&second, OpName::DeviceAdd, wait)?;
+                    // It has the rank of the second one: what could stop the first does not stop it now.
+                    let stop = Draft::new(&ways.contacts, second.stop());
+                    let why = account.refuses("the contacts say stop", stop)?;
+                    check("they stand lower", may_not_stop(&why))?;
+                    let stop = by_carl(&people, by, second.stop())?;
+                    account.takes("a stop from above", stop)?;
+                }
+                SecondYes::Refused => {
+                    let why = account.refuses(&what, yes)?;
+                    check(&what, why == Refusal::AnotherOneWaits)?;
+                    check("the first order still waits", account.waits(&first))?;
+                    let stop = by_carl(&people, begun, first.stop())?;
+                    account.takes("a stop from above", stop)?;
+                }
+            }
+        }
+        account.a_sleeper_reads_the_same()?;
+    }
+    Ok(())
+}
+
 /// The waits of the order for a set, asked of the log. The pairs in `ways_back.rs` play the whole stories; here
 /// stand the four beside each other.
 #[test]
@@ -460,8 +575,8 @@ fn how_long_a_new_set_waits_is_decided_by_who_signs_beside_the_laptop() -> Resul
         };
         let (_, sent) = begins_a_set(&mut account, &people, &ways, row)?;
         account.waits_until(&sent, OpName::RecoverySet, wait)?;
-        let carl = &people.other(0)?.device;
-        account.takes("Carl says stop", Draft::new(carl, sent.stop()))?;
+        let stop = by_carl(&people, row, sent.stop())?;
+        account.takes("a stop from above", stop)?;
     }
     Ok(())
 }

@@ -1,0 +1,15 @@
+# row: any-version
+# why: a pack that was deleted for good is refused until the regular work has cleared its row away, so the device that still has it cannot save it
+# killers: azinit:s3d::meta::db::moves::tests::a_pack_that_was_given_up_can_be_sent_again
+# replay: iso/scripts/mutants.sh --patch iso/mutants/GIVEN-UP-STANDS-IN-THE-WAY.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/db.rs
++++ b/iso/crates/azinit/src/s3d/meta/db.rs
+@@ -2672,7 +2672,7 @@
+     Ok(tx
+         .query_row(
+             "select 1 from objects where bucket=?1 and key=?2 \
+-             and (deleted_at is null or deleted_at > ?3) limit 1",
++             and (deleted_at is null or deleted_at >= ?3) limit 1",
+             params![bucket, key, moves::GIVEN_UP],
+             |r| r.get::<_, i64>(0),
+         )

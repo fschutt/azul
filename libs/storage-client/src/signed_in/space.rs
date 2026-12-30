@@ -1,6 +1,8 @@
 //! The member list of a space, as this device has read and checked it.
 
-use azlin_chain::ChainRefusal;
+use std::sync::Arc;
+
+use azlin_chain::{ChainRefusal, Restores};
 use azlin_known::{Read, Why};
 use azlin_regbase::{
     document_verifier, CosignedBy, EntryRead, Kept, PasskeyProof, Place, ReadList,
@@ -187,15 +189,19 @@ fn read(sent: &SentEntry) -> Option<SpaceEntry> {
 pub struct Who {
     team: TeamState,
     list: MemberList,
+    restores: Arc<Restores>,
     now: Stamp,
 }
 
 impl Who {
+    /// `restores` are the announced restores that this device has read. When an entry was made after one that is missing
+    /// here, nobody can say which places of the lists it means, and its writer is not known.
     #[must_use]
-    pub fn new(team: &TeamLog, list: &MemberList, now: Stamp) -> Who {
+    pub fn new(team: &TeamLog, list: &MemberList, restores: Arc<Restores>, now: Stamp) -> Who {
         Who {
             team: team.at(now),
             list: list.clone(),
+            restores,
             now,
         }
     }
@@ -219,7 +225,12 @@ impl Who {
     /// Asks both lists about one thing.
     pub fn ask<T>(&self, question: impl FnOnce(&Writers<'_>) -> T) -> T {
         let teams = [&self.team];
-        question(&Writers::new(&self.list.state, &teams, self.now))
+        question(&Writers::new(
+            &self.list.state,
+            &teams,
+            &self.restores,
+            self.now,
+        ))
     }
 }
 

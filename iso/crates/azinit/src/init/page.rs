@@ -69,6 +69,8 @@ pub enum FromIso {
     /// There is a node on a disk, and the ISO does not start it: it is older than it may be, or there are
     /// several.
     DiskNotStarted,
+    /// The ISO has settings, and the server cannot take the orders of AzCtl with them.
+    TakesNoOrders,
 }
 
 /// A warning of init, and how long ago it was.
@@ -208,7 +210,9 @@ impl Facts {
         }
         match self.step {
             Step::Starting
-            | Step::FromIso(FromIso::NoSettings | FromIso::DiskNotStarted)
+            | Step::FromIso(
+                FromIso::NoSettings | FromIso::DiskNotStarted | FromIso::TakesNoOrders,
+            )
             | Step::Stopping => "no address".to_string(),
             Step::WaitingForSettings
             | Step::FromIso(FromIso::WaitsForAzCtl)
@@ -235,6 +239,9 @@ impl Facts {
             Step::FromIso(FromIso::WaitsForAzCtl) => "started from the ISO, ready to be set up",
             Step::FromIso(FromIso::NoSettings) => "started from an ISO without settings",
             Step::FromIso(FromIso::DiskNotStarted) => "started from the ISO, not from its disk",
+            Step::FromIso(FromIso::TakesNoOrders) => {
+                "started from the ISO, and AzCtl cannot reach it"
+            }
             Step::Stopping => "stopping",
         }
     }
@@ -249,7 +256,10 @@ impl Facts {
             Step::Network if self.addresses.is_empty() => {
                 Some("an address in this network".to_string())
             }
-            Step::DisksAndClock | Step::FromIso(FromIso::DiskNotStarted) => self.waits_for.clone(),
+            Step::DisksAndClock
+            | Step::FromIso(FromIso::DiskNotStarted | FromIso::TakesNoOrders) => {
+                self.waits_for.clone()
+            }
             Step::StorageStarting | Step::NotAnswering => {
                 Some("the storage service's answer".to_string())
             }
@@ -307,6 +317,10 @@ impl Facts {
                 "Make the ISO for this server in AzCtl on your computer, and start the server from that one."
                     .to_string()
             }
+            (Step::FromIso(FromIso::TakesNoOrders), _) => {
+                "Make a new ISO for this server in AzCtl on your computer, and start the server from that one."
+                    .to_string()
+            }
             (Step::FromIso(FromIso::DiskNotStarted), _) => {
                 "Take the ISO out of the drive, then restart this server.".to_string()
             }
@@ -332,7 +346,12 @@ impl Facts {
         let now = format!("{}, for {}", self.now(), duration(self.step_for));
         rows.extend(entry("Now:", &now, Look::Plain, width, 1));
         if let Some(needs) = self.needs() {
-            rows.extend(entry("Needs:", &needs, Look::Plain, width, 2));
+            let label = match self.step {
+                // here it is the reason why it does not go on
+                Step::FromIso(FromIso::DiskNotStarted | FromIso::TakesNoOrders) => "Reason:",
+                _ => "Needs:",
+            };
+            rows.extend(entry(label, &needs, Look::Plain, width, 2));
         }
         rows.extend(entry("To do:", &self.to_do(), Look::Plain, width, 3));
         if let Some(fault) = &self.fault {

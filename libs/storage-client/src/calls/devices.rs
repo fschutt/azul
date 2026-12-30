@@ -6,9 +6,7 @@ use azlin_wire::{
     claimed::Claimed,
     limits::DOCUMENT_MOST,
     refuse::{Forbidden, Refusal, WhyForbidden},
-    verbs::{
-        DeviceEnrollBegin, Enrolled, Enrollment, MemberAssert, PushRegister, SessionRefresh,
-    },
+    verbs::{DeviceEnrollBegin, Enrolled, Enrollment, MemberAssert, PushRegister, SessionRefresh},
 };
 use bytes::Bytes;
 use std::sync::Arc;

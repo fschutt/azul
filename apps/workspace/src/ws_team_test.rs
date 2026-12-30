@@ -15,6 +15,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce as press_one, Act},
     ws_e2e::press,
+    ws_groups::{GroupSheet, PeopleAct},
     ws_login::LoginAct,
 };
 
@@ -175,6 +176,71 @@ fn a_second_person_comes_in_and_both_see_what_the_other_changes() {
     look(&mut ben);
     look(&mut anna);
     assert_eq!((anna.workspace.servers.len(), ben.workspace.servers.len()), (3, 3));
+}
+
+/// The workspace was shared as Anna, and belongs to Ben. He becomes an owner and gets his invitation; the wrong entry can be taken out two days later. The
+/// list judges that by the time of its lines: a window whose clock is wrong takes nobody out.
+#[test]
+fn a_workspace_that_was_shared_under_the_wrong_name_gets_the_right_owner() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    let (wrong, right) = (id(&anna, "anna"), id(&anna, "ben"));
+    let people = |ws: &mut Ws, act: PeopleAct| press(ws, Act::People(act));
+    let key = |words: Option<Words>| words.map(|words| words.key);
+    people(&mut anna, PeopleAct::Sheet(GroupSheet::HandOver));
+    people(&mut anna, PeopleAct::HandOver);
+    assert_eq!((key(anna.notice.clone()).as_deref(), anna.workspace.person(&right).map(|ben| ben.role)), (Some("azworkspace-groups-pick-person"), Some(Role::Member)));
+    people(&mut anna, PeopleAct::PickPerson(right.clone()));
+    people(&mut anna, PeopleAct::HandOver);
+    assert_eq!((anna.team.problem.clone(), anna.flows.shown()), (None, Some(Flow::Invite)), "the invitation comes next");
+    let mut ben = comes_with(&at_ben, &message(&anna));
+    look(&mut anna);
+    look(&mut anna);
+    let one = anna.team.arrivals[0].clone();
+    act(&mut anna, TeamAct::LetIn { person: one.person, member: one.member });
+    look(&mut ben);
+    look(&mut ben);
+    assert_eq!((ben.actor(), ben.actor_role()), (right, Some(Role::Owner)));
+    // not at once, also when the window believes that the time is over
+    assert_eq!(key(crate::ws_groups::owner_waits(&ben, &wrong)).as_deref(), Some("azworkspace-owner-goes-in"));
+    people(&mut ben, PeopleAct::Offboard(wrong.clone()));
+    assert!(ben.workspace.person(&wrong).is_some() && key(ben.notice.clone()).as_deref() == Some("azworkspace-owner-goes-in"));
+    ben.access_ui.now = Some(azul_appkit::update::unix_now() + azworkspace_core::leaving::OWNER_WAIT_SECS + 60);
+    assert_eq!(crate::ws_groups::owner_waits(&ben, &wrong), None);
+    ben.workspace.remove_person(&wrong).unwrap();
+    look(&mut ben);
+    assert!(ben.workspace.person(&wrong).is_some() && is_told(&ben, "azworkspace-team-undone"), "{:?}", ben.team.told);
+    look(&mut anna);
+    assert_eq!(anna.actor_role(), Some(Role::Owner), "her computer is still in the space");
+    // she can say no
+    people(&mut anna, PeopleAct::LetStay(wrong.clone()));
+    look(&mut anna);
+    look(&mut ben);
+    assert_eq!(ben.workspace.person(&wrong).and_then(|anna| anna.leaves_at), None);
+}
+
+/// Of two owners one wants the other one out: he is told, and nothing happens on this day.
+#[test]
+fn an_owner_whom_another_one_wants_out_is_told() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    let mut ben = ben(&at_ben, &folder, &mut anna);
+    let him = id(&anna, "ben");
+    anna.workspace.set_role(&him, Role::Owner).unwrap();
+    look(&mut anna);
+    look(&mut ben);
+    press(&mut anna, Act::People(PeopleAct::Offboard(him.clone())));
+    assert_eq!(anna.notice.clone().map(|words| words.key).as_deref(), Some("azworkspace-owner-waits"));
+    press(&mut anna, Act::People(PeopleAct::AskToLeave(him.clone())));
+    look(&mut anna);
+    assert!(!is_told(&ben, "azworkspace-owner-asked-you"));
+    look(&mut ben);
+    assert!(is_told(&ben, "azworkspace-owner-asked-you"), "{:?}", ben.team.told);
+    assert_eq!(ben.actor_role(), Some(Role::Owner));
+    press(&mut ben, Act::People(PeopleAct::LetStay(him.clone())));
+    look(&mut ben);
+    look(&mut anna);
+    assert_eq!(anna.workspace.leaving(&him, &anna.actor(), azul_appkit::update::unix_now()), azworkspace_core::leaving::Leaving::NotAsked);
 }
 
 /// He writes himself another role, into the file of his computer and past his program into the folder.
