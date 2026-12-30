@@ -771,7 +771,7 @@ of several databases the one with that name is taken.",
     CommandSpec {
         name: "restore dir",
         summary: "make a folder again from a folder backup",
-        usage: "restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--secret-file FILE]",
+        usage: "restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--with-hooks] [--secret-file FILE]",
         details: "Makes the folder of a backup of azdrive backup dir. With the name of a set it takes the \
 newest backup, and with --at the newest one made at or before that time. --to says where the folder goes. When it is missing, the command \
 says where the folder was and stops: everyone who holds the public key can make a backup, so that path is yours to confirm.\n\n\
@@ -782,8 +782,12 @@ A target that is there is refused with exit 73. With --force the old folder is r
 <name>.before-<time> and stays beside the new one until you remove it.\n\n\
 Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: \
 what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the \
-files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which \
-belongs on the owner's computer.",
+files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid.\n\n\
+The hooks and settings of a git repository can start programs, and so can a rebase or a cherry-pick that is under way. They come back beside the \
+repository, as hooks.restored, config.restored, rebase-merge.restored and sequencer.restored, and the command names them. The repository works with a config \
+that says only how its data is kept. Look at them (the commands of a rebase are in its git-rebase-todo) and give them their old names, or put them in place \
+right away with --with-hooks.\n\n\
+Restoring needs the secret key, which belongs on the owner's computer.",
         flags: &[
             FlagSpec {
                 long: "at",
@@ -808,6 +812,12 @@ belongs on the owner's computer.",
                 short: None,
                 value: None,
                 help: "keep the set-user-id and set-group-id bits of programs, for a backup you trust",
+            },
+            FlagSpec {
+                long: "with-hooks",
+                short: None,
+                value: None,
+                help: "put the hooks, the settings and the rebases under way of git repositories in place, for a backup you trust",
             },
             FlagSpec {
                 long: "secret-file",

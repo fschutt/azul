@@ -32,11 +32,11 @@ use azul_appkit::{
 };
 
 use crate::{
-    actions::{page_source, Action},
+    actions::{page_folder, page_source},
     jobs::Job,
     offers,
     other_app::{azlin_dir, OtherApp},
-    page_deploy::PageJob,
+    page_deploy::{PageJob, PageOf},
     spawn, ui_git, DriveState,
 };
 
@@ -324,16 +324,6 @@ pub(crate) enum Offer {
     Package,
 }
 
-impl Offer {
-    pub(crate) fn actions(self) -> Vec<Action> {
-        match self {
-            Offer::Deploy => vec![Action::DeployToAzPages],
-            Offer::DeployOrPackage => vec![Action::DeployToAzPages, Action::PackageAsPage],
-            Offer::Package => vec![Action::PackageAsPage],
-        }
-    }
-}
-
 /// What stands in the menus for the folder.
 pub(crate) fn offer(s: &DriveState) -> Offer {
     match of(s).look() {
@@ -347,7 +337,7 @@ pub(crate) fn offer(s: &DriveState) -> Offer {
 /// Whether `/deploy` without a server's name goes to AzWorkspace. A folder that nobody could look at yet goes there too: AzWorkspace looks itself.
 pub(crate) fn is_for_azworkspace(s: &DriveState) -> bool {
     match of(s).look() {
-        Some(Look::Site(_) | Look::Unnamed) | None => STARTS_PROGRAMS && to_start(s).is_ok(),
+        Some(Look::Site(_) | Look::Unnamed) | None => STARTS_PROGRAMS && why_not(s, &PageOf::Shown).is_none(),
         Some(Look::NoWebsite | Look::Unreadable) => false,
     }
 }
@@ -388,15 +378,13 @@ impl NoDeploy {
     }
 }
 
-/// The folder and the program that takes it.
-fn to_start(s: &DriveState) -> Result<(PathBuf, PathBuf), NoDeploy> {
-    let (folder, _) = page_source(s).map_err(NoDeploy::Folder)?;
-    program().map(|program| (folder, program)).ok_or(NoDeploy::NoAzWorkspace)
-}
-
-/// Why the folder cannot be deployed now.
-pub(crate) fn why_not(s: &DriveState) -> Option<NoDeploy> {
-    to_start(s).err()
+/// Why the folder cannot be deployed now. The item of a menu is looked at when the command runs ([`deploy`]).
+pub(crate) fn why_not(s: &DriveState, of: &PageOf) -> Option<NoDeploy> {
+    let no_folder = match of {
+        PageOf::Shown => page_source(s).err().map(NoDeploy::Folder),
+        PageOf::Item { .. } => None,
+    };
+    no_folder.or_else(|| program().is_none().then_some(NoDeploy::NoAzWorkspace))
 }
 
 /// AzWorkspace that was started with a folder. A worker waits for its end.
@@ -469,10 +457,10 @@ impl Task {
 }
 
 /// "Deploy to AzPages": AzWorkspace opens its form with the folder.
-pub(crate) fn deploy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    match to_start(s) {
-        Ok((folder, program)) => start(info, app, s, Task::Deploy, folder, program),
-        Err(why) => s.error(Text::key(why.key())),
+pub(crate) fn deploy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, of: &PageOf) {
+    match page_folder(s, of) {
+        Ok((folder, _)) => hand_over(info, app, s, Task::Deploy, folder),
+        Err(why) => s.warn(Text::key(why)),
     }
 }
 

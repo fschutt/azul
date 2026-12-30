@@ -8,11 +8,29 @@
 //!
 //! Times are `i64` Unix seconds. A count is `u64`.
 
+use std::fmt;
+
 use azul_core::json::OptionI64;
 use azul_css::{
     corety::{OptionString, OptionU64},
     AzString, StringVec, U8Vec,
 };
+
+/// What `{:?}` prints for a field with a secret. An app that prints a value to find a fault must not put a key into its log.
+struct Secret;
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<secret>")
+    }
+}
+
+impl Secret {
+    /// `None`, or that there is one.
+    fn of(text: &OptionString) -> Option<Secret> {
+        text.as_ref().map(|_| Secret)
+    }
+}
 
 // ---- enums without data ----------------------------------------------------------------------
 
@@ -398,7 +416,7 @@ impl StoragePutOptions {
 
 /// The settings of an S3-compatible bucket: AWS S3, Cloudflare R2, `MinIO`.
 #[repr(C)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StorageS3Config {
     /// The endpoint URL, `https://s3.eu-central-1.amazonaws.com`. `http://` is for a server on this computer.
     pub endpoint: AzString,
@@ -414,6 +432,21 @@ pub struct StorageS3Config {
     pub secret_access_key: AzString,
     /// The session token of temporary credentials.
     pub session_token: OptionString,
+}
+
+impl fmt::Debug for StorageS3Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let StorageS3Config { endpoint, region, bucket, path_style, access_key_id, secret_access_key: _, session_token } = self;
+        f.debug_struct("StorageS3Config")
+            .field("endpoint", endpoint)
+            .field("region", region)
+            .field("bucket", bucket)
+            .field("path_style", path_style)
+            .field("access_key_id", access_key_id)
+            .field("secret_access_key", &Secret)
+            .field("session_token", &Secret::of(session_token))
+            .finish()
+    }
 }
 
 impl StorageS3Config {
@@ -559,7 +592,7 @@ impl_option!(StorageFileVersion, OptionStorageFileVersion, copy = false, [Debug,
 
 /// A link to a file or a folder.
 #[repr(C)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StorageLink {
     /// The id to give to `revoke_link`.
     pub id: AzString,
@@ -577,6 +610,29 @@ pub struct StorageLink {
     pub waiting: StringVec,
 }
 
+impl fmt::Debug for StorageLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let StorageLink {
+            id,
+            url: _,
+            access,
+            expires,
+            created_by,
+            downloads,
+            waiting,
+        } = self;
+        f.debug_struct("StorageLink")
+            .field("id", id)
+            .field("url", &Secret)
+            .field("access", access)
+            .field("expires", expires)
+            .field("created_by", created_by)
+            .field("downloads", downloads)
+            .field("waiting", waiting)
+            .finish()
+    }
+}
+
 impl_vec!(StorageLink, StorageLinkVec, StorageLinkVecDestructor, StorageLinkVecDestructorType, StorageLinkVecSlice, OptionStorageLink);
 impl_vec_debug!(StorageLink, StorageLinkVec);
 impl_vec_clone!(StorageLink, StorageLinkVec, StorageLinkVecDestructor);
@@ -585,7 +641,7 @@ impl_option!(StorageLink, OptionStorageLink, copy = false, [Debug, Clone, Partia
 
 /// The options of a new link. The default is a link for anyone, without an end.
 #[repr(C)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StorageLinkOptions {
     /// What a visitor may do.
     pub access: StorageLinkAccess,
@@ -625,6 +681,53 @@ pub struct StorageLinkOptions {
     pub title: OptionString,
     /// A message for the visitor. The service never sees it.
     pub message: OptionString,
+}
+
+impl fmt::Debug for StorageLinkOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let StorageLinkOptions {
+            access,
+            audience,
+            people,
+            password,
+            not_before,
+            expires,
+            expires_after_open_seconds,
+            idle_seconds,
+            one_time,
+            max_downloads,
+            max_bytes,
+            max_devices,
+            preview_only,
+            allow_reshare,
+            watermark,
+            notify,
+            open_log,
+            title,
+            message,
+        } = self;
+        f.debug_struct("StorageLinkOptions")
+            .field("access", access)
+            .field("audience", audience)
+            .field("people", people)
+            .field("password", &Secret::of(password))
+            .field("not_before", not_before)
+            .field("expires", expires)
+            .field("expires_after_open_seconds", expires_after_open_seconds)
+            .field("idle_seconds", idle_seconds)
+            .field("one_time", one_time)
+            .field("max_downloads", max_downloads)
+            .field("max_bytes", max_bytes)
+            .field("max_devices", max_devices)
+            .field("preview_only", preview_only)
+            .field("allow_reshare", allow_reshare)
+            .field("watermark", watermark)
+            .field("notify", notify)
+            .field("open_log", open_log)
+            .field("title", &Secret::of(title))
+            .field("message", &Secret::of(message))
+            .finish()
+    }
 }
 
 impl Default for StorageLinkOptions {

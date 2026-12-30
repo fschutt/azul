@@ -54,63 +54,95 @@ pub fn read_open_capped(file: &fs::File, path: &Path, max: u64) -> Result<Vec<u8
     Ok(bytes)
 }
 
+/// The number of the user that this program runs as.
 #[cfg(unix)]
-fn mode_of(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
+pub(super) fn me() -> u32 {
+    azul_storage::scratch::user_number()
 }
 
+/// Windows has no such number, and no check here asks for it there.
 #[cfg(not(unix))]
-fn mode_of(_path: &Path) -> Option<u32> {
-    None
+pub(super) fn me() -> u32 {
+    0
 }
 
-/// A file that holds a secret must not be readable by group or others.
+/// Which other users can get at a file, beside its owner.
+#[derive(Clone, Copy)]
+pub(crate) enum Others {
+    Read = 0o077,
+    Write = 0o022,
+}
+
+/// Refuses a file that `others` can get at, and one that belongs to somebody else than `me`: its owner can change it, and its mode, at any time.
+/// A file that is not there is not refused here: who reads it next says so.
+#[cfg(unix)]
+pub(crate) fn check_file(path: &Path, me: u32, others: Others, refused: impl Fn(u32) -> String) -> Result<(), Failure> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
+    };
+    check_owner(path, meta.uid(), me)?;
+    let mode = meta.mode() & 0o777;
+    if mode & others as u32 != 0 {
+        return Err(Failure::config("file-too-open", refused(mode)));
+    }
+    Ok(())
+}
+
+/// Windows has no such mode. What is made there gets an access list ([`open_new`]).
+#[cfg(not(unix))]
+fn check_file(_path: &Path, _me: u32, _others: Others, _refused: impl Fn(u32) -> String) -> Result<(), Failure> {
+    Ok(())
+}
+
+/// Refuses what belongs to neither this user (`me`) nor root. Root itself takes what the person at the command line names; the jobs that root runs
+/// by itself have a stricter check, of every folder above too (`only_root`).
+#[cfg(unix)]
+pub(crate) fn check_owner(path: &Path, owner: u32, me: u32) -> Result<(), Failure> {
+    if me == 0 || owner == 0 || owner == me {
+        return Ok(());
+    }
+    Err(Failure::config(
+        "other-owner",
+        format!("{} belongs to another user (number {owner}), who can change it at any time. Take a place of your own, or change its owner with chown", path.display()),
+    ))
+}
+
+/// A file that holds a secret must be of this user or of root, and not readable by group or others.
 ///
 /// # Errors
 ///
-/// A failure (78, `file-too-open`) that says what to run.
+/// A failure (78, `file-too-open` or `other-owner`) that says what to run, and (74) for a file whose mode cannot be read.
 pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
-    match mode_of(path) {
-        Some(mode) if mode & 0o077 != 0 => Err(Failure::config(
-            "file-too-open",
-            format!(
-                "{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600",
-                path.display()
-            ),
-        )),
-        _ => Ok(()),
-    }
+    check_file(path, me(), Others::Read, |mode| format!("{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600", path.display()))
 }
 
-/// A file that holds no secret must not be writable by group or others.
+/// A file that holds no secret must be of this user or of root, and not writable by group or others.
 ///
 /// # Errors
 ///
-/// A failure (78, `file-too-open`).
+/// As [`check_private`].
 pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
-    match mode_of(path) {
-        Some(mode) if mode & 0o022 != 0 => Err(Failure::config(
-            "file-too-open",
-            format!(
-                "{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w",
-                path.display()
-            ),
-        )),
-        _ => Ok(()),
-    }
+    check_file(path, me(), Others::Write, |mode| format!("{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w", path.display()))
 }
 
 /// Makes the folder (and its parents) with mode 0700 where it is new. A folder that is there is checked and not changed: it must not
 /// be open for writing to every user (a folder with the sticky bit, such as `/tmp`, may be: others cannot rename or delete what is
-/// not theirs in it).
+/// not theirs in it), and it must be of this user or of root.
 ///
 /// # Errors
 ///
-/// A failure (74), and a failure (78, `dir-too-open`) for a folder that every user can write to.
+/// A failure (74), and a failure (78, `dir-too-open` or `other-owner`) for a folder that somebody else can change.
 pub fn make_private_dir(dir: &Path) -> Result<(), Failure> {
+    make_private_dir_of(dir, me())
+}
+
+/// [`make_private_dir`] for the user `me`.
+pub(crate) fn make_private_dir_of(dir: &Path, me: u32) -> Result<(), Failure> {
     if dir.is_dir() {
-        return check_not_open_to_all(dir);
+        return check_folder(dir, me, 0o700);
     }
     create_dir_with_mode(dir, 0o700)
 }
@@ -142,12 +174,16 @@ fn create_dir_with_mode(dir: &Path, mode: u32) -> Result<(), Failure> {
     set_mode(dir, mode)
 }
 
-/// A folder that holds secrets must not be one that every user can write to (without the sticky bit).
+/// A folder for a file of this mode must not be one that every user can write to (without the sticky bit). One for a secret must also be of this user or
+/// of root. The folder with the numbers for the node exporter may be of the exporter's user.
 #[cfg(unix)]
-fn check_not_open_to_all(dir: &Path) -> Result<(), Failure> {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = fs::metadata(dir) else { return Ok(()) };
-    let mode = meta.permissions().mode();
+fn check_folder(dir: &Path, me: u32, for_mode: u32) -> Result<(), Failure> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
+    if is_private(for_mode) {
+        check_owner(dir, meta.uid(), me)?;
+    }
+    let mode = meta.mode();
     if mode & 0o002 != 0 && mode & 0o1000 == 0 {
         return Err(Failure::config(
             "dir-too-open",
@@ -158,7 +194,7 @@ fn check_not_open_to_all(dir: &Path) -> Result<(), Failure> {
 }
 
 #[cfg(not(unix))]
-fn check_not_open_to_all(_dir: &Path) -> Result<(), Failure> {
+fn check_folder(_dir: &Path, _me: u32, _for_mode: u32) -> Result<(), Failure> {
     Ok(())
 }
 
@@ -205,7 +241,11 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result
         return Err(exists());
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        make_private_dir(parent)?;
+        if parent.is_dir() {
+            check_folder(parent, me(), mode)?;
+        } else {
+            create_dir_with_mode(parent, 0o700)?;
+        }
     }
     let name = path
         .file_name()
@@ -271,7 +311,6 @@ fn open_new(path: &Path, mode: u32) -> std::io::Result<fs::File> {
 }
 
 /// Whether a file or a folder of this mode is for its owner alone.
-#[cfg(not(unix))]
 fn is_private(mode: u32) -> bool {
     mode & 0o077 == 0
 }

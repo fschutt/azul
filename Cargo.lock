@@ -1685,6 +1685,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",
+ "azlin-foreign-folder",
  "azlin-metrics",
  "azlin-storage",
  "azlin-testroom",
@@ -2624,6 +2625,7 @@ dependencies = [
 name = "azlin-search-index"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "azlin-search",
  "mail-parser",
  "tantivy",

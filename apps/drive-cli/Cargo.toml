@@ -18,6 +18,8 @@ publish = false
 [dependencies]
 azlin-deliver = { path = "../../libs/deliver" }
 azlin-drop = { path = "../../libs/drop" }
+# Which files of a restored folder git would obey (`restore dir`).
+azlin-foreign-folder = { path = "../../libs/foreign-folder" }
 # sealed-stream: the sealed streams of `azdrive put` and `azdrive backup` (src/tools).
 azlin-metrics = { path = "../../libs/metrics" }
 azlin-storage = { path = "../../libs/storage", features = ["sealed-stream"] }

@@ -193,7 +193,7 @@
 1 libs/storage-azul/src/azul_transport.rs
 2 libs/storage-sdk/src/seams.rs
 1 libs/storage/src/bin/git-remote-azlin.rs
-1 libs/storage/src/database.rs | sqlx takes PGHOSTADDR, PGOPTIONS and the PGSSL names from the environment by itself. A drive is not connected while one of them is set, and its value is not used. The row goes when sqlx can make a connection without the environment
+1 libs/storage/src/database.rs | Compared with sqlx-postgres 0.9.1, whose PgConnectOptions::new_without_pgpass reads twelve variables by itself. A drive is not connected while PGHOSTADDR, PGOPTIONS, PGSSLROOTCERT, PGSSLCERT or PGSSLKEY is set, and their values are not used. PGHOSTADDR is no reason to refuse when the host is an address, because that address is set over it. postgres_connect sets its own value over PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSWORD, PGSSLMODE and PGAPPNAME. PGPASSFILE and ~/.pgpass are read only by PgConnectOptions::new and for an address like postgres://, and a drive uses neither. sqlx_variables_gate.rs is red at another version. The row goes when sqlx can make a connection without the environment
 1 libs/storage/src/lock.rs
 1 libs/storage/src/security_tool.rs
 2 libs/storage/src/umask_child.rs
