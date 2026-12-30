@@ -28,7 +28,6 @@ use azlin_proto::control::{Heard, Node};
 use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
 use azlin_proto::node_toml::NATIVE_PORT;
 use azlin_proto::placement::diff::{self, Plan};
-use azlin_proto::placement::dispute::Dispute;
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
 use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
@@ -36,7 +35,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, RootId};
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self, MapMemory, MapRow, MapTrust};
+use azlin_proto::placement::sign::{self, Dispute, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -1858,7 +1857,10 @@ async fn servers_ahead(
         Ok(None) => {}
         Ok(Some(dispute)) => {
             let noted = ctl.seen.change(|seen| seen.disputed(cluster, &dispute));
-            return noted.await.err().unwrap_or_else(|| disputed(cluster, &dispute));
+            return noted
+                .await
+                .err()
+                .unwrap_or_else(|| disputed(cluster, &dispute));
         }
         Err(e) => return e,
     }

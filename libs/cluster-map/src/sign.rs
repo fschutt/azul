@@ -469,10 +469,12 @@ pub struct MapMemory {
 }
 
 impl MapMemory {
-    /// Whether both are of the same map. A dispute may be open in one of them and not in the other.
+    /// Whether both are of the same map. A dispute may be open in one of them and not in the other, and a row in the database may have
+    /// lost the word of the root key that it came with.
     #[must_use]
     pub fn same_map(&self, other: &MapMemory) -> bool {
         let without = |memory: &MapMemory| MapMemory {
+            settles: false,
             dispute: None,
             ..memory.clone()
         };
@@ -598,7 +600,7 @@ pub struct Outcome {
     /// map it has, or with the one in `take`.
     pub dispute: Option<Dispute>,
     /// The disputes that the maps up to the one in `take` have settled, oldest first: from when to when each was open, as
-    /// the root key signed it, and no time after this look.
+    /// the root key signed it. The operator's clock wrote the times, so `until` may lie ahead of this reader's.
     pub settled: Vec<Pause>,
 }
 
@@ -1016,7 +1018,7 @@ fn take_from(
         out.dispute = None;
         unfit = 0;
         out.settled
-            .extend(next.settles.as_ref().map(|word| word.pause().before(now)));
+            .extend(next.settles.as_ref().map(Settlement::pause));
         last = Last {
             epoch: next.map.epoch,
             hash: Some(next.hash),

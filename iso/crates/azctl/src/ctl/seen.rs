@@ -37,9 +37,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use azlin_proto::placement::dispute::Dispute;
 use azlin_proto::placement::names::MapHash;
-use azlin_proto::placement::sign::{KeyRow, MapMemory, MapRow};
+use azlin_proto::placement::sign::{Dispute, KeyRow, MapMemory, MapRow};
 use serde::{Deserialize, Serialize};
 
 use super::config;

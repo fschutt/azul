@@ -2904,6 +2904,21 @@ pub enum MapCmd {
         #[arg(long)]
         draft_hash: Option<String>,
     },
+    /// Two signed maps have one number: say with the root key which one counts. Until then the servers save nothing new.
+    Settle {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        /// The beginning of the hash of the newest map that is right (without it the command lists the maps)
+        #[arg(long, value_name = "HASH")]
+        counts: Option<String>,
+        #[command(flatten)]
+        root: map::RootArgs,
+        /// Replace the map key as well, which has signed both maps
+        #[arg(long)]
+        new_key: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// How far the newest epoch has spread over the nodes.
     Progress {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
@@ -8452,6 +8467,24 @@ async fn run(
                             )
                         })
                     })?;
+                }
+                MapCmd::Settle {
+                    cluster,
+                    counts,
+                    root,
+                    new_key,
+                    dry_run,
+                } => {
+                    let file = root.file();
+                    let root = map::Root::of(file.as_ref());
+                    let answers = map::Answers {
+                        counts: counts.as_deref(),
+                        new_key,
+                        yes,
+                        dry_run,
+                    };
+                    let a = map::settle(&ctl, &e, &cluster, root, answers).await?;
+                    out::emit(&a, |a| action_text(a, map::settle::settle_text))?;
                 }
                 MapCmd::Progress { cluster } => {
                     let p = map::progress(&ctl, &e, &cluster).await?;

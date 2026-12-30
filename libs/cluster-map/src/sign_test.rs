@@ -597,25 +597,42 @@ fn a_word_of_the_root_key_is_found_behind_a_map_that_does_not_fit() {
     assert_eq!(taken(&out), Some((5, 0)), "{:?}", out.refused);
 }
 
-/// RED when a server believes a time that has not come yet: an operator whose clock is a month ahead would stop the trash for a month.
+/// RED when a server changes the signed times by its own clock. The clock may be ten days behind when a server starts: a dispute of the
+/// last five days would be none, for good, and files would leave the trash five days early.
 #[test]
-fn a_dispute_was_open_until_the_look_that_ends_it_and_no_longer() {
+fn the_times_of_a_dispute_stay_as_they_were_signed() {
     let sides = TwoSides::new();
     let held = memory(&sides.one[1].0);
     let row = sides.key.sign(&sides.one[2].0.successor(T0)).expect("4");
     let (day, month) = (86_400, 30 * 86_400);
-    for (signed, counted) in [
-        ((T0 - day, T0 - 60), (T0 - day, T0 - 60)),
-        ((T0 - day, T0 + month), (T0 - day, T0)),
-        ((T0 + day, T0 + month), (T0, T0)),
+    for (from, until) in [
+        (T0 - day, T0 - 60),
+        (T0 - day, T0 + month),
+        (T0 + day, T0 + month),
     ] {
-        let of = |(from, until)| Pause { from, until };
+        let pause = Pause { from, until };
         let counts = [(2, sides.hashes(2)[0])].into_iter().collect();
-        let word = root().settle(&row, counts, of(signed)).expect("settles");
+        let word = root().settle(&row, counts, pause).expect("settles");
         let (out, _) = sides.look(&held, &[sides.rows(&[], &[2]), vec![word]].concat());
         assert_eq!(taken(&out), Some((4, 0)), "{:?}", out.refused);
-        assert_eq!(out.settled, [of(counted)]);
+        assert_eq!(out.settled, [pause]);
     }
+}
+
+/// RED when a server whose copy of its map is damaged does not take the same map from a row that has lost the word of the root key: it
+/// would stand still without a map.
+#[test]
+fn a_row_without_the_word_is_still_the_same_map() {
+    let sides = TwoSides::new();
+    let row = sides.settled();
+    let map = row.parse().expect("a map");
+    let settled = MapMemory::of(&row, &map);
+    let mut plain = row.clone();
+    let word = format!(".{}", row.word().expect("a word"));
+    plain.sig = plain.sig.replace(&word, "");
+    assert!(plain.word().is_none());
+    assert!(MapMemory::of(&plain, &map).same_map(&settled));
+    assert!(!memory(&sides.one[2].0).same_map(&settled));
 }
 
 /// RED when something ends a dispute that is not the word of this cluster's root key about this number and one of its maps.

@@ -77,8 +77,8 @@ const MAX_COMMITS: u8 = 30;
 const PAGE_AFTER: Ms = HOUR;
 /// Reports older than this make the watcher alert that it is blind (node down, stale reports).
 const REPORT_STALE: Ms = 10 * MIN;
-/// So long after two maps have got one number the owner says which one counts. Reads, writes, repair and further changes of the map go
-/// on in between.
+/// So long after two maps have got one number the owner says which one counts. Reads, repair and further changes of the map go on in
+/// between. A server that knows of it begins no write and commits none.
 const SETTLE_AFTER: Ms = 45 * MIN;
 
 #[derive(Debug, Clone)]
@@ -1110,8 +1110,8 @@ impl Sim {
     /// The ingest's start of a write: chunk, code, place, send.
     fn ingest(&mut self, sid: ServerId, obj: u64, data: Vec<u8>) {
         let open = self.servers.get(&sid).map(|s| s.writes.len()).unwrap_or(0);
-        if open >= MAX_OPEN_WRITES {
-            // admission control: a busy ingest answers 503
+        if open >= MAX_OPEN_WRITES || self.in_dispute(sid) {
+            // admission control: a busy ingest answers 503, and so does one that knows of two maps with one number
             self.send(
                 Node::Server(sid),
                 Node::Client,
@@ -1445,6 +1445,18 @@ impl Sim {
                     write,
                     ok: true,
                     why: String::new(),
+                },
+            );
+            return;
+        }
+        if self.in_dispute(leader) {
+            self.send(
+                Node::Server(leader),
+                Node::Server(from),
+                Msg::Committed {
+                    write,
+                    ok: false,
+                    why: "two maps have one number".to_string(),
                 },
             );
             return;
@@ -2626,20 +2638,60 @@ mod tests {
         }
     }
 
+    fn run_to(sim: &mut Sim, until: Ms) {
+        while sim.queue.keys().next().is_some_and(|(t, _)| *t <= until) {
+            let ((t, _), event) = sim.queue.pop_first().expect("an event");
+            sim.now = t;
+            sim.step(event);
+        }
+        sim.now = until;
+    }
+
+    /// RED when a write is confirmed that began before two maps got one number and was committed after that, when one is confirmed that
+    /// began later, or when the servers still refuse writes after the owner's word.
+    #[test]
+    fn a_write_waits_while_a_dispute_is_open() {
+        let mut sim = Sim::new(1, &quick(1));
+        sim.queue.retain(|_, e| !matches!(e, Event::Fault(_)));
+        sim.writes_left = 0;
+        run_to(&mut sim, 40 * MIN);
+        let mut write = |sim: &mut Sim| {
+            sim.writes_left = 1;
+            sim.client_write();
+        };
+
+        write(&mut sim);
+        let commits = |sim: &Sim| {
+            let mut writes = sim.servers.values().flat_map(|s| s.writes.values());
+            writes.any(|w| w.committing)
+        };
+        while !commits(&sim) {
+            let ((t, _), event) = sim.queue.pop_first().expect("an event");
+            sim.now = t;
+            sim.step(event);
+        }
+        assert_eq!(sim.fault(Fault::Fork), Effect::Changed);
+        poll_all(&mut sim);
+        let settled = sim.now + SETTLE_AFTER;
+        run_to(&mut sim, settled - 20 * MIN);
+        assert_eq!((sim.report.acked, sim.report.failed), (0, 1));
+        write(&mut sim);
+        run_to(&mut sim, settled - SEC);
+        assert_eq!((sim.report.acked, sim.report.failed), (0, 2));
+
+        run_to(&mut sim, settled + 10 * MIN);
+        write(&mut sim);
+        run_to(&mut sim, settled + 20 * MIN);
+        assert_eq!((sim.report.acked, sim.report.failed), (1, 2));
+        assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
+    }
+
     /// Disk 1 is being emptied when two maps get one number. RED when repair then no longer copies its pieces to the other disks, when
     /// it deletes them on disk 1 before the owner has settled it, or when it leaves them there afterwards.
     #[test]
     fn while_a_dispute_is_open_nothing_is_deleted_and_repair_copies() {
         let mut sim = Sim::new(1, &quick(1));
         sim.queue.retain(|_, e| !matches!(e, Event::Fault(_)));
-        let run_to = |sim: &mut Sim, until: Ms| {
-            while sim.queue.keys().next().is_some_and(|(t, _)| *t <= until) {
-                let ((t, _), event) = sim.queue.pop_first().expect("an event");
-                sim.now = t;
-                sim.step(event);
-            }
-            sim.now = until;
-        };
         let on_disk_1 = |sim: &Sim| sim.disks[&1].shards.clone();
         run_to(&mut sim, 40 * MIN);
         sim.writes_left = 0;
