@@ -11,7 +11,7 @@
 1 doc/src/assemble_context.rs
 7 doc/src/bundle.rs
 2 doc/src/dllgen/build.rs
-3 doc/src/gene2e.rs
+1 doc/src/gene2e.rs
 1 doc/src/lint_examples.rs
 8 doc/src/main.rs
 2 doc/src/mobile/device.rs
