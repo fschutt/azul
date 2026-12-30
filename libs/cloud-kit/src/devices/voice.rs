@@ -12,11 +12,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use azlin_client::{enroll::OwnDevice, Account, Client, ClientVersion, HelloNeeds, Holder, Introduction, NoCredential, Renewal};
+use azlin_client::{
+    enroll::OwnDevice, Account, Client, ClientVersion, HelloNeeds, Holder, Introduction,
+    NoCredential, Renewal,
+};
 use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{DocumentKey, Exporter};
 use azlin_seams::{AccountId, OsEntropy};
-use azlin_session::{Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Sent, Session, Show, Signs, Stored, Turn, Who};
+use azlin_session::{
+    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Sent, Session, Show,
+    Signs, Stored, Turn, Who,
+};
 use azlin_wire::values::CredentialBytes;
 use azul_storage::runtime::block_on;
 use zeroize::Zeroizing;
@@ -80,7 +86,12 @@ pub(super) struct Voice {
 
 impl Voice {
     /// With the credential that an earlier start has left, or without one.
-    pub(super) fn new(folder: &AccountFolder, account: AccountId, own: &OwnDevice, version: ClientVersion) -> Result<Voice, Fault> {
+    pub(super) fn new(
+        folder: &AccountFolder,
+        account: AccountId,
+        own: &OwnDevice,
+        version: ClientVersion,
+    ) -> Result<Voice, Fault> {
         let key = own.signing_key()?;
         let me = Me {
             account,
@@ -137,7 +148,10 @@ impl Account for Voice {
             Show::This(credential) | Show::ThisAndRenew(credential) => credential,
             Show::RenewFirst => return Err(NoCredential),
         };
-        let proof = self.session.me().hello(exporter, Signs::Key(&self.key), &mut OsEntropy);
+        let proof = self
+            .session
+            .me()
+            .hello(exporter, Signs::Key(&self.key), &mut OsEntropy);
         Ok(Introduction {
             credential: CredentialBytes::new(credential.to_vec()).ok_or(NoCredential)?,
             holder: Holder::Key(proof.map_err(|_| NoCredential)?),
@@ -201,14 +215,24 @@ impl Renewal for Asks {
             Step::Over => return Err(NoCredential),
         };
         let Voice { key, version, .. } = self.voice.as_ref();
-        let asked = turn.question(exporter, *version, Signs::Key(key), &mut OsEntropy, local_time());
+        let asked = turn.question(
+            exporter,
+            *version,
+            Signs::Key(key),
+            &mut OsEntropy,
+            local_time(),
+        );
         let (question, sent) = asked.map_err(|_| NoCredential)?;
         *step = Step::Asked(sent);
         Ok(question)
     }
 
     fn answered(self, answer: RefreshAnswerWire) -> Result<Answered, NotTaken> {
-        match self.step.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        match self
+            .step
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
             Step::Asked(sent) => sent.answered(answer, local_time()),
             // There is no answer without a question.
             Step::Before(_) | Step::Over => Err(NotTaken::Unreadable),

@@ -49,7 +49,11 @@ impl Joining {
     ///
     /// The system gives no random bytes.
     pub fn begin() -> Result<Joining, Fault> {
-        Ok(Joining(NewDevice::draw(None, Instant::now(), &mut OsEntropy)?))
+        Ok(Joining(NewDevice::draw(
+            None,
+            Instant::now(),
+            &mut OsEntropy,
+        )?))
     }
 
     /// The code and the words.
@@ -59,14 +63,16 @@ impl Joining {
     /// [`Fault::CodeTooOld`] after a quarter of an hour. Then it begins anew.
     pub fn shown(&self) -> Result<Shown, Fault> {
         let code: JoinCode = self.0.code(Instant::now()).map_err(|_| Fault::CodeTooOld)?;
-        let squares = code.squares().map_err(|why| Fault::Computer(why.to_string()))?;
+        let squares = code
+            .squares()
+            .map_err(|why| Fault::Computer(why.to_string()))?;
         Ok(Shown {
             code: squares.join("\n"),
             words: words(&code),
         })
     }
 
-    /// Goes on with the line that the other computer shows. `client` was started in the folder of `folder`
+    /// Goes on with the line that the other computer shows. When the network fails in the middle, the same call can be made again. `client` was started in the folder of `folder`
     /// ([`client_folder`](super::client_folder)) for the storage of that line.
     ///
     /// # Errors
@@ -74,13 +80,13 @@ impl Joining {
     /// [`Fault::SignedOut`]: the servers do not know this computer. Nobody has let it in, or the line is an old one.
     /// [`Fault::BadNote`] and [`Fault::BadList`]: the servers show less than the other computer has seen.
     pub fn hears(
-        self,
+        &self,
         folder: &AccountFolder,
         address: &AccountAddress,
         client: Arc<Client>,
         version: ClientVersion,
     ) -> Result<ThisDevice, Fault> {
-        let own = OwnDevice::from_secret_bytes(self.0.own().to_secret_bytes().expose())?;
+        let own = OwnDevice::from_secret_bytes(&self.0.own().to_secret_bytes())?;
         let device = ThisDevice::of(folder, *address, client, version, own)?;
         first_credential(&device)?;
         let account = device.account();
@@ -90,7 +96,9 @@ impl Joining {
             Ok(Standing::In { .. }) => {}
             Ok(Standing::Waits { until, .. }) => return Err(Fault::Waits { until: Some(until) }),
             Ok(Standing::Out) => return Err(Fault::SignedOut(Ended::TakenOut)),
-            Ok(Standing::NotThere | Standing::OtherKeys) | Err(_) => return Err(Fault::OtherAccount),
+            Ok(Standing::NotThere | Standing::OtherKeys) | Err(_) => {
+                return Err(Fault::OtherAccount)
+            }
         }
 
         let named = team.note_for(&device.id());
@@ -99,7 +107,13 @@ impl Joining {
             LeftNote::NotThere => None,
         };
         let policy = Policy::strongest().at(now.as_secs());
-        let note = DeviceNote::open(&policy, &account, device.own(), named.as_ref(), came.as_ref())?;
+        let note = DeviceNote::open(
+            &policy,
+            &account,
+            device.own(),
+            named.as_ref(),
+            came.as_ref(),
+        )?;
         let spaces = match note {
             Foreknown::Nothing => Vec::new(),
             Foreknown::Places(note) => take_over(&device, &note)?,
@@ -114,7 +128,9 @@ fn first_credential(device: &ThisDevice) -> Result<(), Fault> {
     let began = Instant::now();
     loop {
         match device.renew() {
-            Err(Fault::SignedOut(Ended::NotKnown)) if began.elapsed() < UNTIL_KNOWN => std::thread::sleep(ASK_AGAIN),
+            Err(Fault::SignedOut(Ended::NotKnown)) if began.elapsed() < UNTIL_KNOWN => {
+                std::thread::sleep(ASK_AGAIN)
+            }
             done => return done,
         }
     }

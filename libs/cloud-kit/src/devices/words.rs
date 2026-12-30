@@ -31,7 +31,10 @@ pub fn words(code: &JoinCode) -> String {
 /// The first 66 bits of the hash over the code.
 fn phrase(code: &JoinCode) -> Phrase {
     let hash = hash32(DOMAIN, &[&code.to_bytes()]);
-    let bits = hash.as_bytes().iter().flat_map(|byte| (0..8).rev().map(move |bit| (byte >> bit) & 1));
+    let bits = hash
+        .as_bytes()
+        .iter()
+        .flat_map(|byte| (0..8).rev().map(move |bit| (byte >> bit) & 1));
     let mut words = [0_u16; PHRASE_WORDS];
     for (at, bit) in bits.take(PHRASE_WORDS * BITS as usize).enumerate() {
         if let Some(word) = words.get_mut(at / BITS as usize) {

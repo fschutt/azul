@@ -9,7 +9,7 @@ use azlin_client::{
 };
 use azlin_seams::Stamp;
 use azlin_session::{Ended, KeepFault, NotTaken, Refused, Said};
-use azul_storage::DriveError;
+use azul_storage::{keyring::KeyringError, DriveError};
 
 use crate::error::CloudError;
 
@@ -66,6 +66,8 @@ pub enum Fault {
     TooManyTries,
     /// This computer keeps its secrets in a plain file, and nobody allowed that for keys.
     PlainSecrets(&'static str),
+    /// The keychain of this computer does not give a key or does not take one. It may only want to ask the person first.
+    Keychain(KeyringError),
     /// The folder or the system of this computer.
     Computer(String),
 }
@@ -103,6 +105,7 @@ impl Fault {
             | Fault::OtherAccount
             | Fault::TooManyTries
             | Fault::PlainSecrets(_)
+            | Fault::Keychain(_)
             | Fault::Computer(_) => false,
         }
     }
@@ -112,27 +115,36 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fault::NoAccount => f.write_str("there is no account on this computer"),
-            Fault::HalfOpened => f.write_str("the new account of this computer is not open yet; open it once more"),
+            Fault::HalfOpened => {
+                f.write_str("the new account of this computer is not open yet; open it once more")
+            }
             Fault::HasAccount => f.write_str("there is an account on this computer already"),
             Fault::InUse => f.write_str("another program has this account open"),
-            Fault::SignedOut(Ended::TokenUsedTwice) => {
-                f.write_str("this computer is signed out, because somebody else has used its sign-in")
-            }
+            Fault::SignedOut(Ended::TokenUsedTwice) => f.write_str(
+                "this computer is signed out, because somebody else has used its sign-in",
+            ),
             Fault::SignedOut(Ended::NotKnown | Ended::TakenOut) => {
                 f.write_str("this computer is signed out; let it in again from another one")
             }
             Fault::Waits { .. } => f.write_str("this computer was let in and has to wait"),
             Fault::NoCredential(Refused::Closed(_)) => f.write_str("the account is closed"),
-            Fault::NoCredential(Refused::Update { .. }) => f.write_str("this program is too old for the account"),
-            Fault::NoCredential(Refused::SignInAtTheCompany) => f.write_str("sign in at your company first"),
-            Fault::NoCredential(Refused::SignInAgain(_) | Refused::NotYet { .. } | Refused::AppEnded) => {
-                f.write_str("the storage does not let this computer in")
+            Fault::NoCredential(Refused::Update { .. }) => {
+                f.write_str("this program is too old for the account")
             }
+            Fault::NoCredential(Refused::SignInAtTheCompany) => {
+                f.write_str("sign in at your company first")
+            }
+            Fault::NoCredential(
+                Refused::SignInAgain(_) | Refused::NotYet { .. } | Refused::AppEnded,
+            ) => f.write_str("the storage does not let this computer in"),
             Fault::BadCredential(why) => why.fmt(f),
             Fault::Busy => f.write_str("another program of this computer is signing in"),
             Fault::NoAnswer(why) => why.fmt(f),
             Fault::NoTime(why) => why.fmt(f),
-            Fault::BadList { list: List::Team, why } => write!(f, "the list of the team: {why}"),
+            Fault::BadList {
+                list: List::Team,
+                why,
+            } => write!(f, "the list of the team: {why}"),
             Fault::BadList {
                 list: List::Space(_),
                 why,
@@ -143,12 +155,19 @@ impl fmt::Display for Fault {
             Fault::NotTakenOut(why) => why.fmt(f),
             Fault::NoSpace(why) => why.fmt(f),
             Fault::NoKeys(why) => why.fmt(f),
-            Fault::CodeTooOld => f.write_str("the code of this computer is too old; show a new one"),
+            Fault::CodeTooOld => {
+                f.write_str("the code of this computer is too old; show a new one")
+            }
             Fault::OtherAccount => f.write_str("this line is for another account"),
             Fault::BadNote(why) => write!(f, "the note from your other computer: {why}"),
-            Fault::NotConfirmed => f.write_str("the storage says that it is done, and it is not in the signed list"),
-            Fault::TooManyTries => f.write_str("other devices were changing the account at the same time; try it again"),
+            Fault::NotConfirmed => {
+                f.write_str("the storage says that it is done, and it is not in the signed list")
+            }
+            Fault::TooManyTries => f.write_str(
+                "other devices were changing the account at the same time; try it again",
+            ),
             Fault::PlainSecrets(why) => f.write_str(why),
+            Fault::Keychain(why) => why.fmt(f),
             Fault::Computer(why) => f.write_str(why),
         }
     }
@@ -177,9 +196,16 @@ impl From<Refused> for Fault {
     fn from(why: Refused) -> Fault {
         match why {
             Refused::SignInAgain(ended) => Fault::SignedOut(ended),
-            Refused::NotYet { until: Said::This(until) } => Fault::Waits { until: Some(until) },
-            Refused::NotYet { until: Said::Nothing } => Fault::Waits { until: None },
-            Refused::Closed(_) | Refused::Update { .. } | Refused::SignInAtTheCompany | Refused::AppEnded => Fault::NoCredential(why),
+            Refused::NotYet {
+                until: Said::This(until),
+            } => Fault::Waits { until: Some(until) },
+            Refused::NotYet {
+                until: Said::Nothing,
+            } => Fault::Waits { until: None },
+            Refused::Closed(_)
+            | Refused::Update { .. }
+            | Refused::SignInAtTheCompany
+            | Refused::AppEnded => Fault::NoCredential(why),
         }
     }
 }
@@ -265,7 +291,7 @@ impl From<Fault> for DriveError {
             | Fault::TooManyTries
             | Fault::NoPersonKey(NoPersonKey::NotGiven) => DriveError::Transport(says),
             Fault::BadList { ref why, .. } if !why.is_alarm() => DriveError::Transport(says),
-            Fault::Computer(_) => DriveError::Io(says),
+            Fault::Computer(_) | Fault::Keychain(_) => DriveError::Io(says),
             Fault::BadList { .. }
             | Fault::NoAccount
             | Fault::HalfOpened

@@ -3,13 +3,13 @@
 use std::{sync::Arc, time::SystemTime};
 
 use azlin_client::{
-    enroll::{paper_text, NewAccount},
+    enroll::{paper_text, NewAccount, OwnDevice},
     first::{AccountAddress, StorageAddress},
     signed_in::{NewSpace, TeamLog},
     Client, ClientVersion,
 };
 use azlin_keys::strong::recovery::WayForm;
-use azlin_seams::{OsEntropy, SpaceId, Stamp};
+use azlin_seams::{AccountKind, OsEntropy, SpaceId, Stamp};
 use azlin_session::Ended;
 use azlin_spaces::SpaceKind;
 use azlin_wire::{ids::Voucher, values::Setting};
@@ -43,13 +43,19 @@ impl std::fmt::Debug for SignUp {
 }
 
 impl SignUp {
-    /// Draws the keys and writes them down, or takes those that an earlier try has left.
+    /// Draws the keys and writes them down, or takes those that an earlier try has left. `kind` picks the rules with which the account
+    /// begins.
     ///
     /// # Errors
     ///
     /// [`Fault::HasAccount`], [`Fault::PlainSecrets`], or the folder cannot be written.
-    pub fn begin(folder: &AccountFolder, storage: &StorageAddress) -> Result<SignUp, Fault> {
-        let (address, new) = folder.begin(storage, || Ok(NewAccount::draw(wall_clock(), &mut OsEntropy)?))?;
+    pub fn begin(
+        folder: &AccountFolder,
+        storage: &StorageAddress,
+        kind: AccountKind,
+    ) -> Result<SignUp, Fault> {
+        let draw = || Ok(NewAccount::draw(kind, wall_clock(), &mut OsEntropy)?);
+        let (address, new) = folder.begin(storage, draw)?;
         Ok(SignUp {
             folder: folder.clone(),
             address,
@@ -78,11 +84,15 @@ impl SignUp {
     /// # Errors
     ///
     /// The storage takes no new account, or it does not answer. The same can be tried again.
-    pub fn send(&self, client: Arc<Client>, version: ClientVersion, voucher: Setting<Voucher>) -> Result<ThisDevice, Fault> {
+    pub fn send(
+        &self,
+        client: Arc<Client>,
+        version: ClientVersion,
+        voucher: Setting<Voucher>,
+    ) -> Result<ThisDevice, Fault> {
         let change = self.new.first_change(WayForm::One, &mut OsEntropy)?;
         let sent = block_on(client.add_to_team(self.new.ask(voucher), &change))?;
-        let own = self.new.first_device();
-        let own = azlin_client::enroll::OwnDevice::from_secret_bytes(own.to_secret_bytes().expose())?;
+        let own = OwnDevice::from_secret_bytes(&self.new.first_device().to_secret_bytes())?;
         let device = ThisDevice::of(&self.folder, self.address, client, version, own)?;
         match (device.renew(), sent) {
             (Ok(()), _) => {}
@@ -109,7 +119,8 @@ impl ThisDevice {
         if let Some(first) = self.spaces()?.first() {
             return Ok(*first);
         }
-        let drawn = SpaceId::generate(&mut OsEntropy).map_err(|why| Fault::Computer(why.to_string()))?;
+        let drawn =
+            SpaceId::generate(&mut OsEntropy).map_err(|why| Fault::Computer(why.to_string()))?;
         // Written down before it is sent, so after a lost answer the same space is looked for and no second one is made.
         let record = self.folder().change(|record| {
             record.making.get_or_insert(drawn);
@@ -132,7 +143,14 @@ impl ThisDevice {
 
     fn make_space(&self, space: SpaceId, team: &TeamLog) -> Result<(), Fault> {
         let now = self.now()?;
-        let new = NewSpace::make(space, SpaceKind::Root, team, self.own(), now, &mut OsEntropy)?;
+        let new = NewSpace::make(
+            space,
+            SpaceKind::Root,
+            team,
+            self.own(),
+            now,
+            &mut OsEntropy,
+        )?;
         block_on(self.client().change_space(new.ask(), new.change()))??;
         Ok(())
     }

@@ -11,15 +11,12 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azlin_client::{
-    enroll::{NewAccount, OwnDevice},
+    enroll::{NewAccount, NoEntry, OwnDevice},
     first::{begin, AccountAddress, AccountNumber, AzlinText, Begun, StorageAddress, Way},
     Client, ClientSettings, NoStart, NotDone, Trouble,
 };
 use azlin_seams::SpaceId;
-use azul_storage::{
-    keyring::{KeyringError, KeyringStore},
-    runtime::block_on,
-};
+use azul_storage::{keyring::KeyringStore, runtime::block_on};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -104,7 +101,11 @@ pub fn client_folder(folder: &AccountFolder) -> PathBuf {
 /// # Errors
 ///
 /// Nobody answers, or another program has the folder open.
-pub fn connect(folder: &AccountFolder, storage: &StorageAddress, starts: &Starts) -> Result<Arc<Client>, Fault> {
+pub fn connect(
+    folder: &AccountFolder,
+    storage: &StorageAddress,
+    starts: &Starts,
+) -> Result<Arc<Client>, Fault> {
     create_private_dir(&folder.dir()).map_err(|why| Fault::Computer(why.to_string()))?;
     let Way { anchors, nodes } = Way::by_text(storage);
     let settings = ClientSettings {
@@ -143,7 +144,9 @@ fn not_started(why: NoStart) -> Fault {
         NoStart::Folder(Trouble::InUse) => Fault::InUse,
         NoStart::Folder(why) => Fault::NoAnswer(NotDone::Disk(why)),
         NoStart::Map(why) => Fault::NoAnswer(NotDone::Map(why)),
-        NoStart::Limit(_) | NoStart::Tls(_) | NoStart::NoRuntime => Fault::Computer(why.to_string()),
+        NoStart::Limit(_) | NoStart::Tls(_) | NoStart::NoRuntime => {
+            Fault::Computer(why.to_string())
+        }
     }
 }
 
@@ -237,7 +240,9 @@ pub struct AccountFolder {
 
 impl std::fmt::Debug for AccountFolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AccountFolder").field("state", &self.state).finish_non_exhaustive()
+        f.debug_struct("AccountFolder")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
     }
 }
 
@@ -277,7 +282,13 @@ impl AccountFolder {
     /// Whoever changes the record or the keys holds this.
     fn alone(&self) -> Result<HeldLock, Fault> {
         let held = self.locks().lock(RECORD, OTHER_WRITES);
-        held.map_err(|why| if why.is_busy() { Fault::Busy } else { Fault::Computer(why.to_string()) })
+        held.map_err(|why| {
+            if why.is_busy() {
+                Fault::Busy
+            } else {
+                Fault::Computer(why.to_string())
+            }
+        })
     }
 
     /// What stands in the folder. `None`: there is no account.
@@ -286,13 +297,22 @@ impl AccountFolder {
         let Some(written) = read_json::<Written>(&path)? else {
             return Ok(None);
         };
-        let odd = || Fault::Computer(format!("{} was written by another version of this program", path.display()));
+        let odd = || {
+            Fault::Computer(format!(
+                "{} was written by another version of this program",
+                path.display()
+            ))
+        };
         Record::of(&written).ok_or_else(odd).map(Some)
     }
 
     fn write(&self, record: &Record) -> Result<(), Fault> {
         create_private_dir(&self.dir()).map_err(|why| Fault::Computer(why.to_string()))?;
-        Ok(write_json(&self.dir().join(RECORD), &record.written(), true)?)
+        Ok(write_json(
+            &self.dir().join(RECORD),
+            &record.written(),
+            true,
+        )?)
     }
 
     /// Changes the record of an account that is here.
@@ -313,20 +333,28 @@ impl AccountFolder {
     ) -> Result<(AccountAddress, NewAccount), Fault> {
         let _alone = self.alone()?;
         match self.record()? {
-            Some(Record { stage: Stage::In, .. }) => Err(Fault::HasAccount),
+            Some(Record {
+                stage: Stage::In, ..
+            }) => Err(Fault::HasAccount),
             Some(Record {
                 stage: Stage::Opening,
                 address,
                 ..
             }) => {
-                let kept = self.secret(Named::New, &address)?.ok_or(Fault::HalfOpened)?;
+                let kept = self
+                    .secret(Named::New, &address)?
+                    .ok_or(Fault::HalfOpened)?;
                 Ok((address, NewAccount::from_secret_bytes(&kept)?))
             }
             None => {
                 let new = draw()?;
                 let address = address_of(storage, &new);
                 // The keys first: a record without keys would be an account that nobody can open.
-                self.keep(Named::New, &address, new.to_secret_bytes().expose())?;
+                self.keep(
+                    Named::New,
+                    &address,
+                    &new.to_secret_bytes().map_err(NoEntry::from)?,
+                )?;
                 self.write(&Record {
                     address,
                     stage: Stage::Opening,
@@ -339,12 +367,20 @@ impl AccountFolder {
     }
 
     /// Writes down that this computer is in an account, with its keys.
-    pub(super) fn is_in(&self, address: AccountAddress, own: &OwnDevice, spaces: Vec<SpaceId>) -> Result<(), Fault> {
+    pub(super) fn is_in(
+        &self,
+        address: AccountAddress,
+        own: &OwnDevice,
+        spaces: Vec<SpaceId>,
+    ) -> Result<(), Fault> {
         let _alone = self.alone()?;
-        if let Some(Record { stage: Stage::In, .. }) = self.record()? {
+        if let Some(Record {
+            stage: Stage::In, ..
+        }) = self.record()?
+        {
             return Err(Fault::HasAccount);
         }
-        self.keep(Named::Device, &address, own.to_secret_bytes().expose())?;
+        self.keep(Named::Device, &address, &own.to_secret_bytes())?;
         self.write(&Record {
             address,
             stage: Stage::In,
@@ -352,13 +388,17 @@ impl AccountFolder {
             making: None,
         })?;
         // The code of the paper is not kept any longer than it takes to open the account.
-        self.keys.delete(&Named::New.entry(&address)).map_err(keychain)
+        self.keys
+            .delete(&Named::New.entry(&address))
+            .map_err(Fault::Keychain)
     }
 
     /// The keys of this computer.
     pub(super) fn own_device(&self, address: &AccountAddress) -> Result<OwnDevice, Fault> {
         let kept = self.secret(Named::Device, address)?;
-        let kept = kept.ok_or_else(|| Fault::Computer("the keys of this computer are not in its keychain".to_string()))?;
+        let kept = kept.ok_or_else(|| {
+            Fault::Computer("the keys of this computer are not in its keychain".to_string())
+        })?;
         Ok(OwnDevice::from_secret_bytes(&kept)?)
     }
 
@@ -368,22 +408,30 @@ impl AccountFolder {
             return Err(Fault::PlainSecrets(protection.refusal()));
         }
         let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(secret));
-        self.keys.set(&named.entry(address), &text).map_err(keychain)
+        self.keys
+            .set(&named.entry(address), &text)
+            .map_err(Fault::Keychain)
     }
 
-    fn secret(&self, named: Named, address: &AccountAddress) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
-        let kept = self.keys.get(&named.entry(address)).map_err(keychain)?;
+    fn secret(
+        &self,
+        named: Named,
+        address: &AccountAddress,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
+        let kept = self
+            .keys
+            .get(&named.entry(address))
+            .map_err(Fault::Keychain)?;
         let Some(text) = kept.map(Zeroizing::new) else {
             return Ok(None);
         };
         let bytes = URL_SAFE_NO_PAD.decode(text.as_bytes());
-        let damaged = |_| Fault::Computer("a key in the keychain of this computer is damaged".to_string());
-        bytes.map(|bytes| Some(Zeroizing::new(bytes))).map_err(damaged)
+        let damaged =
+            |_| Fault::Computer("a key in the keychain of this computer is damaged".to_string());
+        bytes
+            .map(|bytes| Some(Zeroizing::new(bytes)))
+            .map_err(damaged)
     }
-}
-
-fn keychain(why: KeyringError) -> Fault {
-    Fault::Computer(why.to_string())
 }
 
 fn address_of(storage: &StorageAddress, new: &NewAccount) -> AccountAddress {

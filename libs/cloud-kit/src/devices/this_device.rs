@@ -11,7 +11,10 @@ use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::AccountAddress,
-    signed_in::{read_keys, read_person, read_space, read_team, MemberList, OpensWith, SpaceKeys, TeamLog, Who},
+    signed_in::{
+        read_keys, read_person, read_space, read_team, MemberList, OpensWith, SpaceKeys, TeamLog,
+        Who,
+    },
     Client, ClientVersion, NoLink, NoTime, NotDone,
 };
 use azlin_contract::native::Status;
@@ -211,7 +214,12 @@ impl ThisDevice {
     /// # Errors
     ///
     /// The lists or the keys of the space could not be read.
-    pub fn drive(&self, space: SpaceId, device_name: &str, folder: Option<PathBuf>) -> Result<SpaceDrive, DriveError> {
+    pub fn drive(
+        &self,
+        space: SpaceId,
+        device_name: &str,
+        folder: Option<PathBuf>,
+    ) -> Result<SpaceDrive, DriveError> {
         let reads = Arc::new(SpaceReads::new(self.clone(), space));
         space::open(SpaceParts {
             client: Arc::clone(&self.0.client),
@@ -282,7 +290,14 @@ impl ThisDevice {
 
     /// The keys of the person of this computer, the newest first.
     pub(super) fn person(&self, team: &TeamLog, now: Stamp) -> Result<Vec<KeyBundle>, Fault> {
-        self.asked(|| Ok(block_on(read_person(&self.0.client, team, &self.0.own, now))??))
+        self.asked(|| {
+            Ok(block_on(read_person(
+                &self.0.client,
+                team,
+                &self.0.own,
+                now,
+            ))??)
+        })
     }
 
     /// The person of this computer.
@@ -296,7 +311,10 @@ impl ThisDevice {
     pub(super) fn space(&self, space: SpaceId, how: HowNew) -> Result<Arc<SpaceSeen>, Fault> {
         let mut lists = self.lists();
         let known = lists.spaces.get(&space).cloned();
-        if let Some(seen) = known.as_ref().filter(|seen| seen.at.elapsed() < how.oldest()) {
+        if let Some(seen) = known
+            .as_ref()
+            .filter(|seen| seen.at.elapsed() < how.oldest())
+        {
             return Ok(Arc::clone(seen));
         }
         self.read_team(&mut lists.team)?;
@@ -312,6 +330,8 @@ impl ThisDevice {
         let opens = OpensWith::new(member, &person).map_err(NoKeys::from)?;
         let who = Who::new(&lists.team, &list, Arc::new(Restores::new()), now);
         let keys = self.asked(|| Ok(block_on(read_keys(&self.0.client, &who, &opens))??))?;
+        // drop: a phone without the key waits a little longer, and the next reading or another computer gives it one
+        drop(self.give_keys(&lists.team, &person, now));
         let seen = Arc::new(SpaceSeen {
             team: lists.team.clone(),
             list,

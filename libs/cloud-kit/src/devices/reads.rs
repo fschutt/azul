@@ -42,7 +42,11 @@ impl SpaceReads {
     }
 
     fn seen(&self) -> Result<Arc<SpaceSeen>, Fault> {
-        let how = if self.behind.load(Ordering::Acquire) { HowNew::Now } else { HowNew::Minutes };
+        let how = if self.behind.load(Ordering::Acquire) {
+            HowNew::Now
+        } else {
+            HowNew::Minutes
+        };
         let seen = self.device.space(self.space, how)?;
         if how == HowNew::Now {
             self.behind.store(false, Ordering::Release);
@@ -60,7 +64,9 @@ impl Lists for SpaceReads {
         let who = Who::new(&seen.team, &seen.list, Arc::new(Restores::new()), now);
         let ends = (seen.list.place(), seen.team.place());
         let (Some(space_chain), Some(team_log)) = ends else {
-            return Err(DriveError::Transport("the lists of the space are empty".to_string()));
+            return Err(DriveError::Transport(
+                "the lists of the space are empty".to_string(),
+            ));
         };
         let own = self.device.own();
         let author = Author {
