@@ -25,6 +25,8 @@
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
+//! | [`share_rows`] | `ShareRowOf`: the links and the file requests of an account, and the files that came in |
+//! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -66,6 +68,8 @@ pub mod entries;
 pub mod events;
 pub mod family;
 pub mod groups;
+pub mod said;
+pub mod share_rows;
 pub mod space_rows;
 
 pub mod account;
@@ -101,6 +105,11 @@ pub use rows::{
     AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, GroupKind,
     GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LogLine,
     MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+};
+pub use said::Said;
+pub use share_rows::{
+    each_share_row, share_rows_digest, LinkNow, LinkPart, RequestNow, RequestPart, ShareFact,
+    ShareRowKey, ShareRowOf, SharedId, SHARE_ROW_COLUMNS,
 };
 pub use space_rows::{
     each_space_row, space_rows_digest, Droppable, Further, KeyFor, KeyRow, Moved, SpaceFact,

@@ -20,7 +20,8 @@
 //!   checkpoint's state hash and the divergence check of S40. Behind the digest of an account stands
 //!   the one of its signed log entries ([`crate::entries::entries_digest`]) with a marker of its own,
 //!   and only when it has any. The rows about its spaces follow in the same way
-//!   ([`crate::space_rows::space_rows_digest`]).
+//!   ([`crate::space_rows::space_rows_digest`]), and so do those about its links and its file requests
+//!   ([`crate::share_rows::share_rows_digest`]).
 //!
 //! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
 //! sections: each section is `0x01` and a row for every row, then `0x00`. The format is pinned by a
@@ -37,6 +38,7 @@ use crate::rows::{
     AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
     RevocationRow, RevocationSubject,
 };
+use crate::share_rows::share_rows_digest;
 use crate::space_rows::space_rows_digest;
 use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
 
@@ -67,6 +69,9 @@ const ENTRIES_FOLLOW: u8 = 3;
 
 /// The digest of the rows about the spaces of the account before it follows (only when it has one).
 const SPACE_ROWS_FOLLOW: u8 = 4;
+
+/// The digest of the rows about the links and the file requests of the account before it follows (only when it has one).
+const SHARE_ROWS_FOLLOW: u8 = 6;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -312,6 +317,10 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             }
             if let Some(rows) = space_rows_digest(r, &row.account)? {
                 sink.put(&[SPACE_ROWS_FOLLOW]);
+                sink.put(&rows);
+            }
+            if let Some(rows) = share_rows_digest(r, &row.account)? {
+                sink.put(&[SHARE_ROWS_FOLLOW]);
                 sink.put(&rows);
             }
         }

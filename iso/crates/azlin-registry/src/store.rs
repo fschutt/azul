@@ -29,12 +29,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, SpaceId, UserGroupId,
+    AccountId, AnchorSet, DayStart, DeviceId, DropId, FamilyId, KeyEpoch, LeaderTime, MemberId,
+    MetaGroupId, RequestId, SpaceId, UserGroupId,
 };
 use azlin_seams::ByteCount;
 
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
+use crate::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
 use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
 use crate::error::StoreError;
 use crate::rows::{
@@ -266,6 +267,12 @@ macro_rules! registry_read_methods {
             fn space_rows_page(&self, account: &AccountId, from: &SpaceRowKey, limit: EntriesLimit) -> Vec<SpaceRowOf>;
             /// The account that has the space with this number, or `None` when there is no such space.
             fn space_owner(&self, space: &SpaceId) -> Option<AccountId>;
+            /// One row about a link or a file request of an account.
+            fn share_row(&self, account: &AccountId, key: &$crate::share_rows::ShareRowKey) -> Option<$crate::share_rows::ShareRowOf>;
+            /// The rows about the links and the file requests of an account from there on, in the order of their keys.
+            fn share_rows_page(&self, account: &AccountId, from: core::ops::Bound<&$crate::share_rows::ShareRowKey>, limit: EntriesLimit) -> Vec<$crate::share_rows::ShareRowOf>;
+            /// The account that has a link, a readable name or a file request, or had it first. `None` when nobody ever had it.
+            fn share_owner(&self, id: &$crate::share_rows::SharedId) -> Option<AccountId>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
@@ -399,6 +406,18 @@ pub enum Change {
         /// Which row.
         which: Droppable,
     },
+    /// Writes a row about a link or a file request (replacing the row with the same key). A commit refuses it when another account has the
+    /// link, the readable name or the request ([`StoreError::NotItsShare`]), and when the row that says what it is does not come first.
+    PutShareRow(ShareRowOf),
+    /// Takes away the row of a file that lay in a request. The row that says that it was there stays.
+    DropShareRow {
+        /// The account.
+        account: AccountId,
+        /// The request.
+        request: RequestId,
+        /// The file.
+        drop: DropId,
+    },
 }
 
 /// A readable store that commits changes.
@@ -500,6 +519,29 @@ fn space_rows_from<'a, V>(
         .map(|((_, key), row)| (key, row))
 }
 
+/// The rows about the links and the file requests of an account from there on. The rows of an overlay can be `None`: taken away.
+fn share_rows_from<'a, V>(
+    rows: &'a BTreeMap<AccountId, BTreeMap<ShareRowKey, V>>,
+    account: &AccountId,
+    from: Bound<&ShareRowKey>,
+) -> impl Iterator<Item = (&'a ShareRowKey, &'a V)> {
+    let from = from.cloned();
+    rows.get(account)
+        .into_iter()
+        .flat_map(move |rows| rows.range((from.clone(), Bound::Unbounded)))
+}
+
+/// The link, the name or the request that an account has from this row on.
+fn begins_share(row: &ShareRowOf) -> Option<(SharedId, AccountId)> {
+    let key = row.key();
+    key.begins().then(|| (key.id(), row.account))
+}
+
+/// The key of the row that [`Change::DropShareRow`] takes away.
+const fn here(request: RequestId, drop: DropId) -> ShareRowKey {
+    ShareRowKey::Request(request, RequestPart::Here(drop))
+}
+
 /// The space that begins with this row, and its account.
 fn begins_space(row: &SpaceRowOf) -> Option<(SpaceId, AccountId)> {
     match row.key() {
@@ -559,6 +601,8 @@ pub struct MemRegistry {
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), SpaceRowOf>,
     space_owners: BTreeMap<SpaceId, AccountId>,
+    share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, ShareRowOf>>,
+    share_owners: BTreeMap<SharedId, AccountId>,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -659,6 +703,27 @@ impl MemRegistry {
                     begun.insert(space, account);
                 }
                 (Some(_), _) | (None, None) => return Err(StoreError::NotItsSpace),
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that each row of a link or a request in `changes` belongs to the account that has it. One that begins with one of these changes
+    /// counts for the rows behind it.
+    fn validate_shares(&self, changes: &[Change]) -> Result<(), StoreError> {
+        let mut begun: BTreeMap<SharedId, AccountId> = BTreeMap::new();
+        for change in changes {
+            let Change::PutShareRow(row) = change else {
+                continue;
+            };
+            let key = row.key();
+            let id = key.id();
+            match begun.get(&id).or_else(|| self.share_owners.get(&id)) {
+                Some(owner) if *owner == row.account => {}
+                None if key.begins() => {
+                    begun.insert(id, row.account);
+                }
+                Some(_) | None => return Err(StoreError::NotItsShare),
             }
         }
         Ok(())
@@ -781,6 +846,22 @@ impl MemRegistry {
                 which,
             } => {
                 self.space_rows.remove(&(*account, which.of(*space)));
+            }
+            Change::PutShareRow(row) => {
+                self.share_owners.extend(begins_share(row));
+                self.share_rows
+                    .entry(row.account)
+                    .or_default()
+                    .insert(row.key(), row.clone());
+            }
+            Change::DropShareRow {
+                account,
+                request,
+                drop,
+            } => {
+                if let Some(rows) = self.share_rows.get_mut(account) {
+                    rows.remove(&here(*request, *drop));
+                }
             }
         }
     }
@@ -1202,6 +1283,34 @@ impl RegistryRead for MemRegistry {
         Ok(self.space_owners.get(space).copied())
     }
 
+    fn share_row(
+        &self,
+        account: &AccountId,
+        key: &ShareRowKey,
+    ) -> Result<Option<ShareRowOf>, StoreError> {
+        Ok(self
+            .share_rows
+            .get(account)
+            .and_then(|rows| rows.get(key))
+            .cloned())
+    }
+
+    fn share_rows_page(
+        &self,
+        account: &AccountId,
+        from: Bound<&ShareRowKey>,
+        limit: EntriesLimit,
+    ) -> Result<Vec<ShareRowOf>, StoreError> {
+        Ok(share_rows_from(&self.share_rows, account, from)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+        Ok(self.share_owners.get(id).copied())
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -1276,6 +1385,7 @@ impl RegistryStore for MemRegistry {
         }
         self.validate_entries(changes)?;
         self.validate_spaces(changes)?;
+        self.validate_shares(changes)?;
         self.seed(changes);
         Ok(())
     }
@@ -1377,6 +1487,8 @@ pub struct Overlay<'a, R: RegistryRead> {
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
     space_owners: BTreeMap<SpaceId, AccountId>,
+    share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, Option<ShareRowOf>>>,
+    share_owners: BTreeMap<SharedId, AccountId>,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -1401,6 +1513,8 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             log_marks: BTreeMap::new(),
             space_rows: BTreeMap::new(),
             space_owners: BTreeMap::new(),
+            share_rows: BTreeMap::new(),
+            share_owners: BTreeMap::new(),
         }
     }
 
@@ -1483,6 +1597,23 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                     which,
                 } => {
                     self.space_rows.insert((*account, which.of(*space)), None);
+                }
+                Change::PutShareRow(row) => {
+                    self.share_owners.extend(begins_share(row));
+                    self.share_rows
+                        .entry(row.account)
+                        .or_default()
+                        .insert(row.key(), Some(row.clone()));
+                }
+                Change::DropShareRow {
+                    account,
+                    request,
+                    drop,
+                } => {
+                    self.share_rows
+                        .entry(*account)
+                        .or_default()
+                        .insert(here(*request, *drop), None);
                 }
             }
             self.changes.push(change.clone());
@@ -2049,6 +2180,63 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         match self.space_owners.get(space) {
             Some(account) => Ok(Some(*account)),
             None => self.base.space_owner(space),
+        }
+    }
+
+    fn share_row(
+        &self,
+        account: &AccountId,
+        key: &ShareRowKey,
+    ) -> Result<Option<ShareRowOf>, StoreError> {
+        match self.share_rows.get(account).and_then(|rows| rows.get(key)) {
+            Some(row) => Ok(row.clone()),
+            None => self.base.share_row(account, key),
+        }
+    }
+
+    fn share_rows_page(
+        &self,
+        account: &AccountId,
+        from: Bound<&ShareRowKey>,
+        limit: EntriesLimit,
+    ) -> Result<Vec<ShareRowOf>, StoreError> {
+        let mut out: Vec<ShareRowOf> = Vec::new();
+        let mut pending = share_rows_from(&self.share_rows, account, from).peekable();
+        let mut last: Option<ShareRowKey> = None;
+        while out.len() < limit.get() {
+            let from = last.as_ref().map_or(from, Bound::Excluded);
+            let page = self
+                .base
+                .share_rows_page(account, from, EntriesLimit::MAX)?;
+            let full = page.len() == EntriesLimit::MAX.get();
+            let end = page.last().map(ShareRowOf::key);
+            if end.is_some() && end <= last {
+                return Err(StoreError::Corrupt("a page of share rows did not advance"));
+            }
+            for row in page {
+                let key = row.key();
+                while let Some((_, ours)) = pending.next_if(|(ours, _)| **ours < key) {
+                    out.extend(ours.clone());
+                }
+                match pending.next_if(|(ours, _)| **ours == key) {
+                    Some((_, ours)) => out.extend(ours.clone()),
+                    None => out.push(row),
+                }
+            }
+            if !full {
+                out.extend(pending.filter_map(|(_, ours)| ours.clone()));
+                break;
+            }
+            last = end;
+        }
+        out.truncate(limit.get());
+        Ok(out)
+    }
+
+    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+        match self.share_owners.get(id) {
+            Some(account) => Ok(Some(*account)),
+            None => self.base.share_owner(id),
         }
     }
 
