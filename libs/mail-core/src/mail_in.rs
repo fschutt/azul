@@ -21,12 +21,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_content::pack::pack_name;
-use azlin_regbase::{DropId, SealPublic, Sent, SignatureSet};
+use azlin_regbase::{DropId, SealPublic, Sent, SignatureSet, SignerId, SignerPublic};
 use azlin_requests::{
     adopt, open, Adopted, Counted, FileState, Folder, Head, Joining, Listed, Mail, Noted, Opened, SealError, What, WhyByHand, PIECES_MOST,
 };
 use azlin_spaces::RequestRow;
-use azul_crypto::{kem::KemSecret, Policy};
+use azul_crypto::{kem::KemSecret, seal::suite_of, KeyId, Policy};
 use azul_storage::{
     crypto::{
         drops::{DropFolder, Dropped},
@@ -96,7 +96,10 @@ pub enum Stays {
     NoFirst,
     /// It is no piece of the mail that it is said to belong to.
     DoesNotFit,
-    /// It is sealed to another key than the ones that this device has.
+    /// **An alarm: somebody has given the mail server a false key.** The mail server signed this mail and sealed it to a key that is not the one
+    /// of the request. A request keeps its key for life, so this is never an old mail. Somebody else may be able to read it.
+    FalseKey,
+    /// This device does not have the key of the request yet, or the bytes do not open with it.
     NotOpened,
     /// A newer program sealed it.
     Newer,
@@ -118,6 +121,7 @@ impl Stays {
         match self {
             Stays::NotComplete { .. }
             | Stays::DoesNotFit
+            | Stays::FalseKey
             | Stays::NotOpened
             | Stays::Newer
             | Stays::NoMail
@@ -135,6 +139,8 @@ pub struct Stay {
     pub first: DropId,
     pub pieces: Vec<Sent>,
     pub why: Stays,
+    /// The one who may put files into this request, by the key with which he signs. The screen names him ([`Stays::FalseKey`]).
+    pub sender: Option<SignerId>,
 }
 
 /// What one pass did.
@@ -152,8 +158,8 @@ pub struct MailIn {
     stayed: BTreeMap<DropId, Stay>,
     /// Pieces that the storage listed in the last pass and did not give.
     not_given: BTreeSet<DropId>,
-    /// How many keys the last pass had. With another one more may open.
-    keys: usize,
+    /// Whether the last pass had the key of the request. A new phone gets the key of the space a moment after it comes in.
+    had_key: bool,
 }
 
 /// What came of the pieces of a mail.
@@ -168,18 +174,23 @@ enum Read {
 impl MailIn {
     /// Writes all whole mails of the request into the folders of `drive`, and deletes their pieces.
     ///
-    /// `request` is the entry in the signed list of the space, as this device has checked it. `keys` are the secret keys of the
-    /// request, the newest first: a mail that was on its way when the request got a new key is sealed to the one before.
+    /// `request` is the entry in the signed list of the space, as this device has checked it. `key` is the secret half of the key in it. A
+    /// request keeps its key for life, so there is one. Without it everything stays where it is.
     ///
     /// # Errors
     ///
     /// The storage or the drive did not answer. The mails before are in the folders. The next pass goes on with the others.
-    pub fn pass(&mut self, inbox: &dyn Inbox, request: &RequestRow, keys: &[KemSecret], drive: &dyn Drive) -> Result<TakenIn, DriveError> {
-        if keys.len() != self.keys {
+    pub fn pass(&mut self, inbox: &dyn Inbox, request: &RequestRow, key: Option<&KemSecret>, drive: &dyn Drive) -> Result<TakenIn, DriveError> {
+        if key.is_some() != self.had_key {
             self.stayed.clear();
-            self.keys = keys.len();
+            self.had_key = key.is_some();
         }
         let sorted = sort(&inbox.list()?, request);
+        let sender = sender_of(request);
+        let keys = key.map(|secret| Keys {
+            public: &request.request.key,
+            secret,
+        });
         let mut done = TakenIn {
             delivered: 0,
             stay: sorted.stay,
@@ -198,7 +209,7 @@ impl MailIn {
                 stayed.insert(first, same.clone());
                 continue;
             }
-            let why = match read(inbox, keys, first, &pieces)? {
+            let why = match read(inbox, keys.as_ref(), first, &pieces)? {
                 Read::Whole { mail, of, others } => {
                     file_drop(drive, &mail)?;
                     done.delivered += 1;
@@ -208,6 +219,7 @@ impl MailIn {
                             first,
                             pieces: others,
                             why: Stays::DoesNotFit,
+                            sender,
                         });
                         continue;
                     }
@@ -226,7 +238,7 @@ impl MailIn {
                     Stays::NotGiven
                 }
             };
-            let stay = Stay { first, pieces, why };
+            let stay = Stay { first, pieces, why, sender };
             if why.is_lasting() {
                 stayed.insert(first, stay.clone());
             }
@@ -238,11 +250,32 @@ impl MailIn {
                 first: piece.drop,
                 pieces: vec![piece],
                 why: Stays::Kept,
+                sender,
             }));
         }
         self.stayed = stayed;
         self.not_given = not_given;
         Ok(done)
+    }
+}
+
+fn sender_of(request: &RequestRow) -> Option<SignerId> {
+    request.request.writer.as_ref().map(SignerPublic::id)
+}
+
+/// Both halves of the key of the request.
+struct Keys<'a> {
+    /// From the signed list of the space.
+    public: &'a SealPublic,
+    secret: &'a KemSecret,
+}
+
+impl Keys<'_> {
+    /// Whether these bytes say that they are sealed to another key.
+    fn is_another(&self, sealed: &[u8]) -> bool {
+        let own = (self.public.suite(), KeyId::of_bundle(self.public.suite(), self.public.keys()));
+        // Bytes that are no envelope name no key. Whoever opens them finds that out.
+        suite_of(sealed).is_ok_and(|named| named != own)
     }
 }
 
@@ -282,13 +315,17 @@ fn sort(list: &[Lying], request: &RequestRow) -> Sorted {
             first,
             pieces: vec![sent],
             why,
+            sender: sender_of(request),
         });
     }
     sorted
 }
 
 /// Reads the pieces of one mail, opens them, and puts them together.
-fn read(inbox: &dyn Inbox, keys: &[KemSecret], first: DropId, pieces: &[Sent]) -> Result<Read, DriveError> {
+fn read(inbox: &dyn Inbox, keys: Option<&Keys<'_>>, first: DropId, pieces: &[Sent]) -> Result<Read, DriveError> {
+    let Some(keys) = keys else {
+        return Ok(Read::Stays(Stays::NotOpened));
+    };
     if pieces.len() > MAIL_PIECES_MOST {
         return Ok(Read::Stays(Stays::TooLong));
     }
@@ -345,7 +382,7 @@ enum Piece {
     Gone,
 }
 
-fn opened(inbox: &dyn Inbox, keys: &[KemSecret], piece: &Sent) -> Result<Piece, DriveError> {
+fn opened(inbox: &dyn Inbox, keys: &Keys<'_>, piece: &Sent) -> Result<Piece, DriveError> {
     let Some(sealed) = inbox.read(piece)? else {
         return Ok(Piece::Gone);
     };
@@ -353,16 +390,16 @@ fn opened(inbox: &dyn Inbox, keys: &[KemSecret], piece: &Sent) -> Result<Piece, 
     if pack_name(&sealed) != piece.hash {
         return Ok(Piece::Stays(Stays::Changed));
     }
-    for key in keys {
-        let why = match open(&Policy::strongest(), key, (&piece.request, &piece.drop), &sealed) {
-            Ok(opened) => return Ok(Piece::Opened(opened)),
-            Err(SealError::NotOpened | SealError::NotSealed) => continue,
-            Err(SealError::Newer) => Stays::Newer,
-            Err(SealError::NoFile | SealError::TooLong) => Stays::NoMail,
-        };
-        return Ok(Piece::Stays(why));
+    if keys.is_another(&sealed) {
+        return Ok(Piece::Stays(Stays::FalseKey));
     }
-    Ok(Piece::Stays(Stays::NotOpened))
+    let why = match open(&Policy::strongest(), keys.secret, (&piece.request, &piece.drop), &sealed) {
+        Ok(opened) => return Ok(Piece::Opened(opened)),
+        Err(SealError::NotOpened | SealError::NotSealed) => Stays::NotOpened,
+        Err(SealError::Newer) => Stays::Newer,
+        Err(SealError::NoFile | SealError::TooLong) => Stays::NoMail,
+    };
+    Ok(Piece::Stays(why))
 }
 
 /// The mail for its folder. The parts stand in the order of their places in it.
@@ -385,13 +422,6 @@ fn dropped(mail: &Mail, parts: &BTreeMap<u64, Opened>) -> Dropped {
         mailbox: mail.mailbox().map(str::to_string),
         place,
     }
-}
-
-/// Whether `key` is the secret half of the key that the signed list names for this request. A device checks it once when it gets the
-/// key, so a wrong one is noticed before a mail lies there that nobody can open.
-#[must_use]
-pub fn is_the_key_of(request: &SealPublic, key: &KemSecret) -> bool {
-    key.public().is_ok_and(|public| public.suite == request.suite() && public.bytes == request.keys())
 }
 
 #[cfg(test)]

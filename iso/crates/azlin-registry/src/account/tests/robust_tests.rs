@@ -575,6 +575,16 @@ fn s9d_21_refusals_are_named_in_2_5() {
             Code::Conflict,
             "kind_goes_down",
         ),
+        (
+            AccountRefusal::InvitationUsed,
+            Code::Conflict,
+            "invitation_used",
+        ),
+        (
+            AccountRefusal::InvitationOver,
+            Code::Conflict,
+            "invitation_over",
+        ),
     ];
     assert_eq!(table.len(), AccountRefusal::ALL.len());
     let mut words = BTreeSet::new();

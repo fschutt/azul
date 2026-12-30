@@ -102,20 +102,25 @@ pub enum Role {
     /// The payments key: signs entitlements. It never signs maps (architecture 2.11), so a stolen
     /// payments key cannot add a server.
     Payments,
+    /// The identity key of a metadata group, which certifies the keys that sign credentials. The signed map names it, so it has no
+    /// certificate; it has a role because the operator can end it: a key that was stolen would otherwise sign credentials until the
+    /// next map is on every server.
+    Group,
 }
 
 /// Seam: first caller of these functions is S45-INT's `ctl.key_certs` loaders (the words of a stored text) and
 /// S13a, S13c and S45d (which name the role they check).
 impl Role {
     /// Every role.
-    pub const ALL: [Role; 2] = [Role::Operator, Role::Payments];
+    pub const ALL: [Role; 3] = [Role::Operator, Role::Payments, Role::Group];
 
-    /// The word of the text form: `operator` or `payments`.
+    /// The word of the text form: `operator`, `payments` or `group`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Role::Operator => "operator",
             Role::Payments => "payments",
+            Role::Group => "group",
         }
     }
 
@@ -125,6 +130,7 @@ impl Role {
         match text {
             "operator" => Some(Role::Operator),
             "payments" => Some(Role::Payments),
+            "group" => Some(Role::Group),
             _ => None,
         }
     }
@@ -241,8 +247,8 @@ pub enum TextError {
     /// There is text after the `sig=` line.
     #[error("there is text after the sig= line")]
     TrailingText,
-    /// `role=` is neither `operator` nor `payments`.
-    #[error("the role is neither operator nor payments")]
+    /// `role=` is no word of a [`Role`].
+    #[error("the role is not operator, payments or group")]
     UnknownRole,
     /// A number is not canonical decimal (digits, no sign, no leading zero) or does not fit.
     #[error("{0}= is not a canonical decimal number that fits")]

@@ -26,7 +26,7 @@ use crate::error::CanonError;
 // ---- the question -------------------------------------------------------------------------------
 
 /// Who shows a credential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Who {
     /// His own account. For the guest of a space it is another one than that of the space.
     pub account: AccountId,

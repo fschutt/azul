@@ -4088,34 +4088,24 @@ async fn move_protocol_ready(ctl: &Ctl, blocks: &[i64]) -> Result<(), String> {
     }
     let maps = published_maps(ctl).await?;
     let members = move_members(&maps, &block_nodes);
-    // `*` and the database's clock: a heartbeat is fresh by that clock alone (ARCH27 K8 PATTERN
-    // `C/ctl/fleet.rs:2563`), its `received_at` where the node writes one
-    let sql = format!(
-        "select *, {} as db_now from node_status",
-        azlin_proto::control::DB_NOW_SQL
-    );
-    let rows = ctl
-        .client
-        .query(&sql, vec![])
+    let words = ctl
+        .words()
         .await
-        .map_err(|e| format!("the nodes' heartbeats: {e}"))?;
-    let db_now = rows
-        .iter()
-        .find_map(|r| r.opt_i64("db_now"))
-        .unwrap_or_else(azinit::util::now);
-    let said = rows
-        .iter()
-        .map(|r| {
-            let p = r
-                .opt_i64("raft_protocol")
-                .and_then(|p| u32::try_from(p).ok());
-            let at = r
-                .opt_i64("received_at")
-                .or_else(|| r.opt_i64("reported_at"))
-                .unwrap_or(0);
-            (r.i64("node_id"), (p, at))
-        })
-        .collect();
+        .map_err(|e| format!("what the servers say: {e:#}"))?;
+    // a server without a signed word is not in `said`, and the move waits for it
+    let mut said = std::collections::BTreeMap::new();
+    let mut db_now = azinit::util::now();
+    for one in &words {
+        if let Ok(word) = &one.word {
+            let heard = word.heard();
+            db_now = heard.db_now.get();
+            // an old word that somebody put back has a new time beside it, and is no new word
+            if word.within(Secs::new(HEARTBEAT_FRESH_SECS)) {
+                let at = heard.received_at.map_or(0, |at| at.get());
+                said.insert(one.node.id, (Some(word.facts().raft_protocol), at));
+            }
+        }
+    }
     blocks_speak(&members, &said, db_now)
 }
 

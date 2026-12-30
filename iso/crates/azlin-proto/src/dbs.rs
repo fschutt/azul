@@ -14,6 +14,7 @@
 //! The probe at the end is the one question every check of a token asks (`azctl db check-scope`, the Worker's start): one harmless `select 1`, and the
 //! answer sorted into opens, refused and unreachable.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -62,6 +63,19 @@ pub fn foreign_to(db: Db, reach: Reach, sql: &str) -> Option<(String, Db)> {
             Home::One(_) | Home::Every => None,
         }
     })
+}
+
+/// The databases whose tables stand in `sql`. A statement without a table (`select unixepoch()`), and one about a table that every
+/// database has, names none.
+#[must_use]
+pub fn databases_of(sql: &str) -> BTreeSet<Db> {
+    let homes = tables_of(sql).into_iter().filter(|t| table(t).is_some());
+    homes
+        .filter_map(|t| match home_of(&t) {
+            Home::One(home) => Some(home),
+            Home::Every => None,
+        })
+        .collect()
 }
 
 /// The database at whose address the tables of `db` lie as long as nobody has moved it ([`crate::schema::beside_ctl`]).

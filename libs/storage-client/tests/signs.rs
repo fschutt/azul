@@ -19,7 +19,7 @@ use azlin_contract::{
     silent::{Heard, Miss, Network, News, Pace, Verdict},
 };
 use azlin_regbase::Exporter;
-use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
+use azlin_wire::refuse::{ProofSent, Refusal, Revoked, WhatRevoked};
 use azul_testroom::Room;
 use common::{
     device::settings,
@@ -102,6 +102,7 @@ async fn a_server_that_refuses_this_device_is_there() {
     let client = signed_in(&storage, short(&storage, &folder)).await;
     let refusal = Refusal::Revoked(Revoked {
         what: WhatRevoked::Device,
+        proof: ProofSent::NotHere,
     });
     storage.state().fate(Verb::Hello, Fate::Refused(refusal));
     let nodes = storage.nodes();

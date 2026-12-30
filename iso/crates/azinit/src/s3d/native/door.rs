@@ -4,6 +4,9 @@
 //! no key of the node, no disk and no name of the store; `gate_test.rs` reads its source for that.
 //! For the one thing that needs the key, the proof of which node this is, it asks [`Prove`].
 //!
+//! On a server the door is a program of its own (`init/door.rs`), with [`far`] in the place of the store. A
+//! server of the local test cluster has it in the program of the store.
+//!
 //! A connection goes like this:
 //!
 //! 1. TLS 1.3 with a hybrid key exchange. The key the node shows there is made anew at each start and
@@ -17,9 +20,14 @@
 //! by its addresses, so after a change of address it would arrive at a socket that does not know the
 //! connection. A client whose address changes makes a new one.
 
+#[cfg(target_os = "linux")]
+pub mod far;
+pub(super) mod length;
 mod places;
 mod stream;
 mod window;
+#[cfg(target_os = "linux")]
+pub(super) mod words;
 
 use std::io;
 use std::net::SocketAddr;
@@ -450,6 +458,7 @@ async fn question<B: Behind, P: Prove>(
             return After::Same;
         }
     };
+    answer.belongs_to(question.body());
     let mut body = Rest::new(receive, limits, windows, question.body());
     let after = inside
         .behind

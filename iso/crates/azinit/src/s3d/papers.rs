@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::ops::Bound;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -34,7 +35,7 @@ use azlin_proto::args;
 use azlin_proto::hrana::Row;
 use azlin_proto::outcome::Read;
 use azlin_proto::placement::endpoints::{
-    Beside, Database, DatabaseList, NotTaken, OpenAddress, OpenPlace, SignedDatabases, Zeroizing,
+    Beside, DatabaseList, NotTaken, SignedDatabases, Zeroizing, MAX_LIST,
 };
 use azlin_proto::placement::map::{ServerId, ServerState};
 use azlin_proto::placement::mark::MapMark;
@@ -44,7 +45,9 @@ use serde::{Deserialize, Serialize};
 
 use super::control::read_json_state;
 use super::map::{MapState, Offered};
+use super::node_rows::places::{Change, Changed, First, Shut};
 use super::Node;
+use crate::util::http::ControlClient;
 
 /// The lists that this server holds, in the state home.
 pub const LISTS_FILE: &str = "databases.json";
@@ -55,7 +58,6 @@ pub const ANSWER_MAX: usize = 1 << 20;
 
 /// Which list somebody has of one server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ListMark {
     pub number: u64,
     /// The generation of the map key that signed it. The same list signed by a later key is worth sending: the first key ends.
@@ -87,12 +89,16 @@ impl ListMark {
     }
 }
 
-/// The question of `/rpc/papers`: what the one who asks has.
+/// The question of `/rpc/papers`: what the one who asks has. A server that does not know a field passes over it, here and in
+/// [`Bundle`]: papers have to travel in the middle of an update as well.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Have {
+    /// The map that is in use. A server whose file of the map was damaged has none, though it knows its number.
     pub map: Option<MapMark>,
     pub lists: BTreeMap<ServerId, ListMark>,
+    /// Where the answer goes on: with the lists of the servers behind this one. None: from the start, with the map.
+    #[serde(default)]
+    pub after: Option<ServerId>,
 }
 
 /// Whether the answer has everything.
@@ -101,13 +107,13 @@ pub struct Have {
 pub enum Rest {
     #[default]
     ThatIsAll,
-    /// It was too much for one answer: ask again.
-    MoreIsThere,
+    /// It was too much for one answer: ask again, from this server on. The one who answers says it, because nobody believes a list that
+    /// was refused about whose it is.
+    MoreBehind { server: ServerId },
 }
 
 /// Papers on their way: the answer of `/rpc/papers`, and what AzCtl gives a server. Nobody has checked them yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Bundle {
     /// The rows of the map keys, each with the word of the root key for it.
     #[serde(default)]
@@ -164,7 +170,9 @@ impl Taken {
     pub fn brought_news(&self) -> bool {
         let map = match &self.map {
             Some(Offered::Took(_)) => true,
-            Some(Offered::Same | Offered::Older | Offered::Refused(_)) | None => false,
+            // asked again with the next round
+            Some(Offered::Same | Offered::Older | Offered::Refused(_) | Offered::NotWritten)
+            | None => false,
         };
         map || self.lists.iter().any(TakenList::is_kept)
     }
@@ -287,13 +295,14 @@ impl Papers {
     /// What this server has, to ask another one for what is newer.
     pub fn have(&self, map: &MapState) -> Have {
         Have {
-            map: map.memory().and_then(|held| held.mark().ok()),
+            map: map.current().and_then(|held| held.memory.mark().ok()),
             lists: self.read(|lists| {
                 let marks = lists.newest.iter();
                 marks
                     .map(|(server, l)| (*server, ListMark::of(l)))
                     .collect()
             }),
+            after: None,
         }
     }
 
@@ -306,7 +315,8 @@ impl Papers {
     fn newer_within(&self, map: &MapState, theirs: &Have, max: usize) -> Bundle {
         let mut bundle = Bundle::default();
         let mut bytes = 0usize;
-        if let Some(held) = map.current() {
+        // with `after` the map went out in the first answer
+        if let (Some(held), None) = (map.current(), theirs.after) {
             let mine = held.memory.mark().ok();
             // the same number with another hash goes too: then he sees both, and nobody deletes until the operator has settled it
             let is_news = match (mine, theirs.map) {
@@ -319,19 +329,24 @@ impl Papers {
                 bundle.map = Some(held.row.clone());
             }
         }
+        let gone = removed(map);
         self.read(|lists| {
-            for (server, list) in &lists.newest {
-                if !ListMark::of(list).is_news_beside(theirs.lists.get(server)) {
+            let behind = theirs.after.map_or(Bound::Unbounded, Bound::Excluded);
+            // one list goes in any case, so that every answer gets further
+            let mut last = None;
+            for (server, list) in lists.newest.range((behind, Bound::Unbounded)) {
+                let is_news = ListMark::of(list).is_news_beside(theirs.lists.get(server));
+                if !is_news || gone.contains(server) {
                     continue;
                 }
                 let more = list.signed().body.len();
-                let first = bundle.map.is_none() && bundle.lists.is_empty();
-                if !first && bytes.saturating_add(more) > max {
-                    bundle.rest = Rest::MoreIsThere;
+                if let (Some(server), true) = (last, bytes.saturating_add(more) > max) {
+                    bundle.rest = Rest::MoreBehind { server };
                     break;
                 }
                 bytes = bytes.saturating_add(more);
                 bundle.lists.push(list.signed().clone());
+                last = Some(*server);
             }
         });
         if bundle.map.is_some() || !bundle.lists.is_empty() {
@@ -348,16 +363,17 @@ impl Papers {
             .as_ref()
             .map(|row| map.offered(&bundle.keys, row, now));
         let trust = map.trust(&bundle.keys);
+        let gone = removed(map);
+        let lists = bundle.lists.iter();
         let taken = Taken {
             map: offered,
-            lists: bundle
-                .lists
-                .iter()
-                .map(|signed| self.take_list(map, &trust, signed, now))
+            lists: lists
+                .map(|signed| self.take_list(&gone, &trust, signed, now))
                 .collect(),
         };
         let behind = *self.disk.lock().unwrap_or_else(|p| p.into_inner()) == OnDisk::Behind;
-        if behind || taken.lists.iter().any(TakenList::is_kept) {
+        let forgot = self.forget(&gone);
+        if behind || forgot || taken.lists.iter().any(TakenList::is_kept) {
             self.write();
         }
         taken
@@ -365,7 +381,7 @@ impl Papers {
 
     fn take_list(
         &self,
-        map: &MapState,
+        gone: &BTreeSet<ServerId>,
         trust: &MapTrust,
         signed: &SignedDatabases,
         now: i64,
@@ -375,8 +391,7 @@ impl Papers {
             Err(why) => return TakenList::Refused(why),
         };
         let server = list.server();
-        if is_removed(map, server) {
-            self.forget(server);
+        if gone.contains(&server) {
             return TakenList::ServerIsGone;
         }
         let mut lists = self.lists.write().unwrap_or_else(|p| p.into_inner());
@@ -423,13 +438,12 @@ impl Papers {
         }
     }
 
-    fn forget(&self, server: ServerId) {
+    /// Drops the lists of the servers in `gone`. Whether there was one.
+    fn forget(&self, gone: &BTreeSet<ServerId>) -> bool {
         let mut lists = self.lists.write().unwrap_or_else(|p| p.into_inner());
-        let had = lists.newest.remove(&server).is_some();
-        drop(lists);
-        if had {
-            self.write();
-        }
+        let before = lists.newest.len();
+        lists.newest.retain(|server, _| !gone.contains(server));
+        lists.newest.len() != before
     }
 
     /// Writes the lists down. When the disk does not take them they count all the same, and the next round writes again: after a restart
@@ -471,6 +485,17 @@ impl Papers {
         })
     }
 
+    /// Whether this is a round to try the newest list: at once when it is new, and every five minutes when it did not let this server in
+    /// before.
+    fn is_time_to_try(&self, round: u32) -> bool {
+        let refused = self.read(|lists| {
+            let newest = lists.newest.get(&self.me).map(DatabaseList::number);
+            let refused = lists.refused.as_ref().map(|(number, _)| *number);
+            refused.is_some() && refused == newest
+        });
+        !refused || round.is_multiple_of(DATABASE_EVERY)
+    }
+
     /// How the try of `list` ended. From [`Tried::AllAnswer`] on it is the one in use, unless a newer one has come meanwhile; that one is
     /// tried next.
     pub fn tried(&self, list: &DatabaseList, how: Tried) {
@@ -507,24 +532,19 @@ impl Papers {
 
 // ---- into use -------------------------------------------------------------------------------------------------------------------
 
-/// What an address of a database said to this server and its token.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Knock {
-    LetIn,
-    /// It did not answer, or it did not let this server in: the reason, without the token.
-    Not(String),
+/// Whoever asks the databases for this server.
+pub trait Doors {
+    /// Has the databases of a list asked from now on, when they let this server in.
+    fn change(&self, change: Change) -> impl Future<Output = Result<Changed, String>> + Send;
 }
 
-/// Whoever reaches the databases for this server: the program that holds the tokens, and in tests a list of names.
-pub trait Doors {
-    /// Asks the database for one row, so that a token that has ended shows itself.
-    fn knock(&self, database: Database, at: &OpenAddress) -> impl Future<Output = Knock> + Send;
-
-    /// From now on the databases are asked here, and nowhere else.
-    fn use_from_now_on(
-        &self,
-        places: &BTreeMap<Database, OpenPlace>,
-    ) -> impl Future<Output = Result<(), String>> + Send;
+impl Doors for ControlClient {
+    async fn change(&self, change: Change) -> Result<Changed, String> {
+        match self.http().way() {
+            Some(way) => way.change(change).await,
+            None => Err("this client asks one database only".to_string()),
+        }
+    }
 }
 
 /// How a server came to its databases.
@@ -534,8 +554,10 @@ pub enum Entered {
     With { number: u64 },
     /// There was no newer list than the one in use.
     NoNewList,
-    /// Some addresses did not let it in, so it goes on as before. The reasons, by database.
-    Stayed(Vec<(Database, String)>),
+    /// Some addresses did not let it in, so it goes on as before.
+    Stayed(Vec<Shut>),
+    /// The list was not tried: the reason.
+    NotTried(String),
 }
 
 /// Tries the newest list of this server and changes over when every address in it lets the server in, the older addresses too: a
@@ -544,76 +566,75 @@ pub enum Entered {
 /// `unseal` opens what is sealed to the key of this server.
 pub async fn enter<E>(
     papers: &Papers,
+    map: &MapState,
     unseal: impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, E>,
     doors: &impl Doors,
 ) -> Entered {
     let Some(list) = papers.to_try() else {
         return Entered::NoNewList;
     };
-    let mut shut = Vec::new();
-    match list.open(papers.me, unseal) {
-        Ok(places) => {
-            for (database, place) in &places {
-                for why in knock_at(*database, place, doors).await {
-                    shut.push((*database, why));
-                }
+    let change = Change::open(papers.me, &list, map.key_rows(), First::Knock, unseal);
+    let why = match change {
+        Ok(change) => match doors.change(change).await {
+            Ok(Changed::Now { number }) => {
+                papers.tried(&list, Tried::AllAnswer);
+                return Entered::With { number };
             }
-            if shut.is_empty() {
-                match doors.use_from_now_on(&places).await {
-                    Ok(()) => {
-                        papers.tried(&list, Tried::AllAnswer);
-                        return Entered::With {
-                            number: list.number(),
-                        };
-                    }
-                    Err(why) => shut.extend(places.keys().map(|db| (*db, why.clone()))),
-                }
+            Ok(Changed::Stayed(shut)) => {
+                let names: BTreeSet<_> = shut.iter().map(|s| s.database.clone()).collect();
+                papers.tried(&list, Tried::Silent(names.into_iter().collect()));
+                return Entered::Stayed(shut);
             }
-        }
-        // the list is of this server, so what remains is a token that does not open: the reason names the database
-        Err(why) => shut.extend(list.addresses().map(|(db, _)| (db, why.to_string()))),
-    }
-    let mut names: Vec<_> = shut.iter().map(|(db, _)| db.name().to_string()).collect();
-    names.dedup();
-    papers.tried(&list, Tried::Silent(names));
-    Entered::Stayed(shut)
-}
-
-/// Why addresses of one database did not let this server in; empty when all did.
-async fn knock_at(database: Database, place: &OpenPlace, doors: &impl Doors) -> Vec<String> {
-    let mut shut = Vec::new();
-    let (at, older) = match place {
-        // no address: it shows itself when it is used
-        OpenPlace::OnServer { file: _ } => return shut,
-        OpenPlace::Remote { kind: _, at, older } => (at, older),
+            Ok(Changed::Refused(why)) | Err(why) => why,
+        },
+        Err(why) => why.to_string(),
     };
-    for at in std::iter::once(at).chain(older) {
-        match doors.knock(database, at).await {
-            Knock::LetIn => {}
-            Knock::Not(why) => shut.push(format!("{}: {why}", at.url)),
-        }
-    }
-    shut
+    let all = list.addresses().map(|(db, _)| db.name().to_string());
+    papers.tried(&list, Tried::Silent(all.collect()));
+    Entered::NotTried(why)
 }
 
 /// The list that this server used before it stopped, brought into use again. Without this its first question would go to the address
 /// of its node.toml, which may be over for a year.
-///
-/// # Errors
-/// Why it is not in use. The newest list is tried with the next round all the same.
 pub async fn enter_again<E>(
     papers: &Papers,
+    map: &MapState,
     unseal: impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, E>,
     doors: &impl Doors,
-) -> Result<Entered, String> {
+) -> Entered {
     let Some(list) = papers.used() else {
-        return Ok(Entered::NoNewList);
+        return Entered::NoNewList;
     };
-    let places = list.open(papers.me, unseal).map_err(|e| e.to_string())?;
-    doors.use_from_now_on(&places).await?;
-    Ok(Entered::With {
-        number: list.number(),
-    })
+    let change = Change::open(papers.me, &list, map.key_rows(), First::NoQuestion, unseal);
+    let changed = match change {
+        Ok(change) => doors.change(change).await,
+        Err(why) => Err(why.to_string()),
+    };
+    match changed {
+        Ok(Changed::Now { number }) => Entered::With { number },
+        Ok(Changed::Stayed(shut)) => Entered::Stayed(shut),
+        Ok(Changed::Refused(why)) | Err(why) => Entered::NotTried(why),
+    }
+}
+
+impl Entered {
+    /// One line for the log and the events of this server.
+    fn tell(&self) {
+        match self {
+            Entered::NoNewList => {}
+            Entered::With { number } => {
+                log::info!(target: "azlin::papers", "the databases of list {number} are in use")
+            }
+            Entered::NotTried(why) => {
+                log::error!(target: "azlin::papers", "the list of the databases is not in use: {why}")
+            }
+            Entered::Stayed(shut) => {
+                for Shut { database, why } in shut {
+                    log::error!(target: "azlin::papers", "`{database}` of the new list does not let this server in, so it goes on with the old one: {why}");
+                }
+            }
+        }
+    }
 }
 
 // ---- from server to server ------------------------------------------------------------------------------------------------------
@@ -651,17 +672,22 @@ where
     A: Fn(u64, Have) -> F,
     F: Future<Output = Result<Bundle, E>>,
 {
+    let mut after = None;
     for _ in 0..ANSWERS_IN_A_ROW {
-        let bundle = ask(server, papers.have(map)).await?;
+        let have = Have {
+            after,
+            ..papers.have(map)
+        };
+        let bundle = ask(server, have).await?;
         let taken = papers.take(map, &bundle, now());
         for why in taken.refused() {
             log::warn!(target: "azlin::papers", "server {server} brought a list of databases that does not count: {why}");
         }
         match bundle.rest {
             Rest::ThatIsAll => break,
-            // it would bring the same ones again
-            Rest::MoreIsThere if !taken.brought_news() => break,
-            Rest::MoreIsThere => {}
+            // it goes in circles
+            Rest::MoreBehind { server } if Some(server) <= after => break,
+            Rest::MoreBehind { server } => after = Some(server),
         }
     }
     Ok(())
@@ -681,6 +707,13 @@ pub async fn papers_loop(node: Arc<Node>) {
     let (Some(papers), Some(map)) = (&node.papers, node.control.map()) else {
         return;
     };
+    let unseal = |bound: &[u8], envelope: &[u8]| {
+        let key = node.cfg.seed.box_key();
+        key.open_strong(bound, envelope)
+    };
+    if let Some(client) = node.control.client() {
+        enter_again(papers, map, unseal, client).await.tell();
+    }
     let (mut turn, mut round) = (0usize, 0u32);
     loop {
         tokio::time::sleep(ASK_EVERY).await;
@@ -701,13 +734,13 @@ pub async fn papers_loop(node: Arc<Node>) {
             .unwrap_or(0);
         if round.is_multiple_of(DATABASE_EVERY) {
             match from_database(&node, papers.me).await {
-                Read::Found(list) => {
+                Read::Found(lists) => {
                     let bundle = Bundle {
-                        lists: vec![list],
+                        lists,
                         ..Bundle::default()
                     };
                     for why in papers.take(map, &bundle, crate::util::now()).refused() {
-                        log::warn!(target: "azlin::papers", "the list of the databases in the control database does not count: {why}");
+                        log::warn!(target: "azlin::papers", "a list of the databases in the control database does not count: {why}");
                     }
                 }
                 Read::Absent => {}
@@ -718,27 +751,30 @@ pub async fn papers_loop(node: Arc<Node>) {
             }
         }
         round = round.wrapping_add(1);
+        if let (Some(client), true) = (node.control.client(), papers.is_time_to_try(round)) {
+            enter(papers, map, unseal, client).await.tell();
+        }
     }
 }
 
-/// The newest list of this server in the control database.
-async fn from_database(node: &Node, me: ServerId) -> Read<SignedDatabases> {
+/// So many of the newest rows are read. A row that somebody put there with a high number and without a good signature hides the
+/// operator's own only when it comes with seven more.
+const ROWS_READ: i64 = 8;
+
+/// The newest lists of this server in the control database. One that is too long comes back empty, and is refused.
+async fn from_database(node: &Node, me: ServerId) -> Read<Vec<SignedDatabases>> {
     let Some(client) = node.control.client() else {
         return Read::Absent;
     };
     let rows = client
         .query(
-            "select key_gen, sig, body from database_lists where server = ? order by number desc limit 1",
-            args![i64::from(me)],
+            "select key_gen, sig, case when length(cast(body as blob)) <= ? then body else '' end as body from database_lists where server = ? order by number desc limit ?",
+            args![MAX_LIST as i64, i64::from(me), ROWS_READ],
         )
         .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(e) => return Read::Failed(e.to_string()),
-    };
-    match rows.first() {
-        Some(row) => Read::total(list_of(&row)),
-        None => Read::Absent,
+    match rows {
+        Ok(rows) => Read::total(rows.iter().map(|row| list_of(&row)).collect()),
+        Err(e) => Read::Failed(e.to_string()),
     }
 }
 
@@ -751,15 +787,16 @@ fn list_of(row: &Row<'_>) -> Result<SignedDatabases, String> {
     })
 }
 
-/// Whether the newest map says that `server` was removed. One that the map does not name yet may be a new one.
-fn is_removed(map: &MapState, server: ServerId) -> bool {
-    let state = map
-        .current()
-        .and_then(|held| held.map.server(server).map(|s| s.state));
-    match state {
-        Some(ServerState::Removed) => true,
-        Some(ServerState::Member) | None => false,
-    }
+/// The servers that the newest map calls removed. One that the map does not name yet may be a new one.
+fn removed(map: &MapState) -> BTreeSet<ServerId> {
+    let Some(held) = map.current() else {
+        return BTreeSet::new();
+    };
+    let servers = held.map.servers.iter().filter(|s| match s.state {
+        ServerState::Removed => true,
+        ServerState::Member => false,
+    });
+    servers.map(|s| s.id).collect()
 }
 
 #[cfg(test)]

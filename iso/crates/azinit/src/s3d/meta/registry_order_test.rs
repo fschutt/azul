@@ -3,8 +3,14 @@
 //! The entries of these tests carry a refresh: it is the order of a device that says no as soon as the device was
 //! removed. The object beside it stands for the file that the device writes.
 
-use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
-use azlin_regbase::{ClientVersion, CredentialNonce, ProofPurpose, SignerId};
+use azlin_keys::OsEntropy;
+use azlin_proto::raft::{
+    ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse, StoredBytes,
+};
+use azlin_regbase::{
+    ClientVersion, CredentialNonce, PeerAddress, PeerId, ProofPurpose, SignerId, Written,
+};
+use azlin_registry::dispatch::watch::{WatchCmd, WatchReply, Way};
 use azlin_registry::dispatch::{Answer, Answered, Command, Entry, Refresh, Stopped};
 use azlin_registry::registry_digest;
 use azlin_registry::rows::{KeyState, ProofOnConnection};
@@ -16,7 +22,7 @@ use rusqlite::Transaction;
 use super::super::db::MetaDb;
 use super::bed_tests::{credential_key, filled, take_out};
 use super::checks::Checker;
-use super::order::{both, Outcome};
+use super::order::{answer, apply, both, Logged, Outcome};
 use super::*;
 
 const BUCKET: &str = "drive";
@@ -317,6 +323,61 @@ fn a_database_that_fails_leaves_neither_half() {
         })
     });
     assert!(matches!(failed, Err(MetaError::Sql(_))), "{failed:?}");
+}
+
+/// The laptop says where its other devices reach it. They hear of it from a row that is written in the step of the entry. If that row
+/// cannot be written, the entry is not applied either: the change would be there, and nobody would ever be told.
+#[test]
+fn what_the_devices_are_to_hear_is_written_with_the_change_or_not_at_all() {
+    let mut bed = Bed::new();
+    let until = LeaderTime::from_secs(1_800_000_000 + 600);
+    let peer = PeerId::from_bytes([7; 32]);
+    let address = PeerAddress::sign(
+        bed.base.device,
+        peer,
+        until,
+        &signing_key(1),
+        &mut OsEntropy,
+    );
+    let order = to_vec(&Command::Watch(WatchCmd::Reach {
+        account: bed.base.account,
+        member: bed.base.owner,
+        device: bed.base.device,
+        way: Way::Peer(address.unwrap()),
+    }));
+    let reach = |bed: &mut Bed| {
+        bed.index += 1;
+        let logged = Logged {
+            from: OrderFrom::Somebody,
+            at: 1_800_000_000,
+            order: &order,
+            objects: None,
+        };
+        let tx = bed.db.conn.transaction().unwrap();
+        let said = apply(&tx, bed.index, &logged, &bed.checker)?;
+        tx.commit().unwrap();
+        Ok::<_, MetaError>(said)
+    };
+    let told = |bed: &Bed| -> i64 {
+        let count = "select count(*) from feed where account = ?1";
+        let account = bed.base.account;
+        let rows = bed
+            .db
+            .conn
+            .query_row(count, params![account.as_bytes()], |r| r.get(0));
+        rows.unwrap()
+    };
+    assert_eq!(told(&bed), 0);
+    let said = answer(reach(&mut bed).unwrap());
+    assert_eq!(said, Ok(Answer::Watch(WatchReply::Kept)));
+    assert_eq!(told(&bed), 1);
+    assert_eq!(bed.row().p2p_id, Some([7; 32]));
+
+    let mut bed = Bed::new();
+    bed.db.conn.execute_batch("drop table feed").unwrap();
+    let failed = reach(&mut bed);
+    assert!(matches!(failed, Err(MetaError::Sql(_))), "{failed:?}");
+    assert_eq!(bed.row().p2p_id, None);
 }
 
 /// Two servers apply the same entries and have the same registry after each of them.
