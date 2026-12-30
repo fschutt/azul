@@ -390,3 +390,23 @@ mod instance {
         }
     }
 }
+
+/// The owner moved the server while its program still ran in the folder from before. The order waits at the link for the next start.
+#[test]
+fn an_order_is_not_used_up_in_a_folder_that_the_server_went_out_of() {
+    let dir = TempDir::new("azproxy-pull");
+    let base = rooms::Base::new(dir.path().join("lib"));
+    let store = base.begin(&mut OsRng).unwrap().store().clone();
+    perm::write_file(&store.bridge_key_file(), crate::fixtures::keyset().bridge.to_text().as_bytes(), 0o600, true).unwrap();
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let public = public_text(&public);
+    control::trust(&store, &public, false).unwrap();
+    set_link(&store, LINK).unwrap();
+    let proxy = control::proxy_fingerprint(&store).unwrap();
+    let mut setup = Setup { dir, store, sim: LinkSim::new(), secret, public, proxy, limits: Limits::default(), published: RefCell::new(None) };
+    setup.publish(vec![removal("a.example.org")]);
+    base.enter(rooms::Whose::Network([1; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap();
+    assert_eq!(setup.look().pull.state, PullState::Down);
+    setup.store = rooms::again(&setup.store).unwrap();
+    assert_eq!(setup.look().pull.state, PullState::Ok);
+}

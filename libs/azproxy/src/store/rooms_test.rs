@@ -75,7 +75,7 @@ fn a_new_server_begins_in_a_folder_of_no_network_and_keeps_it() {
 #[test]
 fn what_belongs_to_the_server_lies_above_and_what_belongs_to_a_network_lies_in_its_folder() {
     let (_dir, base) = server("azproxy-rooms");
-    let room = base.enter(Whose::Network([7; 16]), &fill("seven")).unwrap();
+    let room = base.enter(Whose::Network([7; 16]), PATIENCE, &fill("seven")).unwrap();
     let site = room.ensure_site(HOST).unwrap();
     for of_the_server in [room.bridge_key_file(), site.bridge_key_file(), site.link_key_file(), site.connections_file(), site.memory_file()] {
         assert_eq!(of_the_server.parent(), Some(base.root()));
@@ -91,8 +91,8 @@ fn what_belongs_to_the_server_lies_above_and_what_belongs_to_a_network_lies_in_i
 #[test]
 fn a_socket_has_a_short_path_and_an_old_copy_of_a_site_has_another_one() {
     let (_dir, base) = server("azproxy-rooms");
-    let old = base.enter(Whose::Network([7; 16]), &fill("seven")).unwrap();
-    let new = base.enter(Whose::Network([7; 16]), &fill("seven again")).unwrap();
+    let old = base.enter(Whose::Network([7; 16]), PATIENCE, &fill("seven")).unwrap();
+    let new = base.enter(Whose::Network([7; 16]), PATIENCE, &fill("seven again")).unwrap();
     for (of_old, of_new) in [
         (old.relay_socket(HOST), new.relay_socket(HOST)),
         (old.reach_socket(HOST), new.reach_socket(HOST)),
@@ -110,10 +110,10 @@ fn a_socket_has_a_short_path_and_an_old_copy_of_a_site_has_another_one() {
 fn a_folder_is_never_entered_twice() {
     let (_dir, base) = server("azproxy-rooms");
     let (a, b) = (Whose::Network([0xa; 16]), Whose::Network([0xb; 16]));
-    let first = base.enter(a, &fill("a")).unwrap();
+    let first = base.enter(a, PATIENCE, &fill("a")).unwrap();
     first.ensure_site(HOST).unwrap();
-    base.enter(b, &fill("b")).unwrap();
-    let again = base.enter(a, &fill("a, later")).unwrap();
+    base.enter(b, PATIENCE, &fill("b")).unwrap();
+    let again = base.enter(a, PATIENCE, &fill("a, later")).unwrap();
     assert_ne!(first.name(), again.name());
     assert_eq!(again.network(), first.network());
     assert!(again.site_names().is_empty(), "no site of the first time is found");
@@ -128,12 +128,12 @@ fn a_folder_is_never_entered_twice() {
 #[test]
 fn a_network_that_was_founded_again_gets_nothing_of_the_one_before() {
     let (_dir, base) = server("azproxy-rooms");
-    let before = base.enter(Whose::Network([1; 16]), &fill("main")).unwrap();
+    let before = base.enter(Whose::Network([1; 16]), PATIENCE, &fill("main")).unwrap();
     before.ensure_site(HOST).unwrap();
     for (file, text) in [("secrets/shop.example.org/session", "old secret"), ("pauses/shop.example.org", "paused"), ("acme/account-main.key", "old account"), ("files/shop.example.org/photo.jpg", "a photo")] {
         perm::write_file(&before.root().join(file), text.as_bytes(), 0o600, false).unwrap();
     }
-    let now = base.enter(Whose::Network([2; 16]), &fill("main")).unwrap();
+    let now = base.enter(Whose::Network([2; 16]), PATIENCE, &fill("main")).unwrap();
     let mut names: Vec<String> = fs::read_dir(now.root()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
     assert_eq!(names, ["list.txt"]);
@@ -146,9 +146,9 @@ fn a_network_that_was_founded_again_gets_nothing_of_the_one_before() {
 fn a_move_that_was_cut_off_leaves_the_server_in_one_whole_folder() {
     for cut in [Step::Made, Step::Filled, Step::Synced, Step::Marked, Step::Linked, Step::Entered] {
         let (_dir, base) = server("azproxy-rooms-cut");
-        let shop = base.enter(Whose::Network([1; 16]), &fill("shop")).unwrap();
+        let shop = base.enter(Whose::Network([1; 16]), PATIENCE, &fill("shop")).unwrap();
         let steps = Cell::new(0);
-        let killed = base.enter_by_steps(Whose::Network([2; 16]), &fill("blog"), &|step| {
+        let killed = base.enter_by_steps(Whose::Network([2; 16]), PATIENCE, &fill("blog"), &|step| {
             steps.set(steps.get() + 1);
             if step == cut { Err(Failure::new(exit::FAILED, "killed", "killed")) } else { Ok(()) }
         });
@@ -163,7 +163,7 @@ fn a_move_that_was_cut_off_leaves_the_server_in_one_whole_folder() {
             assert_eq!(list_of(&now).as_deref(), Some("shop"));
             assert_eq!(old, [1], "{cut:?}: neither the folder of now nor the one that was not entered");
         }
-        let next = base.enter(Whose::Network([2; 16]), &fill("blog, once more")).unwrap();
+        let next = base.enter(Whose::Network([2; 16]), PATIENCE, &fill("blog, once more")).unwrap();
         assert_eq!(next.name().number(), 4, "{cut:?}: a number is given once");
         let old: Vec<u64> = base.old().unwrap().iter().map(|room| room.name().number()).collect();
         assert_eq!(old, if cut == Step::Entered { vec![3, 2, 1] } else { vec![2, 1] }, "{cut:?}");
@@ -173,9 +173,9 @@ fn a_move_that_was_cut_off_leaves_the_server_in_one_whole_folder() {
 #[test]
 fn a_list_that_cannot_be_written_moves_nobody() {
     let (_dir, base) = server("azproxy-rooms");
-    let shop = base.enter(Whose::Network([1; 16]), &fill("shop")).unwrap();
+    let shop = base.enter(Whose::Network([1; 16]), PATIENCE, &fill("shop")).unwrap();
     let full = |_: &Store| Err(Failure::new(exit::IO, "io", "the disk is full"));
-    assert_eq!(base.enter(Whose::Network([2; 16]), &full).unwrap_err().exit, exit::IO);
+    assert_eq!(base.enter(Whose::Network([2; 16]), PATIENCE, &full).unwrap_err().exit, exit::IO);
     assert_eq!(base.open().unwrap().name(), shop.name());
 }
 
@@ -186,7 +186,7 @@ fn a_beginning_is_done_again_only_when_there_is_nothing_to_lose() {
     let base = Base::new(dir.path());
     let whose = no_network(&mut OsRng).unwrap();
     let cut = |step| if step == Step::Synced { Err(Failure::new(exit::FAILED, "killed", "killed")) } else { Ok(()) };
-    base.enter_by_steps(whose, &|_| Ok(()), &cut).unwrap_err();
+    base.enter_by_steps(whose, PATIENCE, &|_| Ok(()), &cut).unwrap_err();
     let room = base.begin(&mut OsRng).unwrap();
     assert_eq!(room.name().number(), 2);
     room.ensure_site(HOST).unwrap();
@@ -214,7 +214,7 @@ fn a_link_that_names_no_folder_of_a_network_changes_nothing() {
     ];
     for target in targets.iter().filter(|target| !target.as_os_str().is_empty()) {
         let (_dir, base) = server("azproxy-rooms");
-        base.enter(Whose::Network([0xab; 16]), &fill("shop")).unwrap();
+        base.enter(Whose::Network([0xab; 16]), PATIENCE, &fill("shop")).unwrap();
         let before = base.names().unwrap();
         fs::remove_file(base.root().join(NOW)).unwrap();
         symlink(target, base.root().join(NOW)).unwrap();
@@ -236,7 +236,7 @@ fn a_link_that_names_no_folder_of_a_network_changes_nothing() {
 
 #[track_caller]
 fn assert_unread(base: &Base, what: &str) {
-    for failure in [base.open().unwrap_err(), base.old().unwrap_err(), base.begin(&mut OsRng).unwrap_err(), base.enter(Whose::Network([5; 16]), &fill("other")).unwrap_err()] {
+    for failure in [base.open().unwrap_err(), base.old().unwrap_err(), base.begin(&mut OsRng).unwrap_err(), base.enter(Whose::Network([5; 16]), PATIENCE, &fill("other")).unwrap_err()] {
         assert_eq!((failure.exit, failure.code.as_str()), (exit::CONFIG, "now-unread"), "{what}: {}", failure.message);
     }
 }
@@ -244,10 +244,10 @@ fn assert_unread(base: &Base, what: &str) {
 #[test]
 fn whoever_was_in_the_folder_from_before_hears_that_the_server_moved() {
     let (_dir, base) = server("azproxy-rooms");
-    let shop = base.enter(Whose::Network([1; 16]), &fill("shop")).unwrap();
+    let shop = base.enter(Whose::Network([1; 16]), PATIENCE, &fill("shop")).unwrap();
     base.still_in(&shop).unwrap();
     // The same network again is another folder too.
-    let again = base.enter(Whose::Network([1; 16]), &fill("shop")).unwrap();
+    let again = base.enter(Whose::Network([1; 16]), PATIENCE, &fill("shop")).unwrap();
     assert_eq!(base.still_in(&shop).unwrap_err().code, "moved-meanwhile");
     base.still_in(&again).unwrap();
 }
@@ -264,8 +264,19 @@ fn a_move_waits_for_the_commands_that_are_under_way() {
     drop(second);
     lock.try_lock().unwrap();
     drop(lock);
-    base.enter(Whose::Network([1; 16]), &fill("shop")).unwrap();
+    base.enter(Whose::Network([1; 16]), PATIENCE, &fill("shop")).unwrap();
     assert_ne!(base.open().unwrap().name(), room.name());
+}
+
+#[test]
+fn a_command_that_hangs_does_not_hold_a_move_up_for_ever() {
+    let (_dir, base) = server("azproxy-rooms");
+    let (room, hangs) = base.open_to_change().unwrap();
+    let failure = base.enter(Whose::Network([1; 16]), Duration::from_millis(120), &fill("shop")).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "busy"));
+    assert_eq!(base.open().unwrap().name(), room.name());
+    drop(hangs);
+    base.enter(Whose::Network([1; 16]), Duration::ZERO, &fill("shop")).unwrap();
 }
 
 /// The places outside of `store.rs` that still put a path of the state together or open a store by a path, with how many there are. The list gets shorter with

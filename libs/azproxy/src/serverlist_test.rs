@@ -669,3 +669,92 @@ mod on_the_computer_of_the_owner {
         }
     }
 }
+
+/// A server with its real folders, in no network yet.
+fn with_folders(dir: &TempDir, owner: &VerifyKeys) -> Store {
+    let base = rooms::Base::new(dir.path().join("state"));
+    let store = base.begin(&mut OsRng).unwrap().store().clone();
+    make_keys(&store, Keys::Missing, &mut Vec::new()).unwrap();
+    assert_eq!(trust(&store, &public_text(owner), false).unwrap(), Trusted::Set);
+    store
+}
+
+fn now(store: &Store) -> Store {
+    rooms::again(store).unwrap()
+}
+
+#[test]
+fn a_server_goes_in_and_out_by_its_lists_and_works_in_a_new_folder_each_time() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = with_folders(&dir, &public);
+    let own = member_of("a", &store, "203.0.113.1");
+    let other = member("b", 9);
+    let _in = accept(&store, &sign(list(1, &[&own, &other]), &owner)).unwrap();
+    let first = now(&store);
+    assert_eq!(joined(&first).unwrap(), Joined::In("main".to_string()));
+    assert_eq!(accept(&store, &sign(without(list(2, &[&other]), &[&own]), &owner)).unwrap(), out("main", 2));
+    assert_eq!(joined(&now(&store)).unwrap(), Joined::NoNetwork);
+    // Somebody kept the first list. It does not bring the server back, and a later one does.
+    let taken = accept(&store, &sign(list(1, &[&own, &other]), &owner));
+    assert!(!matches!(taken, Ok(Taken::New { .. })), "{taken:?}");
+    assert_eq!(joined(&now(&store)).unwrap(), Joined::NoNetwork);
+    let _in = accept(&store, &sign(list(3, &[&own, &other]), &owner)).unwrap();
+    assert_eq!(mine(&now(&store)).unwrap().unwrap().serial, 3);
+    let rooms: std::collections::BTreeSet<_> = [&store, &first, &now(&store)].into_iter().map(|store| store.room_root().to_path_buf()).collect();
+    assert_eq!(rooms.len(), 3);
+}
+
+#[test]
+fn a_folder_of_a_network_without_its_list_is_no_server_without_a_network() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = with_folders(&dir, &public);
+    let own = member_of("a", &store, "203.0.113.1");
+    let _in = accept(&store, &sign(list(1, &[&own]), &owner)).unwrap();
+    let room = now(&store);
+    for path in [file(&room, "main"), self::dir(&room)] {
+        if path.is_dir() { fs::remove_dir_all(&path).unwrap() } else { fs::remove_file(&path).unwrap() }
+        assert_eq!(joined(&room).unwrap_err().code, "list-damaged");
+        assert!(mine(&room).is_err() && leave_when_out(&room, "main").is_err());
+        // Another network does not get in by this way, and the list of this one puts it right in the folder where the server is.
+        let stranger = List { origin: [8; 16], ..list(9, &[&own]) };
+        assert!(accept(&store, &sign(stranger, &owner)).is_err());
+        let _back = accept(&store, &sign(list(2, &[&own]), &owner)).unwrap();
+        assert_eq!((now(&store).room_root(), mine(&room).unwrap().unwrap().serial), (room.room_root(), 2));
+    }
+}
+
+#[test]
+fn a_damaged_list_does_not_give_way_to_the_one_of_another_network_with_the_same_name() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = with_folders(&dir, &public);
+    let own = member_of("a", &store, "203.0.113.1");
+    let _in = accept(&store, &sign(list(1, &[&own]), &owner)).unwrap();
+    let room = now(&store);
+    fs::write(file(&room, "main"), "damaged").unwrap();
+    assert_eq!(refused(&store, &sign(List { origin: [8; 16], ..list(9, &[&own]) }, &owner)), "list-founded-again");
+    assert_eq!(fs::read_to_string(file(&room, "main")).unwrap(), "damaged");
+    let taken = accept(&store, &sign(list(2, &[&own]), &owner)).unwrap();
+    assert_eq!(taken, Taken::InPlaceOfDamaged { network: "main".to_string(), serial: 2 });
+}
+
+/// The look of the running server comes once a second. It does not stand still for a command that hangs, and goes out at a later look.
+#[test]
+fn the_look_of_the_server_does_not_wait_for_a_command_that_is_under_way() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = with_folders(&dir, &public);
+    let own = member_of("a", &store, "203.0.113.1");
+    let _in = accept(&store, &sign(list(1, &[&own]), &owner)).unwrap();
+    let room = now(&store);
+    // Another server handed over a list without this one.
+    fs::write(file(&room, "main"), sign(without(list(2, &[&member("b", 9)]), &[&own]), &owner)).unwrap();
+    let command = Store::open(store.base_root()).unwrap();
+    assert_eq!(leave_when_out(&room, "main").unwrap_err().code, "busy");
+    assert_eq!(now(&store).room_root(), room.room_root());
+    drop(command);
+    assert_eq!(leave_when_out(&room, "main").unwrap(), Stays::Out);
+    assert_ne!(now(&store).room_root(), room.room_root());
+}

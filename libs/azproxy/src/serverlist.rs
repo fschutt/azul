@@ -17,6 +17,7 @@ use std::{
     fs,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{
@@ -213,7 +214,18 @@ pub enum Joined {
 /// # Errors
 ///
 /// A folder that cannot be read (74), which is not a server without a network, and one with the lists of two networks (78): nobody knows then which of them counts.
+/// Also the folder of a network whose list is missing (78): the server is in that network and does not know with whom, so it runs no app as if it were alone.
 pub fn joined(store: &Store) -> Result<Joined, Failure> {
+    match (listed(store)?, store.room_name().map(rooms::RoomName::whose)) {
+        (Joined::NoNetwork, Some(rooms::Whose::Network(_))) => {
+            Err(Failure::config("list-damaged", format!("{} has no server list, although this is the folder of a network: the owner sends it again with azproxy network move SERVER NETWORK", dir(store).display())))
+        }
+        (listed, Some(rooms::Whose::Network(_) | rooms::Whose::NoNetwork(_)) | None) => Ok(listed),
+    }
+}
+
+/// The network whose list lies in the folder of `store`.
+fn listed(store: &Store) -> Result<Joined, Failure> {
     let folder = dir(store);
     let wrong = |error: &std::io::Error| Failure::io(&folder.display().to_string(), error);
     let entries = match fs::read_dir(&folder) {
@@ -334,7 +346,7 @@ impl Taken {
 pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
     let network = said_network(text).ok_or_else(|| refusal(&Refused::Malformed(Wrong::NoLine("network"))))?.to_string();
     // Two commands at the same time do not put this server into two networks.
-    let _lock = one_at_a_time(store)?;
+    let _lock = one_at_a_time(store, rooms::PATIENCE)?;
     let store = &rooms::again(store)?;
     let owner = control::read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
     // By itself first: nothing is written of a list that the owner did not sign, or that this version cannot read.
@@ -346,7 +358,15 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
         // The owner wants this server in the network and has the id of a key that it had before: it is not out, and it is not in either.
         return Err(Failure::new(exit::REFUSED, "list-other-key", format!("the list of {network} names another key for the links of this server than it has: azproxy network move SERVER {network}")));
     }
-    match joined(store)? {
+    // A list of this very network takes the place of one that is missing or damaged, and one of another network with the same name does not.
+    let id = store.room_name().map(rooms::RoomName::whose);
+    let in_which = match (listed(store)?, id) {
+        (Joined::NoNetwork, Some(rooms::Whose::Network(id))) if id == servers.origin => Joined::In(network.clone()),
+        (Joined::NoNetwork, Some(rooms::Whose::Network(_))) => joined(store)?,
+        (Joined::In(name), Some(rooms::Whose::Network(id))) if name == network && id != servers.origin => return Err(refusal(&Refused::OtherOrigin)),
+        (listed, Some(rooms::Whose::Network(_) | rooms::Whose::NoNetwork(_)) | None) => listed,
+    };
+    match in_which {
         Joined::In(other) if other != network && names_it => {
             Err(Failure::new(exit::REFUSED, "other-network", format!("this server is in the network {other}, and a server is in one network: azproxy network move SERVER {network}")))
         }
@@ -356,7 +376,7 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
         Joined::In(_) => {
             let taken = offer(store, &network, text, &own)?;
             if matches!(taken, Taken::Out { .. }) {
-                go_out(store, &network)?;
+                go_out(store, &network, rooms::PATIENCE)?;
             }
             Ok(taken)
         }
@@ -364,23 +384,22 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
 }
 
 /// The lock under which a server comes into a network or goes out of one.
-fn one_at_a_time(store: &Store) -> Result<fs::File, Failure> {
-    azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&store.base_root().join("network"))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))
+fn one_at_a_time(store: &Store, patience: Duration) -> Result<fs::File, Failure> {
+    let path = azlin_sdt::filelock::beside(&store.base_root().join("network"));
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+    rooms::hold_alone(&file, &path, patience)?;
+    Ok(file)
 }
 
 /// Puts a server that is in no network into the one of `text`. When it was in this very network before, the list that it had at the end comes into the new folder
 /// first: an older list that somebody kept, and that names the server still, does not bring it back.
 fn join(store: &Store, network: &str, origin: Origin, text: &str, own: &LinkId) -> Result<Taken, Failure> {
-    let before = rooms::last_time_in(store, &origin)?;
+    let before = rooms::last_list_of(store, &origin, network)?;
     let taken = std::cell::RefCell::new(None);
-    let entered = rooms::enter(store, rooms::Whose::Network(origin), &|new| {
+    let entered = rooms::enter(store, rooms::Whose::Network(origin), rooms::PATIENCE, &|new| {
         perm::make_private_dir(&dir(new))?;
         if let Some(before) = &before {
-            let (from, to) = (file(before, network), file(new, network));
-            match fs::copy(&from, &to) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&from.display().to_string(), &error)),
-                Ok(_) | Err(_) => {}
-            }
+            perm::write_file(&file(new, network), before, 0o600, true)?;
         }
         let result = offer(new, network, text, own)?;
         let is_out = matches!(result, Taken::Out { .. });
@@ -423,13 +442,13 @@ fn offer(store: &Store, network: &str, text: &str, own: &LinkId) -> Result<Taken
 
 /// Takes this server out of its network: it works in a new folder that belongs to no network from then on. The folder from before keeps the list, so that a list
 /// from before it does not bring the server back ([`join`]).
-fn go_out(store: &Store, network: &str) -> Result<(), Failure> {
+fn go_out(store: &Store, network: &str, patience: Duration) -> Result<(), Failure> {
     // The one folder of a test stays where it is, and only its list goes.
     if store.room_name().is_none() {
         let (Left::Now | Left::Before) = kept(store, network)?.leave().map_err(|trouble| unread(&file(store, network), &trouble))?;
         return Ok(());
     }
-    rooms::enter(store, rooms::no_network(&mut OsRng)?, &|_| Ok(()))
+    rooms::enter(store, rooms::no_network(&mut OsRng)?, patience, &|_| Ok(()))
 }
 
 /// Whether a server is still in its network.
@@ -447,18 +466,19 @@ pub(crate) enum Stays {
 ///
 /// # Errors
 ///
-/// As [`held`], and the failure of the key.
+/// As [`held`], the failure of the key, and `busy` (75) while a command is under way: the caller is the look of the running server, which comes again.
 pub(crate) fn leave_when_out(store: &Store, network: &str) -> Result<Stays, Failure> {
-    let _lock = one_at_a_time(store)?;
+    let _lock = one_at_a_time(store, Duration::ZERO)?;
     if !rooms::counts(store)? {
         return Ok(Stays::Out);
     }
     let link = LinkId::of(&store.link_key()?.verify_keys());
-    let Some(list) = held(store, network)? else { return Ok(Stays::Out) };
+    // No list in the folder of a network is a damaged one, and an error.
+    let Some(list) = held(store, network)? else { return joined(store).map(|_| Stays::Out) };
     if list.member(&control::proxy_fingerprint(store)?).is_some() || list.members.iter().any(|member| member.link == link) {
         return Ok(Stays::WithKey(link));
     }
-    go_out(store, network)?;
+    go_out(store, network, Duration::ZERO)?;
     Ok(Stays::Out)
 }
 

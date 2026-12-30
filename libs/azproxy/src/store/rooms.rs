@@ -24,6 +24,8 @@ use std::{
     ops::Deref,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::{
@@ -147,10 +149,37 @@ impl OldRoom {
         self.name
     }
 
+    /// For [`super::served`], which says what a copy of before may do. Nothing else reads it.
+    pub(super) fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// The names of the sites that lie in it.
     #[must_use]
     pub fn site_names(&self) -> Vec<String> {
         self.store.site_names()
+    }
+}
+
+/// How long a command waits for the others before it says that the server is busy. The service does not wait: it looks again a second later.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Holds the lock `file` alone, as soon as nobody else has it. A program that hangs with the lock costs whoever comes next `patience` and no more.
+///
+/// # Errors
+///
+/// A failure (75, `busy`) when it was not free in that time, and an IO failure (74).
+pub(crate) fn hold_alone(file: &fs::File, path: &Path, patience: Duration) -> Result<(), Failure> {
+    let until = Instant::now() + patience;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Failure::new(exit::TRY_LATER, "busy", format!("another azproxy command has been at work on this server for {} s or more ({} is held), and nothing was changed: run it again", patience.as_secs(), path.display())));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(Failure::io(&path.display().to_string(), &error)),
+        }
     }
 }
 
@@ -250,7 +279,7 @@ impl Base {
         if self.now()? == room.name {
             return Ok(());
         }
-        Err(Failure::new(exit::TRY_LATER, "moved-meanwhile", "this server was moved to another network meanwhile: run it again"))
+        Err(moved_meanwhile())
     }
 
     /// The file of the lock. Only a move makes it, since the first folder of a server comes with one: a command of another user would make a file that the server
@@ -267,7 +296,7 @@ impl Base {
     /// As [`Base::now`], and an IO failure (74).
     pub fn open_to_change(&self) -> Result<(NetworkRoom, UnderWay), Failure> {
         // First, for its sentence: a folder without a link has no lock either.
-        self.now()?;
+        let _ = self.now()?;
         let path = self.root.join(LOCK);
         let lock = fs::File::open(&path).and_then(|lock| lock.lock_shared().map(|()| lock)).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
         Ok((self.open()?, UnderWay { _lock: lock }))
@@ -331,7 +360,7 @@ impl Base {
                 return Err(self.unread(&format!("it is not there, and {} is not empty", folder.display())));
             }
         }
-        self.enter(no_network(rng)?, &|_| Ok(()))
+        self.enter(no_network(rng)?, PATIENCE, &|_| Ok(()))
     }
 
     /// Goes into a new and empty folder for `whose`. `fill` puts the signed list of the network into it. The folder counts from the moment in which the link has
@@ -339,16 +368,16 @@ impl Base {
     ///
     /// # Errors
     ///
-    /// The failure of `fill` and an IO failure (74); the server is in the folder from before then.
-    pub fn enter(&self, whose: Whose, fill: &dyn Fn(&Store) -> Result<(), Failure>) -> Result<NetworkRoom, Failure> {
-        self.enter_by_steps(whose, fill, &|_| Ok(()))
+    /// The failure of `fill`, one of [`hold_alone`] and an IO failure (74); the server is in the folder from before then.
+    pub fn enter(&self, whose: Whose, patience: Duration, fill: &dyn Fn(&Store) -> Result<(), Failure>) -> Result<NetworkRoom, Failure> {
+        self.enter_by_steps(whose, patience, fill, &|_| Ok(()))
     }
 
     /// [`Base::enter`], which tells `reached` of every step. A test ends it there, as a kill would.
-    pub(crate) fn enter_by_steps(&self, whose: Whose, fill: &dyn Fn(&Store) -> Result<(), Failure>, reached: &dyn Fn(Step) -> Result<(), Failure>) -> Result<NetworkRoom, Failure> {
+    pub(crate) fn enter_by_steps(&self, whose: Whose, patience: Duration, fill: &dyn Fn(&Store) -> Result<(), Failure>, reached: &dyn Fn(Step) -> Result<(), Failure>) -> Result<NetworkRoom, Failure> {
         let failed = |path: &Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
         let lock = self.lock_file()?;
-        lock.lock().map_err(|error| failed(&self.root.join(LOCK), &error))?;
+        hold_alone(&lock, &self.root.join(LOCK), patience)?;
         // A server that has a folder stays in the one that counts when it cannot be read: there is no move out of an unknown one.
         let before = if fs::symlink_metadata(self.root.join(NOW)).is_ok() || self.bridge_key_is_there() { Some(self.open()?) } else { None };
         // A folder that a move made and did not enter keeps its number for itself.
@@ -473,16 +502,39 @@ pub fn again(store: &Store) -> Result<Store, Failure> {
     }
 }
 
-/// The folder in which the server was the last time that it was in the network `id`, when it is not in it now.
+/// The list that the server had at the end of the last time in the network `id`, when it is not in it now: the signed text of the file `network/NETWORK.txt`. It is
+/// all that a network from before gives to anybody.
 ///
 /// # Errors
 ///
-/// As [`Base::old`].
-pub fn last_time_in(store: &Store, id: &Origin) -> Result<Option<Store>, Failure> {
+/// As [`Base::old`], and an IO failure (74).
+pub fn last_list_of(store: &Store, id: &Origin, network: &str) -> Result<Option<Vec<u8>>, Failure> {
     if store.room_name().is_none() {
         return Ok(None);
     }
-    Ok(Base::new(store.base_root()).old()?.into_iter().find(|room| room.name.whose == Whose::Network(*id)).map(|room| room.store))
+    let Some(room) = Base::new(store.base_root()).old()?.into_iter().find(|room| room.name.whose == Whose::Network(*id)) else { return Ok(None) };
+    let file = crate::serverlist::file(&room.store, network);
+    match fs::read(&file) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Failure::io(&file.display().to_string(), &error)),
+    }
+}
+
+/// Holds the server in the folder of `store` while something is written there: no move takes it out until the value is dropped. `None` for the one folder of a test.
+///
+/// # Errors
+///
+/// A failure (75, `moved-meanwhile`) when the folder is not the one that counts any more, and as [`Base::open_to_change`].
+pub fn stays_in(store: &Store) -> Result<Option<UnderWay>, Failure> {
+    let Some(name) = store.room_name() else { return Ok(None) };
+    let base = Base::new(store.base_root());
+    let (room, under_way) = base.open_to_change()?;
+    if room.name == name { Ok(Some(under_way)) } else { Err(moved_meanwhile()) }
+}
+
+fn moved_meanwhile() -> Failure {
+    Failure::new(exit::TRY_LATER, "moved-meanwhile", "this server was moved to another network meanwhile: run it again")
 }
 
 /// [`Base::enter`] for the server of `store`. The one folder of a test stays the same one.
@@ -490,10 +542,10 @@ pub fn last_time_in(store: &Store, id: &Origin) -> Result<Option<Store>, Failure
 /// # Errors
 ///
 /// As [`Base::enter`].
-pub fn enter(store: &Store, whose: Whose, fill: &dyn Fn(&Store) -> Result<(), Failure>) -> Result<(), Failure> {
+pub fn enter(store: &Store, whose: Whose, patience: Duration, fill: &dyn Fn(&Store) -> Result<(), Failure>) -> Result<(), Failure> {
     match store.room_name() {
         None => fill(&store.proxy()),
-        Some(_) => Base::new(store.base_root()).enter(whose, fill).map(|_| ()),
+        Some(_) => Base::new(store.base_root()).enter(whose, patience, fill).map(|_| ()),
     }
 }
 
