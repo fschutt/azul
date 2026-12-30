@@ -268,7 +268,7 @@ fn the_program_that_waits() {
 #[cfg(unix)]
 #[test]
 fn a_cancel_leaves_a_program_alone_that_only_has_the_number() {
-    use std::os::unix::process::CommandExt;
+    use std::{os::unix::process::CommandExt, process::Stdio};
     let base = folder("number");
     let job = HeldJob::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
     let mut other = Command::new(std::env::current_exe().unwrap())
