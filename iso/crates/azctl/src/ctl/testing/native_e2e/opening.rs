@@ -82,6 +82,8 @@ fn signs_up(path: &Path, storage: &StorageAddress) -> Result<ThisDevice, Fault> 
     let folder = account_folder(path)?;
     let device = match here(&folder)? {
         Here::In(_) => ThisDevice::open(&folder, &starts())?,
+        // This program invites nobody and has no paper, so somebody else has used the folder.
+        Here::Coming(_) | Here::Back(_) => return Err(Fault::HasAccount),
         Here::Nobody | Here::Opening(_) => {
             let new = SignUp::begin(&folder, storage, AccountKind::Personal)?;
             let client = connect(&folder, storage, &starts())?;
