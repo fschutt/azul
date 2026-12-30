@@ -25,7 +25,7 @@ use azul_storage::{
     transport::{HttpCall, HttpReply, Transport},
 };
 use azworkspace_core::{
-    admin_model::{Lock, TakesOrders},
+    admin_model::{KeyOpens, Lock, TakesOrders},
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
@@ -704,7 +704,7 @@ impl SampleDoor {
             TakesOrders::Yes { known, .. } => known.last.next().unwrap_or(known.last),
         };
         let opens = match at.orders {
-            TakesOrders::NotYet => Opens::Shell,
+            TakesOrders::NotYet => KeyOpens::Shell,
             TakesOrders::Yes { opens, .. } => opens,
         };
         let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last, changed: Number::NONE }, lock, opens };
@@ -799,7 +799,7 @@ impl Door for SampleDoor {
             TakesOrders::Yes { lock, .. } => lock,
             TakesOrders::NotYet => Lock::Open,
         };
-        let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
+        let after = seen.without(&[key]).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
         self.came(at, lock, after).flat()
     }
 
@@ -822,7 +822,7 @@ impl Door for SampleDoor {
         };
         let came = self.note_ssh(at, what, &at.own);
         match &came.result {
-            Ok(()) => Came { orders: with_opens(came.orders, opens), ..came },
+            Ok(()) => Came { orders: with_opens(came.orders, opens.into()), ..came },
             Err(_) => came,
         }
     }

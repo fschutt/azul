@@ -35,6 +35,20 @@ fn a_member_leaves_with_what_is_theirs_and_nothing_of_the_others() {
     assert!(!plan.steps.iter().any(|w| matches!(w, Work::Hand(Hand::SigningKeys | Hand::Provider { .. }))), "a member never had the keys of an admin");
 }
 
+/// A key that gives orders to a server opens it as an SSH key does: an order can put an SSH key there.
+#[test]
+fn a_key_for_orders_leaves_with_the_person_and_one_of_nobody_is_asked_about() {
+    let mut ws = sample_with_groups();
+    let clara = id(&ws, "clara");
+    let shell = Place::Shell { server: "s".into() };
+    ws.access.hold(&shell, Ref::new(RefKind::OrderKey, "c1", "Clara, laptop"), &clara);
+    let seen = Seen { entries: ["c1", "d0"].iter().map(|key| entry(RefKind::OrderKey, key, None)).collect(), ..Seen::default() };
+    let looks: Looks = [(shell.clone(), Ok(seen))].into();
+    let plan = plan_removal(&ws, &ws.access, &looks, &[shell.clone()], &clara, &Choice::default(), 0).unwrap();
+    assert_eq!(takes(&plan), [(&shell, vec!["c1"])]);
+    assert!(plan.steps.contains(&Work::Hand(Hand::Unassigned { place: shell, count: 1 })), "{:?}", plan.steps);
+}
+
 #[test]
 fn a_place_that_did_not_answer_is_in_the_plan() {
     let ws = sample_with_groups();

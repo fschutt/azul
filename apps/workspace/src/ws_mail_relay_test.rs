@@ -10,7 +10,8 @@ use std::{
 use azul_appkit::azlin_config::AzlinConfig;
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
-    admin_model::sample,
+    admin_model::{sample, KeyOpens, Lock, TakesOrders},
+    server_orders::{Known, Number, ServerId},
     ssh::{HostKey, Output, SshTransport, Target},
     words::Outcome,
 };
@@ -459,6 +460,20 @@ fn a_key_that_is_missing_from_the_key_store_is_told_by_domain_before_anything_ru
     press(&mut ws, RelayAct::TestSaved("example.net".to_string()));
     let look = ws.mail_ui.relay.look_of("example.net").expect("a look");
     assert!(matches!(&look.result, Err(w) if w.key == "azworkspace-relay-secret-missing"));
+}
+
+/// The test is a script. The key of this computer opens a shell for it, and the workspace is saved before that with a note to close it again.
+#[test]
+fn the_shell_for_the_test_of_a_relay_closes_after_it() {
+    let (mut ws, wire) = window();
+    let known = Known { server: ServerId([7; 32]), last: Number::new(1), changed: Number::NONE };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Open, opens: KeyOpens::OnlyOrders };
+    let id = ws.workspace.servers[0].id.clone();
+    fill(&mut ws, "example.org", Some("mailgun"));
+    assert!(press(&mut ws, RelayAct::Test).contains(&Effect::Save));
+    let told: Vec<&str> = wire.door.ssh_keys().iter().map(|(what, ..)| *what).collect();
+    assert_eq!((told, wire.scripts().len()), (vec!["opens a shell", "opens only orders"], 1));
+    assert_eq!((ws_orders::opens_noted(&ws, &id), ws.ssh_ui.shells.len()), (KeyOpens::OnlyOrders, 0));
 }
 
 #[test]

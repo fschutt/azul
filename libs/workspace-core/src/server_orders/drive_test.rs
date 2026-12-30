@@ -167,6 +167,8 @@ fn mail_that_does_not_go_back_says_why() {
     for (says, words) in [(MailboxSays::NoRule, "azworkspace-back-no-rule"), (MailboxSays::Password, "azworkspace-back-password"), (MailboxSays::Down, "azworkspace-sync-code-jmap-down")] {
         assert_eq!(back(GoOn::Yes, vec![stopped(No::Mailbox(says), Left::Changed)]).0, Err(words.to_string()));
     }
+    let upgrade = Ended::No(azlin_root::No::Drive(No::Mailbox(MailboxSays::Upgrading)));
+    assert_eq!(back(GoOn::Yes, vec![upgrade]).0, Err("azworkspace-mail-program-upgrading".to_string()));
     let stands = done(Done::Back(azlin_root::drive::Back { restored: 2, present: 0, failed: 0, copying: Again::Stands }));
     assert_eq!(back(GoOn::Yes, vec![stands]).0, Err("azworkspace-back-not-started".to_string()));
 }

@@ -1,6 +1,7 @@
 //! A mail server that is not there: the sample run and the tests give it the orders of a real one ([`crate::mail_setup::MailOrders`]).
 //!
-//! It remembers what the orders made, so a second look shows what the first order did. An upgrade goes one step further with each look.
+//! It remembers what the orders made, so a second look shows what the first order did. An upgrade goes one step further with each look, and so does the copy of
+//! older mail.
 
 use std::{
     collections::BTreeSet,
@@ -11,7 +12,9 @@ use azlin_orders::{send::Processor, SecretText};
 
 use crate::{
     server_orders::{
-        program::{Answers, Certificate, Data, Difference, Domain, Done, Is, KeyKind, Machine, Order, Part, Program, PublicKey, Runs, Stand, Step, Trouble, Upgrade, Version, Waiting},
+        program::{
+            Answers, Certificate, Data, Difference, Domain, Done, Is, KeyKind, Machine, OlderMail, Order, Part, Program, PublicKey, Runs, Stand, Step, Trouble, Upgrade, Version, Waiting,
+        },
         Seen,
     },
     stalwart_plan::MAIL_PORTS,
@@ -22,7 +25,7 @@ use crate::{
 pub const OLD: Version = Version { major: 1, minor: 2, patch: 4 };
 const GIB: u64 = 1 << 30;
 
-/// How the new version turns out after an upgrade.
+/// How the new version turns out after an upgrade, and whether the copy before a set-up works.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Newer {
     #[default]
@@ -35,6 +38,8 @@ pub enum Newer {
 
 struct State {
     stand: Stand,
+    /// There is mail of this version, and no copy of it.
+    older: Option<Version>,
     newer: Newer,
     orders: Vec<Order>,
     refuses: Option<Words>,
@@ -57,7 +62,7 @@ fn ports() -> BTreeSet<u16> {
 
 impl SampleMail {
     fn of(stand: Stand) -> SampleMail {
-        SampleMail(Mutex::new(State { stand, newer: Newer::Good, orders: Vec::new(), refuses: None }))
+        SampleMail(Mutex::new(State { stand, older: None, newer: Newer::Good, orders: Vec::new(), refuses: None }))
     }
 
     /// A server without a mail server.
@@ -74,8 +79,17 @@ impl SampleMail {
             certificate: Seen::NotKnown,
             domains: Seen::NotKnown,
             upgrade: Upgrade::None,
+            older_mail: OlderMail::None,
             old_data: Seen::Known(0),
         })
+    }
+
+    /// A server whose mail server was taken away. The mail of the version `of` is still there.
+    #[must_use]
+    pub fn with_older_mail(of: Version) -> SampleMail {
+        let sample = SampleMail::missing();
+        sample.state().older = Some(of);
+        sample
     }
 
     /// A mail server that runs, with the mail of `domain`.
@@ -92,6 +106,7 @@ impl SampleMail {
             certificate: Seen::Known(Certificate::Authority { ends: "2099-01-01T00:00:00Z".into() }),
             domains: Seen::Known(vec![Domain { name: domain.into(), keys: keys() }]),
             upgrade: Upgrade::None,
+            older_mail: OlderMail::None,
             old_data: Seen::Known(0),
         })
     }
@@ -138,7 +153,7 @@ impl SampleMail {
         if let Some(words) = &state.refuses {
             return Err(words.clone());
         }
-        let State { stand, newer, refuses, .. } = &mut *state;
+        let State { stand, older, newer, refuses, .. } = &mut *state;
         let refused = |reason: &str| Err(Words::new("azworkspace-orders-refused").arg("host", "sample").arg("reason", reason));
         Ok(match order {
             Order::LookAtMachine => Done::Machine(Machine {
@@ -153,7 +168,7 @@ impl SampleMail {
             }),
             Order::Look { .. } => {
                 let now = stand.clone();
-                goes_on(stand, newer);
+                goes_on(stand, older, newer);
                 Done::Looked(now)
             }
             Order::Bring { version, .. } => {
@@ -165,6 +180,13 @@ impl SampleMail {
             Order::SetUp { version, domain, .. } => {
                 if !matches!(&stand.brought, Seen::Known(brought) if brought.contains(version)) {
                     return refused("NotBrought");
+                }
+                if let OlderMail::Copies { .. } = stand.older_mail {
+                    return Err(Words::new("azworkspace-mail-program-upgrading").arg("host", "sample"));
+                }
+                if let Some(of) = *older {
+                    stand.older_mail = OlderMail::Copies { of, to: *version };
+                    return Ok(Done::CopyBegun);
                 }
                 let SampleMail(new) = SampleMail::running(*version, &domain.to_string());
                 let new = new.into_inner().unwrap_or_else(PoisonError::into_inner).stand;
@@ -205,8 +227,19 @@ impl SampleMail {
     }
 }
 
-/// The next step of an upgrade.
-fn goes_on(stand: &mut Stand, newer: &Newer) {
+/// The next step of an upgrade, or the end of a copy of older mail.
+fn goes_on(stand: &mut Stand, older: &mut Option<Version>, newer: &Newer) {
+    if let OlderMail::Copies { of, .. } = stand.older_mail {
+        stand.older_mail = match newer {
+            Newer::Good | Newer::Unwatched(_) => {
+                *older = None;
+                stand.old_data = Seen::Known(3 * GIB);
+                OlderMail::None
+            }
+            Newer::Worse(_) => OlderMail::NotCopied { of },
+        };
+        return;
+    }
     let Upgrade::Works { from, to, step, .. } = stand.upgrade.clone() else { return };
     let works = |step: Step, trouble: BTreeSet<Trouble>| Upgrade::Works { from, to, step, trouble };
     let runs_again = |stand: &mut Stand, version: Version| {

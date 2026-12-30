@@ -34,7 +34,7 @@ use azul_storage::testing::TempDir;
 use azworkspace_core::{
     access::model::{Ref, RefKind},
     orders::ToServer,
-    server_orders::{signers::Signers, OwnedServer},
+    server_orders::OwnedServer,
     ssh::{check_host_key, pin, HostTrust, OpenSsh, Reached, SshTransport as _, Target},
     ssh_keys::generate,
     words::Words,
@@ -243,24 +243,20 @@ fn a_removed_person_has_no_ssh_and_gives_no_order() {
     // the server has begun to read both, with the list in which she still is
     std::thread::sleep(Duration::from_secs(3));
 
-    let key = |seen: &azworkspace_core::access::Seen| -> Ref {
-        let print = azworkspace_core::ssh_keys::fingerprint_of_line(&clara.line).unwrap();
-        seen.entries.iter().find(|entry| entry.item.kind == RefKind::SshKey && entry.item.id == print).expect("a look lists her key").item.clone()
-    };
-    let remove = || {
+    // what a look says is hers goes, as when the app removes her
+    let ssh_key = (RefKind::SshKey, azworkspace_core::ssh_keys::fingerprint_of_line(&clara.line).unwrap());
+    let order_key = (RefKind::OrderKey, clara.key().print().to_string());
+    let remove = |hers: &[&(RefKind, String)]| {
         server.order(|owned, known| {
-            let (all, last) = (server.listed(known), frame::LastOrder::None);
-            if all.entries().iter().any(|entry| entry.key == clara.key()) {
-                let own = PublicKey::of(&server.owner.keys().verify_keys()).print();
-                owned.take_out(known, &Signers::new(all, own, last), clara.key().print(), &mut OsRng)?;
-            }
-            let seen = owned.look_at_accounts(known, &server.own, &mut OsRng).map_err(|off| off.why)?;
-            let taken = owned.take_from_accounts(known, &server.own, &[key(&seen)], &mut OsRng).map_err(|off| off.why)?;
-            assert!(taken.gone.len() == 1 && taken.left.is_empty() && taken.open.is_none(), "{taken:?}");
+            let seen = owned.look_at_ways_in(known, &server.own, &mut OsRng).map_err(|off| off.why)?;
+            let found: Vec<Ref> = seen.entries.into_iter().map(|entry| entry.item).filter(|item| [&ssh_key, &order_key].iter().any(|(kind, id)| item.kind == *kind && item.id == *id)).collect();
+            assert!(found.len() == hers.len() && hers.iter().all(|(kind, id)| found.iter().any(|item| item.kind == *kind && item.id == *id)), "{found:?}");
+            let taken = owned.take_ways_in(known, &server.own, &found, &mut OsRng);
+            assert!(taken.gone.len() == hers.len() && taken.left.is_empty() && taken.stuck.is_empty() && taken.open.is_none(), "{taken:?}");
             Ok(())
         });
     };
-    remove();
+    remove(&[&ssh_key, &order_key]);
 
     // no sign-in with the old key, and what was open is closed
     assert_eq!((server.door(&clara.target), server.door(&server.target)), (Door::Shut, Door::Open));
@@ -284,6 +280,6 @@ fn a_removed_person_has_no_ssh_and_gives_no_order() {
     let restored = server.ssh.start(&server.target, Command::let_key_in(Account::Own), Zeroizing::new(format!("{kind} {public}\n{public}\n\n").into_bytes()), LIMIT);
     assert!(matches!(&restored, Reached::Ran { code: 0, .. }), "{restored:?}");
     assert_eq!(server.door(&clara.target), Door::Open);
-    remove();
+    remove(&[&ssh_key]);
     assert_eq!((server.door(&clara.target), server.door(&server.target)), (Door::Shut, Door::Open));
 }

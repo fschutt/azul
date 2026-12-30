@@ -234,6 +234,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         WsJob::NewSite(_) => ws.newsite_ui.making = false,
         // "Another install is running"
         WsJob::Programs(_) => ws.programs_ui.run = None,
+        WsJob::Mail(job) => crate::ws_mail_work::never_began(ws, job),
         WsJob::Fleet(_)
         | WsJob::Save { .. }
         | WsJob::Discover { .. }
@@ -260,7 +261,6 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Facts { .. }
         | WsJob::Sync(_)
         | WsJob::KeepShare { .. }
-        | WsJob::Mail(_)
         | WsJob::Drive(_)
         | WsJob::GroupsFile(_)
         | WsJob::Vm(_)

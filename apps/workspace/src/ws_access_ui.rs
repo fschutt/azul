@@ -60,6 +60,7 @@ fn item_words(item: &Ref) -> String {
         RefKind::AdminPassword => t("azworkspace-access-item-admin"),
         RefKind::PreviewLinks => t("azworkspace-access-item-previews"),
         RefKind::ServerAccount => t_args("azworkspace-access-ends-all", &[("name", Arg::from(item.id.clone()))]),
+        RefKind::OrderKey => t_args("azworkspace-access-item-order-key", &[("name", Arg::from(if item.label.trim().is_empty() { item.id.clone() } else { item.label.clone() }))]),
         _ if item.label.trim().is_empty() => item.id.clone(),
         _ => item.label.clone(),
     }
@@ -379,7 +380,10 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
         StepState::Waiting if ends => (grey_dot(), tag(&t("azworkspace-access-state-ends"), GREY), vec![items]),
         StepState::Waiting => (grey_dot(), tag(&t(if by_hand { "azworkspace-access-state-hand" } else { "azworkspace-access-state-waiting" }), YELLOW), vec![items]),
         _ if gone => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, t("azworkspace-access-server-gone")]),
-        StepState::Open { why, .. } => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, ws_look::say(why)]),
+        StepState::Open { why, also, .. } => {
+            let below = std::iter::once(items).chain(std::iter::once(why).chain(also).map(ws_look::say)).collect();
+            (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), below)
+        }
     };
     below.extend(ws.workspace.access.stopped_words(step.work.place(), &job.person).as_ref().map(ws_look::say));
     if let (Work::Hand(Hand::WroteBack { accounts, .. }), false) = (&step.work, step.is_done()) {
