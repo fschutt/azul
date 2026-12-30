@@ -6,8 +6,8 @@ Azlin drive): every message is one `.eml` object under `mail/`, and what the use
 plain S3 calls (SigV4, path style); the token server only hands out the drive's credentials.
 Everything is browsable as files in AzDrive.
 
-Incoming mail is not AzMail's job: later the customer's own Cloudflare Email Worker writes each
-message into `mail/Inbox/` (or `mail/Spam/`) by the naming rule below (section 9). Sending stays
+Incoming mail comes from the drive's own mail server, which seals each message for the drive. AzMail
+and the Azlin Bridge file it into `mail/Inbox/` (or `mail/Spam/`) by the naming rule below (section 9). Sending stays
 on this computer (section 8).
 
 ## 1. Layout
@@ -41,7 +41,7 @@ mail/.index/                          reserved for a folder summary cache (not w
 ```
 
 - `<stamp>`: when the message arrived in the drive, UTC, `YYYYMMDDTHHMMSSZ` (the SigV4 date
-  format). The Worker's receive time for incoming mail; the time it was written for a sent mail
+  format). The mail server's receive time for incoming mail; the time it was written for a sent mail
   or a draft; the Date header for imported mail.
 - `<hash>`: the first 16 hex digits (64 bits) of SHA-256 over the exact bytes.
 
@@ -53,7 +53,7 @@ What this buys:
 - **Collision-free.** Two different messages get different hashes; with 64 bits a mailbox of a
   million messages has a collision chance of about 3 in 100 million, and the stamp in front
   makes it smaller still (both would have to arrive in the same second).
-- **Idempotent.** The same bytes stored twice (a Worker retry, a second upload of the same sent
+- **Idempotent.** The same bytes stored twice (a message that the mail server sent twice, a second upload of the same sent
   mail after a crash) land on the same key: no duplicate.
 - **Sorted.** Keys sort by arrival time, so a folder listing comes in time order and the
   newest mail is on the last listing page.

@@ -66,8 +66,8 @@ come from `kem::kem_public_len` and `kem::kem_secret_len`, never from a number a
 The format is fixed by files that exist. It is read, and it is never written again by a program.
 
 `compat` holds the readers of two more X25519 formats of azlin-storage, by name. The AZD1 drop is
-what a customer's Email Worker seals (`open_azlin_drop_v1`, `azlin_drop_v1_key_id`). The Worker is
-the one writer until WebCrypto has a post-quantum KEM. The AZC1 contact box is a share of a
+the older form of a mail that waits in a drive (`open_azlin_drop_v1`, `azlin_drop_v1_key_id`). No
+program writes it any more, and mail that waits in this form is still read. The AZC1 contact box is a share of a
 recovery code sealed to a contact (`open_azlin_contact_box_v1`). Each has a sealer
 (`legacy_seal_azlin_drop_v1`, `legacy_seal_azlin_contact_box_v1`). No shipped code calls the drop
 sealer. The drive calls the box sealer until its contact flow moves to a suite 3 key.
