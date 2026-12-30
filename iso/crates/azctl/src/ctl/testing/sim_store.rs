@@ -26,8 +26,8 @@ use azinit::s3d::ec::{self, Layout};
 use azlin_proto::ingest::AckCheck;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{
-    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
-    VoterCount,
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
+    ServerState, VoterCount,
 };
 use azlin_proto::placement::names::{LinkId, MapHash, RootId};
 use azlin_proto::placement::rows::POLL_ROWS;
@@ -435,7 +435,7 @@ fn stage_map(stage: u8, root: RootId, keys: &BTreeMap<ServerId, SigningKey>) -> 
                 sign_pubkey: pubkey,
                 state: ServerState::Member,
                 cluster_addr: format!("10.0.{d}.{sid}:7000"),
-                udp: Vec::new(),
+                udp: vec![format!("10.0.{d}.{sid}:12611").parse().expect("an address")],
             });
             for _ in 0..12 {
                 kid += 1;
@@ -793,6 +793,18 @@ impl Sim {
                 .report
                 .problems
                 .push(format!("the operator could not sign: {e}")),
+        }
+    }
+
+    /// Puts a signed map that is not of the operator's chain into Turso. One that could not be signed is a problem of
+    /// the run: the fault would count as one that the servers withstood, and they never saw the map.
+    fn post_beside(&mut self, what: &str, signed: Result<MapRow, MapError>) {
+        match signed {
+            Ok(row) => self.rows.push(row),
+            Err(e) => self
+                .report
+                .problems
+                .push(format!("{what} could not be signed: {e}")),
         }
     }
 
@@ -1893,9 +1905,8 @@ impl Sim {
                         k.weight_milli = 900;
                     }
                     self.publish(first);
-                    if let Ok(row) = self.operator_key.sign(&second) {
-                        self.rows.push(row);
-                    }
+                    let signed = self.operator_key.sign(&second);
+                    self.post_beside("the second map of a fork", signed);
                 }
             }
             Fault::ReplayOld => {
@@ -1915,9 +1926,7 @@ impl Sim {
                 if let Some(k) = forged.disks.first_mut() {
                     k.state = DiskState::Out;
                 }
-                if let Ok(row) = rogue.sign(&forged) {
-                    self.rows.push(row);
-                }
+                self.post_beside("a forged map", rogue.sign(&forged));
             }
             Fault::StaleRead => self.stale_read(),
         }
@@ -2395,6 +2404,43 @@ mod tests {
             r.problems
         );
         assert_eq!(r.faults_fired + 1, r.faults);
+    }
+
+    /// A map must be one that a server would take but for its signature or its epoch, else the servers never have to
+    /// refuse it. RED when a stage has a map that nobody can sign.
+    #[test]
+    fn a_fork_and_a_forged_map_reach_the_servers_in_every_stage() {
+        for stage in 0..=3 {
+            let mut sim = Sim::new(1, &quick(stage));
+            sim.fault(Fault::Fork);
+            sim.fault(Fault::Forged);
+            assert!(
+                sim.report.problems.is_empty(),
+                "stage {stage}: {:?}",
+                sim.report.problems
+            );
+            let epochs: Vec<u64> = sim.rows.iter().map(|row| row.epoch).collect();
+            assert_eq!(epochs, [1, 2, 2, 3], "stage {stage}");
+        }
+    }
+
+    /// RED when a fault whose map cannot be signed counts as fired and nobody hears that nothing happened.
+    #[test]
+    fn a_fault_whose_map_cannot_be_signed_is_a_problem_of_the_run() {
+        let mut sim = Sim::new(1, &quick(0));
+        for (_, map) in sim.chain.values_mut() {
+            map.servers.iter_mut().for_each(|s| s.udp.clear());
+        }
+        sim.fault(Fault::Fork);
+        sim.fault(Fault::Forged);
+        for what in ["the second map of a fork", "a forged map"] {
+            let said = format!("{what} could not be signed");
+            assert!(
+                sim.report.problems.iter().any(|p| p.starts_with(&said)),
+                "{what}: {:?}",
+                sim.report.problems
+            );
+        }
     }
 
     #[test]
