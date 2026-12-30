@@ -12,7 +12,7 @@ use azlin_seams::KeyId;
 
 use crate::{
     bad::Bad,
-    body::BodyLength,
+    body::{Body, BodyLength},
     head::Header,
     ids::{Again, DeviceToken, LinkRevision, LogName, LoginId, ObjectName, RequestId},
     limits::{
@@ -310,9 +310,34 @@ choice! {
 }
 
 header! {
-    /// The body of a `link_update` that changes options.
+    /// The body of a `link_update` that changes options, in the order of their numbers. Each option stands there once, and of the people who are let in each
+    /// one once, in the order of their ids.
     LinkChanges {
         1 must changes: List<LinkChange, 1, LINK_CHANGES_MOST>,
+    }
+}
+
+impl LinkChange {
+    /// Where the change stands in the list.
+    fn place(&self) -> (u64, Option<MemberId>) {
+        let person = if let LinkChange::Person { wrap } = self {
+            Some(wrap.member)
+        } else {
+            None
+        };
+        (self.number(), person)
+    }
+}
+
+impl Body for LinkChanges {
+    /// Example: "ends on Friday" and "has no end" in one change. Which of the two counts would depend on who reads the list, so it is refused.
+    fn check(&self) -> Result<(), Bad> {
+        let changes = self.changes.as_slice();
+        if changes.is_sorted_by(|one, next| one.place() < next.place()) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "changes" })
+        }
     }
 }
 

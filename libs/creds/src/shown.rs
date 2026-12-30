@@ -5,7 +5,9 @@
 //! the receiver sees something else in each of them:
 //!
 //! - [`ShownTo::Connection`]: a computer in the same room, or a server, that is the other end of a
-//!   connection. It compares the [`Exporter`] of the connection.
+//!   connection. It compares the [`Exporter`] of the connection. Both ends have the same exporter, so the
+//!   holder says as well which of the two he is ([`End`]). Without it Bob, who was shown Anna's paper,
+//!   could send the paper and her signature back to her on the same connection and be taken for Anna.
 //! - [`ShownTo::Room`]: a meeting. A signature over the room alone would be good for everybody in it: Carl
 //!   could show Anna's paper to Dave and be taken for Anna. So it names the key of the holder in this room
 //!   too, and the receiver compares it with the key of the one who wants to come in.
@@ -30,6 +32,34 @@ use crate::error::CanonicalError;
 /// The name under which a paper is hashed.
 const PAPER: &str = "azlin-paper-v1";
 
+/// One of the two ends of a connection.
+///
+/// Caller: [`ShownTo::Connection`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum End {
+    /// The one that opened the connection.
+    Caller,
+    /// The one that took it.
+    Answerer,
+}
+
+impl End {
+    /// The other end. Whoever checks a paper asks for `own.other()`: it is the other one that shows it.
+    pub const fn other(self) -> End {
+        match self {
+            End::Caller => End::Answerer,
+            End::Answerer => End::Caller,
+        }
+    }
+
+    const fn number(self) -> u64 {
+        match self {
+            End::Caller => 1,
+            End::Answerer => 2,
+        }
+    }
+}
+
 /// To whom an assertion is shown.
 ///
 /// Caller: the holder ([`sign_shown`]) and the receiver ([`ShownPaper::to`]), each with what he sees.
@@ -39,6 +69,8 @@ pub enum ShownTo {
     Connection {
         /// The value that only the two ends know.
         exporter: Exporter,
+        /// Which end the holder is. Whoever checks puts in the end that he is NOT.
+        by: End,
     },
     /// The people in a room.
     Room {
@@ -59,7 +91,11 @@ pub enum ShownTo {
 impl ShownTo {
     fn to_value(&self) -> Value {
         Value::Array(match self {
-            ShownTo::Connection { exporter } => vec![uint_of(1), bytes_of(exporter.as_bytes())],
+            ShownTo::Connection { exporter, by } => vec![
+                uint_of(1),
+                bytes_of(exporter.as_bytes()),
+                uint_of(by.number()),
+            ],
             ShownTo::Room { room, key } => {
                 vec![uint_of(2), text_of(room.as_str()), key.to_value()]
             }

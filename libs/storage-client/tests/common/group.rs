@@ -133,7 +133,7 @@ impl Group {
 }
 
 /// The first entry of a signed list.
-fn first_entry() -> Place {
+pub fn first_entry() -> Place {
     Place {
         seq: ChainSeq::new(1),
         hash: hash48("azlin-test-v1", &[b"the first entry"]),

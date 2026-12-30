@@ -208,6 +208,6 @@ impl Cluster {
         let receipts = PackReceipts {
             receipts: List::new(receipts).expect("a paper has a receipt"),
         };
-        paper_of(self.map(), &receipts)
+        paper_of(self.map(), &receipts).expect("the map and the receipts fit into a paper")
     }
 }

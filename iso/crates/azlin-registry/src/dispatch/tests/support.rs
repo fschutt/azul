@@ -3,8 +3,8 @@
 
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, LeaderTime, MetaGroupId,
-    SignedBytes, SignerId, TokenHash,
+    AccountId, AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, LeaderTime,
+    MetaGroupId, SignedBytes, SignerId, TokenHash,
 };
 use azlin_seams::{SigAlg, SignatureVerifier, VerifyError};
 use azlin_teamlog::PasskeyParty;
@@ -32,6 +32,7 @@ impl EntitlementVerifier for SaysNo {
     fn verify(
         &self,
         _signed: &SignedBytes,
+        _account: &AccountId,
         _anchors: &AnchorSet,
         _now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError> {
