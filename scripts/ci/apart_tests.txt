@@ -24,7 +24,7 @@
 38 | libazul | . | -p azlin-azproxy --lib --features keyring -- keychain
 49 | - | . | -p azlin-azrun --lib --features sandbox -- functions
 83 | - | . | -p azlin-credits --features server
-275 | - | . | -p azlin-keys --features pq,test-support
+275 | - | . | -p azlin-keys --features test-support
 533 | - | . | -p azlin-mail-core --lib --no-default-features
 140 | - | . | -p azlin-pay
 2 | - | . | -p azlin-system-dll

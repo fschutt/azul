@@ -149,7 +149,7 @@ libs/forge | default os-keyring | harmless | parts of the library
 libs/forge-ui | default | harmless | turns nothing on
 libs/icons-haiku | default azul | harmless | how it is linked
 libs/importer | default ui | harmless | parts of the library
-libs/keys | default os-rng pq binding | harmless | where the random numbers come from, and an older form that is read
+libs/keys | default os-rng | harmless | where the random numbers come from
 libs/localai | loader | harmless | opens the library with the model
 libs/mail-core | default encryption | harmless | parts of the library
 libs/mesh | default tokio | harmless | parts of the library
