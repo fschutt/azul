@@ -2327,6 +2327,8 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
         IrohEventKind::PeerConnected => peer_connected(s, event.peer, event.text.as_str().to_string()),
         IrohEventKind::PeerDisconnected => {
             if chat_link::on_disconnected(s, event.peer) {
+                // (perhaps it was waiting for a hello, too)
+                s.direct.knocks.retain(|k| k.handle != event.peer);
                 return false;
             }
             s.pending.retain(|p| p.handle != event.peer);
@@ -2334,21 +2336,19 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
             let Some(gone) = forget_peer(s, event.peer) else {
                 return direct_changed;
             };
-            eprintln!(
-                "[azmeet] {}: {} disconnected: {}",
-                s.name,
-                short_id(&gone.node_id),
-                event.text.as_str()
-            );
-            s.link_status = format!("disconnected: {}", event.text.as_str());
+            // (the other side can write what it likes there)
+            let why = said::one_line(event.text.as_str());
+            eprintln!("[azmeet] {}: {} disconnected: {why}", s.name, short_id(&gone.node_id));
+            s.link_status = format!("disconnected: {why}");
             network_changed(s, false);
             // The last other person of a direct call left: the call is over.
             direct_call::end_if_alone(s);
             true
         }
         IrohEventKind::Error => {
-            eprintln!("[azmeet] {}: iroh error: {}", s.name, event.text.as_str());
-            s.link_status = format!("error: {}", event.text.as_str());
+            let why = said::one_line(event.text.as_str());
+            eprintln!("[azmeet] {}: iroh error: {why}", s.name);
+            s.link_status = format!("error: {why}");
             true
         }
         IrohEventKind::Message => apply_peer_state(s, event.peer, event.data.as_ref()),

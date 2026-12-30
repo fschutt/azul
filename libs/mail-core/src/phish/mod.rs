@@ -1514,3 +1514,7 @@ mod look_test;
 #[cfg(test)]
 #[path = "measure_test.rs"]
 mod measure_test;
+
+#[cfg(test)]
+#[path = "processor_time_test.rs"]
+mod processor_time_test;

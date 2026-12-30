@@ -435,7 +435,7 @@ fn jobs_at(s: &mut MeetState, focused: bool, now: u64) -> Vec<HttpJob> {
             watch.ask_now();
         }
         let node = node.clone().map(|node| Node { host: host_of(&server), ..node });
-        let sign = |room: &str| node.as_ref().map(|n| me.sign_peer(room, &n.id, &n.ticket)).unwrap_or_default();
+        let sign = |room: &str| node.as_ref().map(|n| me.sign_peer(crypto::Announcement { server: &server, room, node_id: &n.id, ticket: &n.ticket })).unwrap_or_default();
         if let Some(request) = watch.next(now, focused, Some(me.device()), node.as_ref(), &asks, sign) {
             let ts = watch.server_now(now);
             jobs.push(job(&server, request, me, ts));
@@ -447,7 +447,7 @@ fn jobs_at(s: &mut MeetState, focused: bool, now: u64) -> Vec<HttpJob> {
 /// The request on a Thread, signed when it lists this endpoint.
 fn job(server: &str, request: Request, me: &crypto::Identity, ts: u64) -> HttpJob {
     let headers = if request.signed {
-        Vec::from(me.request_headers("POST", PATH, ts, &request.body))
+        Vec::from(me.request_headers(&crypto::SignedRequest { server, method: "POST", path: PATH, ts, body: &request.body }))
     } else {
         Vec::new()
     };

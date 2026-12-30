@@ -1,4 +1,4 @@
-use super::*;
+use super::{super::processor_time_test::takes_less_than, *};
 
 #[test]
 fn text_is_compared_in_plain_letters() {
@@ -126,20 +126,16 @@ fn a_word_about_money_is_no_request_for_it() {
 
 #[test]
 fn a_text_made_to_take_long_does_not() {
-    let start = std::time::Instant::now();
-    for text in [
-        "code an uns ".repeat(60_000) + " anyone",
-        "ä".repeat(300_000),
-        " . ".repeat(200_000),
-        "send me the code ".repeat(40_000),
-        "DE89 ".repeat(100_000),
-        "1".repeat(700_000),
-    ] {
-        let _ = asks(&text);
-    }
-    assert!(
-        start.elapsed().as_secs() < 8,
-        "{:?} without optimisation",
-        start.elapsed()
-    );
+    takes_less_than(8, || {
+        for text in [
+            "code an uns ".repeat(60_000) + " anyone",
+            "ä".repeat(300_000),
+            " . ".repeat(200_000),
+            "send me the code ".repeat(40_000),
+            "DE89 ".repeat(100_000),
+            "1".repeat(700_000),
+        ] {
+            let _ = asks(&text);
+        }
+    });
 }

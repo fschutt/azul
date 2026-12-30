@@ -590,6 +590,8 @@ pub mod form_controls;
 /// Glyph path and cell cache for CPU text rendering.
 #[cfg(feature = "cpurender")]
 pub mod glyph_cache;
+#[cfg(feature = "text_layout")]
+pub(crate) mod glyph_parts;
 /// The request / resume primitive: where resumable API functions park their
 /// callbacks until the runtime delivers the result as a fresh activation.
 #[cfg(feature = "text_layout")]

@@ -180,7 +180,7 @@
 4 libs/foreign-folder/src/formatter.rs | where rustup and rustfmt keep the settings of the person, whose files it reads as data
 3 libs/foreign-folder/src/person.rs | where git keeps the settings of the person, whose files it reads as data
 3 libs/forge/src/bin/git-credential-azlin.rs
-2 libs/localai/src/local.rs
+1 libs/localai/src/local.rs
 1 libs/optimize/examples/try.rs
 1 libs/run-program/src/env.rs
 1 libs/run-program/src/find.rs

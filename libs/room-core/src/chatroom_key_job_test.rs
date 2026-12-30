@@ -171,12 +171,13 @@ fn a_copy_sealed_off_the_thread_opens_for_its_member_with_the_key_and_the_secret
 fn a_request_signed_by_the_signer_of_an_identity_has_the_headers_of_the_identity() {
     let me = Identity::from_seed_v2(seed_of(1)).unwrap();
     let signer = me.request_signer();
-    let from_identity = me.request_headers("POST", "/rooms/x/keys", NOW, b"{\"a\":1}");
-    let from_signer = signer.headers("POST", "/rooms/x/keys", NOW, b"{\"a\":1}");
+    let post = crypto::SignedRequest { server: "http://meet.test", method: "POST", path: "/rooms/x/keys", ts: NOW, body: b"{\"a\":1}" };
+    let from_identity = me.request_headers(&post);
+    let from_signer = signer.headers(&post);
     assert_eq!(from_identity, from_signer, "Ed25519 signs the same bytes the same way");
     assert!(crypto::verify(
         &from_signer[0].1,
         &from_signer[2].1,
-        &crypto::request_input("POST", "/rooms/x/keys", NOW, b"{\"a\":1}")
+        &post.text()
     ));
 }
