@@ -47,6 +47,7 @@ fn only_the_team_log_the_numbers_and_a_used_invitation_stay() {
         (Table::SpaceRow, Leaves::NumbersOfSpaces),
         (Table::ShareRow, Leaves::NumbersOfLinks),
         (Table::Invitation, Leaves::UntilItsDay),
+        (Table::SyncRow, Leaves::TeamLog),
     ];
     assert_eq!(stays, expected);
 }

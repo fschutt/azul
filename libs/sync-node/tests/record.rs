@@ -190,12 +190,12 @@ fn the_word_about_a_pack_has_these_bytes() {
         from: BeforeRecord::At {
             place: record_place(5, 0xDD),
         },
-        count: 10,
+        count: 15,
         instead_of: Some(PackName::from_bytes([4; 32])),
         ..first
     };
     let expected = format!(
-        "86 02 5820{pack} 82 02 a2 01 05 02 5830{from} a2 01 14 02 5830{hash} 0a 82 02 5820{old}",
+        "86 02 5820{pack} 82 02 a2 01 05 02 5830{from} a2 01 14 02 5830{hash} 0f 82 02 5820{old}",
         pack = hex_of(3, 32),
         from = hex_of(0xDD, 48),
         hash = hex_of(0xBB, 48),
@@ -480,8 +480,26 @@ fn a_text_that_breaks_a_rule_can_be_neither_written_nor_read() {
             NoRecord::TooLong,
         ),
         (
-            "more records than numbers",
+            "more records than places",
             of_tidy(TidyUp { count: 11, ..tidy }),
+            NoRecord::Stretch,
+        ),
+        (
+            "a record that is left out",
+            of_tidy(TidyUp { count: 9, ..tidy }),
+            NoRecord::Stretch,
+        ),
+        (
+            "a stretch that goes back behind a restore",
+            of_tidy(TidyUp {
+                from: BeforeRecord::At {
+                    place: RecordPlace {
+                        number: after_restore(7, 10),
+                        running: hash_of_fill(1),
+                    },
+                },
+                ..tidy
+            }),
             NoRecord::Stretch,
         ),
         (

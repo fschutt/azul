@@ -1,12 +1,11 @@
 //! The keys of an encrypted drive: `encryption`, `encrypt`, `unlock`, `recover`, `rotate`,
-//! `reencrypt`, `packs`, `leaving`, `mail-key`, `git-remote`, and the recovery code every one of them that
+//! `reencrypt`, `packs`, `leaving`, `git-remote`, and the recovery code every one of them that
 //! makes one shows once. The whole module is the feature `encryption`.
 
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Context, Result};
-use azcloud_kit::{error::CloudResult, state::OutFile};
-use azul_storage::crypto::hybrid_drop::DropPublicRecord;
+use azcloud_kit::state::OutFile;
 use serde_json::{json, Value};
 
 use azcloud_kit::{account::Account, settings::Settings};
@@ -225,7 +224,6 @@ pub(super) fn cmd_rotate(settings: &Settings, net: &Net, args: &Args) -> Result<
         ));
     }
     give_recovery_code(&rotated.recovery_code, code_file.as_ref(), &mut value, &mut text);
-    say_new_mail_key(&id, account.server_mail_drop_record(&keyring), &mut value, &mut text);
     text.push_str(
         "Recommended after a compromise: azdrive cloud reencrypt (every file into a new object, so the \
          files as they are now no longer open with the old key; the older versions and the trash \
@@ -619,47 +617,6 @@ pub(super) fn cmd_packs(settings: &Settings, net: &Net, args: &Args) -> Result<O
         after.pack_bytes
     );
     Ok((value, text))
-}
-
-/// The public key that a mail server of one's own seals the incoming mail to, as AzWorkspace takes it.
-pub(super) fn cmd_mail_key(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
-    let account = encrypted_account(settings, net, args)?;
-    let record = account.enable_server_mail_drop(&account.state().secrets())?;
-    let id = account.record().id.clone();
-    // It names its drive: AzWorkspace refuses the key of another one, whose copies nobody could open.
-    let file = drop_file(&id, &record);
-    let text = format!(
-        "Your mail server seals the incoming mail for drive {id} to this key. In AzWorkspace, paste it as the \
-         public key of the drive:\n\n    {file}\n"
-    );
-    Ok((json!({"ok": true, "drive": id, "drop_file": file}), text))
-}
-
-/// The public key `record` with the drive it belongs to, on one line, as AzWorkspace takes it.
-fn drop_file(drive: &str, record: &DropPublicRecord) -> String {
-    json!({ "drive": drive, "drop": record }).to_string()
-}
-
-/// What a key change means for the mail server, in the JSON and the text of `rotate`: it goes on sealing to the key before, so it
-/// has to be given the new one. The key change is done at this point, and a key that cannot be read does not turn it into a failure.
-fn say_new_mail_key(drive: &str, record: CloudResult<Option<DropPublicRecord>>, value: &mut Value, text: &mut String) {
-    match record {
-        Ok(None) => {}
-        Ok(Some(record)) => {
-            let file = drop_file(drive, &record);
-            text.push_str(&format!(
-                "Incoming mail has a new key. In AzWorkspace, paste it as the public key of the drive:\n\n    {file}\n\n"
-            ));
-            value["drop_file"] = json!(file);
-        }
-        Err(why) => {
-            text.push_str(&format!(
-                "warning: the new key for incoming mail could not be read: {why}. If your mail server sends copies to this \
-                 drive, azdrive cloud mail-key shows its new key.\n"
-            ));
-            value["drop_file_error"] = json!(why.to_string());
-        }
-    }
 }
 
 #[cfg(test)]

@@ -19,11 +19,7 @@ members = [
     "crates/azlin-drr",
     "crates/azlin-erasure",
     "crates/azlin-entitle",
-    "crates/azlin-iap",
-    "crates/azlin-payadmin",
-    "crates/azlin-pay-router",
     "crates/azlin-pay-service",
-    "crates/azlin-cfdeploy",
     "crates/azlin-priceview",
     "crates/azlin-idp-groups",
     "crates/azlin-node-setup",
@@ -49,6 +45,8 @@ azlin-registry = { path = "crates/azlin-registry" }
 azlin-metabatch = { path = "crates/azlin-metabatch" }
 azlin-metasafety = { path = "crates/azlin-metasafety" }
 azlin-timeguard = { path = "crates/azlin-timeguard" }
+azlin-escalate-e2 = { path = "../libs/escalate-e2" }
+azlin-escalate-e34 = { path = "../libs/escalate-e34" }
 azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
 azlin-keycert = { path = "crates/azlin-keycert" }
 azlin-node-setup = { path = "crates/azlin-node-setup" }
@@ -58,11 +56,7 @@ azlin-fairshare = { path = "crates/azlin-fairshare" }
 azlin-drr = { path = "crates/azlin-drr" }
 azlin-erasure = { path = "crates/azlin-erasure" }
 azlin-entitle = { path = "crates/azlin-entitle" }
-azlin-iap = { path = "crates/azlin-iap" }
-azlin-payadmin = { path = "crates/azlin-payadmin" }
-azlin-pay-router = { path = "crates/azlin-pay-router" }
 azlin-pay-service = { path = "crates/azlin-pay-service" }
-azlin-cfdeploy = { path = "crates/azlin-cfdeploy" }
 azlin-priceview = { path = "crates/azlin-priceview" }
 azlin-idp-groups = { path = "crates/azlin-idp-groups" }
 # The shared engine crates live in azul's libs/. EVERY dependent uses azlin-keys with default-features = false (R3).

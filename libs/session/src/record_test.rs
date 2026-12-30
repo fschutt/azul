@@ -2,10 +2,12 @@ use azlin_keys::UnixTime;
 use azlin_regbase::{AccountId, DeviceId, MemberId};
 
 use super::*;
-use crate::testkit_test::{at, claims, credential, key, laptop, nonce, LIFE, MEMBER, SERVER_NOW};
+use crate::testkit_test::{
+    at, claims, credential, key, laptop, nonce, TakesAll, LIFE, MEMBER, SERVER_NOW,
+};
 
 fn grant() -> Grant {
-    Grant::of(credential(claims(0)), at(40), &laptop()).unwrap()
+    Grant::sent(credential(claims(0)), at(40), &laptop(), &TakesAll).unwrap()
 }
 
 #[test]
@@ -86,7 +88,7 @@ fn a_credential_for_somebody_else_is_not_taken() {
         ("key", other_key),
         ("no key", of_nobody),
     ] {
-        let said = Grant::of(credential(claims), at(0), &laptop());
+        let said = Grant::sent(credential(claims), at(0), &laptop(), &TakesAll);
         assert_eq!(said.unwrap_err(), NotTaken::ForSomebodyElse, "{what}");
     }
 }
@@ -106,11 +108,11 @@ fn an_app_takes_its_own_credential_only() {
         ..claims(0)
     };
     let mine = credential(mine);
-    assert!(Grant::of(mine.clone(), at(0), &me(MEMBER)).is_ok());
+    assert!(Grant::sent(mine.clone(), at(0), &me(MEMBER), &TakesAll).is_ok());
     let other = MemberId::from_bytes([99; 16]);
-    let said = Grant::of(mine, at(0), &me(other));
+    let said = Grant::sent(mine, at(0), &me(other), &TakesAll);
     assert_eq!(said.unwrap_err(), NotTaken::ForSomebodyElse);
-    let of_a_device = Grant::of(credential(claims(0)), at(0), &me(MEMBER));
+    let of_a_device = Grant::sent(credential(claims(0)), at(0), &me(MEMBER), &TakesAll);
     assert_eq!(of_a_device.unwrap_err(), NotTaken::ForSomebodyElse);
 }
 
@@ -129,7 +131,7 @@ fn a_credential_that_is_none_is_not_taken() {
         credential(ends_at_once),
         credential(ended_before),
     ] {
-        let said = Grant::of(bytes, at(0), &laptop());
+        let said = Grant::sent(bytes, at(0), &laptop(), &TakesAll);
         assert_eq!(said.unwrap_err(), NotTaken::Unreadable);
     }
 }

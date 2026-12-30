@@ -13,15 +13,15 @@ use std::{
 };
 
 use azlin_client::{
-    enroll::OwnDevice, Account, Client, ClientVersion, HelloNeeds, Holder, Introduction,
-    NoCredential, Renewal,
+    enroll::OwnDevice, Account, Client, ClientVersion, HelloNeeds, Holder, Introduction, Lost,
+    NoCredential, NotDone, Renewal, Renewed,
 };
 use azlin_creds::{OwnDevice as Seen, RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{DocumentKey, Exporter};
 use azlin_seams::{AccountId, OsEntropy};
 use azlin_session::{
-    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Session, Show, Signs,
-    Stored, Turn, Who,
+    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber, Session,
+    Show, Signs, Stored, Turn, Who,
 };
 use azlin_wire::values::CredentialBytes;
 use azul_storage::runtime::block_on;
@@ -185,6 +185,7 @@ pub(super) fn renew(client: &Client, voice: &Arc<Voice>) -> Result<(), Fault> {
     let asks = Asks {
         voice: Arc::clone(voice),
         turn,
+        last: Mutex::new(None),
     };
     match block_on(client.refresh(asks))??? {
         Answered::Renewed { own, .. } => {
@@ -192,6 +193,8 @@ pub(super) fn renew(client: &Client, voice: &Arc<Voice>) -> Result<(), Fault> {
             Ok(())
         }
         Answered::Refused(why) => Err(why.into()),
+        // `Asks` goes to the next server with it, so nobody hears of it here.
+        Answered::AskAgain => Err(Fault::NoAnswer(NotDone::Unknown(Lost::Odd))),
     }
 }
 
@@ -199,6 +202,14 @@ pub(super) fn renew(client: &Client, voice: &Arc<Voice>) -> Result<(), Fault> {
 struct Asks {
     voice: Arc<Voice>,
     turn: Turn<Credential>,
+    /// The question that went out last. Only its answer counts.
+    last: Mutex<Option<QuestionNumber>>,
+}
+
+impl Asks {
+    fn last(&self) -> MutexGuard<'_, Option<QuestionNumber>> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Renewal for Asks {
@@ -209,11 +220,28 @@ impl Renewal for Asks {
         let asked = self
             .turn
             .question(exporter, *version, Signs::Key(key), &mut OsEntropy);
-        asked.map_err(|_| NoCredential)
+        let asked = asked.map_err(|_| NoCredential)?;
+        *self.last() = Some(asked.number);
+        Ok(asked.request)
     }
 
-    fn answered(self, answer: RefreshAnswerWire) -> Result<Answered, NotTaken> {
-        self.turn.answered(answer, local_time())
+    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Result<Answered, NotTaken>> {
+        // The client gives an answer only to a question that went out.
+        let Some(number) = *self.last() else {
+            return Renewed::Over(Err(NotTaken::Unreadable));
+        };
+        match self.turn.answered(number, answer, local_time()) {
+            // One server says something that does not count, and the others may be well.
+            Ok(Answered::AskAgain)
+            | Err(
+                NotTaken::Unreadable
+                | NotTaken::ForSomebodyElse
+                | NotTaken::Older
+                | NotTaken::OlderList,
+            ) => Renewed::AskAnother,
+            over @ (Ok(Answered::Renewed { .. } | Answered::Refused(_))
+            | Err(NotTaken::OtherHistory | NotTaken::GivenUp)) => Renewed::Over(over),
+        }
     }
 }
 

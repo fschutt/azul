@@ -1,5 +1,6 @@
 //! What lies in the file requests of a space, for a device that takes it in.
 
+use azlin_cluster_map::open::Anchors;
 use azlin_wire::{
     claimed::Claimed,
     head::Header,
@@ -22,6 +23,13 @@ use crate::{
 const PARTS_MOST: usize = 4_096;
 
 impl Client {
+    /// Which storage this client asks: the name of its root key, and its own name under that key. Whoever sets up a mail server gives it
+    /// both, and the server goes by no other storage. The second one is missing until this device has seen the first map.
+    #[must_use]
+    pub fn storage(&self) -> Anchors {
+        self.chart.by_what().0
+    }
+
     /// All files that came into one request and that no device has taken yet, in the order of their ids.
     ///
     /// It is what one server says. The device compares each one with the member list and the signature of its sender

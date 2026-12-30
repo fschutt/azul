@@ -31,6 +31,7 @@ use serde::Serialize;
 use super::super::control::Ctl;
 use super::super::words::Said;
 use super::super::{out, payments_key};
+use super::end_key::EndedKey;
 use super::{draft, now, save_draft, DEFAULT_CLUSTER};
 
 /// The number of the first metadata group.
@@ -51,6 +52,11 @@ pub enum GroupKeyCmd {
         #[arg(long, default_value = DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// End a key of the group that somebody else may have: the identity key, or one that it certified.
+    Revoke {
+        #[command(flatten)]
+        ended: EndedKey,
+    },
 }
 
 /// `azctl map payments-key`.
@@ -63,6 +69,11 @@ pub enum PaymentsKeyCmd {
         file: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_CLUSTER)]
         cluster: String,
+    },
+    /// End a payments key that somebody else may have.
+    Revoke {
+        #[command(flatten)]
+        ended: EndedKey,
     },
 }
 

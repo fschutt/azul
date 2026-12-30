@@ -191,17 +191,25 @@ impl Room {
 
     /// The person is taken out, and the space gets a new key that names the end of the log.
     pub(super) fn take_out(&self, number: u8) {
+        self.take_out_after(number, self.end());
+    }
+
+    /// The same by a manager who had read the log only up to this place.
+    pub(super) fn take_out_after(&self, number: u8, read: Option<RecordPlace>) {
         {
             let mut lists = self.lists();
             lists.end += 1;
             let end = lists.end;
             lists.persons.iter_mut().filter(|(there, _)| *there == number).for_each(|(_, taken_out)| *taken_out = Some(end));
         }
-        self.new_key();
+        self.new_key_after(read);
     }
 
     pub(super) fn new_key(&self) {
-        let end = self.end();
+        self.new_key_after(self.end());
+    }
+
+    fn new_key_after(&self, end: Option<RecordPlace>) {
         let mut lists = self.lists();
         lists.end += 1;
         let (place, epoch) = (lists.end, Epoch::new(lists.newest.get() + 1).expect("a small number"));

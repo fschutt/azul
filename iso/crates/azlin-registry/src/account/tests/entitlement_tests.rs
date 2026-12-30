@@ -21,7 +21,7 @@ use crate::apply::ApplyCtx;
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
-use crate::store::{Change, RegistryStore};
+use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::testkit::{filler_seal_key, filler_signer, from_map, signing_key};
 
 fn small(word: &str) -> SmallText {
@@ -972,4 +972,38 @@ fn s9d_02_an_old_entitlement_is_applied() {
     old.issued_at = DayStart::of(azlin_keys::UnixTime::from_secs(86_400 * 30));
     let outcome = world.put("old", old, at(10, 0));
     assert!(matches!(outcome, AccountOutcome::Done(_)));
+}
+
+/// The registry came back from a copy, and the payments service sends again what it signed since then. Anna's account
+/// was erased meanwhile, and her paper makes no second one.
+#[test]
+fn a_paper_brings_no_erased_account_back() {
+    let anna = account_id(1);
+    let mut world = World::new();
+    world.erase(anna);
+    let gone = AccountOutcome::Refused(AccountRefusal::Erased);
+    let applied = world.put_applied("v7", facts(anna, 7), at(1, 0));
+    assert_eq!((applied.reply, applied.changes.len()), (gone.clone(), 0));
+    assert_eq!(world.reg.account(&anna).unwrap(), None);
+
+    // It is asked before the paper is read, so nobody learns from the answer whether the paper is good.
+    let forged = world.ver.refuse("forged", EntitlementError::BadSignature);
+    assert_eq!(world.put_signed(anna, forged, at(1, 0)).reply, gone);
+    assert_eq!(world.ver.calls().len(), 0);
+
+    let AccountOutcome::Done(done) = world.put("other", facts(account_id(2), 1), at(1, 0)) else {
+        panic!("the account of somebody else is not erased");
+    };
+    assert_eq!(done.write, AccountWrite::Created);
+}
+
+/// While the rows of the account still go, step by step, a payment changes none of them.
+#[test]
+fn a_paper_changes_no_account_whose_rows_still_go() {
+    let row = row_of(account_id(1), AccountKind::Team);
+    let mut world = World::with_account(&row);
+    world.erase(row.account);
+    let gone = AccountOutcome::Refused(AccountRefusal::Erased);
+    assert_eq!(world.put("v7", facts(row.account, 7), at(1, 0)), gone);
+    assert_eq!(world.account(&row.account), row);
 }

@@ -14,7 +14,6 @@ use azlin_regbase::{LeaderTime, MetaGroupId};
 use azlin_registry::dispatch::{Answer, Checks, Command};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows, RotationRules};
 use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
-use azlin_seams::RestoreEpoch;
 use openraft::storage::RaftStateMachine;
 use openraft::{CommittedLeaderId, EntryPayload, LogId};
 use tempfile::TempDir;
@@ -57,10 +56,6 @@ impl Leads for Leader {
         LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
     }
 
-    fn restores(&self) -> RestoreEpoch {
-        RestoreEpoch::ZERO
-    }
-
     async fn look_with<T: Send + 'static>(
         &self,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
@@ -70,7 +65,7 @@ impl Leads for Leader {
     }
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
-        let mut entry = order::request(order);
+        let mut entry = order::request_of_the_leader(order);
         entry.stamp(i64::try_from(self.now.load(Ordering::SeqCst)).unwrap());
         let index = self.log.fetch_add(1, Ordering::SeqCst) + 1;
         let entry = openraft::Entry {
