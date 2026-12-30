@@ -46,7 +46,7 @@
   const IN_CLASS = /(^|[^a-z])(delete|trash|remove)([^a-z]|$)/i;
   // What a page shows while the text is on its way.
   const PLACEHOLDER = /^((is )?loading|please wait|one moment|lädt|laden|wird geladen|bitte warten|einen moment)( (the |your |die |der |den )?(note|text|content|message|page|notiz|nachricht|seite|inhalt)s?)?(,? (please|bitte))?[\s.…]*$/i;
-  const FILE_LINK = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|pages|numbers|key|zip|rtf|txt|csv|epub|jpe?g|png|gif|heic|webp|mp[34]|m4[av]|mov|wav|aac|ogg|opus|vcf|ics)$/i;
+  const FILE_LINK = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|pages|numbers|key|zip|rtf|txt|csv|epub|jpe?g|png|gif|heic|webp|avif|bmp|tiff?|mp[34]|m4[av]|mov|webm|wav|flac|aac|ogg|opus|vcf|ics)$/i;
   // Two letters or digits, or one of a script whose letters are words.
   const isName = (n) => { const l = n.match(/[\p{L}\p{N}]/gu) || []; return l.length > 1 || (l.length === 1 && l[0] > "\u024f"); };
 
