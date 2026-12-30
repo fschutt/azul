@@ -1,5 +1,8 @@
-//! What the tests of the rights stand on: a team made of signed entries, the rows beside its log,
-//! and two spaces. In the place of real signatures there are hashes.
+//! What the tests of the rights stand on: two teams, the rows beside their logs, and two spaces.
+//!
+//! The entries of the team logs have their real bytes, and the team is read out of them as on a server.
+//! Their signatures are a few bytes that say nothing: an entry that stands in the log was checked before
+//! it came there, and nobody looks at its signatures again.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -7,26 +10,29 @@ use std::sync::Arc;
 use azlin_chain::{ChainId, Head};
 use azlin_contract::native::Right;
 use azlin_keys::{Epoch, UnixTime};
+use azlin_policy::Policy;
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, CredentialNonce, DeviceId, GroupId, LeaderTime, MemberId,
-    MemberKind, Place, PolicyEpoch, SpaceId,
+    AccountId, AccountKind, AccountRole, CosignedBy, CredentialNonce, DeviceId, GroupId,
+    LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, SpaceId,
 };
-use azlin_seams::{
-    signing_input, ChainSeq, FakeScheme, Hash48, KeyId, RestoreEpoch, SigAlg, SignatureVerifier,
-    VerifyError,
-};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_spaces::{
     Deletes, Grant, GrantRole, GrantState, Grantee, HistoryMode, LockRule, Payer, Source,
     SpaceKind, SpaceRow,
 };
 use azlin_teamlog::{
-    entry_hash, invite_hash, replay, DecodedEntry, FakeDecoder, InviteSecret, Op, PublicKeys,
-    RawEntry, Role, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
+    account_number, entry_bytes, entry_hash, invite_hash, AccountRandom, DecodedEntry,
+    InviteSecret, Op, Role, Signer, TeamState,
 };
+use azlin_wire::head::Header as _;
+use azlin_wire::ids::Cosigner;
+use azlin_wire::values::{List, Setting, Signatures, TeamEntryBytes};
+use azlin_wire::verbs::TeamEntry;
 
 use crate::check::{may, About, Asker, Known, May, Reach, Whether, Who};
-use crate::dispatch::team_log::{RecentTeams, TeamStates};
-use crate::entries::{EntryKey, EntryRow, LogOf};
+use crate::dispatch::team_log::{team_now, RecentTeams};
+use crate::dispatch::tests::support::keys;
+use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::rows::{DeviceState, MemberState};
 use crate::share_rows::{ShareFact, ShareRowOf};
 use crate::space_rows::{SpaceFact, SpaceRowOf};
@@ -43,9 +49,9 @@ pub const CARL: u8 = 3;
 pub const DORA: u8 = 4;
 /// Belongs to another account and reads the photos.
 pub const GUEST: u8 = 5;
+/// Is invited and has not come yet.
+pub const EMIL: u8 = 6;
 
-pub const ACCOUNT: AccountId = AccountId::from_bytes([0xaa; 16]);
-pub const ELSEWHERE: AccountId = AccountId::from_bytes([0xbb; 16]);
 pub const SALES: GroupId = GroupId::from_bytes([9; 16]);
 pub const PHOTOS: SpaceId = SpaceId::from_bytes([0x51; 16]);
 /// Only Carl is in this one.
@@ -55,6 +61,18 @@ const BEGAN: u64 = 1_800_000_000;
 
 /// The time of the questions, in seconds after the first entry.
 pub const NOW: u64 = 10_000;
+
+const RANDOM: AccountRandom = AccountRandom::from_bytes([7; 16]);
+
+/// The account of Anna. Its number is the hash over the key of her laptop.
+pub fn account() -> AccountId {
+    account_number(keys(ANNA).signer(), &RANDOM)
+}
+
+/// The account of the guest.
+pub fn elsewhere() -> AccountId {
+    account_number(keys(GUEST).signer(), &RANDOM)
+}
 
 pub fn at(secs: u64) -> LeaderTime {
     UnixTime::from_secs(BEGAN + secs)
@@ -73,49 +91,13 @@ pub fn person(n: u8) -> Grantee {
     Grantee::Member(member(n))
 }
 
-fn keys(n: u8) -> PublicKeys {
-    PublicKeys::of_strong([0; 32], vec![0; 1_665], vec![n; PublicKeys::STRONG_LEN])
-        .expect("the bundle has the right length")
+fn signatures() -> Signatures {
+    Signatures::new(vec![1; 40]).expect("a few bytes")
 }
 
-fn sign(n: u8, preimage: &[u8]) -> Vec<u8> {
-    FakeScheme::sign(&KeyId::from_bytes([n; 32]), preimage)
-}
-
-/// A set of signatures is here a hash with the first bytes of the public key.
-struct Sets;
-
-impl SignatureVerifier for Sets {
-    fn verify(
-        &self,
-        alg: SigAlg,
-        public_key: &[u8],
-        preimage: &[u8],
-        sig: &[u8],
-    ) -> Result<(), VerifyError> {
-        match alg {
-            SigAlg::Set(_) => {
-                let key = public_key.get(..KeyId::LEN).ok_or(VerifyError::BadKey)?;
-                FakeScheme.verify(SigAlg::Ed25519, key, preimage, sig)
-            }
-            SigAlg::Ed25519 | SigAlg::MlDsa65 | SigAlg::EcdsaP256 => {
-                Err(VerifyError::Unsupported(alg))
-            }
-        }
-    }
-}
-
-/// The team log of one account.
-struct Team {
-    account: AccountId,
-    state: TeamState,
-    decoder: FakeDecoder,
-}
-
-/// The registry, and the teams that belong to its rows.
+/// The registry, and the teams that this server has in its memory.
 pub struct Bed {
     pub fx: Fixture,
-    teams: Vec<Team>,
     memory: RecentTeams,
 }
 
@@ -124,11 +106,10 @@ impl Bed {
     pub fn new() -> Bed {
         let mut bed = Bed {
             fx: Fixture::new(),
-            teams: Vec::new(),
             memory: RecentTeams::new(1_000),
         };
-        bed.begins(ACCOUNT, ANNA);
-        bed.begins(ELSEWHERE, GUEST);
+        bed.begins(account(), ANNA);
+        bed.begins(elsewhere(), GUEST);
         for n in [BOB, CARL, DORA] {
             bed.joins(n);
         }
@@ -136,7 +117,7 @@ impl Bed {
             group: SALES,
             parent: None,
         };
-        bed.adds(ACCOUNT, ANNA, &[], sales);
+        bed.adds(account(), ANNA, &[], sales);
         bed.in_sales(BOB, true);
         bed.space(PHOTOS, None);
         bed.space(DIARY, None);
@@ -144,7 +125,7 @@ impl Bed {
         bed.grant(PHOTOS, Grantee::Group(SALES), GrantRole::Editor);
         bed.grant(PHOTOS, person(CARL), GrantRole::Viewer);
         let guest = Grantee::External {
-            account: ELSEWHERE,
+            account: elsewhere(),
             member: member(GUEST),
         };
         bed.grant(PHOTOS, guest, GrantRole::Viewer);
@@ -153,11 +134,6 @@ impl Bed {
     }
 
     fn begins(&mut self, account: AccountId, owner: u8) {
-        self.teams.push(Team {
-            account,
-            state: TeamState::empty(account, AccountKind::Team),
-            decoder: FakeDecoder::new(),
-        });
         let row = self.fx.account_row(account, AccountKind::Team);
         self.fx.reg.seed(&[Change::PutAccount(row)]);
         self.rows_of(account, owner, AccountRole::Owner);
@@ -166,6 +142,8 @@ impl Bed {
             device: device(owner),
             member_keys: keys(200 + owner),
             device_keys: keys(owner),
+            random: RANDOM,
+            policy: Policy::defaults(AccountKind::Team),
         };
         self.adds(account, owner, &[], genesis);
     }
@@ -183,25 +161,59 @@ impl Bed {
     }
 
     fn joins(&mut self, n: u8) {
-        let secret = InviteSecret([n; 32]);
-        let invite = Op::MemberInvite {
-            member: member(n),
-            kind: MemberKind::Person,
-            role: Role::Member,
-            invite_hash: invite_hash(&secret),
-            groups: BTreeSet::new(),
-            app: None,
-        };
-        self.adds(ACCOUNT, ANNA, &[], invite);
+        self.invites(n);
         let join = Op::MemberJoin {
             member: member(n),
             device: device(n),
             member_keys: keys(200 + n),
             device_keys: keys(n),
-            secret,
+            secret: InviteSecret([n; 32]),
         };
-        self.adds(ACCOUNT, n, &[ANNA], join);
-        self.rows_of(ACCOUNT, n, AccountRole::Member);
+        self.adds(account(), n, &[ANNA], join);
+        self.rows_of(account(), n, AccountRole::Member);
+    }
+
+    /// Anna invites somebody. He has no device yet.
+    pub fn invites(&mut self, n: u8) {
+        let invite = Op::MemberInvite {
+            member: member(n),
+            kind: MemberKind::Person,
+            role: Role::Member,
+            invite_hash: invite_hash(&InviteSecret([n; 32])),
+            groups: BTreeSet::new(),
+            app: None,
+        };
+        self.adds(account(), ANNA, &[], invite);
+        self.member_is(n, MemberState::Invited);
+    }
+
+    /// The row of a member says this now, whatever the log says.
+    pub fn member_is(&mut self, n: u8, state: MemberState) {
+        let row = self
+            .fx
+            .member_row(account(), member(n), AccountRole::Member, state);
+        self.fx.reg.seed(&[Change::PutMember(row)]);
+    }
+
+    /// `by` lets a phone of `n` in. When it is not his own, it waits for a day. Its row says that the wait
+    /// is over: a server whose clock runs ahead has written it.
+    pub fn gets_a_phone(&mut self, by: u8, n: u8) -> DeviceId {
+        let phone = DeviceId::from_bytes([100 + n; 16]);
+        let add = Op::DeviceAdd {
+            member: member(n),
+            device: phone,
+            keys: keys(100 + n),
+            note: None,
+        };
+        self.adds(account(), by, &[], add);
+        self.device_is(n, phone, DeviceState::Active);
+        phone
+    }
+
+    /// The row of a device says this now, whatever the log says.
+    pub fn device_is(&mut self, n: u8, device: DeviceId, state: DeviceState) {
+        let row = self.fx.device_row(account(), member(n), device, state);
+        self.fx.reg.seed(&[Change::PutDevice(row)]);
     }
 
     pub fn in_sales(&mut self, n: u8, present: bool) {
@@ -210,26 +222,26 @@ impl Bed {
             member: member(n),
             present,
         };
-        self.adds(ACCOUNT, ANNA, &[], op);
+        self.adds(account(), ANNA, &[], op);
     }
 
     /// Anna takes somebody out. The rows beside the log are not written yet.
     pub fn leaves(&mut self, n: u8) {
-        self.adds(ACCOUNT, ANNA, &[], Op::MemberRemove { member: member(n) });
+        self.adds(account(), ANNA, &[], Op::MemberRemove { member: member(n) });
     }
 
     /// The next entry, signed by the laptop of `by`, and the row of the entry.
     fn adds(&mut self, account: AccountId, by: u8, cosigners: &[u8], op: Op) {
-        let team = self
-            .teams
-            .iter_mut()
-            .find(|team| team.account == account)
-            .expect("the account has begun");
-        let (seq, prev) = match team.state.head() {
-            Some(head) => (head.seq.next().expect("a short log"), head.hash),
+        let before = self.fx.reg.log_mark(&account, &LogOf::Team);
+        let before = before.expect("the store answers");
+        let (seq, prev) = match before {
+            Some(_) => {
+                let place = self.place(account);
+                (place.seq.next().expect("a short log"), place.hash)
+            }
             None => (ChainSeq::MIN, Hash48::ZERO),
         };
-        let signed = DecodedEntry {
+        let bytes = entry_bytes(&DecodedEntry {
             account,
             seq,
             prev,
@@ -237,25 +249,18 @@ impl Bed {
             epoch: RestoreEpoch::ZERO,
             signer: Signer::Device(device(by)),
             op,
-        };
-        let text = format!("{signed:?}").into_bytes();
-        team.decoder.register(text.clone(), signed.clone());
-        let preimage = signing_input(&TEAM_LOG_DOMAIN, &text);
-        let cosigs = cosigners.iter().map(|n| (device(*n), sign(*n, &preimage)));
-        let entry = RawEntry {
-            account,
-            seq,
-            prev,
-            hash: entry_hash(&preimage),
-            at: signed.at,
-            epoch: signed.epoch,
-            signer: signed.signer,
-            op: signed.op,
-            sig: sign(by, &preimage),
-            cosigs: cosigs.collect(),
-            assertions: Vec::new(),
-            preimage,
-            sealed: None,
+        });
+        let bytes = bytes.expect("a short entry");
+        let along = cosigners.iter().map(|n| Cosigner {
+            by: CosignedBy::Device { device: device(*n) },
+            signatures: signatures(),
+        });
+        let whole = TeamEntry {
+            entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
+            signatures: signatures(),
+            cosigners: List::new(along.collect()).expect("a few people"),
+            passkeys: List::new(Vec::new()).expect("nobody"),
+            names: Setting::Unset,
         };
         let row = EntryRow {
             account,
@@ -264,24 +269,26 @@ impl Bed {
                 seq,
             },
             time: at(0),
-            hash: entry.hash,
-            entry: vec![1; 20],
+            hash: entry_hash(&bytes),
+            entry: whole.encode().expect("a message with small fields"),
         };
-        let trusted = TrustedKeys::new(Vec::new());
-        let before = team.state.clone();
-        let after = replay(before, &[entry], &Sets, &trusted, &team.decoder, &[at(0)], at(0));
-        team.state = after.expect("the entry of the team log is right");
-        self.fx.reg.seed(&[Change::AddEntry(row)]);
-        let mark = self.fx.reg.log_mark(&account, &LogOf::Team);
-        let mark = mark.expect("the store answers").expect("there is an entry");
-        self.memory.keep(&mark, Arc::new(team.state.clone()));
+        let mark = LogMark::after(before.as_ref(), &row, None);
+        self.fx
+            .reg
+            .seed(&[Change::AddEntry(row), Change::PutLogMark(mark)]);
+        self.team(account);
+    }
+
+    fn team(&self, account: AccountId) -> Arc<TeamState> {
+        let team = team_now(&self.fx.reg, &self.memory, &account, at(NOW));
+        team.expect("the entries of the team log are right")
     }
 
     /// A space, archived `archived` seconds after the first entry.
     pub fn space(&mut self, space: SpaceId, archived: Option<u64>) {
         let row = SpaceRow {
             space,
-            account: ACCOUNT,
+            account: account(),
             kind: SpaceKind::Shared,
             key_epoch: Epoch::FIRST,
             history: HistoryMode::Full,
@@ -323,7 +330,7 @@ impl Bed {
     /// A row about a link or a file request.
     pub fn share(&mut self, fact: ShareFact) {
         let row = ShareRowOf {
-            account: ACCOUNT,
+            account: account(),
             fact,
         };
         self.fx.reg.seed(&[Change::PutShareRow(row)]);
@@ -331,7 +338,7 @@ impl Bed {
 
     fn fact(&mut self, fact: SpaceFact) {
         let row = SpaceRowOf {
-            account: ACCOUNT,
+            account: account(),
             fact,
         };
         self.fx.reg.seed(&[Change::PutSpaceRow(row)]);
@@ -339,9 +346,8 @@ impl Bed {
 
     /// The newest place of the team log.
     pub fn place(&self, account: AccountId) -> Place {
-        let team = self.teams.iter().find(|team| team.account == account);
-        let head = team.and_then(|team| team.state.head());
-        let head = head.expect("the account has begun");
+        let team = self.team(account);
+        let head = team.head().expect("the account has begun");
         Place {
             seq: head.seq,
             hash: head.hash,
@@ -349,9 +355,14 @@ impl Bed {
         }
     }
 
+    /// The teams, for the checks of an order.
+    pub fn teams(&self) -> &RecentTeams {
+        &self.memory
+    }
+
     /// The credential of somebody's laptop, given out a moment ago.
     pub fn known(&self, n: u8) -> Known {
-        let account = if n == GUEST { ELSEWHERE } else { ACCOUNT };
+        let account = if n == GUEST { elsewhere() } else { account() };
         Known {
             who: Who {
                 account,

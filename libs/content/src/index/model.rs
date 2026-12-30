@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::SpaceId;
 
+use super::{
+    shard::{Cut, ShardName},
+    stored::Stored,
+};
 use crate::{
     ids::{ChunkId, ChunkRef, PackClass, PackEntry, PackId, PackName, PackSummary},
     pack::{self, pack_id, PackHeader},
@@ -17,7 +21,11 @@ pub const MOST_CHUNKS: usize = 1 << 24;
 
 /// How many of the packs that are gone from the storage an index still names. Above it the older half is
 /// forgotten.
-pub(super) const MOST_GONE: usize = 65_536;
+const MOST_GONE: usize = 65_536;
+
+/// How many of them a stored index may name. To forget half of them changes every object with packs, and a cleaning
+/// of a full account has no room for that. So it can wait.
+pub(super) const MOST_GONE_STORED: usize = 2 * MOST_GONE;
 
 /// The number of an entry of the space's log, the one that its head has.
 ///
@@ -208,6 +216,12 @@ pub struct ChunkIndex {
     /// Every place of every chunk, the packs that were taken out included as long as the storage has them.
     /// Two devices can store the same chunk at the same time, so a chunk can have several.
     pub(super) chunks: BTreeMap<(ChunkId, PackId), Lies>,
+    /// Into how many objects `packs` and `gone` are divided.
+    pub(super) cut_packs: Cut,
+    /// Into how many objects `chunks` is divided.
+    pub(super) cut_chunks: Cut,
+    /// What the storage has of these objects.
+    pub(super) stored: Stored,
 }
 
 impl ChunkIndex {
@@ -224,6 +238,9 @@ impl ChunkIndex {
             gone: BTreeMap::new(),
             forgotten: None,
             chunks: BTreeMap::new(),
+            cut_packs: Cut::ONE,
+            cut_chunks: Cut::ONE,
+            stored: Stored::none(),
         }
     }
 
@@ -304,6 +321,11 @@ impl ChunkIndex {
         }
     }
 
+    /// The object of the stored index in which this pack stands, or would stand.
+    pub(crate) fn object_of(&self, pack: &PackId) -> ShardName {
+        self.cut_packs.of_pack(pack)
+    }
+
     /// All packs that the storage may have, in the order of their ids.
     pub fn packs(&self) -> impl Iterator<Item = (&PackInfo, PackState)> + '_ {
         self.packs.values().map(|row| (&row.info, row.state))
@@ -316,6 +338,20 @@ impl ChunkIndex {
         later.at = Some(at);
         later.forget(forgotten);
         later
+    }
+
+    /// The chunks that these packs have, by the index. It is one walk over all chunks.
+    pub(crate) fn chunks_in(&self, packs: &BTreeSet<PackId>) -> BTreeMap<PackId, Vec<ChunkId>> {
+        let mut chunks: BTreeMap<PackId, Vec<ChunkId>> = BTreeMap::new();
+        if packs.is_empty() {
+            return chunks;
+        }
+        for (chunk, pack) in self.chunks.keys() {
+            if packs.contains(pack) {
+                chunks.entry(*pack).or_default().push(*chunk);
+            }
+        }
+        chunks
     }
 
     /// For tests: the chunks of a pack.
@@ -403,7 +439,9 @@ impl ChunkIndex {
                 named: Named::AsSaid,
             };
             self.chunks.insert((line.id, pack.id), lies);
+            self.stored.change(self.cut_chunks.of_chunk(&line.id));
         }
+        self.stored.change(self.cut_packs.of_pack(&pack.id));
         let state = PackState::Live;
         self.packs.insert(pack.id, Row { info, state });
         Ok(Added::New)
@@ -444,6 +482,7 @@ impl ChunkIndex {
                     PackState::Live => {
                         row.state = PackState::Retired { at };
                         freed.push(row.info.name);
+                        self.stored.change(self.cut_packs.of_pack(pack));
                     }
                     PackState::Retired { .. } => {}
                 }
@@ -464,18 +503,32 @@ impl ChunkIndex {
                 PackIs::NotListed => at,
             };
             self.gone.insert(*pack, at);
-            self.packs.remove(pack);
-            left.insert(*pack);
+            self.stored.change(self.cut_packs.of_pack(pack));
+            if self.packs.remove(pack).is_some() {
+                left.insert(*pack);
+            }
         }
-        if !left.is_empty() {
-            self.chunks.retain(|(_, pack), _| !left.contains(pack));
+        for (pack, chunks) in self.chunks_in(&left) {
+            for chunk in chunks {
+                self.chunks.remove(&(chunk, pack));
+                self.stored.change(self.cut_chunks.of_chunk(&chunk));
+            }
         }
-        self.forget_the_oldest();
     }
 
-    /// Keeps the list of the packs that are gone short.
-    pub(super) fn forget_the_oldest(&mut self) {
-        if self.gone.len() <= MOST_GONE {
+    /// How many packs more may be noted as gone, before the index has to forget some.
+    pub(crate) fn may_note(&self) -> usize {
+        MOST_GONE_STORED.saturating_sub(self.gone.len())
+    }
+
+    /// Whether the list of the packs that are gone is too long.
+    pub(crate) fn should_forget(&self) -> bool {
+        self.gone.len() > MOST_GONE
+    }
+
+    /// Keeps the list of the packs that are gone short. This can change every object with packs.
+    pub(crate) fn forget_the_oldest(&mut self) {
+        if !self.should_forget() {
             return;
         }
         let mut ats: Vec<EntryAt> = self.gone.values().copied().collect();
@@ -493,8 +546,23 @@ impl ChunkIndex {
 
     /// Forgets the packs that are gone and were taken out up to this entry.
     pub(super) fn forget(&mut self, up_to: EntryAt) {
-        self.gone.retain(|_, at| *at > up_to);
+        let (stored, cut) = (&mut self.stored, self.cut_packs);
+        self.gone.retain(|pack, at| {
+            let stays = *at > up_to;
+            if !stays {
+                stored.change(cut.of_pack(pack));
+            }
+            stays
+        });
         self.forgotten = self.forgotten.max(Some(up_to));
+    }
+
+    /// Divides the lines anew, after an entry with new files or a merge. It is done step by step
+    /// ([`shard`](super::shard)), so the entry does not write much more than for its own lines.
+    pub(crate) fn divide(&mut self) {
+        let packs = self.packs.len().saturating_add(self.gone.len());
+        self.cut_packs = self.cut_packs.for_lines(packs);
+        self.cut_chunks = self.cut_chunks.for_lines(self.chunks.len());
     }
 
     /// Notes with the entry `at` which places are false, and returns those that were not noted before. The
@@ -512,6 +580,7 @@ impl ChunkIndex {
             match self.chunks.get_mut(&(place.chunk, place.pack)) {
                 Some(lies) if lies.named == Named::AsSaid => {
                     lies.named = Named::Falsely;
+                    self.stored.change(self.cut_chunks.of_chunk(&place.chunk));
                     new.push(place);
                 }
                 Some(_) | None => {}
@@ -539,6 +608,8 @@ impl ChunkIndex {
     ///
     /// The new packs come first. A chunk that moves from an old pack into a new one so has a place all the
     /// time. After an error the index is of no use any more.
+    ///
+    /// The objects are not divided anew. An entry with new files calls [`ChunkIndex::divide`] after this.
     pub(crate) fn write_entry(
         &mut self,
         at: EntryAt,

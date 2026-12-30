@@ -62,15 +62,41 @@ impl Lines {
     /// # Errors
     /// The system gives no socket.
     pub fn to(nodes: &Nodes) -> Result<Lines, String> {
-        let relay = |name: String| {
-            let relay = Relay::behind(nodes.front(&name)?, nodes.door(&name)?.address);
-            Ok((
-                name.clone(),
-                relay.map_err(|e| format!("a relay to {name}: {e}"))?,
-            ))
+        let names = nodes.names();
+        Lines::laid(nodes, names.iter().zip(&names))
+    }
+
+    /// The same, but where the map says that a node is, the next one stands. So whoever looks for a node meets a server
+    /// with another key, at every address that he knows.
+    ///
+    /// # Errors
+    /// As [`Lines::to`], or there is only one node.
+    pub fn crossed(nodes: &Nodes) -> Result<Lines, String> {
+        let names = nodes.names();
+        if names.len() < 2 {
+            return Err(format!("no other node than {names:?} is there"));
+        }
+        let next = names.iter().cycle().skip(1);
+        Lines::laid(nodes, names.iter().zip(next))
+    }
+
+    fn laid<'a>(
+        nodes: &Nodes,
+        ends: impl Iterator<Item = (&'a String, &'a String)>,
+    ) -> Result<Lines, String> {
+        let relay = |(front, node): (&String, &String)| {
+            let relay = Relay::behind(nodes.front(front)?, nodes.door(node)?.address);
+            let relay = relay.map_err(|e| format!("a relay to {node}: {e}"))?;
+            Ok((front.clone(), relay))
         };
-        let relays: Result<Vec<_>, String> = nodes.names().into_iter().map(relay).collect();
+        let relays: Result<Vec<_>, String> = ends.map(relay).collect();
         Ok(Lines(relays?))
+    }
+
+    /// The most that one of the nodes has heard, in bytes.
+    pub fn most_heard(&self) -> u64 {
+        let heard = self.0.iter().map(|(_, relay)| relay.passed().to_node);
+        heard.max().unwrap_or(0)
     }
 
     pub fn counted(&self) -> Counted {
@@ -147,14 +173,7 @@ impl<'a, 'b> Household<'a, 'b> {
         let computer = self.computer(name).await?;
         let paper = computer.beside("recovery.txt");
         let (line, paper) = (self.bench.nodes.line().await?, paper.display().to_string());
-        let words = [
-            "--storage",
-            &line,
-            "--name",
-            "Anna",
-            "--recovery-out",
-            &paper,
-        ];
+        let words = ["--storage", &line, "--recovery-out", &paper];
         computer.does("signup", &words).await?;
         if !look::present(Path::new(&paper)).map_err(|e| format!("{e:#}"))? {
             return Err(format!("{name} has an account and no recovery code"));

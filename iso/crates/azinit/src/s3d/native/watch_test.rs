@@ -27,6 +27,8 @@ use crate::s3d::feed::test_source::{device, Memory};
 use crate::s3d::feed::Feed;
 use crate::s3d::native::allowed::May;
 use crate::s3d::native::between::{Behind, Broke, Gone};
+use crate::s3d::native::limits::Share;
+use crate::s3d::native::names::Bucket;
 use crate::s3d::native::test_bed::{part, Bed, ALICE, BOB, HOUR};
 
 const S1: SpaceId = SpaceId::from_bytes([1; 16]);
@@ -63,11 +65,6 @@ impl Body for Speaks {
         let piece = self.rest.split_to(most.min(self.rest.len()));
         Ok(Some(piece))
     }
-
-    async fn left(&mut self) {
-        // a line is not taken back while it runs: what the device says ends, and that is `next`
-        std::future::pending().await
-    }
 }
 
 const GOES_ON: u8 = 0;
@@ -89,6 +86,10 @@ impl Out for Hears {
     async fn piece(&mut self, piece: Bytes) -> Result<(), Gone> {
         assert!(self.status.is_none() && !piece.is_empty());
         self.to.send(piece).await.map_err(|_| Gone::Left)
+    }
+
+    async fn left(&mut self) {
+        self.to.closed().await;
     }
 
     fn end(&mut self) -> Result<(), Gone> {
@@ -967,6 +968,34 @@ async fn a_device_has_a_few_lines_at_a_time() {
     // the node notices it when it says something next
     sleep(ALIVE + A_MOMENT).await;
     assert!(phone.asks(&bed, &[], 0).await.is_ok());
+}
+
+/// A company with thousands of devices gets a fifth of the streams of a server at most, however many of them ask. RED
+/// without the place in `Talk`.
+#[tokio::test(start_paused = true)]
+async fn one_customer_does_not_take_all_streams_of_news() {
+    let bed = node().await;
+    let share = Share::Of(Bucket::of(&ALICE));
+    let mut others: Vec<_> = std::iter::from_fn(|| bed.desk.fair.watch(&share).ok()).collect();
+    assert!(others.len() > 1_000, "{}", others.len());
+    let phone = Phone::new(&bed, 1).await;
+    let refused = phone.asks(&bed, &[], 0).await.err();
+    let status = refused.map(|refused| refused.status());
+    assert_eq!(status, Some(Status::Overloaded), "another server has room");
+
+    // another customer notices nothing of it
+    let (who, guest) = device(&bed, BOB, 2).await;
+    let guest = Arc::new(guest);
+    let bobs = Phone { who, guest };
+    assert!(bobs.asks(&bed, &[], 0).await.is_ok());
+
+    others.pop();
+    let line = phone.asks(&bed, &[], 0).await.unwrap();
+    assert!(bed.desk.fair.watch(&share).is_err(), "it has the last one");
+    drop(line);
+    // the node notices it when it says something next
+    sleep(ALIVE + A_MOMENT).await;
+    assert!(bed.desk.fair.watch(&share).is_ok());
 }
 
 #[tokio::test(start_paused = true)]

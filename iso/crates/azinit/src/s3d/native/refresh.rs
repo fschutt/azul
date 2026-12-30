@@ -1,4 +1,5 @@
-//! `session_refresh`: a device that is known gets a new credential.
+//! `session_refresh`: a device that is known gets a new credential. `member_assert`: somebody with a credential gets a
+//! paper that he can show to a service outside the storage.
 //!
 //! A credential is good for a few hours. So a laptop that was off over night has one that ran out, and asks for the next
 //! one before anything else. It needs none for this question. What it shows instead stands in the body: a signature
@@ -13,12 +14,12 @@ use azlin_creds::RefreshRequest;
 use azlin_regbase::Exporter;
 use azlin_wire::bad::Bad;
 use azlin_wire::limits::REFRESH_BODY_MOST;
-use azlin_wire::verbs::{SessionRefresh, SessionRefreshAnswer};
+use azlin_wire::verbs::{MemberAssert, MemberAssertAnswer, SessionRefresh, SessionRefreshAnswer};
 use bytes::Bytes;
 
 use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
-use super::between::Body;
+use super::between::{Body, Out};
 use super::reply::{whole, Reply};
 use super::store::Store;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
@@ -40,6 +41,7 @@ pub async fn session_refresh<S: Store>(
     allowed: Allowed<S, may::Anybody>,
     exporter: Exporter,
     body: &mut impl Body,
+    out: &mut impl Out,
 ) -> Result<Reply<S>, Refused> {
     let shown = whole(body, REFRESH_BODY_MOST).await?;
     // whoever sends something else hears it here, and the leader has no work with it
@@ -56,7 +58,7 @@ pub async fn session_refresh<S: Store>(
     // is looked at first, each time that the work goes on.
     let said = tokio::select! {
         biased;
-        () = body.left() => return Err(Refused::Left),
+        () = out.left() => return Err(Refused::Left),
         said = allowed.refresh(asked) => said?,
     };
     match said {
@@ -64,6 +66,22 @@ pub async fn session_refresh<S: Store>(
         Refreshed::Refused(answer) => Err(Refused::NoCredential(Bytes::from(answer))),
         Refreshed::NotNow => Err(Refused::NotNow),
     }
+}
+
+impl Asked for MemberAssert {
+    /// Each asks about himself alone.
+    fn about(&self) -> About {
+        About::Account
+    }
+}
+
+/// Gives a member of an account a paper that says who he is there (`meta::registry::member`).
+///
+/// # Errors
+/// He was taken out, he asks without a device, or nobody can answer now.
+pub async fn member_assert<S: Store>(allowed: Allowed<S, may::Own>) -> Result<Reply<S>, Refused> {
+    let (paper, until) = allowed.assert_member().await?;
+    Reply::bytes(MemberAssertAnswer { until }, paper.into())
 }
 
 #[cfg(test)]

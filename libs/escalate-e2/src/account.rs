@@ -10,9 +10,10 @@ use azlin_policy::Policy as Rules;
 use azlin_regbase::{CosignedBy, Place};
 use azlin_seams::{AccountId, DeviceId, Epoch, Hash48, MemberId, SetVerifier, Span, Stamp};
 use azlin_teamlog::{
-    account_number, admit, apply, entry_bytes, entry_hash, replay, settle, verify_signatures,
-    AccountRandom, AppName, Audience, DecodedEntry, DeviceState, Effects, EntryCodec, Op, OpName,
-    RawEntry, Refusal, Signer, Subject, TeamState, TrustedKeys, Which, Wipe,
+    account_number, admit, apply, apply_stored, entry_bytes, entry_hash, replay, settle,
+    verify_signatures, AccountRandom, AppName, Audience, DecodedEntry, DeviceState, Effects,
+    EntryCodec, Op, OpName, RawEntry, Refusal, Signer, Subject, TeamState, TrustedKeys, Which,
+    Wipe,
 };
 use azul_crypto::Policy;
 
@@ -424,6 +425,32 @@ impl Account {
                 "a device that slept reads another state out of the same log",
             ))
         }
+    }
+
+    /// The storage was set back to a copy, and the account goes on from there: only the first `kept` entries of
+    /// the log are left, and the clock goes on from now. `follows` hands the signed record of the restore to a
+    /// state, so that new entries stand in the history after it.
+    ///
+    /// It returns the entries that the storage has lost. A device that wrote one of them still has it.
+    pub fn is_set_back(
+        &mut self,
+        kept: usize,
+        follows: impl Fn(&mut TeamState) -> Result<(), Fault>,
+    ) -> Result<Vec<(RawEntry, Stamp)>, Fault> {
+        if kept == 0 || kept > self.log.len() {
+            return Err(Fault(format!("a copy with {kept} entries of this log")));
+        }
+        let lost = self.log.split_off(kept);
+        let mut state = TeamState::empty(self.state.account());
+        for (entry, stamp) in &self.log {
+            apply_stored(&mut state, entry, *stamp)
+                .map_err(Fault::at("reading an entry of the copy"))?;
+        }
+        follows(&mut state)?;
+        settle(&mut state, self.now);
+        self.reader = state.clone();
+        self.state = state;
+        Ok(lost)
     }
 
     fn both_read_the_same(&self, what: &str) -> Result<(), Fault> {

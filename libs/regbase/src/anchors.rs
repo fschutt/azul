@@ -21,7 +21,7 @@ use azlin_cluster_map::mark::{Beside as MapBeside, MapMark};
 use crate::document::{SignerId, SignerPublic};
 use crate::error::BoundError;
 use crate::ids::MetaGroupId;
-use crate::time::LeaderTime;
+use crate::time::{DayStart, LeaderTime};
 
 /// The most windows of one list of an [`AnchorSet`]: as many as a signed map may have. With a smaller number
 /// there could be a map that is good and that no metadata group can take.
@@ -71,6 +71,15 @@ impl KeyWindow {
     /// Whether the key is trusted at `t`: `not_before <= t < not_after`.
     pub fn contains(&self, t: LeaderTime) -> bool {
         self.not_before <= t && self.not_after.is_none_or(|end| t < end)
+    }
+
+    /// Whether the key may have signed a paper that has only a day on it.
+    ///
+    /// *Example:* a new payments key counts from Tuesday 14:00 on. A paper that it signs at 15:00 has the
+    /// date "Tuesday", and this is midnight as a second. It counts: the key was there on this day. On the
+    /// other side the start of the day decides, as in [`KeyWindow::contains`].
+    pub fn covers_day(&self, day: DayStart) -> bool {
+        DayStart::of(self.not_before) <= day && self.not_after.is_none_or(|end| day.start() < end)
     }
 }
 

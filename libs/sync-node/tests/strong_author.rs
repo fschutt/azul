@@ -8,9 +8,10 @@
 
 mod common;
 
+use azlin_chain::{CredentialKey, DocumentVerifier, GroupsOfMap, NotByTheGroup};
 use azlin_links::PublicLinkId;
-use azlin_regbase::{document_verifier, DocumentKey, SignerId, SignerPublic};
-use azlin_seams::{Domain, Entropy, EntropyError, VerifyError};
+use azlin_regbase::{document_verifier, DocumentKey, MetaGroupId, SignerId, SignerPublic};
+use azlin_seams::{AccountId, Domain, Entropy, EntropyError, SignatureVerifier, VerifyError};
 use azlin_sync_node::{
     BeforeRecord, RecordAuthor, RecordText, SignedRecord, LOG_RECORD_V2, RECORD_SIGNATURES_MAX,
 };
@@ -51,7 +52,7 @@ fn sign(text: RecordText, key: &DocumentKey, domain: &Domain) -> SignedRecord {
 }
 
 fn check(record: &SignedRecord, key: &SignerPublic) -> Result<(), VerifyError> {
-    record.check(key, &document_verifier())
+    record.check_device(key, &document_verifier())
 }
 
 #[test]
@@ -111,11 +112,113 @@ fn a_visitor_is_checked_with_the_key_in_his_record() {
         ..said(visitor.public().id())
     };
     let good = sign(text.clone(), &visitor, &LOG_RECORD_V2);
-    let RecordAuthor::Visitor { signer, .. } = &good.text().author else {
-        panic!("a visitor");
-    };
-    assert_eq!(check(&good, signer), Ok(()));
+    let by = document_verifier();
+    assert_eq!(good.check_visitor(&by), Ok(()));
     let forged = sign(text, &other, &LOG_RECORD_V2);
-    assert_eq!(check(&forged, signer), Err(VerifyError::BadSignature));
-    assert_eq!(check(&forged, other.public()), Err(VerifyError::BadKey));
+    assert_eq!(forged.check_visitor(&by), Err(VerifyError::BadSignature));
+}
+
+/// Three kinds of authors, and each is asked for in another way. Whoever asks whether Anna's laptop wrote something gets no
+/// yes for the comment of a visitor, although his signature is right.
+#[test]
+fn a_record_counts_only_as_what_it_is() {
+    let (anna, visitor, group) = (key(1), key(3), key(5));
+    let of_device = sign(said(anna.public().id()), &anna, &LOG_RECORD_V2);
+    let link = PublicLinkId::from_bytes([1; 8]).expect("60 bits");
+    let signer = visitor.public().clone();
+    let of_visitor = RecordText {
+        author: RecordAuthor::Visitor { link, signer },
+        ..said(anna.public().id())
+    };
+    let of_visitor = sign(of_visitor, &visitor, &LOG_RECORD_V2);
+    let of_group = by_the_group(&group);
+    let bad_key = Err(VerifyError::BadKey);
+    assert_eq!(check(&of_visitor, visitor.public()), bad_key);
+    assert_eq!(check(&of_group, group.public()), bad_key);
+    let by = document_verifier();
+    assert_eq!(of_device.check_visitor(&by), bad_key);
+    assert_eq!(of_group.check_visitor(&by), bad_key);
+    let map = OneGroup::with(&[(&group, 100, 200), (&anna, 0, 1_000), (&visitor, 0, 1_000)]);
+    for record in [&of_device, &of_visitor] {
+        assert_eq!(
+            record.check_group(&account(1), at(150), map.by()),
+            Err(NotByTheGroup::BadSignature(VerifyError::BadKey))
+        );
+    }
+}
+
+/// The record of the metadata group names no key. Its keys change from time to time, and each counts for the records of its
+/// own time.
+#[test]
+fn a_record_of_the_group_is_checked_with_the_keys_of_its_time() {
+    let (old, new, stranger) = (key(5), key(6), key(7));
+    let map = OneGroup::with(&[(&old, 100, 200), (&new, 200, 300)]);
+    let check = |by: &DocumentKey, of: AccountId, secs: u64| {
+        by_the_group(by).check_group(&of, at(secs), map.by())
+    };
+    assert_eq!(check(&old, account(1), 199), Ok(()));
+    assert_eq!(check(&new, account(1), 200), Ok(()));
+    let bad = |why| Err(NotByTheGroup::BadSignature(why));
+    // Somebody finds the old key and writes with it today: only the new key counts now, and that one did not sign.
+    assert_eq!(check(&old, account(1), 250), bad(VerifyError::BadSignature));
+    assert!(matches!(
+        check(&stranger, account(1), 150),
+        Err(NotByTheGroup::BadSignature(_))
+    ));
+    // Which group writes for this account is not known here. That is no lie of anybody.
+    assert_eq!(
+        check(&old, account(2), 150),
+        Err(NotByTheGroup::KeyNotKnown)
+    );
+}
+
+/// The record of an access, by the metadata group.
+fn by_the_group(key: &DocumentKey) -> SignedRecord {
+    let text = RecordText {
+        author: RecordAuthor::Group,
+        ..said(key.public().id())
+    };
+    sign(text, key, &LOG_RECORD_V2)
+}
+
+/// A map with one group, which writes for account 1.
+struct OneGroup {
+    keys: Vec<CredentialKey>,
+    algorithms: Box<dyn SignatureVerifier>,
+}
+
+impl OneGroup {
+    /// Its keys, each with the times from and until which it signs.
+    fn with(keys: &[(&DocumentKey, u64, u64)]) -> OneGroup {
+        let keys = keys.iter().map(|(key, from, until)| CredentialKey {
+            public: key.public().clone(),
+            from: at(*from),
+            until: at(*until),
+        });
+        OneGroup {
+            keys: keys.collect(),
+            algorithms: Box::new(document_verifier()),
+        }
+    }
+
+    fn by(&self) -> DocumentVerifier<'_> {
+        DocumentVerifier {
+            groups: self,
+            signatures: &*self.algorithms,
+        }
+    }
+}
+
+impl GroupsOfMap for OneGroup {
+    fn group_of(&self, of: &AccountId) -> Option<MetaGroupId> {
+        (*of == account(1)).then_some(MetaGroupId::FIRST)
+    }
+
+    fn keys_of(&self, group: MetaGroupId) -> &[CredentialKey] {
+        if group == MetaGroupId::FIRST {
+            &self.keys
+        } else {
+            &[]
+        }
+    }
 }

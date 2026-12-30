@@ -18,7 +18,7 @@
 
 use azlin_creds::{verify_probe, ProbedKey, VerifyRules};
 use azlin_keys::Span;
-use azlin_regbase::{DayStart, KeyEpoch, LeaderTime, SignatureSet};
+use azlin_regbase::{DayStart, KeyEpoch, LeaderTime, SignatureSet, SignerId};
 
 use super::custody::{
     chain_holds, done, ended, held_by_a_stranger, named_by_the_map, stored_cert, KeyRows,
@@ -196,8 +196,20 @@ pub(crate) fn retire(
     ))]))
 }
 
+/// How the word that a key is over ended.
+pub(crate) enum Ended {
+    /// The key ends with these changes.
+    Now(Vec<Change>),
+    /// It was revoked before.
+    Before,
+    /// The group has no key with this id.
+    NoSuchKey,
+}
+
 /// Revokes a key: it is stolen, or may be. It signs nothing from here on, its sealed copies are wiped, and
 /// for a credential key the revocation row says so to every node.
+///
+/// Its one caller is [`crate::account::apply_key_revocation`], after the operator's signature was checked.
 ///
 /// When the ACTIVE credential key is revoked, the waiting one ends too: both were sealed to the same voters
 /// and lay in the same memory, so whoever read one could read the other. A new key is made then.
@@ -209,28 +221,26 @@ pub(crate) fn retire(
 pub(crate) fn revoke(
     view: &impl RegistryRead,
     ctx: &ApplyCtx,
-    kind: KeyKind,
-    epoch: KeyEpoch,
-    reason: RevokeReason,
-) -> Result<Applied<KeyOutcome>, ApplyError> {
+    key: &SignerId,
+) -> Result<Ended, ApplyError> {
     let rows = KeyRows::read(view, ctx.group)?;
-    let Some(row) = rows.find(kind, epoch) else {
-        return Ok(refused(KeyRefusal::NoSuchEpoch));
+    let Some(row) = rows.with_id(key) else {
+        return Ok(Ended::NoSuchKey);
     };
     if row.state == KeyState::Revoked {
-        return Ok(stale());
+        return Ok(Ended::Before);
     }
     let mut changes = vec![Change::PutKeyEpoch(ended(row, KeyState::Revoked))];
-    match kind {
+    match row.kind {
         KeyKind::Identity => {}
         KeyKind::Credential => {
             // The row may go once no certificate of this key can be good any more. The certificate's own
             // end decides: the row of the key before the active one ends earlier.
             let last = stored_cert(row)?.not_after;
             changes.push(Change::PutRevocation(RevocationRow {
-                subject: RevocationSubject::KeyEpoch(ctx.group, epoch),
+                subject: RevocationSubject::KeyEpoch(ctx.group, row.epoch),
                 at: DayStart::of(ctx.now),
-                reason,
+                reason: RevokeReason::Compromised,
                 prune_after: day_not_before(last),
             }));
             if row.state == KeyState::Active {
@@ -240,7 +250,7 @@ pub(crate) fn revoke(
             }
         }
     }
-    Ok(done(changes))
+    Ok(Ended::Now(changes))
 }
 
 /// What one pass of [`sweep_keys`] ended.

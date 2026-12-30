@@ -5,10 +5,11 @@
 //!
 //! - it belongs to an entry of the same change. Example: Anna lets her new phone in and sends her key, wrapped to the phone;
 //! - it is the newest key, or the link from the newest one to the one before;
-//! - the one for whom it is meant has a claim to the key now, and `recipient` is his newest key.
+//! - the one for whom it is meant has a claim to the key now, and `recipient` is his newest key;
+//! - what stands on its outside is this key and no other ([`context`]), and the device has sealed it that signed the change.
 //!
-//! Who that is says the library of the log ([`KeysNow`], [`TeamState::person_now`]), the same that the device asks before it wraps. That
-//! the envelope is signed by the device that sends it is checked at the door, where its bytes are read.
+//! Who has a claim says the library of the log ([`KeysNow`], [`TeamState::person_now`]), the same that the device asks before it wraps. The
+//! signatures of the wraps are looked at before the group hears of the change ([`door`](super::door)).
 //!
 //! A wrap that lies there is never replaced. The ones for a device that is out and for a way back that was replaced go, as soon as everybody
 //! else has the next key: which ones those are says `azlin_keys::strong::person::may_go`. The wraps for a device or a way that still stands
@@ -17,7 +18,7 @@
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::collections::BTreeSet;
 
-use azlin_keys::strong::person::{check_nobody_left_out, may_go, MayGo, Person, WrapName};
+use azlin_keys::strong::person::{check_nobody_left_out, may_go, LeftOut, MayGo, WrapName};
 use azlin_keys::{Epoch, KeyId};
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, SealPublic, UserGroupId};
 use azlin_seams::{Hash48, MemberKind};
@@ -27,7 +28,9 @@ use azlin_teamlog::{
 use azlin_wire::values::{SealedNote, Setting};
 use azlin_wire::verbs::{TeamChange, WrapKind, WrapPlace};
 
+use super::outside::context;
 use super::rows::{broken, NotTaken, Rows};
+use crate::dispatch::spaces::sealed::outside;
 use crate::error::StoreError;
 use crate::space_rows::Further;
 use crate::store::RegistryRead;
@@ -46,8 +49,8 @@ closed_enum! {
         Due = 4 => "key_due",
         /// It is meant for somebody who has no claim to it, or for an old key of his.
         NoClaim = 5 => "key_for_nobody",
-        /// Somebody has a new key, or new ways back, and one of his devices or ways gets no wrap, or his company does not.
-        LeftOut = 6 => "key_leaves_somebody_out",
+        /// It says something else on its outside than the change does. Example: it says "key 1 of Anna", and it came as key 2.
+        SaysAnother = 6 => "key_says_another",
         /// The public keys of the person in the log cannot be used. Example: his paper and his contacts have the same key.
         Unusable = 7 => "keys_of_the_person_unusable",
         /// There is a note for a new device, and no entry has its hash.
@@ -63,6 +66,11 @@ closed_enum! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NotKept {
     Refused(KeyRefused),
+    /// Nobody has sealed the key of this member for one who needs it.
+    LeftOut {
+        member: MemberId,
+        place: WrapPlace,
+    },
     Failed(NotTaken),
 }
 
@@ -116,15 +124,6 @@ impl About<'_> {
         self.ops.iter().any(new)
     }
 
-    /// Whether the person has a key in this change that nobody had before.
-    fn first_seen_key_of_person(&self, id: &MemberId) -> bool {
-        self.ops.iter().any(|op| match op {
-            Op::Genesis { owner, .. } => owner == id,
-            Op::MemberJoin { member, .. } | Op::MemberRekey { member, .. } => member == id,
-            _ => false,
-        })
-    }
-
     /// Whose newest key, or whose ways back, are new. All of his devices and ways need a wrap.
     fn has_to_be_complete(&self) -> BTreeSet<MemberId> {
         let mut all = BTreeSet::new();
@@ -141,11 +140,11 @@ impl About<'_> {
     }
 }
 
-fn id_of(keys: &PublicKeys) -> KeyId {
+pub(super) fn id_of(keys: &PublicKeys) -> KeyId {
     KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub())
 }
 
-fn id_of_group_key(key: &SealPublic) -> KeyId {
+pub(super) fn id_of_group_key(key: &SealPublic) -> KeyId {
     KeyId::of_sealing(key.suite(), key.keys())
 }
 
@@ -317,50 +316,68 @@ impl<'s> Claims<'s> {
         }
     }
 
-    /// The person with her devices and ways, when the log has all of it.
-    fn person(&self, id: &MemberId) -> Result<Person, KeyRefused> {
-        self.state
-            .person_now(id, self.now)
-            .map_err(|why| match why {
-                NoPersonKeys::NoWayBack => KeyRefused::LeftOut,
-                NoPersonKeys::NotIn | NoPersonKeys::Unusable(_) => KeyRefused::Unusable,
-            })
-    }
-
-    /// Where the wrap for the company has to lie, when the admins may open this person's files on the day on which he leaves.
-    fn for_the_company(&self, id: &MemberId) -> Option<WrapPlace> {
-        let member = self.state.member(id).filter(|member| member.managed)?;
+    /// Where the wrap would lie that is not there. `None`: the log has no key for the one who is left out.
+    fn missing(&self, id: &MemberId, epoch: Epoch, who: &LeftOut) -> Option<WrapPlace> {
+        let (kind, recipient) = match who {
+            LeftOut::Device(device) => {
+                let row = self.state.device(device)?;
+                (WrapKind::MemberKey, id_of(&row.keys))
+            }
+            LeftOut::Way { set, way } => {
+                let sets = self.state.ways_of(id);
+                let set = sets.iter().find(|there| there.number.get() == set.0)?;
+                (
+                    WrapKind::Recovery,
+                    id_of_group_key(&set.ways.get(way)?.seal),
+                )
+            }
+            LeftOut::Company => (WrapKind::Escrow, id_of_group_key(self.state.escrow_pub()?)),
+        };
         Some(WrapPlace {
-            epoch: member.key_epoch,
-            kind: WrapKind::Escrow,
-            recipient: id_of_group_key(self.state.escrow_pub()?),
+            epoch,
+            kind,
+            recipient,
         })
     }
 
-    /// Whether everybody who opens this person's newest key has a wrap of it.
-    fn check_complete(&self, id: &MemberId, stored: &Stored) -> Result<(), KeyRefused> {
+    /// Whether everybody who opens this person's newest key has a wrap of it. When the company may open his files on the day on which he
+    /// leaves, that is the company as well: an app that forgets its wrap would leave it with nothing, and nobody would hear of it before.
+    fn check_complete(&self, id: &MemberId, stored: &Stored) -> Result<(), NotKept> {
         let member = self.state.member(id).ok_or(KeyRefused::Unusable)?;
         let names: BTreeSet<WrapName> = stored.keys().copied().collect();
-        match member.kind {
+        let epoch = member.key_epoch;
+        let left_out = match member.kind {
             MemberKind::Person => {
-                check_nobody_left_out(&self.person(id)?, &names).map_err(|_| KeyRefused::LeftOut)
+                let person = self.state.person_now(id, self.now);
+                let person = person.map_err(|_| KeyRefused::Unusable)?;
+                match check_nobody_left_out(&person, &names) {
+                    Ok(()) => return Ok(()),
+                    Err(who) => self.missing(id, epoch, &who),
+                }
             }
             // An app has no paper and no friends. Its devices need the key all the same.
             MemberKind::App => {
                 let devices = self.state.devices_of(id);
-                let mut devices = devices.filter(|device| device.state.is_active_at(self.now));
-                let has_it = |keys: &PublicKeys| {
-                    let to = id_of(keys);
-                    let epoch = member.key_epoch;
-                    names.contains(&WrapName::Key { epoch, to })
+                let active = devices.filter(|device| device.state.is_active_at(self.now));
+                let mut places = active.map(|device| WrapPlace {
+                    epoch,
+                    kind: WrapKind::MemberKey,
+                    recipient: id_of(&device.keys),
+                });
+                let none_there = |place: &WrapPlace| {
+                    let to = place.recipient;
+                    !names.contains(&WrapName::Key { epoch, to })
                 };
-                if devices.all(|device| has_it(&device.keys)) {
-                    Ok(())
-                } else {
-                    Err(KeyRefused::LeftOut)
+                match places.find(none_there) {
+                    None => return Ok(()),
+                    there => there,
                 }
             }
-        }
+        };
+        Err(match left_out {
+            Some(place) => NotKept::LeftOut { member: *id, place },
+            None => KeyRefused::Unusable.into(),
+        })
     }
 }
 
@@ -395,7 +412,7 @@ fn stored_of(
             return Ok(Further::Enough);
         }
         let name = match place.kind {
-            WrapKind::MemberKey | WrapKind::Recovery => WrapName::Key {
+            WrapKind::MemberKey | WrapKind::Recovery | WrapKind::Escrow => WrapName::Key {
                 epoch: place.epoch,
                 to: place.recipient,
             },
@@ -403,9 +420,7 @@ fn stored_of(
                 epoch: place.epoch,
                 to: place.recipient,
             },
-            // The admins of the account need this one for files from every time.
-            WrapKind::Escrow
-            | WrapKind::GroupKey
+            WrapKind::GroupKey
             | WrapKind::SpaceKey
             | WrapKind::Names
             | WrapKind::RequestAddress => return Ok(Further::Yes),
@@ -416,11 +431,13 @@ fn stored_of(
     Ok(stored)
 }
 
-/// Checks the wraps of a change and writes them. `ops` are the orders of its entries, `state` is the state after all of them.
+/// Checks the wraps of a change and writes them. `ops` are the orders of its entries, `sealer` is the device that has sealed the wraps, and
+/// `state` is the state after all entries.
 pub(super) fn take<V: RegistryRead>(
     rows: &mut Rows<'_, V>,
     change: &TeamChange,
     ops: &[Op],
+    sealer: Option<DeviceId>,
     state: &TeamState,
     now: LeaderTime,
 ) -> Result<(), NotKept> {
@@ -435,6 +452,12 @@ pub(super) fn take<V: RegistryRead>(
         let of = TeamKeyOf::try_from(wrap.of).map_err(|_| KeyRefused::NotOfTheTeam)?;
         let place = wrap.place();
         claims.check(&about, of, &place)?;
+        let says_it = context(state, wrap)
+            .zip(sealer)
+            .is_some_and(|(context, sealer)| outside(&sealer, wrap, &context).is_ok());
+        if !says_it {
+            return Err(KeyRefused::SaysAnother.into());
+        }
         let there = rows
             .seen()
             .team_row(&rows.account(), &TeamRowKey::Key { of, place })?;
@@ -449,17 +472,6 @@ pub(super) fn take<V: RegistryRead>(
     for member in &complete {
         let stored = stored_of(rows.seen(), &rows.account(), member)?;
         claims.check_complete(member, &stored)?;
-        // Without this an app that forgets the wrap would leave the company with nothing, and nobody would hear of it before he has left.
-        if let Some(place) = claims
-            .for_the_company(member)
-            .filter(|_| about.first_seen_key_of_person(member))
-        {
-            let of = TeamKeyOf::Member(*member);
-            let key = TeamRowKey::Key { of, place };
-            if rows.seen().team_row(&rows.account(), &key)?.is_none() {
-                return Err(KeyRefused::LeftOut.into());
-            }
-        }
     }
     Ok(())
 }
@@ -490,6 +502,11 @@ pub(super) fn note(
     }
 }
 
+/// Whether a wrap is the one for the recovery key of the company, also for a key that the company has replaced since.
+fn is_for_the_company(key: &TeamRowKey) -> bool {
+    matches!(key, TeamRowKey::Key { place, .. } if place.kind == WrapKind::Escrow)
+}
+
 /// Takes the wraps away that nobody needs any more, for everybody whose keys, devices or ways back have changed.
 ///
 /// Example: Anna's stolen laptop is out, and her phone has made a new key. As soon as the phone and her paper have the new one, the wraps
@@ -517,7 +534,10 @@ pub(super) fn tidy<V: RegistryRead>(
         };
         for name in old {
             for key in stored.get(&name).into_iter().flatten() {
-                rows.drop(*key)?;
+                // The admins need the one for the company for his files from every time.
+                if !is_for_the_company(key) {
+                    rows.drop(*key)?;
+                }
             }
         }
     }

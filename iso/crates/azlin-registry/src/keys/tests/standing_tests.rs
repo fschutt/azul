@@ -7,11 +7,12 @@ use azlin_creds::{certify, verify_cert, SeedSigner};
 use azlin_regbase::{KeyEpoch, LeaderTime, MetaGroupId, SignerId};
 
 use super::support::*;
+use crate::account::AccountWrite;
 use crate::keys::{
-    credential_key_standing, EpochPin, KeyCmd, KeyOutcome, KeyPins, KeyRows, KeyStanding, PinFault,
-    Pinned, CREDENTIAL_TAIL,
+    credential_key_standing, EpochPin, KeyPins, KeyRows, KeyStanding, PinFault, Pinned,
+    CREDENTIAL_TAIL,
 };
-use crate::rows::{KeyKind, RevokeReason};
+use crate::rows::KeyKind;
 use crate::store::RegistryRead;
 use crate::testkit::{map_mark, signing_key, CountingRead};
 
@@ -20,13 +21,10 @@ fn standing(world: &World, epoch: KeyEpoch, key: &SignerId, now: LeaderTime) -> 
     credential_key_standing(&world.reg, &world.pinned(), GROUP, epoch, key, now).unwrap()
 }
 
-/// Somebody stole this credential key.
-fn stolen(epoch: u32) -> KeyCmd {
-    KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(epoch),
-        reason: RevokeReason::Compromised,
-    }
+/// Somebody stole this credential key, and the operator says so.
+fn stolen(world: &mut World, epoch: u32, now: LeaderTime) {
+    let revoked = world.revoke(KeyKind::Credential, epoch, now);
+    assert_eq!(revoked, Ok(AccountWrite::Updated));
 }
 
 /// The id of credential key `epoch`.
@@ -65,7 +63,7 @@ fn a_key_counts_while_its_credentials_live() {
         KeyStanding::Good
     );
 
-    assert_eq!(world.apply(&stolen(2), at(31, 0)), KeyOutcome::Done);
+    stolen(&mut world, 2, at(31, 0));
     let revoked = standing(&world, e(2), &second, at(31, 0));
     assert_eq!(revoked, KeyStanding::Revoked);
 }
@@ -150,7 +148,7 @@ fn after_a_set_back_no_node_accepts_what_an_ended_key_signs() {
     let key = id_of(&world, 1);
     let now = at(1, 0);
     assert_eq!(standing(&copy, e(1), &key, now), KeyStanding::Good);
-    assert_eq!(world.apply(&stolen(1), now), KeyOutcome::Done);
+    stolen(&mut world, 1, now);
     let mut replaced = world.clone();
     replaced.lead(now);
     assert_eq!(replaced.active(), Some(e(2)));
@@ -187,7 +185,7 @@ fn the_key_before_the_active_one_does_not_count_again_once_it_was_revoked() {
     let (first, second) = (id_of(&world, 1), id_of(&world, 2));
     let now = at(30, 3_600);
     assert_eq!(standing(&copy, e(1), &first, now), KeyStanding::Good);
-    assert_eq!(world.apply(&stolen(1), now), KeyOutcome::Done);
+    stolen(&mut world, 1, now);
 
     let back = restored(&copy, &world);
     assert_eq!(standing(&back, e(1), &first, now), KeyStanding::RowsBehind);

@@ -11,9 +11,12 @@ const DOOR: &[&str] = &[
     "between.rs",
     "settings.rs",
     "door.rs",
+    "door/far.rs",
+    "door/length.rs",
     "door/places.rs",
     "door/stream.rs",
     "door/window.rs",
+    "door/words.rs",
 ];
 
 /// Everything in `native/` that is no test, with its code: comments and tests are left out.
@@ -115,13 +118,15 @@ fn the_door_may(path: &str) -> bool {
     // the numbers of the language: `u64::from`, `u32::MAX`
     let numbers = ["u16", "u32", "u64", "usize"];
     // its own files, and what they import by one name (`use std::io`)
-    let own = ["places", "stream", "window", "io", "watch"];
+    let own = ["places", "stream", "window", "words", "io", "watch"];
     let shared = [
         "azlin_proto::budget",
         "azlin_proto::units",
         "azlin_proto::contract4::native",
         "crate::s3d::native::between",
         "crate::s3d::native::settings",
+        // the line to the store, when that is another program: init has made it
+        "crate::util::line",
     ];
     let first = path.split("::").next().unwrap_or_default();
     match first {
@@ -137,7 +142,8 @@ fn the_door_may(path: &str) -> bool {
         // the parent of the door, and no further
         "super" => {
             let second = path.split("::").nth(1).unwrap_or_default();
-            second.is_empty() || ["between", "settings", "Limits", "window"].contains(&second)
+            second.is_empty()
+                || ["between", "settings", "Limits", "length", "window", "words"].contains(&second)
         }
         _ => {
             libraries.contains(&first)

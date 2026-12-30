@@ -8,8 +8,8 @@ use std::num::NonZeroU64;
 use azlin_chain::{
     compare_peer_space, compare_peer_team, reanchor, verify_after_space_head,
     verify_after_team_head, Alarm, ChainId, ChainRefusal, HeadPin, HeadRefusal, LastEntry, LogEnd,
-    PeerVerdict, PinVerdict, RestoreNotice, RestoreRow, RestoreRows, Restores, Signed, SpaceHead,
-    SpaceLog, StrictTrust, TeamHead,
+    PeerVerdict, PinVerdict, RestoreNotice, RestoreRows, Restores, Signed, SpaceHead, SpaceLog,
+    StrictTrust, TeamHead,
 };
 use azlin_regbase::Place;
 use azlin_seams::{AccountId, SpaceId};
@@ -77,11 +77,11 @@ fn plans_after(restores: u64, n: u64, log: SpaceLog, signed: u64) -> Signed<Spac
 
 /// The device has read no record of a restore.
 fn offer(pin: &mut HeadPin, head: Signed<TeamHead>) -> PinVerdict {
-    pin.offer_team(ANNA, head, &Restores::new(), &FakeDocuments)
+    pin.offer_team(ANNA, head, &Restores::new(), documents())
 }
 
 fn offer_plans(pin: &mut HeadPin, head: Signed<SpaceHead>, known: &Restores) -> PinVerdict {
-    pin.offer_space(ANNA, PLANS, head, known, &FakeDocuments)
+    pin.offer_space(ANNA, PLANS, head, known, documents())
 }
 
 fn not_seen(head: u64, known: u64) -> PinVerdict {
@@ -89,6 +89,10 @@ fn not_seen(head: u64, known: u64) -> PinVerdict {
         head: epoch(head),
         known: epoch(known),
     })
+}
+
+fn of_another(head: u64) -> PinVerdict {
+    PinVerdict::Refused(HeadRefusal::RestoreOfAnotherList { head: epoch(head) })
 }
 
 /// The operator has set back the files of one space alone: its log ends with entry `end` now, 0 for none.
@@ -100,12 +104,7 @@ fn files_set_back(number: u64, space: SpaceId, end: u64) -> RestoreNotice {
         },
         None => LogEnd::Empty,
     };
-    let row = RestoreRow::Log {
-        space,
-        end,
-        before: epoch(0),
-    };
-    let rows = RestoreRows::new([row]).expect("one row");
+    let rows = RestoreRows::of_space(space, end, epoch(0)).expect("one row");
     let mut record = rows.record(epoch(number), at(5_000)).expect("one row");
     sign_record(&mut record, false);
     RestoreNotice {
@@ -226,7 +225,7 @@ fn a_number_of_a_restore_counts_only_with_its_record() {
     // The record of another restore is no record of this one.
     let known = read(&[&somebody_elses(100)]);
     let mut pin = HeadPin::new();
-    let mut first = |restores| pin.offer_team(ANNA, team(4, 0, restores), &known, &FakeDocuments);
+    let mut first = |restores| pin.offer_team(ANNA, team(4, 0, restores), &known, documents());
     assert_eq!(first(101), not_seen(101, 0));
     // This one was read. It has no row for a list that was begun after it, and needs none.
     assert_eq!(first(100), PinVerdict::Advanced);
@@ -257,7 +256,7 @@ fn a_head_from_an_earlier_restore_than_the_remembered_one_is_refused() {
     let mut pin = HeadPin::new();
     let known = read(&[&somebody_elses(100)]);
     assert_eq!(
-        pin.offer_team(ANNA, team(4, 0, 100), &known, &FakeDocuments),
+        pin.offer_team(ANNA, team(4, 0, 100), &known, documents()),
         PinVerdict::Advanced
     );
     assert_eq!(
@@ -275,12 +274,12 @@ fn a_head_of_somebody_else_or_with_a_bad_signature_changes_nothing() {
     let mut pin = HeadPin::new();
     let anna = team(5, 0, 0);
     assert_eq!(
-        pin.offer_team(BEN, anna.clone(), &none, &FakeDocuments),
+        pin.offer_team(BEN, anna.clone(), &none, documents()),
         PinVerdict::OtherList
     );
     let space = plans(5, no_files(1, 0), 1_000);
     assert_eq!(
-        pin.offer_space(BEN, PLANS, space.clone(), &none, &FakeDocuments),
+        pin.offer_space(BEN, PLANS, space.clone(), &none, documents()),
         PinVerdict::OtherList
     );
     let mut later = *anna.told();
@@ -409,7 +408,7 @@ fn one_space_that_was_set_back_alone_goes_on_after_its_record() {
     assert_eq!(offer_plans(&mut pin, after(), &none), not_seen(100, 0));
     // The record is there, and it is about another space.
     let other = read(&[&files_set_back(100, SpaceId::from_bytes([4; 16]), 40)]);
-    assert_eq!(offer_plans(&mut pin, after(), &other), not_seen(100, 0));
+    assert_eq!(offer_plans(&mut pin, after(), &other), of_another(100));
 
     let known = read(&[&files_set_back(100, PLANS, 40)]);
     // From now on the entries that the restore took away are no later state any more.
@@ -436,6 +435,47 @@ fn one_space_that_was_set_back_alone_goes_on_after_its_record() {
     );
 }
 
+/// The files of a customer were set back, with the number 300, and the operator has signed that. Somebody with the key of
+/// the metadata group writes 300 into the heads of Anna, and shows her the true record. If her laptop took the number, it
+/// would refuse every honest head after it. If it asked for the record of 300, it would get the same one for ever.
+#[test]
+fn a_head_with_the_restore_of_another_space_is_an_alarm_and_no_question() {
+    let known = read(&[&files_set_back(300, SpaceId::from_bytes([4; 16]), 40)]);
+    let log = ChainId::team_log(ANNA);
+    // For a list that the laptop follows, and for one that is new there.
+    for mut pin in [device_at(5), HeadPin::new()] {
+        let verdict = pin.offer_team(ANNA, team(6, 0, 300), &known, documents());
+        assert_eq!(verdict, of_another(300));
+        let alarm = Alarm::RestoreOfAnotherList {
+            chain: log,
+            restore: epoch(300),
+        };
+        assert_eq!(verdict.alarm(&log), Some(alarm));
+        let honest = pin.offer_team(ANNA, team(6, 0, 0), &known, documents());
+        assert_eq!(honest, PinVerdict::Advanced);
+    }
+    // The same number beside the files, and in the member list of the space. Whether the member list is older than the
+    // pinned one makes no difference.
+    let list = ChainId::space(PLANS);
+    for mut pin in [device_with_files(), HeadPin::new()] {
+        let heads = [
+            plans(3, files(41, 1, 300), 2_000),
+            plans(2, no_files(41, 300), 2_000),
+            plans_after(300, 3, files(900, 0, 0), 2_000),
+        ];
+        for head in heads {
+            let verdict = offer_plans(&mut pin, head, &known);
+            assert_eq!(verdict, of_another(300));
+            assert!(verdict.alarm(&list).is_some());
+        }
+    }
+    // The files of this space went back, and its member list did not.
+    let mut pin = HeadPin::new();
+    let known = read(&[&files_set_back(300, PLANS, 40)]);
+    let head = plans_after(300, 3, files(41, 1, 300), 2_000);
+    assert_eq!(offer_plans(&mut pin, head, &known), of_another(300));
+}
+
 /// The lists were set back, and the files were not. What the device knew of the files still holds.
 #[test]
 fn a_restore_of_the_lists_does_not_bring_back_older_files() {
@@ -459,7 +499,7 @@ fn a_late_record_does_not_take_a_new_head_back() {
     let mut pin = HeadPin::new();
     let known = read(&[&somebody_elses(100)]);
     assert_eq!(
-        pin.offer_team(ANNA, team(9, 1, 100), &known, &FakeDocuments),
+        pin.offer_team(ANNA, team(9, 1, 100), &known, documents()),
         PinVerdict::Advanced
     );
     restored(&mut pin, 100, 6, 0);
@@ -473,7 +513,7 @@ fn a_late_record_does_not_take_a_new_head_back() {
 fn two_devices_of_one_account_compare_what_they_were_shown() {
     let log = ChainId::team_log(ANNA);
     let ours = device_at(5);
-    let meets = |peer: &Signed<TeamHead>| compare_peer_team(&ours, ANNA, peer, &FakeDocuments);
+    let meets = |peer: &Signed<TeamHead>| compare_peer_team(&ours, ANNA, peer, documents());
     assert_eq!(meets(&team(5, 0, 0)), PeerVerdict::Same);
     assert_eq!(meets(&team(4, 0, 0)), PeerVerdict::PeerBehind);
     assert_eq!(
@@ -488,12 +528,12 @@ fn two_devices_of_one_account_compare_what_they_were_shown() {
     let junk = forged(&team(5, 0, 0), *team(9, 0, 0).told());
     assert_eq!(meets(&junk), PeerVerdict::BadSignature);
     assert_eq!(
-        compare_peer_team(&ours, BEN, &team(5, 0, 0), &FakeDocuments),
+        compare_peer_team(&ours, BEN, &team(5, 0, 0), documents()),
         PeerVerdict::OtherList
     );
     let space = plans(1, no_files(1, 0), 1_000);
     assert_eq!(
-        compare_peer_space(&ours, ANNA, &space, &FakeDocuments),
+        compare_peer_space(&ours, ANNA, &space, documents()),
         PeerVerdict::Unpinned
     );
 }
@@ -504,7 +544,7 @@ fn two_devices_see_that_the_files_have_two_histories() {
     let laptop = device_with_files();
     let meets = |list, log| {
         let telephone = plans(list, log, 1_600);
-        compare_peer_space(&laptop, ANNA, &telephone, &FakeDocuments)
+        compare_peer_space(&laptop, ANNA, &telephone, documents())
     };
     let ours = files(900, 0, 0);
     let other = files(900, 1, 0);
@@ -534,7 +574,7 @@ fn two_devices_see_that_the_files_have_two_histories() {
 #[test]
 fn a_peer_that_knows_a_later_restore_raises_no_alarm() {
     let laptop = device_at(10);
-    let verdict = compare_peer_team(&laptop, ANNA, &team(10, 1, 100), &FakeDocuments);
+    let verdict = compare_peer_team(&laptop, ANNA, &team(10, 1, 100), documents());
     assert_eq!(
         verdict,
         PeerVerdict::RestoreNotSeen {
@@ -547,7 +587,7 @@ fn a_peer_that_knows_a_later_restore_raises_no_alarm() {
     let mut telephone = device_at(10);
     restored(&mut telephone, 100, 6, 0);
     assert_eq!(
-        compare_peer_team(&telephone, ANNA, &team(10, 0, 0), &FakeDocuments),
+        compare_peer_team(&telephone, ANNA, &team(10, 0, 0), documents()),
         PeerVerdict::PeerBehind
     );
 }
@@ -568,7 +608,7 @@ fn a_new_device_reads_on_from_a_signed_head() {
         signed: at(5_000),
     });
     let read = |of, head: &Signed<TeamHead>, rest: &[TestEntry]| {
-        verify_after_team_head(head, of, start.at, &FakeDocuments, rest)
+        verify_after_team_head(head, of, start.at, documents(), rest)
     };
     assert_eq!(read(ANNA, &head, &entries[5..]), Ok(entries[11].head()));
     assert_eq!(read(ANNA, &head, &[]), Ok(start.head()));
@@ -602,7 +642,7 @@ fn a_new_device_reads_on_from_a_signed_head() {
     space.place.hash = members[0].hash;
     let space = group_signs(space);
     let rest = &members[1..];
-    let by = &FakeDocuments;
+    let by = documents();
     assert_eq!(
         verify_after_space_head(&space, ANNA, PLANS, members[0].at, by, rest),
         Ok(members[2].head())

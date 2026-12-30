@@ -2,7 +2,7 @@
 
 use azlin_contract::native::{RequestPrefix, Verb};
 use azlin_regbase::{LeaderTime, SpaceId};
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     body::BodyLength,
@@ -179,6 +179,15 @@ fn a_refusal_has_the_body_that_the_client_needs_next() {
         BodyLength::None
     );
     assert_eq!(conflict(Lost::NoObject), BodyLength::None);
+    let no_wrap = Lost::NoWrap {
+        of: KeyOf::Names,
+        place: WrapPlace {
+            epoch: Epoch::FIRST,
+            kind: WrapKind::Names,
+            recipient: KeyId::from_bytes([1; 32]),
+        },
+    };
+    assert_eq!(conflict(no_wrap), BodyLength::None);
     assert_eq!(conflict(Lost::Ends), BodyLength::UpTo(LogNames::MOST));
     let not_found = |what| Refusal::from(NotFound { what }).body();
     assert_eq!(

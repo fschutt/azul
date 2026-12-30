@@ -4,7 +4,6 @@
 use azlin_creds::{Credential, Holder as PaperFor, LogRef, Scope, Scopes};
 use azlin_keys::ChainSeq;
 use azlin_regbase::{CredentialNonce, MemberId, Place, PolicyEpoch};
-use azlin_registry::rows::RevokeReason;
 use azlin_registry::Change;
 use azlin_seams::{Hash48, RestoreEpoch};
 
@@ -54,12 +53,7 @@ async fn a_key_that_was_revoked_signs_nothing_more() {
     let mut bed = Bed::founded().await;
     let old = bed.keys.open().await.unwrap();
     bed.keys.credential(old, facts(1, at(60))).await.unwrap();
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: KeyEpoch::new(1),
-        reason: RevokeReason::Lockdown,
-    };
-    bed.apply(&revoke, at(60));
+    bed.revoke(KeyEpoch::new(1), at(60));
     let late = bed.keys.credential(old, facts(1, at(61))).await;
     assert_eq!(late, Err(NotSigned::AnotherKey));
     assert_eq!(bed.keys.open().await, Err(NotSigned::NoKey));
@@ -74,12 +68,7 @@ async fn a_database_of_last_week_brings_no_old_key_back() {
     let mut bed = Bed::founded().await;
     let old = bed.keys.open().await.unwrap();
     let last_week = bed.key_rows();
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: KeyEpoch::new(1),
-        reason: RevokeReason::Lockdown,
-    };
-    bed.apply(&revoke, at(7 * DAY));
+    bed.revoke(KeyEpoch::new(1), at(7 * DAY));
     bed.lead(at(7 * DAY)).await;
     let gone = bed
         .key_rows()
