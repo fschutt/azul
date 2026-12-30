@@ -46,7 +46,10 @@ pub fn head_after(
     entry: EntryNumber,
     named: Option<EntryNumber>,
 ) -> Option<HeadNumber> {
-    let above = last.get().max(named.map_or(0, EntryNumber::get));
+    let above = match named {
+        Some(named) => last.get().max(named.get()),
+        None => last.get(),
+    };
     let number = above.checked_add(1)?;
     let left_out = number.checked_sub(entry.get())?;
     if left_out > MOST_LEFT_OUT {
