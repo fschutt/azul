@@ -628,7 +628,7 @@ The app then fetches the prices from that storage (`price_list`, signed) and sho
   the client, which also keeps its cached map and node addresses.
 - **First contact**: a stranger's `map_get` returns the seed list signed with the map key. The client verifies it, and
   the node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
-  take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
+  take a signup claim or the signature of a new device. The list is made from the map and signed together with it
   (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
   that has seen map 7 takes no list of map 6.
 - **The full map goes only to the devices and apps of an account, and to the operator.** A stranger gets the seeds. So
@@ -654,8 +654,8 @@ versions, retention, the CAS (compare-and-swap) registers[^cas]) and the registr
 transaction[^database-transaction] covers each applied batch. The work is split into two planes:
 
 - **The session plane** (in the metadata group) covers:
-  - refresh[^refresh-token]: a device key or token is exchanged for short-lived credentials;
-  - token families and reuse detection;
+  - refresh: a device signs with its key and gets a short-lived credential. There is no refresh token that changes with
+    each use: one lost answer would lock the device out;
   - the map, the seeds, the node list and **prices** (the `price_list` verb returns the signed[^digital-signature] price
     ladder from `ctl`);
   - lockdown, revocation, devices and recovery requests;
@@ -713,8 +713,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **A dead voter is replaced without the operator**: when a voter has been out for an hour (est.), the remaining
     majority promotes an eligible learner through a Raft membership change, which needs only that majority. The operator
     signs nothing; AzCtl reports it.
-  - One voter is elected **leader**. Every write (a refresh's token rotation, a `head_set`, a log append, an object
-    commit) goes to the leader. Any node forwards it there.
+  - One voter is elected **leader**. Every write (a refresh, a `head_set`, a log append, an object commit) goes to the leader. Any node forwards it there.
   - The leader appends the write to its Raft log and sends it to the other voters. The write counts once a majority has
     stored it (2 of 3, or 3 of 5). Then every voter applies it to its own copy of `meta.db`.
   - **No entry can stop the group.** Every voter applies the same entries, so an entry that trips an
@@ -880,7 +879,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
@@ -1293,7 +1292,7 @@ flowchart TB
   - the space's head versions;
   - the account's signed team log and space chains, which are self-authenticating, so the replica verifies them itself;
   - **the account's registry segment**, continuously, in the format `account move` exports (2.4): members, devices, key
-    wraps, token families, links, requests and the entitlement. Without it nobody could decrypt or refresh after a
+    wraps, links, requests and the entitlement. Without it nobody could decrypt or refresh after a
     promotion;
   - deletes, with retention and locks applied in both regions.
 - **How**: the home region's metadata group streams every committed object to the replica region over `azlin/1`.
@@ -3028,7 +3027,7 @@ Further rules:
   entry in the signed ISO's[^iso-image] boot menu writes the ring to the `AZLINESP` volume, for a node that no longer
   boots far enough to send it.
 - **The registry** (in `meta.db`) holds these items, not a database: drive members, device keys, recovery keys, share
-  grants, public links, drive revocations, the lockdown log, token families, entitlement[^entitlement] snapshots.
+  grants, public links, drive revocations, the lockdown log, entitlement[^entitlement] snapshots.
 - **Rate limits** live in RAM (R1), never in a database.
 - **Not in the storage layer**: identity (the identity service's own database, 7.3) and any people directory. A people
   directory, if ever built, is a separate service with VRF-blinded[^vrf] labels like Meta's `akd`, never answered by
@@ -3415,16 +3414,23 @@ where a column says otherwise; the R3 schema gate checks it.
 - `wipe_requested_at`: when the signed entry that erases the device came in (5.9).
 - `last_seen`: a day start.
 
-**`reg_family`**: `family_id`, `account_id`, `member_id`, `device_id`, the current and previous token hash,
-`rotated_at`, `revoked_at` and `reason`. Devices use rotating token families[^refresh-token]. **App
-principals[^principal] never do**: concurrent instances, such as Worker isolates[^worker-isolate], would trip reuse
-detection and revoke themselves. They authenticate with a non-rotating, scoped, expiring key pair instead.
+**How a device signs in.** It signs the connection with its own key and gets a short-lived credential. A lost answer
+costs nothing: it asks again. A browser has a key of its own too (6.11). A device stays in until it is taken out, by its
+row or by a revocation. The leader answers from the rows as they are now, so a device that was taken out gets nothing,
+also on a connection that was open before.
+- **Whoever copies the key file of a computer is that computer until it is taken out.** Only a key in a security chip
+  prevents that. A copy is noticed, though: a device names the credential that it got last, and the row keeps the newest
+  one and the one before it. When a device names one that is older, or one whose answer had been held for lost, two
+  computers have its key. That is a line for the person and no lock.
+- With each new credential a device hears about the person's other devices: the day on which each signed in last, and
+  the day of such a line. **App principals[^principal]** sign
+with a scoped key pair that ends on a day. Many instances of an app, such as Worker isolates[^worker-isolate], can use it
+at the same time.
 
 **Phone extensions**: on iOS and Android the notification extension, the File Provider extension[^file-provider] and a
 share extension run as processes of their own beside the app, at the same time.
-- Sharing the app's rotating family would trip reuse detection the same way, so each extension has its own narrow
-  device sub-key.
-- A sub-key is non-rotating, scoped to its job (read one item, write one upload) and signed by the device key.
+- Each extension has its own narrow device sub-key, so one that is broken into can do no more than its job.
+- A sub-key is scoped to its job (read one item, write one upload) and signed by the device key.
 - The binding key and the sub-keys use the keychain[^keychain] class "after first unlock, this device only", so an
   extension works on a locked phone.
 
@@ -3442,7 +3448,7 @@ The server stores the wraps and never opens them. All wraps live here, not in th
 log and of the member lists live in the registry too, never as shards: taking a device or a person out and making the new
 key works also while no shard can be written.
 
-**`reg_revocation`**: `subject` (family, device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
+**`reg_revocation`**: `subject` (device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
 revocations in `ctl` are replayed into it only when they carry the operator key's signature (4.1).
 
 **`reg_group`**: `account_id`, `group_id`, `parent` (nesting), `kind` (team, department, project or everyone), `state` (active or archived), `ends_at` (the first day on which a project is over; to be shown, access is asked of the team log), `name_sealed`, `key_epoch`, `log_seq`. The metadata group writes it from the team log's `group_create`, `group_kind`, `group_rename`, `group_state` and `group_move` entries. The name is sealed under the account's seal key. Sibling names are unique, ignoring case. An account has at most one `everyone` group. An admin or an owner of the account makes it with a `group_kind` entry on a top-level group that has no children and no direct member. Its kind never changes. It is never renamed, moved or archived, and has no policy patch. It holds every active member who is not a guest, without a row for each of them.
@@ -4228,7 +4234,7 @@ of band (through another channel; exists: `azlin-contact:`).
 **Events.** Each event has a name and a payload:
 - **`head_changed`** carries the space and its version.
 - **`log_appended`** carries, for the team log, the op and the subject; for a space chain, the space.
-- **`revoked`** carries a family, a device or a member.
+- **`revoked`** carries a device or a member.
 - **`key_epoch`** carries the space or group and the epoch[^epoch].
 - **`policy_changed`** carries the policy epoch.
 - **`inbox_item`** carries the request and a count.
@@ -5601,21 +5607,30 @@ the same code as the desktop and phone apps and decrypts in the browser. It is b
   compares the fingerprint phrase. The browser is then enrolled as a device of its own, with its own device key,
   approved by the scanning device. The paper code also works (7.5), with its wait.
 - **New users can start in the browser.** With no app and no account, the page creates a new identity:
-  - The device key and member key are generated with WebCrypto[^webcrypto] (Ed25519 and X25519[^ed25519][^x25519]; check
-    support per browser). They are stored non-extractable[^non-extractable-key] in IndexedDB where the browser allows
-    it, and are protected by a passkey where PRF (pseudo-random function)[^webauthn-prf] exists.
+  - The device key and member key are made in the browser, and the page cannot read out the half that WebCrypto makes
+    (below).
   - The user buys storage in the same page, through the payment provider's checkout.
   - Saving the recovery key is required at signup (the paper key PDF, 7.4), because clearing the browser's site data
     deletes its keys. The page then suggests the app or a second device.
 - **Keys: a passkey replaces the keychain.** A web page cannot read the system keychain, but a passkey gives it what it
   needs:
   - The browser is a device like any other, with a device key of its own.
-  - The device key is stored only wrapped[^key-wrap], in IndexedDB. It is unwrapped with the **PRF output of a
+  - Each of our keys has two halves (5.5), and the two lie differently:
+    - The **Ed25519 and X25519 halves**[^ed25519][^x25519] are made by WebCrypto[^webcrypto] as non-extractable
+      keys[^non-extractable-key]: the page can use them and never see them.
+    - The **ML-DSA and ML-KEM halves** exist in no WebCrypto that we can count on yet. They lie in IndexedDB, sealed
+      under an AES key of WebCrypto that is non-extractable too, and under the secret of the passkey where the browser
+      gives one (next point).
+    - A signature needs both halves. So a script that copies everything the page can read signs nothing on another
+      computer. While the page is open it can still let the browser sign.
+    - A browser whose WebCrypto has no Ed25519 or X25519 keeps those halves sealed like the others, and the page says
+      that it protects less.
+  - The sealed halves are unwrapped[^key-wrap] with the PRF (pseudo-random function)[^webauthn-prf] **output of a
     passkey**: WebAuthn's[^webauthn] PRF extension gives the page a stable 32-byte secret each time the user verifies
     (Face ID, Touch ID, Windows Hello, a security key). The passkey's private key never leaves the authenticator, and
     the secret lives only in memory while the tab is open.
-  - Where a browser lacks PRF, a non-extractable WebCrypto key in IndexedDB wraps the device key instead. That key is
-    bound to that browser profile, without a biometric.
+  - Where a browser lacks PRF, only the non-extractable AES key protects the sealed halves. It is bound to that browser
+    profile, without a biometric.
   - On later visits the passkey only unlocks the key this browser already holds. It never enrolls a browser, so a
     passkey that syncs (iCloud Keychain, Google Password Manager) gives whoever controls that account no new device. A
     business policy may forbid browser devices altogether (`browser_devices`, 5.10).
@@ -6815,7 +6830,7 @@ where the server decides, what must hold and how it is tested:
   `request_upload`, enrollment, `session_refresh`; 2.5).
   - What must hold: nothing beyond the command's own effect; limits hold.
   - How it is tested: a fuzz target[^fuzzing] per command and state-machine tests: guesses counted at the first
-    message, upload caps, enrollment steps out of order, an old refresh token[^refresh-token] revoking its family.
+    message, upload caps, enrollment steps out of order, a proof that was made for another connection.
 - **E6**. Where the server decides: AzCtl reading `fleet`, `tele`, `bulk`, provider answers and QR codes (6.12).
   - What must hold: hostile rows cannot crash, mislead or reach the signing prompt.
   - How it is tested: fuzzed parsers; display tests with control characters, bidirectional overrides[^bidi-override]
@@ -6824,7 +6839,7 @@ where the server decides, what must hold and how it is tested:
   - What must hold: a revoked device gets no answer once the lag bound has passed.
   - How it is tested: a replica held behind in the simulation forwards access checks instead of answering.
 - **E8**. Where the server decides: refresh races between the app and its extensions (5.3).
-  - What must hold: no legitimate token family revokes itself; a stolen old token revokes its family.
+  - What must hold: each of them gets its credential, and none ends another; a device that was taken out gets none.
   - How it is tested: concurrent refreshes from the app, the notification and File Provider[^file-provider] extensions
     in the simulation.
 - **E9**. Where the server decides: maps, voters and endpoints documents (2.11, 2.4, 4.2).
@@ -8606,10 +8621,6 @@ this design.
 [^reed-solomon]: Reed-Solomon is a family of erasure codes. From k data pieces it computes m parity pieces, so that any
     k of the k + m pieces are enough to rebuild the data. Storage systems use it to survive lost disks or nodes with
     much less extra space than full copies need.
-
-[^refresh-token]: A refresh token is a long-lived credential that an app exchanges for new short-lived access tokens.
-    With rotation, each use of a refresh token returns a new one and invalidates the old one; if an old token is
-    presented again, the server can treat it as stolen and revoke the whole family of tokens that came from it.
 
 [^registrable-domain]: A registrable domain is the part of a host name that can be registered with a domain registry:
     the name directly below a public suffix such as `.com`. Its owner can create any number of hosts below it. Some

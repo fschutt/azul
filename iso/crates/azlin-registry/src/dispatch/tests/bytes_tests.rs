@@ -1,0 +1,356 @@
+//! The bytes of the orders and the answers.
+
+use std::fmt::Debug;
+
+use azlin_contract::{DriveAccess, ReadOnlyWhy};
+use azlin_creds::{certify, SeedSigner};
+use azlin_keys::UnixTime;
+use azlin_regbase::{
+    ClientVersion, CredentialNonce, DayStart, FamilyId, Generation, HardwareChip,
+    HardwareSignature, KeyEpoch, MemberId, MetaGroupId, Place, PolicyEpoch, ProofPurpose,
+    SealedBlob, SignedBytes, SmallText, TokenHash, VoterId, Way,
+};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+
+use super::support::TODAY;
+use crate::account::{
+    AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
+    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+};
+use crate::canon::{from_slice, to_vec, Canon};
+use crate::check::AccountSays;
+use crate::devices;
+use crate::dispatch::tick::{TickCmd, Ticked};
+use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
+use crate::error::Invariant;
+use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
+use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
+use crate::session::{
+    self, AttestationFacts, DeviceProof, Grant, GrantFacts, RefreshCmd, RefreshOutcome,
+    RefreshRefusal, RefreshSubject, SsoFacts,
+};
+use crate::store::PageLimit;
+use crate::testkit::{filler_signer, key_proof, public_point, signing_key, Fixture, SeededEntropy};
+
+fn at(secs: u64) -> UnixTime {
+    UnixTime::from_secs(TODAY + secs)
+}
+
+fn word(text: &str) -> SmallText {
+    SmallText::new(text).expect("a short word")
+}
+
+fn signed(text: &str) -> SignedBytes {
+    SignedBytes::from_slice(text.as_bytes()).expect("a short paper")
+}
+
+fn refresh(fx: &Fixture, subject: RefreshSubject) -> Command {
+    Command::Refresh(Refresh {
+        cmd: RefreshCmd {
+            account: fx.account,
+            subject,
+            new_hash: Some(TokenHash::from_bytes([1; 32])),
+            new_family: None,
+            nonce: CredentialNonce::from_bytes([2; 16]),
+            client: ClientVersion::new(1, 2, 3),
+            restores: RestoreEpoch::new(4),
+            sso: Some(SsoFacts {
+                provider: word("example"),
+                auth_time: at(5),
+            }),
+            attestation: Some(AttestationFacts {
+                policy: word("signed_build"),
+            }),
+        },
+        signs_with: filler_signer(6).id(),
+    })
+}
+
+/// Orders of every kind that is not empty so far, and each way to ask for a credential.
+fn orders() -> Vec<Command> {
+    let fx = Fixture::personal();
+    let key = signing_key(1);
+    let proof = |purpose, subject: &[u8; 16]| key_proof(purpose, &fx.account, subject, 9, &key);
+    let of_the_phone = proof(ProofPurpose::Refresh, fx.device.as_bytes());
+    let with_its_chip = of_the_phone
+        .clone()
+        .with_hardware(HardwareSignature::from_bytes([7; HardwareSignature::LEN]));
+    let app = MemberId::from_bytes([8; 16]);
+    let mut orders: Vec<Command> = [
+        RefreshSubject::Device {
+            device: fx.device,
+            proof: DeviceProof::Token {
+                family: FamilyId::from_bytes([3; 16]),
+                hash: TokenHash::from_bytes([4; 32]),
+            },
+        },
+        RefreshSubject::Device {
+            device: fx.device,
+            proof: DeviceProof::Key(with_its_chip),
+        },
+        RefreshSubject::App {
+            member: app,
+            proof: proof(ProofPurpose::Refresh, app.as_bytes()),
+        },
+        RefreshSubject::Recovering {
+            member: fx.owner,
+            way: Way::Code,
+            proof: proof(ProofPurpose::Recovery, fx.owner.as_bytes()),
+        },
+    ]
+    .into_iter()
+    .map(|subject| refresh(&fx, subject))
+    .collect();
+    orders.extend(key_orders().into_iter().map(Command::GroupKey));
+    orders.extend([
+        Command::Entitlement(EntitlementPut {
+            account: fx.account,
+            signed: signed("paid until June"),
+        }),
+        Command::Operator(OperatorRowCmd {
+            signed: signed("lock this account"),
+        }),
+        Command::KeyRevocation(KeyRevocationCmd {
+            signed: signed("this key is over"),
+        }),
+        Command::Tick(TickCmd {
+            limit: PageLimit::MAX,
+        }),
+    ]);
+    orders
+}
+
+fn key_orders() -> Vec<KeyCmd> {
+    let epoch = KeyEpoch::new(5);
+    let identity = SeedSigner::new(signing_key(2));
+    let next = signing_key(3);
+    let cert = certify(
+        &identity,
+        MetaGroupId::FIRST,
+        epoch,
+        next.public().clone(),
+        at(0),
+        at(86_400),
+        &mut SeededEntropy::new(11),
+    )
+    .expect("a certificate for a day");
+    let blob = SealedBlob::from_slice(&[12; 40]).expect("a short blob");
+    let sealed = vec![
+        (VoterId::new(1), blob.clone()),
+        (VoterId::new(2), blob.clone()),
+    ];
+    let proof = cert.identity_sig.clone();
+    let seen = EpochPin {
+        given_out: epoch,
+        signs_from: KeyEpoch::new(4),
+    };
+    vec![
+        KeyCmd::InstallIdentity {
+            epoch,
+            public: next.public().clone(),
+            proof: proof.clone(),
+            sealed: sealed.clone(),
+            seen,
+        },
+        KeyCmd::StageCredential { cert, sealed, seen },
+        KeyCmd::ProbeOk { epoch, proof },
+        KeyCmd::ProbeFailed {
+            epoch,
+            why: KeyFailure::VARIANTS[0],
+        },
+        KeyCmd::Activate { epoch },
+        KeyCmd::Reseal {
+            kind: KeyKind::Credential,
+            epoch,
+            voter: VoterId::new(3),
+            blob,
+        },
+        KeyCmd::Retire { epoch },
+        KeyCmd::Revoke {
+            kind: KeyKind::Identity,
+            epoch,
+            reason: RevokeReason::VARIANTS[0],
+        },
+    ]
+}
+
+fn granted(fx: &Fixture) -> RefreshOutcome {
+    RefreshOutcome::Granted(Grant {
+        facts: GrantFacts {
+            account: fx.account,
+            member: fx.owner,
+            device: Some(fx.device),
+            family: Some(FamilyId::from_bytes([3; 16])),
+            policy_epoch: PolicyEpoch::new(4),
+            issued_at: at(10),
+            expires_at: at(3_610),
+            nonce: CredentialNonce::from_bytes([5; 16]),
+            scopes: None,
+            sso: Some(SsoFacts {
+                provider: word("example"),
+                auth_time: at(5),
+            }),
+            holder: filler_signer(6).id(),
+            hardware: Some(public_point(HardwareChip::ALL[0])),
+            place: Place {
+                seq: ChainSeq::new(58),
+                hash: Hash48::from_bytes([9; 48]),
+                restores: RestoreEpoch::new(1),
+            },
+        },
+        generation: Some(Generation::new(2)),
+        family_expires_at: Some(DayStart::of(at(0))),
+        access: DriveAccess::ReadOnly(ReadOnlyWhy::Unpaid),
+    })
+}
+
+fn answers() -> Vec<Answer> {
+    let fx = Fixture::personal();
+    let refused = [
+        RefreshRefusal::Unauthorized,
+        RefreshRefusal::DevicePending {
+            hold_until: Some(at(60)),
+        },
+        RefreshRefusal::AccountBanned {
+            until: DayStart::of(at(0)),
+        },
+        RefreshRefusal::ClientTooOld {
+            min: ClientVersion::new(2, 0, 0),
+        },
+    ];
+    let broken = Broken::from(Invariant::new("entry_not_next"));
+    let stopped = [
+        Stopped::NoSuchAccount,
+        Stopped::Account(AccountSays::ReadOnly(ReadOnlyWhy::Closing)),
+        Stopped::Account(AccountSays::Banned),
+        Stopped::Account(AccountSays::Closed),
+        Stopped::AnotherKeyIsActive,
+        Stopped::Contradiction(broken.clone()),
+    ];
+    let accounts = [
+        AccountOutcome::Done(AccountReply {
+            account: fx.account,
+            write: AccountWrite::Updated,
+            state: AccountState::ReadOnly,
+            holds: Holds::empty()
+                .with(ReadOnlyWhy::Unpaid)
+                .expect("a reason that can be held"),
+        }),
+        AccountOutcome::Stale { current: 7 },
+        AccountOutcome::Refused(AccountRefusal::NoSuchAccount),
+    ];
+    let mut answers = vec![Answer::Refresh(granted(&fx))];
+    answers.extend(
+        refused
+            .into_iter()
+            .map(|why| Answer::Refresh(RefreshOutcome::Refused(why))),
+    );
+    answers.extend(stopped.into_iter().map(Answer::Stopped));
+    answers.extend(accounts.into_iter().map(Answer::Account));
+    answers.extend([
+        Answer::KeyRevocation(KeyRevocationOutcome::Done(KeyRevocationReply {
+            key: filler_signer(1).id(),
+            write: AccountWrite::Unchanged,
+        })),
+        Answer::KeyRevocation(KeyRevocationOutcome::Refused(AccountRefusal::NoSuchKey)),
+        Answer::GroupKey(KeyOutcome::Done),
+        Answer::GroupKey(KeyOutcome::Stale),
+        Answer::GroupKey(KeyOutcome::Refused(KeyRefusal::NoSuchEpoch)),
+        Answer::Tick(Ticked {
+            holds: Ok(devices::SweepReport {
+                activated: 1,
+                expired: 2,
+                pruned: 3,
+                more: true,
+            }),
+            families: Ok(session::SweepReport {
+                examined: 4,
+                never_opened: 5,
+                idle: 6,
+                more: false,
+            }),
+            revocations: Err(broken),
+            accounts: Ok(AccountSweep {
+                stepped: 7,
+                purge_due: vec![fx.account],
+            }),
+            keys: Ok(KeySweep {
+                retired: vec![(KeyKind::Credential, KeyEpoch::new(8))],
+            }),
+        }),
+    ]);
+    answers
+}
+
+/// A value longer than this is not changed at every place: that is a long signature, and its own
+/// tests do it.
+const SHORT: usize = 1_000;
+
+/// Reads the value again, and then its bytes with one mistake at a time.
+fn has_one_form<T: Canon + PartialEq + Debug>(value: &T) {
+    let bytes = to_vec(value);
+    assert_eq!(from_slice::<T>(&bytes).as_ref(), Ok(value));
+    for end in 0..bytes.len() {
+        let cut = from_slice::<T>(&bytes[..end]);
+        assert!(cut.is_err(), "{end} bytes are read as {cut:?}");
+    }
+    let longer = [bytes.as_slice(), &[0]].concat();
+    assert!(from_slice::<T>(&longer).is_err(), "{value:?}");
+    if bytes.len() > SHORT {
+        return;
+    }
+    for place in 0..bytes.len() {
+        for bit in 0..8 {
+            let mut changed = bytes.clone();
+            changed[place] ^= 1 << bit;
+            // It may be another value, and then this is the one form of that one.
+            if let Ok(other) = from_slice::<T>(&changed) {
+                assert_ne!(&other, value, "byte {place}, bit {bit}");
+                assert_eq!(to_vec(&other), changed, "byte {place}, bit {bit}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_order_has_one_form() {
+    orders().iter().for_each(has_one_form);
+}
+
+#[test]
+fn every_answer_has_one_form() {
+    answers().iter().for_each(has_one_form);
+}
+
+#[test]
+fn an_order_stands_in_the_log_with_these_bytes() {
+    // The numbers are never given out again, also after an order is gone.
+    let tick = Command::Tick(TickCmd {
+        limit: PageLimit::ONE,
+    });
+    assert_eq!(to_vec(&tick), [14, 0, 0, 0, 0, 0, 0, 0, 1]);
+    let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
+    assert_eq!(to_vec(&stopped), [0, 3]);
+    assert!(from_slice::<Command>(&[0]).is_err());
+    assert!(from_slice::<Command>(&[15]).is_err());
+}
+
+#[test]
+fn a_tick_with_no_rows_or_too_many_is_no_order() {
+    for rows in [0, PageLimit::MAX.get() as u64 + 1, u64::MAX] {
+        let bytes = [[14].as_slice(), &rows.to_be_bytes()].concat();
+        assert!(from_slice::<Command>(&bytes).is_err(), "{rows} rows");
+    }
+}
+
+#[test]
+fn an_order_says_which_account_it_is_about() {
+    let fx = Fixture::personal();
+    for order in orders() {
+        let expected = match &order {
+            Command::Refresh(_) | Command::Entitlement(_) => Some(fx.account),
+            _ => None,
+        };
+        assert_eq!(order.account(), expected, "{:?}", order.kind());
+    }
+}

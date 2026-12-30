@@ -1,6 +1,7 @@
 //! S9C-18 (events and audiences) and S9C-22 (no address and no free text): planning/architecture.md
 //! section 5.13 (events, "Security events reach every device of the member"), section 5.15 R1 and R3.
 
+use azlin_keys::ChainSeq;
 use azlin_regbase::{DeviceId, MemberId, SealedBlob, SmallText};
 
 use crate::apply::Applied;
@@ -22,11 +23,17 @@ fn triples<R>(applied: &Applied<R>) -> Vec<(EventKind, EventSubject, Audience)> 
         .collect()
 }
 
-/// A `log_appended` event of the team log's op word for a device.
-fn team_log(op: &str, device: DeviceId, member: MemberId) -> (EventKind, EventSubject, Audience) {
+/// A `log_appended` event of the team log's op word for a device: the entry `seq`.
+fn team_log(
+    seq: u64,
+    op: &str,
+    device: DeviceId,
+    member: MemberId,
+) -> (EventKind, EventSubject, Audience) {
     (
         EventKind::LogAppended,
         EventSubject::TeamLog {
+            seq: ChainSeq::new(seq),
             op: SmallText::new(op).unwrap(),
             subject: LogSubject::Device(device),
         },
@@ -74,7 +81,7 @@ fn s9c_18_events_and_audiences() {
     );
     assert_eq!(
         triples(&applied),
-        vec![team_log("device_add", own.id, alice)]
+        vec![team_log(50, "device_add", own.id, alice)]
     );
     all.push(("approve own", applied));
     // the first token: silent
@@ -91,7 +98,7 @@ fn s9c_18_events_and_audiences() {
     assert!(triples(&applied).is_empty());
     all.push(("finish", applied));
     // quorum and recovery approvals: the same notice
-    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::RecoveryCode)] {
+    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::Code)] {
         let n = new_device(seed);
         w.begin(alice, &n);
         let facts = crate::devices::DeviceAddFacts {
@@ -100,7 +107,10 @@ fn s9c_18_events_and_audiences() {
             ..w.own_facts(alice, &n, None)
         };
         let applied = w.run(NOW, DeviceCmd::EnrollApprove(facts));
-        assert_eq!(triples(&applied), vec![team_log("device_add", n.id, alice)]);
+        assert_eq!(
+            triples(&applied),
+            vec![team_log(50, "device_add", n.id, alice)]
+        );
         all.push(("approve hold", applied));
     }
     // the tick: silent, for the end of a hold and for an expiry
@@ -128,11 +138,11 @@ fn s9c_18_events_and_audiences() {
             device: b2,
             signer: b1,
             quorum_met: false,
-            entry_seq: azlin_keys::ChainSeq::new(5),
+            entry_seq: ChainSeq::new(5),
             entry_hash: [5; 32],
         }),
     );
-    let mut expected = vec![team_log("device_remove", b2, bob)];
+    let mut expected = vec![team_log(5, "device_remove", b2, bob)];
     expected.extend(revoked_pair(b2, bob));
     assert_eq!(triples(&applied), expected);
     all.push(("remove", applied));
@@ -378,7 +388,7 @@ fn s9c_22_no_address_and_no_free_text() {
     run(&mut w, NOW, begin);
     let facts = w.own_facts(alice, &own, Some(approver));
     run(&mut w, NOW, DeviceCmd::EnrollApprove(facts));
-    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::RecoveryCode)] {
+    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::Code)] {
         let n = new_device(seed);
         let begin = w.begin_cmd(alice, &n);
         run(&mut w, NOW + 100, begin);

@@ -667,6 +667,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "revoke_by_the_grantee_is_leave_and_allowed",
     ),
     (
+        "spaces_lost_manager_needs_no_key",
+        "who_was_a_manager_through_a_group_puts_nothing_into_the_list_afterwards",
+    ),
+    (
         "spaces_member_active_unchecked",
         "suspended_or_removed_member_signs_nothing",
     ),
@@ -785,6 +789,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_visible_uses_current_mode",
         "history_switch_applies_to_later_joiners_only",
+    ),
+    (
+        "spaces_writer_at_his_own_place",
+        "who_left_the_group_before_it_got_the_role_does_not_write_with_it",
     ),
 ];
 

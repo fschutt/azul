@@ -23,7 +23,7 @@ use azul_crypto::{
     limits::Limits,
     rng::OsRng,
 };
-use azul_storage::DriveError;
+use azul_storage::{meta::keys, DriveError};
 
 /// The keys of a space, as this device has them.
 ///
@@ -68,12 +68,16 @@ pub(super) fn pieces_of(whole: u64) -> u64 {
     whole.div_ceil(PIECE as u64).max(1)
 }
 
-/// The name of a piece. The first one has the name of the object.
+/// The name of a piece in the storage. The first one has the name of the object.
+///
+/// The bucket of an encrypted drive has the packs of its index in a hidden folder, `.azlin/meta/wal/3f09.pack`. The storage of a space takes
+/// no hidden names, and there an entry of the log says what is what. So the pack is `wal/3f09.pack` there.
 ///
 /// # Errors
 ///
 /// The storage would not take this name.
 pub(super) fn name_of(object: &str, piece: u64) -> Result<RepositoryName, DriveError> {
+    let object = object.strip_prefix(keys::ROOT).unwrap_or(object);
     let text = match piece {
         0 => object.to_string(),
         later => format!("{object}.{later}"),

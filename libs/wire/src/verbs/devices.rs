@@ -1,7 +1,7 @@
-//! The devices of a person: `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
+//! The devices of a person: `device_enroll_begin`, `device_remove`, `member_assert`, `push_register`.
 //!
-//! A new device begins, somebody approves it with the entry `device_add` of the team log ([`crate::verbs::TeamLogAppend`]), and the device finishes. It
-//! has no credential before the end, so it asks as a stranger.
+//! A new device begins, and somebody approves it with the entry `device_add` of the team log ([`crate::verbs::TeamLogAppend`]). As soon as that entry
+//! counts, the device signs in with `session_refresh`, like every other one. Until then it has no credential, so it asks as a stranger.
 
 use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId};
@@ -10,16 +10,10 @@ use crate::{
     body::BodyLength,
     head::Header,
     ids::{ChipPublic, PeerAddress},
-    limits::{
-        DOCUMENT_MOST, EVIDENCE_PIECES_MOST, PUSH_TOKEN_MOST, REFRESH_ANSWER_MOST,
-        STRANGER_BODY_MOST,
-    },
+    limits::{DOCUMENT_MOST, EVIDENCE_PIECES_MOST, PUSH_TOKEN_MOST, STRANGER_BODY_MOST},
     question::{Answer, Ask},
-    values::{DeviceKeys, EvidenceBytes, List, SealedLabel, Setting, Signatures},
-    verbs::{
-        chain::{EntryAdded, TeamChange},
-        session::Hardware,
-    },
+    values::{DeviceKeys, EvidenceBytes, List, SealedLabel, Setting},
+    verbs::chain::{EntryAdded, TeamChange},
 };
 
 // ---- device_enroll_begin ----
@@ -105,7 +99,7 @@ choice! {
         1 Waits,
         /// It is approved, and it waits until this time. The person's other devices and the admins were told, and each of them can stop it.
         2 Held { until: LeaderTime },
-        /// It is approved. `device_enroll_finish` gives it its credential.
+        /// It is approved: its entry in the team log counts. It signs in with `session_refresh`, like every other device.
         3 Approved,
         /// The person has as many devices as the policy allows.
         4 TooMany,
@@ -137,67 +131,6 @@ impl Ask for DeviceEnrollBegin {
 }
 
 impl Answer for DeviceEnrollBeginAnswer {}
-
-// ---- device_enroll_finish ----
-
-header! {
-    /// A new device asks for its first credential. The body is an [`EnrollmentProof`]. The question can be asked again and again: this is how the
-    /// device learns that it was approved.
-    DeviceEnrollFinish {
-        1 must account: AccountId,
-        2 must device: DeviceId,
-    }
-}
-
-header! {
-    /// The body of `device_enroll_finish`: the device shows that it has the keys that it named. Both signatures are over this connection, as in
-    /// `hello`, for `azlin_regbase::ProofPurpose::EnrollFinish`.
-    EnrollmentProof {
-        1 must signatures: Signatures,
-        2 must hardware: Setting<Hardware>,
-    }
-}
-
-choice! {
-    /// Whether a new device is one now.
-    #[derive(Copy)]
-    Finished {
-        /// The body is an `azlin_creds::RefreshAnswerWire` with its first credential and its first token.
-        1 Now,
-        2 Waits,
-        3 Held { until: LeaderTime },
-        /// Somebody stopped it. It makes new keys and begins again.
-        4 Stopped,
-    }
-}
-
-header! {
-    DeviceEnrollFinishAnswer {
-        1 must state: Finished,
-    }
-}
-
-impl Ask for DeviceEnrollFinish {
-    const VERB: Verb = Verb::DeviceEnrollFinish;
-    type Answer = DeviceEnrollFinishAnswer;
-
-    fn right(&self) -> Right {
-        Right::Anybody
-    }
-
-    fn body(&self) -> BodyLength {
-        BodyLength::UpTo(EnrollmentProof::MOST)
-    }
-}
-
-impl Answer for DeviceEnrollFinishAnswer {
-    fn body(&self) -> BodyLength {
-        match self.state {
-            Finished::Now => BodyLength::UpTo(REFRESH_ANSWER_MOST),
-            Finished::Waits | Finished::Held { .. } | Finished::Stopped => BodyLength::None,
-        }
-    }
-}
 
 // ---- device_remove ----
 

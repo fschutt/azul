@@ -10,7 +10,10 @@
 
 use std::cell::{Cell, RefCell};
 
-use azlin_linkkit::page::{PageLink, PassError};
+use azlin_linkkit::{
+    names,
+    page::{PageLink, PassError},
+};
 use azul_crypto::hash::Blake3Hasher;
 use azul_storage::crypto::{
     azl1::{ObjectSource, OpenObject},
@@ -20,7 +23,6 @@ use azul_storage::crypto::{
 use serde_json::json;
 
 pub mod abi;
-mod names;
 
 /// How many plain bytes one step of a [`Reading`] answers at most.
 pub const PIECE: u64 = 4 << 20;

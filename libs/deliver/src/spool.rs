@@ -1,5 +1,7 @@
-//! The spool folder: where sealed messages wait for the sync side. The deliver side writes `<name>.azx`, the sync side
-//! answers with `<name>.ack` or `<name>.err`, and the deliver side removes what is done. Both sides use this one type.
+//! The spool folder: where sealed messages wait for the sync side. For each piece of a message the deliver side writes
+//! `<name>.ask`, the question to the storage, and `<name>.azx`, the sealed bytes. The sync side answers with `<name>.ack`,
+//! what the servers of the storage have signed, or with `<name>.err`, and the deliver side removes what is done. Both sides use
+//! this one type.
 //!
 //! The two sides run as two users, so that a hole in one of them does not open the other. Both may write in this folder.
 //! Each side therefore reads the folder as one that somebody else fills. Example: the deliver side was taken over and puts a
@@ -21,8 +23,13 @@ use std::{
     path::Path,
 };
 
+use azlin_cluster_map::open::MAX_SIGNED;
 use azlin_drop::handover::{
-    ack_file, err_file, name_of_sealed, sealed_file, valid_name, ErrNote, MAX_RECORD_BYTES,
+    ack_file, ask_file, err_file, name_of_sealed, sealed_file, valid_name, ErrNote, MAX_RECORD_BYTES,
+};
+use azlin_wire::{
+    head::Header,
+    verbs::{DropReceipts, RequestUpload},
 };
 use azul_storage::{
     beneath::{BeneathError, Dir, Kind, Names, Stat},
@@ -31,6 +38,8 @@ use azul_storage::{
 
 /// The most entries of the folder that are looked at in one listing.
 pub const MAX_ENTRIES: usize = 200_000;
+/// The most bytes of an ack: a signed map of the storage, the receipts, and what stands around them.
+pub const MAX_ACK_BYTES: u64 = MAX_SIGNED as u64 + DropReceipts::MOST + 1024;
 /// The start of the name of a file that is being written.
 pub static TEMP_PREFIX: &str = ".tmp-";
 /// The two sides (one group) read a file, the one that wrote it writes it, nobody else sees it.
@@ -191,22 +200,24 @@ impl Spool {
         (names.into_iter().filter_map(|name| name.into_string().ok()).collect(), capped)
     }
 
-    /// Writes the sealed file `name` whole.
+    /// Writes the question `ask` and the sealed file `name`, each whole. The sync side looks for sealed files, so the question
+    /// is there first.
     ///
     /// # Errors
     ///
-    /// The reason it cannot be written; no half file is left under the final name.
-    pub fn write_sealed(&self, name: &str, bytes: &[u8]) -> Result<(), SpoolError> {
+    /// The reason one of them cannot be written; no half file is left under a final name.
+    pub fn write_sealed(&self, name: &str, ask: &[u8], bytes: &[u8]) -> Result<(), SpoolError> {
+        self.put(&ask_file(name), ask)?;
         self.put(&sealed_file(name), bytes)
     }
 
-    /// Writes the ack of `name`.
+    /// Writes the ack of `name`: the paper that proves that the storage has it.
     ///
     /// # Errors
     ///
     /// The reason it cannot be written.
-    pub fn write_ack(&self, name: &str, json: &str) -> Result<(), SpoolError> {
-        self.put(&ack_file(name), json.as_bytes())
+    pub fn write_ack(&self, name: &str, paper: &[u8]) -> Result<(), SpoolError> {
+        self.put(&ack_file(name), paper)
     }
 
     /// Writes a note next to a file that is not done.
@@ -253,6 +264,16 @@ impl Spool {
         read_whole(file, max)
     }
 
+    /// The question to the storage about `name`, as the deliver side made it.
+    ///
+    /// # Errors
+    ///
+    /// The reason it cannot be read, or that it is bigger than a question can be.
+    pub fn read_ask(&self, name: &str) -> Result<Vec<u8>, SpoolError> {
+        let (file, _) = self.dir.open_read(&ask_file(name))?;
+        read_whole(file, RequestUpload::MOST)
+    }
+
     /// The bytes of the ack of `name`, `None` when there is none.
     ///
     /// # Errors
@@ -260,7 +281,7 @@ impl Spool {
     /// The reason it cannot be read.
     pub fn read_ack(&self, name: &str) -> Result<Option<Vec<u8>>, SpoolError> {
         match self.dir.open_read(&ack_file(name)).map_err(SpoolError::from) {
-            Ok((file, _)) => read_whole(file, MAX_RECORD_BYTES as u64).map(Some),
+            Ok((file, _)) => read_whole(file, MAX_ACK_BYTES).map(Some),
             Err(SpoolError::Missing) => Ok(None),
             Err(e) => Err(e),
         }
@@ -274,9 +295,9 @@ impl Spool {
         ErrNote::parse(&bytes).ok().map(|note| note.code)
     }
 
-    /// Removes the sealed file, the ack and the note of `name`; what is not there is fine.
+    /// Removes every file of `name`; what is not there is fine. The sealed file goes first: without it nothing is uploaded.
     pub fn remove_all(&self, name: &str) {
-        for file in [sealed_file(name), ack_file(name), err_file(name)] {
+        for file in [sealed_file(name), ask_file(name), ack_file(name), err_file(name)] {
             self.remove(&file);
         }
     }
