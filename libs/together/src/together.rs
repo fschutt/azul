@@ -788,6 +788,12 @@ impl Together {
         self.roles.released_level = self.roles.released_level.max(level);
     }
 
+    /// The level of [`Self::set_released_level`]; 0: nobody said one.
+    #[must_use]
+    pub fn released_level(&self) -> u16 {
+        self.roles.released_level
+    }
+
     /// Whether this device's own copy was damaged when the document was opened: what was only in it lies beside.
     #[must_use]
     pub fn is_put_aside(&self) -> bool {

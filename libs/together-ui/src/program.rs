@@ -15,7 +15,10 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     widgets::{RichTextDoc, RichTextEditorState},
 };
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    update::app::released_document_level,
+};
 use azul_storage_azul::azul_keyring::AppKeyrings;
 
 use crate::{
@@ -32,6 +35,8 @@ const LOOK_MS: u64 = 80;
 const PREFIX: &str = "shared-";
 /// How often it is asked whether a file is written that has to say what it was made from (ms).
 const MARK_AGAIN_MS: u64 = 1_000;
+/// How often it is read which level of documents the signed list of releases names (ms). A check that brings a new list comes every six hours.
+const LEVEL_AGAIN_MS: u64 = 60_000;
 /// So long the word that this device leaves has to get out: the program may end right after it.
 const LEAVING: std::time::Duration = std::time::Duration::from_millis(250);
 /// A window that stays open after all is with the others again after so long (ms).
@@ -67,6 +72,8 @@ pub enum Found {
 pub trait Program: Sized + 'static {
     /// The name of its folder in the system's data folder.
     const NAME: &'static str;
+    /// The app kit of the program: through it the documents hear what the signed list of releases said.
+    fn kit(&self) -> &RefAny;
     fn with_others(&self) -> &WithOthers;
     fn with_others_mut(&mut self) -> &mut WithOthers;
     /// The id of the text the window shows, if it is one that can be shared.
@@ -114,6 +121,9 @@ pub struct WithOthers {
     joins: Vec<Join>,
     /// When the window was closed, or was to be (ms).
     left_at: Option<u64>,
+    /// The highest level of documents that the signed list of releases named, and when that was read (ms).
+    level: u16,
+    level_read: Option<u64>,
 }
 
 struct Join {
@@ -142,6 +152,22 @@ impl WithOthers {
 
     fn of_mut(&mut self, id: &str) -> Option<&mut LiveDoc> {
         self.live.iter_mut().find(|(doc, _)| doc == id).map(|(_, live)| live)
+    }
+
+    /// Whether it is time to read again which level of documents the signed list of releases names: at the first look, and a minute after the last one.
+    fn is_level_due(&mut self, now: u64) -> bool {
+        let is_due = self.level_read.is_none_or(|at| now.saturating_sub(at) >= LEVEL_AGAIN_MS);
+        if is_due {
+            self.level_read = Some(now);
+        }
+        is_due
+    }
+
+    /// Every document that is open hears the level that the list names, so it asks for an update when a manager raised it above what this program knows.
+    fn tell_level(&mut self) {
+        for (_, live) in &mut self.live {
+            live.live.together.set_released_level(self.level);
+        }
     }
 
     /// The editor of `id` hands out `state` after a change of the person ([`LiveDoc::adopt`]).
@@ -481,6 +507,10 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
             None => app.with_others_mut().wants.push((id, right)),
         }
     }
+    if app.with_others_mut().is_level_due(now) {
+        app.with_others_mut().level = released_document_level(app.kit(), &P::NAME.to_ascii_lowercase());
+    }
+    app.with_others_mut().tell_level();
     let shown = app.shown();
     for (id, mut live) in std::mem::take(&mut app.with_others_mut().live) {
         if off != live.live.is_off() {

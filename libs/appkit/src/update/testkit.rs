@@ -65,6 +65,8 @@ pub(crate) struct Publish<'a> {
     pub channel: &'a str,
     pub issued: u64,
     pub rollout: Rollout,
+    /// The level of documents that the list names; 1: none.
+    pub document_level: u16,
     /// The key that signs the list: 1 is the release key, any other a stranger's.
     pub key: usize,
 }
@@ -76,6 +78,7 @@ impl Publish<'_> {
             channel: "stable",
             issued: NOW - DAY,
             rollout: Rollout::Everyone,
+            document_level: 1,
             key: 1,
         }
     }
@@ -144,7 +147,8 @@ impl Web {
             )]),
             folders: folders.collect(),
         };
-        let list = list_of(&self.folder, &assets, &plan, None).unwrap();
+        let mut list = list_of(&self.folder, &assets, &plan, None).unwrap();
+        list.document_level = p.document_level;
         let statement = KeyStatement {
             number: 1,
             issued: NOW - 30 * DAY,

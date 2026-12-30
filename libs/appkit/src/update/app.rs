@@ -204,6 +204,26 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
     });
 }
 
+/// The highest level of a shared document that the signed list of releases named, on the channel that the app `key` (`azwriter`) follows. `kit_ref` is the
+/// app's kit. azlin-together-ui hands it to every document that is open with others. It is read from what this computer has seen, so a check that
+/// AzWorkspace or another app made counts too, and an app that makes no check of its own (AzNotes) hears of it. 0: no list named one.
+#[must_use]
+pub fn released_document_level(kit_ref: &RefAny, key: &str) -> u16 {
+    let mut kit = kit_ref.clone();
+    let config = kit
+        .downcast_ref::<Kit>()
+        .and_then(|k| k.config_path.clone());
+    let Some(config) = config else {
+        return 0;
+    };
+    let updates = AzlinConfig::load(&config).0.updates;
+    let azlin_dir = config
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let paths = AppPaths::new(&azlin_dir, &install_dir(&azlin_dir, &updates), key);
+    super::released_document_level(&paths.marks(updates.policy_for(key).channel))
+}
+
 /// Arms the periodic check (the kit's window-created callback calls it when [`start`] ran).
 pub(crate) fn arm(kit_ref: &RefAny, info: &mut CallbackInfo) {
     let timer = Timer::create(kit_ref.clone(), on_tick, info.get_system_time_fn())
@@ -470,3 +490,7 @@ extern "C" fn on_skip(mut data: RefAny, _info: CallbackInfo) -> Update {
     println!("AZLIN_UPDATE_SKIPPED {key} {version}");
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod tests;

@@ -30,7 +30,7 @@
 use std::path::{Path, PathBuf};
 
 pub use azul_app_release::marks::Place;
-use azul_app_release::{bundle::Bundle, files::sha384_of_file, list::ReleaseFile, text::hex};
+use azul_app_release::{bundle::Bundle, files::sha384_of_file, list::ReleaseFile, marks::Marks, text::hex};
 use azul_storage::{
     beneath::Dir,
     ctl::Quiet,
@@ -707,6 +707,20 @@ fn keep_as(verified: &Verified, kept: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(verified.path());
         format!("{}: {e}", kept.display())
     })
+}
+
+/// The highest level of a shared document that a signed list of the channel of `marks` named, as this computer keeps it; 0: none did. The document asks for
+/// it when a manager raised it to a level that this program does not know (azlin-together's `set_released_level`).
+#[must_use]
+pub fn released_document_level(marks: &Place) -> u16 {
+    match Marks::read(marks) {
+        Ok(seen) => seen.document_level,
+        Err(why) => {
+            // The raise is passed over then, and the person writes on: that is the same as before the first check.
+            eprintln!("[update] the level of documents is not known: {why}");
+            0
+        }
+    }
 }
 
 /// What one background round works with.
