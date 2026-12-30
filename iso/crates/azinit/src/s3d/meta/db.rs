@@ -3430,12 +3430,7 @@ fn delete_current(
     Ok(RaftResponse::Deleted { existed: true })
 }
 
-fn writer_of(
-    tx: &Connection,
-    bucket: &str,
-    key: &str,
-    version: u64,
-) -> Result<Option<String>> {
+fn writer_of(tx: &Connection, bucket: &str, key: &str, version: u64) -> Result<Option<String>> {
     Ok(tx
         .query_row(
             "select writer from objects where bucket=?1 and key=?2 and version=?3",

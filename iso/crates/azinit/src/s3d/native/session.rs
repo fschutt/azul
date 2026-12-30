@@ -142,7 +142,11 @@ impl<S: Store> Inner<S> {
 
     /// The connection belongs to this credential. A device that renews its credential says `hello` again; what
     /// is under way goes on.
-    fn known_from_now(&self, guest: &Guest, credential: &VerifiedCredential) -> Result<(), Refused> {
+    fn known_from_now(
+        &self,
+        guest: &Guest,
+        credential: &VerifiedCredential,
+    ) -> Result<(), Refused> {
         let known = Known::of(credential);
         let holds = Holds::of(credential);
         let mut session = guest.held();
