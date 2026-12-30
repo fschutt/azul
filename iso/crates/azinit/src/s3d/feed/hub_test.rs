@@ -257,7 +257,7 @@ async fn a_slow_device_costs_one_mark_for_each_space_and_nobody_waits_for_it() {
         group.says(
             ANNA,
             EventKind::PolicyChanged,
-            EventSubject::Policy(PolicyEpoch::new(number)),
+            EventSubject::Policy(PolicyEpoch::new(number as u32)),
             Audience::AllDevicesOfAccount,
         );
         feed.round().await.unwrap();
