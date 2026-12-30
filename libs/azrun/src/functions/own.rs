@@ -60,7 +60,7 @@ pub struct ProgramLimits {
     /// The most bytes of the file.
     pub file_bytes: u64,
     /// The time that the processors may work for its compiler. It counts nothing while others have the processors: a program is not over this limit because the
-    /// server is busy. Where the system does not say this time, the one of the clock counts for it.
+    /// server is busy. While the system does not say this time, the one of the clock counts for it.
     pub compile_time: Duration,
     /// How long its compiler may take by the clock. Over it the server was too busy, and the next try is soon.
     pub compile_wait: Duration,
@@ -115,7 +115,7 @@ enum Came {
     TooMuch,
     /// It was ended here, because it got too little of the processors for too long.
     NoTurn,
-    /// It was ended here, because nobody could say how much memory it has, and it has no cap of the system.
+    /// It was ended here, because the system did not say what it takes: its memory, for which it has no cap, or the time of the processors.
     NotMeasured,
     /// It was ended here, because the version ended.
     Unneeded,
@@ -124,9 +124,36 @@ enum Came {
 /// What a compiler has taken until now.
 #[derive(Clone, Copy, Debug)]
 struct Used {
-    processors: Spent,
+    processors: Worked,
     clock: Duration,
     memory: Memory,
+}
+
+/// The time that the processors worked for a compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Worked {
+    Known(Duration),
+    /// The system does not say it now: what it said last, and the time of the clock since then.
+    Assumed(Duration),
+}
+
+/// What the system said last of the time of the processors, and when.
+#[derive(Clone, Copy, Debug)]
+struct LastSaid {
+    time: Duration,
+    at: Instant,
+}
+
+impl LastSaid {
+    fn next(&mut self, spent: Spent, now: Instant) -> Worked {
+        match spent {
+            Spent::Known(time) => {
+                *self = LastSaid { time, at: now };
+                Worked::Known(time)
+            }
+            Spent::Gone | Spent::NotKnown => Worked::Assumed(self.time.saturating_add(now.saturating_duration_since(self.at))),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,14 +173,11 @@ impl Used {
             Memory::NotKnownFor(time) if time > LAST_STEP => return Some(Came::NotMeasured),
             Memory::Kib(_) | Memory::Capped | Memory::NotKnownFor(_) => {}
         }
-        let worked = match self.processors {
-            Spent::Known(time) => time,
-            Spent::Gone | Spent::NotKnown => self.clock,
-        };
-        if worked > limits.compile_time {
-            Some(Came::TooLong)
-        } else {
-            (self.clock > limits.compile_wait).then_some(Came::NoTurn)
+        match self.processors {
+            Worked::Known(time) if time > limits.compile_time => Some(Came::TooLong),
+            // Nobody knows that the program is over its limit, so it is tried again soon and not after an hour.
+            Worked::Assumed(time) if time > limits.compile_time => Some(Came::NotMeasured),
+            Worked::Known(_) | Worked::Assumed(_) => (self.clock > limits.compile_wait).then_some(Came::NoTurn),
         }
     }
 }
@@ -164,7 +188,7 @@ fn verdict(called: &str, limits: &ProgramLimits, word: Option<Word>, came: Came)
     match (came, word) {
         (Came::TooLong, _) => Err(NoStart::OverLimit(format!("compiling {called} took longer than the {} seconds of a processor that a program of a site may take", limits.compile_time.as_secs()))),
         (Came::NoTurn, _) => Err(NoStart::Failed(format!("{called} was not compiled in {} seconds: the server had too little time for it", limits.compile_wait.as_secs()))),
-        (Came::NotMeasured, _) => Err(NoStart::Failed(format!("{called} was not compiled: the server cannot measure the memory of its compiler"))),
+        (Came::NotMeasured, _) => Err(NoStart::Failed(format!("{called} was not compiled: the server cannot measure what its compiler takes"))),
         (Came::TooMuch, _) => Err(memory()),
         (Came::Unneeded, _) => Err(over()),
         (Came::Ended(_), Some(Word::Compiled)) => Ok(()),
@@ -392,6 +416,7 @@ impl Own {
     fn watch(&self, pid: u32, capped: bool, words: &Receiver<Word>, limits: &ProgramLimits) -> (Option<Word>, Option<Came>) {
         let began = Instant::now();
         let mut measured = began;
+        let mut said = LastSaid { time: Duration::ZERO, at: began };
         let mut last = None;
         loop {
             match words.recv_timeout(LOOK_EVERY) {
@@ -410,7 +435,7 @@ impl Own {
                     None if capped => Memory::Capped,
                     None => Memory::NotKnownFor(measured.elapsed()),
                 };
-                Used { processors: room::spent(pid), clock: began.elapsed(), memory }.over(limits)
+                Used { processors: said.next(room::spent(pid), Instant::now()), clock: began.elapsed(), memory }.over(limits)
             };
             if stopped.is_some() {
                 return (last, stopped);

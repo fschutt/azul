@@ -217,9 +217,13 @@ fn a_program_waits_for_a_secret_that_nobody_has_set_and_the_other_versions_go_on
     assert!(again && lines == [sentence.as_str()], "{lines:?}");
     assert!(runner.take().is_empty() && Secret::read(store.proxy_root(), HOST, "PAY_SECRET").is_none(), "nothing is made up");
     assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Failed);
+    // It would be looked at with all its files every few seconds, for as long as nobody sets the secret.
+    let tree = shared.get().unwrap().dir().join("tree");
+    assert!(!tree.exists(), "its files are laid out while it waits");
 
     set_secret(&store, "PAY_SECRET", "of-the-owner");
     assert_eq!(look(&mut service, &store, &shared, 1001), (false, Vec::new()));
+    assert!(tree.join(module).is_file());
     assert_eq!(runner.take()[0].1["secrets"], json!({ "PAY_SECRET": "of-the-owner" }));
 
     // The next version asks for one more. It waits, and the version before it answers the pages that are open.

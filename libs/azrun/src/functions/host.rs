@@ -276,11 +276,16 @@ impl Host {
                 }
                 self.place.is_there();
             } else if value.get("ended").is_some() {
-                // The system ends with signal 9. Each of its ends is taken off the count, also when nobody waits for that sandbox any more.
-                let for_memory = (value.get("signal").and_then(Value::as_i64) == Some(9)).then(|| self.place.one_ended_for_memory()).flatten();
+                // The system ends with signal 9, and a program of a site cannot do that. Each of its ends is taken off the count, also when nobody waits for
+                // that sandbox any more.
+                let by_the_system = value.get("signal").and_then(Value::as_i64) == Some(9);
+                let for_memory = by_the_system.then(|| self.place.one_ended_for_memory()).flatten();
                 if let Some(process) = process("ended") {
+                    let how = || value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string();
                     locked(&process).ended = Some(match for_memory {
-                        None => Ended::ByItself(value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string()),
+                        // Without caps nobody says why: the memory of the server may have run out because of others.
+                        None if by_the_system => Ended::ByOthers(how()),
+                        None => Ended::ByItself(how()),
                         // The cap that the program of this site has for itself.
                         Some(how @ End::OwnCap { .. }) => Ended::ByItself(how.to_string()),
                         Some(how @ (End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory | End::CauseNotRead(_) | End::Status(_) | End::NotKnown)) => Ended::ByOthers(how.to_string()),

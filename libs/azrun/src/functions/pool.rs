@@ -73,8 +73,8 @@ const UNASKED_MAY: Duration = Duration::from_secs(30);
 const UNASKED_FOR: Duration = Duration::from_secs(3600);
 /// So many sandboxes in a row may end by themselves before a call comes. An answered call begins the count anew.
 const MOST_ENDS: u32 = 3;
-/// How long a sandbox may stand by whose process is gone and whose end nobody has told.
-const GONE_WAIT: Duration = Duration::from_secs(2);
+/// How long a sandbox may stand by of which the system does not say what it does. It may have ended a moment ago, or the runner has too many files open.
+const MEASURED_WITHIN: Duration = Duration::from_secs(2);
 /// What a call is told that waited for the program of its site: nobody knows how long the compiler needs, and other sites may be before it.
 const PROGRAM_AGAIN_S: u64 = 5;
 /// The wait after a program of a site went over a limit while it was compiled. It takes as long the next time, so the server does not try it often.
@@ -307,8 +307,8 @@ struct Spare {
     /// The time that the processors had worked for it when it was ready, and at the last look.
     at_ready: Duration,
     worked: Duration,
-    /// When its process was gone for the first time.
-    gone: Option<Instant>,
+    /// Since when the system does not say it.
+    not_known: Option<Instant>,
 }
 
 /// What a look at a sandbox that stands by shows.
@@ -326,7 +326,7 @@ enum Look {
 impl Spare {
     /// `worked` is the time that the processors worked for it until it was ready.
     fn new(cell: Box<dyn Cell>, worked: Duration) -> Spare {
-        Spare { cell, since: Instant::now(), at_ready: worked, worked, gone: None }
+        Spare { cell, since: Instant::now(), at_ready: worked, worked, not_known: None }
     }
 
     fn look(&mut self, now: Instant) -> Look {
@@ -336,15 +336,15 @@ impl Spare {
         match self.cell.spent() {
             Spent::Known(time) => {
                 self.worked = time;
+                self.not_known = None;
                 let computed = time.saturating_sub(self.at_ready);
                 if computed > STANDS_BY_MAY {
                     return Look::Computed(computed);
                 }
             }
-            Spent::NotKnown => return Look::NotMeasured,
-            // It ended this moment, and the next look says how.
-            Spent::Gone => {
-                if now.saturating_duration_since(*self.gone.get_or_insert(now)) > GONE_WAIT {
+            // One such look says nothing about the program: it ended this moment, and the next look says how, or the server had a bad moment.
+            Spent::Gone | Spent::NotKnown => {
+                if now.saturating_duration_since(*self.not_known.get_or_insert(now)) > MEASURED_WITHIN {
                     return Look::NotMeasured;
                 }
             }
@@ -1113,6 +1113,8 @@ impl Pools {
                 }
                 // The new one has not failed.
                 Err(_) if stopped || entry.id != id => {}
+                // Several starts wait for one host. The first of them has said that it did not come, and the program is made again.
+                Err(NoStart::NotMade(_)) if entry.program != Program::Ready => {}
                 Err(why) => {
                     entry.unasked.worked = entry.unasked.worked.saturating_add(worked);
                     let pauses: &[u64] = match why {
@@ -1228,8 +1230,13 @@ fn prepare(cell: &mut dyn Cell, set: &FunctionSet, logs: &Logs, until: Instant, 
     };
     let result = {
         let cell: &dyn Cell = cell;
+        // What the program prints is read byte by byte, and the system is not asked for each byte.
+        let mut looked: Option<Instant> = None;
         let mut look = || {
-            measure(cell);
+            if looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
+                measure(cell);
+                looked = Some(Instant::now());
+            }
             false
         };
         let mut way = Patient { stream: cell.stream(), until, look: &mut look };

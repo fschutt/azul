@@ -253,7 +253,6 @@ impl Service {
         let root = to.store.proxy_root();
         // Before the files: a version that waits for a secret would have them laid out again at every look.
         let secrets = site.meta.as_deref().map_or_else(|| Ok(Vec::new()), |meta| secrets_for(to.store, to.shared, to.host, meta, to.relay)).map_err(|why| why.words(to.host))?;
-        let set = set_of(site, to.host, is_live, secrets, to.relay.cloned(), self.door.as_ref().map(Door::socket))?;
         // Once for each version: this looks at every file of it.
         if !self.told.contains_key(&site.version) || self.laid.get(&site.version) != Some(&site.root) {
             if let Some(group) = to.group {
@@ -262,6 +261,8 @@ impl Service {
             bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), to.group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
             self.laid.insert(site.version, site.root);
         }
+        // After the files: it looks whether the program of the functions is among them.
+        let set = set_of(site, to.host, is_live, secrets, to.relay.cloned(), self.door.as_ref().map(Door::socket))?;
         let told = (set.id(), is_live);
         if self.told.get(&site.version) != Some(&told) {
             to.link.announce_functions(&set).map_err(|note| format!("app runner: {note}"))?;

@@ -114,6 +114,18 @@ fn a_host_has_so_many_connections_that_say_nothing_and_another_process_has_none(
     drop(of_a_host([Some(5000), Some(100)]));
 }
 
+/// Signal 9 comes from the system or from somebody at the server. Without caps nobody says which, and three such ends would stop the functions of the site.
+#[test]
+fn a_sandbox_that_the_system_ended_did_not_end_by_itself() {
+    let host = host_of_nobody();
+    for id in ["by-the-system", "by-itself"] {
+        locked(&host.processes).insert(id.to_string(), Arc::default());
+    }
+    host.listen(io::Cursor::new("{\"ended\":\"by-the-system\",\"how\":\"signal 9\",\"signal\":9}\n{\"ended\":\"by-itself\",\"how\":\"exit code 1\",\"signal\":null}\n"));
+    let how = |id: &str| locked(&locked(&host.processes)[id]).ended.clone();
+    assert_eq!((how("by-the-system"), how("by-itself")), (Some(Ended::ByOthers("signal 9".to_string())), Some(Ended::ByItself("exit code 1".to_string()))));
+}
+
 /// A host that somebody broke into names a process of another site, or the runner. That one would be measured in the place of its sandbox.
 #[cfg(target_os = "linux")]
 #[test]

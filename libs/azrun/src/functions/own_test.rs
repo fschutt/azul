@@ -124,20 +124,27 @@ fn a_late_start_does_not_bring_the_old_program_back() {
 #[test]
 fn a_compiler_is_over_its_time_by_the_work_of_the_processors_and_not_by_the_clock() {
     let limits = ProgramLimits::default();
-    let used = |processors: u64, clock: u64| Used { processors: Spent::Known(Duration::from_secs(processors)), clock: Duration::from_secs(clock), memory: Memory::Kib(1000) }.over(&limits);
+    let used = |processors: u64, clock: u64| Used { processors: Worked::Known(Duration::from_secs(processors)), clock: Duration::from_secs(clock), memory: Memory::Kib(1000) }.over(&limits);
     assert_eq!([used(5, 590), used(60, 60), used(61, 61), used(5, 601)], [None, None, Some(Came::TooLong), Some(Came::NoTurn)]);
 }
 
 #[test]
 fn what_cannot_be_measured_of_a_compiler_is_no_leave_to_take_it() {
     let limits = ProgramLimits::default();
-    let used = |processors: Spent, clock: u64, memory: Memory| Used { processors, clock: Duration::from_secs(clock), memory }.over(&limits);
-    // The time of the processors: the clock counts for it.
-    for processors in [Spent::NotKnown, Spent::Gone] {
-        assert_eq!([used(processors, 60, Memory::Kib(1000)), used(processors, 61, Memory::Kib(1000))], [None, Some(Came::TooLong)], "{processors:?}");
+    let used = |processors: Worked, clock: u64, memory: Memory| Used { processors, clock: Duration::from_secs(clock), memory }.over(&limits);
+    // The time of the processors: the clock counts from what the system said last. The program is not called one over its limit for it.
+    let (began, second) = (Instant::now(), Duration::from_secs(1));
+    for not_said in [Spent::NotKnown, Spent::Gone] {
+        let mut said = LastSaid { time: Duration::ZERO, at: began };
+        assert_eq!(said.next(Spent::Known(5 * second), began + 100 * second), Worked::Known(5 * second));
+        // One look that failed, after more than a minute of the clock.
+        let one = said.next(not_said, began + 101 * second);
+        assert_eq!((one, used(one, 101, Memory::Kib(1000))), (Worked::Assumed(6 * second), None), "{not_said:?}");
+        let last = [155, 156].map(|clock| used(said.next(not_said, began + clock * second), 156, Memory::Kib(1000)));
+        assert_eq!(last, [None, Some(Came::NotMeasured)], "{not_said:?}");
     }
     // The memory: a process that ends has none for a moment. After that nobody would keep the limit, but where the system does it itself.
-    let known = Spent::Known(Duration::from_secs(1));
+    let known = Worked::Known(second);
     let memory = [Memory::Kib(768 << 10), Memory::Kib((768 << 10) + 1), Memory::NotKnownFor(LAST_STEP), Memory::NotKnownFor(LAST_STEP * 2), Memory::Capped];
     assert_eq!(memory.map(|memory| used(known, 30, memory)), [None, Some(Came::TooMuch), None, Some(Came::NotMeasured), None]);
 }
