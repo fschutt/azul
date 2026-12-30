@@ -5030,13 +5030,10 @@ impl WaylandWindow {
             use crate::desktop::shell2::common::event::PlatformWindow;
             self.release_pointer_lock_on_focus_loss();
         }
+        // The release of a held button goes to the newly focused window instead.
+        first_finger::buttons_go_with_the_focus(&mut self.common);
         self.common.update_unsynced_state(|ws| {
             ws.window_focused = false;
-            // Clear held mouse buttons on focus loss since the release event will go
-            // to the newly focused window instead.
-            ws.mouse_state.left_down = false;
-            ws.mouse_state.right_down = false;
-            ws.mouse_state.middle_down = false;
             // Clear `current_virtual_keycode` because key-up events go to the newly focused window.
             ws.keyboard_state.current_virtual_keycode =
                 azul_core::window::OptionVirtualKeyCode::None;

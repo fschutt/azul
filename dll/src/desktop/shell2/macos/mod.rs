@@ -4566,13 +4566,13 @@ define_class!(
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                     // Snapshot baseline before mutating so `WindowFocusLost` diffs fire.
                     macos_window.snapshot_window_state_baseline("macos.window_did_resign_key");
+                    // A permission sheet can take the focus mid-click and consume the mouse-up of the system. The state
+                    // diff emits `MouseUp`.
+                    crate::desktop::shell2::common::first_finger::buttons_go_with_the_focus(
+                        &mut macos_window.common,
+                    );
                     macos_window.common.update_unsynced_state(|ws| {
                         ws.window_focused = false;
-                        // Clear held mouse buttons on focus loss (e.g. permission sheets take focus
-                        // mid-click and consume the OS mouse-up) so state diff emits `MouseUp`.
-                        ws.mouse_state.left_down = false;
-                        ws.mouse_state.right_down = false;
-                        ws.mouse_state.middle_down = false;
                         // Clear held keys on focus loss (e.g. Cmd-Tab leaves Cmd's key-up with
                         // the newly focused app) so modifiers do not stay latched.
                         ws.keyboard_state.current_virtual_keycode =

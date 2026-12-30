@@ -4506,12 +4506,10 @@ impl X11Window {
                             f.mode, f.detail
                         );
                     }
+                    // The state diff emits `MouseUp` for a release that goes elsewhere.
+                    first_finger::buttons_go_with_the_focus(&mut self.common);
                     self.common.update_unsynced_state(|ws| {
                         ws.window_focused = false;
-                        // Clear mouse button flags on focus loss so state diffs emit MouseUp for releases sent elsewhere.
-                        ws.mouse_state.left_down = false;
-                        ws.mouse_state.right_down = false;
-                        ws.mouse_state.middle_down = false;
                         // Clear held keys on focus loss because key-up events go to the newly focused window.
                         ws.keyboard_state.current_virtual_keycode =
                             azul_core::window::OptionVirtualKeyCode::None;

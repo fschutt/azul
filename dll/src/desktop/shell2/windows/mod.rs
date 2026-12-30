@@ -3381,6 +3381,7 @@ fn win32_msg_name(msg: u32) -> &'static str {
         0x020E => "WM_MOUSEHWHEEL",
         0x0231 => "WM_ENTERSIZEMOVE",
         0x0232 => "WM_EXITSIZEMOVE",
+        0x024C => "WM_POINTERCAPTURECHANGED",
         0x02E0 => "WM_DPICHANGED",
         _ => "WM_other",
     }
@@ -3603,6 +3604,15 @@ impl Win32Window {
         );
     }
 
+    /// Whether a pointer is a finger (not a pen). `false` as well when the system does not know it any more.
+    unsafe fn is_a_finger(&self, pointer_id: u32) -> bool {
+        let Some(get_type) = self.win32.user32.GetPointerType else {
+            return false;
+        };
+        let mut kind: u32 = 0;
+        get_type(pointer_id, &mut kind) != 0 && kind == winapi::um::winuser::PT_TOUCH
+    }
+
     /// The release of a held button will not come to this window (`first_finger::the_button_is_lost`).
     fn let_go_of_the_lost_button(&mut self, hwnd: HWND, site: &str) {
         let result = first_finger::the_button_is_lost(self, site);
@@ -3819,6 +3829,15 @@ unsafe fn settingchange_touches_appearance(wparam: dlopen::WPARAM, lparam: dlope
     )
 }
 
+/// The buttons that a mouse message names as held (`MK_LBUTTON`, `MK_RBUTTON`, `MK_MBUTTON` in its `wParam`).
+const fn held_buttons(wparam: dlopen::WPARAM) -> azul_core::events::MouseButtonState {
+    azul_core::events::MouseButtonState {
+        left_down: wparam & 0x0001 != 0,
+        right_down: wparam & 0x0002 != 0,
+        middle_down: wparam & 0x0010 != 0,
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -3881,6 +3900,7 @@ unsafe extern "system" fn window_proc(
     const WM_POINTERUPDATE: u32 = 0x0245;
     const WM_POINTERDOWN: u32 = 0x0246;
     const WM_POINTERUP: u32 = 0x0247;
+    const WM_POINTERCAPTURECHANGED: u32 = 0x024C;
     const WM_CANCELMODE: u32 = 0x001F;
     const WM_CAPTURECHANGED: u32 = 0x0215;
 
@@ -4395,6 +4415,17 @@ unsafe extern "system" fn window_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
 
+            // The message names the buttons that are held. A window without the keyboard focus (a list of a field) hears in no
+            // other way that the person switched away with a button down.
+            let known = window
+                .common
+                .current_window_state()
+                .mouse_state
+                .button_state();
+            if first_finger::a_button_was_lost(known, held_buttons(wparam)) {
+                window.let_go_of_the_lost_button(hwnd, "windows.wm_mousemove.lost_button");
+            }
+
             use azul_core::{geom::LogicalPosition, window::CursorPosition};
 
             let hidpi_factor = azul_layout::window::present_geometry::frame_dpi_factor(
@@ -4542,10 +4573,28 @@ unsafe extern "system" fn window_proc(
             0
         }
 
+        WM_POINTERCAPTURECHANGED => {
+            // The system gave the finger to somebody else (DirectManipulation, for a pan). No `WM_POINTERUP` follows. The button
+            // stays: a release that does not come is seen at the next `WM_MOUSEMOVE`.
+            let result = first_finger::the_finger_is_lost(&mut *window, (wparam & 0xFFFF) as u64);
+            window.route_main_window_result(hwnd, result);
+            def_window_proc_w(hwnd, msg, wparam, lparam)
+        }
         WM_POINTERDOWN | WM_POINTERUPDATE => {
             // Touch + pen (Win8+). Promoted WM_MOUSE messages still drive
             // cursor/click; this adds pressure/tilt + multi-touch state.
+            const POINTER_MESSAGE_FLAG_PRIMARY: usize = 0x2000;
             let pointer_id = (wparam & 0xFFFF) as u32;
+            if msg == WM_POINTERDOWN && window.is_a_finger(pointer_id) {
+                let landing = if (wparam >> 16) & POINTER_MESSAGE_FLAG_PRIMARY != 0 {
+                    first_finger::Landing::First
+                } else {
+                    first_finger::Landing::Another
+                };
+                let result =
+                    first_finger::lost_fingers_end(&mut *window, pointer_id as u64, landing);
+                window.route_main_window_result(hwnd, result);
+            }
             // Pass new contact to DirectManipulation on pointer down so gesture recognition starts.
             if msg == WM_POINTERDOWN {
                 if let Some(ref dm) = window.direct_manipulation {
@@ -5674,12 +5723,7 @@ unsafe extern "system" fn window_proc(
 
             // Clear held mouse buttons on focus loss so `left_down` etc. do not stay latched as
             // drags; diffing emits the corresponding `MouseUp`.
-            {
-                let ms = window.common.mouse_state_mut();
-                ms.left_down = false;
-                ms.right_down = false;
-                ms.middle_down = false;
-            }
+            first_finger::buttons_go_with_the_focus(&mut window.common);
 
             // Release pointer lock on focus loss (Windows clears `ClipCursor`, and `ShowCursor`
             // counter state would otherwise stay hidden).
