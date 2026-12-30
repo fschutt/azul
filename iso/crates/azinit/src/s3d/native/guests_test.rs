@@ -23,15 +23,15 @@ use super::super::allowed::{May, Yes};
 use super::super::test_bed::{row, Bed, Fault, Got, NOW};
 use super::*;
 
-const ALICE: u8 = 1;
+pub(crate) const ALICE: u8 = 1;
 /// May write in the folder.
 const BOB: u8 = 2;
 /// Is in Alice's company, and not in the folder.
 const ERIN: u8 = 4;
 /// Belongs to the other company and is a guest in the folder.
-const DORA: u8 = 7;
+pub(crate) const DORA: u8 = 7;
 
-const PHOTOS: SpaceId = SpaceId::from_bytes([0x51; 16]);
+pub(crate) const PHOTOS: SpaceId = SpaceId::from_bytes([0x51; 16]);
 
 /// A node that keeps both companies, and Dora on a connection of her own.
 struct Office {
@@ -61,8 +61,9 @@ impl Office {
             account: theirs.account(),
             member: member(DORA),
         };
-        let folder = folder_of(&ours, &[Grantee::Member(member(BOB)), guest]);
-        bed.desk.around().registry.seed(&folder);
+        let who = [Grantee::Member(member(BOB)), guest];
+        let rows = folder(&ours, PHOTOS, &who, GrantState::Active);
+        bed.desk.around().registry.seed(&rows);
 
         let person = bed
             .authority
@@ -118,7 +119,7 @@ impl Office {
 }
 
 /// The entries of a company as rows, and how far they were read.
-fn log_of(company: &Company) -> Vec<Change> {
+pub(crate) fn log_of(company: &Company) -> Vec<Change> {
     let mut mark = None;
     let mut rows = Vec::new();
     for (sent, entry) in company.log() {
@@ -140,16 +141,21 @@ fn log_of(company: &Company) -> Vec<Change> {
     rows
 }
 
-/// A folder in which all of these may write.
-fn folder_of(company: &Company, who: &[Grantee]) -> Vec<Change> {
-    let space = SpaceRow {
-        space: PHOTOS,
+/// A folder in which all of these may write, or might once.
+pub(crate) fn folder(
+    company: &Company,
+    space: SpaceId,
+    who: &[Grantee],
+    state: GrantState,
+) -> Vec<Change> {
+    let now = SpaceRow {
+        space,
         account: company.account(),
         kind: SpaceKind::Shared,
         key_epoch: Epoch::FIRST,
         history: HistoryMode::Full,
         chain_head: EndOfList {
-            chain: ChainId::space(PHOTOS),
+            chain: ChainId::space(space),
             seq: ChainSeq::new(3),
             hash: Hash48::from_bytes([7; 48]),
         },
@@ -166,13 +172,16 @@ fn folder_of(company: &Company, who: &[Grantee]) -> Vec<Change> {
             payer: Payer::Owner,
             deletes: Deletes::WithinTheLimits,
             source: Source::Chain(ChainSeq::new(2)),
-            state: GrantState::Active,
+            state,
             added_at: company.now(),
-            removed_at: None,
+            removed_at: match state {
+                GrantState::Active => None,
+                GrantState::Revoked => Some(company.now()),
+            },
         };
-        SpaceFact::Grant(PHOTOS, grant)
+        SpaceFact::Grant(space, grant)
     });
-    let facts = std::iter::once(SpaceFact::Now(space)).chain(grants);
+    let facts = std::iter::once(SpaceFact::Now(now)).chain(grants);
     let account = company.account();
     facts
         .map(|fact| Change::PutSpaceRow(SpaceRowOf { account, fact }))
