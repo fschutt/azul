@@ -1476,6 +1476,26 @@ It carries the session token, the map epoch[^epoch], the shard's length and BLAK
   - A datacenter lost for good needs a fourth to restore the 2-per-datacenter rule; until then the relaxed rule holds.
 - **Never ack at k.**
 
+**What is promised when servers fail.** Data is safe against the loss of one server as soon as its pieces are home. Data
+written while a server is away is safe against the loss of another server only after the repair.
+- *Home* means: all `k + m` shards lie where the placement puts them, at most 2 of 6 on one server.
+- *Example.* Server 2 is away. A pack is written 3 + 3 on servers 1 and 3 and confirmed. Server 2 comes back, and a few
+  seconds later server 1 fails, before the repair has brought a shard to server 2. Server 3 has 3 shards, and a read
+  needs 4: this pack cannot be read until server 1 is back. When server 1 comes back with its disks, everything is
+  there again. When its disks are lost for good, this pack is lost.
+- Without an outage the time until all shards are home is short: the writer confirms at 5 of 6 and sends the last one for
+  up to 60 s.
+
+**One server is away: what goes on** depends on where the three servers stand.
+
+| | All servers in one datacenter | Three datacenters with one server each |
+|---|---|---|
+| Reading | goes on at once | goes on at once |
+| Writing | goes on at once, 3 + 3 on the two others | may wait up to 5 minutes, then goes on 3 + 3 on the two others |
+| What the client hears while it waits | - | `retry_after`: wait and ask again, never "failed" |
+
+The 5 minutes keep a short break of the line between two datacenters from doubling up everything that is written in it.
+
 **Reads**:
 - A reader prefers shards in its own datacenter. With 2 shards per datacenter, a read of 4 always crosses to another
   datacenter, which is why the three may share a metro region.
@@ -1522,6 +1542,11 @@ Within one priority level, the PG with the most bytes at risk goes first. When a
 the PGs that the two disks share jump ahead. That set is small (about 1/12 of the first disk's PG-shards with 12 disks
 per server sharing the load), so the dangerous window is minutes to hours. On one server, where every PG uses 6 of the
 same 12 disks, the set is 5/11 of them and the window is about 8-16 hours (est.).
+
+**After an outage** the shards that were written 3 + 3 (2.12) lie on two servers until the repair has brought them home.
+Data is safe against the loss of one server as soon as its pieces are home. Data written while a server is away is safe
+against the loss of another server only after the repair. So a server that is back is not yet a reason to switch off the
+next one.
 
 **Limits, so hard disk drives (HDDs) keep serving users**:
 - Each disk runs one recovery or backfill stream at a time, plus a token bucket[^token-bucket] for background I/O: up to

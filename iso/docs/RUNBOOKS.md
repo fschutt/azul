@@ -461,7 +461,8 @@ AzCtl: Runbooks / A control database is lost or damaged.
    new server's normal write path.
 
 - **What is lost**: objects written within the copier's lag. With more than one server the peers rebuild the lost
-  server's shards instead, and nothing is restored from the copy.
+  server's shards instead, and nothing is restored from the copy. The exception is what was written while another server
+  was away and was not yet home ("One server of three is away").
 - **Groups**: the replacement forms a new metadata group that copies into a directory of its own,
   `groups/<generation>-<id>/`, and never goes on from another group's cursor. A restore reads every group, the
   newer generation first, so the lost group's higher numbers never beat the replacement's.
@@ -470,6 +471,20 @@ AzCtl: Runbooks / A control database is lost or damaged.
   copy by itself.
 - **Pace**: the storage boxes set it, at about 1 Gbit/s per box: about 3 days at 100 users, 10 days for a full
   server.
+
+## One server of three is away
+
+Data is safe against the loss of one server as soon as its pieces are home. Data written while a server is away is safe
+against the loss of another server only after the repair.
+
+- **All servers in one datacenter**: reading and writing go on at once.
+- **Three datacenters with one server each**: reading goes on at once. Writing may wait up to 5 minutes; in that time the
+  apps hear "wait" and send again by themselves.
+- **When the server is back**, look at `azctl disk repair status` and let the backlog end before you restart or switch
+  off another server. Until then what was written during the outage lies on two servers only.
+- **When a second server fails before that**, some of the new files cannot be read. Bring that server back **with its
+  disks**: everything is there again. Do not wipe or replace it while the backlog is open: that data may exist nowhere
+  else.
 
 ## A datacenter goes down (three datacenters and more)
 

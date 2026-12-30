@@ -1673,7 +1673,7 @@ original layout). The bullet versions are in architecture.md.
 
 | id | rule | scenarios |
 |---|---|---|
-| V1 | **A node lost during an upload loses nothing acknowledged** (saved means k + 1 fsynced shards, 2.12); the client retries until its commit lands | srv-node-lost-during-upload |
+| V1 | **A node lost during an upload loses nothing acknowledged whose shards are home** (saved means k + 1 fsynced shards, and what is promised before the last one is home stands in 2.12); the client retries until its commit lands | srv-node-lost-during-upload |
 | V2 | **A partition between datacenters** (2.10) makes writes wait and retry; the client never sees a delete | srv-dc-partition |
 | V3 | **A restore from the off-site copy is announced** (a restore epoch the metadata group signs) and heals from the clients. Files committed during the copy's lag are sent again by the devices that hold them, never deleted. An unannounced older head is still refused (S15) | srv-restore-heals-from-clients, srv-offsite-lag-gap |
 | V4 | **A restore onto a replacement** (`azctl server approve --replaces`, the restore drill), point-in-time restores and moves between clusters keep trash, versions and every committed file; the clients converge without deletes | srv-restore-onto-replacement, srv-point-in-time-restore, srv-offsite-lag-gap, srv-restore-heals-from-clients |
