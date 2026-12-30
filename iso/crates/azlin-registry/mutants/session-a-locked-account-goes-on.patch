@@ -1,0 +1,17 @@
+# row: session-a-locked-account-goes-on
+# why: the people of a locked account get new credentials
+# killers: azlin-registry:a_removed_device_with_its_key_gets_no_new_credential,
+#   azlin-registry:s9b_02_a_refusal_changes_nothing_and_uses_nothing_up,
+#   azlin-registry:a_code_does_not_help_against_a_removal_or_a_lock,
+#   azlin-registry:s9b_15_the_accounts_standing_applies_to_apps
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -543,7 +543,6 @@
+         other => other,
+     };
+     let access = match (access(account, ctx.now), left) {
+-        (DriveAccess::Closed, _) => return Err(RefreshRefusal::AccountLocked.into()),
+         (DriveAccess::Writable, Left::KeptSpaces) => DriveAccess::ReadOnly(ReadOnlyWhy::Closing),
+         (access, Left::All | Left::KeptSpaces) => access,
+     };

@@ -1,0 +1,15 @@
+# row: session-a-restore-makes-every-device-a-copy
+# why: after a restore from a backup every device looks like a copied key, because the registry does not know what it gave out since
+# killers: azlin-registry:after_a_restore_every_device_is_new_again
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -110,7 +110,7 @@
+     let Some(row) = row else {
+         return Match::First;
+     };
+-    if row.restores != restores {
++    if row.restores > restores {
+         return Match::First;
+     }
+     if asked.named == Some(row.gave) {
