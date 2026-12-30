@@ -343,6 +343,33 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
     })
 }
 
+/// Whether a server is still in its network.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stays {
+    /// It took its list away.
+    Out,
+    /// The list names it, by the key of its links that it has now, or by the key for its records alone.
+    WithKey(LinkId),
+}
+
+/// Takes this server out of `network` when the list in the file does not name it any more. A server hears of its removal from another one as well, and then no
+/// command of the owner takes its list away. The list and the key are read anew, under the lock of [`accept`]: a command may have put it in again a moment ago.
+///
+/// # Errors
+///
+/// As [`held`], and the failure of the key.
+pub(crate) fn leave_when_out(store: &Store, network: &str) -> Result<Stays, Failure> {
+    let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&dir(store.root()))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
+    let link = LinkId::of(&store.link_key()?.verify_keys());
+    let Some(list) = held(store.root(), network)? else { return Ok(Stays::Out) };
+    if list.member(&control::proxy_fingerprint(store)?).is_some() || list.members.iter().any(|member| member.link == link) {
+        return Ok(Stays::WithKey(link));
+    }
+    let Left::Now | Left::Before = kept(store, network)?.leave().map_err(|trouble| unread(&file(store.root(), network), &trouble))?;
+    Ok(Stays::Out)
+}
+
 #[cfg(feature = "install")]
 pub mod owner;
 #[cfg(feature = "install")]
