@@ -2,7 +2,7 @@
 //!
 //! ```ignore
 //! let owner = Owner::of(&work, &program)?;
-//! owner.give(&ssh, &target, |server, known| server.set_relays(known, &relays, &mut OsRng))?;
+//! owner.order(&ssh, &target, |server, known| server.set_relays(known, &relays, &mut OsRng))?;
 //! ```
 
 use std::{
@@ -114,14 +114,15 @@ impl Owner {
     ///
     /// # Errors
     ///
-    /// The words of the app, as a text.
-    pub fn give<T>(&self, ssh: &dyn SshTransport, target: &Target, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> Outcome<T>) -> Result<T, String> {
+    /// The words of the app, or `azworkspace-orders-refused` when the folder of the owner cannot be used.
+    pub fn order<T>(&self, ssh: &dyn SshTransport, target: &Target, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> Outcome<T>) -> Outcome<T> {
+        let folder = |error: String| Words::new("azworkspace-orders-refused").arg("host", &target.host).arg("reason", error);
         let fetch = |processor| self.fetch(&target.host, processor);
         let server = OwnedServer { ssh, target, keys: &self.keys, name: "trial", program: &fetch, limit: LIMIT };
-        let mut known = server.take_orders(self.known()?, &mut OsRng).map_err(|words| words.to_string())?.known;
+        let mut known = server.take_orders(self.known().map_err(folder)?, &mut OsRng)?.known;
         let came = orders(&server, &mut known);
         // the number has risen whatever came of the order
-        self.keep(known)?;
-        came.map_err(|words| words.to_string())
+        self.keep(known).map_err(folder)?;
+        came
     }
 }

@@ -3089,6 +3089,7 @@ dependencies = [
  "azlin-workspace-core",
  "azlin-workspace-signer",
  "base64 0.22.1",
+ "flate2",
  "microdns 0.2.1",
  "russh",
  "rustls",

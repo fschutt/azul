@@ -18,6 +18,9 @@
 //! | [`cloudflare_account`] | one account on the virtual network: the DNS API and the Registrar behind one host and one set of tokens |
 //! | [`cloudflare_oauth_sim`] | Cloudflare's sign-in: the consent page (approve, say no, turn a scope off), the token endpoint (PKCE, a code that works once, a refresh token that rotates) and the revoke endpoint |
 //! | [`move_dns_sim`] | the zone calls of the move (make a zone, activation check, import), the parent zone that names the name servers, and the network of the app |
+//! | [`curl`] | the `curl` of a computer as an HTTP client, with everything of a call on its standard input |
+//! | [`hand_in`] | a mail server that hands a letter to another one at port 25 |
+//! | [`trial`] | what the programs that try the app on a real computer have in common: the way in, the orders, the questions to its mail server |
 //! | [`owner`] | who gives the orders to a computer that is meant for a trial: a signing key and what is remembered of the server, in a folder |
 //! | [`provider_sims`] | the DNS APIs of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, IONOS and OVHcloud, each in its own dialect, and the Epik registrar, with a store of records, a refused key, a rate limit, a failure after some writes and slow actions |
 //! | [`vm_sim`] | the delete call for servers and keys of Hetzner Cloud, Vultr, DigitalOcean and Linode, each in its own dialect, with a refusal and a failure after the work was done |
@@ -33,10 +36,12 @@ pub mod browser;
 pub mod cloudflare_account;
 pub mod cloudflare_oauth_sim;
 pub mod cloudflare_sim;
+pub mod curl;
 pub mod dc_sim;
 pub mod dns_server;
 pub mod drive_store_sim;
 pub mod faults;
+pub mod hand_in;
 pub mod handler_site;
 pub mod host_sim;
 pub mod lab;
@@ -50,6 +55,7 @@ pub mod smtp_relay_sim;
 pub mod socket_site;
 pub mod stack;
 pub mod test_cert;
+pub mod trial;
 pub mod vm_sim;
 pub mod workload_sim;
 
