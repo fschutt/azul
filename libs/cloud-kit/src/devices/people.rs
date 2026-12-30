@@ -155,9 +155,8 @@ impl ThisDevice {
         let names = self.names()?;
         let new = NewInvitation::draw(whom.role, whom.groups.clone(), &mut OsEntropy)?
             .named(whom.name.clone(), whom.mail.clone());
-        let sent = self.changes(Sends::New, |_with_key, team| {
-            let inside = Inside::of(team, self.own(), self.now()?)?.with_names(&names);
-            Ok(new.change(&inside, &mut OsEntropy)?)
+        let sent = self.changes(Sends::New, |inside, _team| {
+            Ok(new.change(inside, &mut OsEntropy)?)
         });
         // What the log says counts. After a lost answer the entry can be there all the same.
         let log = self.team()?.at(self.now()?);
