@@ -69,7 +69,7 @@ const MOST_PLAIN_BYTES: u64 = 16 << 30;
 /// The newest entries of one step (repository, name, scope) that stay on a machine.
 const KEPT_PER_STEP: usize = 3;
 /// The most files one step lists, as dependencies or as outputs.
-const MOST_FILES: usize = 200_000;
+pub(crate) const MOST_FILES: usize = 200_000;
 /// The newest entries of one step of scope `pr` that stay, of all refs of the repository together.
 const KEPT_OF_ALL_REFS: usize = 12;
 /// Between the repository and the ref in an entry of scope `pr`.
@@ -1713,7 +1713,7 @@ pub fn save(worker: &Result<Worker, String>, record: &Record, run: &StepRun, sto
     if let Some(f) = files.iter().find(|f| credential_name(&f.path)) {
         return Ok(refused(&format!("{} has the name of a key or credential file", f.path)));
     }
-    let plain: u64 = files.iter().map(|f| f.size).sum();
+    let plain = files.iter().fold(0u64, |sum, f| sum.saturating_add(f.size));
     if plain > MOST_PLAIN_BYTES {
         return Ok(refused(&format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
     }

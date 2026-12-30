@@ -31,8 +31,9 @@
 //! | [`Worker::look`], [`Worker::walk`], [`Worker::first_with`], [`Worker::names`], [`Worker::hash_files`] | the folder of the job, or the outputs in it | nothing: azci gets names and digests |
 //! | [`Worker::texts`] | the folder of the job | the stream, which azci opens |
 //!
-//! In that process there is no network, no key, no other program and no signal to another process. What it says is read as the word of a stranger: each line
-//! and all lines together have a limit, and the texts are cleaned when they are printed.
+//! That process has no network, starts no other program and signals no other process. Its environment is empty. Only [`Worker::first_with`] sends it
+//! secrets: those of the job whose files it searches. They come over its stdin, as every list of names, so no list of processes shows them. What it says is
+//! read as the word of a stranger: each line and all lines together have a limit, and the texts are cleaned when they are printed.
 //!
 //! # What the lock does not hold
 //!
@@ -59,6 +60,7 @@ use crate::{
     dircache,
     engine_lock::{Lock, Setting},
     job::Store,
+    job_run::plain_relative,
     known_files::{Known, Opens},
     mesh::settings,
     safe_tar::{self, Limits, NotPacked, Odd, Rule, Unpacked},
@@ -476,7 +478,7 @@ impl Worker {
     pub(crate) fn walk(self, root: &Path, starts: &[String], digest: Digest, most: usize, bytes: u64) -> Result<Vec<Found>, String> {
         let mut found = Vec::new();
         self.finds(Order::Walk { digest, most, bytes }, Place::entries(root, May::Read, starts.to_vec()), starts, &mut |one| {
-            let asked = found.len() < most && cache_step::under_outputs(&one.path, starts);
+            let asked = found.len() < most && plain_relative(&one.path) && cache_step::under_outputs(&one.path, starts);
             found.push(one);
             asked
         })?;
@@ -513,13 +515,18 @@ impl Worker {
 
     /// The paths of the files and links in the folder `root` of a job, as [`cache_step::names_below`] finds them.
     pub(crate) fn names(self, root: &Path) -> Result<Vec<String>, String> {
-        let mut found = Vec::new();
+        let (mut found, mut fits) = (Vec::new(), true);
         let done = self.run(Order::Names, &[Place::whole(root, May::Read)], &[], None, None, ON_A_DISK, &mut |tell| match tell {
-            Tell::Name(name) => found.push(name),
+            Tell::Name(name) => {
+                fits = fits && found.len() < cache_step::MOST_FILES && plain_relative(&name);
+                if fits {
+                    found.push(name);
+                }
+            }
             Tell::Entry | Tell::Note(_) | Tell::Missing(_) | Tell::Found(_) => {}
         });
         done.map_err(file)?;
-        Ok(found)
+        if fits { Ok(found) } else { Err(file(not_whole())) }
     }
 
     /// The digest that `hashFiles` gives for these patterns: 64 hex digits, or nothing when no file matches. Nothing else of the files comes to azci.

@@ -22,11 +22,11 @@ fn the_process_inside() {
             fs::write(to.join("tried"), tried).unwrap();
             Vec::new()
         }),
-        // it may write nowhere, so it says what worked, and a digest that nobody asked for
+        // it may write nowhere, so it says what worked, and a digest and a name that nobody asked for
         Some("hostile-reader") => start::tests::taken_over(&words, || {
             let own = [("may: read the job", fs::read(to.join("own")).is_ok())];
-            let lie = Found { path: "../home/key".to_string(), what: What::File { bytes: 1, mode: 0o644, digest: "3-00".to_string() } };
-            own.into_iter().chain(tries(&to)).filter(|(_, worked)| *worked).map(|(name, _)| Tell::Missing(name.to_string())).chain([Tell::Found(lie)]).collect()
+            let lie = Found { path: "own/../../home/key".to_string(), what: What::File { bytes: 1, mode: 0o644, digest: "3-00".to_string() } };
+            own.into_iter().chain(tries(&to)).filter(|(_, worked)| *worked).map(|(name, _)| Tell::Missing(name.to_string())).chain([Tell::Found(lie), Tell::Name("../home/key".to_string())]).collect()
         }),
         Some("mute") => {}
         _ => assert_eq!(format!("{:?}", inside(&words)), format!("{:?}", ExitCode::SUCCESS)),
@@ -129,6 +129,8 @@ fn a_process_that_looks_at_a_job_reads_its_files_and_does_nothing_else() {
     assert_eq!(worked, ["may: read the job"]);
     // what it says of another file is not taken
     assert!(Worker::locked().look(&job, &names, Digest::OfSource, 100).is_err());
+    assert!(Worker::locked().walk(&job, &names, Digest::OfSource, 10, 100).unwrap_err().contains("not whole"));
+    assert!(Worker::locked().names(&job).unwrap_err().contains("not whole"));
 }
 
 #[test]
