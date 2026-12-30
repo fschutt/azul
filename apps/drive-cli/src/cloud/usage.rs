@@ -45,6 +45,10 @@ commands:
   way-back --recovery-out F | --cards-out F [--yes]
                                  an account on storage servers: a new paper, or cards for three
                                  people, two of whom together can bring you back
+  new-key --paper F | --contacts F | [--recovery-out F] [--lock-others [--erase]] --yes
+                                 an account on storage servers, when a colleague has let this
+                                 computer in and no other one of yours is left: finds your key
+                                 with the paper or the cards, or makes a new one
   sign-out --yes [--leave-uploads] [--closed]
                                  an account on storage servers: this computer goes out of it and
                                  deletes its keys; the files in your folders stay

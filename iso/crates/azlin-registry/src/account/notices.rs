@@ -10,15 +10,17 @@
 //! | the end of the paid time | [`AccountNotice::Ended`], for two weeks |
 //! | the first second after these two weeks | [`AccountNotice::ReadOnly`], until somebody pays |
 //!
-//! Of an account that is banned they hear the day on which it closes, and no word about the money: a payment would
-//! not open it. An account that nobody pays for, and one that is paid for long enough, have no notice.
+//! Nobody hears of the money where a payment would change nothing, because the line has a button "Pay" beside it.
+//! Of an account that is banned the people hear the day on which it closes. Of one that its owner is deleting, or that
+//! we have marked for the archive, they hear nothing here. An account that nobody pays for, and one that is paid for
+//! long enough, have no notice either.
 
 use azlin_creds::AccountNotice;
 use azlin_keys::Span;
 use azlin_regbase::{DayStart, LeaderTime};
 
 use super::lifecycle::WRITABLE_GRACE;
-use crate::rows::AccountRow;
+use crate::rows::{AccountRow, AccountState};
 
 /// How long before the end of the paid time the people hear of it: 7 days.
 pub const ENDS_SOON: Span = Span::days(7);
@@ -27,10 +29,15 @@ pub const ENDS_SOON: Span = Span::days(7);
 ///
 /// Caller: azinit's `registry::issue`, which puts it beside the credential.
 pub fn notice(account: &AccountRow, now: LeaderTime) -> Option<AccountNotice> {
-    match (account.ban_until, account.period_until) {
-        (Some(closes_on), _) => Some(AccountNotice::Banned { closes_on }),
-        (None, Some(ends_on)) => paid_until(ends_on, now),
-        (None, None) => None,
+    if let Some(closes_on) = account.ban_until {
+        return Some(AccountNotice::Banned { closes_on });
+    }
+    match account.state {
+        // A payment ends neither of the two.
+        AccountState::Deleting | AccountState::Archived => None,
+        AccountState::Writable | AccountState::ReadOnly | AccountState::Locked => {
+            paid_until(account.period_until?, now)
+        }
     }
 }
 

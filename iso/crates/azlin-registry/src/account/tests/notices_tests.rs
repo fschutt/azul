@@ -72,6 +72,19 @@ fn a_banned_account_says_when_it_closes_and_nothing_of_the_money() {
     }
 }
 
+/// The owner is deleting his account, and it was paid until yesterday. A payment would not end the deletion, so nobody is
+/// asked for one. The same goes for an account that the operator has marked for the archive.
+#[test]
+fn an_account_that_a_payment_does_not_bring_back_says_nothing_of_the_money() {
+    for state in [AccountState::Deleting, AccountState::Archived] {
+        let account = AccountRow { state, ..paid() };
+        for now in [at(95, 0), at(101, 0), at(200, 0)] {
+            assert_eq!(derive_state(&account, now).state, state);
+            assert_eq!(notice(&account, now), None, "{state:?} at {now:?}");
+        }
+    }
+}
+
 #[test]
 fn an_account_that_nobody_pays_for_has_no_notice() {
     let account = row_of(account_id(1), AccountKind::Personal);

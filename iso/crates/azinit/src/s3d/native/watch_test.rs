@@ -1045,22 +1045,23 @@ async fn one_customer_does_not_take_all_streams_of_news() {
     assert!(bed.desk.fair.watch(&share).is_ok());
 }
 
+/// A mail server is an app, and it watches the spaces that it was let into. Whoever has shown no credential hears nothing.
 #[tokio::test(start_paused = true)]
-async fn a_stranger_and_an_app_do_not_watch() {
+async fn an_app_watches_and_a_stranger_does_not() {
     let bed = node().await;
-    let app = Phone {
-        who: Phone::new(&bed, 1).await.who,
-        guest: Arc::new(bed.alice().await),
-    };
+    let who = Phone::new(&bed, 1).await.who;
     let stranger = Phone {
-        who: app.who,
+        who,
         guest: Arc::new(bed.stranger().0),
     };
-    for phone in [app, stranger] {
-        let refused = phone.asks(&bed, &[], 0).await.err();
-        assert!(matches!(refused, Some(Refusal::Forbidden(_))));
-    }
+    let refused = stranger.asks(&bed, &[], 0).await.err();
+    assert!(matches!(refused, Some(Refusal::Forbidden(_))));
     assert_eq!(bed.desk.feed.holds(), (0, 0));
+    let app = Phone {
+        who,
+        guest: Arc::new(bed.alice().await),
+    };
+    assert!(app.asks(&bed, &[], 0).await.is_ok());
 }
 
 // ---- push_register ----
