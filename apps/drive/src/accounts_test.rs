@@ -112,7 +112,7 @@ fn a_computer_that_was_taken_out_is_told_once() {
     use azlin_session::Ended;
     assert!(matches!(NotOpen::from(Fault::SignedOut(Ended::TakenOut)), NotOpen::Stays(_)));
     assert!(matches!(NotOpen::from(Fault::InUse), NotOpen::Later(_)));
-    let alarm = NotOpen::from(Fault::SignedOut(Ended::TokenUsedTwice));
+    let alarm = NotOpen::from(Fault::NotConfirmed);
     assert_eq!(alarm.text().map(|text| text.keys()), Some(vec!["azdrive-account-alarm"]));
 }
 

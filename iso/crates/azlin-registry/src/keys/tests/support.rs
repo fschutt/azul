@@ -10,9 +10,10 @@ use azlin_creds::{Certificate, SeedSigner};
 use azlin_keys::{Entropy, UnixTime};
 use azlin_regbase::{
     AnchorSet, AnchorsFrom, DocumentKey, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MetaGroupId,
-    SealedBlob, SignerPublic, VoterId,
+    SealedBlob, SignerId, SignerPublic, VoterId,
 };
 
+use crate::account::{AccountRefusal, AccountWrite, KeyRevocationOutcome};
 use crate::apply::{Applied, ApplyCtx};
 use crate::keys::{
     apply_key, identity_command, make_credential_key, open_identity, open_live, plan_rotation,
@@ -22,7 +23,9 @@ use crate::keys::{
 };
 use crate::rows::{KeyEpochRow, KeyKind, KeyState, VoterSet};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
-use crate::testkit::{from_map, map_mark, signing_key, SeededEntropy};
+use crate::testkit::{
+    end_group_key, filler_signer, from_map, map_mark, signing_key, SeededEntropy,
+};
 
 /// The group of the checks.
 pub const GROUP: MetaGroupId = MetaGroupId::FIRST;
@@ -252,6 +255,43 @@ impl World {
     /// [`World::applied`], only the answer.
     pub fn apply(&mut self, cmd: &KeyCmd, now: LeaderTime) -> KeyOutcome {
         self.applied(cmd, now).reply
+    }
+
+    /// The id of a key; for a number that no key has, an id that no key has.
+    pub fn key_id(&self, kind: KeyKind, epoch: u32) -> SignerId {
+        let rows = KeyRows::read(&self.reg, GROUP).unwrap();
+        let row = rows.find(kind, e(epoch));
+        row.map_or_else(|| filler_signer(0xee).id(), |row| row.public.id())
+    }
+
+    /// Applies the operator's word that this key is over, and commits it.
+    pub fn revoke_applied(
+        &mut self,
+        key: SignerId,
+        now: LeaderTime,
+    ) -> Applied<KeyRevocationOutcome> {
+        let ctx = self.ctx(now);
+        let applied = end_group_key(&self.reg, &ctx, key).unwrap();
+        self.reg.commit(&applied.changes).unwrap();
+        self.look();
+        applied
+    }
+
+    /// The same for the key with this number, only the answer.
+    pub fn revoke(
+        &mut self,
+        kind: KeyKind,
+        epoch: u32,
+        now: LeaderTime,
+    ) -> Result<AccountWrite, AccountRefusal> {
+        let key = self.key_id(kind, epoch);
+        match self.revoke_applied(key, now).reply {
+            KeyRevocationOutcome::Done(done) => {
+                assert_eq!(done.key, key);
+                Ok(done.write)
+            }
+            KeyRevocationOutcome::Refused(why) => Err(why),
+        }
     }
 
     /// Checks the rules and raises the pins.

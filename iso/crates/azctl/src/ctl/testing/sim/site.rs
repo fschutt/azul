@@ -36,7 +36,9 @@ use azinit::s3d::placed::{session_open, BodyWritten};
 use azinit::s3d::raft::OwnCopy;
 use azinit::s3d::stored::{Stored, Wanted};
 use azinit::s3d::{used_in, NodeError};
-use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
 use azlin_content::PackClass;
@@ -295,6 +297,10 @@ impl Store for Front {
     }
 
     async fn team_head(&self, _head: TeamHead) -> Read<SignedPaper<TeamHead>> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn sign_ends(&self, _table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
         Read::NotKnown(Why::NoAnswer)
     }
 
@@ -656,6 +662,11 @@ impl Out for Got {
     async fn piece(&mut self, piece: Bytes) -> Result<(), Gone> {
         self.body.extend_from_slice(&piece);
         Ok(())
+    }
+
+    /// A device of the simulation waits for its answer.
+    async fn left(&mut self) {
+        std::future::pending().await
     }
 
     fn end(&mut self) -> Result<(), Gone> {

@@ -117,6 +117,8 @@ fn same_key(r: &LinkRecord) -> KeyBound {
         request: r
             .request_id()
             .map(|old| RequestId::from_bytes([old.as_bytes()[0].wrapping_add(100); 16])),
+        title: r.options().title.clone(),
+        message: r.options().message.clone(),
     }
 }
 

@@ -59,6 +59,10 @@ fn main() {
         #[cfg(target_os = "linux")]
         Some(roles::POWEROFF) => azinit::init::power::request_poweroff(),
         #[cfg(target_os = "linux")]
+        Some(roles::DISK) => azinit::init::disk_program::read::main(rest),
+        #[cfg(target_os = "linux")]
+        Some(roles::FORMAT) => azinit::init::disk_program::mkfs::main(rest),
+        #[cfg(target_os = "linux")]
         Some(roles::SETUP) => azinit::init::installer::orders::main(),
         #[cfg(target_os = "linux")]
         Some(roles::SETUP_DOOR) => azinit::init::installer::door::main(),

@@ -2891,6 +2891,21 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// Name the key that the first server made for the metadata group. It certifies the keys that sign in every device.
+    GroupKey {
+        /// The server whose key counts (default: the first one that has made one).
+        #[arg(long)]
+        server: Option<u32>,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Name the key that signs what somebody has paid for: base64, on one line of a file.
+    PaymentsKey {
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
     /// Set how many servers vote in the metadata group: 1, 3 or 5. Three vote by themselves as soon as three servers may; five
     /// only by this command.
     Voters {
@@ -8490,6 +8505,14 @@ async fn run(
                         &serde_json::json!({ "sign_up": d.map.sign_up, "draft_epoch": d.map.epoch }),
                         |_| format!("draft sign-up: {}\n", map::sign_up_words(&d.map.sign_up)),
                     )?;
+                }
+                MapCmd::GroupKey { server, cluster } => {
+                    let named = map::group_key(&ctl, &e, &cluster, server).await?;
+                    out::emit(&named, ToString::to_string)?;
+                }
+                MapCmd::PaymentsKey { file, cluster } => {
+                    let named = map::payments_key(&ctl, &e, &cluster, &file).await?;
+                    out::emit(&named, ToString::to_string)?;
                 }
                 MapCmd::Voters {
                     count,

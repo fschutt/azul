@@ -1,0 +1,255 @@
+//! How far each log of a space had come when a new key was made.
+//!
+//! A space has up to 20,000 logs with a name: conversations, comments, the text of a document. When Carol is taken out, the next key says where each
+//! of them ended. What she wrote before counts, and a message that somebody puts behind it in her name does not. The device that makes the key asks
+//! a server for the table of the ends. The metadata group has signed it, the device puts it beside its entry, and the entry names its hash.
+//!
+//! Here the table is compared with the rows, in the same step that takes the key. Carol may have written one more message in the second before, or
+//! somebody has begun a new conversation. Then the device hears which logs are not right and asks for a new table.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use azlin_chain::{Home, Signed, SignedEnds};
+use azlin_regbase::{AccountId, LeaderTime, LogName, MemberId, RecordPlace, SpaceId};
+use azlin_seams::Epoch;
+use azlin_spaces::{check_tables, union, Caps, Grantee, SpaceOp, SpaceState};
+use azlin_sync_node::{DeviceAuthor, RecordAuthor, WhichLog};
+use azlin_teamlog::{TeamState, Then};
+use azlin_wire::body::Body;
+use azlin_wire::limits::LOGS_NAMED_MOST;
+use azlin_wire::refuse::LogNames;
+use azlin_wire::values::{List, Setting};
+use azlin_wire::verbs::SpaceChange;
+
+use super::refused::{told, ListSays, Refused};
+use super::take::{broken, failed, Stop};
+use crate::check::Places;
+use crate::dispatch::sync::read;
+use crate::error::StoreError;
+use crate::store::{Change, RegistryRead};
+use crate::sync_rows::{SyncFact, SyncPart, SyncRowKey};
+
+/// What the check of the tables goes by.
+pub(super) struct Now<'a> {
+    /// The list with the change in it. Whoever may not write by it loses his right with this key.
+    pub list: &'a SpaceState,
+    pub team: &'a TeamState,
+    pub places: Places,
+    pub now: LeaderTime,
+}
+
+/// The tables that come with a change are the ones that its entry names, and they are right. Returns the row that keeps the table of the ends.
+pub(super) fn check(
+    view: &impl RegistryRead,
+    by: &Now<'_>,
+    op: &SpaceOp,
+    change: &SpaceChange,
+) -> Result<Option<Change>, Stop> {
+    let (table, bytes) = match &change.ends {
+        Setting::Is(table) => {
+            let bytes = Body::write(table).map_err(|_| no_entry())?;
+            (Some(table.told()), Some(bytes))
+        }
+        Setting::Unset => (None, None),
+    };
+    // The places of the guests come with the first guest, and nobody of another account is let in yet.
+    if let Setting::Is(_) = &change.guests {
+        return Err(Refused::TablesNotTaken.into());
+    }
+    check_tables(op, bytes.as_deref(), None).map_err(|why| told(&why, by.places))?;
+    match op {
+        SpaceOp::Rekey { epoch, .. } => {
+            let wrong = match table {
+                Some(table) => not_right(view, by, table)?,
+                None => gone_on(view, by.list, *epoch).map_err(failed)?,
+            };
+            if !wrong.is_empty() {
+                return Err(Refused::Ends(first_of(wrong)?).into());
+            }
+            let (account, space) = (by.list.account(), by.list.id());
+            Ok(bytes.map(|bytes| read::keep_ends(account, space, *epoch, bytes)))
+        }
+        SpaceOp::LogEndAdd { epoch, log, end } => {
+            if may_be_added(view, by.list, *epoch, *log, end)? {
+                Ok(None)
+            } else {
+                Err(no_entry())
+            }
+        }
+        SpaceOp::Create { .. }
+        | SpaceOp::Grant { .. }
+        | SpaceOp::Revoke { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::Stop { .. } => Ok(None),
+    }
+}
+
+fn no_entry() -> Stop {
+    Refused::List(ListSays::NoEntry).into()
+}
+
+/// The first of these logs, as many as an answer has room for.
+fn first_of(wrong: BTreeSet<LogName>) -> Result<LogNames, Stop> {
+    let most = usize::try_from(LOGS_NAMED_MOST).unwrap_or(usize::MAX);
+    let logs = List::new(wrong.into_iter().take(most).collect());
+    let logs = logs.ok_or_else(|| broken("wrong_logs_without_a_name"))?;
+    Ok(LogNames { logs })
+}
+
+/// The logs that this table does not have as they are.
+fn not_right(
+    view: &impl RegistryRead,
+    by: &Now<'_>,
+    table: &SignedEnds,
+) -> Result<BTreeSet<LogName>, Stop> {
+    let (account, space) = (by.list.account(), by.list.id());
+    // A server signed it for another space, or a device has changed it.
+    if table.account != account || table.space != space || table.at > by.now {
+        return Err(no_entry());
+    }
+    let there = read::ends(view, &account, &space).map_err(failed)?;
+    let there: BTreeSet<LogName> = there.iter().map(|row| row.log).collect();
+    let named = table.ends.iter().map(|row| row.log);
+    let mut wrong: BTreeSet<LogName> = named.filter(|log| !there.contains(log)).collect();
+    let writers = Writers::of(by)?;
+    let loses = |author: &RecordAuthor| match author {
+        RecordAuthor::Device(device) => !writers.may_write(device),
+        // The group writes down who opened a file, and the right of a visitor hangs on his link.
+        RecordAuthor::Group | RecordAuthor::Visitor { .. } => false,
+    };
+    let others = read::not_in_the_table(view, &account, &space, table, &loses);
+    wrong.extend(others.map_err(failed)?);
+    Ok(wrong)
+}
+
+/// The logs that got a record since the last table. An entry without a table says that there is none, and then the last one still counts.
+fn gone_on(
+    view: &impl RegistryRead,
+    list: &SpaceState,
+    key: Epoch,
+) -> Result<BTreeSet<LogName>, StoreError> {
+    let there = read::ends(view, &list.account(), &list.id())?;
+    if there.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let last = match key.prev() {
+        Some(before) => table_of(view, list, before)?,
+        None => None,
+    };
+    let end = |log: &LogName| last.as_ref().and_then(|last| last.told().end(log));
+    let moved = there.iter().filter(|row| end(&row.log) != Some(row.end));
+    Ok(moved.map(|row| row.log).collect())
+}
+
+/// The table that counts for this key: its own one, or the one of the newest key before it that has one.
+fn table_of(
+    view: &impl RegistryRead,
+    list: &SpaceState,
+    key: Epoch,
+) -> Result<Option<Signed<SignedEnds>>, StoreError> {
+    let (account, space) = (list.account(), list.id());
+    let mut key = Some(key);
+    while let Some(epoch) = key {
+        if let Some(bytes) = read::kept_ends(view, &account, &space, epoch)? {
+            let table = <Signed<SignedEnds> as Body>::read(&bytes);
+            let table = table.map_err(|_| StoreError::Corrupt("the ends of the logs"))?;
+            return Ok(Some(table));
+        }
+        key = epoch.prev();
+    }
+    Ok(None)
+}
+
+/// Whether an entry may name this end of a log for a key. The table counts always, so it may not when the log stands there. And a record that this
+/// group never had is the end of nothing.
+fn may_be_added(
+    view: &impl RegistryRead,
+    list: &SpaceState,
+    key: Epoch,
+    log: LogName,
+    end: &RecordPlace,
+) -> Result<bool, Stop> {
+    let table = table_of(view, list, key).map_err(failed)?;
+    if table.is_some_and(|table| table.told().end(&log).is_some()) {
+        return Ok(false);
+    }
+    let (account, space) = (list.account(), list.id());
+    let row = |part| {
+        let row = view.sync_row(&account, &SyncRowKey::Of(space, part));
+        row.map(|row| row.map(|row| row.fact)).map_err(failed)
+    };
+    let log = WhichLog::Named { log };
+    let goes_so_far = match row(SyncPart::LogEnd(log))? {
+        Some(SyncFact::LogEnd(_, newest)) => end.number <= newest.end.number,
+        Some(_) => return Err(failed(StoreError::Corrupt("the end of a log"))),
+        None => false,
+    };
+    let is_this_one = match row(SyncPart::Record(log, end.number))? {
+        Some(SyncFact::Record(_, record)) => record.place == *end,
+        Some(_) => return Err(failed(StoreError::Corrupt("a record of a log"))),
+        // It is only in a pack by now, and whoever reads the pack compares the hash.
+        None => true,
+    };
+    Ok(goes_so_far && is_this_one)
+}
+
+/// Who may write in the space with the new key.
+struct Writers<'a> {
+    by: &'a Now<'a>,
+    then: Then<'a>,
+    /// What each writer of the logs may do. One conversation has few writers and many records.
+    may: std::cell::RefCell<BTreeMap<MemberId, bool>>,
+}
+
+impl<'a> Writers<'a> {
+    fn of(by: &'a Now<'a>) -> Result<Writers<'a>, Stop> {
+        let newest = by.team.head().ok_or(Refused::NoTeam)?.seq;
+        let then = by.team.at_place(newest);
+        Ok(Writers {
+            by,
+            then: then.map_err(|_| broken("team_not_read_so_far"))?,
+            may: std::cell::RefCell::default(),
+        })
+    }
+
+    fn may_write(&self, author: &DeviceAuthor) -> bool {
+        match author.home {
+            Home::Here => {
+                let device = self.by.team.device(&author.device);
+                device.is_some_and(|device| {
+                    device.member == author.member && device.state.is_active_at(self.by.now)
+                }) && self.person_may(author.member)
+            }
+            Home::Elsewhere { account, .. } => self.has(&[Grantee::External {
+                account,
+                member: author.member,
+            }]),
+        }
+    }
+
+    fn person_may(&self, member: MemberId) -> bool {
+        let known = self.may.borrow().get(&member).copied();
+        known.unwrap_or_else(|| {
+            let groups = self.then.groups_of(&member, self.by.now).into_iter();
+            let mut names: Vec<Grantee> = groups.map(Grantee::Group).collect();
+            names.push(Grantee::Member(member));
+            let may = self.then.is_active(&member, self.by.now) && self.has(&names);
+            self.may.borrow_mut().insert(member, may);
+            may
+        })
+    }
+
+    fn has(&self, names: &[Grantee]) -> bool {
+        let grants = names.iter().filter_map(|name| self.by.list.grant(name));
+        let active = grants.filter(|grant| grant.is_active());
+        let caps = active.fold(Caps::NONE, |all, grant| union(all, grant.caps()));
+        caps.can_make_entries()
+    }
+}
+
+#[cfg(test)]
+#[path = "ends_test.rs"]
+mod tests;

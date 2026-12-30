@@ -124,7 +124,7 @@ kinds! {
     EntitlementPut = 80, "entitlement_put", Sender::Service(ServiceKey::Payments);
     /// An order of the operator about an account.
     OperatorRow = 81, "operator_row", Sender::Service(ServiceKey::Operator);
-    /// A key of the payments service no longer counts.
+    /// The operator's word that a key is over: a payments key, or a key of the metadata group.
     KeyRevocation = 82, "key_revocation", Sender::Service(ServiceKey::Operator);
 
     // the cluster itself

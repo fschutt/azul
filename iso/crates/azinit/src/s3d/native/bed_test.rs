@@ -5,50 +5,65 @@
 //! tests put in its place is everything around them: the rows of the control database, the clock, and the moment
 //! at which something fails.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
 use azlin_content::PackClass;
 use azlin_creds::{
-    certify, AppPerms, AppScope, CredentialIssuer, GrantClaims, Holder, Scope, Scopes, SeedSigner,
-    Signer,
+    certify, AppPerms, AppScope, CredentialIssuer, GrantClaims, Holder, Scope, ScopedOp, Scopes,
+    SeedSigner, Signer,
 };
+use azlin_guest_proof::testkit::Servers;
 use azlin_keys::{ChainSeq, Entropy, EntropyError};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
-use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
-    Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId,
-    PolicyEpoch, SpaceId,
+    Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash, MapMark,
+    MemberId, MetaGroupId, Place as PlaceInLog, PolicyEpoch, SpaceId,
 };
+use azlin_registry::canon::from_slice;
+use azlin_registry::check::Places;
+use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
+use azlin_registry::sync_rows::ObjectAt;
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 use azlin_wire::head::Header;
-use azlin_wire::ids::{MapEpoch, ObjectName, RepositoryName, UploadId};
+use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
 use azlin_wire::refuse::{Leader, Refusal, WhyWait};
-use azlin_wire::values::{CredentialBytes, ObjectLength, PublicKey, ReadBytes, Signatures};
+use azlin_wire::values::{
+    CredentialBytes, HeadBytes, List, ObjectLength, PublicKey, ReadBytes, RecordBytes, ShardPlace,
+    Signatures,
+};
 use azlin_wire::verbs::{
-    Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectClass, ObjectGet,
-    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, Platform, Proof,
+    Caller, HasMap, Hello, HelloBody, HowMuch, Load, MayLose, NewHead, ObjectClass, ObjectGet,
+    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
+    ReceiptText, Record, WhichObjects,
 };
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::account::{Account, Around, Home, Move};
-use super::allowed::{by_the_credential, About, Asker, By, May, Said, Seen, Whether};
+use super::allowed::{About, Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
+use super::answer::Ended;
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
-use super::names::{Bucket, Place, Shelf};
+use super::listed::{self, Row as ListedRow};
+use super::names::{where_lies, Bucket, Place, Shelf};
+use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast, Way};
@@ -58,11 +73,13 @@ use crate::s3d::feed::test_source::Memory;
 use crate::s3d::feed::{Feed, Room};
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
-use crate::s3d::meta::db::MetaDb;
+use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
 use crate::s3d::store::faults::DiskFault;
+use crate::s3d::stored::{Stored, Wanted};
 use crate::s3d::{ingest, seal_entry, used_in, LeaderView, NodeError};
 
 /// The time at which every test begins.
@@ -74,6 +91,9 @@ pub(crate) const BOB: AccountId = AccountId::from_bytes([0xb0; 16]);
 /// A space of Alice, and one of Bob.
 pub(crate) const HERS: SpaceId = SpaceId::from_bytes([1; 16]);
 pub(crate) const HIS: SpaceId = SpaceId::from_bytes([2; 16]);
+
+/// The device of [`Authority::device`].
+pub(crate) const LAPTOP: DeviceId = DeviceId::from_bytes([7; 16]);
 
 /// Something that goes wrong in the metadata group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,9 +122,36 @@ pub(crate) const CONTROL: &str = "control";
 /// The name for [`Fault::Silent`] of a question for a new credential, before the leader has it.
 pub(crate) const REFRESH: &str = "refresh";
 
+/// The kind of the entry that makes an object. It goes around a commit and counts only while the name is free, so its own
+/// kind says less than that of what it goes around.
+const COMMIT: &str = "Commit";
+
+/// See [`Desk::entries`].
+fn kind_of(request: &RaftRequest) -> &'static str {
+    match request {
+        RaftRequest::PutIfAbsent { inner } => inner.kind(),
+        request => request.kind(),
+    }
+}
+
 /// What the node says while nobody leads the group: nothing was logged.
 fn no_leader() -> NodeError {
     NodeError::Unavailable("no majority: no leader (test)".to_string())
+}
+
+/// The signed map with this number.
+pub(crate) fn map_number(number: u64) -> MapMark {
+    let hash = MapHash::of(&format!("map {number}"));
+    MapMark::new(MapEpoch::new(number).unwrap(), hash).unwrap()
+}
+
+/// The place of an entry in the team log.
+pub(crate) fn log_place(number: u64) -> PlaceInLog {
+    PlaceInLog {
+        seq: ChainSeq::new(number),
+        hash: Hash48::from_bytes([5; 48]),
+        restores: RestoreEpoch::ZERO,
+    }
 }
 
 /// What the tests change while the node runs.
@@ -120,7 +167,7 @@ pub(crate) struct World {
     pub(crate) heard: bool,
     /// Whether the control database answers when the node asks it once more.
     pub(crate) looks: Looked,
-    pub(crate) map: Option<u64>,
+    pub(crate) map: Option<MapMark>,
     pub(crate) fault: Option<Fault>,
     /// How many bodies may still move at the same time.
     pub(crate) turns: usize,
@@ -135,6 +182,16 @@ pub(crate) struct World {
     /// What the leader says to a question for a new credential, and the questions that reached him.
     pub(crate) refreshed: Refreshed,
     pub(crate) asked: Vec<AskedRefresh>,
+    /// The orders for the registry that reached the leader, and what he says to the next ones. The registry has its own
+    /// tests; what the tests here look at is which order comes of a message, and which answer of what the registry says.
+    pub(crate) orders: Vec<Command>,
+    pub(crate) replies: VecDeque<Reply>,
+    /// How far this server has read the team logs. `None`: the log has no entry.
+    pub(crate) stand: Option<PlaceInLog>,
+    /// How somebody lost his right, for whoever is told so. `None`: this server cannot show it.
+    pub(crate) ended: Option<Ended>,
+    /// What the servers say about the pieces of an object.
+    pub(crate) pieces: Pieces,
 }
 
 /// A node of its own.
@@ -143,6 +200,10 @@ pub(crate) struct Desk {
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
     pub(crate) feed: Arc<Feed>,
+    /// The teams and the member lists that this node has in its memory, read from [`World::registry`].
+    checker: Checker,
+    /// What signs the heads and the time.
+    pub(crate) signs: Servers,
     /// Something has met [`Fault::Silent`].
     silent: Notify,
     speaks: Notify,
@@ -170,6 +231,8 @@ impl Desk {
         Desk {
             stage: stage0(),
             feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
+            checker: Checker::new(),
+            signs: Servers::default(),
             group,
             around: Mutex::new(World {
                 now: NOW,
@@ -179,7 +242,7 @@ impl Desk {
                 late: Vec::new(),
                 heard: true,
                 looks: Looked::Answered,
-                map: Some(3),
+                map: Some(map_number(3)),
                 fault: None,
                 turns: 8,
                 rights: HashMap::new(),
@@ -188,6 +251,13 @@ impl Desk {
                 rights_of_the_leader: HashMap::new(),
                 refreshed: Refreshed::NotNow,
                 asked: Vec::new(),
+                orders: Vec::new(),
+                replies: VecDeque::new(),
+                stand: None,
+                ended: None,
+                pieces: Pieces::Home {
+                    may_lose: MayLose::OneServer,
+                },
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
@@ -281,7 +351,9 @@ impl Desk {
 
     /// The entries that the metadata group got, by their kinds.
     pub(crate) fn entries(&self) -> Vec<&'static str> {
-        self.group.kinds()
+        let kinds = self.group.kinds().into_iter();
+        let kinds = kinds.map(|kind| if kind == "PutIfAbsent" { COMMIT } else { kind });
+        kinds.collect()
     }
 
     /// Whether the fault is this one; it happens once.
@@ -311,7 +383,7 @@ impl Desk {
 
     /// What the leader does with an entry before it is logged, and then the entry.
     fn propose_now(&self, mut request: RaftRequest) -> Result<RaftResponse, NodeError> {
-        let kind = request.kind();
+        let kind = kind_of(&request);
         let lost = || Err(NodeError::MaybeApplied("no answer (test)".to_string()));
         let fault = self.around().fault;
         if fault == Some(Fault::NoLeader) || fault == Some(Fault::NoLeaderFor(kind)) {
@@ -330,7 +402,10 @@ impl Desk {
             proof.receipts = Vec::new();
             proof.checked = true;
         }
-        let said = self.group.propose(self.sealed(request)?);
+        let said = match self.said_to(&request) {
+            Some(said) => Ok(said),
+            None => self.group.propose(self.sealed(request)?),
+        };
         if self.fails(Fault::LostAfter(kind)) {
             return lost();
         }
@@ -339,6 +414,44 @@ impl Desk {
             return lost();
         }
         said
+    }
+
+    /// What the test wants the registry to say to an order. `None`: nothing, or it is no order.
+    fn said_to(&self, request: &RaftRequest) -> Option<RaftResponse> {
+        let RaftRequest::Registry { order, .. } = request else {
+            return None;
+        };
+        let mut around = self.around();
+        around.orders.push(from_slice(order).unwrap());
+        let answer = azlin_registry::canon::to_vec(&around.replies.pop_front()?);
+        Some(RaftResponse::Registry {
+            answer,
+            objects: None,
+        })
+    }
+
+    /// The objects that the group has, as the registry of the test sees them.
+    fn with_objects(&self) {
+        let objects = self.group.with_db(|db| {
+            let view = SqlRegistry::new(&db.conn);
+            let mut rows = db.conn.prepare("select bucket, key from objects").unwrap();
+            let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+            let rows = rows.unwrap().map(Result::unwrap);
+            let rows = rows.filter_map(|(bucket, key): (String, String)| where_lies(&bucket, &key));
+            let rows = rows.map(|lies| ObjectAt {
+                account: lies.account,
+                space: lies.space,
+                name: lies.name,
+            });
+            let rows = rows.map(|at| (view.object(&at).unwrap(), at));
+            rows.collect::<Vec<_>>()
+        });
+        let registry = &mut self.around().registry;
+        for (fact, at) in objects {
+            if let Some(fact) = fact {
+                registry.put_object(at, fact);
+            }
+        }
     }
 
     /// The entry as the leader logs it, when another node of the group proposed it.
@@ -362,8 +475,8 @@ impl Desk {
     fn signed(&self, what: &'static [u8]) -> Read<Arc<Signed>> {
         match self.around().map {
             None => Read::NotThere,
-            Some(epoch) => Read::Known(Arc::new(Signed {
-                epoch,
+            Some(mark) => Read::Known(Arc::new(Signed {
+                mark,
                 bytes: Bytes::from_static(what),
             })),
         }
@@ -374,9 +487,60 @@ impl Desk {
 fn may_by(rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
     let known = match &whether.asker {
         Asker::Known(known) => rights.get(&known.who.member),
-        Asker::Stranger => None,
+        Asker::Stranger | Asker::Service(_) | Asker::OtherNode => None,
     };
     known.cloned().unwrap_or_else(|| by_the_credential(whether))
+}
+
+/// What an app may, by its credential alone. That is all that the node of the tests knows about somebody of whom a test has
+/// said nothing.
+fn by_the_credential(whether: &Whether) -> May {
+    let yes = |owner| {
+        May::Yes(Yes {
+            owner,
+            space: None,
+            places: Places::default(),
+        })
+    };
+    let known = match (&whether.asker, whether.right) {
+        (_, Right::Anybody) => return yes(None),
+        (Asker::Known(known), _) => known,
+        (Asker::Stranger | Asker::Service(_) | Asker::OtherNode, _) => return May::Smaller,
+    };
+    let owner = Some(known.who.account);
+    let need = match whether.right {
+        Right::Read | Right::Open => AppPerms::READ,
+        // whoever makes a new state has to know the old one
+        Right::Change | Right::Append => AppPerms::READ.union(AppPerms::WRITE),
+        Right::Manage => AppPerms::MANAGE,
+        // the list of the uploads says who began one
+        Right::OwnUpload => return yes(owner),
+        Right::Anybody
+        | Right::Own
+        | Right::Member
+        | Right::Drop
+        | Right::Signed
+        | Right::OtherNode
+        | Right::Service
+        | Right::Joining
+        | Right::Recovering => return May::Smaller,
+    };
+    let (Reach::Only(scopes), Some(space)) = (&known.reach, whether.about.space()) else {
+        return May::Smaller;
+    };
+    let allows = |need| scopes.allows(&ScopedOp::App { space, need });
+    let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
+        Scope::App(_) => true,
+        Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => false,
+    });
+    let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
+    if allows(need) {
+        yes(owner)
+    } else if is_an_app && !one_of_them.into_iter().any(allows) {
+        May::Never
+    } else {
+        May::Smaller
+    }
 }
 
 /// Gives its place back.
@@ -439,17 +603,18 @@ impl Store for Arc<Desk> {
         Read::Known(may_by(&around.rights, whether))
     }
 
-    async fn look<T: Send + 'static>(
+    async fn look_with<T: Send + 'static>(
         &self,
         whether: &Whether,
-        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        let around = Desk::around(self);
-        match may_by(&around.rights, whether) {
+        match may_by(&Desk::around(self).rights, whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
         }
-        match rows(&around.registry) {
+        self.with_objects();
+        let read = rows(&Desk::around(self).registry, &self.checker.checks());
+        match read {
             Ok(answer) => Read::Known(Seen::Answer(answer)),
             Err(_) => Read::NotKnown(Why::Unreadable),
         }
@@ -468,6 +633,38 @@ impl Store for Arc<Desk> {
         let mut around = Desk::around(self);
         around.asked.push(asked);
         Ok(around.refreshed.clone())
+    }
+
+    async fn proof(&self, _whether: &Whether) -> Read<Ended> {
+        let ended = Desk::around(self).ended.clone();
+        ended.map_or(Read::NotKnown(Why::NoAnswer), Read::Known)
+    }
+
+    async fn stand(&self, _account: &AccountId) -> Read<PlaceInLog> {
+        Desk::around(self).stand.map_or(Read::NotThere, Read::Known)
+    }
+
+    async fn time(&self, question: TimeQuestion) -> Read<TimeAnswer> {
+        let questions = TimeQuestions::new([&question]).unwrap();
+        let time = questions.time(MetaGroupId::FIRST, Store::now(self));
+        let answers = questions.answers(&self.signs.sign(time));
+        Read::Known(answers.unwrap().remove(0))
+    }
+
+    async fn space_head(&self, head: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
+        Read::Known(self.signs.sign(head))
+    }
+
+    async fn team_head(&self, head: TeamHead) -> Read<SignedPaper<TeamHead>> {
+        Read::Known(self.signs.sign(head))
+    }
+
+    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        Read::Known(self.signs.sign(table))
+    }
+
+    fn prices(&self) -> Read<Arc<Prices>> {
+        Read::NotKnown(Why::NoAnswer)
     }
 
     async fn leader(&self) -> Leader {
@@ -523,13 +720,14 @@ impl Store for Arc<Desk> {
     async fn page(
         &self,
         shelf: &Shelf,
-        after: Option<&str>,
-        most: u32,
-    ) -> Result<ListPage, NodeError> {
+        which: WhichObjects,
+        after: Option<String>,
+    ) -> Result<Vec<ListedRow>, NodeError> {
         self.unread()?;
-        let bucket = shelf.bucket().as_str();
-        let list = |db: &MetaDb| db.list(bucket, shelf.prefix(), None, after, most).unwrap();
-        Ok(self.group.with_db(list))
+        let page = self
+            .group
+            .with_db(|db| listed::page(db, shelf, which, after.as_deref()));
+        page.map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     async fn write<B>(
@@ -564,19 +762,47 @@ impl Store for Arc<Desk> {
     }
 
     async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
-        self.silence(request.kind()).await;
+        self.silence(kind_of(&request)).await;
         match &by {
-            By::Asker { whether, .. } => {
-                match may_by(&Desk::around(self).rights_of_the_leader, whether) {
-                    May::Yes(_) => {}
-                    May::Never | May::Smaller | May::Ended | May::Behind => {
-                        return Ok(Said::RightGone);
-                    }
-                }
-            }
+            By::Asker(whether) => match may_by(&Desk::around(self).rights_of_the_leader, whether) {
+                May::Yes(_) => {}
+                May::Never
+                | May::Smaller
+                | May::Ended
+                | May::Behind
+                | May::Expired
+                | May::Revoked(_) => return Ok(Said::RightGone),
+            },
             By::OwnWork => {}
         }
         self.propose_now(request).map(Said::Done)
+    }
+
+    /// One server says that it has all parts. Whether a signature holds is a test of `s3d/stored.rs`.
+    async fn stored(&self, object: &Wanted) -> Result<Stored, NodeError> {
+        self.unread()?;
+        let place = &object.place;
+        let lies = where_lies(place.bucket().as_str(), place.key()).unwrap();
+        let parts = (0..6).map(|part| ShardPlace::new(part).unwrap());
+        let around = Desk::around(self);
+        let text = ReceiptText {
+            node: NodeId::from_bytes([1; 48]),
+            space: lies.space,
+            name: lies.name,
+            hash: object.mark.hash,
+            parts: List::new(parts.collect()).unwrap(),
+            map: around.map.unwrap(),
+            time: LeaderTime::from_secs(around.now),
+        };
+        let receipt = PackReceipt {
+            text,
+            signatures: Signatures::new(vec![1]).unwrap(),
+            public: PublicKey::new(vec![1]).unwrap(),
+        };
+        Ok(Stored {
+            pieces: around.pieces,
+            receipts: vec![receipt],
+        })
     }
 
     async fn forget(&self, written: &BodyWritten) {
@@ -700,7 +926,7 @@ impl Authority {
     pub(crate) fn device(&self, account: AccountId) -> Person {
         let person = Person::new(account);
         let claims = GrantClaims {
-            device: Some(DeviceId::from_bytes([7; 16])),
+            device: Some(LAPTOP),
             ..person.claims()
         };
         person.with(self.sign(claims))
@@ -745,11 +971,7 @@ impl Person {
             sso: None,
             holder: Holder::Key(self.key.public().id()),
             hardware: None,
-            place: azlin_regbase::Place {
-                seq: ChainSeq::MIN,
-                hash: Hash48::from_bytes([1; 48]),
-                restores: RestoreEpoch::ZERO,
-            },
+            place: log_place(1),
         }
     }
 
@@ -777,8 +999,6 @@ pub(crate) struct Given {
     rest: Bytes,
     /// How it ends when it does not end in the ordinary way.
     breaks: Option<Broke>,
-    /// Says when the client is gone. Without one he stays.
-    leaves: Option<oneshot::Receiver<()>>,
 }
 
 impl Given {
@@ -786,18 +1006,7 @@ impl Given {
         Given {
             rest: Bytes::copy_from_slice(bytes),
             breaks,
-            leaves: None,
         }
-    }
-
-    /// The whole body of a client who is gone as soon as the other end is told so.
-    pub(crate) fn of_one_who_leaves(bytes: &[u8]) -> (Given, oneshot::Sender<()>) {
-        let (gone, leaves) = oneshot::channel();
-        let given = Given {
-            leaves: Some(leaves),
-            ..Given::of(bytes, None)
-        };
-        (given, gone)
     }
 }
 
@@ -808,13 +1017,6 @@ impl Body for Given {
         }
         let piece = self.rest.split_to(most.min(self.rest.len()));
         Ok(Some(piece))
-    }
-
-    async fn left(&mut self) {
-        match &mut self.leaves {
-            Some(leaves) => leaves.await.expect("the test says when he is gone"),
-            None => std::future::pending().await,
-        }
     }
 }
 
@@ -827,6 +1029,8 @@ pub(crate) struct Got {
     pub(crate) longest: usize,
     /// Whether it came to its end. An answer that did not is no answer.
     pub(crate) whole: bool,
+    /// Says when the client is gone. Without one he waits for his answer.
+    leaves: Option<oneshot::Receiver<()>>,
 }
 
 impl Out for Got {
@@ -843,6 +1047,13 @@ impl Out for Got {
         Ok(())
     }
 
+    async fn left(&mut self) {
+        match &mut self.leaves {
+            Some(leaves) => leaves.await.expect("the test says when he is gone"),
+            None => std::future::pending().await,
+        }
+    }
+
     fn end(&mut self) -> Result<(), Gone> {
         assert!(self.start.is_some() && !self.whole);
         self.whole = true;
@@ -851,6 +1062,16 @@ impl Out for Got {
 }
 
 impl Got {
+    /// The answer to a client who is gone as soon as the other end is told so.
+    pub(crate) fn of_one_who_leaves() -> (Got, oneshot::Sender<()>) {
+        let (gone, leaves) = oneshot::channel();
+        let got = Got {
+            leaves: Some(leaves),
+            ..Got::default()
+        };
+        (got, gone)
+    }
+
     /// Whether the client heard anything at all.
     pub(crate) fn began(&self) -> bool {
         self.start.is_some()
@@ -951,6 +1172,26 @@ impl Bed {
         self.guest(&self.authority.app(ALICE, &[(HERS, all)])).await
     }
 
+    /// Alice at her laptop. She may do everything in her space, and unlike an app she can put a new head there.
+    pub(crate) async fn laptop(&self) -> Guest {
+        let person = self.authority.device(ALICE);
+        let yes = May::Yes(Yes {
+            owner: Some(ALICE),
+            space: Some(HERS),
+            places: Places::default(),
+        });
+        {
+            let mut around = self.desk.around();
+            around.rights.insert(person.member, yes.clone());
+            around.rights_of_the_leader.insert(person.member, yes);
+        }
+        let (guest, exporter) = self.stranger();
+        let from = HelloFrom::Device(LAPTOP);
+        let (got, after) = self.hello(&guest, &person.shows_as(from, exporter)).await;
+        assert_eq!((got.status(), after), (Status::Ok, After::Known), "{got:?}");
+        guest
+    }
+
     pub(crate) async fn hello(&self, guest: &Guest, shown: &HelloBody) -> (Got, After) {
         let body = shown.encode().unwrap();
         self.ask_after(guest, hello(Caller::Known), &body, None)
@@ -1011,7 +1252,7 @@ impl Bed {
             pack: pack_id(&hash),
             length: ObjectLength::new(bytes.len() as u64).unwrap(),
             hash,
-            map: MapEpoch::new(self.desk.around().map.unwrap()).unwrap(),
+            map: self.desk.around().map.unwrap(),
             class: ObjectClass::Pack,
         }
     }
@@ -1082,14 +1323,36 @@ pub(crate) fn part(name: &str) -> ObjectName {
     ObjectName::Repository { name }
 }
 
-/// Asks for a name that nobody has.
+/// The body of `head_set`: a head, the file of the repository that it names, and nothing that is free now. The node
+/// cannot read any of it.
+pub(crate) fn new_head(entry: &[u8], file: &ObjectName, bytes: &[u8]) -> NewHead {
+    let needs = Named {
+        name: file.clone(),
+        hash: pack_name(bytes),
+    };
+    NewHead {
+        entry: HeadBytes::new(entry.to_vec()).unwrap(),
+        needs: List::new(vec![needs]).unwrap(),
+        freed: List::new(vec![]).unwrap(),
+    }
+}
+
+/// The body of an order such as `object_delete`. Whether it is signed and what it says is looked at by the registry, which
+/// has its own tests.
+pub(crate) fn record() -> Record {
+    Record {
+        text: RecordBytes::new(b"what somebody orders".to_vec()).unwrap(),
+        signatures: Signatures::new(vec![1]).unwrap(),
+        passkeys: List::new(vec![]).unwrap(),
+    }
+}
+
+/// Asks for a name.
 pub(crate) fn commit(space: SpaceId, upload: UploadId, name: ObjectName) -> PackCommit {
     PackCommit {
         space,
         upload,
         name,
-        condition: Condition::New,
-        covers: Covers::Nothing,
     }
 }
 

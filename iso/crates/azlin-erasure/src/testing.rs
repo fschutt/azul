@@ -142,7 +142,6 @@ impl ToyAccount {
             links: 7,
             spaces: spaces.into_iter().map(|(n, s)| (space(n), s)).collect(),
             last: [
-                (LastPart::Sessions, 6),
                 (LastPart::TeamKeys, 8),
                 (LastPart::Groups, 5),
                 (LastPart::Devices, 6),
@@ -176,6 +175,8 @@ pub(crate) struct Toy {
     pub(crate) writes_left: Option<u32>,
     /// It says that rows are left and takes none.
     pub(crate) broken: bool,
+    /// It gives each page of files from the start.
+    pub(crate) circles: bool,
 }
 
 impl Toy {
@@ -289,6 +290,7 @@ impl Store for Toy {
         most: u32,
     ) -> Result<LockPage, ToyFault> {
         let files = &self.now.accounts[account].spaces[space].files;
+        let from = from.filter(|_| !self.circles);
         let start = from.map_or(0, |mark| {
             u32::from_be_bytes(mark.as_bytes().try_into().unwrap()) as usize
         });

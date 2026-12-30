@@ -322,11 +322,12 @@ fn can_be_reached(server: &SocketAddr) -> bool {
     is_for_one && server.port() != 0 && !ip.is_unspecified() && !ip.is_multicast()
 }
 
-/// The short form of the name of a root key, for a person who compares it with what the operator has told her:
-/// `3F7A-91C2-0B5D-77E0-A41C`. A program never compares it, it has the whole name.
+/// The short form of the name of a key, for a person who compares it with what somebody has told her:
+/// `3F7A-91C2-0B5D-77E0-A41C`. Example: the name of a root key ([`RootId`]), which the operator tells his people, or the one of a key
+/// that a server has made. A program never compares it, it has the whole name.
 #[must_use]
-pub fn fingerprint(root: &RootId) -> String {
-    let digits = root.to_string().to_uppercase();
+pub fn fingerprint(name: &impl fmt::Display) -> String {
+    let digits = name.to_string().to_uppercase();
     let groups: Vec<&str> = (0..5)
         .filter_map(|group| digits.get(group * 4..group * 4 + 4))
         .collect();

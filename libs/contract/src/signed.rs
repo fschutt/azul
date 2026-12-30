@@ -168,10 +168,6 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "an order of the operator about an account: it is locked, its links are off, or its files are archived (4.1), signed with the map key",
     ),
     proposed(
-        "azlin-group-identity-v1",
-        "the public half of the first identity key of a metadata group, signed by the server that made it with the key of its links",
-    ),
-    proposed(
         "azlin-space-entry-v1",
         "an entry of the log of a space (5.13): the files, and who changed them",
     ),
