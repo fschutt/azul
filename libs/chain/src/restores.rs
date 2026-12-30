@@ -24,7 +24,8 @@
 
 use std::collections::BTreeMap;
 
-use azlin_seams::{mutant, RestoreEpoch, SpaceId};
+use azlin_regbase::Kept;
+use azlin_seams::{mutant, ChainSeq, RestoreEpoch, SpaceId};
 
 use crate::entry::{ChainId, Head};
 use crate::restore::{LogEnd, RestoreOf, RestoreRefusal, RestoreRow, RowName, VerifiedRestore};
@@ -189,6 +190,21 @@ impl Restores {
             |restore| restore.position(chain).copied(),
             |head| head.seq.get(),
         )
+    }
+
+    /// How much of `chain` as it stood after the restore `since` is still there after the restore `now`.
+    ///
+    /// Example: Anna's laptop names place 95 of a list and knows no restore. Restore 1 has set the list back to entry 90. So
+    /// place 95 is gone, and that is no fault of hers. Place 88 is still the same entry.
+    ///
+    /// Caller: whoever answers `azlin_regbase::ReadList::kept_since` for a team log or the member list of a space.
+    pub fn kept_since(&self, chain: &ChainId, since: RestoreEpoch, now: RestoreEpoch) -> Kept {
+        match self.common_chain(chain, since, now) {
+            // No restore lies in between, so every entry is there. Whether this device has read it is another question.
+            Common::Whole => Kept::UpTo(ChainSeq::new(u64::MAX)),
+            Common::UpTo(last) => Kept::UpTo(last.seq),
+            Common::NotRead(_) | Common::NotShown(_) => Kept::NotKnown,
+        }
     }
 
     /// As [`Restores::common_chain`], for the log of a space.
