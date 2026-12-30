@@ -584,9 +584,9 @@ fn a_page_whose_visitor_has_gone_keeps_its_place_until_it_ends_or_its_time_is_ov
 }
 
 /// A visitor who reads 2.5 MB in a second.
-struct Slow(Vec<u8>);
+struct ReadsSlowly(Vec<u8>);
 
-impl Write for Slow {
+impl Write for ReadsSlowly {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         thread::sleep(Duration::from_nanos(400 * buffer.len() as u64));
         self.0.extend_from_slice(buffer);
@@ -608,9 +608,9 @@ fn a_visitor_who_reads_slowly_holds_no_place_of_the_app() {
         let pid = instance.view()["pid"].clone();
         thread::scope(|scope| {
             let slow = scope.spawn(|| {
-                let mut visitor = Slow(Vec::new());
+                let mut visitor = ReadsSlowly(Vec::new());
                 let began = Instant::now();
-                serve(&runner, &request("GET", target, &[]), &mut Cursor::new(Vec::new()), &mut visitor);
+                serve(&runner, &request("GET", target, &[]), &mut Cursor::new(Vec::<u8>::new()), &mut visitor);
                 (visitor.0, began.elapsed())
             });
             thread::sleep(Duration::from_millis(1000));

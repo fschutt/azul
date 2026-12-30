@@ -77,7 +77,7 @@ fn the_owner_lists_the_passkeys_and_removes_the_ones_of_a_person() {
     std::fs::write(&file, r#"{"mode":"team","team":[{"id":"anna","email":"anna@example.org"}]}"#).unwrap();
     let (status, _, err) = here(&["set", "--file", &file.display().to_string()]);
     assert_eq!(status, 0, "{err}");
-    for (id, subject, name) in [(&b"1"[..], "anna", "Phone"), (b"2", "anna", "Laptop"), (b"3", "bob", "")] {
+    for (id, subject, name) in [(&b"1"[..], "anna", "Phone"), (&b"2"[..], "anna", "Laptop"), (&b"3"[..], "bob", "")] {
         let key = Passkey { subject: subject.to_string(), public: vec![1; 91], made: env.now, invite: "-".to_string(), name: name.to_string() };
         journal::update(&site, |journal| journal.add_passkey(id, key, env.now)).unwrap().0.unwrap();
     }
