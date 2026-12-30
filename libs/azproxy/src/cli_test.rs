@@ -1720,11 +1720,11 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
         let err = format!("{}{}", String::from_utf8(err).unwrap(), failure.message);
         assert!(err.contains("still runs as before") && err.contains("Next: azproxy remove web   (the same command again"), "{err}");
         assert_eq!(home.names(), ["eu", "web"], "the server stays in the list of this computer");
-        assert_eq!(still_in(&home, "web"), ["main"], "the network is tried again, though the file here does not name it any more");
+        assert_eq!(still_in(&home, "web").unwrap(), ["main"], "the network is tried again, though the file here does not name it any more");
     }
     // a removal that did not end is known by its note, and a list that cannot be read counts as one that names the server
     note_leaving(&home, "eu", &["main".to_string(), "gone".to_string()]).unwrap();
-    assert_eq!(still_in(&home, "eu"), ["main"]);
+    assert_eq!(still_in(&home, "eu").unwrap(), ["main"]);
     note_leaving(&home, "eu", &[]).unwrap();
     // the machine is gone: its record goes, and the command says that the others do not know
     let (code, _, err) = go(&env, "remove web --forget --yes");

@@ -46,9 +46,29 @@ impl Machine {
     }
 }
 
-/// The networks `name` is a member of, in the order of their names.
+/// The networks `name` is a member of, in the order of their names, for a command that decides by them.
+///
+/// # Errors
+///
+/// (78) for a network that cannot be read, with its file: `name` may be in it, and is not taken for a server that is in none.
+pub fn networks_of(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
+    let mut found = Vec::new();
+    for network in home.network_names() {
+        let one = home.network(&network).map_err(|failure| {
+            let failure = crate::networks::unreadable(home, &network, failure);
+            Failure { message: format!("{}, and {name} may be in it", failure.message), ..failure }
+        })?;
+        if one.members.iter().any(|member| member == name) {
+            found.push(network);
+        }
+    }
+    Ok(found)
+}
+
+/// The networks `name` is a member of as far as they can be read, for the words of a line on the screen. A command that changes something asks
+/// [`networks_of`].
 #[must_use]
-pub fn networks_of(home: &Home, name: &str) -> Vec<String> {
+pub fn networks_shown(home: &Home, name: &str) -> Vec<String> {
     home.network_names().into_iter().filter(|network| home.network(network).is_ok_and(|one| one.members.iter().any(|member| member == name))).collect()
 }
 
@@ -62,10 +82,10 @@ fn is_alone_in(home: &Home, network: &str, name: &str) -> bool {
 ///
 /// # Errors
 ///
-/// A failure for a network file that cannot be written.
+/// A failure for a network file that cannot be read or written.
 #[cfg(feature = "install")]
 pub(crate) fn leave_own_networks(home: &Home, name: &str) -> Result<(), Failure> {
-    for network in networks_of(home, name).iter().filter(|network| is_alone_in(home, network, name)) {
+    for network in networks_of(home, name)?.iter().filter(|network| is_alone_in(home, network, name)) {
         home.change_network(network, |one| one.remove(name).map_err(|error| crate::home::proxy_failure(&error)))?;
     }
     Ok(())
@@ -75,10 +95,10 @@ pub(crate) fn leave_own_networks(home: &Home, name: &str) -> Result<(), Failure>
 ///
 /// # Errors
 ///
-/// A refusal (2, `in-network`) whose sentence names the command that takes the proxy out of each network.
+/// A refusal (2, `in-network`) whose sentence names the command that takes the proxy out of each network, and the failure of [`networks_of`].
 #[cfg(feature = "install")]
 pub fn check_not_in_network(home: &Home, name: &str) -> Result<(), Failure> {
-    let networks: Vec<String> = networks_of(home, name).into_iter().filter(|network| !is_alone_in(home, network, name)).collect();
+    let networks: Vec<String> = networks_of(home, name)?.into_iter().filter(|network| !is_alone_in(home, network, name)).collect();
     if networks.is_empty() {
         return Ok(());
     }
@@ -92,7 +112,7 @@ pub fn list(home: &Home) -> Vec<Machine> {
     home.names()
         .into_iter()
         .map(|name| match home.record(&name) {
-            Ok(record) => Machine::of(&record, networks_of(home, &name)),
+            Ok(record) => Machine::of(&record, networks_shown(home, &name)),
             Err(failure) => Machine { name, login: String::new(), ssh_port: 0, address: String::new(), version: String::new(), instance: None, follows: None, networks: Vec::new(), problem: Some(failure.message) },
         })
         .collect()

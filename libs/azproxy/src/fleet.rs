@@ -586,11 +586,11 @@ pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
 ///
 /// # Errors
 ///
-/// (2) for a proxy that this computer does not know, (78) for a damaged record, the disk (74).
+/// (2) for a proxy that this computer does not know, (78) for a damaged record or network, the disk (74).
 pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Result<Vec<String>, Failure> {
     let record = home.record(name)?;
     let mut missed = Vec::new();
-    for network in networks_of(home, name) {
+    for network in networks_of(home, name)? {
         let caught = proxylist::catch_up(ssh, home, &network, About::Without(name), now, &mut std::io::sink(), &mut std::io::sink())?;
         // whatever stops the rest, the next list that is signed goes without it
         proxylist::will_leave(home, &network, &[name])?;

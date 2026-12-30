@@ -220,6 +220,11 @@ pub(crate) fn without_login(home: &Home, network: &Network) -> Result<Vec<String
     Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
 }
 
+/// The failure of the network `name` that cannot be read, with its file: `the network shop cannot be read (/home/me/.config/azproxy/networks/shop: ...)`.
+pub(crate) fn unreadable(home: &Home, name: &str, failure: Failure) -> Failure {
+    Failure { message: format!("the network {name} cannot be read ({}: {})", home.networks_dir().join(name).display(), failure.message), ..failure }
+}
+
 /// Every server of the network `name`: the ones of this computer, and those that only its signed list names.
 ///
 /// # Errors

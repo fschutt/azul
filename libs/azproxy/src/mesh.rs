@@ -124,8 +124,8 @@ fn joined_without_a_word(home: &Home, proxy: Option<&str>) -> Result<Option<Stri
     let mut is_in_one = false;
     for name in home.network_names() {
         let servers = crate::networks::all_servers(home, &name).map_err(|failure| {
-            let file = home.networks_dir().join(&name);
-            Failure { message: format!("install: the network {name} cannot be read ({}: {}), and the server may be in it. Say which network it is for: --network NAME", file.display(), failure.message), ..failure }
+            let failure = crate::networks::unreadable(home, &name, failure);
+            Failure { message: format!("install: {}, and the server may be in it. Say which network it is for: --network NAME", failure.message), ..failure }
         })?;
         is_in_one |= proxy.is_some_and(|proxy| servers.iter().any(|server| server == proxy));
     }
