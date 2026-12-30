@@ -1619,7 +1619,7 @@ fn no_wait_ends_after_the_last_agreed_time() {
     let effects = kit.send_unseen(1, no_admin).expect("admitted");
     assert_eq!(waits(&effects), Some(Span::hours(24)));
     let newest = kit.state.head().expect("a head").seq;
-    let after = |hours: u64| {
+    let after = |hours: u32| {
         let time = kit.stamp().checked_add(Span::hours(hours));
         time.expect("a time")
     };
@@ -1674,7 +1674,7 @@ fn nobody_gets_a_right_while_the_time_stands_still() {
         },
     );
     let anna = |state: &TeamState| state.member(&member(ANNA)).expect("Anna").clone();
-    let after = |days: u64| {
+    let after = |days: u32| {
         let time = kit.stamp().checked_add(Span::days(days));
         time.expect("a time")
     };
