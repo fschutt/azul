@@ -26,7 +26,7 @@ use azlin_chain::{ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
 use azlin_policy::{effective, Policy, PolicyPatch};
 use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic};
 use azlin_seams::{
-    AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, MemberId,
+    AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId,
     PolicyEpoch, RestoreEpoch, Stamp,
 };
 
@@ -282,7 +282,7 @@ pub struct TeamState {
     pub(crate) escrow_pub: Option<SealPublic>,
     pub(crate) escrow_holders: BTreeSet<MemberId>,
     pub(crate) audit_pub: Option<SealPublic>,
-    pub(crate) seal_epoch: Epoch,
+    pub(crate) names_key: Option<KeyId>,
     pub(crate) entitlement: Option<EntitlementFacts>,
     pub(crate) pending_opens: BTreeMap<ChainSeq, PendingOpen>,
     pub(crate) group_keys: BTreeMap<GroupId, NextGroupKey>,
@@ -316,7 +316,7 @@ impl TeamState {
             escrow_pub: None,
             escrow_holders: BTreeSet::new(),
             audit_pub: None,
-            seal_epoch: Epoch::FIRST,
+            names_key: None,
             entitlement: None,
             pending_opens: BTreeMap::new(),
             group_keys: BTreeMap::new(),
@@ -344,13 +344,22 @@ impl TeamState {
         device: DeviceId,
         member_keys: &PublicKeys,
         device_keys: &PublicKeys,
+        names_key: KeyId,
         genesis_hash: Hash48,
         stamp: Stamp,
         epoch: RestoreEpoch,
     ) -> TeamState {
         let mut state = TeamState::empty(account);
         state.policy = policy.clone();
-        state.install_genesis(owner, device, member_keys, device_keys, genesis_hash, stamp);
+        state.install_genesis(
+            owner,
+            device,
+            member_keys,
+            device_keys,
+            names_key,
+            genesis_hash,
+            stamp,
+        );
         state.tip = Tip::resume(
             Head {
                 chain: ChainId::team_log(account),
@@ -375,16 +384,19 @@ impl TeamState {
 
     /// Writes the rows a `genesis` makes: the first owner, its first device, the genesis hash. The
     /// chain is the caller's.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn install_genesis(
         &mut self,
         owner: MemberId,
         device: DeviceId,
         member_keys: &PublicKeys,
         device_keys: &PublicKeys,
+        names_key: KeyId,
         genesis_hash: Hash48,
         stamp: Stamp,
     ) {
         self.genesis_hash = Some(genesis_hash);
+        self.names_key = Some(names_key);
         self.members.insert(
             owner,
             Member {
@@ -422,7 +434,7 @@ impl TeamState {
                 keys: device_keys.clone(),
                 state: DeviceState::Active,
                 enrolled_by: EnrolledBy::Genesis,
-                label_sealed: None,
+                label: None,
                 added_at: stamp,
                 revoked_at: None,
                 hold: None,
@@ -717,10 +729,17 @@ impl TeamState {
         self.audit_pub.as_ref()
     }
 
-    /// The epoch of the seal key that encrypts the `sealed` fields. No op of the table moves it in v0
-    /// (drift row of lane W1-S17c), so it stays at the first epoch.
-    pub fn seal_epoch(&self) -> Epoch {
-        self.seal_epoch
+    /// The id of the key with which the names in this log are sealed. The first entry says it, and it never changes.
+    /// `None` before the first entry.
+    ///
+    /// Example: the envelope that Bob gets has a key inside with another id. Then somebody sealed him a false one,
+    /// and his device asks for the next.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`sealed`).
+    ///
+    /// Caller: the node (which wraps it takes), every device that opens the key of the names.
+    pub fn names_key(&self) -> Option<KeyId> {
+        self.names_key
     }
 
     /// The latest entitlement; `None` until the payments service submitted one.
@@ -857,8 +876,8 @@ pub struct StateView {
     pub escrow_holders: Vec<MemberId>,
     /// The audit public key.
     pub audit_pub: Option<SealPublic>,
-    /// The seal key's epoch.
-    pub seal_epoch: Epoch,
+    /// The id of the key of the names.
+    pub names_key: Option<KeyId>,
     /// The latest entitlement.
     pub entitlement: Option<EntitlementFacts>,
     /// The escrow openings that wait, in the order of their positions.
@@ -906,7 +925,7 @@ impl TeamState {
             escrow_pub: self.escrow_pub.clone(),
             escrow_holders: self.escrow_holders.iter().copied().collect(),
             audit_pub: self.audit_pub.clone(),
-            seal_epoch: self.seal_epoch,
+            names_key: self.names_key,
             entitlement: self.entitlement.clone(),
             pending_escrow_opens: self.pending_opens.values().cloned().collect(),
             group_keys: self

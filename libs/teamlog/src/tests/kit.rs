@@ -12,7 +12,7 @@ use azlin_regbase::{
     CosignedBy, PasskeyId, SealPublic, SignerId, SignerPublic, StrongColumns, Way,
 };
 use azlin_seams::{
-    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Epoch, GroupId, Hash48, MemberId,
+    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId,
     MemberKind, RestoreEpoch, Span, Stamp, UnixTime,
 };
 use azul_crypto::compat::Es256Key;
@@ -26,7 +26,7 @@ use crate::devices::PublicKeys;
 use crate::effects::Effects;
 use crate::members::AppSpec;
 use crate::ops::{
-    AppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, NextGroupKey,
+    AppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Names, NextGroupKey,
     NextMemberKeys, Op, OpName, PolicyScope, WayKeys, Which, Wipe,
 };
 use crate::passkeys::PasskeyKey;
@@ -71,7 +71,13 @@ pub(crate) fn genesis_op(kind: AccountKind) -> Op {
         device_keys: keys(1),
         random: random(),
         policy: Policy::defaults(kind),
+        names_key: names_key(),
     }
+}
+
+/// The id of the key of the names in the account of the tests.
+pub(crate) fn names_key() -> KeyId {
+    KeyId::from_bytes([0x4E; KeyId::LEN])
 }
 
 /// The member with this number.
@@ -281,7 +287,7 @@ impl Kit {
         self.step_with(by(member_n, device_n), Vec::new(), op, None)
     }
 
-    /// Applies `op` with a sealed field.
+    /// Applies `op` with sealed names.
     pub(crate) fn step_sealed(
         &mut self,
         member_n: u8,
@@ -338,7 +344,8 @@ impl Kit {
         };
         self.now += 10;
         let helpers: Vec<CosignedBy> = Vec::new();
-        let admitted = Admitted::new(meta, at(self.now), actor, cosigners, op, sealed).counting(
+        let names = sealed.map(Names::of);
+        let admitted = Admitted::new(meta, at(self.now), actor, cosigners, op, names).counting(
             when,
             helpers,
             Seen::ByNobody,
