@@ -35,6 +35,7 @@ package-includes | python3 scripts/check_package_includes.py
 tools-list | python3 -m unittest discover -s libs/azci-tools -p check_tools_list_signed_test.py && python3 -m unittest discover -s libs/azci-tools/install -p release_rows_test.py && python3 libs/azci-tools/check_tools_list_signed.py --allow-missing-release-rows --key scripts/release_custody/release_public_key_suite3.hex
 lock-file | cargo metadata --locked --format-version 1 > /dev/null
 test-targets | python3 scripts/test_test_targets_gate.py && python3 scripts/ci/test_targets_gate.py
+tests-run | python3 scripts/test_tests_run_gate.py && python3 scripts/ci/tests_run_gate.py
 outcomes | python3 scripts/test_outcome_gate.py && python3 scripts/ci/outcome_gate.py --since target/own-ci/outcomes-green-at.txt
 stand-ins | python3 scripts/test_debug_key.py && python3 scripts/test_azchaos.py && python3 scripts/test_azlin_contract.py && python3 scripts/test_azmeet_call_proof.py && python3 scripts/test_meet_standin.py && python3 scripts/test_meet_standin_v2.py
 ci-scripts | python3 scripts/test_rustup_components.py && python3 scripts/supply-chain/vendor_test.py && bash scripts/remote_switch_test.sh && bash scripts/ydotool_start_test.sh
