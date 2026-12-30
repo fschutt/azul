@@ -116,7 +116,7 @@ impl Limit {
 pub fn place(fault: &Fault) -> String {
     match fault {
         Fault::Panicked(place) => place.clone(),
-        Fault::Declined | Fault::Full => fault.to_string(),
+        Fault::Declined | Fault::Full | Fault::NoThread => fault.to_string(),
     }
 }
 
