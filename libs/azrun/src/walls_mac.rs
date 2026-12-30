@@ -43,6 +43,11 @@ static ENGINE: &str = r#"
 (allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
 "#;
 
+/// How many parameters stand before the ones of the folders that are written.
+fn named_before_the_folders(walls: &Walls) -> usize {
+    walls.run.len() + walls.read.len()
+}
+
 /// The text of the profile, and the paths that its parameters stand for.
 fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
     let mut text = format!("{START}{ENGINE}");
@@ -62,7 +67,13 @@ fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
     allow(&walls.run, "process-exec* file-read* file-test-existence file-map-executable", "literal");
     allow(&walls.read, "file-read* file-test-existence", "subpath");
     // A database locks its file, for example, and Rust copies a file on a Mac as a clone.
+    let first = named_before_the_folders(walls);
     allow(&walls.write, "file-read* file-write* file-test-existence file-lock file-link file-clone", "subpath");
+    // The folder itself stays where it is. A rule for a folder is one for its name too, so an app could take its own folder away and put a link there, and
+    // the runner opens it again at the next start.
+    for number in first..first + walls.write.len() {
+        text.push_str(&format!("(deny file-write-unlink (literal (param \"P{number}\")))\n"));
+    }
     for port in &walls.bind {
         text.push_str(&format!("(allow network-bind network-inbound (local tcp \"localhost:{port}\"))\n"));
     }
@@ -73,13 +84,20 @@ fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
     (text, named)
 }
 
-/// The same walls with the real paths, which are the ones that the kernel compares.
+/// The same walls with the real paths, which are the ones that the kernel compares. A link in the place of a folder that the app writes is refused: the
+/// rule would be for the folder that the link leads to.
 #[cfg(target_os = "macos")]
 fn real(walls: &Walls) -> io::Result<Walls> {
-    let all = |list: &[PathBuf]| -> io::Result<Vec<PathBuf>> {
-        list.iter().map(|path| fs::canonicalize(path).map_err(|error| io::Error::new(error.kind(), format!("the walls of the app: {}: {error}", path.display())))).collect()
+    let named = |path: &Path, error: io::Error| io::Error::new(error.kind(), format!("the walls of the app: {}: {error}", path.display()));
+    let all = |list: &[PathBuf]| -> io::Result<Vec<PathBuf>> { list.iter().map(|path| fs::canonicalize(path).map_err(|error| named(path, error))).collect() };
+    let written = |path: &PathBuf| -> io::Result<PathBuf> {
+        let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { return Err(io::ErrorKind::InvalidInput.into()) };
+        let at = fs::canonicalize(above)?.join(name);
+        crate::mounts::of_app(&at)?;
+        Ok(at)
     };
-    Ok(Walls { run: all(&walls.run)?, read: all(&walls.read)?, write: all(&walls.write)?, bind: walls.bind.clone(), connect: walls.connect.clone() })
+    let write = walls.write.iter().map(|path| written(path).map_err(|error| named(path, error))).collect::<io::Result<_>>()?;
+    Ok(Walls { run: all(&walls.run)?, read: all(&walls.read)?, write, bind: walls.bind.clone(), connect: walls.connect.clone() })
 }
 
 /// The words after `sandbox-exec` that start `program` with `args` behind the walls.
@@ -201,6 +219,9 @@ pub static LOOK_WORD: &str = "walls-look";
 /// Says to it which process to look at.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) static LOOK_AT: &str = "AZRUN_WALLS_LOOK_AT";
+/// Says to it which empty folder to take away: behind the walls it is one that the program may write in, as an app its folder of uploads.
+#[cfg(target_os = "macos")]
+static TAKE: &str = "AZRUN_WALLS_TAKE";
 #[cfg(any(test, target_os = "macos"))]
 static SEEN: &str = "the command line is told";
 #[cfg(any(test, target_os = "macos"))]
@@ -247,15 +268,26 @@ impl Looker {
     }
 
     /// Has the program look at this process twice: once without the walls, where it has to see the line, and then behind them, where it must not. Without
-    /// the first look a program that sees nothing for another reason would count as kept out.
+    /// the first look a program that sees nothing for another reason would count as kept out. In the same way it takes an empty folder away, first a free
+    /// one and then its own behind the walls.
     fn prove(&self, folder: &Path, say: &dyn Fn(&dyn std::fmt::Display) -> String) -> Result<(), String> {
-        let looked = |run: Run| run.variable(LOOK_AT, std::process::id().to_string()).run().map_err(|why| say(&why));
-        let free = looked(try_run(&self.program, &self.args, folder))?;
+        let looked = |run: Run, take: &Path| run.variable(LOOK_AT, std::process::id().to_string()).variable(TAKE, take).run().map_err(|why| say(&why));
+        let (free_folder, kept_folder) = (folder.join("taken"), folder.join("stays"));
+        for made in [&free_folder, &kept_folder] {
+            fs::create_dir(made).map_err(|error| say(&error))?;
+        }
+        let free = looked(try_run(&self.program, &self.args, folder), &free_folder)?;
         if Look::heard(&free.out.text()) != Look::Seen {
             return Err(with_its_error("whether an app could read the command lines of the others cannot be tried: a program without walls does not read them either".to_string(), &free));
         }
-        let walls = Walls { run: vec![self.program.clone()], ..Walls::default() };
-        let kept = looked(try_run(Path::new(PROGRAM), words(&self.program, &self.args, &walls).map_err(|error| say(&error))?, folder))?;
+        if free_folder.exists() {
+            return Err(with_its_error("whether an app could take its own folder away cannot be tried: a program without walls does not do it either".to_string(), &free));
+        }
+        let walls = Walls { run: vec![self.program.clone()], write: vec![kept_folder.clone()], ..Walls::default() };
+        let kept = looked(try_run(Path::new(PROGRAM), words(&self.program, &self.args, &walls).map_err(|error| say(&error))?, folder), &kept_folder)?;
+        if !kept_folder.exists() {
+            return Err("the sandbox of this Mac does not hold: a program behind it takes its own folder away, and could put a link there".to_string());
+        }
         match Look::heard(&kept.out.text()) {
             Look::NotSeen => Ok(()),
             Look::Seen => Err("the sandbox of this Mac does not hold: a program behind it reads the command lines of others".to_string()),
@@ -272,6 +304,10 @@ impl Looker {
 #[cfg(target_os = "macos")]
 pub fn look(out: &mut dyn io::Write) -> Result<(), String> {
     let number = std::env::var(LOOK_AT).ok().and_then(|number| number.parse().ok()).ok_or("azrun: this command is for azrun itself")?;
+    if let Some(folder) = std::env::var_os(TAKE) {
+        // drop: who started this program looks whether the folder is still there
+        let _ = fs::remove_dir(folder);
+    }
     let line = if crate::sys_mac::words_of(number).is_some() { SEEN } else { NOT_SEEN };
     writeln!(out, "{line}").map_err(|error| error.to_string())
 }

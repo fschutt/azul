@@ -402,7 +402,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             let mut env = base_env(run_dir);
             let own = code_folder(run_dir);
-            make_private_dir(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
+            mounts::made_for_app(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
             env.push(("WASMER_CACHE_DIR".to_string(), own.display().to_string()));
             // a fresh tag for each process of the engine, in its own environment only: what the guest gets stands on the line and in the file
             let tag = new_tag()?;

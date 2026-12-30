@@ -64,6 +64,33 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(PRIVATE).create(path)
 }
 
+/// Opens a folder that an app may write in. Every step of the runner in such a folder begins here.
+///
+/// The folder can be replaced by the app where the walls of the system do not hold. Example: the app of `shop` takes its empty folder `mounts/shop/uploads`
+/// away and puts a link of that name there, to `mounts/bank/uploads`. A runner that follows the link gives `shop` the files of `bank` at the next start.
+/// So a link in the place of the folder is refused. The folders above it belong to the runner, and an administrator may move those by a link.
+///
+/// # Errors
+///
+/// [`Refused::Another`] for a link or a file.
+pub fn of_app(path: &Path) -> Result<theirs::Folder, Refused> {
+    theirs::Folder::open_itself(path)
+}
+
+/// Makes a folder that an app may write in, unless it is there ([`make_private_dir`]), and opens it ([`of_app`]).
+///
+/// # Errors
+///
+/// The error of the file system, or a sentence for a link in the place of the folder.
+pub fn made_for_app(path: &Path) -> io::Result<theirs::Folder> {
+    // a link that leads to a folder counts as a folder here, so the look at it comes after
+    make_private_dir(path)?;
+    of_app(path).map_err(|refused| {
+        let error = io::Error::from(refused);
+        io::Error::new(error.kind(), format!("{}, so the app does not get it", error))
+    })
+}
+
 /// The folder of a persistent mount of the live site: `home/mounts/SITE/NAME`, or `NAME@vN` for a mount whose scope is the version.
 #[must_use]
 pub fn live_folder(home: &Path, site: &str, name: &str, version: u64, per_version: bool) -> PathBuf {
@@ -117,8 +144,8 @@ pub fn copy_tree(from: &Path, to: &Path, max_bytes: u64, max_entries: usize) -> 
     let wrong = |at: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", at.display());
     let too_many = |what: String| format!("{} holds more than {what}: the copy for a preview stops here", from.display());
     make_private_dir(to).map_err(|error| wrong(to, &error))?;
-    let copy = theirs::Folder::open(to).map_err(|refused| wrong(to, &refused))?;
-    let mut walk = theirs::Folder::open(from).and_then(|live| live.walk(max_entries)).map_err(|refused| wrong(from, &refused))?;
+    let copy = of_app(to).map_err(|refused| wrong(to, &refused))?;
+    let mut walk = of_app(from).and_then(|live| live.walk(max_entries)).map_err(|refused| wrong(from, &refused))?;
     let mut bytes = 0u64;
     while let Some(step) = walk.step() {
         let entry = match step {
@@ -175,7 +202,7 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
                 } else if preview_run {
                     let _ = fs::remove_dir_all(&host);
                 }
-                make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
+                made_for_app(&host).map_err(|error| format!("{}: {error}", host.display()))?;
                 paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, everywhere: *everywhere, live: !preview_run, behind }) });
             }
         }
@@ -233,7 +260,7 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
 pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
     let mut removed = 0;
     for path in paths.iter().filter(|path| path.persist.is_some()) {
-        let Ok(folder) = theirs::Folder::open(&path.host) else { continue };
+        let Ok(folder) = of_app(&path.host) else { continue };
         for name in folder.names(MOST_FILES).map(|found| found.names).unwrap_or_default() {
             let Some(database) = name.to_str().and_then(|name| name.strip_suffix(".lock")) else { continue };
             if folder.look(&name).is_ok_and(|stat| stat.kind == Kind::Dir) && is_sqlite_file(&folder, database).is_some() && folder.remove_folder(&name).is_ok() {
@@ -250,7 +277,7 @@ pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
 pub fn databases(paths: &[MountPath]) -> BTreeMap<PathBuf, u64> {
     let mut found = BTreeMap::new();
     for path in paths.iter().filter(|path| path.persist.as_ref().is_some_and(|persist| persist.exclusive)) {
-        let Ok(folder) = theirs::Folder::open(&path.host) else { continue };
+        let Ok(folder) = of_app(&path.host) else { continue };
         for name in folder.names(MOST_FILES).map(|found| found.names).unwrap_or_default() {
             if let Some(length) = is_sqlite_file(&folder, &name) {
                 found.insert(path.host.join(&name), length);
@@ -275,7 +302,7 @@ fn is_sqlite_file(folder: &theirs::Folder, name: impl AsRef<OsStr>) -> Option<u6
 ///
 /// The error of the file system.
 pub fn has_files(folder: &Path, max_entries: usize) -> io::Result<bool> {
-    let mut walk = match theirs::Folder::open(folder) {
+    let mut walk = match of_app(folder) {
         Err(Refused::Missing) => return Ok(false),
         folder => folder?.walk(max_entries)?,
     };

@@ -19,9 +19,29 @@ fn a_name_of_a_folder_writes_no_rule() {
     assert!(!text.contains("\"*:") && !text.contains("mach-lookup"), "{text}");
     // A program without a port has no word about sockets.
     assert!(text.contains(SOCKETS) && !profile(&Walls { bind: Vec::new(), connect: Vec::new(), ..walls }).0.contains("socket-option"));
+    // The folder that is written stays in its place, and the rule comes after the one that opens it.
+    let (opens, stays) = ("file-clone (subpath (param \"P2\"))", "(deny file-write-unlink (literal (param \"P2\")))");
+    assert!(text.find(opens).unwrap() < text.find(stays).unwrap(), "{text}");
+    assert_eq!(text.matches("(deny file-write-unlink ").count(), 1, "{text}");
     // The last rule that fits counts.
     assert!(text.ends_with("(deny process-fork)\n(deny file-write-setugid)\n"), "{text}");
     assert_eq!(text.matches("process-exec").count(), 1, "{text}");
+}
+
+/// What the app of one site could do to get the files of another one at its next start.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_in_the_place_of_a_folder_of_the_app_ends_the_start() {
+    let scratch = crate::testkit::Scratch::new("walls-link");
+    let (own, other) = (scratch.path().join("own"), scratch.path().join("other"));
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &own).unwrap();
+    let walls = Walls { run: vec!["/usr/bin/true".into()], write: vec![own.clone()], ..Walls::default() };
+    let why = command(Path::new("/usr/bin/true"), &[], &walls).unwrap_err().to_string();
+    assert!(why.contains("own: it is a link"), "{why}");
+    fs::remove_file(&own).unwrap();
+    fs::create_dir(&own).unwrap();
+    command(Path::new("/usr/bin/true"), &[], &walls).unwrap();
 }
 
 #[test]

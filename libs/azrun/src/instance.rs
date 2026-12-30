@@ -328,8 +328,9 @@ impl Instance {
             doors.push(door);
         }
         let run_dir = mounts::run_dir(&ctx.home, &plan.site, plan.version);
+        let own = mounts::made_for_app(&mounts::own(&run_dir)).map_err(|error| format!("{}: {error}", mounts::own(&run_dir).display()))?;
         for name in ["tmp", "sessions"] {
-            mounts::make_private_dir(&mounts::own(&run_dir).join(name)).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+            own.folder_made(name, mounts::PRIVATE).map_err(|error| format!("{}: {error}", mounts::own(&run_dir).join(name).display()))?;
         }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
         engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
