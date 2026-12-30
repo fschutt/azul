@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use azlin_regbase::{bundle_lens, StrongColumns, SuiteId};
 use azlin_seams::DeviceId;
 
-use super::{phrase_of, word, BITS, WORDS};
+use super::{phrase_of, phrase_of_answer, word, BITS, WORDS};
 use crate::join_code::JoinCode;
 
 fn code() -> JoinCode {
@@ -26,6 +26,18 @@ fn a_known_code_has_these_words() {
         phrase_of(&code()).to_string(),
         "jabo fiso raha reka miso diho"
     );
+}
+
+/// Calculated by the same Python program. The words of an answer and of a code are never the same, also when their bytes are.
+#[test]
+fn a_known_answer_has_these_words() {
+    let answer: Vec<u8> = (0..100).collect();
+    assert_eq!(
+        phrase_of_answer(&answer).to_string(),
+        "tero peno nena hovo lolo kapo"
+    );
+    let laptop = code();
+    assert_ne!(phrase_of_answer(&laptop.to_bytes()), phrase_of(&laptop));
 }
 
 #[test]

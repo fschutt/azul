@@ -48,6 +48,9 @@ pub enum StillOnTheWay {
 pub enum SignedOut {
     /// This computer is out of the account and has no key of it any more. It says who ordered that: somebody else can have been faster.
     Done(Out),
+    /// This computer was let in and still had to wait. Its keys are deleted. It stands in the list of the devices until another one takes it out
+    /// there, because it could not sign that itself.
+    StillWaited,
     /// Nothing was changed. So many uploads have not reached the storage.
     StillSends { uploads: usize },
 }
@@ -75,9 +78,13 @@ pub fn sign_out(
             folder.finishes_leaving()?;
             return Err(Fault::NoAccount);
         }
+        Here::LetIn(address) => {
+            folder.forgets_let_in(&address)?;
+            return Ok(SignedOut::StillWaited);
+        }
         Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
     };
-    let device = ThisDevice::start(folder, &account, starts)?;
+    let device = ThisDevice::start(folder, &account.address, starts)?;
     let came = goes(&device, &account, on_the_way);
     device.stop();
     if let Ok(SignedOut::Done(_)) = &came {

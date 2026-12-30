@@ -31,7 +31,7 @@ fn account(azlin: bool) -> Account {
         auth: AuthKind::Password,
         protocol: Protocol::Imap,
         folder: None,
-        azlin: azlin.then(|| AzlinLink { token_url: String::new(), drive_id: String::from("d_1") }),
+        azlin: azlin.then(|| AzlinLink { at: crate::account::DriveAt::Bucket, token_url: String::new(), drive_id: String::from("d_1") }),
     }
 }
 

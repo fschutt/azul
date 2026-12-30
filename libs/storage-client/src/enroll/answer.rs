@@ -7,7 +7,11 @@
 //! only the device that has made them can use it. Whoever has read what comes back can do nothing with it for the same reason.
 
 use azlin_cbor::{decode, encode, Limits, Value};
-use azlin_enroll::squares::{cut, read_text, NoRow, What};
+use azlin_enroll::{
+    phrase_of_answer,
+    squares::{cut, read_text, NoRow, What},
+    Phrase,
+};
 use azlin_regbase::{
     written::{case, case_of, fields, group, parts},
     NotRead, Place, SealPublic, SignatureSet, StrongColumns, Written,
@@ -118,6 +122,12 @@ impl Answer {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The six words that Bob reads aloud and that Anna's screen shows as well.
+    #[must_use]
+    pub fn words(&self) -> Phrase {
+        phrase_of_answer(&self.bytes)
     }
 
     /// # Errors

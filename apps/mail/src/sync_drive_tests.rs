@@ -99,6 +99,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         auth: AuthKind::Password,
         folder: None,
         azlin: Some(AzlinLink {
+            at: crate::account::DriveAt::Bucket,
             token_url: String::from(TOKEN_SERVER),
             drive_id: String::from(DRIVE),
         }),
@@ -126,6 +127,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             KeyringNamespace::azlin_shared(),
             &locks.0,
         ),
+        mailboxes: crate::space_mail::Mailboxes::default(),
         background: keyring,
         contacts: None,
         store_first: false,
