@@ -1326,7 +1326,15 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
         if parsed.value("out").is_some() {
             return;
         }
-        for network in parsed.value("proxy").map(|name| machines::networks_of(home, name)).unwrap_or_default() {
+        let networks = match parsed.value("proxy").map(|name| machines::networks_of(home, name)) {
+            Some(Ok(networks)) => networks,
+            Some(Err(failure)) => {
+                let _ = writeln!(err, "azproxy: the notes of {host} stay: {}", failure.message);
+                return;
+            }
+            None => Vec::new(),
+        };
+        for network in networks {
             if let Err(failure) = crate::netsite::forget_last(home, &network, host) {
                 let _ = writeln!(err, "azproxy: the note of {host} for the network {network} stays: {}", failure.message);
             }
@@ -1864,7 +1872,7 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         How::Forget => home.record(name)?,
         How::TakeAway => farewell::find(&home, name)?,
     };
-    let networks = still_in(&home, name);
+    let networks = still_in(&home, name)?;
     let json = parsed.has("json");
     let found = match how {
         How::Forget => None,
@@ -1982,10 +1990,10 @@ static NO_DNS: &str = "network-dns";
 
 /// The networks that `name` is in: by the files here, by the list that was signed last, and by the note of a removal that did not end. A list
 /// that could not be signed after the server was taken out still names it, and the servers that stay go by that list. A list that is damaged
-/// counts as one that names it: the next one that is signed takes its place.
+/// counts as one that names it: the next one that is signed takes its place. A network whose file is damaged is a failure.
 #[cfg(feature = "install")]
-fn still_in(home: &Home, name: &str) -> Vec<String> {
-    let mut networks = machines::networks_of(home, name);
+fn still_in(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
+    let mut networks = machines::networks_of(home, name)?;
     let known = home.network_names();
     let left = std::fs::read_to_string(leaving_file(home, name)).unwrap_or_default();
     networks.extend(left.lines().filter(|network| known.iter().any(|one| one == network)).map(str::to_string));
@@ -2001,7 +2009,7 @@ fn still_in(home: &Home, name: &str) -> Vec<String> {
     }
     networks.sort();
     networks.dedup();
-    networks
+    Ok(networks)
 }
 
 #[cfg(feature = "install")]
@@ -2265,7 +2273,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let installed = crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, &mut report, err)?;
     let text = String::from_utf8_lossy(&report).into_owned();
     // Only now is it known what the server is called, and so whether it is in a network already.
-    let mesh_request = mesh_request.or_default(&home, &installed.name);
+    let mesh_request = mesh_request.or_default(&home, &installed.name)?;
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     // Before the server is put into the network here: another computer may have put more servers in, or this very one.
@@ -2277,7 +2285,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let Some((network, caught)) = joins else {
         // It may have another key, address, port or place than before.
         let mut status = exit::OK;
-        for name in machines::networks_of(&home, &installed.name) {
+        for name in machines::networks_of(&home, &installed.name)? {
             let done = crate::proxylist::renew(&ssh, &home, &name, &installed.name, env.resolve.unwrap_or(crate::mesh::system_resolve), env.now, &mut azul_crypto::rng::OsRng, out, err);
             match &done {
                 Renewed::Same => {}
@@ -2521,7 +2529,7 @@ fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, n
     for proxy in listing.proxies.iter_mut().filter(|proxy| proxy.proxy != new) {
         let name = &proxy.proxy;
         // a network whose note says that the site is there, or cannot be read
-        let other = |host: &str| machines::networks_of(home, name).into_iter().filter(|other| other != network).find(|other| crate::netsite::last(home, other, host).map_or(true, |last| last.is_some_and(|text| !text.gone)));
+        let other = |host: &str| machines::networks_shown(home, name).into_iter().filter(|other| other != network).find(|other| crate::netsite::last(home, other, host).map_or(true, |last| last.is_some_and(|text| !text.gone)));
         let Ok(sites) = proxy.sites.as_mut() else { continue };
         sites.retain(|site| {
             let host = &site.host;

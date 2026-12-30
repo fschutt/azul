@@ -1450,7 +1450,7 @@ mod remote_list {
     pub fn scope_words(home: &Home, scope: &Scope, listing: &super::Listing) -> (String, Option<String>) {
         let mut common: Option<Vec<String>> = None;
         for proxy in &listing.proxies {
-            let networks = crate::machines::networks_of(home, &proxy.proxy);
+            let networks = crate::machines::networks_shown(home, &proxy.proxy);
             common = Some(match common {
                 None => networks,
                 Some(before) => before.into_iter().filter(|name| networks.contains(name)).collect(),

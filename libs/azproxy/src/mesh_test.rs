@@ -377,7 +377,7 @@ fn the_last_line_of_an_install_is_left_out_only_when_it_is_the_next_command() {
 #[test]
 fn a_server_joins_default_when_nobody_names_a_network_and_a_member_stays_where_it_is() {
     let (_dir, home) = home_with(&["web", "shop1"]);
-    let of = |proxy: &str, words: &[&str]| Request::read(&parsed(words), &home).unwrap().or_default(&home, proxy).network;
+    let of = |proxy: &str, words: &[&str]| Request::read(&parsed(words), &home).unwrap().or_default(&home, proxy).unwrap().network;
     assert_eq!(of("web", &["root@example.org"]).as_deref(), Some("default"));
     assert_eq!(of("web", &["root@example.org", "--network", "shop"]).as_deref(), Some("shop"));
     let mut shop = Network::new("shop").unwrap();
@@ -387,10 +387,55 @@ fn a_server_joins_default_when_nobody_names_a_network_and_a_member_stays_where_i
     assert_eq!(of("web", &["root@example.org"]).as_deref(), Some("default"), "the only network there is does not get a server that nobody put into it");
 }
 
+/// `web3` is in `shop`. A second install without `--network` must not give it the websites of `default`.
+#[test]
+fn a_network_that_cannot_be_read_stops_an_install_without_a_network_before_the_server_is_touched() {
+    let (_dir, home) = home_with(&["web1", "web3"]);
+    for (name, member) in [("default", "web1"), ("shop", "web3")] {
+        let mut network = Network::new(name).unwrap();
+        network.add(member).unwrap();
+        home.save_network(&network).unwrap();
+    }
+    let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
+    std::fs::write(home.networks_dir().join("shop"), "azproxy-network 1\nepoch 0\nmem").unwrap();
+    for words in [vec!["root@web3"], vec!["root@web3", "--name", "web3"]] {
+        let refused = Request::read(&parsed(&words), &home).unwrap_err();
+        assert_eq!(refused.exit, 78, "{refused:?}");
+        assert!(refused.message.contains(&home.networks_dir().join("shop").display().to_string()) && refused.message.contains("--network NAME"), "{}", refused.message);
+    }
+    // The file broke while the program was installed.
+    assert_eq!(request.or_default(&home, "web3").unwrap_err().exit, 78);
+    assert_eq!(home.network("default").unwrap().members, ["web1"]);
+    // Whoever names the network knows where the server belongs.
+    assert_eq!(Request::read(&parsed(&["root@web3", "--network", "default"]), &home).unwrap().network.as_deref(), Some("default"));
+}
+
+/// Another computer of the owner put `web3` into `shop`: only the signed list says so here.
+#[cfg(feature = "install")]
+#[test]
+fn a_server_that_only_the_signed_list_of_a_network_names_does_not_join_default() {
+    use crate::proxylist::{sign, Member, ProxyList};
+    let (_dir, home) = home_with(&["web2", "web3"]);
+    let mut shop = Network::new("shop").unwrap();
+    shop.add("web2").unwrap();
+    home.save_network(&shop).unwrap();
+    let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
+    let list = ProxyList { network: "shop".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
+    let mut rng = azul_crypto::rng::OsRng;
+    let signed = sign(&list, &crate::records::generate_control_key(&mut rng).unwrap().1, 1_800_000_000, &mut rng).unwrap();
+    std::fs::create_dir_all(home.dir().join("lists")).unwrap();
+    let path = home.dir().join("lists/shop.txt");
+    std::fs::write(&path, signed).unwrap();
+    let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
+    assert_eq!(request.clone().or_default(&home, "web3").unwrap().network, None);
+    std::fs::write(&path, "no list").unwrap();
+    assert_eq!(request.or_default(&home, "web3").unwrap_err().code, "list-damaged");
+}
+
 #[test]
 fn an_install_without_a_network_ends_in_default_and_the_next_command_needs_no_flag() {
     let (_dir, home) = home_with(&["web"]);
-    let request = Request::read(&parsed(&["root@example.org"]), &home).unwrap().or_default(&home, "web");
+    let request = Request::read(&parsed(&["root@example.org"]), &home).unwrap().or_default(&home, "web").unwrap();
     let (result, out) = after(&home, &request, "web");
     result.unwrap();
     assert_eq!(out, "network default: made now, web is its first server\nNext: azproxy deploy FOLDER --site HOST\n");

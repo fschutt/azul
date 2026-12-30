@@ -220,6 +220,26 @@ pub(crate) fn without_login(home: &Home, network: &Network) -> Result<Vec<String
     Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
 }
 
+/// The failure of the network `name` that cannot be read, with its file: `the network shop cannot be read (/home/me/.config/azproxy/networks/shop: ...)`.
+pub(crate) fn unreadable(home: &Home, name: &str, failure: Failure) -> Failure {
+    Failure { message: format!("the network {name} cannot be read ({}: {})", home.networks_dir().join(name).display(), failure.message), ..failure }
+}
+
+/// Every server of the network `name`: the ones of this computer, and those that only its signed list names.
+///
+/// # Errors
+///
+/// The failure of a network that cannot be read, (78) for a list that is damaged: it may have named somebody.
+pub(crate) fn all_servers(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
+    let network = home.network(name)?;
+    #[cfg(feature = "install")]
+    if let crate::proxylist::Kept::Damaged(why) = crate::proxylist::saved(home, name)? {
+        return Err(Failure::config("list-damaged", why));
+    }
+    let others = without_login(home, &network)?;
+    Ok(network.members.into_iter().chain(others).collect())
+}
+
 /// The servers of all networks here that this computer cannot ask what they hold: another computer of the owner put them in.
 ///
 /// # Errors
