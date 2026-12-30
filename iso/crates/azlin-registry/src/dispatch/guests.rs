@@ -26,7 +26,7 @@ use azlin_spaces::{Grantee, GuestSays, Standing, TakenOut};
 use azlin_teamlog::{Role, TeamState};
 use azlin_wire::verbs::WhoIs;
 
-use super::team_log::{team_now, NoTeam, TeamStates};
+use super::team_log::{team_as_it_stands, team_now, NoTeam, TeamStates};
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Code, Refusal};
 use crate::check::{rows, takes, NoRow};
@@ -432,6 +432,9 @@ impl TeamToSign {
 /// to which the rows were written. Example: the leader took an entry at 12:00:03, and the clock of this server says 12:00:02. With that time in the head
 /// each device would report an entry that is later than the head, which is what a server does that gives an order a wrong time.
 ///
+/// While the servers cannot agree how late it is, no wait ends. The head then says the last second for which the team is right, and not what the clock
+/// says: see [`team_as_it_stands`].
+///
 /// # Errors
 ///
 /// [`NoTeam`].
@@ -446,8 +449,7 @@ pub fn team_to_sign(
     let mark = rows
         .log_mark(account, &LogOf::Team)?
         .ok_or(NoTeam::NotBegun)?;
-    let at = now.max(mark.settled);
-    let team = team_now(rows, teams, account, at)?;
+    let (team, at) = team_as_it_stands(rows, teams, account, now.max(mark.settled))?;
     Ok(TeamToSign { team, at })
 }
 
