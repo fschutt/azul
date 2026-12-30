@@ -4,7 +4,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    fixtures::{in_network, keyset, link, link_of, Keyset, HOST},
+    fixtures::{in_network, keyset, link, link_of, server_at, Keyset, HOST},
     netsite::NetworkSite,
     peers::takes::tests::deploy,
     plan::Mode,
@@ -122,6 +122,22 @@ fn a_server_that_the_list_does_not_name_may_have_nothing_at_all() {
     assert!(Peer::of(&bed.here, &list, &link(9), NOW).is_none());
     let list = in_network("main", 2, &bed.owner, &[("here", &bed.here)]);
     assert!(Peer::of(&bed.here, &list, &link_of(&bed.other), NOW).is_none());
+}
+
+/// This server went into another network, and its program of before still runs for a second. RED when that program goes on giving the sites to the servers of the
+/// network that it left.
+#[test]
+fn a_program_whose_network_is_over_gives_nothing_to_the_servers_of_that_network() {
+    let dir = TempDir::new("azproxy-mayhave");
+    let base = rooms::Base::new(dir.path().join("here"));
+    drop(base.begin(&mut OsRng).unwrap());
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let other = Store::new(dir.path().join("other"));
+    let list = in_network("main", 1, &owner, &[("here", &server_at(base.root())), ("other", &other)]);
+    let here = server_at(base.root());
+    assert!(Peer::of(&here, &list, &link_of(&other), NOW).is_some());
+    drop(base.enter(rooms::Whose::Network([0x77; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap());
+    assert!(Peer::of(&here, &list, &link_of(&other), NOW).is_none());
 }
 
 #[test]

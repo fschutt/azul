@@ -20,7 +20,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     clock::Clock,
-    fixtures::{container, in_network, keyset, link_of, signed_list, Keyset, HOST, SITE},
+    fixtures::{container, in_network, keyset, link_of, server_at, signed_list, Keyset, HOST, SITE},
     mayhave::Peer,
     peers::{joined::Joined, shares},
     plan::{Mode, Plan, Rollout},
@@ -885,6 +885,56 @@ fn a_file_that_was_refused_is_not_fetched_from_the_next_server_either() {
     assert_eq!((of_a.most.lock().unwrap().len(), of_c.most.lock().unwrap().len()), (1, 0));
     assert!(look(&b, &[&of_a, &of_c], NOW + 60).is_empty());
     assert_eq!((of_a.most.lock().unwrap().len(), of_c.most.lock().unwrap().len()), (1, 0));
+}
+
+/// `a` is in the hands of a stranger: it names a version 5 that nobody made, and gives the true file of version 2 for it. `c` says the truth. RED when `b` has a note
+/// about that file afterwards that keeps version 2 away.
+#[test]
+fn a_true_file_that_came_under_a_wrong_number_is_taken_under_its_own() {
+    let dir = TempDir::new("azproxy-takes");
+    let ([_, b, c], owner) = servers(&dir, ["a", "b", "c"]);
+    let keys = keyset();
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &c, &keys, 2, b"<h1>two</h1>");
+    on_main(&[&b, &c], &keys, &owner, Mode::Auto);
+    let of_c = Other::of(&c, &b);
+    let answers = |words: &str| match words {
+        "live" => Ok(format!("{HOST} 5\n").into_bytes()),
+        words if words == format!("file {HOST} 5") => truth(&of_c, &format!("file {HOST} 2")),
+        _ => cut(),
+    };
+    let files = |id: &Digest, to: &Path, most: u64| true_file(&of_c, id, to, most);
+    let bent = Bent::new(&answers, &files);
+    let lines = look(&b, &[&bent, &of_c], NOW);
+    assert!(lines.iter().any(|line| line.contains("version 5 of a refused: it is version 2")) && lines.iter().any(|line| line.contains("version 2 taken from c")), "{lines:?}");
+    assert_eq!(live(&b), Some(2));
+}
+
+/// `b` went into another network, and its program of before still runs for a second. RED when that program goes on asking for the sites of the network that it left.
+#[test]
+fn a_program_whose_network_is_over_takes_nothing() {
+    let dir = TempDir::new("azproxy-takes");
+    let base = rooms::Base::new(dir.path().join("b"));
+    drop(base.begin(&mut OsRng).unwrap());
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let a = Store::new(dir.path().join("a"));
+    let list = in_network("main", 1, &owner, &[("a", &a), ("b", &server_at(base.root()))]);
+    let b = server_at(base.root());
+    let keys = keyset();
+    deploy(&dir, &a, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    on_main(&[&a, &b], &keys, &owner, Mode::Auto);
+    let (of_a, own) = (Other::of(&a, &b), crate::control::proxy_fingerprint(&b).unwrap());
+    let limits = Limits::default();
+    let look = || Takes { store: &b, limits: &limits, list: &list, own: &own, partners: &[&of_a], each: LOOK_TIME }.look(NOW, &mut |_| ());
+    deploy(&dir, &a, &keys, 2, b"<h1>two</h1>");
+    let lines = look();
+    assert!(lines.iter().any(|line| line.contains("version 2 taken from a")), "{lines:?}");
+    deploy(&dir, &a, &keys, 3, b"<h1>three</h1>");
+    drop(base.enter(rooms::Whose::Network([0x77; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap());
+    of_a.asked();
+    assert_eq!(look(), Vec::<String>::new());
+    assert_eq!((files_of(&of_a.asked()), live(&b)), (0, Some(2)));
 }
 
 /// The disk of `b` is nearly full. Its sites need the rest: no byte of the file comes, and `b` says why.

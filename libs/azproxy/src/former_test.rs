@@ -41,7 +41,7 @@ fn a_moved_server_names_its_copies_and_what_they_hold_until_they_are_over() {
 #[test]
 fn a_part_that_cannot_be_read_is_not_taken_for_a_server_without_copies() {
     let said = |before: Value| read(&json!({ "before": before }));
-    assert_eq!(read(&json!({})), Ok(Vec::new()), "a server of an earlier version has one folder and no copies");
+    assert!(read(&json!({})).is_err(), "a server that does not say it may have some");
     assert_eq!(said(json!([])), Ok(Vec::new()));
     assert_eq!(said(json!("the folder is damaged")), Err("the folder is damaged".to_string()));
     for bad in [json!({}), json!(null), json!([{ "host": HOST }]), json!([{ "host": "../x", "from": "x", "answers": true, "shut": null, "waits": null, "files": true, "keys": [], "runs": true, "asks": true, "mail": false, "over": false }])] {

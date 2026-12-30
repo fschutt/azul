@@ -163,8 +163,9 @@ fn a_site_comes_and_goes_by_the_words_of_the_network_that_the_server_is_in() {
     leaves(&other, &owner);
     let alone = server_at(&root);
     assert!(settle_all(&alone, &Limits::default(), NOW).is_empty() && alone.site_names().is_empty(), "nor does it come back when the server is in no network");
-    // what was in the first network lies there as it was
-    assert_eq!((main.site_names(), held(&main, HOST).unwrap().map(|text| (text.gone, text.issued))), (vec![HOST.to_string()], Some((false, NOW + 50))));
+    // The word that the site is gone ended the copy from the first network too. Its folder is kept, and what the owner said in that network lies there as it was.
+    assert_eq!((main.site_names(), held(&main, HOST).unwrap().map(|text| (text.gone, text.issued))), (Vec::new(), Some((false, NOW + 50))));
+    assert_eq!(fs::read_dir(main.room_root().join("sites/.removed")).unwrap().count(), 1);
 }
 
 /// The network `other` had a site of this name long ago, and the owner took it away there. Then he put it on `main`, and now a server of `main` moves to `other`: its new
@@ -178,7 +179,8 @@ fn a_word_from_before_takes_no_site_away_that_the_owner_put_here_later() {
     let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
     let main = server_at(&root);
     apply(&main, &signed("main", NOW, false), NOW).unwrap();
-    moves_to(&main, "other", 1, &owner);
+    // The word is signed under list 1 of `other`, and the server comes in with list 5.
+    moves_to(&main, "other", 5, &owner);
     let other = server_at(&root);
     apply(&other, &signed("other", NOW - 500, true), NOW).unwrap();
     assert!(settle_all(&other, &Limits::default(), NOW).is_empty() && other.site_names().is_empty());

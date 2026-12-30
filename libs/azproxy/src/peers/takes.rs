@@ -30,7 +30,7 @@ use crate::{
     mayhave,
     netsite, released,
     serverlist::ServerList,
-    store::{keeps, live_of, valid_site_name, Store, SHARED},
+    store::{keeps, live_of, rooms, valid_site_name, Store, SHARED},
 };
 
 /// The most bytes of the list of what is live on another server.
@@ -149,7 +149,7 @@ fn was_refused(site: &Store, server: &str, version: u64, now: u64) -> bool {
 /// Why a file did not come.
 enum NotBrought {
     Why(String),
-    /// This very file came from another server a short time ago, and it was refused.
+    /// This very file came for this version from another server a short time ago, and it was refused.
     RefusedBefore,
 }
 
@@ -206,9 +206,10 @@ fn spent_by(spent: &[(&str, Duration)], id: &str) -> Duration {
 }
 
 impl Takes<'_> {
-    /// Whether `host` is a site of the network. One that this server has from another network stays as it is, whatever a server says about a site of that name.
+    /// Whether `host` is a site of the network, and this server is still in that network. A site that it has from another one stays as it is, whatever a server says
+    /// about a site of that name.
     fn is_shared(&self, host: &str) -> bool {
-        mayhave::is_shared(self.store, self.list, host)
+        matches!(rooms::counts(self.store), Ok(true)) && mayhave::is_shared(self.store, self.list, host)
     }
 
     fn over(&self, peer: &dyn Partner, rest: &str) -> String {
@@ -427,7 +428,7 @@ impl Takes<'_> {
     /// Asks a server for the file of one version and takes it. The line for the log says what came of it; there is none for a file that was refused before.
     fn version(&self, peer: &dyn Partner, site: &Store, host: &str, version: u64, publisher: [u8; 32], now: u64) -> (Came, Option<String>) {
         let known = refused(site, now);
-        let (id, file) = match self.bring(peer, &format!("file {host} {version}"), site, self.limits.sdt.container_bytes, &|id| known.iter().any(|file| file.id == *id)) {
+        let (id, file) = match self.bring(peer, &format!("file {host} {version}"), site, self.limits.sdt.container_bytes, &|id| known.iter().any(|file| file.id == *id && file.version == version)) {
             Ok(file) => file,
             Err(NotBrought::RefusedBefore) => return (Came::Nothing, None),
             Err(NotBrought::Why(why)) => return (Came::Nothing, Some(format!("{host}: version {version} of {} did not come: {why}", peer.name()))),

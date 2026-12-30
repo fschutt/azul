@@ -391,7 +391,7 @@ mod instance {
     }
 }
 
-/// The owner moved the server while its program still ran in the folder from before. The order waits at the link for the next start.
+/// The server got another folder while its program still ran in the one from before. The order waits at the link for the next start.
 #[test]
 fn an_order_is_not_used_up_in_a_folder_that_the_server_went_out_of() {
     let dir = TempDir::new("azproxy-pull");
@@ -405,7 +405,7 @@ fn an_order_is_not_used_up_in_a_folder_that_the_server_went_out_of() {
     let proxy = crate::serverlist::here(&store).unwrap();
     let mut setup = Setup { dir, store, sim: LinkSim::new(), secret, public, proxy, limits: Limits::default(), published: RefCell::new(None) };
     setup.publish(vec![removal("a.example.org")]);
-    base.enter(rooms::Whose::Network([1; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap();
+    base.enter(rooms::no_network(&mut OsRng).unwrap(), rooms::PATIENCE, &|_| Ok(())).unwrap();
     assert_eq!(setup.look().pull.state, PullState::Down);
     setup.store = rooms::again(&setup.store).unwrap();
     assert_eq!(setup.look().pull.state, PullState::Ok);

@@ -580,6 +580,20 @@ mod on_the_computer_of_the_owner {
         assert_eq!(servers.held("one"), listed(1, &["one", "two"]));
     }
 
+    /// Somebody wrote on `one` a list of his own over the list of the owner. RED when the owner hears nothing of it.
+    #[test]
+    fn a_list_on_a_server_that_another_key_signed_is_named() {
+        let (servers, home) = Servers::new(&["one", "two"]);
+        servers.found(&home, "main", &["one", "two"]);
+        let list = mine(servers.store("one")).unwrap().unwrap();
+        let stranger = generate_control_key(&mut OsRng).unwrap().1;
+        fs::write(file(servers.store("one"), "main"), crate::fixtures::signed_list(&list, &stranger)).unwrap();
+        let mut err = Vec::new();
+        let _done = renew(&servers, &home, "main", "two", numbers, NOW, &mut OsRng, &mut Vec::new(), &mut err);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("the server list of main on one was changed, or it is signed by another key than yours") && !err.contains("main on two"), "{err}");
+    }
+
     /// Two computers founded a network with one name, each with a server of its own. Fails when the list of the one replaces the list of the other: the servers of
     /// that one would be out without a word.
     #[test]

@@ -122,7 +122,7 @@ fn a_server_without_a_website_gets_no_folder() {
 fn the_websites_of_a_network_from_before_are_kept_in_a_folder_with_its_name() {
     let dir = TempDir::new("azproxy-keep-before");
     let (root, runner) = (dir.path().join("azproxy"), dir.path().join("azrun"));
-    let old = crate::fixtures::server_at(&root);
+    let old = crate::store::rooms::Base::new(&root).begin(&mut azul_crypto::rng::OsRng).unwrap().store().clone();
     let from = old.room_name().unwrap();
     crate::takeaway::tests::write(old.room_root(), &format!("secrets/{HOST}/APP_KEY"), "old key");
     crate::takeaway::tests::write(&crate::runner_says::home_in(&runner, &old), &format!("mounts/{HOST}/uploads/a.jpg"), "old picture");

@@ -24,7 +24,7 @@ use crate::{
     records::ForServer,
     released,
     serverlist::{LinkId, ServerList},
-    store::{Store, SIGNED_FILE},
+    store::{rooms, Store, SIGNED_FILE},
     visitor::{access, access::Access, share as visitors},
 };
 
@@ -132,9 +132,13 @@ fn settings(site: &Store, server: &ForServer, now: u64) -> Settings {
 }
 
 impl<'a> Peer<'a> {
-    /// The server that proved the key `link` on its link, when `list`, the one that this server holds now, names it.
+    /// The server that proved the key `link` on its link, when `list`, the one that this server holds now, names it. Nobody once this server went into another
+    /// network: the program of before gives nothing more in the second until it ends.
     #[must_use]
     pub fn of(proxy: &'a Store, list: &'a ServerList, link: &LinkId, now: u64) -> Option<Peer<'a>> {
+        if !matches!(rooms::counts(proxy), Ok(true)) {
+            return None;
+        }
         let id = list.members.iter().find(|member| member.link == *link)?.id.clone();
         Some(Peer { proxy, list, id, now })
     }

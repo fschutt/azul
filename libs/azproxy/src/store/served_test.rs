@@ -48,8 +48,15 @@ pub(crate) fn bed() -> Bed {
 }
 
 impl Bed {
+    /// The server is the only one of the network, which is called `main` whatever its id is.
     pub(crate) fn goes_to(&self, network: Origin) -> Store {
-        self.base.enter(Whose::Network(network), crate::store::rooms::PATIENCE, &|_| Ok(())).unwrap().store().clone()
+        let puts_the_list = |new: &Store| {
+            let list = crate::serverlist::ServerList { origin: network, members: vec![crate::fixtures::member_of("a", new, "203.0.113.1")], ..crate::fixtures::no_servers("main") };
+            perm::make_private_dir(&crate::serverlist::dir(new)).unwrap();
+            fs::write(crate::serverlist::file(new, "main"), crate::fixtures::signed_list(&list, &self.owner)).unwrap();
+            Ok::<(), Failure>(())
+        };
+        self.base.enter(Whose::Network(network), crate::store::rooms::PATIENCE, &puts_the_list).unwrap().store().clone()
     }
 
     fn goes_to_no_network(&self) {

@@ -732,7 +732,13 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
                 held.push((server, theirs));
                 continue;
             }
-            Ok(Holding::NoList | Holding::OfAnotherKey) => {
+            Ok(Holding::NoList) => {
+                bare.push(server);
+                continue;
+            }
+            Ok(Holding::OfAnotherKey) => {
+                // drop: a reader that went away ends no command that is under way
+                let _ = writeln!(err, "azproxy: the server list of {name} on {server} was changed, or it is signed by another key than yours. It does not count");
                 bare.push(server);
                 continue;
             }

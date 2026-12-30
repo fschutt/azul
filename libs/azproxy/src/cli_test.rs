@@ -2097,9 +2097,9 @@ fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
-    let _server = crate::fixtures::visited(&root);
     let keys = Home::new(env.home.clone().unwrap()).control_keys(false).unwrap();
     crate::fixtures::in_network("main", 1, &keys.keys, &[("a", &crate::fixtures::server_at(&root))]);
+    let _server = crate::fixtures::visited(&root);
     let store = crate::fixtures::server_at(&root);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
     let pause = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: "pages.test".to_string(), paused: true, issued: env.now };

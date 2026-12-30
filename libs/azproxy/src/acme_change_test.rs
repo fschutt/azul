@@ -11,7 +11,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::ca::{ca, Ca, SharedCa};
 
-const DIRECTORY: &str = "https://ca.test/dir";
+const DIRECTORY: &str = "https://ca.test/directory";
 const SCOPE: &str = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
 
 /// The computer of the owner with an account of the network, an authority that may be away, and servers that may be off.
