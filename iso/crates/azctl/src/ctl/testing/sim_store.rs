@@ -7,7 +7,7 @@
 //!
 //! What runs is the production logic where it exists: the placement ([`Placer`]: effective
 //! placement, candidates, substitutes), the liveness overlay's rules, the signed map chain and
-//! what a node accepts ([`sign::accept`]), the receipts ([`Receipt`]) and the 4+2 code
+//! what a node accepts ([`sign::accept`]), whom a read asks ([`ReadPlan`]), the receipts ([`Receipt`]) and the 4+2 code
 //! ([`ec`]). Around it the simulation models the servers, the disks, the network, the ingest
 //! path (mode b), the metadata group, repair and the watcher. The commit's receipt check is the
 //! metadata group's own (STOREP3's `AckCheck`); repair is a model until the PG engine exists, then
@@ -22,9 +22,11 @@
 //! generator and iterates in order, so a failing seed replays exactly: the run's trace hash is
 //! the same every time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use azinit::s3d::ec::{self, Layout};
+use azinit::s3d::ingest::plan::{Heard, Patience, Question, ReadPlan, Step};
+use azinit::s3d::ingest::Placed;
 use azlin_proto::ingest::AckCheck;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{
@@ -65,9 +67,6 @@ const TRIES_PER_DISK: u8 = 2;
 const DISKS_PER_POSITION: usize = 6;
 /// Candidates a disk server accepts a shard for: the home and the next ones in the order.
 const CANDIDATE_DEPTH: usize = 12;
-/// How many candidates of a position a real server takes the servers from that it asks on a read
-/// (`READ_CANDIDATES` in azinit's s3d/ingest.rs). Only the text of a failed stale read uses it.
-const SERVER_READ_CANDIDATES: usize = 4;
 /// Repair work one server does per tick.
 const REPAIR_BUDGET: usize = 64;
 /// The bounds the invariants check: events queued, writes open at one ingest, map rows.
@@ -341,6 +340,48 @@ struct Meta {
     /// The PG health the leader last reported to Turso, and when.
     report: BTreeMap<u32, u8>,
     report_at: Option<Ms>,
+}
+
+/// A map and what its reader believes about the other servers and the disks, and the plans of the reads by it, one for
+/// each group. Most servers believe the same, so they share one.
+struct Belief {
+    map: ClusterMap,
+    out: OutSet,
+    skip: OutSet,
+    placed: Placed,
+    /// None for a group that the map cannot place.
+    plans: BTreeMap<u32, Option<ReadPlan>>,
+}
+
+impl Belief {
+    fn new(map: &ClusterMap, out: &OutSet, skip: &OutSet) -> Belief {
+        Belief {
+            map: map.clone(),
+            out: out.clone(),
+            skip: skip.clone(),
+            placed: Placed::with_skip(map.clone(), out, skip.clone()),
+            plans: BTreeMap::new(),
+        }
+    }
+
+    /// How the server reads a chunk of group `pg`: the read of azinit's s3d/ingest.rs (`gather`) begins with the same plan.
+    fn plan(&mut self, pg: u32) -> Option<ReadPlan> {
+        let placed = &self.placed;
+        let plan = self.plans.entry(pg).or_insert_with(|| {
+            let placement = placed.check.placer().place(pg).ok()?;
+            Some(ReadPlan::new(placed, pg, &placement, DATA_SHARDS))
+        });
+        plan.clone()
+    }
+}
+
+/// How a read ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadEnd {
+    Found,
+    /// Found, but only after a question to a server that does not answer had run out of time, which takes half a minute.
+    Late,
+    NotFound,
 }
 
 /// What a seed's run found.
@@ -2103,110 +2144,168 @@ impl Sim {
         self.at(ms, Event::Heal(f.clone()));
     }
 
-    /// A reader with the first epoch's map: for every acknowledged chunk, it tries each
-    /// position's candidates under that map; where it finds fewer than 4, it fetches the current
-    /// map (the 409 a server answers) and tries again. Every object must read.
+    /// Every server that is up reads every acknowledged chunk of which it can reach four pieces, and it has to find them
+    /// without waiting for a server that does not answer. It reads by the map and by the list of the disks and servers that
+    /// are out as it holds them now: both can be old, for example when it is cut off from the leader. And it reads by the
+    /// first map with an empty list, as a server that comes back after a long time.
+    ///
+    /// Whom it asks is not modelled here. It is the [`ReadPlan`] of the server's own read.
     fn stale_read(&mut self) {
-        let old = Placer::new(&self.first_map);
-        let new = Placer::new(self.current());
-        let at = |sim: &Sim, c: &CommittedChunk, placer: &Placer| -> usize {
-            let pg = pg_of(&c.id);
-            let Ok(pl) = placer.place(pg) else { return 0 };
-            (0..SHARDS as u8)
-                .filter(|pos| {
-                    placer
-                        .candidates(pg, &pl, *pos, CANDIDATE_DEPTH)
-                        .iter()
-                        .any(|d| {
-                            sim.disk_answers(*d)
-                                && sim
-                                    .disks
-                                    .get(d)
-                                    .is_some_and(|k| k.shards.contains_key(&(c.id, *pos)))
-                        })
-                })
-                .count()
-        };
-        let mut missing = Vec::new();
-        let mut where_it_lies = String::new();
+        let mut beliefs = vec![Belief::new(
+            &self.first_map,
+            &OutSet::default(),
+            &OutSet::default(),
+        )];
+        let mut readers: Vec<(ServerId, usize)> = Vec::new();
+        for (sid, s) in &self.servers {
+            if !self.server_up(*sid) {
+                continue;
+            }
+            let same = |b: &Belief| b.map == s.map && b.out == s.out_view && b.skip == s.skip_view;
+            let known = beliefs.iter().position(same);
+            let own = match known {
+                Some(at) => at,
+                None => {
+                    beliefs.push(Belief::new(&s.map, &s.out_view, &s.skip_view));
+                    beliefs.len() - 1
+                }
+            };
+            readers.push((*sid, own));
+            if own != 0 {
+                readers.push((*sid, 0));
+            }
+        }
+        let mut failed = 0usize;
+        let mut first = None;
         for obj in self.acked.keys() {
             for c in self.meta.objects.get(obj).into_iter().flatten() {
-                if at(self, c, &old) < DATA_SHARDS && at(self, c, &new) < DATA_SHARDS {
-                    // only a problem when the shards exist: unreachable ones are a reachability
-                    // question, which the durability check covers
-                    let exist = self.positions().get(&c.id).map(|s| s.len()).unwrap_or(0);
-                    let reachable: usize = (0..SHARDS as u8)
-                        .filter(|p| {
-                            self.disks.iter().any(|(id, d)| {
-                                self.disk_answers(*id) && d.shards.contains_key(&(c.id, *p))
-                            })
-                        })
-                        .count();
-                    if exist >= DATA_SHARDS && reachable >= DATA_SHARDS {
-                        if missing.is_empty() {
-                            where_it_lies = self.describe_pieces(c);
-                        }
-                        missing.push(format!("object {obj}"));
+                let on = self.servers_with(c);
+                for (sid, at) in &readers {
+                    let reachable = |servers: &BTreeSet<ServerId>| {
+                        servers.iter().any(|other| self.reach(*sid, *other))
+                    };
+                    if on.values().filter(|servers| reachable(servers)).count() < DATA_SHARDS {
+                        // too few pieces for anybody here: the durability check covers that
+                        continue;
+                    }
+                    let Some(belief) = beliefs.get_mut(*at) else {
+                        continue;
+                    };
+                    let end = match belief.plan(pg_of(&c.id)) {
+                        Some(plan) => self.read_by(plan, *sid, &on),
+                        None => ReadEnd::NotFound,
+                    };
+                    if end == ReadEnd::Found {
+                        continue;
+                    }
+                    failed += 1;
+                    if first.is_none() {
+                        first = Some(format!(
+                            "object {obj}: {end:?}; {}",
+                            self.describe_pieces(c, *sid, belief)
+                        ));
                     }
                 }
             }
         }
-        if let Some(first) = missing.first() {
+        if let Some(first) = first {
             self.report.problems.push(format!(
-                "a reader with a stale map did not find {} chunks even after refreshing, first {first}; {where_it_lies}",
-                missing.len()
+                "{failed} reads did not give a chunk of which four pieces could be reached, or not in time, first {first}"
             ));
         }
     }
 
-    /// Where the pieces of a chunk lie at this moment, and where a reader looks for them, for the text of a failed
-    /// check. An example of one position: `position 2: home disk 14 (server 2), a server asks [2], by the map alone disk
-    /// 40 (server 4, dead), lies on disk 14 (server 2, in)`.
-    fn describe_pieces(&self, c: &CommittedChunk) -> String {
-        let pg = pg_of(&c.id);
+    /// For each position of a chunk the servers that have its piece on a disk that answers.
+    fn servers_with(&self, c: &CommittedChunk) -> BTreeMap<u8, BTreeSet<ServerId>> {
+        let mut on: BTreeMap<u8, BTreeSet<ServerId>> = BTreeMap::new();
+        for (id, d) in &self.disks {
+            if !self.disk_answers(*id) {
+                continue;
+            }
+            for (_, pos) in d
+                .shards
+                .range((c.id, 0)..=(c.id, u8::MAX))
+                .map(|(key, _)| key)
+            {
+                on.entry(*pos).or_default().insert(d.server);
+            }
+        }
+        on
+    }
+
+    /// Carries out the questions of a read of server `sid`. A server that it can reach answers at once for all its disks,
+    /// and one that it cannot reach says nothing until the time of the question has run out.
+    fn read_by(
+        &self,
+        mut plan: ReadPlan,
+        sid: ServerId,
+        on: &BTreeMap<u8, BTreeSet<ServerId>>,
+    ) -> ReadEnd {
+        let mut answers: VecDeque<(Question, Heard)> = VecDeque::new();
+        let mut hang: VecDeque<Question> = VecDeque::new();
+        let mut in_time = ReadEnd::Found;
+        loop {
+            match plan.step() {
+                Step::Ask(questions) => {
+                    for q in questions {
+                        if !self.reach(sid, q.server) {
+                            hang.push_back(q);
+                        } else if on.get(&q.pos).is_some_and(|has| has.contains(&q.server)) {
+                            answers.push_back((q, Heard::Found));
+                        } else {
+                            answers.push_back((q, Heard::NotThere));
+                        }
+                    }
+                }
+                Step::Wait(patience) => match (answers.pop_front(), patience) {
+                    (Some((q, heard)), _) => plan.answered(q, heard),
+                    (None, Patience::Silence) => plan.silent(),
+                    (None, Patience::Answer) => match hang.pop_front() {
+                        Some(q) => {
+                            in_time = ReadEnd::Late;
+                            plan.answered(q, Heard::NotThere);
+                        }
+                        // it waits, and everybody has answered
+                        None => return ReadEnd::NotFound,
+                    },
+                },
+                Step::Enough => return in_time,
+                Step::GivenUp => return ReadEnd::NotFound,
+            }
+        }
+    }
+
+    /// Where the pieces of a chunk lie at this moment, and where server `sid` believes that they are, for the text of a
+    /// failed check. An example of one position: `position 2: home disk 14 (server 2), lies on disk 31 (server 3, in)`.
+    fn describe_pieces(&self, c: &CommittedChunk, sid: ServerId, belief: &Belief) -> String {
         let newest = self.current();
         let mut servers = Vec::new();
-        for (sid, s) in &self.servers {
-            let up = if self.server_up(*sid) { "up" } else { "down" };
-            servers.push(format!("{sid} {up} with map {}", s.map.epoch));
+        for (other, s) in &self.servers {
+            let up = if self.server_up(*other) { "up" } else { "down" };
+            let cut = if self.server_up(*other) && !self.reach(sid, *other) {
+                " but cut off"
+            } else {
+                ""
+            };
+            servers.push(format!("{other} {up}{cut} with map {}", s.map.epoch));
         }
         let mut text = format!(
-            "at minute {} (faults end at minute {}), newest map {}, open dispute: {:?}, servers: {}",
+            "read by server {sid} with map {}, out: {:?}, at minute {} (faults end at minute {}), newest map {}, open dispute: {:?}, servers: {}",
+            belief.map.epoch,
+            belief.out,
             self.now / MIN,
             self.faults_end / MIN,
             newest.epoch,
             self.disputed,
             servers.join(", ")
         );
-        let placer = Placer::with_out(newest, &self.overlay_sets().0);
-        let placement = placer.place(pg);
-        // the seats that the map alone gives, which know nothing of the disks that are dead or away
-        let by_map = Placer::new(newest).place(pg);
+        let placement = belief.placed.check.placer().place(pg_of(&c.id));
         for pos in 0..SHARDS as u8 {
-            let seat = match &by_map {
+            let home = match &placement {
                 Ok(pl) => {
-                    let seat = pl.disks.get(usize::from(pos)).copied().unwrap_or(0);
-                    let (on, dead) = match self.disks.get(&seat) {
-                        Some(d) => (d.server, if d.dead { ", dead" } else { "" }),
-                        None => (0, ", no such disk"),
-                    };
-                    format!("by the map alone disk {seat} (server {on}{dead})")
-                }
-                Err(e) => format!("by the map alone no placement ({e})"),
-            };
-            let looked = match &placement {
-                Ok(pl) => {
-                    let mut asked: Vec<ServerId> = Vec::new();
-                    for d in placer.candidates(pg, pl, pos, SERVER_READ_CANDIDATES) {
-                        if let Some((sid, _)) = placer.location(d) {
-                            if !asked.contains(&sid) {
-                                asked.push(sid);
-                            }
-                        }
-                    }
                     let home = pl.disks.get(usize::from(pos)).copied().unwrap_or(0);
                     let on = self.disks.get(&home).map(|d| d.server).unwrap_or(0);
-                    format!("home disk {home} (server {on}), a server asks {asked:?}")
+                    format!("home disk {home} (server {on})")
                 }
                 Err(e) => format!("no placement ({e})"),
             };
@@ -2231,9 +2330,7 @@ impl Sim {
             } else {
                 lies.join(" and ")
             };
-            text.push_str(&format!(
-                "; position {pos}: {looked}, {seat}, lies on {lies}"
-            ));
+            text.push_str(&format!("; position {pos}: {home}, lies on {lies}"));
         }
         text
     }
@@ -2826,6 +2923,61 @@ mod tests {
         run_to(&mut sim, 52 * MIN);
         assert_eq!(counts(&sim), (2, 1, 1, 1));
         assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
+    }
+
+    /// Three pieces lie on each other's servers, and a fourth server is down: two pieces are at home, and five can be
+    /// reached. RED when a read that finds too little at the first servers of each position does not ask the others
+    /// (iso/mutants/READ-ELSEWHERE.patch), and when the check here does not see that.
+    #[test]
+    fn every_server_finds_pieces_that_lie_on_other_servers_than_the_map_says() {
+        let mut sim = Sim::new(1, &quick(2));
+        sim.queue.retain(|_, e| !matches!(e, Event::Fault(_)));
+        run_to(&mut sim, 40 * MIN);
+        let obj = *sim.acked.keys().next().expect("a saved object");
+        let c = sim.meta.objects[&obj][0].clone();
+        let homes = Placer::new(sim.current()).place(pg_of(&c.id)).unwrap();
+        let homes = homes.disks;
+        let mut pieces = Vec::new();
+        for pos in 0..3u8 {
+            let home = sim.disks.get_mut(&homes[usize::from(pos)]).unwrap();
+            let piece = home.shards.remove(&(c.id, pos));
+            pieces.push(piece.expect("setup: every piece is at home"));
+        }
+        for (pos, piece) in (0..3u8).zip(pieces) {
+            let other = homes[(usize::from(pos) + 1) % 3];
+            let other = sim.disks.get_mut(&other).unwrap();
+            other.shards.insert((c.id, pos), piece);
+        }
+        let down = sim.disks[&homes[5]].server;
+        sim.servers.get_mut(&down).unwrap().down_until = sim.now + HOUR;
+        assert_eq!(sim.servers_with(&c).len(), 5, "setup: five can be reached");
+
+        sim.stale_read();
+        assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
+    }
+
+    /// RED when a read that found nothing, or found it too late, passes for a good one.
+    #[test]
+    fn a_read_that_finds_too_little_is_seen() {
+        let mut sim = Sim::new(1, &quick(2));
+        sim.queue.retain(|_, e| !matches!(e, Event::Fault(_)));
+        let belief = |sim: &Sim| {
+            let s = &sim.servers[&1];
+            Belief::new(&s.map, &s.out_view, &s.skip_view)
+        };
+        let plan = belief(&sim).plan(0).expect("a plan");
+        let all: BTreeSet<ServerId> = (1..=6).collect();
+        let on = |n: u8| -> BTreeMap<u8, BTreeSet<ServerId>> {
+            (0..n).map(|pos| (pos, all.clone())).collect()
+        };
+        assert_eq!(sim.read_by(plan.clone(), 1, &on(4)), ReadEnd::Found);
+        assert_eq!(sim.read_by(plan.clone(), 1, &on(3)), ReadEnd::NotFound);
+        // with four servers down, only what the other two have can be read
+        for sid in 3..=6 {
+            sim.servers.get_mut(&sid).unwrap().down_until = HOUR;
+        }
+        assert_eq!(sim.read_by(plan.clone(), 1, &on(4)), ReadEnd::Found);
+        assert_eq!(sim.read_by(plan, 1, &on(3)), ReadEnd::NotFound);
     }
 
     /// Disk 1 is being emptied when two maps get one number. RED when repair then no longer copies its pieces to the other disks, when
