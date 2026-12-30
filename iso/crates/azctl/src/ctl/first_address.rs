@@ -13,7 +13,7 @@
 //!
 //! Nothing here is a secret, and nothing is changed.
 
-use azlin_proto::placement::address::{fingerprint, SeedRecord, StorageAddress};
+use azlin_proto::placement::address::{fingerprint, SeedRecord, StorageAddress, MOST_RECORDS};
 use azlin_proto::placement::map::{ClusterMap, Server};
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,8 @@ pub struct Records {
     pub name: String,
     /// The TXT records that are not there.
     pub add: Vec<String>,
-    /// The TXT records of ours that name no seed of the map.
+    /// The TXT records of ours that should not be there: they name no seed of the map, or an address that has no record any more
+    /// ([`AddressDoc::without_record`]).
     pub remove: Vec<String>,
 }
 
@@ -66,8 +67,12 @@ pub struct AddressDoc {
     /// The short form of the root key, as the apps show it.
     pub fingerprint: String,
     pub lines: Vec<Line>,
-    /// The TXT records for a name of the storage.
+    /// The TXT records for a name of the storage, at most [`MOST_RECORDS`]. An app reads no more of them, and the DNS mixes them, so a
+    /// record too many would take the place of a good one.
     pub records: Vec<String>,
+    /// How many of the lines have no record because of that.
+    #[serde(default)]
+    pub without_record: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<Records>,
     /// The first line as a picture, in half blocks.
@@ -116,9 +121,12 @@ pub async fn show(ctl: &Ctl, env: &str, asked: &Asked) -> anyhow::Result<Address
 /// It names no seed: a device that has no account yet could ask nobody.
 pub fn doc_of(map: &ClusterMap) -> anyhow::Result<AddressDoc> {
     let seeds: Vec<&Server> = map.seeds.iter().filter_map(|id| map.server(*id)).collect();
-    let (mut lines, mut records) = (Vec::new(), Vec::new());
+    let mut lines = Vec::new();
+    // The number of the address beside its record: the first addresses of all servers come before the second ones, so with nine servers
+    // that have two addresses each, every server has a record and two of them have one record instead of two.
+    let mut records: Vec<(usize, String)> = Vec::new();
     for server in &seeds {
-        for &at in &server.udp {
+        for (nth, &at) in server.udp.iter().enumerate() {
             let not = |why| {
                 let name = &server.name;
                 out::err(out::REFUSED, format!("server {name}, {at}: {why}"))
@@ -129,9 +137,11 @@ pub fn doc_of(map: &ClusterMap) -> anyhow::Result<AddressDoc> {
                 text: text.to_string(),
             });
             let record = SeedRecord::new(at, server.link).map_err(not)?;
-            records.push(record.to_string());
+            records.push((nth, record.to_string()));
         }
     }
+    records.sort_by_key(|(nth, _)| *nth);
+    records.truncate(MOST_RECORDS);
     if lines.is_empty() {
         return Err(out::err(
             out::NOT_CONFIGURED,
@@ -146,8 +156,9 @@ pub fn doc_of(map: &ClusterMap) -> anyhow::Result<AddressDoc> {
         operator: map.operator.clone(),
         epoch: map.epoch,
         fingerprint: fingerprint(&map.root),
+        without_record: lines.len() - records.len(),
         lines,
-        records,
+        records: records.into_iter().map(|(_, record)| record).collect(),
         dns: None,
         qr: Vec::new(),
     })
@@ -227,6 +238,12 @@ pub fn text_of(doc: &AddressDoc) -> String {
             let remove = format!("Remove these TXT records at {}:", dns.name);
             list(remove, &dns.remove);
         }
+    }
+    if doc.without_record > 0 {
+        text.push_str(&format!(
+            "\nApps read {MOST_RECORDS} records of a name, so there is none for {} of the addresses above.\n",
+            doc.without_record
+        ));
     }
     text
 }
