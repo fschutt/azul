@@ -149,7 +149,7 @@ impl ComingBack {
         match here(folder)? {
             Here::Nobody => {}
             Here::Back(there) if there.account == address.account => {}
-            Here::Back(_) | Here::Opening(_) | Here::Coming(_) | Here::In(_) => {
+            Here::Back(_) | Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::In(_) => {
                 return Err(Fault::HasAccount)
             }
         }

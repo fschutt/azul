@@ -69,7 +69,7 @@ pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::Wipe;
 pub use azlin_wire::ids::Voucher;
-pub use change::Listed;
+pub use change::{Listed, NewKey, TakenOut};
 pub use fault::{Fault, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};

@@ -1078,7 +1078,7 @@ Join the drive of a join code, or show a code to be let in.
 azdrive cloud join [--code-file FILE | -] [--out FILE]
 ```
 
-This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there. Without --code-file this computer comes into an account on storage servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud invite` gives on a computer of that account. The line comes on standard input. After a quarter of an hour the code is too old.
+This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there. Without --code-file this computer comes into an account on storage servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud invite` gives on a computer of that account. The line comes on standard input. After a quarter of an hour the code is too old. When a colleague has let this computer in, it counts a day later: run the command again then, and it goes on without a code.
 
 Flags:
 

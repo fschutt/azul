@@ -60,6 +60,9 @@ pub enum Here {
     Opening(AccountAddress),
     /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
     Coming(AccountAddress),
+    /// Somebody who is in the account has let this computer in, and it counts when a wait is over. [`ThisDevice::open`](super::ThisDevice::open)
+    /// goes on with it.
+    LetIn(AccountAddress),
     /// Somebody came with the paper or with two cards. This computer was let in with them, and it counts when the wait is over.
     Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
@@ -95,6 +98,11 @@ pub fn here(folder: &AccountFolder) -> Result<Here, Fault> {
             address,
             ..
         }) => Here::Coming(address),
+        Some(Record {
+            stage: Stage::LetIn,
+            address,
+            ..
+        }) => Here::LetIn(address),
         Some(Record {
             stage: Stage::Back,
             address,
@@ -187,6 +195,7 @@ fn not_started(why: NoStart) -> Fault {
 pub(super) enum Stage {
     Opening,
     Coming,
+    LetIn,
     Back,
     In,
 }
@@ -409,7 +418,7 @@ impl AccountFolder {
         self.clears(&alone)?;
         match self.record()? {
             Some(Record {
-                stage: Stage::In | Stage::Coming | Stage::Back,
+                stage: Stage::In | Stage::Coming | Stage::LetIn | Stage::Back,
                 ..
             }) => Err(Fault::HasAccount),
             Some(Record {
@@ -464,6 +473,24 @@ impl AccountFolder {
             Ok(draw()?.to_secret_bytes())
         })?;
         Ok(OwnDevice::from_secret_bytes(&kept)?)
+    }
+
+    /// Keeps the keys of a computer that was let in and has to wait. When this program ends today, the next one goes on with them tomorrow: with
+    /// new keys it would have to wait anew.
+    pub(super) fn waits(&self, address: &AccountAddress, own: &OwnDevice) -> Result<(), Fault> {
+        let mine = own.to_secret_bytes();
+        let kept = self.begin_with(Stage::LetIn, Named::Device, *address, || Ok(mine.clone()))?;
+        if *kept == *mine {
+            Ok(())
+        } else {
+            // An earlier try waits here already, and it is nearer to its end.
+            Err(Fault::HasAccount)
+        }
+    }
+
+    /// Forgets them. Whoever let this computer in has taken it out again, or the person gives up.
+    pub(super) fn forgets_let_in(&self, address: &AccountAddress) -> Result<(), Fault> {
+        self.forgets(Stage::LetIn, Named::Device, address)
     }
 
     /// Keeps a secret and writes down for which account it is, or gives the one that is there for the same account and the same step.
