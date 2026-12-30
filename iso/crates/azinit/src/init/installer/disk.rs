@@ -22,7 +22,7 @@ use azlin_proto::{
 use crate::{
     init::{census::Census, config, disks, sys, upgrade},
     initwarn,
-    util::{durable::DurableFile, safe_fs, sys_raw},
+    util::{durable::DurableFile, present, safe_fs, sys_raw},
 };
 
 /// Where a boot partition is mounted while it is looked at.
@@ -87,17 +87,19 @@ impl std::fmt::Display for NoStart {
     }
 }
 
-/// The nodes on the disks of this server.
+/// The nodes on the disks of this server. A volume that has only settings, for example on a stick, is none.
 #[must_use]
 pub fn nodes() -> Vec<OnDisk> {
     let volumes = Census::take().fat_volumes(ESP);
     volumes
         .into_iter()
-        .map(|device| {
-            mounted(&device, read).unwrap_or_else(|why| OnDisk {
-                device: device.clone(),
-                mark: None,
-                starts: Err(NoStart::Unreadable(why)),
+        .filter_map(|device| {
+            mounted(&device, read).unwrap_or_else(|why| {
+                Some(OnDisk {
+                    device: device.clone(),
+                    mark: None,
+                    starts: Err(NoStart::Unreadable(why)),
+                })
             })
         })
         .collect()
@@ -132,13 +134,16 @@ fn slot_file(root: &Path, slot: &str, name: &str) -> PathBuf {
     root.join(format!("azlin/slot-{slot}")).join(name)
 }
 
-/// The boot partition `device`, which is mounted at `root`.
-fn read(device: &str, root: &Path) -> Result<OnDisk, String> {
-    Ok(OnDisk {
+/// The boot partition `device`, which is mounted at `root`. `None`: it has no boot menu, so nothing starts from it.
+fn read(device: &str, root: &Path) -> Result<Option<OnDisk>, String> {
+    if !present::file(&root.join(MENU)).map_err(|error| format!("{MENU}: {error}"))? {
+        return Ok(None);
+    }
+    Ok(Some(OnDisk {
         device: device.to_string(),
         mark: small(&root.join(MARK))?,
         starts: release(root)?,
-    })
+    }))
 }
 
 /// What the boot loader of this disk would start.
@@ -150,7 +155,8 @@ fn release(root: &Path) -> Result<Result<Release, NoStart>, String> {
     else {
         return Ok(Err(NoStart::NoRelease));
     };
-    if !slot_file(root, slot, upgrade::SLOT_KERNEL).is_file() {
+    let kernel = slot_file(root, slot, upgrade::SLOT_KERNEL);
+    if !present::file(&kernel).map_err(|error| format!("{}: {error}", kernel.display()))? {
         return Ok(Err(NoStart::NoRelease));
     }
     let found = small(&slot_file(root, slot, upgrade::SLOT_VERSION))?;
