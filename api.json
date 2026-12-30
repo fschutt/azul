@@ -303871,8 +303871,10 @@
                             "A link to a file or a folder."
                         ],
                         "external": "azul_storage_sdk::types::StorageLink",
+                        "custom_impls": [
+                            "Debug"
+                        ],
                         "derive": [
-                            "Debug",
                             "Clone",
                             "PartialEq"
                         ],
@@ -306230,8 +306232,10 @@
                             "The settings of an S3-compatible bucket: AWS S3, Cloudflare R2, `MinIO`."
                         ],
                         "external": "azul_storage_sdk::types::StorageS3Config",
+                        "custom_impls": [
+                            "Debug"
+                        ],
                         "derive": [
-                            "Debug",
                             "Clone",
                             "PartialEq"
                         ],
@@ -307104,10 +307108,10 @@
                         ],
                         "external": "azul_storage_sdk::types::StorageLinkOptions",
                         "custom_impls": [
+                            "Debug",
                             "Default"
                         ],
                         "derive": [
-                            "Debug",
                             "Clone",
                             "PartialEq"
                         ],

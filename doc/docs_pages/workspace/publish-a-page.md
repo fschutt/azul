@@ -29,7 +29,7 @@ A second network serves some websites from other servers. Once you have one, Ser
 ## Reference
 Sub-pages: Requests, Visitors, Load, Statistics, Versions, Health, Changes, Deploy keys.
 Buttons: New WordPress website, Open website file, Add website, Set address, Change address, Connect domain, Copy DNS records, Deploy, Preview, Roll out, Roll back, Make live, Rename, Pause, Resume, Remove.
-Terminal lines shown in the app: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azproxy deploy`, `azproxy preview --site HOST --version N --minutes M --network NAME`.
+Terminal lines shown in the app: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azproxy deploy`, `azproxy site preview HOST --version N --minutes M --network NAME`.
 
 ## Limits
 An address is a name such as `www.example.com`. An address that names a machine is refused with a sentence.

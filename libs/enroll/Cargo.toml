@@ -13,6 +13,8 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../seams" }
 azlin-policy = { path = "../policy" }
+# The papers name the place in the team log at which their rights were read.
+azlin-regbase = { path = "../regbase" }
 thiserror = "2"
 
 [dev-dependencies]

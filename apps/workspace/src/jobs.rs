@@ -8,7 +8,11 @@ use azul::{
 };
 use azul_appkit::{
     azlin_config::{AzlinConfig, Channel},
-    update::{install, unix_now, AzulEngine, Registration, Release, UpdateEngine},
+    update::{
+        install,
+        opened::{self, DidNotOpen},
+        unix_now, AzulEngine, Registration, Release, UpdateEngine,
+    },
 };
 
 use crate::model::{self, AppEntry, Fetching, Installed, PackageManager, Status, StorageAnswer};
@@ -32,6 +36,8 @@ pub(crate) enum Job {
         apps: Vec<(Installed, Option<Release>)>,
     },
     Revert { entry: &'static AppEntry },
+    /// Go back from a version that did not open.
+    GoBack { entry: &'static AppEntry },
     Uninstall { entry: &'static AppEntry },
     /// The apps' waiting "Update now": install the version each said yes to once its process
     /// is gone, then start it again.
@@ -145,6 +151,13 @@ pub(crate) enum Progress {
         key: String,
         result: Result<(String, Registration), String>,
     },
+    /// The version that did not open and was left, and the registration of the version gone back to.
+    WentBack {
+        key: String,
+        result: Result<(String, Registration), String>,
+    },
+    /// The apps whose new version did not open, by key.
+    DidNotOpen { apps: Vec<(String, DidNotOpen)> },
     Uninstalled {
         key: String,
         result: Result<(), String>,
@@ -173,6 +186,7 @@ impl Progress {
             Progress::Checked { key, status: Status::Failed(why) } => Progress::Checked { key, status: Status::Failed(say(why)) },
             Progress::Updated { key, result } => Progress::Updated { key, result: result.map_err(say) },
             Progress::Reverted { key, result } => Progress::Reverted { key, result: result.map_err(say) },
+            Progress::WentBack { key, result } => Progress::WentBack { key, result: result.map_err(say) },
             Progress::Uninstalled { key, result } => Progress::Uninstalled { key, result: result.map_err(say) },
             Progress::Requested { key, result } => Progress::Requested { key, result: result.map_err(say) },
             other => other,
@@ -285,13 +299,22 @@ pub(crate) fn run(
             let result = model::revert(&fetching.places, entry, unix_now());
             send(Progress::Reverted { key, result });
         }
+        Job::GoBack { entry } => {
+            let key = entry.key.to_string();
+            send(Progress::Started { key: key.clone() });
+            let result = model::go_back(&fetching.places, entry, unix_now());
+            send(Progress::WentBack { key, result });
+        }
         Job::Uninstall { entry } => {
             let key = entry.key.to_string();
             send(Progress::Started { key: key.clone() });
             let result = model::uninstall(&fetching.places, entry);
             send(Progress::Uninstalled { key, result });
         }
-        Job::Requests => requests(engine, fetching, send),
+        Job::Requests => {
+            send(Progress::DidNotOpen { apps: did_not_open(fetching) });
+            requests(engine, fetching, send);
+        }
         Job::Config(change) => {
             let result = AzlinConfig::edit(&fetching.places.config, |c| change.apply(&mut c.updates))
                 .map(|c| c.updates)
@@ -356,6 +379,12 @@ fn install(
             problems,
         });
     }
+}
+
+/// The apps whose new version was started and did not open.
+fn did_not_open(fetching: &Fetching) -> Vec<(String, DidNotOpen)> {
+    let look = |entry: &AppEntry| opened::did_not_open(&fetching.places.app(entry.key), unix_now(), model::process_alive);
+    model::APPS.iter().filter_map(|entry| Some((entry.key.to_string(), look(entry)?))).collect()
 }
 
 /// The apps' "Update now": for each request whose app has quit, the newest release the update

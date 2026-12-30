@@ -222,7 +222,11 @@ impl Client {
                 let make = |_| Ok(PackCancel { upload });
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
-                    Ok(_) | Err(Unanswered::Refused(Refusal::NotFound(_), _)) => {}
+                    Ok(_)
+                    | Err(Unanswered::Refused {
+                        why: Refusal::NotFound(_),
+                        ..
+                    }) => {}
                     // The node was taken out of the storage, and the bytes went with it.
                     Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => {}
                     Err(why) => return Err(why.into_not_done()),
@@ -395,10 +399,10 @@ impl Client {
             Ok(answer) => Ok(Commit::Done(answer.said.version)),
             // Somebody has stored the same pack before, or this very upload was committed and the
             // answer got lost. `find` compares the bytes.
-            Err(Unanswered::Refused(why, _)) if why.status() == Status::Conflict => {
+            Err(Unanswered::Refused { why, .. }) if why.status() == Status::Conflict => {
                 Ok(Commit::Gone)
             }
-            Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => {
+            Err(Unanswered::Refused { why, .. }) if why.status() == Status::NotFound => {
                 Ok(Commit::Gone)
             }
             Err(why) => Err(why.into_not_done()),
@@ -430,9 +434,10 @@ impl Client {
                 }
             }),
             // "There is no such space" is another answer, and one for a person.
-            Err(Unanswered::Refused(Refusal::NotFound(why), _)) if why.what == Missing::Object => {
-                Ok(None)
-            }
+            Err(Unanswered::Refused {
+                why: Refusal::NotFound(why),
+                ..
+            }) if why.what == Missing::Object => Ok(None),
             Err(why) => Err(why.into_not_done()),
         }
     }

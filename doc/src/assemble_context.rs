@@ -1295,7 +1295,8 @@ mod tests {
     /// that make a page's claim false at runtime.
     #[test]
     fn markers_are_found_with_their_line_numbers() {
-        let dir = std::env::temp_dir().join("az-assemble-context-markers");
+        // The process number keeps two runs of this test on one machine out of each other's folder.
+        let dir = std::env::temp_dir().join(format!("az-assemble-context-markers-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let rel = "sample.rs";
         fs::write(
@@ -1304,6 +1305,7 @@ mod tests {
         )
         .unwrap();
         let found = scan_markers(&dir, rel);
+        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].line, 2);
         assert_eq!(found[0].text, "// TODO: wire this up");

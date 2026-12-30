@@ -14,7 +14,7 @@ use azlin_client::{
 use azlin_contract::native::Verb;
 use azlin_mesh::{
     proof::{self, NoProof},
-    SUITE,
+    NetworkKind, SUITE,
 };
 use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
@@ -72,6 +72,31 @@ async fn nothing_is_sent_to_a_node_with_another_key() {
             0,
             "the person was asked for a signature"
         );
+    }
+}
+
+/// A server has the very keys that the client looks for, and proves them for this connection, but as a
+/// server of a CI or a proxy network. Example: somebody uses the keys of his storage server for a CI
+/// server too. It hears no byte, and the person hears that this is no storage server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_of_a_ci_network_is_no_storage_server() {
+    for kind in [NetworkKind::Ci, NetworkKind::Proxy] {
+        let mut storage = Storage::without_map();
+        storage.add_node(Proving::As(kind));
+        let folder = Room::new("client");
+        let client = Client::start(settings(&storage, &folder)).await.unwrap();
+        client.sign_in(Arc::new(storage.person().clone()));
+
+        let why = NoLink::NoProof(NoProof::OtherKind(kind));
+        assert_eq!(
+            why.to_string(),
+            "the server at this address is no storage server"
+        );
+        assert_eq!(client.ping().await.unwrap_err(), NotDone::NoNode(why));
+        client.stop().await;
+        let state = storage.state();
+        assert_eq!((state.heard, state.asked.len()), (0, 0));
+        assert_eq!(storage.person().was_asked(), 0);
     }
 }
 
@@ -529,6 +554,24 @@ async fn a_leader_that_is_far_away_is_reached() {
     let unknown = sealed(SPACE, b"a file").id();
     assert_eq!(client.pack(SPACE, unknown).await.unwrap(), Found::NotThere);
     assert_eq!(storage.state().asked.last().unwrap().0, 0);
+    client.stop().await;
+}
+
+/// The near server is cut off from the others and says so to the `hello`. The two that are far away are
+/// good. The near one is not tried again in place of them, or it would use up every attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_near_server_that_is_cut_off_does_not_hide_the_others() {
+    let mut storage = Storage::without_map();
+    storage.add_node(Proving::Honestly);
+    for _ in 0..2 {
+        storage.add_node(Proving::Late(Duration::from_secs(1)));
+    }
+    storage.state().cut_off.insert(0);
+    storage.publish_map(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    client.ping().await.unwrap();
+    assert_ne!(storage.state().asked.last().unwrap().0, 0);
     client.stop().await;
 }
 

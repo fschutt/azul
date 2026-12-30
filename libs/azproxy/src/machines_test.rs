@@ -59,3 +59,27 @@ fn an_empty_list_says_how_to_make_the_first_one_and_the_json_has_the_same_rows()
     assert_eq!((row["name"].as_str(), row["login"].as_str(), row["ssh_port"].as_u64(), row["address"].as_str()), (Some("one"), Some("u@one.example.org"), Some(22), Some("one.example.org:8080")));
     assert!(row["follows"].is_null() && row["problem"].is_null() && row["networks"].as_array().is_some_and(Vec::is_empty), "{row}");
 }
+
+/// `two` is in `shop`, and the file of `shop` is torn. No command that decides by the networks takes `two` for a server that is in none.
+#[test]
+fn a_network_that_cannot_be_read_is_not_taken_for_one_without_the_server() {
+    let (_dir, home) = home_with(&[("one", "u@one.example.org"), ("two", "u@two.example.org")]);
+    for name in ["main", "shop"] {
+        let mut network = Network::new(name).unwrap();
+        network.add("one").unwrap();
+        network.add("two").unwrap();
+        home.save_network(&network).unwrap();
+    }
+    assert_eq!(networks_of(&home, "two").unwrap(), ["main", "shop"]);
+    let file = home.networks_dir().join("shop");
+    std::fs::write(&file, "azproxy-network 1\nepoch 0\nmember one\nmem").unwrap();
+    let failure = networks_of(&home, "two").unwrap_err();
+    assert_eq!(failure.exit, 78);
+    assert!(failure.message.contains(&file.display().to_string()) && failure.message.ends_with("and two may be in it"), "{}", failure.message);
+    assert_eq!(networks_shown(&home, "two"), ["main"], "the list of the machines still shows what can be read");
+    #[cfg(feature = "install")]
+    assert_eq!((check_not_in_network(&home, "two").unwrap_err().exit, leave_own_networks(&home, "two").unwrap_err().exit), (78, 78));
+    let words: Vec<String> = ["set", "--site", "a.test", "--proxy", "two"].iter().map(|word| (*word).to_string()).collect();
+    let parsed = crate::args::parse(crate::help::find("access").unwrap(), &words).unwrap();
+    assert_eq!(crate::visitor::command::site_servers("access", "the same settings", &parsed, &home).unwrap_err().exit, 78, "one server of a network does not get other settings than the rest");
+}

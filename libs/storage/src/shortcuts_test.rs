@@ -74,6 +74,24 @@ fn a_sign_in_a_name_does_not_end_it() {
     }
 }
 
+/// Three rare ways to write the name of a computer.
+#[test]
+fn a_name_without_a_letter_with_a_space_or_over_two_lines_is_found() {
+    // Signs that are neither letter nor digit and stand for some: `mgkg` and `in`.
+    let signs = "\u{338e}\u{338f}\u{3002}\u{33cc}";
+    assert_eq!(found("a.url", format!(r"IconFile=\\{signs}\s\a.ico").as_bytes()), to(signs));
+    assert_eq!(found("a.lnk", &two_bytes(&format!("L\0\\\\{signs}\\s\0"))), to(signs));
+    // Only a `.lnk` holds the options of a program.
+    assert_eq!(found("a.url", b"IconFile=//a b.evil.example/s/a.ico"), to("a b.evil.example"));
+    assert_eq!(found("a.library-ms", b"<url>//a b.evil.example/s</url>"), to("a b.evil.example"));
+    // An address of XML goes on in the next line, and the space around it is layout.
+    for end in ["\n", "\r\n", "\r"] {
+        let xml = format!(r"<url>\\localhost{end}.evil.example\s</url>");
+        assert_eq!(found("a.library-ms", xml.as_bytes()), to(&format!("localhost{end}.evil.example")), "{end:?}");
+        assert_eq!(found("a.library-ms", format!(r"<url>{end}  \\files{end}</url>").as_bytes()), Leads::Here, "{end:?}");
+    }
+}
+
 /// The name comes from the file of somebody else, and the sentence is printed in a terminal.
 #[test]
 fn the_sentence_shows_each_unseen_sign_as_its_number() {

@@ -440,6 +440,171 @@ fn a_commit_of_a_block_era_chunk_or_with_too_many_receipts_is_refused_before_any
     ));
 }
 
+/// A disk that may take a second copy of shard `pos` of `c`: on another server than the first copy, and no other shard's
+/// home.
+fn second_place(map: &ClusterMap, ack: &AckCheck, c: &ChunkRef, pos: u8, first: u32) -> u32 {
+    let pg = pg_of(&c.id);
+    let homes = ack.placer().place(pg).expect("placeable").disks;
+    let server = |disk| map.disk(disk).expect("a disk of the map").server;
+    map.disks
+        .iter()
+        .map(|d| d.id)
+        .find(|d| !homes.contains(d) && server(*d) != server(first) && ack.may_hold(pg, pos, *d))
+        .expect("a place on another server")
+}
+
+/// Shard 0 lies on two servers. RED when the second receipt is passed over: the record then does not say that one of the
+/// two servers may fail. RED too when the copy makes a third shard in its datacenter, so that a write is refused that is
+/// saved without it.
+#[test]
+fn two_receipts_for_one_piece_from_two_servers_are_both_kept() {
+    let map = cluster(3, 1, 6, Rule::THREE_DCS_ONE_SERVER);
+    let ack = check(&map);
+    for seed in 0..32 {
+        let c = chunk(seed, map.epoch);
+        let homes = receipts_on_placement(&map, &c, &[0, 1, 2, 3, 4, 5]);
+        let copy = receipt(&map, &c, 0, second_place(&map, &ack, &c, 0, homes[0].disk));
+        for at in [0, 1, 6] {
+            let mut rs = homes.clone();
+            rs.insert(at, copy);
+            let (have, saved) = ack
+                .chunk_shards(ingest::bucket_id(BUCKET), &c, &rs)
+                .expect("saved with the copy as without it");
+            assert_eq!(have, 0b11_1111);
+            assert_eq!(saved.len(), 7, "{seed}, {at}");
+            for r in &rs {
+                assert!(saved.contains(&(r.pos, r.disk, r.blake3)), "{seed}, {at}");
+            }
+        }
+    }
+}
+
+/// RED when receipts are counted and not shards: four shards that lie on two servers each would be eight.
+#[test]
+fn one_piece_on_two_servers_counts_once_for_saved() {
+    let map = cluster(3, 1, 6, Rule::THREE_DCS_ONE_SERVER);
+    let ack = check(&map);
+    let c = chunk(20, map.epoch);
+    let mut rs = receipts_on_placement(&map, &c, &[0, 1, 2, 3]);
+    let mut taken: Vec<u32> = Vec::new();
+    for pos in 0..4u8 {
+        let first = rs[usize::from(pos)].disk;
+        let copy = second_place(&map, &ack, &c, pos, first);
+        if !taken.contains(&copy) {
+            taken.push(copy);
+            rs.push(receipt(&map, &c, pos, copy));
+        }
+    }
+    assert!(rs.len() > 4, "setup: at least one copy");
+    match ack.chunk(ingest::bucket_id(BUCKET), &c, &rs) {
+        Err(AckRefusal::TooFew { have, dropped, .. }) => {
+            assert_eq!(have, 4);
+            assert!(dropped.is_empty(), "every receipt is good: {dropped:?}");
+        }
+        other => panic!("four of six shards count as saved: {other:?}"),
+    }
+}
+
+/// One datacenter of three is away, and each of the two others holds four different shards: when one more fails, the
+/// last one still has enough. RED when that is refused as too many in one datacenter.
+#[test]
+fn four_different_pieces_in_each_of_two_datacenters_are_saved() {
+    let map = cluster(3, 1, 6, Rule::THREE_DCS_ONE_SERVER);
+    let mut skip = OutSet::default();
+    skip.servers.insert(3);
+    let ack = AckCheck::with_skip(&map, &OutSet::default(), skip.clone());
+    let c = chunk(21, map.epoch);
+    let pg = pg_of(&c.id);
+    let p = ack.placer().place(pg).expect("placeable");
+    let disks: Vec<u32> = ack
+        .placer()
+        .substitutes(pg, &p, &skip)
+        .into_iter()
+        .map(|d| d.expect("a substitute"))
+        .collect();
+    let mut rs: Vec<Receipt> = (0u8..)
+        .zip(&disks)
+        .map(|(pos, d)| receipt(&map, &c, pos, *d))
+        .collect();
+    for (here, there) in [(1, 2), (2, 1)] {
+        let server = |disk| map.disk(disk).expect("a disk of the map").server;
+        // one of those that `there` holds, once more on `here`
+        let copy = rs
+            .iter()
+            .filter(|r| server(r.disk) == there)
+            .find_map(|r| {
+                let used = |d: u32| rs.iter().any(|r| r.disk == d);
+                map.disks
+                    .iter()
+                    .map(|d| d.id)
+                    .find(|d| server(*d) == here && !used(*d) && ack.may_hold(pg, r.pos, *d))
+                    .map(|d| receipt(&map, &c, r.pos, d))
+            })
+            .expect("a place for a fourth shard");
+        rs.push(copy);
+    }
+    let (have, saved) = ack
+        .chunk_shards(ingest::bucket_id(BUCKET), &c, &rs)
+        .expect("saved");
+    assert_eq!((have, saved.len()), (0b11_1111, 8));
+}
+
+/// A second receipt that is worth nothing does no harm: the write is saved as without it, and only the first copy is kept.
+/// RED when a copy counts that nobody signed, that has other bytes, or that lies on the server which has the first one.
+#[test]
+fn a_second_copy_is_checked_like_the_first_one() {
+    let map = cluster(3, 1, 6, Rule::THREE_DCS_ONE_SERVER);
+    let ack = check(&map);
+    let c = chunk(22, map.epoch);
+    let pg = pg_of(&c.id);
+    let homes = receipts_on_placement(&map, &c, &[0, 1, 2, 3, 4, 5]);
+    let server = |disk| map.disk(disk).expect("a disk of the map").server;
+    let there = second_place(&map, &ack, &c, 0, homes[0].disk);
+    let good = receipt(&map, &c, 0, there);
+    let forged = good.signed(&key_of(server(homes[0].disk)));
+    let mut other_bytes = good;
+    other_bytes.blake3 = [0xee; 32];
+    let other_bytes = other_bytes.signed(&key_of(server(there)));
+    let beside = map
+        .disks
+        .iter()
+        .map(|d| d.id)
+        .find(|d| {
+            *d != homes[0].disk && server(*d) == server(homes[0].disk) && ack.may_hold(pg, 0, *d)
+        })
+        .expect("another disk of the same server");
+    let beside = receipt(&map, &c, 0, beside);
+    for bad in [forged, other_bytes, beside, homes[0]] {
+        let mut rs = homes.clone();
+        rs.push(bad);
+        let (have, saved) = ack
+            .chunk_shards(ingest::bucket_id(BUCKET), &c, &rs)
+            .expect("saved as without it");
+        assert_eq!((have, saved.len()), (0b11_1111, 6), "{bad:?}");
+    }
+}
+
+/// Shard 0 has a copy on a disk, and shard 5 lies on that disk and nowhere else. One of the two receipts is wrong. RED
+/// when the copy wins because it came first: the write would have five shards instead of six.
+#[test]
+fn a_copy_never_takes_the_disk_of_a_piece_that_has_only_that_one() {
+    let map = cluster(1, 3, 6, Rule::THREE_SERVERS);
+    let ack = check(&map);
+    let c = chunk(23, map.epoch);
+    let pg = pg_of(&c.id);
+    let homes = receipts_on_placement(&map, &c, &[0, 1, 2, 3, 4]);
+    let there = second_place(&map, &ack, &c, 0, homes[0].disk);
+    assert!(ack.may_hold(pg, 5, there), "setup");
+    let mut rs = homes;
+    rs.push(receipt(&map, &c, 0, there));
+    rs.push(receipt(&map, &c, 5, there));
+    let (have, saved) = ack
+        .chunk_shards(ingest::bucket_id(BUCKET), &c, &rs)
+        .expect("saved");
+    assert_eq!((have, saved.len()), (0b11_1111, 6));
+    assert!(saved.contains(&(5, there, [5; 32])), "{saved:?}");
+}
+
 #[test]
 fn server_keys_skip_a_server_whose_key_does_not_parse() {
     let mut map = cluster(1, 2, 6, Rule::THREE_SERVERS);

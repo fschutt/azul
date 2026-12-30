@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! current/                     the installed version
-//! prev/                        the one before it, for Revert
+//! prev/                        the one before it that worked, for Revert
 //! .azlin-update/next/          a version that is being laid out
 //! .azlin-update/replaced/      the installed version while the new one moves in, where two folders cannot change places in one step
 //! .azlin-update/old/           on its way out
@@ -281,6 +281,17 @@ struct Change {
     /// The folder the new version comes from: `next` for an update, `prev` for a revert. After an update the installed version is kept,
     /// after a revert it goes.
     out_of: Origin,
+    /// Says what becomes of the installed version after an update.
+    installed: Installed,
+}
+
+/// What becomes of the installed version when a new one takes its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installed {
+    /// It is the one that Revert goes back to.
+    Kept,
+    /// It goes, because it never worked. The one before it stays the one that Revert goes back to; without one it is kept.
+    Goes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,8 +308,12 @@ impl Change {
             Origin::Next => "next",
             Origin::Prev => "prev",
         };
+        let installed = match self.installed {
+            Installed::Kept => "",
+            Installed::Goes => "installed goes\n",
+        };
         format!(
-            "{CHANGE_KIND} 1\nway {}\nto {}\nfrom {}\nout-of {origin}\n",
+            "{CHANGE_KIND} 1\nway {}\nto {}\nfrom {}\nout-of {origin}\n{installed}",
             self.way.word(),
             self.to,
             self.from
@@ -320,12 +335,18 @@ impl Change {
             "prev" => Origin::Prev,
             _ => return None,
         };
+        let installed = match lines.take_if("installed") {
+            None => Installed::Kept,
+            Some("goes") => Installed::Goes,
+            Some(_) => return None,
+        };
         lines.end().ok()?;
         Some(Change {
             way,
             to,
             from,
             out_of,
+            installed,
         })
     }
 
@@ -490,7 +511,7 @@ pub fn settle(hands: &dyn Hands, at: &Folders) -> Result<Settled, Refusal> {
     Ok(Settled::Undone)
 }
 
-/// `current/` is the new version: the one from before becomes `prev/` after an update and goes after a revert.
+/// `current/` is the new version: the one from before becomes `prev/` after an update. It goes after a revert, and when it never worked.
 fn finish(hands: &dyn Hands, at: &Folders, change: &Change) -> io::Result<()> {
     if change.out_of == Origin::Prev && change.way == Way::FilesIn {
         // its files are in current/, the empty folders are left
@@ -504,16 +525,16 @@ fn finish(hands: &dyn Hands, at: &Folders, change: &Change) -> io::Result<()> {
         }
     }
     if let Some(left) = left {
-        match change.out_of {
-            Origin::Next if left != at.prev() => {
+        match (change.out_of, change.installed) {
+            (Origin::Next, Installed::Kept) if left != at.prev() => {
                 if at.prev().exists() {
                     remove_version(hands, at, &at.old())?;
                     hands.rename(&at.prev(), &at.old())?;
                 }
                 hands.rename(&left, &at.prev())?;
             }
-            Origin::Next => {}
-            Origin::Prev => {
+            (Origin::Next, Installed::Kept) => {}
+            (Origin::Next, Installed::Goes) | (Origin::Prev, Installed::Goes | Installed::Kept) => {
                 remove_version(hands, at, &at.old())?;
                 hands.rename(&left, &at.old())?;
             }
@@ -618,6 +639,20 @@ pub fn put(
     at: &Folders,
     lay_out: &mut dyn FnMut(&Path) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
+    put_over(hands, at, Installed::Kept, lay_out)
+}
+
+/// Like [`put`]. `installed` says what becomes of the installed version.
+///
+/// # Errors
+///
+/// As [`put`].
+pub fn put_over(
+    hands: &dyn Hands,
+    at: &Folders,
+    installed: Installed,
+    lay_out: &mut dyn FnMut(&Path) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     durable::create_private_dirs(at.root())
         .map_err(|e| Refusal::disk(at.root(), &e, Why::NotWritable))?;
     settle(hands, at)?;
@@ -643,7 +678,12 @@ pub fn put(
         let _ = hands.remove(&at.work());
         return Err(refusal);
     }
-    change_places(hands, at, Origin::Next)
+    let installed = if is_ours(&at.prev()) {
+        installed
+    } else {
+        Installed::Kept
+    };
+    change_places(hands, at, Origin::Next, installed)
 }
 
 /// Goes back to the version before. The one that is left goes: there is nothing to go forward to.
@@ -660,7 +700,7 @@ pub fn back(hands: &dyn Hands, at: &Folders) -> Result<(), Refusal> {
         );
     }
     make_work(at)?;
-    change_places(hands, at, Origin::Prev)
+    change_places(hands, at, Origin::Prev, Installed::Goes)
 }
 
 fn make_work(at: &Folders) -> Result<(), Refusal> {
@@ -668,12 +708,18 @@ fn make_work(at: &Folders) -> Result<(), Refusal> {
         .map_err(|e| Refusal::disk(at.root(), &e, Why::NotWritable))
 }
 
-fn change_places(hands: &dyn Hands, at: &Folders, out_of: Origin) -> Result<(), Refusal> {
+fn change_places(
+    hands: &dyn Hands,
+    at: &Folders,
+    out_of: Origin,
+    installed: Installed,
+) -> Result<(), Refusal> {
     let mut change = Change {
         way: Way::Folders,
         to: String::new(),
         from: NONE.to_string(),
         out_of,
+        installed,
     };
     let incoming = change.folder(at);
     change.to = give_id(hands, &incoming)?;

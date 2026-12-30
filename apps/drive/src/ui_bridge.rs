@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use azcloud_kit::{
     account::Leaving,
     bridge::{self, BridgeSettings, LastLook, Now, PasswordNote, PasswordSource, Row, StartEnd},
+    secrets::AtRest,
 };
 use azul::{
     callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
@@ -88,6 +89,8 @@ pub(crate) struct BridgeView {
     /// What it does, how its last start went, and the mail it has not sent, when the Options opened.
     pub(crate) now: Now,
     last: LastLook,
+    /// Who can read its access to the drive.
+    at_rest: AtRest,
     unsent: Unsent,
     still_in: StillIn,
     question: Question,
@@ -118,8 +121,8 @@ impl BridgeView {
 
     /// The bridge as it is now; what is typed and what is under way stay.
     pub(crate) fn reload(&mut self) {
-        let BridgeView { settings, now, last, unsent, still_in, at_login, .. } = BridgeView::load();
-        (self.settings, self.now, self.last, self.at_login) = (settings, now, last, at_login);
+        let BridgeView { settings, now, last, at_rest, unsent, still_in, at_login, .. } = BridgeView::load();
+        (self.settings, self.now, self.last, self.at_rest, self.at_login) = (settings, now, last, at_rest, at_login);
         (self.unsent, self.still_in) = (unsent, still_in);
     }
 
@@ -128,6 +131,7 @@ impl BridgeView {
         let settings = BridgeSettings::find(std::env::var(bridge::HOME_VAR).ok(), config_dir());
         let now = settings.as_ref().map(BridgeSettings::now).unwrap_or_default();
         let last = settings.as_ref().map(|s| LastLook::at(&s.state)).unwrap_or_default();
+        let at_rest = settings.as_ref().map(BridgeSettings::at_rest).unwrap_or_default();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let (at_login, unsent, still_in) = (
             azul_bridge::cli::at_login(),
@@ -146,7 +150,7 @@ impl BridgeView {
         );
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let (at_login, unsent, still_in) = (false, Unsent::None, StillIn::None);
-        BridgeView { settings, now, last, unsent, still_in, at_login, ..BridgeView::default() }
+        BridgeView { settings, now, last, at_rest, unsent, still_in, at_login, ..BridgeView::default() }
     }
 }
 
@@ -191,6 +195,9 @@ fn how_it_is(view: &BridgeView) -> Vec<Text> {
     }));
     if matches!(&view.last, LastLook::Was(last) if last.password == PasswordNote::Renewed) {
         says.push(Text::key("azdrive-bridge-renewed"));
+    }
+    if view.at_rest == AtRest::Readable {
+        says.push(Text::key("azdrive-bridge-readable"));
     }
     says.extend(mail_in_it(view));
     says

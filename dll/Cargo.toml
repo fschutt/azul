@@ -50,8 +50,8 @@ backtrace = { version = "0.3.66", optional = true }
 
 # `extension-module`: a Python extension must not link libpython. No `auto-initialize`: it wants a shared libpython, which the
 # manylinux images lack. No `multiple-pymethods`: each class has one block, and the feature costs 10 % of the build.
-pyo3 = { version = "0.27.1", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
-pyo3-log = { version = "0.13.2", default-features = false, optional = true }
+pyo3 = { version = "0.29.3", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
+pyo3-log = { version = "0.13.5", default-features = false, optional = true }
 
 # tfd (native dialogs) stands below, per target: it does not build for Android, and iOS has no such dialogs.
 rust-fontconfig = { version = "5.4", default-features = false, features = ["std", "parsing", "async-registry", "cache"], optional = true }
@@ -509,6 +509,7 @@ objc2-core-video = { version = "0.3.0", default-features = false, optional = tru
 azul-layout = { path = "../layout", version = "0.0.24", default-features = false, features = ["tls-testing"] }
 # The throwaway certificates and the TLS client of the test of the web server (`tests/web_server.rs`).
 azlin-tls-server = { path = "../libs/tls-server", features = ["testing"] }
+azlin-testroom = { path = "../libs/testroom" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 

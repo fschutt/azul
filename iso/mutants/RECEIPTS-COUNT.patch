@@ -1,0 +1,15 @@
+# row: S1049
+# why: the receipts of a chunk are counted and not its shards, so four shards on two servers each count as saved
+# killers: azlin-proto:tests::ingest_tests::one_piece_on_two_servers_counts_once_for_saved
+# replay: iso/scripts/mutants.sh --patch iso/mutants/RECEIPTS-COUNT.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azlin-proto/src/ingest.rs
++++ b/iso/crates/azlin-proto/src/ingest.rs
+@@ -321,7 +321,7 @@
+             }
+         }
+         let have = saved.iter().fold(0u8, |have, s| have | s.bit());
+-        let count = have.count_ones() as u8;
++        let count = saved.len() as u8;
+         if usize::from(count) < ACK_RECEIPTS {
+             return Err(AckRefusal::TooFew {
+                 chunk: name,

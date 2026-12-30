@@ -25,11 +25,14 @@ use crate::{
     drive,
     follow::LinkSyncer,
     limits::Limits,
-    place::Source,
+    place::{Place, Source},
     server::Shared,
     site::Site,
     status::{State, Status},
-    store::Store,
+    store::{
+        served::{self, OldSite},
+        Store,
+    },
     sync::{Pass, Syncer},
 };
 
@@ -171,7 +174,40 @@ impl Runner<'_> {
         pass
     }
 
+    /// The look of a copy of before: nothing new comes to it. The place that the owner gave the site in the network of now is looked at instead, so that its first
+    /// version comes to the folder of now; the look at the folders sees it there ([`crate::serve::Fleet::scan`]).
+    fn look_for_the_new(&self, old: &OldSite, now: u64) -> Pass {
+        let answers = |state, what: &str| self.idle(now, state, format!("the copy of the network from before answers{what}"));
+        let Some(site) = old.site_of_now().filter(|site| site.root().is_dir()) else { return answers(State::Serving, "") };
+        let said = match self.store_place_of(&site) {
+            Ok(place) => self.follow_place(&site, &place, now, crate::serve::load_current(&site, self.limits, &mut |_| {}).as_ref()).map(|pass| pass.status.note).unwrap_or_else(|why| why),
+            Err(why) => why,
+        };
+        let waits = served::waits(&site.proxy(), old.host(), old).map_or(said.clone(), |waits| format!("{}: {said}", waits.words(old.host())));
+        // drop: `azproxy status` shows the last one, and the next look writes it again
+        let _ = Status { checked: now, state: State::Waiting, version: 0, root: None, note: waits.clone() }.save(&site);
+        answers(State::Serving, &format!("; the site of now: {waits}"))
+    }
+
+    fn store_place_of(&self, site: &Store) -> Result<Place, String> {
+        site.place().map_err(|failure| failure.message)
+    }
+
+    /// Asks a place for a newer version than `current` and keeps it in `store`. A place that cannot be opened is a sentence.
+    fn follow_place(&self, store: &Store, place: &Place, now: u64, current: Option<&Site>) -> Result<Pass, String> {
+        if let Source::Url(_) = place.source {
+            return Ok(LinkSyncer { store, place, transport: self.transport, limits: self.limits }.pass(now, current));
+        }
+        let opened = drive::open(place, store, now, self.opener).map_err(|failure| failure.message)?;
+        Ok(Syncer { store, place, drive: opened.drive(), limits: self.limits }.pass(now, current))
+    }
+
     fn look(&self, now: u64) -> Pass {
+        if let Some(old) = self.shared.of_before() {
+            self.take_current(now);
+            let _ = self.take_plan();
+            return self.look_for_the_new(old, now);
+        }
         self.take_current(now);
         // The plan of the site (a rollout, a preview): what it needs is on the disk or it waits; the note is for `run`.
         let _ = self.take_plan();
@@ -190,14 +226,9 @@ impl Runner<'_> {
             Err(failure) if failure.code == "not-connected" && current.is_some() => return self.idle(now, State::Serving, "no place is followed; the version that was pushed answers".to_string()),
             Err(failure) => return self.idle(now, State::Waiting, failure.message),
         };
-        let pass = if let Source::Url(_) = place.source {
-            LinkSyncer { store: self.store, place: &place, transport: self.transport, limits: self.limits }.pass(now, current.as_deref())
-        } else {
-            let opened = match drive::open(&place, self.store, now, self.opener) {
-                Ok(opened) => opened,
-                Err(failure) => return self.idle(now, State::Down, failure.message),
-            };
-            Syncer { store: self.store, place: &place, drive: opened.drive(), limits: self.limits }.pass(now, current.as_deref())
+        let pass = match self.follow_place(self.store, &place, now, current.as_deref()) {
+            Ok(pass) => pass,
+            Err(why) => return self.idle(now, State::Down, why),
         };
         if let Some(site) = pass.switched.clone().map(Arc::new).filter(|site| self.may_go_live(site)) {
             self.shared.set_arc(site);
@@ -238,6 +269,11 @@ impl Runner<'_> {
         self.store.current().ok().flatten().and_then(|dir| dir.file_name().map(std::ffi::OsString::from))
     }
 
+    /// Whether the files of the copy of before are being copied for the site of now ([`crate::takeover`]).
+    fn takes_over(&self, log: &mut dyn FnMut(&str)) -> bool {
+        self.shared.of_before().is_some_and(|old| crate::takeover::look(old, log) == crate::takeover::Copy::UnderWay)
+    }
+
     /// Looks until `stop` is set, `poll-seconds` apart, and says on `log` when what a look found changes.
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let mut last: Option<(State, u64, String)> = None;
@@ -249,7 +285,7 @@ impl Runner<'_> {
         let mut outside = crate::outside::Service::default();
         let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
-        let mut mark = crate::app::runner_mark(self.store.proxy_root());
+        let mut mark = crate::app::runner_mark(self.store.base_root());
         // A site that is new, or that was not loaded when the ports opened ([`crate::serve::load_first`]).
         // A version that this program has a fault with must not keep the loop below from the next one.
         let wall = azlin_contain::Wall::new();
@@ -277,8 +313,11 @@ impl Runner<'_> {
                 continue;
             }
             let before = self.stamp();
-            for line in crate::deploykey::take::settle(self.store, self.limits, clock()) {
-                log(&line);
+            // The deploy keys are the ones of the network of now, and a copy of before takes no upload.
+            if self.shared.of_before().is_none() {
+                for line in crate::deploykey::take::settle(self.store, self.limits, clock()) {
+                    log(&line);
+                }
             }
             let planned = wall.hold(|| self.take_plan()).unwrap_or_else(|fault| Some(format!("a fault of this program at {}: the plan of this site is not taken", crate::fault::place(&fault))));
             if planned != last_plan {
@@ -294,7 +333,8 @@ impl Runner<'_> {
             refresh.look(self.store.root(), self.shared, log);
             relay.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
             outside.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
-            let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+            let copies = self.takes_over(log);
+            let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log) || copies;
             let mut hurry_functions = functions.look(self.store, self.shared, clock(), log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
@@ -339,7 +379,7 @@ impl Runner<'_> {
                         break;
                     }
                     // A runner that started again knows no version: it is told at once, and not at the end of the wait.
-                    let now_there = crate::app::runner_mark(self.store.proxy_root());
+                    let now_there = crate::app::runner_mark(self.store.base_root());
                     if now_there.is_some() && now_there != mark {
                         mark = now_there;
                         hurry = true;
@@ -350,7 +390,8 @@ impl Runner<'_> {
                     if hurry {
                         // The doors know which version still answers: a preview gets its own as soon as the live one is ready.
                         outside.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
-                        hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+                        let copies = self.takes_over(log);
+                        hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log) || copies;
                     }
                     if hurry_functions || self.shared.functions().is_some_and(|functions| functions.take_lost()) {
                         hurry_functions = functions.look(self.store, self.shared, clock(), log);

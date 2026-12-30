@@ -18,6 +18,8 @@ import tarfile
 import tempfile
 import time
 import unittest
+import unittest.mock
+import urllib.error
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -86,6 +88,69 @@ class Parts(Folder):
             with self.assertRaises(sign_apps.Refused):
                 sign_apps.notes_of(path)
 
+    def test_the_closed_holes_are_named_for_each_app(self):
+        def safe(closes=None, safe_from=None, forgets=False):
+            args = argparse.Namespace(version="0.3.1", closes_hole=closes, safe_from=safe_from)
+            return sign_apps.safe_from_of(args, self.assets, forgets)
+        self.assertEqual(safe(), {})
+        self.assertEqual(safe("azwriter"), {"azwriter": "0.3.1"})
+        self.assertEqual(safe("all"), {"*": "0.3.1"})
+        self.assertEqual(safe("azwriter", "azworkspace=0.3.0"), {"azwriter": "0.3.1", "azworkspace": "0.3.0"})
+        self.assertEqual(safe(None, "all=none", forgets=True), {"*": "none"})
+        for wrong in (("azmial", None), (None, "azwriter"), (None, "azwriter="), ("azwriter", "azwriter=none")):
+            with self.assertRaises(sign_apps.Refused, msg=wrong):
+                safe(*wrong)
+        with self.assertRaisesRegex(sign_apps.Refused, "still missing: azworkspace$"):
+            safe("azwriter", forgets=True)
+
+    def test_an_app_without_a_fix_is_found_by_its_newest_version(self):
+        def entry(app, version, safe):
+            return f"app {app} {version}\nrollout everyone\nsafe-from {safe}\nnote en safe-from not-yet\n"
+        found = lambda *entries: sign_apps.without_fix("azlin-app-list 1\n" + "".join(entries), self.assets)
+        self.assertEqual(found(entry("azworkspace", "0.3.1", "none"), entry("azwriter", "0.3.1", "not-yet")), ["azwriter"])
+        # the fix is there, and the version before it stays in the list as it was
+        self.assertEqual(found(entry("azwriter", "0.3.2", "0.3.2"), entry("azwriter", "0.3.1", "not-yet")), [])
+        # an app that only stays in the list was asked about when it began to say so
+        kept = entry("azmail", "0.3.1", "not-yet")
+        self.assertEqual(sign_apps.without_fix(kept, self.assets, kept), [])
+        self.assertEqual(sign_apps.without_fix(kept, self.assets, entry("azmail", "0.3.1", "none")), ["azmail"])
+
+    def test_a_list_that_cannot_be_fetched_stops_the_signing(self):
+        web = {}
+
+        def fetch(url):
+            if isinstance(web.get(url), Exception):
+                raise web[url]
+            return web.get(url)
+
+        def lists():
+            with unittest.mock.patch.object(sign_apps, "fetch", fetch):
+                addresses = ["one/{channel}", "two/{channel}"]
+                said.clear()
+                return [(channel, path.read_bytes()) for channel, path in sign_apps.online_lists(self.root, addresses, said.append)]
+        said = []
+        self.assertEqual(lists(), [], "no channel has a list yet")
+        self.assertEqual(said, [f"{channel}: no list online" for channel in sign_apps.CHANNELS])
+        web["one/stable"], web["two/stable"] = b"a", b"b"
+        self.assertEqual(lists(), [("stable", b"a"), ("stable", b"b")])
+        web["two/stable"] = None
+        self.assertEqual(lists(), [("stable", b"a")])
+        self.assertIn("stable: no list at two/stable", said)
+        # the one that answers may have an older list
+        web["two/stable"] = OSError("away")
+        with self.assertRaisesRegex(sign_apps.Refused, "the stable list could not be fetched"):
+            lists()
+        web["two/stable"] = None
+        # the beta list may be there: one address does not answer, the other one says that there is none
+        web["one/beta"] = urllib.error.HTTPError("one/beta", 503, "busy", None, None)
+        with self.assertRaisesRegex(sign_apps.Refused, "the beta list could not be fetched"):
+            lists()
+
+    def test_the_addresses_of_the_lists_are_the_ones_of_the_apps(self):
+        addresses = sign_apps.list_addresses()
+        self.assertEqual(addresses[0], "https://azlin.io/dl/updates/{channel}.json")
+        self.assertEqual(len(addresses), 2)
+
     def test_the_compiled_root_keys_are_read(self):
         path = self.root / "anchors.rs"
         path.write_text('pub const UPDATE_ROOT_KEYS: &[&str] = &[\n    "1:3:aa",\n    "2:3:bb",\n];\n')
@@ -115,6 +180,11 @@ class Signing(Folder):
         text.write_text(release_root.key_statement(1, int(time.time()), 400, root[1], self.key[1]))
         subprocess.run([f"{BIN}/azlin_sign", "sign", root[0], text, f"{text}.sig"], check=True, stdout=subprocess.DEVNULL)
         self.root_key, self.pins = root, release_root.pin(1, root[1])
+        # what is online: the address and its bytes, or an error. No test asks the network.
+        self.web = {}
+        patch = unittest.mock.patch.object(sign_apps, "fetch", self.fetch)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.programs(b"")
 
     def programs(self, version, apps=("AzWriter", "AzWorkspace")):
@@ -122,6 +192,14 @@ class Signing(Folder):
         for app in apps:
             key = release_keys.release_key().encode() if app == "AzWorkspace" else b""
             self.add(app, app.encode() + version + key + self.pins.encode())
+
+    def fetch(self, url):
+        if isinstance(self.web.get(url), Exception):
+            raise self.web[url]
+        return self.web.get(url)
+
+    def upload(self, name, channel):
+        self.web[sign_apps.list_addresses()[0].replace("{channel}", channel)] = (self.root / name).read_bytes()
 
     def new_folder(self, name):
         self.release = self.root / name
@@ -163,6 +241,14 @@ class Signing(Folder):
         code, said = self.sign("0.2.0", "back.json")
         self.assertEqual((code, (self.root / "back.json").exists()), (1, False), said)
 
+    def safe(self, name):
+        text = json.loads((self.root / name).read_text())["list"]["text"]
+        return [line.removeprefix("safe-from ") for line in text.splitlines() if line.startswith("safe-from ")]
+
+    def rollouts(self, name):
+        text = json.loads((self.root / name).read_text())["list"]["text"]
+        return [line.removeprefix("rollout ") for line in text.splitlines() if line.startswith("rollout ")]
+
     def listed(self, name):
         text = json.loads((self.root / name).read_text())["list"]["text"]
         return [line.removeprefix("app ") for line in text.splitlines() if line.startswith("app ")]
@@ -185,13 +271,14 @@ class Signing(Folder):
         self.programs(b" 0.4.1", ["AzWriter"])
         code, said = self.sign("0.4.1", "third.json", "--rollout", "everyone")
         self.assertEqual(code, 0, said)
-        self.assertEqual(self.listed("third.json"), ["azworkspace 0.4.0", "azworkspace 0.3.0", "azwriter 0.4.1"])
+        self.assertEqual(self.listed("third.json"), ["azworkspace 0.4.0", "azworkspace 0.3.0", "azwriter 0.4.1", "azwriter 0.3.0"])
         self.assertIn("1 files unpacked", said)
         time.sleep(1.1)
-        # a bad one is halted
+        # a bad one is halted: the version before it is on offer again
         code, said = self.sign("0.4.1", "halted.json", "--rollout", "halted")
         self.assertEqual(code, 0, said)
-        self.assertIn("0 % now", said)
+        self.assertIn("nobody is offered it, new people get 0.3.0", said)
+        self.assertEqual(self.listed("halted.json"), ["azworkspace 0.4.0", "azworkspace 0.3.0", "azwriter 0.4.1", "azwriter 0.3.0"])
 
     def test_nothing_of_a_list_of_the_stolen_key_is_signed_again(self):
         import release_root
@@ -207,9 +294,97 @@ class Signing(Folder):
             code, said = self.sign("0.4.0", "after.json", *before, secret=new[0])
             self.assertEqual((code, (self.root / "after.json").exists()), (1, False), said)
             self.assertIn("release key 1 was replaced", said)
+        # What the list of the old key said of holes is not lost in silence: every app is named.
         code, said = self.sign("0.4.0", "after.json", "--before", "none", secret=new[0])
+        self.assertEqual((code, (self.root / "after.json").exists()), (1, False), said)
+        self.assertIn("still missing: azworkspace, azwriter", said)
+        code, said = self.sign("0.4.0", "after.json", "--before", "none", "--safe-from", "azwriter=0.3.0,azworkspace=none", secret=new[0])
         self.assertEqual(code, 0, said)
         self.assertEqual(self.listed("after.json"), ["azworkspace 0.4.0", "azwriter 0.4.0"])
+        self.assertEqual(self.safe("after.json"), ["none", "0.3.0"])
+        # The stable list that is online is still the one of the stolen key. Nothing of it is believed, and that is said.
+        self.web[sign_apps.list_addresses()[0].replace("{channel}", "stable")] = (self.root / "stolen.json").read_bytes()
+        (self.statements / "signed-stable.json").unlink()
+        time.sleep(1.1)
+        code, said = self.sign("0.5.0-beta.1", "beta.json", "--channel", "beta", secret=new[0])
+        self.assertEqual((code, (self.root / "beta.json").exists()), (1, False), said)
+        self.assertIn("is of a release key that was replaced", said)
+
+    def test_a_closed_hole_goes_to_everyone_at_once_and_is_not_forgotten(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        code, said = self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter")
+        self.assertEqual(code, 0, said)
+        self.assertIn("closes a hole", said)
+        self.assertEqual(self.listed("fix.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"])
+        self.assertEqual(self.safe("fix.json"), ["none", "none", "0.3.1", "none"])
+        self.assertEqual(self.rollouts("fix.json")[2], "everyone", "AzWriter is for everyone at once")
+        self.assertNotEqual(self.rollouts("fix.json")[0], "everyone")
+        time.sleep(1.1)
+        code, said = self.sign("0.3.2", "next.json", "--rollout", "everyone")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.safe("next.json"), ["none", "none", "0.3.1", "0.3.1"])
+        time.sleep(1.1)
+        code, said = self.sign("0.3.3", "back.json", "--safe-from", "azwriter=none")
+        self.assertEqual((code, (self.root / "back.json").exists()), (1, False), said)
+        self.assertIn("a known hole is never forgotten", said)
+
+    def test_a_hole_that_stable_names_is_known_in_the_first_beta_list(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        self.assertEqual(self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter")[0], 0)
+        time.sleep(1.1)
+        # signed here and not online yet: the copy in the folder of the statements knows it
+        code, said = self.sign("0.4.0-beta.1", "copy.json", "--channel", "beta")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.safe("copy.json"), ["none", "0.3.1"])
+        self.assertIn("safe-from 0.3.1 comes from the stable list", said)
+        # signed on another computer: only what is online knows it
+        for channel in sign_apps.CHANNELS:
+            (self.statements / f"signed-{channel}.json").unlink()
+        self.upload("fix.json", "stable")
+        code, said = self.sign("0.4.0-beta.1", "online.json", "--channel", "beta")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.safe("online.json"), ["none", "0.3.1"])
+        time.sleep(1.1)
+        code, said = self.sign("0.4.0-beta.2", "none.json", "--channel", "beta", "--safe-from", "azwriter=none")
+        self.assertEqual((code, (self.root / "none.json").exists()), (1, False), said)
+        self.assertIn("a known hole is never forgotten", said)
+        # the server is away, or it sends the list of another channel
+        address = sign_apps.list_addresses()[0].replace("{channel}", "stable")
+        for wrong, why in ((OSError("away"), "the stable list could not be fetched"), ((self.root / "online.json").read_bytes(), "the stable list")):
+            self.web[address] = wrong
+            code, said = self.sign("0.4.0-beta.2", "away.json", "--channel", "beta")
+            self.assertEqual((code, (self.root / "away.json").exists()), (1, False), said)
+            self.assertIn(why, said)
+
+    def test_a_list_that_is_online_and_not_here_is_not_started_anew_in_silence(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        (self.statements / "signed-stable.json").unlink()
+        self.upload("first.json", "stable")
+        code, said = self.sign("0.3.1", "second.json")
+        self.assertEqual((code, (self.root / "second.json").exists()), (1, False), said)
+        self.assertIn("a stable list is online", said)
+        code, said = self.sign("0.3.1", "anew.json", "--before", "none")
+        self.assertEqual(code, 0, said)
+
+    def test_a_halted_fix_opens_the_hole_again_and_asks_for_a_yes(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        self.assertEqual(self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        asked = []
+        for answer, code_then in ((False, 1), (True, 0)):
+            with unittest.mock.patch("builtins.input", side_effect=lambda question, answer=answer: asked.append(question) or ("yes" if answer else "no")):
+                code, said = self.sign("0.3.1", "halted.json", "--rollout", "halted")
+            self.assertEqual((code, (self.root / "halted.json").exists()), (code_then, answer), said)
+            self.assertIn("safe-from goes from 0.3.1 to not-yet: the version on offer, 0.3.0, has the hole again", said)
+        self.assertEqual(len(asked), 2, "--yes does not answer it")
+        self.assertTrue(asked[0].startswith("azwriter: "), asked)
+        self.assertEqual(self.safe("halted.json"), ["none", "none", "not-yet", "none"])
+        self.assertEqual(self.rollouts("halted.json"), ["halted", "everyone", "halted", "everyone"])
+        self.assertEqual(self.listed("halted.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"])
 
     def test_an_app_without_the_root_key_is_not_signed(self):
         self.add("AzWriter", b"writer")
@@ -223,7 +398,7 @@ class Signing(Folder):
 
     def test_who_does_not_type_the_version_signs_nothing(self):
         args = argparse.Namespace(dir=str(self.release), version="0.3.0", signer=self.signer(self.key[0]), out=str(self.root / "o.json"), channel="stable", tag=None,
-                                  rollout="everyone", notes=None, before=None, statements=str(self.statements), pins=self.pins, tool=TOOL, yes=False)
+                                  rollout="everyone", closes_hole=None, safe_from=None, notes=None, before=None, statements=str(self.statements), pins=self.pins, tool=TOOL, yes=False)
         with self.assertRaisesRegex(sign_apps.Refused, "nothing was signed"):
             sign_apps.sign(args, say=lambda _: None, agree=lambda _: False)
         self.assertFalse((self.root / "calls").exists() or (self.root / "o.json").exists())

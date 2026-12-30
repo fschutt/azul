@@ -116,7 +116,7 @@ for path in /_azl/server/azl-boot.php /src/Payments.php /_azl/statements.toml /a
   [[ "$got" != *'<?php'* && "$got" != *PAY_KEY* ]] || fail "$path gives source out"
 done
 ok "no source is given out"
-log="$base/root/sites/$site/functions/audit.jsonl"
+log="$base/root/now/sites/$site/functions/audit.jsonl"
 grep -q 'checkout.begin' "$log" && grep -q 'checkout.paid' "$log" || fail "the audit log has no calls"
 if grep -qE '5030|demo|ps_1|pk-|hk-' "$log"; then fail "a value stands in the audit log"; fi
 if grep -rqE "$(cat "$base/pay/pay_key")|$(cat "$base/pay/hook_key")" "$base/log" "$base/azrun/logs"; then fail "a secret stands in a log"; fi

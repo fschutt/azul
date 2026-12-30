@@ -52,3 +52,10 @@ fn the_number_and_the_size_of_the_arguments_are_capped() {
     let long = vec!["x".repeat(MAX_ARG_BYTES + 1)];
     assert_eq!(parse(&COMMAND, &long).unwrap_err().exit, 64);
 }
+
+#[test]
+fn flags_are_written_as_a_shell_takes_them() {
+    let parsed = parse(&COMMAND, &words(&["--once", "--key", "/srv/state one's"])).unwrap();
+    assert_eq!(parsed.flags_text(), r" --once --key '/srv/state one'\''s'");
+    assert_eq!(parse(&COMMAND, &words(&["--key", "./state"])).unwrap().flags_text(), " --key ./state");
+}

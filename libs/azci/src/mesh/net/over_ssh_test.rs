@@ -178,10 +178,10 @@ fn without_a_network_or_its_owner_key_no_machine_is_asked() {
 #[cfg(unix)]
 #[test]
 fn a_machine_that_says_no_end_or_nothing_at_all_is_let_go() {
-    let sh = |script: &str, patience: u64| talk(std::process::Command::new("/bin/sh").args(["-c", script]), "one line", Duration::from_secs(patience)).unwrap();
-    let (status, out, err) = sh("cat; echo no >&2; exit 3", 30);
+    let child = |words: &[&str], patience: u64| talk(std::process::Command::new(azul_testroom::child()).args(words), "one line", Duration::from_secs(patience)).unwrap();
+    let (status, out, err) = child(&["copy", "err", "no", "code", "3"], 30);
     assert_eq!((status.code(), out.as_str(), err.as_str()), (Some(3), "one line", "no\n"));
-    assert_eq!(sh("exec sleep 60", 1).0.code(), None);
-    let (_, out, _) = sh("exec yes", 30);
+    assert_eq!(child(&["wait", "60000"], 1).0.code(), None);
+    let (_, out, _) = child(&["fill", "1000000000000"], 30);
     assert_eq!(out.len() as u64, MAX_TEXT);
 }

@@ -73,7 +73,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
-    let here = parsed.value("root").map(|root| std::path::absolute(root).map(Store::new).map_err(|error| Failure::io(root, &error))).transpose()?;
+    let here = parsed.value("root").map(|root| Store::open(std::path::Path::new(root))).transpose()?;
     if word == "raw" {
         let store = here.ok_or_else(|| Failure::usage("deploy-key raw: --root DIR is needed: the owner's computer asks for it on the server"))?;
         return raw(&store, site, env.now, out);

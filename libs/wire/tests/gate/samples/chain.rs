@@ -61,7 +61,7 @@ where
     );
 }
 
-fn part() -> EntriesAnswer {
+pub fn part() -> EntriesAnswer {
     EntriesAnswer {
         head: SignedHead {
             seq: ChainSeq::new(9),

@@ -7,8 +7,8 @@ use std::{
 
 use super::*;
 use crate::{
-    files::{ask_sheet, sheet_in, Finished, Shelf, MOST_SHEET, PIECE as FILE_PIECE},
-    help::{id, keys, me, me_with, member_if, place, server, Folder, NOW},
+    files::{ask_sheet, sheet_in, Finished, May, Shelf, MOST_SHEET, PIECE as FILE_PIECE},
+    help::{id, keys, me, me_with, member_if, place, server, Folder, KIND, NOW},
     me::Member,
     proof::NoProof,
 };
@@ -104,7 +104,7 @@ fn a_proof_on_a_stream_holds_for_the_connection_below_it() {
 fn a_stranger_and_one_that_was_taken_out_get_nothing() {
     static IN: AtomicBool = AtomicBool::new(false);
     run(async {
-        let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
+        let (a, b) = (me(), me_with(|_, _| member_if(IN.load(Ordering::SeqCst))));
         for is_in in [false, true] {
             IN.store(is_in, Ordering::SeqCst);
             let (one, two) = tokio::io::duplex(4096);
@@ -129,7 +129,7 @@ fn a_stranger_and_one_that_was_taken_out_get_nothing() {
 fn a_stream_of_a_server_that_was_taken_out_ends_by_itself() {
     static IN: AtomicBool = AtomicBool::new(true);
     run(async {
-        let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
+        let (a, b) = (me(), me_with(|_, _| member_if(IN.load(Ordering::SeqCst))));
         let link = async || {
             IN.store(true, Ordering::SeqCst);
             let (one, two) = tokio::io::duplex(4096);
@@ -168,7 +168,7 @@ fn a_stream_of_a_server_that_was_taken_out_ends_by_itself() {
 fn a_program_that_starts_asks_all_others_and_waits_for_none_without_end() {
     let folder = Folder::new("begin");
     let (public, secret) = keys();
-    let [old, new] = ["old", "new"].map(|name| Arc::new(Kept::new(&folder.path().join(name), "main", public.clone())));
+    let [old, new] = ["old", "new"].map(|name| Arc::new(Kept::new(&folder.path().join(name), KIND, "main", public.clone())));
     drop(new.found(&secret, NOW, &mut azul_crypto::rng::OsRng, |_| Ok::<(), std::convert::Infallible>(())).unwrap());
     let change = |change: &dyn Fn(&mut crate::list::List)| {
         let changed = new.change(&secret, NOW, &mut azul_crypto::rng::OsRng, |list| {
@@ -223,7 +223,7 @@ fn a_file_comes_in_pieces() {
     let (from, to) = (folder.path().join("from"), folder.path().join("to"));
     let content: Vec<u8> = (0..3 * FILE_PIECE + 9).map(|at| (at % 249) as u8).collect();
     std::fs::write(&from, &content).unwrap();
-    let shelf = Shelf::default();
+    let shelf = Shelf::new(Box::new(|_, _, _| May::Have));
     let id = shelf.put("main", &from).unwrap();
     run(async {
         let (a, b) = (me(), me());
@@ -232,7 +232,7 @@ fn a_file_comes_in_pieces() {
         let (mut one, mut two) = (one.unwrap(), two.unwrap());
         let gives = async {
             while let Ok(question) = two.question(soon()).await {
-                let (first, body) = shelf.answer("main", &question).unwrap();
+                let (first, body) = shelf.answer("main", a.id(), &question).unwrap();
                 two.reply(first.as_bytes(), &body, b"", soon()).await.unwrap();
             }
         };
