@@ -381,8 +381,14 @@ fn steps_of(w: &World, recorded: &[Recorded]) -> Vec<ReplayStep> {
 fn replay_equals_incremental_state_hash() {
     let (w, recorded) = recorded_chain();
     assert_eq!(recorded.len(), 20);
-    let rebuilt = replay(space(1), account(1), steps_of(&w, &recorded), &w.account)
-        .expect("the chain replays");
+    let rebuilt = replay(
+        space(1),
+        account(1),
+        steps_of(&w, &recorded),
+        &w.account,
+        w.now(),
+    )
+    .expect("the chain replays");
     assert_eq!(rebuilt.state_hash(), w.state.state_hash());
     // Not only the hash: the state a device rebuilds is the state the node holds.
     assert_eq!(rebuilt.key_epoch(), w.state.key_epoch());
@@ -411,6 +417,7 @@ fn replay_equals_incremental_state_hash() {
         account(1),
         steps_of(&w, &recorded).into_iter().take(10).collect(),
         &w.account,
+        w.now(),
     )
     .expect("a prefix replays");
     assert_ne!(prefix.state_hash(), w.state.state_hash());
@@ -431,7 +438,7 @@ fn a_damaged_chain_does_not_replay() {
     // Two entries swapped: the first of them is not the next one.
     let mut swapped = steps_of(&w, &recorded);
     swapped.swap(4, 5);
-    match replay(space(1), account(1), swapped, &w.account) {
+    match replay(space(1), account(1), swapped, &w.account, w.now()) {
         Err(ReplayRefusal::Refused { at, why }) => {
             assert_eq!(at, seq(5));
             assert!(matches!(why, SpaceRefusal::Chain(_)), "{why:?}");
@@ -439,10 +446,25 @@ fn a_damaged_chain_does_not_replay() {
         other => panic!("a swapped chain: {other:?}"),
     }
 
+    // The newest entry has a later stamp than the signed head that covers it.
+    let newest = w.now().as_secs() - 10;
+    let head = at(newest - 1);
+    let all = steps_of(&w, &recorded);
+    match replay(space(1), account(1), all, &w.account, head) {
+        Err(ReplayRefusal::Refused { at: place, why }) => {
+            let entry = at(newest);
+            assert_eq!(
+                (place, why),
+                (seq(19), SpaceRefusal::AfterHead { entry, head })
+            );
+        }
+        other => panic!("an entry after the head: {other:?}"),
+    }
+
     // An entry missing: a gap.
     let mut missing = steps_of(&w, &recorded);
     missing.remove(3);
-    match replay(space(1), account(1), missing, &w.account) {
+    match replay(space(1), account(1), missing, &w.account, w.now()) {
         Err(ReplayRefusal::Refused { at, why }) => {
             assert_eq!(at, seq(4));
             assert!(matches!(
@@ -470,7 +492,7 @@ fn a_damaged_chain_does_not_replay() {
         who: forged.facts(device(5)),
         now: forged.now(),
     });
-    match replay(space(1), account(1), steps, &forged.account) {
+    match replay(space(1), account(1), steps, &forged.account, forged.now()) {
         Err(ReplayRefusal::Refused { at, why }) => {
             assert_eq!(at, seq(2));
             assert!(matches!(why, SpaceRefusal::NotAManager { .. }), "{why:?}");
@@ -481,7 +503,7 @@ fn a_damaged_chain_does_not_replay() {
     // A chain that does not start with its create.
     let tail: Vec<ReplayStep> = steps_of(&w, &recorded).into_iter().skip(1).collect();
     assert!(matches!(
-        replay(space(1), account(1), tail, &w.account),
+        replay(space(1), account(1), tail, &w.account, w.now()),
         Err(ReplayRefusal::Refused { .. })
     ));
 }

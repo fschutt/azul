@@ -7,10 +7,10 @@ use azlin_known::Read;
 use azlin_policy::ExternalSharing;
 use azlin_seams::{AccountKind, AccountRole, MemberKind, RestoreEpoch};
 use azlin_spaces::{
-    apply_stored, settle, settle_stored, Authority, GrantRole, GrantTo, Grantee, HistoryDays,
-    HistoryMode, Judged, Keep, LockDays, LockRule, Payer, PersonSays, Place, ReplayRefusal,
-    SpaceDelta, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
-    SpaceState, StampsBy, WaitEnd, WrapNeed,
+    apply_stored, settle, settle_stored, settle_to_head, Authority, GrantRole, GrantTo, Grantee,
+    HistoryDays, HistoryMode, Judged, Keep, LockDays, LockRule, Payer, PersonSays, Place,
+    ReplayRefusal, SpaceDelta, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceOpName,
+    SpaceRefusal, SpaceRole, SpaceState, StampsBy, WaitEnd, WrapNeed, MOST_WAITING,
 };
 use common::*;
 
@@ -826,4 +826,56 @@ fn a_manager_through_a_group_counts_from_the_later_of_two_days() {
     // Without a clock of ours nobody can say how long that is.
     w.account.stamps_by = StampsBy::Signer;
     assert_eq!(takes_out(&w, 9, m(1)), YES);
+}
+
+/// A program on Anna's computer lets in one stranger after the other.
+#[test]
+fn sixty_four_orders_of_one_person_wait_and_no_more() {
+    let mut w = without_a_finger();
+    let stranger = || grant_op(m(7), SpaceRole::Manager);
+    let first = asks(&mut w, 1, stranger(), 10_000);
+    for _ in 1..MOST_WAITING {
+        w.do_by(1, stranger());
+    }
+    assert_eq!(MOST_WAITING, 64);
+    assert_eq!(w.state.waiting().count(), MOST_WAITING);
+    assert_eq!(w.refused_by(1, stranger()), SpaceRefusal::TooManyWait);
+    // Another manager has a number of his own, and what does not wait goes on. So does an order with a passkey.
+    w.do_by(5, stranger());
+    w.do_by(1, grant_op(m(3), SpaceRole::Editor));
+    w.account.person = PersonSays::Yes;
+    w.do_by(1, grant_op(m(6), SpaceRole::Manager));
+    // An order that is final waits with a passkey too.
+    assert_eq!(w.refused_by(1, keeps(1)), SpaceRefusal::TooManyWait);
+    // Each one that is stopped makes room for another.
+    w.account.person = PersonSays::No;
+    w.do_by(5, SpaceOp::Stop { entry: first });
+    w.do_by(1, stranger());
+    assert_eq!(w.refused_by(1, stranger()), SpaceRefusal::TooManyWait);
+}
+
+/// Mallory (7) waits for his role, and a server that works for him gives the next entry the time of tomorrow.
+#[test]
+fn an_entry_later_than_the_signed_head_is_an_alarm() {
+    let mut w = without_a_finger();
+    asks(&mut w, 1, grant_op(m(7), SpaceRole::Manager), 10_000);
+    let honest = w.state.clone();
+    w.clock = 10_000 + DAY - 10;
+    w.do_by(5, grant_op(m(3), SpaceRole::Viewer));
+    let entry = at(10_000 + DAY);
+    // The head of the servers is from ten minutes after the order.
+    let head = at(10_600);
+    let read = settle_to_head(&mut w.state, &w.account, head);
+    assert_eq!(refusal_of(read), SpaceRefusal::AfterHead { entry, head });
+    // A head of the same second as the newest entry covers it.
+    settle_to_head(&mut w.state, &w.account, entry).expect("the head is not older");
+    assert_eq!(role(&w, m(7)), Some(SpaceRole::Manager));
+
+    // Without that entry a head ends the wait when its own time has come, and not before.
+    w.state = honest;
+    let day = 10_000 + DAY;
+    settle_to_head(&mut w.state, &w.account, at(day - 1)).expect("an honest head");
+    assert_eq!(role(&w, m(7)), None);
+    settle_to_head(&mut w.state, &w.account, at(day)).expect("an honest head");
+    assert_eq!(role(&w, m(7)), Some(SpaceRole::Manager));
 }
