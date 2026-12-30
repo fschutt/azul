@@ -84,8 +84,8 @@ impl<const N: usize> Secret<N> {
 
     /// A secret from a slice of exactly `N` bytes; `None` for any other length.
     ///
-    /// Caller: S15c1 (`SpaceKey::from_plaintext`) and S15d (a recombined code): key bytes that
-    /// arrive as a decrypted buffer.
+    /// Caller: `KeyBundle::from_plaintext` and the shares of the contacts: key bytes that arrive as a
+    /// decrypted buffer.
     pub fn from_slice(bytes: &[u8]) -> Option<Secret<N>> {
         match <[u8; N]>::try_from(bytes) {
             Ok(array) => Some(Secret(array)),
@@ -96,8 +96,8 @@ impl<const N: usize> Secret<N> {
     /// `N` fresh random bytes from the entropy seam, written straight into the secret. On an
     /// entropy failure no secret exists and the error is returned: there is no secret of zeroes.
     ///
-    /// Caller: every key generator (S15c1 `KeyBundle::generate`, `GroupKey::generate`,
-    /// `SpaceKey::generate`; `SignKeypair::generate`).
+    /// Caller: every key generator (`KeyBundle::generate`, `SpaceKey::generate`,
+    /// `SignKeypair::generate`).
     pub fn generate(ent: &mut dyn Entropy) -> Result<Secret<N>, EntropyError> {
         let mut secret = Secret([0u8; N]);
         ent.fill(&mut secret.0)?;
@@ -107,7 +107,7 @@ impl<const N: usize> Secret<N> {
     /// The bytes, for the one place that needs them (a KDF, a cipher, a key file). Never pass them
     /// to a log, an error or a document.
     ///
-    /// Caller: the crypto of every lane (S15b AEAD and ECDH, S15d KDFs, S14b chunk keys).
+    /// Caller: the crypto of every lane (`strong`, S14b chunk keys).
     pub fn expose(&self) -> &[u8; N] {
         &self.0
     }
@@ -115,7 +115,7 @@ impl<const N: usize> Secret<N> {
     /// The bytes, to be written in place (the output of a KDF, a fill from an entropy source), so
     /// that no unwiped copy of the key is made on the way.
     ///
-    /// Caller: S15d (Argon2id writes its output here) and the lanes that fill a key in place.
+    /// Caller: the readers of a key, which fill it in place.
     pub fn expose_mut(&mut self) -> &mut [u8; N] {
         &mut self.0
     }
@@ -123,7 +123,7 @@ impl<const N: usize> Secret<N> {
     /// Whether the two secrets are equal, in constant time: the time an unequal comparison takes
     /// says nothing of where the bytes differ.
     ///
-    /// Caller: S15d (`RecoveryCode` checks), S15e (binding), S15c1 (key identity tests).
+    /// Caller: `StrongCode::ct_eq`, `ContactsSecret::ct_eq`, key identity tests.
     pub fn ct_eq(&self, other: &Secret<N>) -> bool {
         bool::from(self.0.as_slice().ct_eq(other.0.as_slice()))
     }
@@ -131,8 +131,7 @@ impl<const N: usize> Secret<N> {
     /// A second owner of the same bytes. The only way to copy a secret: every copy in the
     /// program is a call of this function.
     ///
-    /// Caller: S15c1 (`KeyBundle::signer` hands a seed to a `SignKeypair`), S15b (a recipient
-    /// secret derived from a bundle).
+    /// Caller: `KeyBundle::signer`, which hands a seed to a `SignKeypair`; the `duplicate` of each key.
     pub fn duplicate(&self) -> Secret<N> {
         Secret(self.0)
     }

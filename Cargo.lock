@@ -2055,7 +2055,6 @@ version = "0.1.0"
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
- "azlin-cbor",
  "azlin-crypto",
  "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",
