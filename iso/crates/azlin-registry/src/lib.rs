@@ -107,7 +107,7 @@ pub use entries::{
     ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
 };
 pub use erase_rows::{
-    erased, open_to, standing_of, EraseDrop, EraseRow, EraseRowKey, OpenTo, TakeOut, Taken,
+    erased, open_to, standing_of, EraseDrop, EraseRow, EraseRowKey, OpenTo, Owner, TakeOut, Taken,
     ERASE_ROW_COLUMNS,
 };
 pub use error::{ApplyError, CanonError, DumpError, Invariant, StoreError};

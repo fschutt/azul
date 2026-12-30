@@ -31,6 +31,7 @@ use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Code, Refusal};
 use crate::check::{rows, takes, NoRow};
 use crate::entries::{EntryKey, LogOf};
+use crate::erase_rows::Owner;
 use crate::error::{ApplyError, StoreError};
 use crate::space_rows::{each_space_row, Further, SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
 use crate::store::RegistryRead;
@@ -256,7 +257,8 @@ pub fn team_of(
     who: &WhoIs,
     now: LeaderTime,
 ) -> Result<AccountId, NotToAsk> {
-    let here = rows.space_owner(space)?.ok_or(NotToAsk::Nobody)?;
+    let owner = rows.space_owner(space)?;
+    let here = owner.and_then(Owner::account).ok_or(NotToAsk::Nobody)?;
     let look = Look {
         rows,
         teams,

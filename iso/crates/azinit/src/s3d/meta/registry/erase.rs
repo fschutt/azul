@@ -87,8 +87,20 @@ impl SqlRegistry<'_> {
                 "delete from reg_group where id = ?1",
                 params![to_vec(&(account, *group))],
             ),
-            Taken::SpaceRow(key) => self.drop_part::<SpaceRowOf>(&account, key),
-            Taken::ShareRow(key) => self.drop_part::<ShareRowOf>(&account, key),
+            Taken::SpaceRow(key) => {
+                self.drop_part::<SpaceRowOf>(&account, key)?;
+                match key.begins() {
+                    Some(space) => self.nobody_has_space(&space),
+                    None => Ok(()),
+                }
+            }
+            Taken::ShareRow(key) => {
+                self.drop_part::<ShareRowOf>(&account, key)?;
+                if key.begins() {
+                    return self.nobody_has_share(&key.id());
+                }
+                Ok(())
+            }
             Taken::Entries { space, through } => {
                 let log = LogOf::Space(*space);
                 let last = EntryKey { log, seq: *through };
