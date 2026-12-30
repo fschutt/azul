@@ -65,6 +65,19 @@ fn named(name: ObjectName) -> Named {
     }
 }
 
+fn somebody(of: u8, id: u8) -> Person {
+    Person::Member {
+        account: account(of),
+        member: MemberId::from_bytes([id; 16]),
+    }
+}
+
+fn visitors(link: u8) -> Person {
+    Person::Visitors {
+        link: PublicLinkId::from_bytes([link; 8]).expect("the first four bits are zero"),
+    }
+}
+
 /// One key of each kind, and pairs that a careless order of bytes would swap.
 fn keys() -> Vec<SyncRowKey> {
     let parts = vec![
@@ -92,9 +105,18 @@ fn keys() -> Vec<SyncRowKey> {
         SyncPart::Waits(number(4)),
         SyncPart::Restore(RestoreEpoch::new(1)),
         SyncPart::Ends(Epoch::new(2).unwrap()),
+        SyncPart::SetsBack,
     ];
     let of = |space: SpaceId| parts.clone().into_iter().map(move |part| (space, part));
     let mut keys = vec![SyncRowKey::Account];
+    let people = [
+        somebody(1, 1),
+        somebody(1, 2),
+        somebody(2, 1),
+        visitors(1),
+        visitors(2),
+    ];
+    keys.extend(people.map(SyncRowKey::Person));
     keys.extend(
         of(space(1))
             .chain(of(space(2)))
@@ -158,6 +180,37 @@ fn facts() -> Vec<SyncFact> {
         };
         SyncFact::Object(s, row)
     };
+    let prepared = |name, then, hidden| {
+        let row = ObjectRow {
+            prepared: Some(Prepared {
+                restore: RestoreEpoch::new(5),
+                then,
+                hidden,
+                look: at(1),
+            }),
+            ..ObjectRow::new(named(name))
+        };
+        SyncFact::Object(s, row)
+    };
+    let sets_back = |of, part, after| {
+        let row = SetsBackRow {
+            number: RestoreEpoch::new(5),
+            now: head(9),
+            from: head(7),
+            part,
+            after,
+            gone: 3,
+            time: NOW,
+        };
+        SyncFact::SetsBack(space(of), row)
+    };
+    let person = |person| {
+        SyncFact::Person(PersonRow {
+            person,
+            logs: ByteCount::new(76),
+            heads: at(1),
+        })
+    };
     let packed = |first, from, rows| {
         SyncFact::Packed(
             s,
@@ -202,6 +255,8 @@ fn facts() -> Vec<SyncFact> {
         SyncFact::Account(AccountLogs {
             bytes: ByteCount::new(77),
         }),
+        person(somebody(1, 1)),
+        person(visitors(1)),
         SyncFact::Now(s, SpaceSync::EMPTY),
         SyncFact::Now(
             space(2),
@@ -248,6 +303,10 @@ fn facts() -> Vec<SyncFact> {
         ),
         object(dropped(1, 1), ByHead::Never, Gone::Purged { at: NOW }),
         object(dropped(1, 2), ByHead::Never, Gone::Erased { at: NOW }),
+        prepared(pack(3), Then::Needed, Some((NOW, at(14)))),
+        prepared(pack(4), Then::Free, None),
+        sets_back(1, SettingBack::Counts, None),
+        sets_back(2, SettingBack::Prepares, Some(pack(3))),
         SyncFact::LogEnd(
             s,
             LogEndRow {
@@ -307,12 +366,14 @@ fn facts() -> Vec<SyncFact> {
         ),
         waits(4, Waiting::Erase { names }),
         waits(5, Waiting::HoldEnd { hold: number(1) }),
+        waits(6, Waiting::WithoutEffect),
         SyncFact::Restore(
             s,
             RestoreRow {
                 number: RestoreEpoch::new(3),
                 document: b"signed".to_vec(),
                 head: None,
+                files: FilesBack::OnTheWay,
             },
         ),
         SyncFact::Restore(
@@ -325,6 +386,7 @@ fn facts() -> Vec<SyncFact> {
                     hash: HeadHash::from_bytes([8; 48]),
                     time: NOW,
                 }),
+                files: FilesBack::All,
             },
         ),
         SyncFact::Restores(NewestRestores {

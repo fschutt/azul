@@ -101,6 +101,16 @@ fn key_that_is(to: KeyFor, number: u32, called: Called) -> Change {
 }
 
 fn team_key(of: TeamKeyOf, kind: WrapKind, recipient: u8, number: u32) -> Change {
+    called_team_key(of, kind, recipient, number, Called::Never)
+}
+
+fn called_team_key(
+    of: TeamKeyOf,
+    kind: WrapKind,
+    recipient: u8,
+    number: u32,
+    called: Called,
+) -> Change {
     let place = WrapPlace {
         epoch: epoch(number),
         kind,
@@ -110,6 +120,7 @@ fn team_key(of: TeamKeyOf, kind: WrapKind, recipient: u8, number: u32) -> Change
         of,
         place,
         envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
+        called,
     };
     Change::PutTeamRow(TeamRowOf {
         account: ANNA,
@@ -352,6 +363,26 @@ fn a_good_key_in_the_place_of_a_damaged_one_is_told() {
     let good = [key_that_is(bobs, 1, renewed)];
     assert_eq!(next(&mut rows, &good), told);
     assert_eq!(next(&mut rows, &good), []);
+
+    // the same with the key of a group
+    let group = UserGroupId::from_bytes([4; 16]);
+    let of_the_group = |called| {
+        [called_team_key(
+            TeamKeyOf::Group(group),
+            WrapKind::GroupKey,
+            1,
+            2,
+            called,
+        )]
+    };
+    let subject = EventSubject::GroupKey {
+        group,
+        epoch: epoch(2),
+    };
+    let told = [(ANNA, EventKind::KeyEpoch, subject, ALL)];
+    assert_eq!(next(&mut rows, &of_the_group(Called::Never)), told);
+    assert_eq!(next(&mut rows, &of_the_group(damaged)), []);
+    assert_eq!(next(&mut rows, &of_the_group(renewed)), told);
 }
 
 /// Anna's own key was due when "Sales" got a new one, so nobody could seal it to her. An hour later somebody does, and there is no entry of the log

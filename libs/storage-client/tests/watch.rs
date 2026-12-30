@@ -9,7 +9,7 @@ use azlin_contract::native::Verb;
 use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::HeadNumber,
-    refuse::{ProofSent, Revoked, WhatRevoked},
+    refuse::{Forbidden, ProofSent, Revoked, WhatRevoked, WhyForbidden},
     verbs::{Ended, Level, News},
 };
 use azul_testroom::Room;
@@ -179,14 +179,14 @@ async fn a_removed_person_hears_that_it_is_over() {
     assert_eq!(storage.state().count(Verb::Watch), 2);
 }
 
-/// A credential that was taken back is another case: somebody signs in again, and the next try goes to a server.
+/// A credential that is too old takes nobody out: the device gets a new one, and the next try goes to a server.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_credential_that_was_taken_back_is_not_the_end() {
+async fn a_credential_that_is_too_old_is_not_the_end() {
     let storage = Storage::start(1);
     let folder = Room::new("client");
-    storage
-        .state()
-        .fate(Verb::Watch, revoked(WhatRevoked::Credential));
+    let why = WhyForbidden::Expired;
+    let too_old = Fate::Refused(Forbidden { why }.into());
+    storage.state().fate(Verb::Watch, too_old);
     let mut program = Program::start(&storage, &folder).await;
     let stands = program.hears().await;
     assert!(

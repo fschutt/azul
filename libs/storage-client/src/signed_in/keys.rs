@@ -317,23 +317,23 @@ pub(super) fn strong_of(keys: &PublicKeys) -> Result<StrongPublic, StrongError> 
 }
 
 /// What a device opened of the keys of its person.
-pub(super) struct PersonKeys {
+pub(crate) struct PersonKeys {
     /// The newest first.
-    pub(super) keys: Vec<KeyBundle>,
+    pub(crate) keys: Vec<KeyBundle>,
     /// The envelopes for this device or this person that give no key.
     pub(super) damaged: Vec<Damaged>,
 }
 
-/// Every key of a person that a device of hers opens, the newest first. The newest one opens the one before it, and so
+/// Every key of a person that `mine` opens, the newest first. `mine` is the secret of a device of hers or of a way back. The newest one opens the one before it, and so
 /// on. One that did not come, or that is not the one of the log, is left out. What is sealed to it stays closed until
 /// somebody of the space seals it to the newest.
 ///
 /// Example: Anna's phone was stolen, and she has new keys since. The key of the space "Plans" is still sealed to her
 /// first one.
-pub(super) fn keys_of_person(
+pub(crate) fn keys_of_person(
     log: &TeamLog,
     member: &MemberId,
-    device: &StrongKeys,
+    mine: &KemSecret,
     wraps: &[WrappedKey],
     now: Stamp,
 ) -> Result<PersonKeys, StrongError> {
@@ -341,7 +341,7 @@ pub(super) fn keys_of_person(
     let named = log.keys_of(member);
     let of = KeyOf::Member { member: *member };
     let stored = wraps_of(&policy, wraps, &of);
-    let mine = [device.kem_secret()];
+    let mine = [mine];
     let opened = open_person_keys(&policy, member, &named, &stored, &mine)?;
     let mut ids = ids_of(&mine);
     ids.extend(named.iter().map(|named| KeyId::of_kem(&named.keys.kem)));

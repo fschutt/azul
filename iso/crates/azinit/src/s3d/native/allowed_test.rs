@@ -1,16 +1,20 @@
 //! Which right lets whom do what, and what happens when it ends while something is under way. What a credential gives says
 //! the registry, and it has the tests of that (`azlin_registry::check`).
 
+use azlin_creds::{LinkRef, Scopes};
 use azlin_proto::contract4::native::Status;
 use azlin_regbase::{LogName, Place as PlaceInLog, RequestId};
+use azlin_registry::check::Places;
 use azlin_registry::dispatch::sync::{HeadDone, SyncReply};
 use azlin_registry::sync_rows::HeadPlace;
 use azlin_seams::{Epoch, Hash48};
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::{Again, DropId, HeadHash, HeadNumber, ObjectName, UploadId};
 use azlin_wire::refuse::{Forbidden, HowEnded, Refusal};
+use azlin_wire::values::Setting;
 use azlin_wire::verbs::{
-    Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest, ObjectDelete,
+    Adding, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest,
+    ObjectDelete, TeamLogAppend,
 };
 use bytes::Bytes;
 
@@ -275,6 +279,75 @@ async fn a_question_makes_the_right_that_it_needs_and_no_other() {
     assert_eq!(smaller.err(), Some(Refused::NotReadable));
     let right: Result<Allowed<_, may::Change>, Refused> = inner.enter(&alice, &delete).await;
     assert!(right.is_ok());
+}
+
+/// Anybody may send the first entry of an account and name an account in it that has been here for years. RED when that takes a place from this
+/// account: 256 such questions whose bodies come slowly, and no computer of the customer gets its files.
+#[tokio::test]
+async fn a_stranger_takes_no_place_of_the_account_that_he_names() {
+    let bed = Bed::new();
+    let yes = May::Yes(Yes {
+        owner: Some(ALICE),
+        space: None,
+        places: Places::default(),
+    });
+    bed.desk.around().strangers = Some(yes);
+    let (stranger, _) = bed.stranger();
+    let adding = Adding::First {
+        account: ALICE,
+        voucher: Setting::Unset,
+    };
+    let first = TeamLogAppend { adding };
+    let inner = bed.verbs.inner();
+    let entered: Result<Allowed<_, may::Joining>, Refused> = inner.enter(&stranger, &first).await;
+    assert!(entered.is_ok());
+    let seats = std::mem::take(&mut bed.desk.around().seats);
+    assert_eq!(seats, [Share::Network(HERE)]);
+
+    let app = bed.alice().await;
+    let delete = ObjectDelete { space: HERS };
+    let entered: Result<Allowed<_, may::Change>, Refused> = inner.enter(&app, &delete).await;
+    assert!(entered.is_ok());
+    let seats = std::mem::take(&mut bed.desk.around().seats);
+    assert_eq!(seats, [Share::Of(Bucket::of(&ALICE))]);
+}
+
+/// RED when a new right lets somebody without a credential count for a customer, or when the visitors of a link count as the customer himself.
+#[tokio::test]
+async fn the_share_of_an_account_is_for_its_credentials() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let known = laptop.session().unwrap().known.clone();
+    let link = LinkRef::from_bytes([3; 16]);
+    let through_a_link = Known {
+        reach: Reach::Only(Scopes::new(vec![Scope::LinkRead { link }]).unwrap()),
+        ..known.clone()
+    };
+    let hers = Bucket::of(&ALICE);
+    let share = |asker: Asker, right| {
+        let whether = Whether {
+            asker,
+            right,
+            about: About::Space(HERS),
+        };
+        share_of(HERE, &whether, Some(hers.clone()))
+    };
+    for &right in Right::ALL {
+        let network = Some(Share::Network(HERE));
+        assert_eq!(share(Asker::Stranger, right), network, "{right:?}");
+        assert_eq!(share(Asker::OtherNode, right), None, "{right:?}");
+        let (device, visitor) = match hangs_on(right) {
+            HangsOn::SomethingElse => (network.clone(), network),
+            HangsOn::TheCredential => (
+                Some(Share::Of(hers.clone())),
+                Some(Share::VisitorsOf(hers.clone())),
+            ),
+        };
+        let asker = Asker::Known(Box::new(known.clone()));
+        assert_eq!(share(asker, right), device, "{right:?}");
+        let asker = Asker::Known(Box::new(through_a_link.clone()));
+        assert_eq!(share(asker, right), visitor, "{right:?}");
+    }
 }
 
 /// A question that goes on for hours asks again. RED when the answer of the first time is kept.

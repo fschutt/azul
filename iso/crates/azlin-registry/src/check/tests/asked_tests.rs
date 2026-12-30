@@ -44,6 +44,7 @@ fn known(reach: Reach) -> Known {
         reach,
         since: UnixTime::from_secs(1_799_996_400),
         until: UnixTime::from_secs(1_800_000_000),
+        signed_in: Some(UnixTime::from_secs(1_799_990_000)),
     }
 }
 

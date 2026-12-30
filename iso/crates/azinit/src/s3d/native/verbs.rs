@@ -27,8 +27,8 @@ use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
 use super::{
-    guests, heads, links, object_restore, objects, packs, pay, refresh, requests, retention,
-    space_list, spaces, team_log, watch,
+    guests, heads, links, object_restore, objects, operator, packs, pay, refresh, requests,
+    retention, space_list, spaces, team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
@@ -319,6 +319,15 @@ impl<S: Store> Inner<S> {
                 pay::entitlement_put(self.enter(guest, &ask).await?, ask, body).await
             }
             Question::PriceList(_) => pay::price_list(self.free.prices()),
+            // The order has a signature of its own. It also comes through while this server is about to stop.
+            Question::NodeOrder(ask) => {
+                let asks = operator::Asks {
+                    trust: self.free.map_keys(),
+                    now: crate::util::now(),
+                    began: guest.began(),
+                };
+                operator::node_order(self.free.desks(), asks, ask, body).await
+            }
             Question::PushRegister(ask) => {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
@@ -362,7 +371,6 @@ impl<S: Store> Inner<S> {
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
-            | Question::NodeOrder(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),

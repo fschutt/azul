@@ -19,8 +19,10 @@
 use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_creds::EntitlementFor;
 use azlin_keys::Secret;
+use azlin_policy::{check_tightens, Policy};
 use azlin_regbase::AccountId;
-use azlin_seams::Hash48;
+use azlin_seams::{AccountKind, Hash48};
+use azlin_teamlog::Op;
 use azlin_wire::ids::Voucher;
 
 use super::refused::InvitationSays;
@@ -81,6 +83,32 @@ pub(super) fn given_away(
         Some(SignUp::Free(free)) => Ok(free),
         Some(SignUp::Paid | SignUp::Invited) | None => Err(NotAdded::NoAccount),
     })
+}
+
+/// Whether the first entry of an account has at least the rules with which an account of this kind begins. Stricter ones are fine.
+///
+/// Example: the operator has invited a company, and the app draws the account of a private person. One admin alone could do everything in it,
+/// files could leave the company, and nobody would write down who did what. No one would notice, because each of these rules is a choice that an
+/// account may have.
+///
+/// The rules come from the same table as those in the row of the account ([`ByKind`](crate::policy::of_team::ByKind)). For four of them nothing is
+/// stricter than another choice (who manages new people, how many admins sign, who updates the apps, how sizes are hidden), so they have to be
+/// the same.
+///
+/// # Errors
+///
+/// [`NotAdded::SofterRules`]. It names the kind, so the app can draw the account again.
+pub(super) fn has_the_rules_of<'e>(
+    kind: AccountKind,
+    ops: impl IntoIterator<Item = &'e Op>,
+) -> Result<(), NotAdded> {
+    let begins = Policy::defaults(kind);
+    for op in ops {
+        if let Op::Genesis { policy, .. } = op {
+            check_tightens(&begins, policy).map_err(|_| NotAdded::SofterRules { kind })?;
+        }
+    }
+    Ok(())
 }
 
 /// The hash under which the paper lies for whoever shows this secret.

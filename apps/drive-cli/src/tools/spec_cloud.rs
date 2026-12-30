@@ -232,7 +232,7 @@ already, --yes puts this in its place.",
     CommandSpec {
         name: "cloud sign-out",
         summary: "sign out on this computer and delete its keys",
-        usage: "cloud sign-out --yes [--leave-uploads]",
+        usage: "cloud sign-out --yes [--leave-uploads] [--closed]",
         details: "For a computer that you sell or give away, in an account on storage servers. It takes itself \
 out of the account and deletes its keys and what it has seen of the storage. The files in your folders \
 stay. When some files have not reached the storage yet, nothing is done and it says how many. Another \
@@ -241,6 +241,7 @@ lockdown on another one.",
         flags: &[
             switch("yes", "do it"),
             switch("leave-uploads", "also when some files have not reached the storage; your other devices never get them"),
+            switch("closed", "also when the storage says that the account is closed, and shows no proof"),
         ],
         examples: &["azdrive cloud sign-out --yes"],
     },
@@ -309,6 +310,38 @@ settings on the server. This line is a secret: whoever has it can sign in as thi
 command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.",
         flags: &[valued("out", "FILE", "the file for the line that AzWorkspace takes")],
         examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt"],
+    },
+    CommandSpec {
+        name: "cloud people",
+        summary: "the people of your account on storage servers: list, invite, let in, remove",
+        usage: "cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | \
+withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] \
+--yes | come --code-file FILE | come --end --yes]",
+        details: "Without more words it lists the people as the signed list of the account has them. PERSON is a name in it, or the first eight \
+digits of a number. The role is owner, admin, member or guest.\n\nSomebody comes in with three texts. invite writes a line into a file. The line is \
+a secret, so send it to that person alone. The other person runs people come --invitation on a computer that is in no account: it shows six words, \
+writes the answer for you and the paper that brings this person back when the computer is lost. let-in shows the six words of the answer. When the \
+other person reads the same ones to you, give them with --words, and send the text that you get. people come --code-file ends it. The answer and the \
+last text are no secret. When somebody changes the account in between, run let-in again with the same answer.\n\nsuspend locks every device of a \
+person out, and nobody can undo that: whoever is suspended can only be removed. An order that waits says from when on it counts.",
+        flags: &[
+            valued("name", "NAME", "what the people of the account read; no server can read it, and it cannot be changed later"),
+            valued("mail", "ADDRESS", "the address to which the invitation goes, for the list"),
+            valued("as", "ROLE", "member or guest: as what the person is invited"),
+            valued("code-file", "FILE", "the text of the other person; - reads standard input"),
+            valued("words", "WORDS", "the six words that the other person has read to you"),
+            valued("invitation", "FILE", "the line that you got; - reads standard input"),
+            valued("recovery-out", "FILE", "the paper of the person who comes in; only this user can read the file"),
+            valued("out", "FILE", "write the line or the text into this file"),
+            switch("end", "forget the invitation that was begun on this computer"),
+            switch("yes", "do it"),
+        ],
+        examples: &[
+            "azdrive cloud people",
+            "azdrive cloud people invite --name Bob --out ./for-bob.txt",
+            "azdrive cloud people come --invitation ./for-bob.txt --recovery-out ./paper.txt --out ./answer.txt --yes",
+            "azdrive cloud people let-in --code-file ./answer.txt --words 'tamo rida pelo nuka sibo vera' --out ./welcome.txt",
+        ],
     },
     CommandSpec {
         name: "cloud git-remote",
@@ -393,20 +426,32 @@ goes through the encryption: use the sync of AzDrive for a folder.",
     },
     CommandSpec {
         name: "cloud share",
-        summary: "refused: Share in AzDrive makes a link through the encryption",
-        usage: "cloud share",
-        details: "Refused, and it exits 1. An Azlin drive is always encrypted, and Share in AzDrive \
-goes through the encryption: use Share in AzDrive for a link.",
-        flags: &[],
-        examples: &[],
+        summary: "say who has your files, give them to somebody, or take them away",
+        usage: "cloud share [PERSON --as viewer|editor|manager | PERSON --end --yes]",
+        details: "For an account on storage servers. Without more words it says with whom the files are shared. PERSON is a name in the list of \
+azdrive cloud people, or the first eight digits of a number. A new manager counts a day later, and until then another manager can stop it. With \
+--end the storage gives that person nothing more, and the files that are saved from then on get a new key; what the person has copied stays \
+there.\n\nFor a drive of the token server it is refused, and it exits 1: such a drive is always encrypted, and Share in AzDrive goes through the \
+encryption.",
+        flags: &[
+            valued("as", "ROLE", "viewer reads, editor writes too, manager also says who else has the files"),
+            switch("end", "take the files away from this person"),
+            switch("yes", "do it"),
+        ],
+        examples: &["azdrive cloud share", "azdrive cloud share Bob --as editor"],
     },
     CommandSpec {
         name: "cloud lockdown",
         summary: "revoke every other device, key and link of the drive",
-        usage: "cloud lockdown --yes",
+        usage: "cloud lockdown --yes [--erase]",
         details: "Revokes every other device, key and public link of the drive at once. This device \
-goes on with new credentials; every other one must join again. Only --yes revokes.",
-        flags: &[switch("yes", "do it")],
+goes on with new credentials; every other one must join again. Only --yes revokes. In an account on storage \
+servers --erase also tells the others to delete the files of the account that lie on them. That counts a \
+day later, and until then a device of yours that is in the account can stop it.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("erase", "the other devices also delete the files of the account, a day later"),
+        ],
         examples: &["azdrive cloud lockdown --yes"],
     },
     CommandSpec {

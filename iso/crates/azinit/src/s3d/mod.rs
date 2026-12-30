@@ -2092,20 +2092,14 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the kernel log joins the ring under init only
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
-    // before anything starts: a key in node.toml that is none is a fault of the configuration
-    let judge = match &cfg.native {
-        Some(native) => Some(
-            native::credential::Judge::new(&native.anchors)
-                .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
-        ),
-        None => None,
-    };
     let beside = node_rows::Beside::take(&mut handed.lines)
         .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
+    let has_door = cfg.native.is_some();
     let node = start_beside(cfg, a, beside).await?;
-    let native = match judge {
-        Some(judge) => native_door(handed, judge, &node)?,
-        None => None,
+    let native = if has_door {
+        native_door(handed, &node)?
+    } else {
+        None
     };
     disks::resume(&node);
     #[cfg(feature = "dev")]
@@ -2205,11 +2199,7 @@ impl NativeDoor {
 }
 
 /// Takes the questions of the program `door` when init gave the lines to it, and opens the door here when init gave its sockets. None: it gave neither.
-fn native_door(
-    handed: Handed,
-    judge: native::credential::Judge,
-    node: &Arc<Node>,
-) -> anyhow::Result<Option<NativeDoor>> {
+fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<NativeDoor>> {
     let Handed {
         native: sockets,
         mut lines,
@@ -2236,6 +2226,7 @@ fn native_door(
     let sizes = native::limits::Sizes::of(memory, &limits);
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
+    let judge = native::credential::Judge::new();
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let front = match connections {
         #[cfg(target_os = "linux")]
@@ -2701,8 +2692,10 @@ async fn start_beside(
         {
             let (control, kind) = (control.clone(), a.kind);
             move || {
-                let newest = control.map().and_then(|map| map.current());
-                raft::clock::servers::listed(newest.as_ref().map(|new| &new.map.time_servers), kind)
+                control.map().map_or_else(
+                    || raft::clock::servers::listed(None, kind),
+                    |map| raft::clock::servers::by_the_map(&map.held(), kind),
+                )
             }
         },
         dns.clone(),

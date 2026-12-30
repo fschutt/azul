@@ -193,6 +193,11 @@ create table if not exists account_orders (  -- the operator's orders about an a
   text text not null,                   -- azlin-account-order-v1 with the signature of a map key; nothing beside it counts
   made_at integer not null,
   primary key (account, number));
+create table if not exists moved_databases (  -- the databases that `azctl db move` gave an address of their own: an azctl that does not know the address stops before it reads or writes a table at the old one
+  db text primary key,                  -- rel
+  url text not null,                    -- where it is, for a person to read: no program goes to an address because it stands here
+  closed_at integer not null,           -- since then the tables at the address of ctl take no write
+  copied_at integer);                   -- since then every row is at the new address; null: the copy is not complete, and the next `azctl db move` goes on with it
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
 create index if not exists buckets_block on buckets(block_id);                 -- every node's poll

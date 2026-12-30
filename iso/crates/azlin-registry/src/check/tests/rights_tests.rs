@@ -1,6 +1,6 @@
 //! Who may do what.
 
-use azlin_cluster_map::fixture::{even, grid, map_key};
+use azlin_cluster_map::fixture::{even, grid, map_key, pay_at};
 use azlin_cluster_map::map::{FreeAccount, Rule, SignUp};
 use azlin_contract::native::Right;
 use azlin_creds::{AppPerms, AppScope, Scope, Scopes};
@@ -675,6 +675,7 @@ fn without_a_word_of_the_operator_nobody_gets_free_storage() {
     ] {
         let mut map = grid(1, 1, 1, Rule::ONE_SERVER, even);
         map.sign_up = sign_up;
+        map.pay_at = pay_at();
         let row = map_key(1).sign(&map).expect("a signature");
         let taken = TakenMap::of(&row, &map, RevokedKeys::default());
         bed.fx.reg.seed(&[Change::PutTakenMap(taken)]);
@@ -834,7 +835,7 @@ fn what_a_stolen_key_has_signed_ends_on_an_open_connection_too() {
         subject: RevocationSubject::KeyEpoch(FIRST_KEY.group, FIRST_KEY.epoch),
         at: DayStart::of(at(NOW)),
         reason: RevokeReason::Compromised,
-        prune_after: DayStart::of(at(NOW + 100_000)),
+        prune_after: Some(DayStart::of(at(NOW + 100_000))),
     })]);
     assert_eq!(reads(&bed, FIRST_KEY), May::Expired);
     assert_eq!(comes_back(&bed), May::Expired);

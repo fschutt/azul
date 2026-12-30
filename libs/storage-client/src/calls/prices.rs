@@ -13,6 +13,7 @@ use bytes::Bytes;
 
 use super::odd;
 use crate::{
+    chart::Seller,
     client::{unwritable, Client, Unanswered},
     fault::NotDone,
     link::Sending,
@@ -30,6 +31,19 @@ pub struct Prices {
 }
 
 impl Client {
+    /// Whose prices count here, how somebody gets an account, and where a person pays: by the newest signed map that this device has, and never by the
+    /// answer of a server. Whoever opens an account gets no map before that. For him it goes by the signed list of the seeds, from the moment on when
+    /// he has accepted the storage ([`first`](crate::first)).
+    ///
+    /// It asks nobody. `None`: this device has neither of the two yet.
+    ///
+    /// Example: Anna presses "More room". Her app shows "You pay at pay.example.com" and opens that site. Somebody who has broken into one server
+    /// cannot send her to a site of his own.
+    #[must_use]
+    pub fn seller(&self) -> Option<Seller> {
+        self.chart.seller()
+    }
+
     /// Brings what the payment service has signed for an account: the seats, the bytes, and until when. `paper` is an entitlement of
     /// `azlin_creds`.
     ///

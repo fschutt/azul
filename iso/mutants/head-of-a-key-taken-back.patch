@@ -1,0 +1,15 @@
+# row: C1
+# why: a server gives out for three minutes what a key signed that was taken back
+# killers: azinit:s3d::group_signs::tests::nothing_that_a_key_signed_is_given_out_after_it_was_taken_back
+# replay: iso/scripts/mutants.sh --patch iso/mutants/head-of-a-key-taken-back.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/group_signs.rs
++++ b/iso/crates/azinit/src/s3d/group_signs.rs
+@@ -136,7 +136,7 @@
+     fn find(&self, head: &T, key: SignerId) -> Option<Signed<T>> {
+         let kept = held(&self.heads);
+         let (says, signed) = kept.get(&head.of())?;
+-        let counts = is_young(says, head.signed_at()) && signed.signer() == key;
++        let counts = is_young(says, head.signed_at()) && (signed.signer() == key || !signed.signatures().is_empty());
+         (counts && says.says_the_same(head)).then(|| signed.clone())
+     }
+ 
