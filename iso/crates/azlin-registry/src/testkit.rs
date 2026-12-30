@@ -46,10 +46,11 @@ use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
 };
 use crate::rows::{
-    AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
-    EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow, KeyFailure, KeyKind,
-    KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential, MemberRow, MemberState,
-    ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    AccountDoor, AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow,
+    DeviceState, EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
+    KeyFailure, KeyKind, KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential,
+    MemberRow, MemberState, ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason,
+    VoterSet,
 };
 use crate::store::{
     Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
@@ -1057,6 +1058,7 @@ impl Fixture {
             holds: Holds::empty(),
             ban_until: None,
             links_disabled: false,
+            door: AccountDoor::Open,
             opaque_setup: None,
             entitlement: None,
             entitlement_version: 0,
@@ -1282,6 +1284,7 @@ pub fn golden_changes() -> Vec<Change> {
         holds: Holds::sample(),
         ban_until: Some(day(40)),
         links_disabled: true,
+        door: AccountDoor::Closed,
         opaque_setup: Some(blob(0xa1, 40)),
         entitlement: Some(signed(0xe1, 90)),
         entitlement_version: 3,
