@@ -47,6 +47,27 @@ pub struct ContentLimits {
     /// The dashes or dots of one line. A line with more is drawn solid.
     /// (A dotted line of one pixel around a page of 100,000 pixels has 100,000.)
     pub border_dashes: usize,
+    /// The bytes of one picture once it is unpacked, four for each pixel. A PNG of a hundred
+    /// bytes can say that it is a million pixels wide and high; it is not shown.
+    /// (A photo of 100 megapixels has 400 MB.)
+    pub picture_bytes: usize,
+    /// The elements of one drawing that are drawn once more because a `<use>` or a pattern names
+    /// them; one with long attributes counts as several. Further ones are left out.
+    pub svg_repeated: usize,
+    /// The pixels painted for one drawing, those painted over each other all counted: a thousand
+    /// times a screen of 3840 x 2160. After that nothing more of it is painted.
+    pub svg_pixels: u64,
+    /// For a drawing so large that [`Self::svg_pixels`] would be used up early: how often each of
+    /// its pixels may be painted at least.
+    pub svg_overpaint: u64,
+    /// The groups with an opacity or a blend mode that lie inside each other in one drawing. Each
+    /// one needs a picture as large as the drawing while it is painted. One deeper inside is
+    /// painted without its opacity.
+    pub svg_layers: usize,
+    /// How deep the elements of one drawing lie inside each other while it is painted, those that
+    /// a `<use>` or a pattern puts there included: sixteen parts that name each other, each one
+    /// [`Self::depth`] deep, are 8,192 levels. What lies deeper is left out.
+    pub svg_depth: usize,
 }
 
 impl ContentLimits {
@@ -63,6 +84,12 @@ impl ContentLimits {
             table_columns: 1_000,
             table_slots: 1_000_000,
             border_dashes: 1_048_576,
+            picture_bytes: 512 * 1024 * 1024,
+            svg_repeated: 1_000_000,
+            svg_pixels: 8_000_000_000,
+            svg_overpaint: 64,
+            svg_layers: 16,
+            svg_depth: 128,
         }
     }
 
