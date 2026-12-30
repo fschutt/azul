@@ -77,6 +77,7 @@ use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
+use self::meta::registry::member::{self, AskedPaper, Paper};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
@@ -459,7 +460,8 @@ pub struct Node {
     /// Object bytes as GETs read them (`memory::cache`): every chunk a GET streams goes through
     /// it. The state machine holds the same cache to give an overwritten name's blocks back.
     pub cache: Arc<memory::cache::ObjectCache>,
-    /// Shrinks the object cache when the machine runs short of memory (`memory::pressure::run`).
+    /// Shrinks the object cache when the machine runs short of memory, and lets no large transfer begin while nobody can
+    /// say how short it is (`memory::pressure::start`).
     pub pressure: memory::pressure::Guard,
     /// The ids of the overrides of production this node runs with ([`node_shape`]), for
     /// `/admin/status` `shape`.
@@ -988,6 +990,14 @@ impl Node {
     pub async fn refresh(&self, asked: &AskedRefresh) -> Result<Refreshed, NodeError> {
         self.at_leader("/rpc/registry/refresh", asked, || async {
             issue::refresh(self, asked).await
+        })
+        .await
+    }
+
+    /// Has the leader of the metadata group sign a paper that says who somebody is in his account.
+    pub async fn assert_member(&self, asked: &AskedPaper) -> Result<Paper, NodeError> {
+        self.at_leader("/rpc/registry/member", asked, || async {
+            member::assert_member(self, asked).await
         })
         .await
     }
@@ -1615,6 +1625,17 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/member") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let signed = member::assert_member(self, &asked).await;
+                        Some(signed.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/registry/identity") => {
                 let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2183,7 +2204,10 @@ fn native_door(
     let copy = feed::source::NodeSource::new(node.sm.clone(), Arc::clone(&node.raft));
     let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
     tokio::spawn(Arc::clone(&feed).run());
-    let store = native::store::NodeStore::new(Arc::clone(node), shares, Arc::clone(&feed));
+    // the streams of news, of which one customer gets a fifth at most
+    let sizes = native::limits::Sizes::of(memory, &settings.limits);
+    let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
+    let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let front = match connections {
         #[cfg(target_os = "linux")]
@@ -2752,6 +2776,10 @@ async fn start_beside(
         .newcomer
         .store(newcomer, Ordering::Relaxed);
 
+    // the object cache gives memory back before the machine runs short. The first look comes before the doors: until
+    // then the node sends large transfers away
+    memory::pressure::start(&node);
+
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
     tokio::spawn(cluster::serve(
@@ -2820,8 +2848,6 @@ async fn start_beside(
         log::info!(target: "azlin::heartbeat", "{carried} event(s) the previous run did not send are queued again");
     }
     tokio::spawn(status::heartbeat_loop(node.clone()));
-    // the object cache gives memory back before the machine runs short
-    tokio::spawn(memory::pressure::run(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso
     tokio::spawn(disklife::run(node.clone()));

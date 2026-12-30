@@ -45,7 +45,7 @@ use azlin_content::{
         chunk_range, rebuild_entries, AddOutcome, PackBuilder, PackGeometry, PackHeader, Padding,
         SealKey, SealedPack,
     },
-    pointer::{TransformRef, MAX_TRANSFORM_PARAMS},
+    pointer::{ChunkList, PointerV2, TransformRef, MAX_TRANSFORM_PARAMS},
     seal_stored, ChunkLen, ChunkRef, Codec, Compressor, FileSize, Full, OpenAs, PackClass, PackId,
     PackLen, PackOffset, StoredOnly,
 };
@@ -92,8 +92,8 @@ pub enum NotMade {
     /// More files, or more pieces, than one link opens. The person shares a folder below it.
     #[error("these are more files than one link opens")]
     TooMuch,
-    /// The pieces of a file are not as long as the file, or a pack in the bucket has no address. The
-    /// index of the drive is damaged.
+    /// The pieces of a file are not as long as the file, or their list belongs to another version of it, or
+    /// a pack in the bucket has no address. The index of the drive is damaged.
     #[error("a file of the drive is not described as it should be")]
     BadFile,
     /// The computer gave no random bytes, or a cipher refused.
@@ -166,6 +166,36 @@ impl fmt::Debug for SharedFile {
 }
 
 impl SharedFile {
+    /// A file of a drive under the name `name`. `list` is the opened list of the pieces of a file that
+    /// has very many of them ([`ChunkList::Object`]). For the others it is `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotMade::BadFile`]: the list is missing, or it is the one of another version of the file.
+    pub fn of(
+        name: String,
+        version: &PointerV2,
+        list: Option<&[ChunkRef]>,
+    ) -> Result<SharedFile, NotMade> {
+        let pieces = match (&version.chunks, list) {
+            (ChunkList::Inline(pieces), _) => pieces.as_slice(),
+            (ChunkList::Object(named), Some(list))
+                if usize::try_from(named.count) == Ok(list.len()) =>
+            {
+                list
+            }
+            (ChunkList::Object(_), Some(_) | None) => return Err(NotMade::BadFile),
+        };
+        let file = SharedFile {
+            name,
+            size: version.size,
+            blake3: version.blake3,
+            transform: version.transform.clone(),
+            chunks: pieces.iter().map(ChunkRef::duplicate).collect(),
+        };
+        file.is_sound().then_some(file).ok_or(NotMade::BadFile)
+    }
+
     /// The bytes that the pieces give together.
     fn length_of_pieces(&self) -> FileSize {
         self.transform
@@ -232,7 +262,8 @@ fn sealed_for(space: &SpaceId, source: &Source) -> SpaceId {
 
 impl SharedList {
     /// Seals the list with the key that opens the link ([`crate::open_key`]). The result is stored like
-    /// every other pack, under a name in the repository of the space.
+    /// every other pack. The storage keeps it as long as a link needs it, and no index names it, so the
+    /// cleaning after the end of the link takes it away.
     ///
     /// # Errors
     ///

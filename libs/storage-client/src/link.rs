@@ -122,12 +122,12 @@ impl Proven {
         &self.exporter
     }
 
-    /// Says `hello`. When the node does not let us in, the connection is closed.
+    /// Says `hello`. When the node does not let us in, the connection is closed. The bytes are the body of its refusal.
     pub(crate) async fn greet(
         self,
         hello: &Sending<Hello>,
         time: Duration,
-    ) -> Result<Link, NoLink> {
+    ) -> Result<Link, (NoLink, Vec<u8>)> {
         let why = match exchange(&self.connection, hello, time).await {
             Ok((Ok(node), _)) => {
                 return Ok(Link {
@@ -142,7 +142,10 @@ impl Proven {
                     }),
                 });
             }
-            Ok((Err(why), _)) => NoLink::Refused(why),
+            Ok((Err(why), body)) => {
+                close(&self.connection);
+                return Err((NoLink::Refused(why), body));
+            }
             Err(Broke::Lost(Lost::Late)) => NoLink::Silent,
             Err(Broke::NotSent | Broke::Lost(_)) => match self.connection.close_reason() {
                 Some(reason) => reason.into(),
@@ -150,7 +153,7 @@ impl Proven {
             },
         };
         close(&self.connection);
-        Err(why)
+        Err((why, Vec::new()))
     }
 }
 
@@ -383,7 +386,12 @@ impl Drop for Outgoing {
 /// is taken for it. `rows` is the most for a row of documents, as it is read here to its end.
 async fn read<A: Answer>(stream: &mut RecvStream, rows: u64) -> Result<Reply<A>, Lost> {
     let answer = header_of::<A>(stream).await?;
-    let length = answer.body();
+    let body = body_of(stream, answer.body(), rows).await?;
+    Ok((answer.done(), body))
+}
+
+/// Reads the body of an answer to its end.
+async fn body_of(stream: &mut RecvStream, length: BodyLength, rows: u64) -> Result<Vec<u8>, Lost> {
     let most = match length {
         BodyLength::Frames { .. } => rows,
         BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_) => length.most(),
@@ -403,7 +411,7 @@ async fn read<A: Answer>(stream: &mut RecvStream, rows: u64) -> Result<Reply<A>,
             length.fits(body.len() as u64).map_err(|_| Lost::Odd)?;
         }
     }
-    Ok((answer.done(), body))
+    Ok(body)
 }
 
 /// Reads the header of an answer. The body is still to come.
@@ -442,13 +450,13 @@ pub(crate) enum LineEnd {
 }
 
 impl Link {
-    /// Asks a question that stays open. `first` is what this side says at once.
+    /// Asks a question that stays open. `first` is what this side says at once. A refusal comes with its body.
     pub(crate) async fn line<Q: Ask>(
         self: &Arc<Link>,
         question: &Q,
         first: Vec<u8>,
         time: Duration,
-    ) -> Result<Result<(Claimed<Q::Answer>, Line), Claimed<Refusal>>, Broke> {
+    ) -> Result<Result<(Claimed<Q::Answer>, Line), (Claimed<Refusal>, Vec<u8>)>, Broke> {
         let busy = Busy::new(Arc::clone(self)).ok_or(Broke::NotSent)?;
         let start = question.start().map_err(|_| Broke::NotSent)?;
         let opened = async {
@@ -465,8 +473,13 @@ impl Link {
                 ) => return Err(Broke::Lost(Lost::Ended)),
             }
             let said = header_of::<Q::Answer>(&mut coming).await;
-            Ok(match said.map_err(Broke::Lost)?.done() {
-                Err(why) => Err(why),
+            let said = said.map_err(Broke::Lost)?;
+            let length = said.body();
+            Ok(match said.done() {
+                Err(why) => {
+                    let body = body_of(&mut coming, length, 0).await;
+                    Err((why, body.map_err(Broke::Lost)?))
+                }
                 Ok(said) => {
                     let line = Line {
                         out,

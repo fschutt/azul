@@ -178,7 +178,12 @@ No `vm.swappiness`: the kernel has no swap (`CONFIG_SWAP=n`). XFS stays mounted
   `rejected` (admissions turned away as worth less), `evictions`, `invalidations`, `corrupt`, and
   `drives`: the busiest buckets' `bytes`, `hits`, `misses`, `hit_ratio`, `admitted`, `rejected`,
   `evicted`. Counters only: object keys are never shown or logged.
-- `memory_pressure`: `level`, `mem_available`, `psi_some_avg10`, `pressured_looks`.
+- `memory_pressure`: `level` (`normal`, `tight`, `critical`, or `unread` while the node cannot read
+  how much memory it has left), `mem_available`, `mem_not_read` (why there is no number),
+  `unread_since`, `psi` (`read`, `not_counted` by this kernel, `not_read`), `psi_some_avg10`,
+  `pressured_looks`, `available_floor`. A node whose level is `unread` begins no transfer of more
+  than 4 MiB and admits no more to the object cache; what runs goes on, and the alert
+  `memory-unread` tells the operator.
 
 How to size it: take two status readings an hour apart under real traffic and compare the
 deltas. A `hit_ratio` that keeps rising when `object_cache_percent` goes up (with `evictions`

@@ -33,12 +33,12 @@ fn a_directory_with_a_fake_disk_identity_stands_in_for_that_disk() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("azlin-data12");
     std::fs::create_dir_all(&dir).unwrap();
-    let (plain, serial) = data_disk(&seed, &dir, "azlin-data12", true).unwrap();
+    let (plain, told_by) = data_disk(&seed, &dir, "azlin-data12", true).unwrap();
     assert_eq!(
         (plain.transport.as_str(), plain.model.as_str()),
         ("dir", "process-mode directory")
     );
-    assert_eq!(serial, Some(dir.display().to_string()));
+    assert_eq!(told_by, ToldBy::Serial(dir.display().to_string()));
     let fake = DiskHealth {
         dev: "fake".into(),
         at: crate::util::now(),

@@ -22,12 +22,13 @@ use azlin_seams::{
     signing_input, AccountId, AccountKind, ChainSeq, Domain, FakeSets, Hash48, RestoreEpoch, Span,
 };
 
-use super::kit::{account, at, device, group, hash, member};
+use super::kit::{account, at, device, genesis_op, group, hash, member};
 use super::signed::{invite_op, join_op, newest, sign_with, trusted, Shape, SignedKit};
 use crate::admit::{admit, PolicyReason, Refusal};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 use crate::hash::entry_hash;
 use crate::ops::{AppName, Op, OpName, PolicyScope};
+use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{RawEntry, Signer, TEAM_LOG_DOMAIN};
 use crate::replay::replay;
 use crate::roles::Role;
@@ -215,8 +216,8 @@ fn a_preimage_of_another_domain_or_of_no_entry_is_no_signed_entry() {
     let canonical = canonical_of(&entry.preimage)
         .expect("the team-log domain")
         .to_vec();
-    // The very same canonical bytes under another domain: the decoder knows them (they are registered),
-    // the signature over them holds, and still it is no entry of the team log (section 2.5).
+    // The very same canonical bytes under another domain: the decoder reads them, the signature over them
+    // holds, and still it is no entry of the team log (section 2.5).
     let resign = |entry: &RawEntry, preimage: Vec<u8>| {
         let mut copy = entry.clone();
         copy.hash = entry_hash(&preimage);
@@ -240,7 +241,7 @@ fn a_preimage_of_another_domain_or_of_no_entry_is_no_signed_entry() {
     let nonsense = resign(&entry, signing_input(&TEAM_LOG_DOMAIN, b"not an entry"));
     assert_eq!(kit.decoder().decode(b"not an entry"), Err(NotAnEntry));
     assert_eq!(kit.verdict(&nonsense), Err(Refusal::BadSignature));
-    // The control: the right domain over the registered bytes is the entry, admitted.
+    // The control: the right domain over the same bytes is the entry, admitted.
     let control = resign(&entry, signing_input(&TEAM_LOG_DOMAIN, &canonical));
     assert_eq!(control.preimage, entry.preimage);
     assert_eq!(kit.verdict(&control), Ok(()));
@@ -660,12 +661,7 @@ fn an_account_born_after_a_restore_starts_in_that_epoch() {
     let genesis = |kit: &SignedKit, epoch: Option<u64>| {
         kit.entry_shaped(
             Signer::Device(device(1)),
-            Op::Genesis {
-                owner: member(1),
-                device: device(1),
-                member_keys: super::signed::dkeys(101),
-                device_keys: super::signed::dkeys(1),
-            },
+            genesis_op(AccountKind::Team),
             &[],
             None,
             Shape {
@@ -722,7 +718,23 @@ fn every_refusal_has_a_class() {
         .class(),
         Alarm
     );
+    // A time after the head that covers the entry is an alarm too: somebody wants to end a wait.
+    assert_eq!(
+        Refusal::StampedAhead {
+            stamp: at(9),
+            head: at(8)
+        }
+        .class(),
+        Alarm
+    );
     for plain in [
+        Refusal::TooNewInTheRole { until: at(9) },
+        Refusal::LastDevice,
+        Refusal::KeyRefused,
+        Refusal::AnotherOneWaits,
+        Refusal::AccountDeleted,
+        Refusal::NotItsNumber,
+        Refusal::Passkey(PasskeyRefusal::NotListed),
         Refusal::SignerUnknown,
         Refusal::AssertionMissing,
         Refusal::LastOwner,

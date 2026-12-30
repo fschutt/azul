@@ -3,13 +3,19 @@
 //! 9, section 2.19 "Deleted once used").
 
 use azlin_creds::{sign_probe, ProbedKey, SeedSigner};
-use azlin_regbase::DayStart;
+use azlin_regbase::{AnchorSet, DayStart, LeaderTime, LogIndex, MetaGroupId, SignedBytes};
 
 use super::support::*;
+use crate::account::{
+    apply_key_revocation, AccountRefusal, AccountWrite, KeyRevocationCmd, KeyRevocationFacts,
+    KeyRevocationOutcome, KeyRevocationVerifier, OperatorError, RevokedKind,
+};
+use crate::apply::ApplyCtx;
+use crate::digest::registry_digest;
 use crate::keys::{KeyCmd, KeyOutcome, KeyRefusal, CREDENTIAL_TAIL, STAGE_RETRY};
 use crate::rows::{KeyFailure, KeyKind, KeyState, RevocationSubject, RevokeReason};
-use crate::store::RegistryRead;
-use crate::testkit::{signing_key, SeededRng};
+use crate::store::{Change, RegistryRead, RegistryStore};
+use crate::testkit::{end_group_key, filler_signer, signing_key, SeededRng};
 
 fn no(refusal: KeyRefusal) -> KeyOutcome {
     KeyOutcome::Refused(refusal)
@@ -68,7 +74,8 @@ fn s9f_04_no_order_of_commands_breaks_the_rules() {
         let now = at(0, hour * 3_600);
         let latest = world.pins.pin(KeyKind::Credential).given_out().get();
         let epoch = e((latest + 1).saturating_sub(rng.below(4) as u32));
-        let cmd = match rng.below(9) {
+        let what = rng.below(9);
+        let cmd = match what {
             0 | 1 => match world.plan(now).stage {
                 Some(_) => world.new_key(now),
                 None => KeyCmd::Activate { epoch },
@@ -91,14 +98,15 @@ fn s9f_04_no_order_of_commands_breaks_the_rules() {
                 epoch,
                 why: KeyFailure::ProbeTimedOut,
             },
-            7 => KeyCmd::Retire { epoch },
-            _ => KeyCmd::Revoke {
-                kind: KeyKind::Credential,
-                epoch,
-                reason: RevokeReason::Compromised,
-            },
+            _ => KeyCmd::Retire { epoch },
         };
-        if world.apply(&cmd, now) == KeyOutcome::Done {
+        let did_something = if what == 8 {
+            let revoked = world.revoke(KeyKind::Credential, epoch.get(), now);
+            revoked == Ok(AccountWrite::Updated)
+        } else {
+            world.apply(&cmd, now) == KeyOutcome::Done
+        };
+        if did_something {
             done += 1;
         }
         let rows = world.reg.key_epochs(GROUP).unwrap();
@@ -278,16 +286,15 @@ fn s9f_11_revoke() {
     world.lead(at(23, 0));
     assert_eq!(world.state(2), KeyState::Probed);
     let now = at(25, 3_600);
-    let revoke = |epoch: u32| KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(epoch),
-        reason: RevokeReason::Compromised,
-    };
-    assert_eq!(world.apply(&revoke(9), now), no(KeyRefusal::NoSuchEpoch));
+    let credential = KeyKind::Credential;
+    assert_eq!(
+        world.revoke(credential, 9, now),
+        Err(AccountRefusal::NoSuchKey)
+    );
     let subject = RevocationSubject::KeyEpoch(GROUP, e(1));
     assert_eq!(world.reg.revocation(&subject).unwrap(), None);
 
-    assert_eq!(world.apply(&revoke(1), now), KeyOutcome::Done);
+    assert_eq!(world.revoke(credential, 1, now), Ok(AccountWrite::Updated));
     assert_eq!(world.state(1), KeyState::Revoked);
     assert_eq!(world.active(), None);
     let row = world.reg.revocation(&subject).unwrap().unwrap();
@@ -300,7 +307,8 @@ fn s9f_11_revoke() {
     );
     // The waiting key lay in the same memory: it goes too.
     assert_eq!(world.state(2), KeyState::Retired);
-    assert_eq!(world.apply(&revoke(1), now), KeyOutcome::Stale, "twice");
+    let twice = world.revoke(credential, 1, now);
+    assert_eq!(twice, Ok(AccountWrite::Unchanged));
 
     let plan = world.plan(now);
     assert_eq!(plan.force, Some(crate::keys::ForceWhy::Revoked));
@@ -315,12 +323,8 @@ fn s9f_11_the_key_before_can_be_revoked_and_the_active_one_goes_on() {
     let mut world = World::founded(&[1, 2, 3]);
     world.lead(at(23, 0));
     world.lead(at(30, 0));
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(1),
-        reason: RevokeReason::Operator,
-    };
-    assert_eq!(world.apply(&revoke, at(30, 60)), KeyOutcome::Done);
+    let revoked = world.revoke(KeyKind::Credential, 1, at(30, 60));
+    assert_eq!(revoked, Ok(AccountWrite::Updated));
     assert_eq!(world.state(1), KeyState::Revoked);
     assert_eq!(world.active(), Some(e(2)));
     assert_eq!(world.plan(at(30, 60)).force, None);
@@ -341,12 +345,8 @@ fn s9f_11_a_revoked_identity_key_certifies_nothing() {
         at(40, 0),
         &[1, 2, 3],
     );
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Identity,
-        epoch: e(1),
-        reason: RevokeReason::Compromised,
-    };
-    assert_eq!(world.apply(&revoke, now), KeyOutcome::Done);
+    let revoked = world.revoke(KeyKind::Identity, 1, now);
+    assert_eq!(revoked, Ok(AccountWrite::Updated));
     let subject = RevocationSubject::KeyEpoch(GROUP, e(1));
     assert_eq!(world.reg.revocation(&subject).unwrap(), None);
     assert_eq!(world.apply(&ready, now), no(KeyRefusal::BadCertificate));
@@ -360,4 +360,110 @@ fn s9f_11_a_revoked_identity_key_certifies_nothing() {
     assert_eq!(world.install(2, 2, now), KeyOutcome::Done);
     world.lead(now);
     assert_eq!(world.active(), Some(e(2)));
+}
+
+/// What the check of the operator's signature says.
+struct Says(Result<KeyRevocationFacts, OperatorError>);
+
+impl KeyRevocationVerifier for Says {
+    fn verify(
+        &self,
+        _signed: &SignedBytes,
+        _anchors: &AnchorSet,
+        _now: LeaderTime,
+    ) -> Result<KeyRevocationFacts, OperatorError> {
+        self.0
+    }
+}
+
+/// What the order does to the group of `world` when the check says this.
+fn said(world: &mut World, says: Says, now: LeaderTime) -> KeyRevocationOutcome {
+    let ctx = world.ctx(now);
+    let cmd = KeyRevocationCmd {
+        signed: SignedBytes::new(b"a row of the operator".to_vec()).unwrap(),
+    };
+    let applied = apply_key_revocation(&world.reg, &says, &ctx, &cmd).unwrap();
+    world.reg.commit(&applied.changes).unwrap();
+    applied.reply
+}
+
+/// One of three servers is in the hands of somebody else, and it leads. It sends a row that the operator has not
+/// signed. The two others refuse it, and the key signs on. If such an order ended a key, this one server could
+/// end one after the other, and nobody could sign in any more.
+#[test]
+fn a_word_that_the_operator_has_not_signed_ends_no_key() {
+    let mut world = World::founded(&[1, 2, 3]);
+    let before = registry_digest(&world.reg).unwrap();
+    let forged = said(&mut world, Says(Err(OperatorError::BadSignature)), at(3, 0));
+    assert_eq!(
+        forged,
+        KeyRevocationOutcome::Refused(AccountRefusal::BadOperatorRow)
+    );
+    assert_eq!(registry_digest(&world.reg).unwrap(), before);
+    world.open(1).expect("the key is there and signs");
+}
+
+/// The word says what kind of key it is about. The payments key and the keys of the group are looked up in
+/// other places, and a word about one kind does not look in the place of the other.
+#[test]
+fn a_word_about_one_kind_of_key_ends_none_of_the_other() {
+    let mut world = World::founded(&[1, 2, 3]);
+    let payments = filler_signer(0x61);
+    let mut anchors = world.reg.anchors().unwrap();
+    anchors.payments = vec![window(&payments)];
+    world.reg.commit(&[Change::PutAnchors(anchors)]).unwrap();
+    let before = registry_digest(&world.reg).unwrap();
+    let credential = world.key_id(KeyKind::Credential, 1);
+    let identity = world.key_id(KeyKind::Identity, 1);
+    for (of, key) in [
+        (RevokedKind::Group, payments.id()),
+        (RevokedKind::Payments, credential),
+        (RevokedKind::Payments, identity),
+    ] {
+        let facts = KeyRevocationFacts {
+            of,
+            key,
+            from: at(2, 0),
+            signed_at: DayStart::of(at(3, 0)),
+        };
+        assert_eq!(
+            said(&mut world, Says(Ok(facts)), at(3, 0)),
+            KeyRevocationOutcome::Refused(AccountRefusal::NoSuchKey),
+            "{of:?}"
+        );
+        assert_eq!(registry_digest(&world.reg).unwrap(), before, "{of:?}");
+    }
+}
+
+/// A key of the group ends in the moment in which its word arrives. A date in it that lies before or after this
+/// moment changes nothing about that: what a thief has signed cannot be told from what the group has signed.
+#[test]
+fn a_key_of_the_group_ends_at_once_whatever_date_stands_in_the_word() {
+    for from in [at(0, 0), at(3, 0), at(300, 0)] {
+        let mut world = World::founded(&[1, 2, 3]);
+        let facts = KeyRevocationFacts {
+            of: RevokedKind::Group,
+            key: world.key_id(KeyKind::Credential, 1),
+            from,
+            signed_at: DayStart::of(at(3, 0)),
+        };
+        said(&mut world, Says(Ok(facts)), at(3, 0));
+        assert_eq!(world.state(1), KeyState::Revoked);
+        assert!(world.row(KeyKind::Credential, 1).sealed.is_empty());
+        assert!(world.open(1).is_err(), "{from:?}");
+    }
+}
+
+/// Two metadata groups have keys of their own. The word about a key of the first one finds nothing in the second.
+#[test]
+fn a_word_ends_a_key_in_its_own_group_only() {
+    let world = World::founded(&[1, 2, 3]);
+    let key = world.key_id(KeyKind::Credential, 1);
+    let ctx = ApplyCtx::new(MetaGroupId::new(1), LogIndex::new(99), at(3, 0));
+    let applied = end_group_key(&world.reg, &ctx, key).unwrap();
+    assert_eq!(
+        applied.reply,
+        KeyRevocationOutcome::Refused(AccountRefusal::NoSuchKey)
+    );
+    assert!(applied.changes.is_empty());
 }

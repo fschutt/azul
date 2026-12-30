@@ -130,6 +130,7 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+azlin-erasure = { workspace = true }
 azlin-guest-proof = { workspace = true, features = ["testkit"] }
 # the rows of a space in a test
 azlin-spaces = { workspace = true }

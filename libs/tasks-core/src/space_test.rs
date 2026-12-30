@@ -59,3 +59,22 @@ fn the_numbers_of_a_folder_that_came_back_are_noticed() {
     std::fs::File::options().write(true).open(&path).unwrap().set_modified(times).unwrap();
     assert_ne!(device(), first);
 }
+
+/// A line that cannot be read yet stops everything behind it: it may be the one that takes the next twenty numbers.
+#[test]
+#[cfg(feature = "azlin")]
+fn a_line_that_cannot_be_read_yet_is_no_end_of_the_log() {
+    use azlin_space_kit::azlin::{By, Epoch, Said, Wait};
+
+    let line = Said { number: 4, mark: "m".to_owned(), taken: 1, at: 1, by: By::Servers, text: "take".to_owned() };
+    let part = |then| Part { lines: vec![line.clone()], then };
+    let there = crate::ground::Line { number: 4, text: "take".to_owned(), mark: "m".to_owned() };
+    assert_eq!(page(part(Then::End)), Ok(Page { lines: vec![there.clone()], next: None }));
+    assert_eq!(page(part(Then::From(5))), Ok(Page { lines: vec![there], next: Some(5) }));
+    let epoch = Epoch::FIRST;
+    for why in [HeldUp::KeyOnItsWay { epoch }, HeldUp::NotYet(Wait::Lists)] {
+        assert!(matches!(page(part(Then::HeldUp { number: 5, why })), Err(Trouble::NotYet(text)) if text.starts_with("line 5: ")), "{why:?}");
+    }
+    let never = Then::HeldUp { number: 5, why: HeldUp::KeyNeverHere { epoch } };
+    assert!(matches!(page(part(never)), Err(Trouble::NoRight(_))), "this device will never know which numbers are free");
+}

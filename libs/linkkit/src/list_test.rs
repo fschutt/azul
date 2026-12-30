@@ -1,4 +1,8 @@
-use azlin_keys::{FailingEntropy, SeededEntropy};
+use azlin_content::{
+    pointer::{ChunkListRef, UnknownFields},
+    FileTime,
+};
+use azlin_keys::{DeviceId, FailingEntropy, SeededEntropy, UnixTime};
 
 use super::*;
 use crate::testing::{shared, Packs, TurnedAround, PIECE, SPACE};
@@ -321,4 +325,52 @@ fn the_names_of_an_opened_list_are_harmless() {
     let opened = SharedList::open(sealed.bytes(), &SPACE, &LINK).unwrap();
     let names: Vec<&str> = opened.files.iter().map(|file| file.name.as_str()).collect();
     assert_eq!(names, [".ssh/authorized_keys", "C_/x", "infdp.exe"]);
+}
+
+/// A version of a file as the index of a drive keeps it.
+fn version(file: &SharedFile, chunks: ChunkList) -> PointerV2 {
+    PointerV2 {
+        size: file.size,
+        mtime: FileTime::UNIX_EPOCH,
+        mode: 0o644,
+        blake3: file.blake3,
+        transform: file.transform.clone(),
+        chunks,
+        author_device: DeviceId::from_bytes([1; 16]),
+        previews: Vec::new(),
+        streams: Vec::new(),
+        xattrs: Vec::new(),
+        labels: Vec::new(),
+        derived: Vec::new(),
+        created_at: UnixTime::from_secs(1),
+        unknown: UnknownFields::none(),
+        crit: Vec::new(),
+    }
+}
+
+/// Of a very large file the version names only the object in which its pieces stand.
+#[test]
+fn a_file_of_the_drive_gets_into_the_list_with_all_its_pieces() {
+    let mut entropy = SeededEntropy::from_u64(11);
+    let (list, _) = shared(&[("Photos/b.jpg", &bytes(PIECE * 2 + 1, 2))], &mut entropy);
+    let file = &list.files[0];
+    let pieces = || -> Vec<ChunkRef> { file.chunks.iter().map(ChunkRef::duplicate).collect() };
+    let of = |chunks, list: Option<&[ChunkRef]>| {
+        SharedFile::of(file.name.clone(), &version(file, chunks), list)
+    };
+    assert_eq!(of(ChunkList::Inline(pieces()), None).as_ref(), Ok(file));
+
+    let named = || {
+        ChunkList::Object(ChunkListRef {
+            name: [9; 32],
+            count: 3,
+            total_raw: file.size,
+        })
+    };
+    assert_eq!(of(named(), Some(&pieces())).as_ref(), Ok(file));
+    assert_eq!(of(named(), None), Err(NotMade::BadFile), "it was not read");
+    let other = &pieces()[1..];
+    assert_eq!(of(named(), Some(other)), Err(NotMade::BadFile));
+    let short = pieces().split_off(1);
+    assert_eq!(of(ChunkList::Inline(short), None), Err(NotMade::BadFile));
 }

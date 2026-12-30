@@ -11,16 +11,15 @@ use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, ServerId};
 use azlin_proto::raft::RaftResponse;
 use azlin_regbase::{LeaderTime, MetaGroupId};
-use azlin_registry::dispatch::{Answer, Command};
+use azlin_registry::dispatch::{Answer, Checks, Command};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows, RotationRules};
 use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
-use azlin_seams::RestoreEpoch;
 use openraft::storage::RaftStateMachine;
 use openraft::{CommittedLeaderId, EntryPayload, LogId};
 use tempfile::TempDir;
 
 use super::issue::{Leads, Signs};
-use super::look::look;
+use super::look::look_with;
 use super::map::{Bringer, Brought};
 use super::{order, SqlRegistry};
 use crate::s3d::keyholder::{Before, Keys, Pins, Step};
@@ -57,15 +56,11 @@ impl Leads for Leader {
         LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
     }
 
-    fn restores(&self) -> RestoreEpoch {
-        RestoreEpoch::ZERO
-    }
-
-    async fn look<T: Send + 'static>(
+    async fn look_with<T: Send + 'static>(
         &self,
-        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, NodeError> {
-        let read = look(&self.sm, rows).await;
+        let read = look_with(&self.sm, rows).await;
         read.map_err(|why| NodeError::Internal(why.to_string()))
     }
 

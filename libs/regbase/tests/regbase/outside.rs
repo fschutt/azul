@@ -2,26 +2,30 @@
 //! gives it out.
 
 use azlin_regbase::{
-    proof_message, sign_key_proof, verify_key_proof, AccountId, AlgId, DocumentKey, Exporter, Half,
-    KeyProof, NotWhole, ProofKeys, ProofPurpose, ToSign,
+    proof_message, sign_key_proof, verify_key_proof, AccountId, AlgId, AsksFrom, DeviceId,
+    DocumentKey, Exporter, Half, KeyProof, NotWhole, ProofKeys, ToSign,
 };
 
 use crate::common::{records, signing_key, Counting};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
-const DEVICE: [u8; 16] = [2; 16];
+/// The first question of a device.
+const ASKS: AsksFrom = AsksFrom::Device {
+    device: DeviceId::from_bytes([2; 16]),
+    last: None,
+    attempt: 1,
+};
 
 fn message(connection: u8) -> Vec<u8> {
     let exporter = Exporter::from_bytes([connection; Exporter::LEN]);
-    proof_message(ProofPurpose::Refresh, &ACCOUNT, &DEVICE, &exporter)
+    proof_message(&ASKS, &ACCOUNT, &exporter)
 }
 
 /// What the halves of `key` answer for this connection, each for itself. The key that lies in one piece in
 /// the memory of this test signs the same bytes, so its set taken apart is what they answer.
 fn halves_of(key: &DocumentKey, connection: u8) -> Vec<(AlgId, Vec<u8>)> {
     let exporter = Exporter::from_bytes([connection; Exporter::LEN]);
-    let purpose = ProofPurpose::Refresh;
-    let whole = sign_key_proof(purpose, &ACCOUNT, &DEVICE, &exporter, key, &mut Counting(7));
+    let whole = sign_key_proof(&ASKS, &ACCOUNT, &exporter, key, &mut Counting(7));
     records(whole.expect("a proof").signature.as_bytes())
         .records
         .into_iter()
@@ -66,8 +70,7 @@ fn halves_that_sign_outside_make_the_same_proof() {
         };
         for (connection, good) in [(5, true), (6, false)] {
             let exporter = Exporter::from_bytes([connection; Exporter::LEN]);
-            let purpose = ProofPurpose::Refresh;
-            let checked = verify_key_proof(purpose, &ACCOUNT, &DEVICE, &exporter, &keys, &proof);
+            let checked = verify_key_proof(&ASKS, &ACCOUNT, &exporter, &keys, &proof);
             assert_eq!(checked.is_ok(), good, "connection {connection}");
         }
     }
