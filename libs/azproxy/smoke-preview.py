@@ -15,6 +15,9 @@ POLICY = "default-src 'none'; script-src 'self'"
 STRICT = SITE | {"headers": [{"match": "/*", "set": {"Content-Security-Policy": POLICY}}]}
 # How long one thing may take before the run is red.
 MOST_SECONDS = 60
+# How many ports are tried, and what azproxy says when another program has the port.
+MOST_PORTS = 10
+PORT_IS_TAKEN = "another program listens there"
 
 
 def check(is_so, what):
@@ -26,22 +29,39 @@ class Preview:
     """One running preview, and what a tab asks it."""
 
     def __init__(self, azproxy, folder, base):
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            self.port = free.getsockname()[1]
         self.log = base / f"{folder.name}.log"
         self.temporary = base / f"{folder.name}-tmp"
         self.temporary.mkdir(mode=0o700)
-        with open(self.log, "wb") as log:
-            self.program = subprocess.Popen([azproxy, "preview", str(folder), "--port", str(self.port)], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                            env=os.environ | {"TMPDIR": str(self.temporary), "AZPROXY_HOME": str(base / "home")})
-        try:
-            self.until("the first lines", lambda: "Stop it with Ctrl-C." in self.said())
-            check(f"Preview of {folder}: http://127.0.0.1:{self.port}/" in self.said(), "the address is not said")
-        except BaseException:
-            self.program.kill()
-            self.program.wait()
-            raise
+        environment = os.environ | {"TMPDIR": str(self.temporary), "AZPROXY_HOME": str(base / "home")}
+        for _ in range(MOST_PORTS):
+            # The port is free now. Another program can take it before the preview does: then the next one is tried.
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                self.port = free.getsockname()[1]
+            with open(self.log, "wb") as log:
+                self.program = subprocess.Popen([azproxy, "preview", str(folder), "--port", str(self.port)], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=environment)
+            try:
+                if self.listens():
+                    check(f"Preview of {folder}: http://127.0.0.1:{self.port}/" in self.said(), f"the address is not said: {self.said()}")
+                    return
+            except BaseException:
+                self.program.kill()
+                self.program.wait()
+                raise
+        raise AssertionError(f"another program was faster on each of {MOST_PORTS} ports")
+
+    def listens(self):
+        """Waits until the preview has started. `False` when it ended because the port is taken; every other end is red, with what it said."""
+        end = time.monotonic() + MOST_SECONDS
+        while "Stop it with Ctrl-C." not in self.said():
+            code = self.program.poll()
+            if code is not None:
+                said = self.said()
+                check(PORT_IS_TAKEN in said, f"the preview ended with {code} at its start: {said}")
+                return False
+            check(time.monotonic() < end, f"the preview did not start in {MOST_SECONDS} seconds: {self.said()}")
+            time.sleep(0.1)
+        return True
 
     def said(self):
         return self.log.read_text(errors="replace")
