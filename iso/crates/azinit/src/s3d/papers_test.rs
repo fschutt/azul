@@ -99,7 +99,8 @@ fn three(key: &MapKey, dirs: &Path) -> Vec<Here> {
 /// Databases that let everybody in, besides the ones whose address has `shut` in it.
 struct Names {
     shut: Mutex<&'static str>,
-    knocked: Mutex<Vec<String>>,
+    /// How often somebody came with a list.
+    asked: Mutex<u32>,
     used: Mutex<Vec<String>>,
 }
 
@@ -107,36 +108,48 @@ impl Names {
     fn shut(name: &'static str) -> Names {
         Names {
             shut: Mutex::new(name),
-            knocked: Mutex::default(),
+            asked: Mutex::default(),
             used: Mutex::default(),
         }
+    }
+
+    fn used(&self) -> Vec<String> {
+        self.used.lock().unwrap().clone()
     }
 }
 
 impl Doors for Names {
-    async fn knock(&self, _: Database, at: &OpenAddress) -> Knock {
-        self.knocked.lock().unwrap().push(at.url.clone());
+    async fn change(&self, change: Change) -> Result<Changed, String> {
+        *self.asked.lock().unwrap() += 1;
         let shut = *self.shut.lock().unwrap();
-        if !shut.is_empty() && at.url.contains(shut) {
-            Knock::Not("no answer".to_string())
-        } else {
-            Knock::LetIn
+        // the lines are what a token is bound to: a word, the cluster, the server, the number of the list, the database, the address
+        let bound: Vec<Vec<&str>> = change
+            .opened
+            .iter()
+            .map(|token| token.bound.lines().collect())
+            .collect();
+        let silent = bound
+            .iter()
+            .filter(|b| change.first == First::Knock && !shut.is_empty() && b[5].contains(shut));
+        let silent: Vec<Shut> = silent
+            .map(|b| Shut {
+                database: b[4].to_string(),
+                why: "no answer".to_string(),
+            })
+            .collect();
+        if !silent.is_empty() {
+            return Ok(Changed::Stayed(silent));
         }
-    }
-
-    async fn use_from_now_on(&self, places: &BTreeMap<Database, OpenPlace>) -> Result<(), String> {
-        let urls = places.values().map(|place| match place {
-            OpenPlace::OnServer { file } => file.clone(),
-            OpenPlace::Remote { at, .. } => at.url.clone(),
-        });
-        *self.used.lock().unwrap() = urls.collect();
-        Ok(())
+        *self.used.lock().unwrap() = bound.iter().map(|b| b[5].to_string()).collect();
+        Ok(Changed::Now {
+            number: bound[0][3].parse().unwrap(),
+        })
     }
 }
 
 fn entered(here: &Here, doors: &Names) -> Entered {
     let unseal = unseal_of(here.papers.me);
-    futures::executor::block_on(enter(&here.papers, unseal, doors))
+    futures::executor::block_on(enter(&here.papers, &here.map, unseal, doors))
 }
 
 /// One of the new databases does not let the server in. It goes on with the old ones, says which one it is, and changes over as soon
@@ -152,7 +165,7 @@ fn a_server_changes_over_when_every_new_database_lets_it_in() {
     ));
     let doors = Names::shut("");
     assert_eq!(entered(&here, &doors), Entered::With { number: 1 });
-    let before = doors.used.lock().unwrap().clone();
+    let before = doors.used();
     assert!(before.iter().all(|url| url.ends_with("a.example.net")));
 
     here.take(&from_azctl(
@@ -164,9 +177,9 @@ fn a_server_changes_over_when_every_new_database_lets_it_in() {
     let Entered::Stayed(shut) = entered(&here, &doors) else {
         panic!("it changed over to a database that does not let it in");
     };
-    let names: Vec<_> = shut.iter().map(|(db, _)| db.name()).collect();
+    let names: Vec<_> = shut.iter().map(|s| s.database.as_str()).collect();
     assert_eq!(names, ["fleet"]);
-    assert_eq!(*doors.used.lock().unwrap(), before);
+    assert_eq!(doors.used(), before);
     assert_eq!(
         here.papers.held(),
         HeldList::Refused {
@@ -176,10 +189,16 @@ fn a_server_changes_over_when_every_new_database_lets_it_in() {
         }
     );
 
+    // it is tried again every five minutes, not with every round
+    assert!(!here.papers.is_time_to_try(9));
+    assert!(here.papers.is_time_to_try(10));
+
     *doors.shut.lock().unwrap() = "";
     assert_eq!(entered(&here, &doors), Entered::With { number: 2 });
-    let now = doors.used.lock().unwrap().clone();
-    assert!(now.iter().all(|url| url.ends_with("b.example.net")));
+    assert!(doors
+        .used()
+        .iter()
+        .all(|url| url.ends_with("b.example.net")));
     assert_eq!(entered(&here, &doors), Entered::NoNewList);
 }
 
@@ -194,10 +213,10 @@ fn a_list_that_this_server_cannot_open_sends_no_token_anywhere() {
         vec![databases(1, 1, "a.example.net", &key)],
     ));
     let doors = Names::shut("");
-    let told = futures::executor::block_on(enter(&here.papers, unseal_of(2), &doors));
-    assert!(matches!(told, Entered::Stayed(_)), "{told:?}");
-    assert!(doors.knocked.lock().unwrap().is_empty());
-    assert!(doors.used.lock().unwrap().is_empty());
+    let told = futures::executor::block_on(enter(&here.papers, &here.map, unseal_of(2), &doors));
+    assert!(matches!(told, Entered::NotTried(_)), "{told:?}");
+    assert_eq!(*doors.asked.lock().unwrap(), 0);
+    assert_eq!(here.papers.used().map(|l| l.number()), None);
 }
 
 /// After a restart the databases are asked at the addresses of the list, not at the one that node.toml had on the first day.
@@ -215,10 +234,12 @@ fn after_a_restart_the_list_in_use_is_in_use_again() {
         entered(&here, &Names::shut(""));
     }
     let here = Here::start(1, dir.path());
-    let doors = Names::shut("");
-    let told = futures::executor::block_on(enter_again(&here.papers, unseal_of(1), &doors));
-    assert_eq!(told, Ok(Entered::With { number: 1 }));
-    let used = doors.used.lock().unwrap().clone();
+    // also when a database is away at that moment
+    let doors = Names::shut("ctl");
+    let again = enter_again(&here.papers, &here.map, unseal_of(1), &doors);
+    let told = futures::executor::block_on(again);
+    assert_eq!(told, Entered::With { number: 1 });
+    let used = doors.used();
     assert!(!used.is_empty() && used.iter().all(|url| url.ends_with("a.example.net")));
 }
 
@@ -442,6 +463,58 @@ fn what_does_not_fit_in_one_answer_comes_with_the_next() {
     assert!(answers.borrow().iter().all(|lists| *lists <= 1));
 }
 
+/// The other server holds lists that count for nobody any more: a map key signed them that was over long ago. They fill the first
+/// answers, and the good list behind them arrives all the same.
+#[test]
+fn lists_that_are_refused_do_not_hide_the_ones_behind_them() {
+    let (key, next) = (map_key(0), map_key(1));
+    let full = Here::new(1);
+    let first = vec![
+        databases(1, 1, "a.example.net", &key),
+        databases(2, 1, "a.example.net", &key),
+    ];
+    let room = first[0].body.len() / 2;
+    full.take(&from_azctl(&key, &founding(), first));
+    let keys = vec![vouched(&key, T0), vouched(&next, T0)];
+    full.take(&Bundle {
+        keys: keys.clone(),
+        lists: vec![databases(3, 1, "a.example.net", &next)],
+        ..Bundle::default()
+    });
+    assert_eq!(full.numbers(), [(1, 1), (2, 1), (3, 1)]);
+
+    let empty = Here::new(3);
+    let later = T0 + 400 * 86_400;
+    let ask = |_, have: Have| {
+        let bundle = full.papers.newer_within(&full.map, &have, room);
+        async move { Ok::<_, String>(bundle) }
+    };
+    futures::executor::block_on(ask_one(&empty.papers, &empty.map, 1, || later, ask))
+        .expect("answers");
+    assert_eq!(empty.numbers(), [(3, 1)]);
+}
+
+/// The disk of a server changed the file of the map. The server still knows the number of the map and has no map, so the others have to
+/// send it, also when the control database is away.
+#[test]
+fn a_server_whose_map_was_damaged_gets_it_from_another_one() {
+    let dirs = tempfile::tempdir().expect("a folder");
+    let key = map_key(0);
+    let servers = three(&key, dirs.path());
+    let dir = dirs.path().join("1");
+    let file = dir.join(crate::s3d::map::MAP_FILE);
+    let text = std::fs::read(&file).expect("the file");
+    let mut doc: serde_json::Value = serde_json::from_slice(&text).expect("the map");
+    doc["row"]["body"] = "{}".into();
+    std::fs::write(&file, doc.to_string()).expect("a write");
+
+    let one = Here::start(1, &dir);
+    assert!(one.map.current().is_none());
+    assert_eq!(one.map_number(), 1);
+    one.ask(&servers[1]);
+    assert_eq!(one.map.current().map(|held| held.map.epoch), Some(1));
+}
+
 /// The list of a server that the operator removed is not kept and not handed on.
 #[test]
 fn the_list_of_a_removed_server_goes() {
@@ -461,4 +534,6 @@ fn the_list_of_a_removed_server_goes() {
     let taken = here.take(&from_azctl(&key, &next, lists));
     assert_eq!(taken.lists, [TakenList::Known, TakenList::ServerIsGone]);
     assert_eq!(here.numbers(), [(1, 1)]);
+    let all = here.papers.newer_than(&here.map, &Have::default());
+    assert_eq!(all.lists.len(), 1);
 }
