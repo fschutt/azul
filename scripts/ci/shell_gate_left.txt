@@ -11,7 +11,6 @@
 .github/workflows/post-release.yml | request-without-limit | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/rust.yml | request-without-limit | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/push.yml | request-without-limit | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
-libs/azproxy/smoke*.sh | ssh-key-stays | * | they add users and services to a CI runner that is thrown away, and refuse to start anywhere else
 libs/azproxy/smoke*.sh | request-without-limit | * | they ask the proxy and the test certificate authority that the script has started on this machine
 libs/azci-tools/php/test/run.sh | request-without-limit | * | it asks the PHP server that the script has started on this machine
 sync-chaos/dc/server.sh | request-without-limit | curl | it asks the token service of the test stack on this machine
@@ -20,3 +19,4 @@ libs/azci-tools/experiments/*.sh | request-without-limit | * | tries and measure
 libs/azci-tools/python-wasix/build.sh | cd-into-a-command | cd | the Python recipe is written anew in a branch of its own, and takes `enter` of recipe-common.sh after that
 libs/azci-tools/clang/prove.sh | grep-q-after-a-pipe | * | one short word goes through the pipe, and it is written before grep reads it
 scripts/build_registry_mirrors.sh | request-without-limit | landing ui/rpm | the text of a web page: a command that the reader types
+libs/azproxy/smoke*.sh | ssh-key-stays | * | they add users and services to a CI runner that is thrown away, and refuse to start anywhere else
