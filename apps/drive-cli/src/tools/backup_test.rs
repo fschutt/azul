@@ -161,6 +161,53 @@ fn a_schema_with_words_of_a_newer_sqlite_is_no_damage() {
     }
 }
 
+/// One damaged letter in the schema gives the words of a newer SQLite. The check had no answer, and the keep
+/// rules removed the good backups for the copies of the damaged database, one each night.
+#[test]
+fn copies_that_nobody_could_check_never_push_out_the_last_good_backup() {
+    let mut w = world("backup-unchecked-keep");
+    healthy(&w, "/srv/app.db");
+    let keep = ["--keep-last", "1", "--set", "app"];
+    let backup_of = |w: &World, night: u64| w.bucket.join(object_key("backups/app", NOW + night * 86_400, "sqlite"));
+    assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
+
+    rewrite_schema(&w, "/srv/app.db", "CREATE TABLE", "CREATE TABLD");
+    for night in 1..=3 {
+        w.clock.set(NOW + night * 86_400);
+        let out = backup(&mut w, "/srv/app.db", &keep);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(out.stderr.contains("could not check the copy"), "{}", out.stderr);
+        assert!(backup_of(&w, 0).is_file(), "night {night}: the last good backup is there");
+        assert!(backup_of(&w, night).is_file(), "night {night}: and the new one");
+        assert_eq!(stored(&w, "app"), 2, "night {night}: the rules went on");
+    }
+    let said = status(&w, "app");
+    assert!(said["warning"].as_str().is_some_and(|text| text.contains("could not check") && !text.contains("TABLD")), "{said}");
+    let list = w.run(&["backup", "list", "app"], b"").out();
+    assert_eq!(list.matches("azdrive could not check it").count(), 1, "{list}");
+
+    healthy(&w, "/srv/app.db");
+    w.clock.set(NOW + 4 * 86_400);
+    assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
+    assert!(backup_of(&w, 4).is_file());
+    assert_eq!((stored(&w, "app"), names(&w, "backups/app", ".by").len()), (1, 1), "a checked one takes the place of both");
+}
+
+/// The database of a program with a collation of its own never has an answer. Its old backups go all the same.
+#[test]
+fn a_database_that_can_never_be_checked_still_loses_its_old_backups() {
+    let mut w = world("backup-never-checked");
+    let file = on_the_server(&w, "/srv/app.db");
+    sqlite_file(&file, "CREATE TABLE t(a TEXT COLLATE nocase); INSERT INTO t VALUES('x'); CREATE INDEX i ON t(a);");
+    rewrite_schema(&w, "/srv/app.db", "COLLATE nocase", "COLLATE icu_root");
+    for night in 0..3 {
+        w.clock.set(NOW + night * 86_400);
+        let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "app"]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+    assert_eq!((stored(&w, "app"), names(&w, "backups/app", ".by").len()), (1, 1));
+}
+
 /// Two databases with one file name had one set: the keep rules of the one removed the backups of
 /// the other.
 #[test]
