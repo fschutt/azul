@@ -130,7 +130,9 @@ impl Rounds for World {
         self.rounds.fetch_add(1, Ordering::SeqCst);
         let speak = self.servers.lock().unwrap().clone();
         if speak.is_empty() {
-            return Box::pin(std::future::ready(Round::Nobody(NoServers::NotNamed)));
+            return Box::pin(std::future::ready(Round::Nobody(NoServers(
+                "a key is none".into(),
+            ))));
         }
         let read_at = clocks.moment().steady;
         let (mut answers, mut servers) = (Vec::new(), Vec::new());

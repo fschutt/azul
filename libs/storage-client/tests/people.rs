@@ -852,3 +852,39 @@ fn a_company_can_give_up_the_files_of_a_person() {
     assert_eq!(needs, Needs::OnlySending);
     assert!(!is_managed(&account));
 }
+
+/// Bob's computer is hacked and lets a device in as one of Anna's. An hour later the servers lose the time, so each end of the log
+/// says that minute from then on, and three hours later Anna says stop.
+#[test]
+fn a_stop_is_signed_behind_an_old_end() {
+    let (anna, bob, mut account) = two_owners();
+    let thief = device(30);
+    account.does(bob.first_device(), at(LATER), |inside, ent| {
+        vouched(&thief).let_in_for(&anna.member(), inside, ent)
+    });
+    let entry = account.last(at(LATER));
+    let (stands_still, now) = (at(LATER + 3600), at(LATER + 4 * 3600));
+    let log = account.log(stands_still);
+    let inside = Inside::of(&log, anna.first_device(), now).unwrap();
+    let order = stop(&entry, &inside, &mut drawn(31)).unwrap();
+    assert_eq!(order.needs(&inside), Ok(Needs::OnlySending));
+
+    // The servers write the minute beside it at which their time stands still.
+    account.takes(&order.change(&inside).unwrap(), stands_still);
+    let stands = thief.standing(&account.team(stands_still), &anna.account(), stands_still);
+    assert_eq!(stands, Ok(Standing::Out));
+}
+
+/// An invitation gives something, and the person who would sign it can be out since the end of the log.
+#[test]
+fn an_invitation_is_not() {
+    let (anna, account) = Account::of_anna(AccountKind::Family);
+    let new = NewInvitation::draw(InvitedAs::Member, BTreeSet::new(), &mut drawn(5)).unwrap();
+    let log = account.log(at(0));
+    let invites = |now| {
+        let inside = Inside::of(&log, anna.first_device(), now).unwrap();
+        new.change(&inside, &mut drawn(6)).err()
+    };
+    assert_eq!(invites(at(600)), None);
+    assert_eq!(invites(at(601)), Some(NoEntry::LogOld));
+}

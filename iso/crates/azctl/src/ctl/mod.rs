@@ -2981,6 +2981,13 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// Set whom the servers ask for the time: `program` is the list that comes with the release, `these` takes a file with your own.
+    TimeServers {
+        #[command(flatten)]
+        args: map::TimeServersArgs,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
     /// The key that the first server made for the metadata group. It certifies the keys that sign in every device.
     GroupKey {
         #[command(subcommand)]
@@ -8663,6 +8670,16 @@ async fn run(
                     out::emit(
                         &serde_json::json!({ "sign_up": d.map.sign_up, "draft_epoch": d.map.epoch }),
                         |_| format!("draft sign-up: {}\n", map::sign_up_words(&d.map.sign_up)),
+                    )?;
+                }
+                MapCmd::TimeServers { args, cluster } => {
+                    let servers = args.read()?;
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_time_servers(&mut d.map, servers)?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "time_servers": d.map.time_servers, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft time servers: {}\n", map::time_servers_words(&d.map.time_servers)),
                     )?;
                 }
                 MapCmd::GroupKey {

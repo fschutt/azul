@@ -108,6 +108,11 @@ impl<'a> TeamJustRead<'a> {
         &self.team
     }
 
+    /// The time up to which the log is known. By it somebody's time in a group is over or not.
+    pub(crate) const fn known(&self) -> Stamp {
+        self.known
+    }
+
     pub(super) fn keys(&self) -> Result<KeysNow<'_>, NoNewKey> {
         let keys = self.team.keys_now(self.known);
         keys.map_err(|_| NoNewKey::ListsShort)

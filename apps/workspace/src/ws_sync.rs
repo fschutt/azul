@@ -188,10 +188,10 @@ fn keep_settings(path: &Path, settings: &[Setting]) {
     }
 }
 
-/// A storage is linked: the first setup got an answer to the storage question.
+/// A storage is linked: it is known where the copies of the mails go, or the first setup got an answer to the storage question.
 pub(crate) fn linked(ws: &Ws) -> bool {
     let storage = &ws.workspace.onboarding.storage;
-    !storage.skipped && !storage.drive.trim().is_empty()
+    ws.workspace.drive.is_complete() || (!storage.skipped && !storage.drive.trim().is_empty())
 }
 
 /// The addresses of the people whose mailbox is made. A mailbox whose last change failed (a new password that was not
@@ -602,7 +602,10 @@ pub(crate) fn code_words(code: &str) -> Words {
         "storage-unsupported" => "azworkspace-sync-code-unsupported",
         "trust-unreadable" => "azworkspace-sync-code-trust",
         "stopped" => "azworkspace-sync-code-stopped",
-        _ => return Words::new("azworkspace-sync-code-other").arg("code", name),
+        _ => match crate::ws_mail_copy::code_key(name) {
+            Some(key) => key,
+            None => return Words::new("azworkspace-sync-code-other").arg("code", name),
+        },
     };
     Words::new(key)
 }
@@ -611,7 +614,7 @@ pub(crate) fn code_words(code: &str) -> Words {
 fn step_words(step: Step) -> &'static str {
     match step {
         Step::Seen => "azworkspace-sync-step-seen",
-        Step::Sealing | Step::Sealed => "azworkspace-sync-step-sealed",
+        Step::Sealing | Step::Sealed | Step::Stored => "azworkspace-sync-step-sealed",
         Step::Verified => "azworkspace-sync-step-verified",
         Step::Deleted => "azworkspace-sync-step-deleted",
         Step::Kept => "azworkspace-sync-step-kept",
@@ -638,6 +641,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Seen => "seen",
         Step::Sealing => "sealing",
         Step::Sealed => "sealed",
+        Step::Stored => "stored",
         Step::Verified => "verified",
         Step::Deleted => "deleted",
         Step::Kept => "kept",

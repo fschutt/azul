@@ -55,7 +55,7 @@ use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{
     apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
-use azlin_registry::testkit::{connection, first_entry, Fixture};
+use azlin_registry::testkit::{connection, first_entry, Fixture, FIRST_KEY};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
     PageLimit, RegistryRead as _, StoreError, Sure, TeamKeyOf, TeamRowKey,
@@ -422,6 +422,7 @@ impl Asks {
         Ok(Known {
             who: self.who(),
             nonce: NONCE,
+            signed_with: FIRST_KEY,
             rules: rules_of(server, &self.account)?,
             place,
             reach: Reach::AllOfThePerson,
@@ -1085,6 +1086,7 @@ impl Group {
                     device: None,
                 },
                 nonce: NONCE,
+                signed_with: FIRST_KEY,
                 rules: rules_of(server, &self.account)?,
                 place: self.end_of_the_log(server)?,
                 reach: reach.clone(),

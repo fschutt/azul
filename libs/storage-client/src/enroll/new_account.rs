@@ -211,7 +211,27 @@ impl NewAccount {
         form: WayForm,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NoEntry> {
-        let policy = Policy::strongest().at(self.at.as_secs());
+        self.first_change_at(self.at, form, ent)
+    }
+
+    /// The same with another time in the entries. The account, its keys and its paper stay the same.
+    ///
+    /// Example: the clock of Anna's computer was a year ahead when she pressed "New account", and the servers refuse an entry
+    /// from next year. She sets the clock right and presses it again. The paper that she has printed must open the account then.
+    ///
+    /// When the servers have taken an earlier entry of this account and the answer got lost, they refuse this one, and whoever
+    /// sends it signs in with the first device: that says whether the account is open. Nobody else can have opened it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`NewAccount::first_change`].
+    pub fn first_change_at(
+        &self,
+        at: Stamp,
+        form: WayForm,
+        ent: &mut dyn Entropy,
+    ) -> Result<TeamChange, NoEntry> {
+        let policy = Policy::strongest().at(at.as_secs());
         let owner = WayOwner {
             account: self.account,
             member: self.member,
@@ -226,7 +246,7 @@ impl NewAccount {
         let entries = sign_all(
             Spot::first(self.account),
             (Signer::Device(self.first.id()), &self.first.signing_key()?),
-            self.at,
+            at,
             vec![
                 Order::sealed(self.genesis.clone(), self.sealed.clone()),
                 recovery.into(),
@@ -256,7 +276,7 @@ impl NewAccount {
             &self.names,
             &self.person_public,
             &self.first,
-            self.at,
+            at,
             ent,
         )?);
         change_with(entries, keys, Setting::Unset)

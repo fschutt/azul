@@ -8,7 +8,7 @@
 
 use azlin_client::{NotDone, Spaces};
 use azlin_seams::SpaceId;
-use azlin_spaces::SpaceKind;
+use azlin_spaces::{Grantee, SpaceKind};
 use azul_storage::runtime::block_on;
 
 use super::{
@@ -38,6 +38,24 @@ impl ThisDevice {
             }
         })?;
         Ok(record.spaces)
+    }
+
+    /// Strikes a space from what this computer knows, once a signed entry shows that the person is out of it. The word of a server is not enough:
+    /// one that was broken into could hide a space in this way.
+    ///
+    /// The check needs the list that was read before. After a new start of the program there is none, because no server shows it any more. Then
+    /// the space stays written down, and its files stay closed.
+    pub(super) fn leaves_space(&self, space: SpaceId) -> Result<(), Fault> {
+        let Some(seen) = self.space_as_read(space) else {
+            return Ok(());
+        };
+        let me = Grantee::Member(self.member(&seen.team.at(self.now()?))?);
+        let shown = block_on(self.client().was_taken_out_of(me, &seen.team, &seen.list))?;
+        if shown.is_ok() {
+            self.folder()
+                .change(|record| record.spaces.retain(|known| *known != space))?;
+        }
+        Ok(())
     }
 
     /// The spaces of this account that have files and are not among `known`, the first one of the account first.

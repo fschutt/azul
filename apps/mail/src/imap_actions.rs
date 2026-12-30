@@ -330,6 +330,7 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<Told> {
         // of an Azlin account's drive
         restore_unknown: _,
         drops_waiting: _,
+        waiting: _,
         hold_refused: _,
         server: _,
         apps_read: _,

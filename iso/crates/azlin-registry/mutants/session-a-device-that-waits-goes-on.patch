@@ -1,0 +1,20 @@
+# row: session-a-device-that-waits-goes-on
+# why: a device gets its credential on the day it is added, and nobody has the time to see that a stranger added it
+# killers: azlin-registry:s9b_09_a_device_in_its_hold_asks_again_after_it,
+#   azlin-registry:s9b_02_a_refusal_changes_nothing_and_uses_nothing_up
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -481,11 +481,8 @@
+ /// told when the hold ends.
+ fn check_device(device: &DeviceRow) -> Result<(), RefreshRefusal> {
+     match device.state {
+-        DeviceState::Active => Ok(()),
++        DeviceState::Active | DeviceState::Pending => Ok(()),
+         DeviceState::Revoked => Err(RefreshRefusal::Unauthorized),
+-        DeviceState::Pending => Err(RefreshRefusal::DevicePending {
+-            hold_until: device.hold_until,
+-        }),
+     }
+ }
+ 

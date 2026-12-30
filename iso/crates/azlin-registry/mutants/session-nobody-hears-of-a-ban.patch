@@ -1,0 +1,19 @@
+# row: session-nobody-hears-of-a-ban
+# why: when the last days of a banned account are over, its people hear that it is locked, and not that it is banned
+# killers: azlin-registry:s9b_11_a_banned_account_reads_until_its_grace_ends,
+#   azlin-registry:s9b_02_a_refusal_changes_nothing_and_uses_nothing_up,
+#   azlin-registry:a_code_does_not_help_against_a_removal_or_a_lock,
+#   azlin-registry:s9b_15_the_accounts_standing_applies_to_apps
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -537,9 +537,6 @@
+     let Account { row: account, left } = account;
+     // `ban_until` is the end of the grace (DRIFT X-DELTA-W1S9B-3): reads until then, nothing after
+     let grace = match account.ban_until {
+-        Some(until) if ctx.now >= until.start() => {
+-            return Err(RefreshRefusal::AccountBanned { until }.into())
+-        }
+         other => other,
+     };
+     let access = match (access(account, ctx.now), left) {
