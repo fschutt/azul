@@ -117,6 +117,7 @@ impl From<Fault> for NotOpen {
             | Fault::NoCredential(_)
             | Fault::BadCredential(_)
             | Fault::NotOpened(_)
+            | Fault::Passkey(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)

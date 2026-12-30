@@ -198,6 +198,11 @@ fn an_answer_is_good_only_behind_the_entry_that_she_saw() {
 
     let refused = plans.answered(&asked, finger(ANNAS, &asked), at(LATER + 120));
     assert_eq!(refused.unwrap_err(), NoOrder::ListMoved);
+    assert!(!asked.is_in(&plans.list(now)));
+    // The same answer comes for an entry that is in already, so a program looks for that first.
+    let again = plans.answered(&carol, finger(ANNAS, &carol), at(LATER + 120));
+    assert_eq!(again.unwrap_err(), NoOrder::ListMoved);
+    assert!(carol.is_in(&plans.list(now)));
 }
 
 /// An editor counts at once, so nobody is asked. Carol has set up no passkey, so she hears that the order waits.

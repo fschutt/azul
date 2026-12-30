@@ -95,7 +95,7 @@ impl Company {
         self.servers.read_on(self.carols(), now, does)
     }
 
-    fn sends(&mut self, order: &AdminOrder, now: Stamp) {
+    fn carol_sends(&mut self, order: &AdminOrder, now: Stamp) {
         let change = self.on_carols_phone(now, |inside| order.change(inside).unwrap());
         self.servers.take(&change, now);
     }
@@ -130,7 +130,7 @@ fn the_first_passkey_waits_and_confirms_the_second_one() {
         // The new passkey cannot say yes to itself.
         assert_eq!(order.to_ask(inside), Ok(ToAsk::SheHasNone));
     });
-    company.sends(&order, now);
+    company.carol_sends(&order, now);
     company.on_carols_phone(at(LATER + HOUR), |inside| {
         let stands = Passkeys::of(inside).unwrap();
         assert!(stands.count.is_empty());
@@ -151,7 +151,7 @@ fn the_first_passkey_waits_and_confirms_the_second_one() {
         assert_eq!(confirmed.needs(inside), Ok(Needs::OnlySending));
         confirmed
     });
-    company.sends(&order, now);
+    company.carol_sends(&order, now);
     company.on_carols_phone(now, |inside| {
         assert_eq!(counting(inside), ids(&[first, second]));
     });
@@ -164,7 +164,7 @@ fn a_list_that_waits_is_neither_taken_along_nor_ended_in_silence() {
     let mut company = Company::of(AccountKind::Team);
     let now = at(LATER);
     let of_a_program = company.on_carols_phone(now, |inside| sets_up(inside, &Sensor::new(9)));
-    company.sends(&of_a_program, now);
+    company.carol_sends(&of_a_program, now);
 
     let now = at(LATER + HOUR);
     let stops = company.on_carols_phone(now, |inside| {
@@ -175,9 +175,9 @@ fn a_list_that_waits_is_neither_taken_along_nor_ended_in_silence() {
         let waiting = inside.log.waiting().next().unwrap().place;
         stop(&waiting, inside, &mut drawn(82)).unwrap()
     });
-    company.sends(&stops, now);
+    company.carol_sends(&stops, now);
     let hers = company.on_carols_phone(now, |inside| sets_up(inside, &Sensor::new(10)));
-    company.sends(&hers, now);
+    company.carol_sends(&hers, now);
     company.on_carols_phone(at(LATER + 2 * DAY), |inside| {
         assert_eq!(counting(inside), ids(&[Sensor::new(10)]));
     });

@@ -20,8 +20,9 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, FilesThere, Here, IfClosed, Joining, KeysNow,
-        MadeWays, Name, NewKey, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Decided, EntryNames, Fault, FilesThere, Here, IfClosed, Joining,
+        KeysNow, MadeWays, Name, NewKey, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom,
+        Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -618,19 +619,28 @@ fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
         Some(name) => same.called(name),
         None => same,
     };
-    let line = device.let_in(&same)?.to_string();
+    let (counts_from, comes_in) = match device.let_in(&same)? {
+        Decided::Counts => (Value::Null, String::from("the new computer is let in")),
+        Decided::Waits { until } => {
+            let until = azul_storage::time::iso8601(until.as_secs());
+            let text = format!("the order is signed. The new computer comes in from {until} on, if nobody stops it until then");
+            (json!(until), text)
+        }
+        Decided::NotSent(needs) => bail!("{}. Nothing was sent", people::missing(needs)),
+    };
+    let line = device.address().to_string();
     match out {
         Some(out) => {
             out.write(format!("{line}\n").as_bytes()).with_context(|| format!("{}", out.path().display()))?;
             let file = out.path().display().to_string();
             Ok((
-                json!({"ok": true, "line_file": file}),
-                format!("the new computer is let in. Give it the line in {file}\n"),
+                json!({"ok": true, "line_file": file, "counts_from": counts_from}),
+                format!("{comes_in}. Give it the line in {file}\n"),
             ))
         }
         None => Ok((
-            json!({"ok": true, "line": line}),
-            format!("the new computer is let in. Paste this line there:\n{line}\n"),
+            json!({"ok": true, "line": line, "counts_from": counts_from}),
+            format!("{comes_in}. Paste this line there:\n{line}\n"),
         )),
     }
 }
