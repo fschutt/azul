@@ -17,11 +17,10 @@ use azlin_regbase::{
 use azlin_registry::account::{apply_delete, DeleteFacts};
 use azlin_registry::apply::Applied;
 use azlin_registry::canon::to_vec;
-use azlin_registry::devices::{apply_device, DeviceCmd, DeviceRemoveFacts};
 use azlin_registry::entries::{EntryKey, LogOf};
 use azlin_registry::rows::{AppFacts, AppScopes, RevokeReason};
 use azlin_registry::testkit::{
-    connection, first_entry, key_proof, keys_with, signing_key, Fixture,
+    connection, devices_out, first_entry, key_proof, keys_with, member_out, signing_key, Fixture,
 };
 use azlin_registry::{
     AccountState, Change, DeviceRow, DeviceState, MemberRow, MemberState, RegistryStore,
@@ -127,20 +126,10 @@ fn done<R>(
     rows.commit(&applied.changes).unwrap();
 }
 
-fn device_order(leader: &Leader, order: &DeviceCmd) {
-    done(leader, |rows, ctx| apply_device(rows, ctx, order));
-}
-
 fn the_laptop_is_out(leader: &Leader, carol: &Carol) {
-    let facts = DeviceRemoveFacts {
-        account: carol.account,
-        device: carol.laptop,
-        signer: carol.phone,
-        quorum_met: false,
-        entry_seq: ChainSeq::new(9),
-        entry_hash: [0; 32],
-    };
-    device_order(leader, &DeviceCmd::Remove(facts));
+    done(leader, |rows, ctx| {
+        devices_out(rows, ctx, &[carol.laptop], RevokeReason::DeviceRemoved)
+    });
 }
 
 fn granted_answer(said: Refreshed) -> RefreshAnswerWire {
@@ -335,14 +324,12 @@ async fn a_removed_device_with_its_key_gets_no_new_credential() {
     // Carol locks everything but her phone
     let carol = Carol::on(&leader, 2);
     let old = gets(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
-    device_order(
-        &leader,
-        &DeviceCmd::Lockdown {
-            account: carol.account,
-            member: carol.member,
-            caller: carol.phone,
-        },
-    );
+    done(&leader, |rows, ctx| {
+        let all = rows.devices_of_member(&carol.account, &carol.member)?;
+        let others = all.iter().map(|row| row.device);
+        let others: Vec<DeviceId> = others.filter(|id| *id != carol.phone).collect();
+        devices_out(rows, ctx, &others, RevokeReason::DeviceRemoved)
+    });
     assert_eq!(
         no_credential(&leader, &carol.asks(&old)).await,
         RefusalWord::Unauthorized
@@ -352,14 +339,9 @@ async fn a_removed_device_with_its_key_gets_no_new_credential() {
     // Carol herself is taken out
     let carol = Carol::on(&leader, 3);
     let old = gets(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
-    device_order(
-        &leader,
-        &DeviceCmd::RevokeMember {
-            account: carol.account,
-            member: carol.member,
-            reason: RevokeReason::MemberRemoved,
-        },
-    );
+    done(&leader, |rows, ctx| {
+        member_out(rows, ctx, &carol.account, &carol.member)
+    });
     assert_eq!(
         no_credential(&leader, &carol.asks(&old)).await,
         RefusalWord::Unauthorized

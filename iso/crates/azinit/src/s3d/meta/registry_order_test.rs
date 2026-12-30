@@ -121,11 +121,11 @@ impl Bed {
         })
     }
 
-    /// The second device removes the first one, in an entry of its own.
+    /// The first device is taken out, in an entry of its own.
     fn remove(&mut self) {
-        let (account, device, by) = (self.base.account, self.base.device, self.second);
+        let device = self.base.device;
         self.entry(|tx, entry| {
-            take_out(tx, &entry.ctx, account, device, by);
+            take_out(tx, &entry.ctx, device);
             Ok(())
         })
         .unwrap();

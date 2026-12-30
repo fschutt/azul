@@ -14,7 +14,6 @@ use azlin_seams::{ChainSeq, RestoreEpoch};
 
 use crate::apply::Refusal;
 use crate::columns::{ColumnKind, TimeKind, REGISTRY_COLUMNS};
-use crate::devices::{apply_device, DeviceCmd, DeviceOutcome, DeviceRemoveFacts};
 use crate::digest::registry_digest;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{
@@ -25,7 +24,9 @@ use crate::session::{
     apply_refresh, Grant, GrantFacts, Match, Reaches, RefreshOutcome, RefreshRefusal, SsoFacts,
 };
 use crate::store::{Change, Overlay, RegistryRead, RegistryStore};
-use crate::testkit::{first_entry, CountingRead, FaultyRead, Fixture, SeededRng};
+use crate::testkit::{
+    devices_out, first_entry, member_out, CountingRead, FaultyRead, Fixture, SeededRng,
+};
 
 use super::support::{
     ask, at, changes_nothing, commit, day, day_of, device_cmd, device_proof, device_row,
@@ -370,33 +371,21 @@ fn s9b_02_a_stranger_hears_the_same_for_everything() {
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
-/// How somebody loses the right to a new credential, as the orders of the registry do it.
+/// How somebody loses the right to a new credential, as the team log writes it.
 fn ends_of_a_device(fx: &Fixture, phone: DeviceId) -> Vec<(&'static str, Vec<Change>)> {
     let (account, member, laptop) = (fx.account, fx.owner, fx.device);
     let ctx = fx.ctx(8, NOW);
-    let done = |cmd: DeviceCmd| {
-        let applied = apply_device(&fx.reg, &ctx, &cmd).unwrap();
-        assert!(matches!(applied.reply, DeviceOutcome::Done(_)), "{cmd:?}");
-        applied.changes
+    let goes = |devices: &[DeviceId]| {
+        let out = devices_out(&fx.reg, &ctx, devices, RevokeReason::DeviceRemoved);
+        out.unwrap().changes
     };
-    let out = done(DeviceCmd::Remove(DeviceRemoveFacts {
-        account,
-        device: laptop,
-        signer: phone,
-        quorum_met: false,
-        entry_seq: ChainSeq::new(9),
-        entry_hash: [0; 32],
-    }));
-    let person_out = done(DeviceCmd::RevokeMember {
-        account,
-        member,
-        reason: RevokeReason::MemberRemoved,
-    });
-    let lockdown = done(DeviceCmd::Lockdown {
-        account,
-        member,
-        caller: phone,
-    });
+    let out = goes(&[laptop]);
+    let person_out = member_out(&fx.reg, &ctx, &account, &member);
+    let person_out = person_out.unwrap().changes;
+    let all = fx.reg.devices_of_member(&account, &member).unwrap();
+    let others: Vec<DeviceId> = all.iter().map(|row| row.device).collect();
+    let others: Vec<DeviceId> = others.into_iter().filter(|id| *id != phone).collect();
+    let lockdown = goes(&others);
     let mut ends = vec![
         ("the device is taken out", out),
         ("the person is taken out with all her devices", person_out),

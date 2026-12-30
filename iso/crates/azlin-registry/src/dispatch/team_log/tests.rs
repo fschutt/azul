@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, Again, DeviceId, SpaceId, Way};
+use azlin_regbase::{AccountId, AccountRole, Again, DeviceId, MemberId, SpaceId, Way};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
 use azlin_teamlog::{note_hash, Op, Role};
 use azlin_wire::ids::Voucher;
@@ -24,7 +24,7 @@ use crate::dispatch::Command;
 use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
-use crate::store::{Change, RegistryRead};
+use crate::store::{Change, PageLimit, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
 use crate::testkit::{filler_keys, FaultyRead};
 
@@ -638,6 +638,53 @@ fn a_damaged_log_does_not_stop_the_run() {
     bed.fx.reg.seed(&[Change::PutLogMark(right)]);
     assert_eq!(settles(&mut bed, 21 + A_DAY), 1);
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
+}
+
+/// The tables of two accounts contradict their lists, and a new device waits in each of them. They are the first ones that are due, and one
+/// run looks at two lists. Alice has lost her laptop and lets her phone in with her paper: it counts on its day all the same. The two others
+/// go on waiting, because only their lists could say that nobody has said no.
+#[test]
+fn a_damaged_log_holds_up_only_its_own_devices() {
+    let mut bed = Bed::open();
+    let mut held_up = Vec::new();
+    for number in [0xd1, 0xd2] {
+        let account = AccountId::from_bytes([number; 16]);
+        let person = MemberId::from_bytes([number; 16]);
+        let row = bed.fx.account_row(account, AccountKind::Personal);
+        let owner = bed
+            .fx
+            .member_row(account, person, AccountRole::Owner, MemberState::Active);
+        bed.fx.reg.seed(&[
+            Change::PutAccount(row),
+            Change::PutMember(owner),
+            Change::PutLogMark(LogMark {
+                account,
+                log: LogOf::Team,
+                run: Hash48::from_bytes([number; 48]),
+                settled: at(0),
+                due: Some(at(1)),
+            }),
+        ]);
+        held_up.push(bed.fx.pending_device(account, person, at(1)));
+    }
+    let phone = bed.phone_comes_with_the_paper(10);
+    bed.must(AddsAs::Recovering, phone, 10);
+    let its_day = 10 + 2 * A_DAY;
+    assert_eq!(mark(&bed).due, Some(at(its_day)));
+    let waits = Some(DeviceState::Pending);
+    assert_eq!(device_state(&bed, ALICES_PHONE), waits);
+
+    let two = PageLimit::new(2).expect("a page of two");
+    let first = bed.tick(its_day, two).teams.expect("the run goes on");
+    assert_eq!((first.settled, first.contradictions.len()), (0, 2));
+    assert_eq!(device_state(&bed, ALICES_PHONE), waits);
+    let second = bed.tick(its_day + 60, two).teams.expect("the run goes on");
+    assert_eq!((second.settled, second.contradictions.len()), (1, 0));
+    assert_eq!(device_state(&bed, ALICES_PHONE), Some(DeviceState::Active));
+    for device in held_up {
+        let row = bed.fx.reg.device(&device).expect("the store answers");
+        assert_eq!(row.map(|row| row.state), waits);
+    }
 }
 
 // ---- the wrapped keys ----
