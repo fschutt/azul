@@ -127,6 +127,7 @@ pub mod dns_records;
 pub mod dns_writer;
 pub mod domain_connect;
 pub mod domain_facts;
+mod download;
 pub mod drift;
 pub mod drive_setup;
 pub mod group_policy;
@@ -293,8 +294,6 @@ mod record_tests;
 #[cfg(test)]
 mod server_files_tests;
 #[cfg(test)]
-mod deliver_local_tests;
-#[cfg(test)]
 mod ssh_keys_memory_tests;
 #[cfg(all(test, feature = "russh"))]
 mod ssh_russh_tests;
@@ -310,8 +309,6 @@ mod stalwart_apply_tests;
 mod stalwart_check_tests;
 #[cfg(test)]
 mod signer_client_tests;
-#[cfg(test)]
-mod stalwart_flow_tests;
 #[cfg(test)]
 mod stalwart_flow_storage_tests;
 #[cfg(test)]

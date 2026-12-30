@@ -42,6 +42,8 @@ struct Server {
     opens: Cell<bool>,
     /// What `azdrive` answers to everything else.
     says: RefCell<Said>,
+    /// Whether there is the group of `azdrive`.
+    group: Cell<bool>,
     /// The mail that it got.
     mail: RefCell<Vec<u8>>,
     /// Commands that end with an error, by their beginning.
@@ -92,7 +94,7 @@ impl Server {
                 self.start(names);
             }
             ["start", name] => self.start(&[*name]),
-            ["try-restart", _] => {}
+            ["try-restart", ..] => {}
             ["stop", name] => self.stop(name),
             ["disable", "--now", "--quiet", name] => {
                 self.enabled.borrow_mut().remove(*name);
@@ -108,11 +110,37 @@ impl Server {
         Answered::Well(String::new())
     }
 
-    fn azdrive(&self, properties: &[&str], words: &[&str], input: Input) -> Said {
-        if words == ["version"] {
-            assert!(properties.contains(&"--property=DynamicUser=yes"), "never as root: {properties:?}");
-            return Said::Code { code: 0, printed: "azdrive 0.5.0\ndrive link 1\n".to_string() };
+    /// A program of a test is a text: what it says when it is asked for its version.
+    fn version(&self, properties: &[&str], program: &str) -> Said {
+        assert!(properties.contains(&"--property=DynamicUser=yes"), "never as root: {properties:?}");
+        let program = if program == PROGRAM { self.place.at(Path::new(PROGRAM)) } else { PathBuf::from(program) };
+        assert_eq!(fs::metadata(&program).unwrap().permissions().mode() & 0o111, 0o111, "{program:?} cannot be started");
+        match fs::read_to_string(&program).unwrap() {
+            text if text.starts_with("azdrive") => Said::Code { code: 0, printed: format!("{text}\nSUITES=5\n") },
+            _ => Said::Code { code: 203, printed: String::new() },
         }
+    }
+
+    /// What `systemd-run` starts for root.
+    fn as_root(&self, words: &[&str]) -> Said {
+        let passwd = self.place.at(Path::new("/etc/passwd"));
+        let (user, group) = own_numbers(&self.place);
+        match words {
+            ["groupadd", "--system", "azlin"] => self.group.set(true),
+            ["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/var/lib/azlin", "--shell", "/usr/sbin/nologin", "--groups", "azlin", name] => {
+                fs::write(&passwd, format!("{}{name}:x:{user}:{group}::/:/usr/sbin/nologin\n", fs::read_to_string(&passwd).unwrap())).unwrap();
+            }
+            ["install", "-d", "-m", mode, "-o", _, "-g", _, path] => {
+                let path = self.place.at(Path::new(path));
+                fs::create_dir_all(&path).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(u32::from_str_radix(mode, 8).unwrap())).unwrap();
+            }
+            other => panic!("{other:?}"),
+        }
+        Said::Code { code: 0, printed: String::new() }
+    }
+
+    fn azdrive(&self, properties: &[&str], words: &[&str], input: Input) -> Said {
         let side = if words[0] == "sync" { &SENDS } else { &READS };
         assert!(properties.contains(&format!("--property=User={}", side.account).as_str()), "{properties:?}");
         match (words, input) {
@@ -153,9 +181,18 @@ impl System for Rc<Server> {
             }
             ("systemd-run", words) => {
                 let at = words.iter().position(|word| *word == "--").unwrap();
-                assert_eq!(words[at + 1], PROGRAM);
-                self.azdrive(&words[..at], &words[at + 2..], input)
+                let (properties, command) = (&words[..at], &words[at + 1..]);
+                if self.fails.borrow().iter().any(|begin| command[0].starts_with(begin)) {
+                    return Answered::Badly.into();
+                }
+                match command {
+                    [program, "version"] => self.version(properties, program),
+                    [PROGRAM, words @ ..] => self.azdrive(properties, words, input),
+                    command => self.as_root(command),
+                }
             }
+            ("getent", ["group", "azlin"]) if self.group.get() => Said::Code { code: 0, printed: format!("azlin:x:{}:\n", own_numbers(&self.place).1) },
+            ("getent", ["group", "azlin"]) => Answered::Badly.into(),
             other => panic!("{other:?}"),
         }
     }
@@ -163,13 +200,18 @@ impl System for Rc<Server> {
     fn wait(&self, _time: Duration) {}
 }
 
+/// The files of a test belong to the one who runs it, so all accounts have these numbers here.
+fn own_numbers(place: &Place) -> (u32, u32) {
+    (kernel::user(), fs::metadata(place.at(Path::new("/etc"))).unwrap().gid())
+}
+
+/// A server with `azdrive` and its accounts.
 fn bed(name: &str) -> (Bed, Rc<Server>) {
     let bed = Bed::new(name);
-    // the files of a test belong to the one who runs it, so both accounts have that number here
-    let own = fs::metadata(bed.owned.bed.at("/etc")).unwrap();
-    let accounts = [READS.account, SENDS.account].map(|account| format!("{account}:x:{}:{}::/:/usr/sbin/nologin\n", kernel::user(), own.gid()));
+    let (user, group) = own_numbers(bed.owned.bed.home.place());
+    let accounts = [READS.account, SENDS.account].map(|account| format!("{account}:x:{user}:{group}::/:/usr/sbin/nologin\n"));
     bed.owned.bed.put("/etc/passwd", &accounts.concat());
-    bed.owned.bed.put(PROGRAM, "azdrive");
+    install(&bed, "azdrive 0.5.0");
     let server = Rc::new(Server {
         place: bed.owned.bed.home.place().clone(),
         running: RefCell::default(),
@@ -179,12 +221,18 @@ fn bed(name: &str) -> (Bed, Rc<Server>) {
         ends_with: RefCell::new(None),
         opens: Cell::new(true),
         says: RefCell::new(Said::Code { code: 0, printed: String::new() }),
+        group: Cell::new(true),
         mail: RefCell::default(),
         fails: RefCell::default(),
         calls: RefCell::default(),
     });
     bed.owned.work.borrow_mut().system = Box::new(server.clone());
     (bed, server)
+}
+
+/// Puts a program there without an order.
+fn install(bed: &Bed, text: &str) {
+    bed.owned.bed.home.place().put(Path::new(PROGRAM), &Content { bytes: Zeroizing::new(text.as_bytes().to_vec()), mode: 0o755 }).unwrap();
 }
 
 fn own(bed: &Bed, order: Order) -> Ended<crate::Done, RootNo> {
@@ -248,6 +296,114 @@ fn without_the_program_nothing_is_written() {
     bed.owned.bed.put("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n");
     assert_eq!(own(&bed, Order::SetRules { rules: Rules::default() }), no(No::NoProgram));
     assert!(!server.has(RULES));
+}
+
+/// The order with the program behind it, as the app sends it.
+fn brings(bed: &Bed, version: &str, program: &str) -> Ended<crate::Done, RootNo> {
+    let program = program.as_bytes();
+    let order = Order::Bring { version: Version::try_from(version).unwrap(), sha384: Digest::of(program), bytes: program.len() as u64 };
+    let bytes = [&bed.owned.bytes(&Act::Own(RootOrder::Drive(order)))[..], program].concat();
+    azlin_orders::testing::read(&bed.owned.take(&bytes))
+}
+
+/// A server on which `azdrive` never was.
+fn empty_bed(name: &str) -> (Bed, Rc<Server>) {
+    let (bed, server) = bed(name);
+    fs::remove_file(bed.owned.bed.at(PROGRAM)).unwrap();
+    bed.owned.bed.put("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n");
+    server.group.set(false);
+    (bed, server)
+}
+
+#[test]
+fn the_program_comes_with_its_accounts_folders_and_services() {
+    let (bed, server) = empty_bed("drive-bring");
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), done(Done::Brought(Brought::New)));
+    assert_eq!(bed.owned.bed.text(PROGRAM), "azdrive 0.5.0");
+    let mode = |path: &str| fs::metadata(bed.owned.bed.at(path)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(PROGRAM), 0o755);
+    for (path, text) in UNITS {
+        assert_eq!((bed.owned.bed.text(path).as_str(), mode(path)), (text, 0o644));
+    }
+    for (path, wanted) in [("/etc/azlin", 0o755), ("/etc/azlin/mailboxes", 0o711), ("/var/lib/azlin", 0o755), ("/var/lib/azlin/state", 0o700), ("/var/lib/azlin/sync", 0o700)] {
+        assert_eq!(mode(path), wanted, "{path}");
+    }
+    assert_eq!(mode(SPOOL) & 0o777, 0o770);
+    let calls = server.calls.borrow().join("\n");
+    for call in [
+        "-- install -d -m 0700 -o azlin-deliver -g azlin-deliver /var/lib/azlin/state",
+        "-- install -d -m 2770 -o azlin-deliver -g azlin /var/lib/azlin/spool",
+        "-- install -d -m 0700 -o azlin-sync -g azlin-sync /var/lib/azlin/sync",
+    ] {
+        assert_eq!(calls.matches(call).count(), 1, "{call}");
+    }
+    // one that runs gets the new program, and none is started
+    assert_eq!((called(&server, "systemctl try-restart azlin-deliver.service azlin-sync.service"), called(&server, "systemctl start"), called(&server, "systemctl enable")), (1, 0, 0));
+    assert!(server.running.borrow().is_empty() && server.enabled.borrow().is_empty());
+}
+
+#[test]
+fn the_same_program_once_more_changes_nothing() {
+    let (bed, server) = empty_bed("drive-bring-again");
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), done(Done::Brought(Brought::New)));
+    let about = |path: &str| fs::metadata(bed.owned.bed.at(path)).unwrap().ino();
+    let (program, unit, before) = (about(PROGRAM), about(UNITS[0].0), called(&server, "systemd-run"));
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), done(Done::Brought(Brought::AsItWas)));
+    assert_eq!((about(PROGRAM), about(UNITS[0].0)), (program, unit));
+    assert_eq!(called(&server, "systemd-run"), before);
+    // somebody changed one file
+    bed.owned.bed.put(UNITS[1].0, "[Service]\nUser=root\n");
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), done(Done::Brought(Brought::New)));
+    assert_eq!(bed.owned.bed.text(UNITS[1].0), UNITS[1].1);
+}
+
+#[test]
+fn a_program_that_is_not_what_the_order_says_never_stands_there() {
+    let (bed, server) = bed("drive-bring-other");
+    install(&bed, "azdrive 0.4.0");
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.4.9"), no(No::OtherVersion));
+    assert_eq!(brings(&bed, "0.5.0", "azdrive says $(reboot)"), no(No::OtherVersion));
+    assert_eq!(brings(&bed, "0.5.0", "for another processor"), no(No::DoesNotStart));
+    assert_eq!(bed.owned.bed.text(PROGRAM), "azdrive 0.4.0");
+    assert!(!server.has("/usr/local/bin/.azdrive.azlin-new") && !server.has(UNITS[0].0));
+    // without its file the order is none
+    let order = Order::Bring { version: Version::try_from("0.5.0").unwrap(), sha384: Digest::of(APP), bytes: APP.len() as u64 };
+    assert!(matches!(own(&bed, order), Ended::Refused(_)));
+    assert_eq!(called(&server, "systemctl"), 0);
+}
+
+/// The app of one person can be older than the one that another person set the server up with.
+#[test]
+fn a_newer_program_stays() {
+    let (bed, server) = bed("drive-bring-newer");
+    for (there, comes, answer) in [
+        ("azdrive 0.10.0", "azdrive 0.5.0", no(No::Newer(Version::try_from("0.10.0").unwrap()))),
+        ("azdrive 0.4.0", "azdrive 0.5.0", done(Done::Brought(Brought::New))),
+        // the same version, built anew
+        ("azdrive 0.5.0 ", "azdrive 0.5.0", done(Done::Brought(Brought::New))),
+        ("a file that does not start", "azdrive 0.5.0", done(Done::Brought(Brought::New))),
+    ] {
+        install(&bed, there);
+        let before = called(&server, "systemctl try-restart");
+        assert_eq!(brings(&bed, "0.5.0", comes), answer, "{there}");
+        let stays = answer != done(Done::Brought(Brought::New));
+        assert_eq!((bed.owned.bed.text(PROGRAM).as_str(), called(&server, "systemctl try-restart") - before), if stays { (there, 0) } else { (comes, 1) });
+    }
+}
+
+#[test]
+fn what_is_missing_after_a_failure_comes_with_the_next_order() {
+    let (bed, server) = empty_bed("drive-bring-half");
+    for (fails, why) in [("groupadd", No::NoAccount), ("useradd", No::NoAccount), ("install", No::NoAccount), ("systemctl try-restart", No::NotStarted)] {
+        server.fails.borrow_mut().insert(fails);
+        assert!(matches!(brings(&bed, "0.5.0", "azdrive 0.5.0"), Ended::No(_) | Ended::Stopped { .. }), "{fails}");
+        assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), if fails == "install" { stopped(why, Left::Changed) } else { no(why) }, "{fails}");
+        server.fails.borrow_mut().clear();
+    }
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), done(Done::Brought(Brought::AsItWas)));
+    // somebody else can write in the folder of the services
+    fs::set_permissions(bed.owned.bed.at("/etc/azlin"), fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(brings(&bed, "0.5.0", "azdrive 0.5.0"), no(No::NotWritten));
 }
 
 #[test]

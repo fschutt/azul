@@ -1,3 +1,5 @@
+use azlin_orders::testing::HOSTILE;
+
 use super::*;
 
 #[test]
@@ -30,4 +32,15 @@ fn a_host_is_an_address_or_a_name() {
     assert!(matches!(Host::try_from("smtp.example.org"), Ok(Host::Name(_))));
     // no address, and no name either
     assert!(Host::try_from("300.0.0.1").is_err());
+}
+
+#[test]
+fn a_version_has_one_text() {
+    let version = Version { major: 1, minor: 4, patch: 0 };
+    assert_eq!(Version::try_from("1.4.0"), Ok(version));
+    assert_eq!(serde_json::to_string(&version).unwrap(), r#""1.4.0""#);
+    assert!(version < Version { major: 1, minor: 10, patch: 0 }, "numbers and not letters are compared");
+    for bad in ["1.4", "1.4.0.0", "v1.4.0", "01.4.0", "+1.4.0", "1..0", "1.4.99999", " 1.4.0", "1.4.0\n", "../1.4.0", "1.4.0/.."].iter().chain(HOSTILE) {
+        assert_eq!(Version::try_from(*bad), Err(NoVersion), "{bad:?}");
+    }
 }

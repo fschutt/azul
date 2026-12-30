@@ -26,7 +26,7 @@ pub(in crate::server::mail::program) fn packed(entries: &[Vec<u8>]) -> Vec<u8> {
     gz.finish().unwrap()
 }
 
-fn unpacked(archive: &[u8]) -> Result<Vec<u8>, NoProgram> {
+fn unpacked(archive: &[u8]) -> Result<Vec<u8>, NotIn> {
     let mut program = Vec::new();
     unpack(archive, &mut program).map(|()| program)
 }
@@ -60,11 +60,11 @@ fn another_archive_gives_nothing() {
         ("a length that is no number", vec![no_length]),
         ("more entries than an archive of ours has", (0..80).map(|_| entry_of("x", b'0', b"")).chain([good.clone()]).collect()),
     ] {
-        assert_eq!(unpacked(&packed(&entries)), Err(NoProgram::Archive), "{what}");
+        assert_eq!(unpacked(&packed(&entries)), Err(NotIn::File), "{what}");
     }
     let whole = packed(&[good]);
-    assert_eq!(unpacked(&whole[..whole.len() / 2]), Err(NoProgram::Archive), "cut off");
-    assert_eq!(unpacked(b"no gz at all"), Err(NoProgram::Archive));
+    assert_eq!(unpacked(&whole[..whole.len() / 2]), Err(NotIn::File), "cut off");
+    assert_eq!(unpacked(b"no gz at all"), Err(NotIn::File));
 }
 
 /// A length of 8 GB in the header is refused before a byte of it is read.
@@ -76,7 +76,7 @@ fn a_bomb_is_refused() {
     let sum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
     header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
     let mut program = Vec::new();
-    assert_eq!(unpack(&packed(&[header])[..], &mut program), Err(NoProgram::Archive));
+    assert_eq!(unpack(&packed(&[header])[..], &mut program), Err(NotIn::File));
     assert!(program.is_empty());
 }
 
@@ -91,5 +91,5 @@ fn a_full_disk_has_its_own_answer() {
             Ok(())
         }
     }
-    assert_eq!(unpack(&packed(&[entry_of("stalwart", b'0', b"program")])[..], &mut Full), Err(NoProgram::NoRoom));
+    assert_eq!(unpack(&packed(&[entry_of("stalwart", b'0', b"program")])[..], &mut Full), Err(NotIn::NoRoom));
 }

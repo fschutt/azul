@@ -18,20 +18,21 @@
 
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use azproxy::{home::Home, server_program::root_program};
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
-use azul_storage::keyring::KeyringStore;
+use azul_storage::{keyring::KeyringStore, transport::Transport};
 use azworkspace_core::{
     admin_model::{Id, Lock, Server, TakesOrders, Went},
     mail_setup::MailOrders,
     metrics::gather,
+    server_files::{self, ServerBinary},
     server_orders::{
-        drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
+        drive::{Back, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
         mail::Got,
         program,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
@@ -163,6 +164,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// What the two services do that copy the mail to the drive.
     fn look_drive(&self, at: &Place) -> Came<Looked>;
+
+    /// Puts the program of this entry on the server, which makes the copies. It is fetched with `http`.
+    fn bring_drive(&self, at: &Place, binary: &ServerBinary, http: &dyn Transport) -> Came<Brought>;
 
     /// Tells the server where the drive is.
     fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying>;
@@ -325,6 +329,14 @@ impl Door for RealDoor {
 
     fn look_drive(&self, at: &Place) -> Came<Looked> {
         self.give(at, |server, known| server.look_drive(known, &mut OsRng)).flat()
+    }
+
+    fn bring_drive(&self, at: &Place, binary: &ServerBinary, http: &dyn Transport) -> Came<Brought> {
+        let bring = |server: &OwnedServer<'_>, known: &mut Known| {
+            let program = server_files::program(binary, Path::new("."), http)?;
+            server.bring_drive(known, binary.number()?, &program, &mut OsRng)
+        };
+        self.give(at, bring).flat()
     }
 
     fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {

@@ -435,6 +435,7 @@ azworkspace-mail-admin-unknown = It is not known which program listens on port 8
 azworkspace-mail-admin-nobody = The mail server does not answer on port 8080 of the server. Check whether it runs.
 azworkspace-install-archive = The downloaded file did not hold the mail server.
 azworkspace-mail-program-no-start = The mail server that was sent does not start on { $host }.
+azworkspace-drive-program-no-start = The program azdrive that was sent does not start on { $host }.
 azworkspace-mail-program-other = { $host } already runs version { $version } of the mail server.
 azworkspace-mail-program-not-ours = { $host } has a mail server that AzWorkspace did not set up.
 azworkspace-mail-program-port = Another program uses port { $port } on { $host }. The mail server needs it.
@@ -1784,7 +1785,6 @@ azworkspace-orders-not-yet = { $host } takes no signed orders yet. Open the serv
 azworkspace-orders-no-key = This computer has no key for orders to its servers. Get it back with your recovery code.
 azworkspace-orders-no-program = The program for the server could not be downloaded: { $reason }
 azworkspace-ssh-copy-failed = The file could not be copied to { $host }.
-azworkspace-deliver-stage-failed = The folder for the programs could not be created on { $host }.
 
 # The mail settings in the team drive (for AzMail)
 azworkspace-mail-settings-bad = The mail settings for the team drive cannot be saved: the field { $field } is not valid.

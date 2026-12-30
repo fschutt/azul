@@ -1,7 +1,7 @@
 //! A server whose programs are functions that keep what they were told. Its files are real ones in the folder of the test.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
     path::PathBuf,
@@ -25,6 +25,8 @@ struct Computer {
     /// How `azdrive monitor` ends, by its word.
     says: RefCell<BTreeMap<&'static str, (i32, String)>>,
     running: RefCell<BTreeSet<String>>,
+    /// Whether there is the group of `azdrive`.
+    group: Cell<bool>,
     /// Commands that end with an error, by their beginning. What `systemd-run` starts counts as a command of its own.
     fails: RefCell<BTreeSet<&'static str>>,
     calls: RefCell<Vec<String>>,
@@ -62,7 +64,11 @@ impl Computer {
                 fs::write(&accounts, format!("{}{name}:x:990:990::/:/usr/sbin/nologin\n", fs::read_to_string(&accounts).unwrap())).unwrap();
                 well("")
             }
-            ["groupadd" | "install", ..] => well(""),
+            ["groupadd", "--system", "azlin"] => {
+                self.group.set(true);
+                well("")
+            }
+            ["install", ..] => well(""),
             ["/usr/local/bin/azlin-root", "outside"] => {
                 assert!(properties.contains(&"--property=DynamicUser=yes"));
                 let question = if text_of(input).starts_with(r#"{"knock""#) { "knock" } else { "addresses" };
@@ -98,7 +104,8 @@ impl System for Rc<Computer> {
                 well("")
             }
             (["systemctl", "is-active", "--quiet", name], _) => if self.running.borrow().contains(*name) { well("") } else { Answered::Badly.into() },
-            (["df" | "journalctl" | "getent" | "systemctl", ..], _) => well(""),
+            (["getent", "group", "azlin"], _) => if self.group.get() { well("azlin:x:991:\n") } else { Answered::Badly.into() },
+            (["df" | "journalctl" | "systemctl", ..], _) => well(""),
             (other, None) => panic!("{other:?}"),
         }
     }
@@ -126,6 +133,7 @@ fn bed(name: &str) -> (Bed, Rc<Computer>) {
         place: bed.owned.bed.home.place().clone(),
         says: RefCell::default(),
         running: RefCell::default(),
+        group: Cell::new(false),
         fails: RefCell::default(),
         calls: RefCell::default(),
     });
@@ -260,12 +268,11 @@ fn the_timer_gets_an_account_a_folder_and_its_units() {
     assert_eq!(own(&bed, Order::Timer), done(Done::Timer(Timer::NoTimer)));
     assert_eq!(own(&bed, Order::History { since: 0 }), done(Done::History(History::NoTimer)));
 
-    computer.fails.borrow_mut().insert("getent");
     assert_eq!(own(&bed, Order::SetTimer), done(Done::TimerSet));
     assert_eq!((bed.owned.bed.text(SERVICE_FILE), bed.owned.bed.text(TIMER_FILE)), (units::SERVICE.to_string(), units::TIMER.to_string()));
     for call in [
         "groupadd --system azlin",
-        "useradd --system --user-group --no-create-home --shell /usr/sbin/nologin --groups azlin azlin-monitor",
+        "useradd --system --user-group --no-create-home --home-dir /var/lib/azlin --shell /usr/sbin/nologin --groups azlin azlin-monitor",
         "install -d -m 0750 -o azlin-monitor -g azlin-monitor /var/lib/azlin/monitor",
         "systemctl daemon-reload",
         "systemctl enable --now --quiet azlin-monitor.timer",
@@ -274,7 +281,7 @@ fn the_timer_gets_an_account_a_folder_and_its_units() {
     }
     // once more makes no second account
     assert_eq!(own(&bed, Order::SetTimer), done(Done::TimerSet));
-    assert_eq!(computer.called("useradd"), 1);
+    assert_eq!((computer.called("groupadd"), computer.called("useradd")), (1, 1));
 }
 
 #[test]
@@ -292,7 +299,7 @@ fn a_program_that_cannot_write_the_numbers_changes_nothing_on_the_server() {
 #[test]
 fn a_timer_that_does_not_start_is_not_set() {
     let (bed, computer) = bed("watch-not-started");
-    for (fails, why) in [("useradd", No::NoAccount), ("systemctl enable", No::NotStarted), ("systemctl is-active", No::NotStarted)] {
+    for (fails, why) in [("groupadd", No::NoAccount), ("getent", No::NoAccount), ("useradd", No::NoAccount), ("systemctl enable", No::NotStarted), ("systemctl is-active", No::NotStarted)] {
         computer.fails.borrow_mut().insert(fails);
         assert_eq!(own(&bed, Order::SetTimer), stopped(why), "{fails}");
         computer.fails.borrow_mut().clear();

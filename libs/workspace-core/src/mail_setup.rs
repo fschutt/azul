@@ -14,13 +14,13 @@
 use std::collections::BTreeSet;
 
 use azlin_orders::{send::Processor, Digest};
-use azul_crypto::hash::{hash, HashAlg};
-use azul_storage::transport::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport, TRANSFER_BASE, TRANSFER_MIN_RATE};
+use azul_storage::transport::Transport;
 
 use crate::{
     admin_model::{Install, StepStatus},
     checks::{Check, Fix, Level},
     dns_records::{DkimAlgorithm, DkimKey},
+    download::{fetch, Fetched},
     server_orders::{
         drive::Looked,
         ports,
@@ -28,7 +28,7 @@ use crate::{
         watch::DnsName,
         Around, Firewall, Opened, Port, Protocol, Seen,
     },
-    stalwart_files::{self, ReleaseFile},
+    stalwart_files,
     stalwart_plan::{host_checks, triple_for, CheckReport, CheckState, HostReport, Spec, StepId, StepState, MAIL_PORTS},
     stalwart_ssh::{Event, HostCheck, Reach},
     timing::unix_from_iso,
@@ -111,6 +111,16 @@ pub fn version_of(tag: &str) -> Outcome<Version> {
 
 fn name_of(name: &str) -> Outcome<DnsName> {
     DnsName::try_from(name.to_string()).map_err(|_| Words::new("azworkspace-install-script-unsafe"))
+}
+
+/// For which kind of computer a program for this server has to be built, for example `x86_64-unknown-linux-musl`.
+///
+/// # Errors
+///
+/// The words of the connection.
+pub fn triple_of(orders: &dyn MailOrders) -> Outcome<&'static str> {
+    let Done::Machine(machine) = orders.mail(Order::LookAtMachine, &[])? else { return Err(unreadable()) };
+    triple_for(processor_name(machine.processor))
 }
 
 /// What a server is made of and what listens there, for the check before an install. Nothing is changed.
@@ -309,7 +319,7 @@ impl MailServer<'_> {
         let mut why = "azworkspace-install-download";
         for file in builds {
             for address in &file.addresses {
-                match self.fetch(file, address) {
+                match fetch(self.http, address, &file.sha256, file.size) {
                     Fetched::Whole(bytes) => return Ok(bytes),
                     Fetched::Other => why = "azworkspace-install-checksum",
                     Fetched::Nothing => {}
@@ -319,35 +329,13 @@ impl MailServer<'_> {
         Err(Words::new(why).arg("file", stalwart_files::Program::Server.archive(triple)))
     }
 
-    fn fetch(&self, file: &ReleaseFile, address: &str) -> Fetched {
-        let call = HttpCall {
-            method: Method::Get,
-            url: address.to_string(),
-            headers: vec![("User-Agent".to_string(), "azlin-workspace".to_string())],
-            body: Vec::new(),
-            content_type: String::new(),
-            limits: CallLimits {
-                timeout: RequestTimeout::Throughput { base: TRANSFER_BASE, min_rate: TRANSFER_MIN_RATE },
-                answer: ExpectedBody::Stream { max: file.size },
-            },
-        };
-        match self.http.send(&call) {
-            Ok(reply) if reply.status == 200 => {
-                let found: String = hash(HashAlg::Sha256, &reply.body).bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                if found == file.sha256 { Fetched::Whole(reply.body) } else { Fetched::Other }
-            }
-            Ok(_) | Err(_) => Fetched::Nothing,
-        }
-    }
-
     /// Puts the program of `version` on the server. Nothing starts it.
     ///
     /// # Errors
     ///
     /// The archive could not be fetched, or the words of the order.
     pub fn bring(&self, version: Version) -> Outcome<()> {
-        let Done::Machine(machine) = self.orders.mail(Order::LookAtMachine, &[])? else { return Err(unreadable()) };
-        let archive = self.archive(version, triple_for(processor_name(machine.processor))?)?;
+        let archive = self.archive(version, triple_of(self.orders)?)?;
         let order = Order::Bring { version, sha384: Digest::of(&archive), bytes: archive.len() as u64 };
         let Done::Brought = self.orders.mail(order, &archive)? else { return Err(unreadable()) };
         Ok(())
@@ -536,14 +524,6 @@ impl MailServer<'_> {
         let Done::CertificateAsked = self.orders.mail(Order::GetCertificate { domain: name_of(&self.spec.domain)?, contact }, &[])? else { return Err(unreadable()) };
         Ok(())
     }
-}
-
-/// What came of one address.
-enum Fetched {
-    Whole(Vec<u8>),
-    /// A file with another hash.
-    Other,
-    Nothing,
 }
 
 /// What a look at one step came to.

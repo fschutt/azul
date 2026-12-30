@@ -435,6 +435,7 @@ azworkspace-mail-admin-unknown = Es ist nicht bekannt, welches Programm auf Port
 azworkspace-mail-admin-nobody = Der Mailserver antwortet nicht auf Port 8080 des Servers. Prüfen Sie, ob er läuft.
 azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.
 azworkspace-mail-program-no-start = Der übertragene Mailserver startet auf { $host } nicht.
+azworkspace-drive-program-no-start = Das übertragene Programm azdrive startet auf { $host } nicht.
 azworkspace-mail-program-other = Auf { $host } läuft bereits Version { $version } des Mailservers.
 azworkspace-mail-program-not-ours = Auf { $host } gibt es einen Mailserver, den AzWorkspace nicht eingerichtet hat.
 azworkspace-mail-program-port = Ein anderes Programm nutzt Port { $port } auf { $host }. Der Mailserver braucht ihn.
@@ -1784,7 +1785,6 @@ azworkspace-orders-not-yet = { $host } nimmt noch keine signierten Aufträge an.
 azworkspace-orders-no-key = Auf diesem Computer fehlt der Schlüssel für Aufträge an die Server. Holen Sie ihn mit Ihrem Wiederherstellungscode zurück.
 azworkspace-orders-no-program = Das Programm für den Server konnte nicht geladen werden: { $reason }
 azworkspace-ssh-copy-failed = Die Datei konnte nicht nach { $host } kopiert werden.
-azworkspace-deliver-stage-failed = Der Ordner für die Programme ließ sich auf { $host } nicht anlegen.
 
 # Die Mail-Einstellungen im Team-Laufwerk (für AzMail)
 azworkspace-mail-settings-bad = Die Mail-Einstellungen für das Team-Laufwerk lassen sich nicht speichern: Das Feld { $field } ist nicht gültig.

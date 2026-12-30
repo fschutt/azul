@@ -14,8 +14,8 @@ use azlin_root::mail::{program::No, Order as MailOrder};
 use super::{Known, OwnedServer, Rng};
 use crate::words::{Outcome, Words};
 
-/// How long the archive of the mail server may take on its way. At 200 kbit a second it is there in time.
-const FILE_TIME: Duration = Duration::from_secs(3600);
+/// How long a program may take on its way. At 200 kbit a second it is there in time.
+pub(super) const FILE_TIME: Duration = Duration::from_secs(3600);
 
 impl OwnedServer<'_> {
     /// Gives an order about the program of the mail server. `file` is the archive of [`Order::Bring`], and empty for every other order.

@@ -1,4 +1,4 @@
-//! Names of computers and domains in an order.
+//! Names of computers and domains in an order, and the versions of programs.
 
 use std::net::IpAddr;
 
@@ -58,6 +58,59 @@ impl DnsName {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// The version of a program, `1.4.0`. It holds only numbers and dots, so it can be the name of a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Version {
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+}
+
+/// A text that is no version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoVersion;
+
+impl std::fmt::Display for NoVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no version")
+    }
+}
+
+impl std::error::Error for NoVersion {}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl From<Version> for String {
+    fn from(version: Version) -> String {
+        version.to_string()
+    }
+}
+
+impl TryFrom<&str> for Version {
+    type Error = NoVersion;
+
+    fn try_from(text: &str) -> Result<Version, NoVersion> {
+        let mut parts = text.split('.').map(|part| part.parse::<u16>().map_err(|_| NoVersion));
+        let mut next = || parts.next().ok_or(NoVersion)?;
+        let version = Version { major: next()?, minor: next()?, patch: next()? };
+        // `01.4.0`, `+1.4.0` and `1.4.0.0` are other texts for it, and a version has one name only
+        if version.to_string() == text { Ok(version) } else { Err(NoVersion) }
+    }
+}
+
+impl TryFrom<String> for Version {
+    type Error = NoVersion;
+
+    fn try_from(text: String) -> Result<Version, NoVersion> {
+        Version::try_from(text.as_str())
     }
 }
 

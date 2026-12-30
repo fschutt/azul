@@ -8,6 +8,7 @@ mod firewall;
 pub mod mail;
 pub mod outside;
 mod packages;
+mod programs;
 mod sshd;
 pub mod system;
 mod updates;

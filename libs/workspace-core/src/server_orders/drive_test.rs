@@ -72,6 +72,25 @@ fn a_key_that_is_not_kept_says_why() {
 }
 
 #[test]
+fn a_program_that_did_not_get_there_says_why() {
+    let version = |text: &str| Version::try_from(text).unwrap();
+    let brought = |answer| ask(answer, |owned, known| owned.bring_drive(known, version("0.5.0"), b"program", &mut OsRng));
+    assert_eq!(brought(done(Done::Brought(Brought::AsItWas))), Ok(Brought::AsItWas));
+    let newer = brought(no(No::Newer(version("0.10.0")))).unwrap_err();
+    assert_eq!((newer.key.as_str(), newer.get("version")), ("azworkspace-install-program-newer", Some("0.10.0")));
+    for (answer, words) in [
+        (no(No::OtherVersion), "azworkspace-drive-program-no-start"),
+        (no(No::DoesNotStart), "azworkspace-drive-program-no-start"),
+        (no(No::NoRoom), "azworkspace-orders-no-room"),
+        (no(No::NoAccount), "azworkspace-orders-refused"),
+        // an answer to another order is none
+        (done(Done::RulesSet), "azworkspace-orders-no-answer"),
+    ] {
+        assert_eq!(brought(answer).unwrap_err().key, words);
+    }
+}
+
+#[test]
 fn every_order_reads_its_own_answer() {
     let drive = there("d-1", "https://storage.example.org", "auto", "copies").unwrap();
     assert_eq!(ask(done(Done::DriveSet(Copying::WaitsForKey)), |owned, known| owned.set_drive(known, &drive, &mut OsRng)), Ok(Copying::WaitsForKey));

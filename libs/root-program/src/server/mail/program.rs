@@ -24,10 +24,8 @@ pub mod upgrade;
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File, Permissions},
-    os::unix::fs::PermissionsExt as _,
+    fs,
     path::Path,
-    time::Duration,
 };
 
 use azlin_known::Read;
@@ -40,10 +38,8 @@ use azlin_orders::{
     },
     Left, Rng, SecretText,
 };
-use azlin_run_program::Input;
 
 use self::{
-    archive::NoProgram,
     files::Wanted,
     settings::{Did, Stop},
 };
@@ -58,8 +54,10 @@ use crate::{
     },
     names::DnsName,
     server::{
-        firewall, packages, seen,
-        system::{as_nobody, as_service, Answered, Said, System},
+        firewall, packages,
+        programs::{self, Coming, NotIn},
+        seen,
+        system::{as_service, Answered, System},
     },
     Firewall, Seen,
 };
@@ -72,7 +70,6 @@ const RECOVERY: &str = "stalwart-recovery.service";
 const ADMINISTRATION: u16 = 8080;
 /// How often the new mail server is asked for the keys of its domain, once a second. It makes them after its start.
 const TRIES: u32 = 30;
-const SHORT: Duration = Duration::from_secs(20);
 
 fn done(done: ProgramDone) -> Carried<Done, No> {
     Carried::Done(Done::Program(done))
@@ -203,29 +200,13 @@ fn bring(here: Here<'_>, version: Version, file: &FileOf) -> Result<(), ProgramN
         // the mail server runs it with an account of its own, so the folders are open to all
         place.make_folder(folder, 0o755).map_err(|_| ProgramNo::NotWritten)?;
     }
-    let new = program.with_file_name(".stalwart.azlin-new");
-    let ready = || -> Result<(), ProgramNo> {
-        let mut to = place.new_file(&new).map_err(|_| ProgramNo::NotWritten)?;
-        archive::unpack(archive, &mut to).map_err(|no| match no {
-            NoProgram::Archive => ProgramNo::Archive,
-            NoProgram::NoRoom => ProgramNo::NoRoom,
-            NoProgram::NotWritten => ProgramNo::NotWritten,
-        })?;
-        to.set_permissions(Permissions::from_mode(0o755)).and_then(|()| to.sync_all()).map_err(|_| ProgramNo::NotWritten)?;
-        // the kernel starts no file that is still open for writing
-        drop::<File>(to);
-        let at = place.at(&new);
-        match as_nobody(system, &[at.to_str().ok_or(ProgramNo::NotWritten)?, "--version"], Input::Closed, SHORT) {
-            Said::Code { code: 0, printed } if printed.split_whitespace().any(|word| Version::try_from(word) == Ok(version)) => {}
-            Said::Code { code: 0, .. } => return Err(ProgramNo::OtherVersion),
-            Said::Code { .. } | Said::NotThere | Said::NoAnswer => return Err(ProgramNo::DoesNotStart),
-        }
-        // a program that runs goes on with the old file
-        place.rename(&new, &program).map_err(|_| ProgramNo::NotWritten)
-    };
-    ready().inspect_err(|_| {
-        // drop: the first error counts, and the next order for this version takes the rest away
-        let _ = place.remove(&new);
+    let coming = Coming { to: &program, asked: "--version", version };
+    programs::bring(system, place, coming, |to| archive::unpack(archive, to)).map_err(|no| match no {
+        NotIn::File => ProgramNo::Archive,
+        NotIn::NoRoom => ProgramNo::NoRoom,
+        NotIn::NotWritten => ProgramNo::NotWritten,
+        NotIn::OtherVersion => ProgramNo::OtherVersion,
+        NotIn::DoesNotStart => ProgramNo::DoesNotStart,
     })
 }
 

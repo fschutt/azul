@@ -3,13 +3,20 @@
 //! The program `azdrive` makes the copy. It runs as two services with two accounts, so that neither can do everything: one reads the new mail and seals
 //! it, and holds no key of the storage. The other brings the sealed mail to the storage and cannot open it.
 //!
-//! An order has values and no file: the program for root builds the files of both services from it (`server::drive`).
+//! ```text
+//! Bring 0.5.0 + the program     its accounts, its folders and both services are there. None of them runs yet
+//! SetDrive, SetRules            where the copies go, and of which mailboxes
+//! GiveKey                       the key of the storage. Now both services start
+//! ```
+//!
+//! An order has values and no settings file: the program for root builds the files of both services from it (`server::drive`).
 
 use std::collections::BTreeMap;
 
 use azlin_orders::{Attached, Digest, Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
+pub use crate::names::Version;
 use crate::{mail::Address, Seen, Shown};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +24,9 @@ use crate::{mail::Address, Seen, Shown};
 pub enum Order {
     /// What both services do. Nothing is changed.
     Look,
+    /// Puts `azdrive` on the server, with the accounts, the folders and the files of both services. The program follows the order as a file. A service that
+    /// runs goes on with it, and none is started. A newer program that is there stays. Given again, the order changes nothing.
+    Bring { version: Version, sha384: Digest, bytes: u64 },
     /// Where the drive is, and the public key that each copy is sealed to. The services start with it when the server has its key for the storage.
     SetDrive { drive: Drive },
     /// Which mailboxes are copied, and what happens to the mail on the server afterwards. A mailbox that is not in the list is not copied any more.
@@ -242,6 +252,7 @@ impl Order {
     pub fn word(&self) -> &'static str {
         match self {
             Order::Look => "drive-look",
+            Order::Bring { .. } => "drive-bring",
             Order::SetDrive { .. } => "drive-set",
             Order::SetRules { .. } => "drive-set-rules",
             Order::GiveKey { .. } => "drive-give-key",
@@ -255,7 +266,7 @@ impl Order {
     #[must_use]
     pub fn attached(&self) -> Attached {
         match self {
-            Order::BringBack { sha384, bytes, .. } => Attached::File { sha384: *sha384, bytes: *bytes },
+            Order::Bring { sha384, bytes, .. } | Order::BringBack { sha384, bytes, .. } => Attached::File { sha384: *sha384, bytes: *bytes },
             Order::Look
             | Order::SetDrive { .. }
             | Order::SetRules { .. }
@@ -272,6 +283,8 @@ impl Order {
         match self {
             // reads. The answer names mailboxes and counts, and has no mail and no key
             Order::Look => Role::Admin,
+            // the file is a program, and it reads the mail of everybody
+            Order::Bring { .. } => Role::Owner,
             // whoever names the drive and its public key can read the copies. An admin can read the mailboxes themselves already
             Order::SetDrive { .. } => Role::Admin,
             // a rule can delete mail on the server, after a copy of it was proven. An admin can delete whole mailboxes in the mail server
@@ -288,7 +301,8 @@ impl Order {
     pub fn does(&self) -> Does {
         match self {
             Order::Look => Does::Looks,
-            Order::SetDrive { .. }
+            Order::Bring { .. }
+            | Order::SetDrive { .. }
             | Order::SetRules { .. }
             | Order::GiveKey { .. }
             | Order::TakeKey
@@ -303,6 +317,7 @@ impl Order {
 #[serde(rename_all = "kebab-case")]
 pub enum Done {
     Looked(Looked),
+    Brought(Brought),
     DriveSet(Copying),
     RulesSet,
     /// The storage took it, it can do nothing but add copies, and both services run with it.
@@ -312,6 +327,16 @@ pub enum Done {
     DeletingStopped,
     DeletingGoesOn,
     Back(Back),
+}
+
+/// What became of a program that came with an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Brought {
+    /// The program, an account, a folder or the file of a service was made or replaced.
+    New,
+    /// All of it was there already.
+    AsItWas,
 }
 
 /// What became of the copies that came with an order.
@@ -409,6 +434,15 @@ pub enum No {
     Storage(StorageSays),
     /// The storage took the key, and a service ended by itself with it.
     DidNotStay,
+    /// The program that came says of itself that it is another version than the order says.
+    OtherVersion,
+    /// The program that came does not start here, for example because it is for another processor.
+    DoesNotStart,
+    /// The one on the server is of this version, which is newer, and stays.
+    Newer(Version),
+    NoRoom,
+    /// An account of the services or one of its folders could not be made.
+    NoAccount,
     /// A service did not stop.
     StillRuns,
     /// Why mail did not go back into its mailbox.

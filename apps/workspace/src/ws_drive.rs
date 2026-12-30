@@ -7,9 +7,8 @@
 //! the one the repository pins (`azlin-deliver/server-binaries.json`), built into the app. The
 //! rules are the ones of the Sync tab.
 //!
-//! The four steps run in one job: the programs, the lines of the domain (read back from the zone,
-//! not written), where the drive is, the rules. The last two are orders to the server ([`crate::ws_orders`]). When the lines are not all in the zone yet, the
-//! job stops there and says so. The user adds them on the Names page and runs the steps again.
+//! The four steps run in one job: the program, the lines of the domain (read back from the zone, not written), where the drive is, the rules. All but the
+//! second are orders to the server ([`crate::ws_orders`]). When the lines are not all in the zone yet, the job stops there and says so. The user adds them on the Names page and runs the steps again.
 //!
 //! The key of the form is the public half. The upload key has a sheet of its own and goes straight to the
 //! server ([`crate::ws_drive_key`]): this computer keeps only the last characters of its id.
@@ -21,14 +20,13 @@ use azworkspace_core::{
     advanced::{self, AdvancedRequest},
     dns_records::Expected,
     drive_setup::{self, DriveSetup},
-    limits::{cap_text, Limits},
-    mail_setup::look_at_host,
-    server_files::ServerBinary,
+    limits::cap_text,
+    mail_setup::triple_of,
+    server_files::{chosen_binary, ServerBinary},
     server_key,
-    server_orders::drive::{Drive, Rules},
-    ssh::Target,
-    stalwart_flow::{AppSteps, Flow, StorageInputs, StorageRun},
-    stalwart_plan::{Spec, StepId, StepState},
+    server_orders::drive::{Brought, Drive, Rules},
+    stalwart_flow::{run_storage, AppSteps, StorageRun},
+    stalwart_plan::{StepId, StepState},
     stalwart_ssh::Event,
     words::{Outcome, Words},
     zone_net::CheckSource,
@@ -320,7 +318,8 @@ fn open_names(ws: &mut Ws) {
 fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     let server = mail_server_id(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
     let no_server = || Words::new("azworkspace-sync-needs-server");
-    let (_, target) = crate::ws_sync::server_target(ws).ok_or_else(no_server)?;
+    // a server whose key nobody confirmed has no target
+    crate::ws_sync::server_target(ws).ok_or_else(no_server)?;
     let (_, way) = crate::ws_sync::server_way(ws).ok_or_else(no_server)?;
     if !ws.workspace.server(&server).is_some_and(|s| s.install.finished()) {
         return Err(Words::new("azworkspace-drive-needs-mail"));
@@ -336,7 +335,7 @@ fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     entry.install.reset_unfinished();
     entry.install.storage_again();
     let install = entry.install.clone();
-    Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, target, way, domain, install, drive, rules, binaries, records, services })))))
+    Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, way, domain, install, drive, rules, binaries, records, services })))))
 }
 
 /// `act` on the state.
@@ -379,7 +378,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: DriveAct, out: &mut Vec<Effect>) {
 #[derive(Clone)]
 pub(crate) struct Steps {
     pub(crate) server: String,
-    pub(crate) target: Target,
     pub(crate) way: Way,
     pub(crate) domain: String,
     pub(crate) install: Install,
@@ -439,9 +437,10 @@ fn names_there(services: &Services, domain: &str, records: &[Expected]) -> Outco
     Ok(advanced::advanced(net.as_ref(), &request, at).ready.then_some(StepState::Unchanged))
 }
 
-/// The steps of the app itself: a look at the zone, and two orders.
+/// The steps: a look at the zone, and three orders.
 struct Own<'a> {
     way: &'a Way,
+    binaries: &'a [ServerBinary],
     domain: &'a str,
     records: &'a [Expected],
     drive: &'a Drive,
@@ -450,6 +449,14 @@ struct Own<'a> {
 }
 
 impl AppSteps for Own<'_> {
+    fn deliver(&mut self) -> Outcome<StepState> {
+        let binary = chosen_binary(self.binaries, triple_of(self.way)?)?;
+        self.way.give(|door, at| door.bring_drive(at, binary, self.services.http.as_ref())).map(|brought| match brought {
+            Brought::New => StepState::Changed,
+            Brought::AsItWas => StepState::Unchanged,
+        })
+    }
+
     fn names(&mut self) -> Outcome<Option<StepState>> {
         names_there(self.services, self.domain, self.records)
     }
@@ -465,29 +472,23 @@ impl AppSteps for Own<'_> {
 }
 
 /// Runs `job`. Blocking. Each step tells the window when it begins and when it ends.
-pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> Answer {
+pub(crate) fn run(job: Job, emit: &mut dyn FnMut(WsResult)) -> Answer {
     let job = match job {
         Job::Steps(job) => job,
         Job::Key(job) => return Answer::Key(crate::ws_drive_key::run(*job, emit)),
         Job::Tell(job) => return Answer::Told(crate::ws_team_mail::run(*job)),
         Job::Back(job) => return Answer::Back(crate::ws_mail_back::run(*job, emit)),
     };
-    let Steps { server, target, way, domain, mut install, drive, rules, binaries, records, services } = *job;
-    let result = (|| {
-        let host = look_at_host(&way)?;
-        let spec = Spec::approved(&domain, &services.approved, limits)?;
-        let storage = StorageInputs { binaries: &binaries, list_dir: Path::new(".") };
-        let flow = Flow { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, storage: &storage, limits };
-        let mut own = Own { way: &way, domain: &domain, records: &records, drive: &drive, rules: &rules, services: &services };
-        flow.run_storage(&mut install, &mut own, &mut |step, event| {
-            let status = match event {
-                Event::Started => StepStatus::Running,
-                Event::Done(state) => StepStatus::Done(*state),
-                Event::Failed(words) => StepStatus::Failed(words.clone()),
-            };
-            emit(WsResult::InstallStep { server: server.clone(), step, status });
-        })
-    })();
+    let Steps { server, way, domain, mut install, drive, rules, binaries, records, services } = *job;
+    let mut own = Own { way: &way, binaries: &binaries, domain: &domain, records: &records, drive: &drive, rules: &rules, services: &services };
+    let result = run_storage(&mut install, &mut own, &mut |step, event| {
+        let status = match event {
+            Event::Started => StepStatus::Running,
+            Event::Done(state) => StepStatus::Done(*state),
+            Event::Failed(words) => StepStatus::Failed(words.clone()),
+        };
+        emit(WsResult::InstallStep { server: server.clone(), step, status });
+    });
     way.tell(emit);
     Answer::Stepped { server, install: Box::new(install), result }
 }

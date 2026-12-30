@@ -14,29 +14,45 @@
 //! example an address in a mail.
 
 use std::{
-    fs,
+    fs, io,
+    os::unix::fs::MetadataExt as _,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use azlin_known::Read;
+use azlin_metrics::units;
 use azlin_orders::{
     server::{account, Account, Carried, Content, FileOf, Place, Right},
-    Left,
+    Digest, Left,
 };
 use azlin_run_program::Input;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::system::{as_nobody, Answered, Said, System};
+use super::{
+    programs::{self, Coming, NotIn, Says},
+    system::{as_nobody, as_service, Answered, Said, System},
+};
 use crate::{
-    drive::{Again, Back, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then},
+    drive::{Again, Back, Brought, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then, Version, FILE_MOST},
     mail::Address,
     Seen,
 };
 
 pub(super) const PROGRAM: &str = "/usr/local/bin/azdrive";
+/// The word with which it is asked for its version. It answers `azdrive 0.5.0` in the first line.
+const VERSION: &str = "version";
 const FOLDER: &str = "/etc/azlin";
+/// The group of all accounts of `azdrive`.
+const GROUP: &str = "azlin";
+
+/// The files of both services.
+static UNITS: [(&str, &str); 2] = [("/etc/systemd/system/azlin-deliver.service", units::DELIVER), ("/etc/systemd/system/azlin-sync.service", units::SYNC)];
+/// The folders of root. The first service reads its passwords in the last one, and nobody but root can list them.
+static FOLDERS: [(&str, u32); 3] = [(FOLDER, 0o755), ("/etc/azlin/mailboxes", 0o711), ("/var/lib/azlin", 0o755)];
+/// Where the first service puts the sealed mail for the second one. New files in it belong to the group.
+const SPOOL: &str = "/var/lib/azlin/spool";
 
 pub const RULES: &str = "/etc/azlin/rules.json";
 /// The public key that the mail is sealed to.
@@ -268,6 +284,143 @@ pub fn key_text(key: &Key) -> Result<Zeroizing<Vec<u8>>, No> {
     Ok(text)
 }
 
+// ---- the program ----
+
+/// Why there is no such account.
+pub(super) enum NotMade {
+    /// It could not be read whether it is there.
+    NotRead,
+    Refused,
+}
+
+/// The number of [`GROUP`], which is made when it is missing.
+fn make_group(system: &dyn System, did: &mut Brought) -> Result<u32, NotMade> {
+    let ask = || match system.ask("getent", &["group", GROUP]) {
+        // azlin:x:990:azlin-deliver
+        Answered::Well(line) => line.trim().split(':').nth(2).and_then(|number| number.parse().ok()).map(Some).ok_or(NotMade::NotRead),
+        Answered::Badly => Ok(None),
+        Answered::NotThere | Answered::NoAnswer => Err(NotMade::NotRead),
+    };
+    if let Some(number) = ask()? {
+        return Ok(number);
+    }
+    as_service(system, &["groupadd", "--system", GROUP], NotMade::Refused)?;
+    *did = Brought::New;
+    ask()?.ok_or(NotMade::Refused)
+}
+
+/// The number of [`GROUP`] and the account `name`, which nobody can sign in with. Each is made when it is missing.
+///
+/// systemd gives a service the group, so an account that is there already does not have to be in it.
+pub(super) fn make_account(name: &str, system: &dyn System, place: &Place, did: &mut Brought) -> Result<(u32, Account), NotMade> {
+    let group = make_group(system, did)?;
+    let find = || match account(place, name) {
+        Read::Known(account) => Ok(Some(account)),
+        Read::NotThere => Ok(None),
+        Read::NotKnown(_) => Err(NotMade::NotRead),
+    };
+    if let Some(account) = find()? {
+        return Ok((group, account));
+    }
+    let words = ["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/var/lib/azlin", "--shell", "/usr/sbin/nologin", "--groups", GROUP, name];
+    as_service(system, &words, NotMade::Refused)?;
+    *did = Brought::New;
+    Ok((group, find()?.ok_or(NotMade::Refused)?))
+}
+
+/// A folder that belongs to an account.
+struct Belongs<'a> {
+    path: &'a str,
+    mode: u32,
+    account: (&'a str, u32),
+    group: (&'a str, u32),
+}
+
+impl Belongs<'_> {
+    fn make(&self, system: &dyn System, place: &Place, did: &mut Brought) -> Result<(), No> {
+        let Belongs { path, mode, account: (account, user), group: (group, number) } = *self;
+        let as_it_should_be = match fs::symlink_metadata(place.at(Path::new(path))) {
+            Ok(about) => about.is_dir() && (about.mode() & 0o7777, about.uid(), about.gid()) == (mode, user, number),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(_) => return Err(No::NotRead),
+        };
+        if as_it_should_be {
+            return Ok(());
+        }
+        *did = Brought::New;
+        as_service(system, &["install", "-d", "-m", &format!("{mode:04o}"), "-o", account, "-g", group, path], No::NoAccount)
+    }
+}
+
+/// The accounts, the folders and the files of both services. Each step leaves alone what is as it should be.
+fn make_services(system: &dyn System, place: &Place, did: &mut Brought) -> Result<(), No> {
+    for (path, mode) in FOLDERS {
+        place.make_folder(Path::new(path), mode).map_err(|_| No::NotWritten)?;
+    }
+    for (side, folder) in [(&READS, "/var/lib/azlin/state"), (&SENDS, "/var/lib/azlin/sync")] {
+        let (group, Account { user, group: own, .. }) = make_account(side.account, system, place, did).map_err(|no| match no {
+            NotMade::NotRead => No::NotRead,
+            NotMade::Refused => No::NoAccount,
+        })?;
+        let account = (side.account, user);
+        Belongs { path: folder, mode: 0o700, account, group: (side.account, own) }.make(system, place, did)?;
+        if side.service == READS.service {
+            Belongs { path: SPOOL, mode: 0o2770, account, group: (GROUP, group) }.make(system, place, did)?;
+        }
+    }
+    for (path, text) in UNITS {
+        let wanted = Content { bytes: Zeroizing::new(text.as_bytes().to_vec()), mode: 0o644 };
+        match place.read(Path::new(path), 64 << 10) {
+            Read::Known(is) if is == wanted => continue,
+            Read::Known(_) | Read::NotThere => {}
+            Read::NotKnown(_) => return Err(No::NotRead),
+        }
+        place.put(Path::new(path), &wanted).map_err(|_| No::NotWritten)?;
+        *did = Brought::New;
+    }
+    Ok(())
+}
+
+/// Puts the program into its place, when the one there is another and no newer one.
+fn put_program(version: Version, sha384: Digest, file: &FileOf, system: &dyn System, place: &Place, did: &mut Brought) -> Result<(), No> {
+    let FileOf::Here(file) = file else { return Err(No::NotRead) };
+    match place.read(Path::new(PROGRAM), FILE_MOST) {
+        Read::Known(is) if is.mode == 0o755 && Digest::of(&is.bytes) == sha384 => return Ok(()),
+        Read::Known(_) => match programs::version_of(system, PROGRAM, VERSION) {
+            Says::Version(is) if is > version => return Err(No::Newer(is)),
+            Says::Version(_) | Says::None | Says::Nothing => {}
+        },
+        Read::NotThere => {}
+        Read::NotKnown(_) => return Err(No::NotRead),
+    }
+    let mut from = file.from_the_start().map_err(|_| No::NotRead)?;
+    let coming = Coming { to: Path::new(PROGRAM), asked: VERSION, version };
+    programs::bring(system, place, coming, |to| io::copy(&mut from, to).map(drop::<u64>).map_err(|error| NotIn::of(&error))).map_err(|no| match no {
+        NotIn::File => No::NotRead,
+        NotIn::NoRoom => No::NoRoom,
+        NotIn::NotWritten => No::NotWritten,
+        NotIn::OtherVersion => No::OtherVersion,
+        NotIn::DoesNotStart => No::DoesNotStart,
+    })?;
+    *did = Brought::New;
+    Ok(())
+}
+
+fn bring(version: Version, sha384: Digest, file: &FileOf, system: &dyn System, place: &Place) -> Carried<Done, No> {
+    let mut did = Brought::AsItWas;
+    let all = put_program(version, sha384, file, system, place, &mut did).and_then(|()| make_services(system, place, &mut did)).and_then(|()| {
+        well(system.ask("systemctl", &["daemon-reload"]))?;
+        count_anew(system);
+        // one that runs goes on with the new program, also when an order before ended just here. One that does not run stays as it is
+        well(system.ask("systemctl", &["try-restart", READS.service, SENDS.service]))
+    });
+    match (all, did) {
+        (Ok(()), did) => Carried::Done(Done::Brought(did)),
+        (Err(why), Brought::New) => half(why),
+        (Err(why), Brought::AsItWas) => Carried::No(why),
+    }
+}
+
 // ---- the orders ----
 
 fn look(system: &dyn System, place: &Place) -> Looked {
@@ -280,7 +433,7 @@ fn look(system: &dyn System, place: &Place) -> Looked {
         sends: SENDS.look(system),
         record: READS.says(system, &["journal", "--tail", RECORD_LINES]),
         now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(Seen::NotKnown, |since| Seen::Known(since.as_secs())),
-        version: match as_nobody(system, &[PROGRAM, "version"], Input::Closed, TO_ANSWER) {
+        version: match as_nobody(system, &[PROGRAM, VERSION], Input::Closed, TO_ANSWER) {
             // the lines below the first one are about its files
             Said::Code { code: 0, printed } => printed.lines().next().map_or(Seen::NotKnown, |line| Seen::Known(line.into())),
             Said::Code { .. } | Said::NotThere | Said::NoAnswer => Seen::NotKnown,
@@ -543,6 +696,8 @@ fn bring_back(address: &Address, file: &FileOf, system: &dyn System, place: &Pla
 pub fn rights(order: &Order) -> &'static [Right] {
     match order {
         Order::Look | Order::StopDeleting { .. } | Order::GoOnDeleting { .. } | Order::BringBack { .. } => &[],
+        // systemd-run makes the accounts and their folders. The rest belongs to root
+        Order::Bring { .. } => &[],
         // the files belong to the accounts of the services
         Order::SetDrive { .. } | Order::SetRules { .. } => &[Right::Files],
         // systemd gives the open key to the account of its service, and the chip that locks it belongs to an account of its own
@@ -554,6 +709,7 @@ pub fn rights(order: &Order) -> &'static [Right] {
 pub fn carry_out(order: Order, system: &dyn System, place: &Place, file: &FileOf) -> Carried<Done, No> {
     match order {
         Order::Look => Carried::Done(Done::Looked(look(system, place))),
+        Order::Bring { version, sha384, bytes: _ } => bring(version, sha384, file, system, place),
         Order::SetDrive { drive } => set_drive(&drive, system, place),
         Order::SetRules { rules } => set_rules(&rules, system, place),
         Order::GiveKey { key } => give_key(&key, system, place),

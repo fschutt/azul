@@ -26,13 +26,13 @@ use azlin_run_program::Input;
 use zeroize::Zeroizing;
 
 use super::{
-    drive::{Side, PROGRAM},
+    drive::{self, NotMade, Side, PROGRAM},
     mail::{self, MailServer},
     outside,
     system::{as_nobody, as_service, Answered, Said, System},
 };
 use crate::{
-    drive::Runs,
+    drive::{Brought, Runs},
     names::DnsName,
     watch::{
         reputation::{Reputation, HOSTS_MOST, NAMES_MOST},
@@ -42,8 +42,6 @@ use crate::{
 };
 
 static MONITOR: Side = Side { service: "azlin-monitor.timer", account: "azlin-monitor", word: "monitor" };
-/// The group of all programs that have to do with the drive.
-const GROUP: &str = "azlin";
 const HOME: &str = "/var/lib/azlin/monitor";
 const SERVICE_FILE: &str = "/etc/systemd/system/azlin-monitor.service";
 const TIMER_FILE: &str = "/etc/systemd/system/azlin-monitor.timer";
@@ -201,21 +199,13 @@ fn timer(system: &dyn System, place: &Place) -> Result<Timer, No> {
 
 /// The account of the timer, with the folder that it writes in. Each step leaves alone what is there.
 ///
-/// The unit gives it the group that reads the journal, so the account itself is in no more than [`GROUP`].
+/// The unit gives it the group that reads the journal, so the account itself is not in that one.
 fn make_account(system: &dyn System, place: &Place) -> Result<(), No> {
-    match system.ask("getent", &["group", GROUP]) {
-        Answered::Well(_) => {}
-        Answered::Badly => as_service(system, &["groupadd", "--system", GROUP], No::NoAccount)?,
-        Answered::NotThere | Answered::NoAnswer => return Err(No::NotRead),
-    }
     let name = MONITOR.account;
-    match account(place, name) {
-        Read::Known(_) => {}
-        Read::NotThere => {
-            as_service(system, &["useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", "--groups", GROUP, name], No::NoAccount)?;
-        }
-        Read::NotKnown(_) => return Err(No::NotRead),
-    }
+    drive::make_account(name, system, place, &mut Brought::AsItWas).map_err(|no| match no {
+        NotMade::NotRead => No::NotRead,
+        NotMade::Refused => No::NoAccount,
+    })?;
     as_service(system, &["install", "-d", "-m", "0755", "-o", "root", "-g", "root", "/var/lib/azlin"], No::NoAccount)?;
     as_service(system, &["install", "-d", "-m", "0750", "-o", name, "-g", name, HOME], No::NoAccount)
 }

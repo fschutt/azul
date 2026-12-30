@@ -53,7 +53,20 @@ fn rules_travel_by_mailbox_and_there_are_not_too_many() {
 }
 
 #[test]
-fn only_the_order_that_brings_mail_has_a_file() {
+fn a_program_comes_from_an_owner_and_with_its_file() {
+    let version = text::<Version>("0.5.0").unwrap();
+    let order = Order::Bring { version, sha384: Digest::of(b"program"), bytes: 7 };
+    assert_eq!((order.attached(), order.least(), order.does()), (Attached::File { sha384: Digest::of(b"program"), bytes: 7 }, Role::Owner, Does::Changes));
+    let text = serde_json::to_string(&order).unwrap();
+    assert_eq!(serde_json::from_str::<Order>(&text).unwrap(), order);
+    for hostile in HOSTILE {
+        let hostile = serde_json::to_string(hostile).unwrap();
+        assert!(serde_json::from_str::<Order>(&text.replace("\"0.5.0\"", &hostile)).is_err(), "{hostile}");
+    }
+}
+
+#[test]
+fn only_the_orders_that_bring_mail_or_a_program_have_a_file() {
     let address = text::<Address>("anna@example.org").unwrap();
     let order = Order::BringBack { address: address.clone(), sha384: Digest::of(b"copies"), bytes: 5 };
     assert_eq!(order.attached(), Attached::File { sha384: Digest::of(b"copies"), bytes: 5 });

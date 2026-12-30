@@ -31,8 +31,9 @@ use azworkspace_core::{
     domain_connect::{Signed, UrlSigner},
     mail_relay::RelayEntry,
     mail_setup_fake::{SampleMail, OLD},
+    server_files::ServerBinary,
     server_orders::{
-        drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
+        drive::{Back, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
         mail::Got,
         program::{self, Certificate, Program},
         relays::{Active, OldRelays},
@@ -425,10 +426,6 @@ impl SshTransport for SampleSsh {
             // the look at a server that takes no orders yet
             return said(SAMPLE_PROBE.to_string());
         }
-        if script.contains("want_program") {
-            // the programs of the copy to the drive: the server did the step
-            return said("AZ-STATE=changed\n".to_string());
-        }
         if script.contains("AZ-SIGNED-IN=1") {
             // the sign-in test of a new key
             return Ok(azworkspace_core::ssh::Output { stdout: "AZ-SIGNED-IN=1\n".to_string(), let_in: azworkspace_core::ssh::LetIn::OnlyKey, ..azworkspace_core::ssh::Output::default() });
@@ -786,6 +783,16 @@ impl Door for SampleDoor {
                 SyncSample::Missing => Looked::NoProgram,
             },
         )
+    }
+
+    fn bring_drive(&self, at: &Place, binary: &ServerBinary, _http: &dyn Transport) -> Came<Brought> {
+        // nothing is fetched in a sample run, so the text of the hash stands for the program
+        let bring = binary.number().map(|version| Order::Bring { version, sha384: Digest::of(binary.sha256.as_bytes()), bytes: binary.size });
+        let brought = bring.map(|order| {
+            self.note(order);
+            Brought::New
+        });
+        self.said(at, brought).flat()
     }
 
     fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {

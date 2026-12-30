@@ -1,124 +1,138 @@
-//! The script that brings the program of the mail copy to a server: it is valid shell, it installs only what is pinned, and a look changes nothing.
+//! The list of the program that copies the mail into the drive: which entry is taken, what makes one unfit, and how its file is fetched and compared.
 
-use crate::{
-    limits::Limits,
-    server_files::{deliver_script, ServerBinary},
-    stalwart_plan::{parse_check, CheckState, Mode},
+use std::{fs, path::Path, sync::Mutex};
+
+use azul_storage::{
+    testing::TempDir,
+    transport::{HttpCall, HttpReply, Transport},
 };
 
-const SHA_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const SHA_ARM: &str = "3333333333333333333333333333333333333333333333333333333333333333";
-const TRIPLE: &str = "x86_64-unknown-linux-musl";
+use crate::{
+    download::sha256_of,
+    server_files::{chosen_binary, program, ServerBinary},
+};
 
-fn binary(name: &str, sha: &str, target: &str) -> ServerBinary {
+const X86: &str = "x86_64-unknown-linux-musl";
+const ARM: &str = "aarch64-unknown-linux-musl";
+const PROGRAM: &[u8] = b"drive program, a bit longer";
+
+fn published(target: &str) -> ServerBinary {
     ServerBinary {
-        name: name.to_string(),
-        version: "0.2.0".to_string(),
+        name: "azdrive".to_string(),
+        version: "0.5.0".to_string(),
         target: target.to_string(),
-        url: format!("https://github.com/fschutt/azul/releases/download/server-tools-0.2.0/{name}-{target}"),
-        sha256: sha.to_string(),
-        size: 4_000_000,
+        url: format!("https://github.com/fschutt/azul/releases/download/server-tools-0.5.0/azdrive-{target}"),
+        sha256: sha256_of(PROGRAM),
+        size: PROGRAM.len() as u64,
         local_path: None,
     }
 }
 
-fn binaries() -> Vec<ServerBinary> {
-    vec![binary("azdrive", SHA_X86, TRIPLE), binary("azdrive", SHA_ARM, "aarch64-unknown-linux-musl")]
+/// An address that has this file, or none.
+struct Address {
+    file: Option<Vec<u8>>,
+    asked: Mutex<Vec<String>>,
 }
 
-#[cfg(unix)]
-fn assert_valid_shell(name: &str, script: &str) {
-    use std::io::Write;
-    let dir = azul_storage::testing::TempDir::new("files-shell");
-    let path = dir.path().join("script.sh");
-    std::fs::File::create(&path).unwrap().write_all(script.as_bytes()).unwrap();
-    let out = std::process::Command::new("sh").arg("-n").arg(&path).output().unwrap();
-    assert!(out.status.success(), "{name} is not valid shell: {}\n{script}", String::from_utf8_lossy(&out.stderr));
+impl Address {
+    fn with(file: Option<&[u8]>) -> Address {
+        Address { file: file.map(<[u8]>::to_vec), asked: Mutex::default() }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
 }
 
-#[test]
-fn the_deliver_script_pins_the_checksum_and_installs_the_two_units_after_the_program() {
-    let script = deliver_script(&binaries(), TRIPLE, Mode::Apply).unwrap().script;
-    assert!(script.contains(SHA_X86));
-    assert!(!script.contains("3333333333333333"), "the program of the other CPU is not in it");
-    assert_eq!(script.matches("want_program '").count(), 1, "one program");
-    let program = script.find("want_program 'azdrive'").unwrap();
-    let deliver_unit = script.find(&format!("want_unit azlin-deliver deliver 'azdrive' '{SHA_X86}'")).unwrap();
-    let sync_unit = script.find(&format!("want_unit azlin-sync sync 'azdrive' '{SHA_X86}'")).unwrap();
-    assert!(program < deliver_unit && deliver_unit < sync_unit, "the program, then the unit of each side");
-    assert!(script.contains("AZ-ERROR=checksum:"), "a download that differs from the pin is refused");
-    assert!(script.contains("print-unit"));
-    assert!(!script.contains("systemctl enable") && !script.contains("systemctl start"), "installed, not started");
-    let again = script.find("systemctl try-restart azlin-deliver.service azlin-sync.service").expect("a side that runs gets the new program");
-    assert!(sync_unit < again && script.find("systemctl daemon-reload").is_some_and(|reload| reload < again), "after the units are written and read");
-    assert!(!script.contains("azlin-deliver print-unit"), "the unit text comes from the one program: azdrive deliver print-unit");
-    assert!(!script.contains("MODE=check"));
-    let look = deliver_script(&binaries(), TRIPLE, Mode::Check).unwrap().script;
-    assert_eq!(look.replacen("MODE=check\n", "", 1), script);
-    let arm = deliver_script(&binaries(), "aarch64-unknown-linux-musl", Mode::Apply).unwrap().script;
-    assert!(arm.contains(SHA_ARM) && !arm.contains(SHA_X86));
-}
-
-#[test]
-fn the_deliver_script_makes_the_two_users_the_shared_group_and_the_folders_of_the_contract() {
-    let script = deliver_script(&binaries(), TRIPLE, Mode::Apply).unwrap().script;
-    assert!(script.contains("groupadd --system azlin"));
-    assert!(script.contains("want_user azlin-deliver\nwant_user azlin-sync\n"));
-    assert!(script.contains("--user-group") && script.contains("--groups azlin"), "a group of its own and the shared one");
-    assert!(script.contains("want_dir 0755 root root /etc/azlin /var/lib/azlin\n"));
-    assert!(script.contains("want_dir 0711 root root /etc/azlin/mailboxes\nwant_dir 0700 azlin-deliver azlin-deliver /var/lib/azlin/state\n"));
-    assert!(script.contains("want_dir 2770 azlin-deliver azlin /var/lib/azlin/spool\n"));
-    assert!(script.contains("want_dir 0700 azlin-sync azlin-sync /var/lib/azlin/sync\n"));
-    assert!(!script.contains("useradd --system --home-dir /var/lib/azlin --shell \"$NOLOGIN\" azlin"), "no user called azlin any more");
-    // a look says what is missing or what drifted for the users, the group and the units
-    let look = deliver_script(&binaries(), TRIPLE, Mode::Check).unwrap().script;
-    for line in ["AZ-MISSING=group:azlin", "AZ-MISSING=user:$1", "AZ-DRIFT=group:$1", "AZ-MISSING=unit:$1", "AZ-MISSING=binary:$1"] {
-        assert!(look.contains(line), "{line}");
+impl Transport for Address {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        self.asked.lock().unwrap().push(call.url.clone());
+        Ok(match &self.file {
+            Some(file) => HttpReply { status: 200, headers: Vec::new(), body: file.clone() },
+            None => HttpReply { status: 404, headers: Vec::new(), body: Vec::new() },
+        })
     }
 }
 
 #[test]
-fn a_binary_that_is_not_valid_is_refused_before_any_script_is_made() {
+fn a_server_gets_the_program_for_its_processor() {
+    let list = [published(X86), published(ARM)];
+    assert_eq!(chosen_binary(&list, ARM).unwrap(), &list[1]);
+    let not = |list: &[ServerBinary], target: &str| chosen_binary(list, target).unwrap_err().key;
+    assert_eq!(not(&list[..1], ARM), "azworkspace-deliver-binaries");
+    assert_eq!(not(&list, "riscv64-unknown-linux-musl"), "azworkspace-deliver-binaries");
+    let other = ServerBinary { name: "sh".to_string(), ..published(X86) };
+    assert_eq!(not(&[other], X86), "azworkspace-deliver-binaries", "a program that the app does not know is not taken");
+}
+
+#[test]
+fn a_file_that_is_not_the_one_of_the_list_goes_nowhere() {
+    let binary = published(X86);
+    let fetched = |file: Option<&[u8]>| program(&binary, Path::new("."), &Address::with(file));
+    assert_eq!(fetched(Some(PROGRAM)).unwrap(), PROGRAM);
+    assert_eq!(fetched(Some(b"another program")).unwrap_err().key, "azworkspace-install-checksum");
+    assert_eq!(fetched(None).unwrap_err().key, "azworkspace-install-download");
+}
+
+#[test]
+fn an_entry_that_is_not_valid_is_refused_before_anybody_is_asked() {
     let bad = |change: &dyn Fn(&mut ServerBinary)| {
-        let mut list = binaries();
-        change(&mut list[0]);
-        deliver_script(&list, TRIPLE, Mode::Apply).unwrap_err()
+        let (mut binary, address) = (published(X86), Address::with(Some(PROGRAM)));
+        change(&mut binary);
+        let words = program(&binary, Path::new("."), &address).unwrap_err();
+        assert_eq!((words.key.as_str(), address.asked()), ("azworkspace-deliver-binary-bad", 0));
+        words.get("field").map(str::to_string).unwrap()
     };
-    assert_eq!(bad(&|b| b.sha256 = "abc".to_string()).get("field"), Some("sha256"));
-    assert_eq!(bad(&|b| b.url = "http://example.org/x".to_string()).get("field"), Some("url"));
-    assert_eq!(bad(&|b| b.url = "https://example.org/x'; rm -rf /; '".to_string()).get("field"), Some("url"));
-    assert_eq!(bad(&|b| b.url = "https://example.org/$(id)".to_string()).get("field"), Some("url"));
-    assert_eq!(bad(&|b| b.version = "0.1".to_string()).get("field"), Some("version"));
-    assert_eq!(bad(&|b| b.size = 0).get("field"), Some("size"));
-    assert_eq!(bad(&|b| b.size = 1 << 40).get("field"), Some("size"));
-    // a program the app does not know is not installed
-    assert_eq!(bad(&|b| b.name = "sh".to_string()).key, "azworkspace-deliver-binaries", "the list has no program of that name any more");
-    assert_eq!(bad(&|b| b.name = "azlin-deliver".to_string()).key, "azworkspace-deliver-binaries", "azlin-deliver is no file of its own any more");
-    // the program is needed for the CPU
-    assert_eq!(deliver_script(&binaries()[..1], "aarch64-unknown-linux-musl", Mode::Apply).unwrap_err().key, "azworkspace-deliver-binaries");
-    assert_eq!(deliver_script(&[], TRIPLE, Mode::Apply).unwrap_err().key, "azworkspace-deliver-binaries");
-    assert_eq!(deliver_script(&binaries(), "riscv64-unknown-linux-musl", Mode::Apply).unwrap_err().key, "azworkspace-deliver-binaries");
+    assert_eq!(bad(&|b| b.sha256 = "abc".to_string()), "sha256");
+    assert_eq!(bad(&|b| b.url = "http://example.org/x".to_string()), "url");
+    assert_eq!(bad(&|b| b.url = "https://example.org/$(id)".to_string()), "url");
+    assert_eq!(bad(&|b| b.url = String::new()), "url");
+    assert_eq!(bad(&|b| b.version = "0.1".to_string()), "version");
+    assert_eq!(bad(&|b| b.version = "0.1.0; id".to_string()), "version");
+    assert_eq!(bad(&|b| b.size = 0), "size");
+    assert_eq!(bad(&|b| b.size = 1 << 40), "size");
+    assert_eq!(bad(&|b| b.local_path = Some(String::new())), "local_path");
+    assert_eq!(bad(&|b| b.local_path = Some("a\nb".to_string())), "local_path");
 }
 
-#[cfg(unix)]
 #[test]
-fn the_script_is_valid_shell() {
-    for mode in [Mode::Apply, Mode::Check] {
-        assert_valid_shell("deliver", &deliver_script(&binaries(), TRIPLE, mode).unwrap().script);
+fn a_file_of_this_computer_wins_over_the_address_and_is_compared_as_well() {
+    let dir = TempDir::new("azdrive-local");
+    let file = dir.path().join("azdrive");
+    let address = Address::with(Some(PROGRAM));
+    let local = |path: &str| ServerBinary { local_path: Some(path.to_string()), url: String::new(), ..published(X86) };
+    fs::write(&file, PROGRAM).unwrap();
+    assert_eq!(program(&local("azdrive"), dir.path(), &address).unwrap(), PROGRAM, "found from the folder of the list");
+    assert_eq!(program(&local(file.to_str().unwrap()), Path::new("/nowhere"), &address).unwrap(), PROGRAM);
+    // of the same length, longer, shorter, and none
+    for other in [Some("DRIVE program, a bit longer"), Some("drive program, a bit longer than it was"), Some("drive"), None] {
+        match other {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        assert_eq!(program(&local("azdrive"), dir.path(), &address).unwrap_err().get("field"), Some("local_path"));
     }
+    assert_eq!(address.asked(), 0);
 }
 
-#[cfg(unix)]
 #[test]
-fn a_look_at_a_computer_with_nothing_of_it_says_needed_and_writes_nothing() {
-    if std::path::Path::new("/etc/azlin").exists() || std::path::Path::new("/usr/local/bin/azdrive").exists() {
-        return;
+fn a_list_may_have_a_local_file_and_no_address_and_the_old_lists_are_still_read() {
+    let local = ServerBinary { local_path: Some("azdrive".to_string()), url: String::new(), ..published(X86) };
+    let text = serde_json::to_string(&local).unwrap();
+    assert_eq!(serde_json::from_str::<ServerBinary>(&text).unwrap(), local);
+    let text = serde_json::to_string(&published(X86)).unwrap();
+    assert!(!text.contains("local_path"));
+    assert_eq!(serde_json::from_str::<ServerBinary>(&text).unwrap(), published(X86));
+}
+
+/// The list that the app carries.
+#[test]
+fn the_published_list_has_a_valid_program_for_both_processors() {
+    let file: serde_json::Value = serde_json::from_str(include_str!("../../deliver/server-binaries.json")).unwrap();
+    let list: Vec<ServerBinary> = serde_json::from_value(file["binaries"].clone()).unwrap();
+    for target in [X86, ARM] {
+        let binary = chosen_binary(&list, target).unwrap();
+        binary.check().unwrap();
+        assert!(binary.number().is_ok() && binary.local_path.is_none());
     }
-    let script = deliver_script(&binaries(), TRIPLE, Mode::Check).unwrap().script;
-    let out = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let report = parse_check(&String::from_utf8_lossy(&out.stdout), &Limits::default());
-    assert_eq!(report.state, Some(CheckState::Needed), "{report:?}");
-    assert!(!report.missing.is_empty());
-    assert!(!std::path::Path::new("/etc/azlin").exists(), "a look creates nothing");
 }

@@ -6,13 +6,17 @@
 use std::time::Duration;
 
 use azlin_orders::{Digest, SecretText};
-pub use azlin_root::drive::{Again, Copying, Drive, Key, Looked, OldMail, Order, Rules, Runs, Seconds, Service, Services, Then};
+pub use azlin_root::drive::{Again, Brought, Copying, Drive, Key, Looked, OldMail, Order, Rules, Runs, Seconds, Service, Services, Then};
 use azlin_root::{
     drive::{Base64, Done, Endpoint, KeyId, KeyPart, MailboxSays, Name, No, SealTo, StorageSays},
     mail::{Address, Uploads},
 };
 
-use super::{mail::address_of, Ended, Known, Left, OwnedServer, Refusal, Rng, Sent};
+use super::{
+    mail::address_of,
+    program::{Version, FILE_TIME},
+    Ended, Known, Left, OwnedServer, Refusal, Rng, Sent,
+};
 use crate::{
     server_files::DropKey,
     words::{Outcome, Words},
@@ -186,7 +190,10 @@ impl OwnedServer<'_> {
                 MailboxSays::TooMuch => "azworkspace-back-quota",
                 MailboxSays::Other => return self.refused(&no),
             },
-            No::NotRead | No::NotWritten | No::NotStarted | No::Refused => return self.refused(&no),
+            No::OtherVersion | No::DoesNotStart => return self.words("azworkspace-drive-program-no-start"),
+            No::Newer(version) => return Words::new("azworkspace-install-program-newer").arg("version", version),
+            No::NoRoom => return self.words("azworkspace-orders-no-room"),
+            No::NotRead | No::NotWritten | No::NotStarted | No::Refused | No::NoAccount => return self.refused(&no),
         })
     }
 
@@ -218,6 +225,18 @@ impl OwnedServer<'_> {
         let sent = self.drive(known, Order::Look, &[], rng);
         let Done::Looked(looked) = self.drive_done(sent)? else { return Err(self.no_answer()) };
         Ok(looked)
+    }
+
+    /// Puts `azdrive` on the server, with its accounts, its folders and both services. A newer one that is there stays. Given again, it changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-install-program-newer`, `azworkspace-drive-program-no-start`, or as [`OwnedServer::look_drive`].
+    pub fn bring_drive(&self, known: &mut Known, version: Version, program: &[u8], rng: &mut dyn Rng) -> Outcome<Brought> {
+        let server = OwnedServer { limit: self.limit.max(FILE_TIME), ..*self };
+        let sent = server.drive(known, Order::Bring { version, sha384: Digest::of(program), bytes: program.len() as u64 }, program, rng);
+        let Done::Brought(brought) = server.drive_done(sent)? else { return Err(self.no_answer()) };
+        Ok(brought)
     }
 
     /// Tells the server where the drive is. The copying starts when it has the key for the storage.
