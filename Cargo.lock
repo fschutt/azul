@@ -2722,6 +2722,9 @@ dependencies = [
 [[package]]
 name = "azlin-srcgate"
 version = "0.1.0"
+dependencies = [
+ "azlin-testroom",
+]
 
 [[package]]
 name = "azlin-start-mode"

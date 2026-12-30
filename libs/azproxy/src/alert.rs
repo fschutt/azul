@@ -35,6 +35,11 @@ pub(crate) static UNIT: &str = "unit";
 /// The flags of `azlin_watch::command` that have a value.
 static VALUES: [&str; 4] = ["state", "program", "file", "minutes"];
 
+/// The home folder of the account that runs this.
+fn home_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
 fn failed(why: String) -> Failure {
     Failure::new(exit::FAILED, "alert", why)
 }
@@ -116,7 +121,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     }
     let _ = env;
     if parsed.positionals.first().is_some_and(|word| word == UNIT) {
-        return print_unit(parsed, std::env::var_os("HOME").map(PathBuf::from).as_deref(), out).map(|()| exit::OK);
+        return print_unit(parsed, home_folder().as_deref(), out).map(|()| exit::OK);
     }
     // The watch runs for months, so it does not keep the owner from moving the server.
     let store = rooms::open(&crate::relay::command::root_of(parsed, "alert")?)?;
@@ -441,7 +446,7 @@ mod here {
                 Arc::new(Links(crate::peers::net_of(store, kept, Box::new(|_, _, _| May::Not))?))
             }
         };
-        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+        let home = super::home_folder().filter(|home| home.is_absolute());
         let units = units_of(store.base_root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),

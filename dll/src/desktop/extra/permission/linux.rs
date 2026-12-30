@@ -20,6 +20,8 @@ use azul_layout::managers::{
     },
 };
 
+use crate::desktop::platform_settings::PlatformEnv;
+
 /// Portal Response codes (org.freedesktop.portal.Request::Response).
 const RESPONSE_SUCCESS: u32 = 0;
 const RESPONSE_CANCELLED: u32 = 1;
@@ -171,12 +173,12 @@ enum Sandbox {
 
 impl Sandbox {
     fn of_this_process() -> Self {
-        let flatpak_id = std::env::var("FLATPAK_ID").ok();
+        let env = PlatformEnv::of_process();
         let flatpak = in_flatpak_sandbox(
             std::path::Path::new("/.flatpak-info").exists(),
-            flatpak_id.as_deref(),
+            env.flatpak_id.as_deref(),
         );
-        if flatpak || std::env::var_os("SNAP").is_some() {
+        if flatpak || env.snap.is_some() {
             Self::Inside
         } else {
             Self::Outside

@@ -6,8 +6,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    process::Command,
+    time::Duration,
 };
+
+use azlin_run_program::{Env, Program, Ran, Run, Time, SYSTEM};
 
 /// The programs that are ended.
 const BUILDS: [&str; 5] = [
@@ -56,20 +58,29 @@ fn below(own: u32, printed: &str) -> Vec<u32> {
     found
 }
 
+/// `ps` and `kill` answer at once.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+fn ask(program: &'static str, words: &[&str]) -> Result<Ran, String> {
+    Run::new(
+        Program::on_path(program),
+        words,
+        Env::ours(&[SYSTEM]),
+        Time::AtMost(ANSWER_WITHIN),
+    )
+    .run()
+    .map_err(|why| why.to_string())
+}
+
 /// Ends the builds that this run has started, by force. An error says why the list of programs could not be read.
 pub(super) fn end() -> Result<(), String> {
-    let listed = Command::new("ps")
-        .args(["-axo", "pid=,ppid=,comm="])
-        .output()
-        .map_err(|why| format!("ps does not start: {why}"))?;
-    if !listed.status.success() {
-        return Err(format!("ps ended with {}", listed.status));
+    let listed = ask("ps", &["-axo", "pid=,ppid=,comm="])?;
+    if !listed.went_well() {
+        return Err(format!("ps: {}", listed.end));
     }
-    for pid in below(std::process::id(), &String::from_utf8_lossy(&listed.stdout)) {
-        // One that has ended in the meantime is what we want.
-        if let Err(why) = Command::new("kill").args(["-9", &pid.to_string()]).output() {
-            return Err(format!("kill does not start: {why}"));
-        }
+    for pid in below(std::process::id(), &listed.out.text()) {
+        // How it ends does not matter: a build that has ended in the meantime is what we want.
+        ask("kill", &["-9", &pid.to_string()])?;
     }
     Ok(())
 }
