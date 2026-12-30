@@ -1387,7 +1387,11 @@ pub(crate) extern "C" fn on_copy_link(mut data: RefAny, mut info: CallbackInfo) 
     let out = crate::share::hand_out_link(&mut info, &link, share);
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         if let Some(room) = s.room.as_mut() {
-            room.copied = out == crate::share::LinkOut::Copied;
+            room.copied = false;
+        }
+        match out {
+            crate::share::LinkOut::Copying => s.copying.asked(crate::share::CopiedText::Meeting),
+            crate::share::LinkOut::Shared => {}
         }
     }
     Update::RefreshDom

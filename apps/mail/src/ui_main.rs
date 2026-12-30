@@ -265,6 +265,12 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
             app.clone(),
             on_main_resized,
         )
+        // The keyring answers the main window, so a password that it gave is copied from here.
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::CopyAnswered),
+            app.clone(),
+            crate::ui_bridge::on_copy_answer,
+        )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app,

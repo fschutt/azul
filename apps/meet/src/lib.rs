@@ -979,6 +979,8 @@ struct MeetState {
     peer_chat: Vec<(String, chatroom::Changes)>,
     /// The room view's "Copy link" was clicked.
     room_copied: bool,
+    /// The copy that the clipboard has not answered yet.
+    copying: azul_appkit::copying::Copying<share::CopiedText>,
     /// Who is on the stage of the speaker view, from the levels of the audio each peer sends.
     speaker: speaker::ActiveSpeaker,
     /// What the call's side panel shows.
@@ -1210,6 +1212,7 @@ impl MeetState {
             direct: direct::DirectState::default(),
             peer_chat: Vec::new(),
             room_copied: false,
+            copying: azul_appkit::copying::Copying::default(),
             speaker: speaker::ActiveSpeaker::new(),
             panel: SidePanel::Closed,
             chat_drafts: BTreeMap::new(),

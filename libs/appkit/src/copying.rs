@@ -51,6 +51,12 @@ impl<T> Copying<T> {
         self.waits = Some(kept);
     }
 
+    /// The app copies the same thing again, more of it (a table whose rows below the screen come later): what it kept for the
+    /// first copy, to ask with it again.
+    pub fn taken_back(&mut self) -> Option<T> {
+        self.waits.take()
+    }
+
     /// In the callback of `WindowEventFilter::CopyAnswered`. `None`: the app has nothing to say about this copy (a list that
     /// copied its own rows).
     ///
