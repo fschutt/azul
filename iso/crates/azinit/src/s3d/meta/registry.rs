@@ -43,6 +43,9 @@ pub mod order;
 pub mod right;
 
 #[cfg(test)]
+#[path = "registry_bed_test.rs"]
+mod bed_tests;
+#[cfg(test)]
 #[path = "registry_entries_test.rs"]
 mod entries_tests;
 #[cfg(test)]
