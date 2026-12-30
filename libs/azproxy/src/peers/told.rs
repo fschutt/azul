@@ -27,10 +27,12 @@ use super::{
     peer::{lock, Peer},
     seat::Place,
 };
-use crate::{answers::Hears, config::NetworkPages, sqlgate::resultcache::Tables};
+use crate::{answers::Hears, config::NetworkPages, mayhave::OfNetwork, sqlgate::resultcache::Tables};
 
 /// The most pieces that are asked for to fill one gap: more than a server keeps.
 const MOST_PIECES: usize = 8;
+/// What the others hear of a change of a site that is not of the network: a line about a site that no server has.
+static OF_ANOTHER_SITE: &str = "- s";
 /// More than the first line of a word takes.
 const MOST_HEAD: usize = 1_024;
 
@@ -125,12 +127,11 @@ impl Hub {
         lock(&self.numbered.changes)
     }
 
-    /// How this server tells, for its report. One in two networks shares no apps, so what it writes is no word for the others.
+    /// How this server tells, for its report.
     pub(super) fn tells(&self) -> Tells {
         match self.network_pages() {
             NetworkPages::Own => Tells::Counts,
-            NetworkPages::Shared if self.shares_apps() => Tells::Numbers(self.changes().numbers().says().1),
-            NetworkPages::Shared => Tells::Numbers(0),
+            NetworkPages::Shared => Tells::Numbers(self.changes().numbers().says().1),
         }
     }
 
@@ -162,12 +163,12 @@ impl Hub {
             Place::There(id) => peer.id == id,
             Place::Any | Place::Open | Place::Stuck(_) => may_have(peer, name),
         };
-        self.hears_who(writes)
+        self.hears_who(name, writes)
     }
 
     /// As [`Hub::hears`], for the database: the statements of a visitor go to it from the server he is at, also where the app runs on one server.
     pub fn hears_everyone(&self, name: &str) -> Hears {
-        self.hears_who(|peer| may_have(peer, name))
+        self.hears_who(name, |peer| may_have(peer, name))
     }
 
     /// At how many servers the app `name` may run at the same time, this one among them: they share what its database takes.
@@ -175,12 +176,12 @@ impl Hub {
     pub fn sharers(&self, name: &str) -> usize {
         match self.place(name) {
             Place::Here | Place::There(_) => 1,
-            Place::Any | Place::Open | Place::Stuck(_) => 1 + self.partners().iter().filter(|peer| may_have(peer, name)).count(),
+            Place::Any | Place::Open | Place::Stuck(_) => 1 + self.partners(name).iter().filter(|peer| may_have(peer, name)).count(),
         }
     }
 
-    fn hears_who(&self, writes: impl Fn(&Arc<Peer>) -> bool) -> Hears {
-        if self.partners().iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
+    fn hears_who(&self, name: &str, writes: impl Fn(&Arc<Peer>) -> bool) -> Hears {
+        if self.partners(name).iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
     }
 
     /// Notes the changes that `find` finds here, and the last number that is known then. Nobody else finds nothing to tell while this one has them in
@@ -197,8 +198,24 @@ impl Hub {
 
     fn send(&self, outgoing: Option<Outgoing<'_>>) {
         if let Some(outgoing) = outgoing {
-            pieces(&outgoing.word).iter().for_each(|piece| self.tell_all(piece));
+            pieces(&self.for_others(outgoing.word.clone())).iter().for_each(|piece| self.tell_all(piece));
         }
+    }
+
+    /// The word as the others hear it. The changes of all sites here are numbered together, and the ones of a site that is not of the network keep their numbers and say
+    /// nothing else: with a number that is missing the others would ask for it.
+    fn for_others(&self, word: Word) -> Word {
+        let told = |line: String| match Change::read(&line).site.as_str() {
+            "*" => line,
+            site => match self.of_network_now(site) {
+                OfNetwork::Yes => line,
+                OfNetwork::No => OF_ANOTHER_SITE.to_string(),
+                // The others must not keep an old page of a site of the network. Its name is not said.
+                OfNetwork::NotRead => Change::all("*").line(),
+            },
+        };
+        let lines = word.lines.into_iter().map(told).collect();
+        Word { lines, ..word }
     }
 
     /// Waits until the others know every word up to the number `last`, whoever tells it.
@@ -216,7 +233,7 @@ impl Hub {
     /// waited for as well: the visitor of this one may have written it.
     pub(super) fn tell_of_changes(&self, pages: Pages<'_>) {
         // For the servers that go by counts: whoever finds nothing to tell must not go on before them while another one has it in his hands.
-        let _one = self.partners().iter().any(|peer| self.way_to(peer) == Way::Counts).then(|| lock(&self.told.telling));
+        let _one = self.peers().iter().any(|peer| self.way_to(peer) == Way::Counts).then(|| lock(&self.told.telling));
         let mut written = Vec::new();
         let (tables, last) = self.noted(|| {
             written = self.untold();
@@ -245,7 +262,7 @@ impl Hub {
 
     /// Asks `peer` something about the changes, and reads the first word of what it says.
     fn reply_of(&self, peer: &Arc<Peer>, question: &str, most: usize) -> Reply {
-        match peer.ask(self.me(), question, most, WORD_TIME) {
+        match peer.ask(question, most, WORD_TIME) {
             Ok((said, body)) => match said.as_str() {
                 "ok" => Reply::Yes(body),
                 _ => Reply::No,
@@ -257,7 +274,7 @@ impl Hub {
     /// Tells the others that number their changes something, all of them at once, and waits until each has said that he has it. One that missed its
     /// last answer is not waited for: its next look at this server says what it missed.
     fn tell_all(&self, word: &str) {
-        let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Numbers).collect();
+        let told: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Numbers).collect();
         // A fault of this program at one of them counts as no answer.
         let tell = |peer: &Arc<Peer>| match azlin_contain::on_this_thread(|| self.reply_of(peer, word, 1024)).unwrap_or(Reply::Silent) {
             Reply::Yes(_) => {}
@@ -286,10 +303,17 @@ impl Hub {
         let written = |name: &str, tables: &Tables| self.answers_of(name).iter().for_each(|answers| answers.heard(tables));
         let mut old: HashSet<String> = HashSet::new();
         if heard.judge_all {
-            old.extend(self.all_names());
+            old.extend(self.shared_names());
         }
         for change in &heard.changes {
-            let names = if change.site == "*" { self.all_names() } else { vec![change.site.clone()] };
+            let names = match change.site.as_str() {
+                "*" => self.shared_names(),
+                name => match self.of_network_now(name) {
+                    // To make something old once too often does no harm.
+                    OfNetwork::Yes | OfNetwork::NotRead => vec![name.to_string()],
+                    OfNetwork::No => continue,
+                },
+            };
             match &change.what {
                 What::Tables(tables) => names.iter().for_each(|name| written(name, tables)),
                 What::Row { table, .. } => names.iter().for_each(|name| written(name, &Tables::Known(vec![table.clone()]))),
@@ -304,7 +328,7 @@ impl Hub {
             }
         }
         if heard.judge_all {
-            self.all_names().iter().for_each(|name| written(name, &Tables::Unknown));
+            self.shared_names().iter().for_each(|name| written(name, &Tables::Unknown));
         }
         old.iter().for_each(|name| self.mark_old(name));
     }
@@ -374,7 +398,8 @@ impl Hub {
 
     /// The lines of this server that another one missed, as a word; `None` when they are not here any more.
     pub(super) fn missed_by(&self, boot: u64, first: u64, last: u64) -> Option<Word> {
-        self.changes().numbers().missed(&Gap { origin: Arc::from(self.own()), boot, first, last })
+        let word = self.changes().numbers().missed(&Gap { origin: Arc::from(self.own()), boot, first, last });
+        word.map(|word| self.for_others(word))
     }
 }
 

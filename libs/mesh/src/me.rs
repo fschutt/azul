@@ -24,7 +24,7 @@ use crate::{
     fault::Fault,
     proof::{self, Claim, Part, EXPORTER_BYTES},
     record::Kind,
-    Id, SUITE,
+    Id, NetworkKind, SUITE,
 };
 
 /// The name of the protocol in TLS: a listener that serves other things too knows a link by it.
@@ -56,9 +56,34 @@ impl Member {
     }
 }
 
-/// Whether a network, by its name, has the server with this id as a member now. It is asked for every link and for every record on it, so it looks at the list that
-/// holds at that moment ([`crate::kept::Held::member`]) and at no copy.
-pub type Members = Arc<dyn Fn(&str, &Id) -> Member + Send + Sync>;
+/// Whom this server lets in: whether a network, by its name, has the server with an id as a member now. All networks that it knows are of one kind.
+#[derive(Clone)]
+pub struct Members {
+    kind: NetworkKind,
+    ask: Arc<dyn Fn(&str, &Id) -> Member + Send + Sync>,
+}
+
+impl Members {
+    /// `ask` is asked for every link and for every record on it, so it looks at the list that holds at that moment ([`crate::kept::Held::member`]) and at no copy.
+    pub fn new(kind: NetworkKind, ask: impl Fn(&str, &Id) -> Member + Send + Sync + 'static) -> Members {
+        Members { kind, ask: Arc::new(ask) }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> NetworkKind {
+        self.kind
+    }
+
+    pub fn member(&self, network: &str, id: &Id) -> Member {
+        (self.ask)(network, id)
+    }
+}
+
+impl fmt::Debug for Members {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Members").field("kind", &self.kind).finish_non_exhaustive()
+    }
+}
 
 /// Why this server cannot make links.
 #[derive(Clone, Debug, PartialEq)]
@@ -177,12 +202,12 @@ impl Me {
     /// Whether the network has this other server as a member now, for a program that speaks something of its own on a link that is open (HTTP): it asks for every
     /// request.
     pub fn member(&self, network: &str, id: &Id) -> Member {
-        if *id == self.id { Member::No } else { (self.members)(network, id) }
+        if *id == self.id { Member::No } else { self.members.member(network, id) }
     }
 
     /// The proof of this server to the server `other`.
     pub(crate) fn prove(&self, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<Vec<u8>, Fault> {
-        proof::make(&self.keys, part, network, other, exporter, &mut OsRng).map_err(Fault::Own)
+        proof::make(&self.keys, part, self.members.kind(), network, other, exporter, &mut OsRng).map_err(Fault::Own)
     }
 
     /// The caller's proof to the server `wanted`.
@@ -201,7 +226,7 @@ impl Me {
         if claim.id != *wanted || claim.network != network {
             return Err(Fault::OtherServer);
         }
-        claim.check(Part::Answerer, &self.id, exporter)?;
+        claim.check(Part::Answerer, self.members.kind(), &self.id, exporter)?;
         Ok(self.proven(claim))
     }
 
@@ -209,13 +234,13 @@ impl Me {
     pub(crate) fn admit(&self, proof: &[u8], exporter: &[u8; EXPORTER_BYTES]) -> Result<(Proven, Vec<u8>), Fault> {
         let claim = Claim::read(proof)?;
         self.may_call(&claim.network, &claim.id)?;
-        claim.check(Part::Caller, &self.id, exporter)?;
+        claim.check(Part::Caller, self.members.kind(), &self.id, exporter)?;
         let proof = self.prove(Part::Answerer, &claim.network, &claim.id, exporter)?;
         Ok((self.proven(claim), proof))
     }
 
     fn proven(&self, claim: Claim) -> Proven {
-        Proven { members: Arc::clone(&self.members), network: claim.network, peer: claim.id, since: Instant::now(), is_broken: false }
+        Proven { members: self.members.clone(), network: claim.network, peer: claim.id, since: Instant::now(), is_broken: false }
     }
 }
 
@@ -237,7 +262,7 @@ impl Proven {
         if self.is_broken {
             return Err(Fault::Broken);
         }
-        (self.members)(&self.network, &self.peer).admit()?;
+        self.members.member(&self.network, &self.peer).admit()?;
         if kind == Kind::Ask && self.since.elapsed() >= LIFE {
             return Err(Fault::TooOld);
         }

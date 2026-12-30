@@ -10,6 +10,7 @@
 //! folder docs
 //! tag 0.3.0
 //! rollout 10@1781320967 30@1781407367 50@1781493767 100@1781580167
+//! safe-from 0.2.4
 //! note en Tables keep their column widths.
 //! note de Tabellen behalten ihre Spaltenbreiten.
 //! file linux-x86_64 package AzWriter-linux.tar.gz 18900000 <SHA-384> AzWriter-linux
@@ -19,7 +20,12 @@
 //! ```
 //!
 //! One text for all apps: one signature, one request, and nobody can put the versions of two days together. An app may stand in it
-//! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0.
+//! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0. The version before the newest
+//! one always stays: when 0.3.1 turns out to be broken it says `rollout halted`, and whoever installs the app then gets 0.3.0 ([`List::recalled`]).
+//!
+//! `safe-from 0.2.4`: every version of the app below 0.2.4 has a security hole that is known. `safe-from none`: none is known. `safe-from not-yet`:
+//! every version has one, and there is no fix. The line is in every release, from the first list on. So an app that was away for some versions still
+//! knows that its update closes a hole: with 0.2.3 installed, 0.3.0 is urgent, although the hole was closed in 0.2.4 and 0.3.0 closes none itself.
 //!
 //! The last word of a `file` line is the program inside the package, and may hold spaces.
 
@@ -27,6 +33,7 @@ use crate::{
     keys::check_issued,
     package::plain_path,
     refusal::{refuse, Refusal, Why},
+    safe_from::SafeFrom,
     text::{self, is_word, Lines},
     version,
 };
@@ -80,8 +87,11 @@ pub struct ReleaseFile {
 pub enum Rollout {
     /// Everyone at once.
     Everyone,
-    /// From `1` on for `0` percent of the computers. A rollout that ends below 100 percent stays there: that is how one is halted.
+    /// From a time on for so many percent of the computers. The last step is 100 percent: a list whose steps end below that is refused, because only
+    /// the word `halted` takes a version back.
     Steps(Vec<(u8, u64)>),
+    /// Nobody: the version was taken back.
+    Halted,
 }
 
 impl Rollout {
@@ -102,6 +112,7 @@ impl Rollout {
     pub fn percent(&self, now: u64) -> u8 {
         match self {
             Rollout::Everyone => 100,
+            Rollout::Halted => 0,
             Rollout::Steps(steps) => steps
                 .iter()
                 .take_while(|(_, at)| *at <= now)
@@ -113,6 +124,7 @@ impl Rollout {
     fn text(&self) -> String {
         match self {
             Rollout::Everyone => String::from("everyone"),
+            Rollout::Halted => String::from("halted"),
             Rollout::Steps(steps) => steps
                 .iter()
                 .map(|(percent, at)| format!("{percent}@{at}"))
@@ -121,10 +133,27 @@ impl Rollout {
         }
     }
 
-    fn parse(value: &str) -> Option<Rollout> {
-        if value == "everyone" {
-            return Some(Rollout::Everyone);
+    /// Reads `everyone`, `halted` or the steps.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong, as the end of "the list says ...".
+    fn parse(value: &str) -> Result<Rollout, &'static str> {
+        match value {
+            "everyone" => Ok(Rollout::Everyone),
+            "halted" => Ok(Rollout::Halted),
+            steps => match Rollout::steps(steps) {
+                None => Err("a rollout that is none"),
+                Some(steps) if steps.last().is_none_or(|(percent, _)| *percent < 100) => {
+                    Err("a rollout that ends below 100 percent (only the word halted takes a version back)")
+                }
+                Some(steps) => Ok(Rollout::Steps(steps)),
+            },
         }
+    }
+
+    /// `10@1781320967 100@1781407367`: both numbers go up from step to step.
+    fn steps(value: &str) -> Option<Vec<(u8, u64)>> {
         let mut steps: Vec<(u8, u64)> = Vec::new();
         for step in value.split(' ') {
             let (percent, at) = step.split_once('@')?;
@@ -139,7 +168,16 @@ impl Rollout {
             }
             steps.push((percent, at));
         }
-        Some(Rollout::Steps(steps))
+        Some(steps)
+    }
+
+    /// Whether the version was taken back.
+    #[must_use]
+    pub fn is_halted(&self) -> bool {
+        match self {
+            Rollout::Halted => true,
+            Rollout::Everyone | Rollout::Steps(_) => false,
+        }
     }
 }
 
@@ -150,7 +188,7 @@ pub enum Audience {
     Cohort(u8),
     /// Somebody else installs the app here (a package manager): it hears of a release when everyone may have it.
     Told,
-    /// Everything at once: a tester, a first install.
+    /// Every version that is not halted, at once: a tester, a first install.
     All,
 }
 
@@ -159,9 +197,20 @@ impl Audience {
         match self {
             Audience::Cohort(cohort) => cohort < rollout.percent(now),
             Audience::Told => rollout.percent(now) >= 100,
-            Audience::All => true,
+            Audience::All => !rollout.is_halted(),
         }
     }
+}
+
+/// What a list says about the version that is installed ([`List::recalled`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recall<'a> {
+    /// It was not taken back.
+    No,
+    /// It was, and this older version has no known hole: the person is told and can go back to it.
+    GoBack(&'a AppRelease),
+    /// It was, and there is no older version that could be recommended: the person is told, and waits for a newer one.
+    Wait,
 }
 
 /// One version of one app.
@@ -175,6 +224,8 @@ pub struct AppRelease {
     /// The release of its files at the second source (`0.3.0`).
     pub tag: String,
     pub rollout: Rollout,
+    /// Never above the version of the release.
+    pub safe_from: SafeFrom,
     /// What is new: the language and one sentence, in the order they are shown.
     pub notes: Vec<(String, String)>,
     pub files: Vec<ReleaseFile>,
@@ -206,12 +257,13 @@ impl AppRelease {
 
     fn write(&self, out: &mut String) {
         out.push_str(&format!(
-            "app {} {}\nfolder {}\ntag {}\nrollout {}\n",
+            "app {} {}\nfolder {}\ntag {}\nrollout {}\nsafe-from {}\n",
             self.app,
             self.version,
             self.folder,
             self.tag,
-            self.rollout.text()
+            self.rollout.text(),
+            self.safe_from.text()
         ));
         for (language, note) in &self.notes {
             out.push_str(&format!("note {language} {note}\n"));
@@ -249,8 +301,9 @@ impl AppRelease {
         if !is_word(folder, 40) || !is_word(tag, 100) {
             return Err(bad("no plain folder or tag"));
         }
-        let rollout =
-            Rollout::parse(lines.take("rollout")?).ok_or_else(|| bad("a rollout that is none"))?;
+        let rollout = Rollout::parse(lines.take("rollout")?).map_err(bad)?;
+        let safe_from = SafeFrom::read(lines.take("safe-from")?, version)
+            .map_err(|refusal| bad(&refusal.detail))?;
         let mut notes = Vec::new();
         while let Some(note) = lines.take_if("note") {
             let (language, sentence) = note
@@ -286,6 +339,7 @@ impl AppRelease {
             folder: folder.to_string(),
             tag: tag.to_string(),
             rollout,
+            safe_from,
             notes,
             files,
         })
@@ -397,6 +451,20 @@ impl List {
             {
                 return refuse(Why::Unreadable, format!("the list has {head:?} twice"));
             }
+            // A newer version of an app does not forget a hole that an older one names.
+            let forgets = |r: &AppRelease| {
+                if version::newer(&r.version, &release.version) {
+                    r.safe_from.forgets(&release.safe_from, &release.version)
+                } else {
+                    release.safe_from.forgets(&r.safe_from, &r.version)
+                }
+            };
+            if list.of(&release.app).any(forgets) {
+                return refuse(
+                    Why::Unreadable,
+                    format!("the list has two versions of {}, and the newer one forgets a hole of the older one", release.app),
+                );
+            }
             list.releases.push(release);
         }
         lines.end()?;
@@ -449,7 +517,41 @@ impl List {
             .max_by(|a, b| version::compare(&a.version, &b.version))
     }
 
-    /// The newest version of `app` above `installed` that `audience` may have at `now` and that has a file for `platform`.
+    /// Which versions of `app` have a known hole: what its newest version says, whoever may have that one.
+    #[must_use]
+    pub fn safe_from(&self, app: &str) -> &SafeFrom {
+        self.newest(app)
+            .map_or(&SafeFrom::NoHoleKnown, |release| &release.safe_from)
+    }
+
+    /// Whether the list has `version` of `app` and says that it is halted.
+    #[must_use]
+    pub fn is_halted(&self, app: &str, version: &str) -> bool {
+        self.of(app)
+            .any(|r| r.version == version && r.rollout.is_halted())
+    }
+
+    /// What to tell somebody who has `installed` of `app`, when [`List::offer`] has nothing newer: whether that version was taken back, and which older one
+    /// for `platform` to go back to. A version with a known hole is not recommended.
+    #[must_use]
+    pub fn recalled(&self, app: &str, installed: &str, platform: &str) -> Recall<'_> {
+        if !self.is_halted(app, installed) {
+            return Recall::No;
+        }
+        let holes = self.safe_from(app);
+        self.of(app)
+            .filter(|r| {
+                r.file_for(platform).is_some()
+                    && version::newer(installed, &r.version)
+                    && !r.rollout.is_halted()
+                    && !holes.has_hole(&r.version)
+            })
+            .max_by(|a, b| version::compare(&a.version, &b.version))
+            .map_or(Recall::Wait, Recall::GoBack)
+    }
+
+    /// The newest version of `app` above `installed` that `audience` may have at `now` and that has a file for `platform`. A halted version is offered to
+    /// nobody.
     ///
     /// # Errors
     ///

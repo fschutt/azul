@@ -224,7 +224,7 @@ fn the_question_before_a_server_leaves_names_both_and_shows_the_command() {
     assert_ids(&dom, &["workspace-network-remove-go", "workspace-network-remove-command", "workspace-sheet-cancel"], &[]);
     let said = said_on(&dom);
     assert!(said.contains("Pages VM 1") && said.contains("main"), "{said}");
-    assert!(said.contains("azproxy network remove main pages-vm-1"), "{said}");
+    assert!(said.contains("azproxy network remove pages-vm-1"), "{said}");
 }
 
 #[test]

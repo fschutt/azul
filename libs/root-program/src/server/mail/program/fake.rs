@@ -230,8 +230,12 @@ impl World {
                 well("")
             }
             [_, "--config=/etc/stalwart/config.json"] => {
-                for wanted in ["--unit=stalwart-recovery", "--property=User=stalwart", "--property=ProtectSystem=strict", "--setenv=STALWART_RECOVERY_MODE_BIND=127.0.0.1"] {
+                for wanted in ["--unit=stalwart-recovery", "--property=User=stalwart", "--setenv=STALWART_RECOVERY_MODE_BIND=127.0.0.1"] {
                     assert!(properties.contains(&wanted), "{wanted} is not in {properties:?}");
+                }
+                // this run reads what the network sends as well as the service does, so it stands behind the same walls
+                for wall in super::files::WALLS {
+                    assert!(properties.contains(&format!("--property={wall}").as_str()), "{wall} is not in {properties:?}");
                 }
                 assert_eq!(self.mode.get(), Mode::Off, "two cannot have the data");
                 fs::create_dir_all(self.place.at(Path::new("/var/lib/stalwart/data"))).unwrap();

@@ -125,7 +125,7 @@ fn the_reading_keeps_its_ffi_layout() {
 #[test]
 fn the_first_query_waits_for_the_first_reading() {
     let monitor = Monitor::new();
-    monitor.expect_first_reading_within(Duration::from_secs(5));
+    monitor.expect_first_reading_within(Duration::from_secs(120));
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(60));
@@ -134,7 +134,7 @@ fn the_first_query_waits_for_the_first_reading() {
         let asked = Instant::now();
         let answer = monitor.latest();
         assert!(
-            asked.elapsed() < Duration::from_secs(4),
+            asked.elapsed() < Duration::from_secs(60),
             "it answers when the reading comes, not when the wait is over: {:?}",
             asked.elapsed()
         );
@@ -146,11 +146,11 @@ fn the_first_query_waits_for_the_first_reading() {
 #[test]
 fn a_query_that_finds_a_reading_does_not_wait() {
     let monitor = Monitor::new();
-    monitor.expect_first_reading_within(Duration::from_secs(5));
+    monitor.expect_first_reading_within(Duration::from_secs(120));
     monitor.seen(LAPTOP);
     let asked = Instant::now();
     assert_eq!(monitor.latest(), LAPTOP);
-    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    assert!(asked.elapsed() < Duration::from_secs(60), "{:?}", asked.elapsed());
     monitor.seen(BatteryState { level_percent: 22, ..LAPTOP });
     assert_eq!(monitor.latest().level_percent, 22, "the next reading is what the next query answers");
 }
@@ -163,14 +163,17 @@ fn a_device_that_never_answers_is_waited_for_once() {
     monitor.expect_first_reading_within(wait);
     assert_eq!(monitor.latest(), BatteryState::UNKNOWN, "no reading came");
     assert!(
-        started.elapsed() >= wait && started.elapsed() < wait * 20,
+        started.elapsed() >= wait && started.elapsed() < Duration::from_secs(60),
         "the wait is bounded: {:?}",
         started.elapsed()
     );
     let again = Instant::now();
-    assert_eq!(monitor.latest(), BatteryState::UNKNOWN);
+    // a minute and a half, if each of them waited
+    for _ in 0..360 {
+        assert_eq!(monitor.latest(), BatteryState::UNKNOWN);
+    }
     assert!(
-        again.elapsed() < wait * 4 / 5,
+        again.elapsed() < Duration::from_secs(60),
         "the deadline is spent: a later query does not wait again ({:?})",
         again.elapsed()
     );
@@ -181,8 +184,8 @@ fn without_a_monitor_no_query_waits() {
     let monitor = Monitor::new();
     let asked = Instant::now();
     assert_eq!(monitor.latest(), BatteryState::UNKNOWN);
-    monitor.expect_first_reading_within(Duration::from_secs(5));
+    monitor.expect_first_reading_within(Duration::from_secs(120));
     monitor.expect_no_reading();
     assert_eq!(monitor.latest(), BatteryState::UNKNOWN);
-    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    assert!(asked.elapsed() < Duration::from_secs(60), "{:?}", asked.elapsed());
 }

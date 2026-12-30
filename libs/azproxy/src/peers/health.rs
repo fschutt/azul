@@ -105,8 +105,8 @@ pub struct Report {
     pub cores: u32,
     /// The requests of all apps that run now.
     pub running: u32,
-    /// The signed lists it holds: each network with its serial.
-    pub lists: Vec<(String, u64)>,
+    /// The signed list it holds: its network and its serial.
+    pub list: Option<(String, u64)>,
     /// Where the apps that keep files run, as it has written it down.
     pub seats: BTreeMap<String, Seat>,
     /// The apps of which it says a seat that this version cannot read: nobody gives another one meanwhile.
@@ -160,7 +160,7 @@ impl Report {
             Tells::Counts => {}
             Tells::Numbers(last) => text.push_str(&format!("changes {last}\n")),
         }
-        let lists = self.lists.iter().map(|(network, serial)| format!("list {network} {serial}\n"));
+        let list = self.list.iter().map(|(network, serial)| format!("list {network} {serial}\n"));
         let seats = self.seats.iter().map(|(host, seat)| format!("seat {host} {}\n", seat.to_word()));
         let sites = self.sites.iter().map(|site| {
             format!(
@@ -177,7 +177,7 @@ impl Report {
             )
         });
         let mut count = text.lines().count();
-        for line in lists.chain(seats).chain(sites) {
+        for line in list.chain(seats).chain(sites) {
             count += 1;
             if text.len() + line.len() + CUT.len() > MOST_BYTES || count >= MOST_LINES {
                 text.push_str(CUT);
@@ -207,7 +207,7 @@ impl Report {
                 ["changes", last] => report.tells = Tells::Numbers(last.parse().ok()?),
                 ["cores", cores] => report.cores = cores.parse().ok()?,
                 ["running", running] => report.running = running.parse().ok()?,
-                ["list", network, serial] if crate::home::valid_name(network) => report.lists.push(((*network).to_string(), serial.parse().ok()?)),
+                ["list", network, serial] if crate::home::valid_name(network) => report.list = Some(((*network).to_string(), serial.parse().ok()?)),
                 // The word of a newer azproxy that this one cannot read costs this seat, and not the report.
                 ["seat", host, word, ..] if valid_site_name(host) && report.seats.len() + report.odd_seats.len() < seat::MOST => match Seat::parse(word).filter(|_| words.len() == 3) {
                     Some(seat) => drop(report.seats.insert((*host).to_string(), seat)),

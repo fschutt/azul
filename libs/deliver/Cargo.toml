@@ -29,6 +29,10 @@ base64 = "0.22"
 # statvfs: the free space of the disk the spool lies on (libc 0.2.189 is in Cargo.lock already).
 libc = "0.2"
 
+[dev-dependencies]
+# Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
+azlin-testroom = { path = "../testroom" }
+
 [lib]
 name = "azlin_deliver"
 path = "src/lib.rs"

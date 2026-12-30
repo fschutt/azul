@@ -1,8 +1,6 @@
 //! The own lane: who may use it, the place of a job from one commit to the next, a command and what ends it.
 #![cfg(unix)]
 
-use std::process::Stdio;
-
 use super::*;
 use crate::scratch::{Held as HeldJob, Scratch};
 
@@ -257,19 +255,19 @@ fn a_command_begins_in_the_folder_of_the_caller() {
 fn what_a_command_leaves_running_ends_with_it() {
     let base = folder("left");
     let job = HeldJob::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
-    let mut bash = Command::new("bash");
-    bash.args(["-c", "sleep 300 > /dev/null 2>&1 & echo $! > pid"]).current_dir(&*base);
+    let mut leaves = Command::new(azul_testroom::child());
+    leaves.args(["leave", "300000", "write", "pid", "{child}"]).current_dir(&*base);
     let ended = noted(&job, |started| {
-        system::run_watched(&mut bash, Duration::from_secs(30), GRACE, &mut |group| {
+        system::run_watched(&mut leaves, Duration::from_secs(30), GRACE, &mut |group| {
             started(group);
             assert_eq!(fs::read_to_string(job.dir.join(GROUP_FILE)).unwrap(), group.to_string());
         }, &|| false)
     });
     assert_eq!(ended.unwrap(), system::Ended::Code(0));
     assert!(!job.dir.join(GROUP_FILE).exists());
-    let pid = fs::read_to_string(base.join("pid")).unwrap();
+    let pid = fs::read_to_string(base.join("pid")).unwrap().trim().parse().unwrap();
     let until = Instant::now() + Duration::from_secs(10);
-    while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success() {
+    while azul_testroom::runs(pid) {
         assert!(Instant::now() < until, "it still runs");
         std::thread::sleep(Duration::from_millis(50));
     }

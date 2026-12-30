@@ -266,7 +266,7 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
     Chosen::Serve { site: live, cookies: Vec::new(), between: !active.is_empty(), unreleased }
 }
 
-/// Writes down which preview links work from now on: `azproxy preview` gives a link out when every server says so. Without the file it says that
+/// Writes down which preview links work from now on: `azproxy site preview` gives a link out when every server says so. Without the file it says that
 /// the server has not loaded it.
 fn note_loaded(store: &Store, open: &[[u8; HASH_BYTES]]) {
     let text: String = open.iter().map(|token| format!("{}\n", hex(token))).collect();
@@ -322,7 +322,7 @@ fn add_previews_of_keys(store: &Store, limits: &Limits, plan: &mut Plan) -> Vec<
         return Vec::new();
     }
     let host = store.site_name().unwrap_or_default();
-    let proxy = Store::new(store.proxy_root());
+    let proxy = store.proxy();
     let pinned = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
     let is_pinned = pinned.contains(&host);
     let needs = |dir: PathBuf| {
@@ -351,13 +351,19 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
         Ok(plan) => plan,
         Err(failure) => return Some(format!("the plan of this site is damaged and is not applied: {}", failure.message)),
     };
-    let of_keys = add_previews_of_keys(store, limits, &mut plan);
+    let of_keys = if shared.of_before().is_some() {
+        // A link that the owner takes back in the network of now would open the copy of before still, so none does.
+        plan.grants.clear();
+        Vec::new()
+    } else {
+        add_previews_of_keys(store, limits, &mut plan)
+    };
     let before = shared.picture();
     if before.complete && before.plan == plan {
         return None;
     }
     let host = store.site_name().unwrap_or_default();
-    let proxy = Store::new(store.proxy_root());
+    let proxy = store.proxy();
     let pinned_list = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
     let is_pinned = pinned_list.contains(&host);
     let other_pinned = if is_pinned {

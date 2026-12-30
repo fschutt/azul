@@ -74,7 +74,7 @@ impl Service {
 
     fn restart(&self) {
         let number = fs::read_to_string(self.dir.join("stalwart.pid")).unwrap();
-        assert!(Command::new("kill").arg(number.trim()).status().unwrap().success());
+        assert!(azul_testroom::signal(number.trim().parse().unwrap(), 15));
         let mut tries = 0;
         while [IMAP, "127.0.0.1:8080"].iter().any(|address| Service::listens(address) == Door::Open) {
             tries += 1;

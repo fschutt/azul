@@ -150,7 +150,7 @@ fn the_real_process_has_memory_threads_and_open_files() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_real_process_is_read_with_ps() {
-    let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+    let mut child = std::process::Command::new(azul_testroom::child()).args(["wait", "5000"]).spawn().unwrap();
     let keep3 = folder("ps-work");
     let mut reader = Reader::new(child.id(), &keep3, 0);
     let sample = reader.read(1000);

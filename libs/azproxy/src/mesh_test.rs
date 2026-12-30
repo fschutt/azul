@@ -32,7 +32,7 @@ fn site(host: &str) -> SiteInfo {
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {
-    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None, peers: None, disk: None }).collect() }
+    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }).collect() }
 }
 
 fn bind(home: &Home, host: &str, network: &str, folder: &std::path::Path) {
@@ -92,7 +92,7 @@ fn after_the_install_the_server_joins_a_network_that_is_made_and_keeps_its_place
     let request = Request { network: Some("main".to_string()), place: Some(Position::parse("37.77,-122.42", Some("San Francisco")).unwrap()), ..Request::default() };
     let (result, out) = after(&home, &request, "us-east");
     result.unwrap();
-    assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST\n");
+    assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST --network main\n");
     assert_eq!(home.network("main").unwrap().members, ["us-east"]);
     assert_eq!(home.place("us-east").unwrap().unwrap().coordinates(), "37.77,-122.42");
     let second = Request { network: Some("main".to_string()), place: None, ..Request::default() };
@@ -302,7 +302,7 @@ fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
 
 /// What the servers `servers` answered for the site of `row`: each with its row, or without one when the server does not have the site.
 fn round_of(servers: Vec<(&str, Option<SiteInfo>)>) -> CertificateRound {
-    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None, peers: None, disk: None }).collect();
+    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }).collect();
     Listing { proxies }.certificate_round("pages.example.org")
 }
 
@@ -357,8 +357,8 @@ fn a_server_without_a_certificate_makes_the_deploy_order_even_when_another_serve
     assert_eq!(two_lack, CertificateRound { words: None, lacking: vec!["web1".to_string(), "web2".to_string()] });
     // A server that could not be asked is not counted as one that has none.
     let proxies = vec![
-        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None, peers: None, disk: None },
-        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None, peers: None, disk: None },
+        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
+        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
     ];
     let asked = Listing { proxies }.certificate_round("pages.example.org");
     assert_eq!(certificate_step(Some(&asked), &points, "web2.example.org"), CertificateStep::InPlace("certificate 60 days".to_string()));
@@ -375,13 +375,79 @@ fn the_last_line_of_an_install_is_left_out_only_when_it_is_the_next_command() {
 }
 
 #[test]
-fn the_first_server_makes_the_first_network_and_a_later_one_joins_only_what_is_named() {
-    let dir = TempDir::new("azproxy-mesh");
-    let empty = Home::new(dir.path().join("empty"));
-    let of = |home: &Home, words: &[&str]| Request::read(&parsed(words), home).unwrap().or_the_first_network(home).network;
-    assert_eq!(of(&empty, &["root@example.org"]), Some("main".to_string()));
-    assert_eq!(of(&empty, &["root@example.org", "--network", "shop"]), Some("shop".to_string()));
+fn a_server_joins_default_when_nobody_names_a_network_and_a_member_stays_where_it_is() {
+    let (_dir, home) = home_with(&["web", "shop1"]);
+    let of = |proxy: &str, words: &[&str]| Request::read(&parsed(words), &home).unwrap().or_default(&home, proxy).unwrap().network;
+    assert_eq!(of("web", &["root@example.org"]).as_deref(), Some("default"));
+    assert_eq!(of("web", &["root@example.org", "--network", "shop"]).as_deref(), Some("shop"));
+    let mut shop = Network::new("shop").unwrap();
+    shop.add("shop1").unwrap();
+    home.save_network(&shop).unwrap();
+    assert_eq!(of("shop1", &["root@example.org"]), None, "a second install of a server changes no network");
+    assert_eq!(of("web", &["root@example.org"]).as_deref(), Some("default"), "the only network there is does not get a server that nobody put into it");
+}
+
+/// `web3` is in `shop`. A second install without `--network` must not give it the websites of `default`.
+#[test]
+fn a_network_that_cannot_be_read_stops_an_install_without_a_network_before_the_server_is_touched() {
+    let (_dir, home) = home_with(&["web1", "web3"]);
+    for (name, member) in [("default", "web1"), ("shop", "web3")] {
+        let mut network = Network::new(name).unwrap();
+        network.add(member).unwrap();
+        home.save_network(&network).unwrap();
+    }
+    let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
+    std::fs::write(home.networks_dir().join("shop"), "azproxy-network 1\nepoch 0\nmem").unwrap();
+    for words in [vec!["root@web3"], vec!["root@web3", "--name", "web3"]] {
+        let refused = Request::read(&parsed(&words), &home).unwrap_err();
+        assert_eq!(refused.exit, 78, "{refused:?}");
+        assert!(refused.message.contains(&home.networks_dir().join("shop").display().to_string()) && refused.message.contains("--network NAME"), "{}", refused.message);
+    }
+    // The file broke while the program was installed.
+    assert_eq!(request.or_default(&home, "web3").unwrap_err().exit, 78);
+    assert_eq!(home.network("default").unwrap().members, ["web1"]);
+    // Whoever names the network knows where the server belongs.
+    assert_eq!(Request::read(&parsed(&["root@web3", "--network", "default"]), &home).unwrap().network.as_deref(), Some("default"));
+}
+
+/// Another computer of the owner put `web3` into `shop`: only the signed list says so here.
+#[cfg(feature = "install")]
+#[test]
+fn a_server_that_only_the_signed_list_of_a_network_names_does_not_join_default() {
+    use crate::serverlist::{Member, ServerList};
+    let (_dir, home) = home_with(&["web2", "web3"]);
+    let mut shop = Network::new("shop").unwrap();
+    shop.add("web2").unwrap();
+    home.save_network(&shop).unwrap();
+    let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
+    let list = ServerList { network: "shop".to_string(), origin: crate::fixtures::ORIGIN, serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
+    crate::fixtures::keep_list(&home, &list, &crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1);
+    let path = home.dir().join("lists/shop.txt");
+    let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
+    assert_eq!(request.clone().or_default(&home, "web3").unwrap().network, None);
+    std::fs::write(&path, "no list").unwrap();
+    assert_eq!(request.or_default(&home, "web3").unwrap_err().code, "list-damaged");
+}
+
+#[test]
+fn an_install_without_a_network_ends_in_default_and_the_next_command_needs_no_flag() {
     let (_dir, home) = home_with(&["web"]);
-    assert!(!home.names().is_empty());
-    assert_eq!(of(&home, &["root@example.org"]), None, "the sites and keys of a network go to no server that nobody put into it");
+    let request = Request::read(&parsed(&["root@example.org"]), &home).unwrap().or_default(&home, "web").unwrap();
+    let (result, out) = after(&home, &request, "web");
+    result.unwrap();
+    assert_eq!(out, "network default: made now, web is its first server\nNext: azproxy deploy FOLDER --site HOST\n");
+    assert_eq!(home.network("default").unwrap().members, ["web"]);
+}
+
+#[test]
+fn a_default_that_is_full_is_said_before_the_server_is_touched() {
+    let names: Vec<String> = (0..MAX_MEMBERS).map(|number| format!("web{number:02}")).collect();
+    let (_dir, home) = home_with(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut full = Network::new("default").unwrap();
+    names.iter().for_each(|name| {
+        full.add(name).unwrap();
+    });
+    home.save_network(&full).unwrap();
+    assert_eq!(Request::read(&parsed(&["--name", "late"]), &home).unwrap_err().code, "sdt-network-full");
+    Request::read(&parsed(&["--name", "web03"]), &home).unwrap();
 }

@@ -3,7 +3,7 @@
 # "stays" behind the rows: the place is right, and the row says why.
 2 apps/drive-cli/src/tools/completions.rs | SH079: stays
 1 apps/drive/src/command_line.rs | SH068: stays
-5 apps/workspace/src/model.rs | SH042, SH075
+3 apps/workspace/src/model.rs | SH042, SH075
 1 doc/src/mobile/toolchain.rs | SH049
 2 iso/crates/azctl/src/ctl/daily.rs | SH075
 1 iso/crates/azctl/src/ctl/devenv.rs | SH075

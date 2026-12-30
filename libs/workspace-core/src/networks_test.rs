@@ -69,19 +69,20 @@ fn a_name_is_one_the_programs_take_and_new() {
     let (mut ws, _) = with_proxies();
     let limits = Limits::default();
     let c = ctx(ANNA, &limits);
-    let long = "x".repeat(33);
+    let long = "x".repeat(NETWORK_NAME_MAX + 1);
     for (name, wanted) in [
         ("", "azworkspace-networks-name-empty"),
         ("   ", "azworkspace-networks-name-empty"),
         (".hidden", "azworkspace-networks-name-invalid"),
         ("-dash", "azworkspace-networks-name-invalid"),
+        ("_line", "azworkspace-networks-name-invalid"),
         ("two words", "azworkspace-networks-name-invalid"),
         ("a/b", "azworkspace-networks-name-invalid"),
         (long.as_str(), "azworkspace-networks-name-invalid"),
     ] {
         assert_eq!(key(ws.add_network(&c, name, NetworkKind::Pages)), wanted, "{name:?}");
     }
-    assert!(valid_name(&"x".repeat(32)) && valid_name("my_net-1.b"));
+    assert!(valid_name(&"x".repeat(NETWORK_NAME_MAX)) && valid_name("my_net-1.b"));
     ws.add_network(&c, "main", NetworkKind::Pages).expect("a network");
     assert_eq!(key(ws.add_network(&c, "MAIN", NetworkKind::Pages)), "azworkspace-networks-exists");
     ws.add_network(&c, "main", NetworkKind::Runners).expect("the same name for the other kind");
@@ -103,13 +104,26 @@ fn the_first_network_is_made_without_being_asked_and_shown_from_the_second() {
     let (mut ws, _) = with_proxies();
     let limits = Limits::default();
     let c = ctx(ANNA, &limits);
-    let first = ws.ensure_main_network(&c, NetworkKind::Pages).expect("main");
-    assert_eq!(ws.network(&first).map(|n| n.name.as_str()), Some(MAIN_NETWORK));
-    assert_eq!(ws.ensure_main_network(&c, NetworkKind::Pages).expect("the same"), first);
+    let first = ws.ensure_first_network(&c, NetworkKind::Pages).expect("default");
+    assert_eq!(ws.network(&first).map(|n| n.name.as_str()), Some(DEFAULT_NETWORK));
+    assert_eq!(ws.ensure_first_network(&c, NetworkKind::Pages).expect("the same"), first);
     assert!(!ws.networks_shown(NetworkKind::Pages));
     ws.add_network(&c, "edge", NetworkKind::Pages).expect("a second network");
     assert!(ws.networks_shown(NetworkKind::Pages));
     assert!(!ws.networks_shown(NetworkKind::Runners), "the runners have none");
+    let mesh = ws.ensure_first_network(&c, NetworkKind::Runners).expect("main");
+    assert_eq!(ws.network(&mesh).map(|n| n.name.as_str()), Some(MAIN_NETWORK));
+}
+
+#[test]
+fn a_pages_server_that_nobody_placed_never_joins_a_network_with_another_name() {
+    let (mut ws, _) = with_proxies();
+    let limits = Limits::default();
+    let c = ctx(ANNA, &limits);
+    let shop = ws.add_network(&c, "shop", NetworkKind::Pages).expect("a network").id;
+    let first = ws.ensure_first_network(&c, NetworkKind::Pages).expect("default");
+    assert_ne!(first, shop);
+    assert_eq!(ws.network(&first).map(|n| n.name.as_str()), Some(DEFAULT_NETWORK));
 }
 
 #[test]
@@ -187,11 +201,11 @@ fn what_a_network_should_be_names_the_machines_by_their_programs_and_says_the_te
     }
     let sync = ws.network_sync(&net).expect("what it should be");
     assert_eq!((sync.name.as_str(), sync.kind, sync.members.clone()), ("main", NetworkKind::Pages, vec!["proxy-1".to_string(), "proxy-2".to_string()]));
-    assert_eq!(sync.create_command().as_deref(), Some("azproxy network create main proxy-1 proxy-2"));
-    assert_eq!(sync.add_command(&["proxy-3"]).as_deref(), Some("azproxy network add main proxy-3"));
-    assert_eq!(sync.remove_command(&["proxy-2"]).as_deref(), Some("azproxy network remove main proxy-2"));
+    assert_eq!(sync.show_command().as_deref(), Some("azproxy network"));
+    assert_eq!(sync.create_command().as_deref(), Some("azproxy network create main"));
+    assert_eq!(sync.remove_command("proxy-2").as_deref(), Some("azproxy network remove proxy-2"));
     let mesh = NetworkSync { name: "main".to_string(), kind: NetworkKind::Runners, members: Vec::new() };
-    assert_eq!(mesh.create_command(), None, "azci has no such verb yet");
+    assert_eq!((mesh.show_command(), mesh.create_command(), mesh.remove_command("proxy-2")), (None, None, None), "azci has no such verb yet");
     assert_eq!(key(ws.network_sync("net-99")), "azworkspace-networks-unknown");
 }
 

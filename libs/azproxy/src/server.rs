@@ -23,7 +23,6 @@ use std::{
     collections::HashMap,
     io::{self, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
-    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock, RwLock, Weak,
@@ -81,8 +80,10 @@ pub struct Shared {
     /// whoever has no time to look. `false` says nothing.
     alone: AtomicBool,
     relay: RwLock<Option<Arc<crate::relay::service::SiteRelay>>>,
-    /// The other servers, for the loop of the site.
+    /// The other servers, for the loop of the site. A copy of before has none.
     hub: OnceLock<Arc<Hub>>,
+    /// Set for the copy of a site in the folder of a network that this server went out of.
+    before: OnceLock<Arc<crate::store::served::OldSite>>,
     /// The version of the app that the runner has live, 0 for none: while a new version does not start, the one before goes on answering.
     pub(crate) answering: Arc<AtomicU64>,
     /// Goes up when the loop of the site is to look at once.
@@ -162,6 +163,7 @@ impl Shared {
             alone: AtomicBool::new(false),
             relay: RwLock::new(None),
             hub: OnceLock::new(),
+            before: OnceLock::new(),
             answering: Arc::default(),
             nudges: AtomicU64::new(0),
             functions: RwLock::new(None),
@@ -236,7 +238,7 @@ impl Shared {
         hosts.dedup();
         let Some(table) = self.table.get().and_then(Weak::upgrade) else { return Vec::new() };
         let table = table.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        hosts.iter().filter_map(|host| table.get(host)).filter(|other| !std::ptr::eq(Arc::as_ptr(other), self)).cloned().collect()
+        hosts.iter().filter_map(|host| table.get(host)).filter(|other| !std::ptr::eq(Arc::as_ptr(other), self) && other.of_before().is_some() == self.of_before().is_some()).cloned().collect()
     }
 
     /// Notes a request hit at `now` (monotonic max for LRU ordering).
@@ -270,7 +272,22 @@ impl Shared {
 
     /// Hands the other servers of the network in; the first call counts.
     pub fn set_hub(&self, hub: Arc<Hub>) {
-        let _ = self.hub.set(hub);
+        // The other servers are the ones of the network of now, and a copy of before is none of its sites.
+        if self.of_before().is_none() {
+            let _ = self.hub.set(hub);
+        }
+    }
+
+    /// Says that this is a copy of before ([`crate::store::served`]); the first call counts.
+    pub fn set_before(&self, before: Arc<crate::store::served::OldSite>) {
+        // drop: a site that runs is one copy for all of its time
+        let _ = self.before.set(before);
+    }
+
+    /// The copy of before that this is, `None` for a site of the network that the server is in.
+    #[must_use]
+    pub fn of_before(&self) -> Option<&Arc<crate::store::served::OldSite>> {
+        self.before.get()
     }
 
     #[must_use]
@@ -329,7 +346,8 @@ impl Shared {
     pub(crate) fn app_of(&self) -> WhoseApp {
         let Some(name) = self.app_name().filter(|name| **name != *self.kept.host()) else { return WhoseApp::Own };
         let other = self.table.get().and_then(Weak::upgrade).and_then(|table| table.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).cloned());
-        other.map_or(WhoseApp::NotHere, WhoseApp::Other)
+        // One of the two is a copy of before: its app is not the one of this site.
+        other.filter(|other| other.of_before().is_some() == self.of_before().is_some()).map_or(WhoseApp::NotHere, WhoseApp::Other)
     }
 
     /// The counts for the limits of the site: the ones of its app, for all hosts that the app answers.
@@ -562,7 +580,7 @@ pub enum Mode {
     Tls { config: TlsConfig, certificates: Arc<Certificates> },
     /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the host is a site that
     /// has a certificate.
-    Redirect { https_port: u16, certificates: Arc<Certificates>, acme: Option<Arc<Responder>>, lists: Option<Arc<PathBuf>> },
+    Redirect { https_port: u16, certificates: Arc<Certificates>, acme: Option<Arc<Responder>> },
 }
 
 impl Mode {
@@ -939,17 +957,7 @@ fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>, seconds: u64)
 
 /// The answer of the redirect listener to a request that was understood: a 308 for the host of a site that has a
 /// certificate that names it, a 503 for a site that has none yet, a 421 for every other host.
-fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, lists: Option<&Path>, request: &http::Request, nobody: &Nobody<'_>, now: u64) -> http::Response {
-    // The signed proxy list of a network, for the peers of this server: the same text for any host (it is checked by its signature).
-    if let (Some(root), http::Method::Get) = (lists, request.method) {
-        if let Some(found) = crate::proxylist::answer(root, &request.path) {
-            return found.map_or_else(|| http::plain(404, "not found", now), |text| http::list_answer(&text, now));
-        }
-        // A peer of a network that asks which versions are live here, or for the signed file of one ([`crate::catchup`]).
-        if let Some(found) = crate::catchup::answer(&crate::store::Store::new(root), &request.path, nobody.client, &mut azul_crypto::rng::OsRng, now) {
-            return found;
-        }
-    }
+fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, request: &http::Request, nobody: &Nobody<'_>, now: u64) -> http::Response {
     if let (Some(responder), http::Method::Get) = (acme, request.method) {
         match acme_site::challenge(&request.path) {
             Challenge::NotOne => {}
@@ -1346,6 +1354,8 @@ impl Lane {
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
+        // On the own computer of the author a preview answers for itself first ([`crate::preview`]).
+        let head = head.and_then(|head| sites.preview().and_then(|preview| preview.first(&head, sites, now)).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
         // Whoever has a preview link that is not open gets a page that says so, and nothing of the live site.
         let head = head.and_then(|head| rollout::turned_away(&head, mode, sites, server_name.as_deref(), now).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
         // A paused site shows nobody anything but its short page, whatever is asked for.
@@ -1366,8 +1376,8 @@ impl Lane {
                 return None;
             }
         }
-        // What is in memory answers first; everything else goes the long way.
-        if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
+        // What is in memory answers first; everything else goes the long way. The pages of a preview get their script on that way.
+        if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. }) || sites.preview().is_some()) {
             let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
             let asked = Instant::now();
             if let Some(given) = seat.give(sites, head, address, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
@@ -1461,9 +1471,12 @@ impl Lane {
                     let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
                     let nobody = Nobody { check, local, client: address, caller: Caller::of(address, &head) };
                     match mode {
-                        Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
+                        Mode::Redirect { https_port, certificates, acme } => (redirect(sites, certificates, *https_port, acme.as_deref(), &request, &nobody, now), None),
                         Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
-                        Mode::Plain => plain_site(sites, &request, &visit, &nobody, now),
+                        Mode::Plain => match sites.preview() {
+                            None => plain_site(sites, &request, &visit, &nobody, now),
+                            Some(preview) => preview.dressed(&request, now, |request| plain_site(sites, request, &visit, &nobody, now)),
+                        },
                     }
                 }
                 Err(refusal) => (http::refuse(&refusal, now), None),
@@ -1521,7 +1534,7 @@ impl Server {
         Server::bind_exposed(bind, port, mode, crate::config::Exposure::ThisComputer, sites, limits, clock)
     }
 
-    /// [`Server::bind_mode`] with the exposure the plain listener may have (`azproxy serve --file --lan`): a listener that is
+    /// [`Server::bind_mode`] with the exposure the plain listener may have (`azproxy preview --lan`): a listener that is
     /// TLS or a redirect is checked as before.
     ///
     /// # Errors
@@ -1634,9 +1647,9 @@ impl Server {
             #[cfg(target_os = "linux")]
             two: std::sync::OnceLock::new(),
         });
-        // The listener that only redirects has nothing in memory.
+        // The listener that only redirects has nothing in memory, and a preview answers nothing from it.
         #[cfg(target_os = "linux")]
-        if !matches!(self.mode, Mode::Redirect { .. }) {
+        if !matches!(self.mode, Mode::Redirect { .. }) && self.sites.preview().is_none() {
             if let Some(hot) = crate::hot::Hot::start(&lane) {
                 let _ = lane.hot.set(hot);
                 if let Mode::Tls { config, .. } = &self.mode {

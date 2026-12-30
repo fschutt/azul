@@ -53,9 +53,9 @@ fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
                 let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
                 let root = (*proxy).clone();
                 let server = scope.spawn(move || {
-                    let transport = crate::proxylist::peer_transport();
+                    let links = crate::link_sim::LinkSim::new();
                     let log = Mutex::new(Vec::new());
-                    crate::serve::serve(&root, &config, &roomy(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
+                    crate::serve::serve(&crate::store::rooms::NetworkRoom::of_test(&root), &config, &roomy(), &NoOpener, &*links, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
                 });
                 let address = SocketAddr::from(([127, 0, 0, 1], port));
                 let until = std::time::Instant::now() + Duration::from_secs(20);
@@ -449,7 +449,7 @@ fn a_job_says_that_the_php_of_its_site_runs_on_the_server() {
     fs::create_dir_all(docs.join("app")).unwrap();
     fs::write(docs.join("app/index.php"), "<?php echo 1;").unwrap();
     // The proxy takes an app when the socket of a runner is there.
-    fs::write(crate::runner_says::socket_for(bed.proxy.proxy_root()), "").unwrap();
+    fs::write(crate::runner_says::socket_for(bed.proxy.base_root()), "").unwrap();
     served(&[&bed.proxy], &|addresses| {
         let at = format!("http://{}", addresses[0]);
         let (code, out, err) = azproxy(&bed, &["deploy", docs.to_str().unwrap(), "--key-env", "AZPAGES_KEY", "--at", &at, "--ask"], &[("AZPAGES_KEY", secret.as_str())]);

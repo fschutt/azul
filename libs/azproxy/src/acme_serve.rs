@@ -143,7 +143,8 @@ impl Renewer<'_> {
         self.pass_with(&|| now, rng, &mut Memory::default(), log);
     }
 
-    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left. The clock is read for each site: an
+    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left. The copies from a network before show the certificate that they
+    /// have and get no new one: the account that they ordered with ended when the server left that network. The clock is read for each site: an
     /// order over DNS waits for minutes, and a hold or a request that came in that time is not one of the future.
     pub fn pass_with(&self, clock: &dyn Fn() -> u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         acme_dns::forget_removed(self.proxy, false).iter().for_each(|line| log(line));
@@ -164,8 +165,9 @@ impl Renewer<'_> {
         if settings.names.is_empty() || source.is_none() {
             return;
         }
-        for other in self.proxy.site_names().into_iter().filter(|other| other != host && tls::names_host(&settings.names, other)) {
-            let Ok(target) = self.proxy.site(&other) else { continue };
+        let proxy = site.proxy();
+        for other in proxy.site_names().into_iter().filter(|other| other != host && tls::names_host(&settings.names, other)) {
+            let Ok(target) = proxy.site(&other) else { continue };
             let seen = (source, stamp_of(&target.bundle_file()), now / acme_site::DAY);
             if target.acme_file().is_file() || memory.compared.get(&other) == Some(&seen) {
                 continue;

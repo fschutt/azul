@@ -28,7 +28,7 @@ fn answering(scratch: &Scratch, answer: &'static [u8]) -> std::path::PathBuf {
 fn the_answer_with_a_length_is_read_whole() {
     let scratch = Scratch::new("client");
     let path = answering(&scratch, b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nX-A: b\r\n\r\n{\"ok\":true}");
-    let reply = get(&path, "/v1/health").unwrap();
+    let reply = get_of_all(&path, "/v1/health").unwrap();
     assert_eq!((reply.status, reply.header("x-a"), reply.json().unwrap()["ok"].as_bool()), (200, Some("b"), Some(true)));
 }
 
@@ -36,10 +36,10 @@ fn the_answer_with_a_length_is_read_whole() {
 fn a_chunked_answer_and_an_answer_that_ends_with_the_connection_are_read_whole() {
     let scratch = Scratch::new("client-chunked");
     let path = answering(&scratch, b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n");
-    assert_eq!(get(&path, "/").unwrap().text(), "abcde");
+    assert_eq!(get_of_all(&path, "/").unwrap().text(), "abcde");
     let scratch = Scratch::new("client-close");
     let path = answering(&scratch, b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the end");
-    assert_eq!(get(&path, "/").unwrap().text(), "until the end");
+    assert_eq!(get_of_all(&path, "/").unwrap().text(), "until the end");
 }
 
 /// Who has no place for a request answers without reading it.
@@ -77,7 +77,7 @@ fn an_answer_that_came_before_the_request_was_written_counts() {
 #[test]
 fn a_socket_that_is_not_there_gives_a_sentence_that_names_it() {
     let scratch = Scratch::new("client-missing");
-    let error = get(&scratch.path().join("absent"), "/").unwrap_err();
+    let error = get_of_all(&scratch.path().join("absent"), "/").unwrap_err();
     assert!(error.contains("absent") && error.contains("is azrun running"), "{error}");
 }
 
