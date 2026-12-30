@@ -920,7 +920,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     wrap. A wrap that is there stays. Who has none yet says `space_key_get`. Older keys of a person or a
     space can be sealed to the newest one again, by an own device or a manager. A bad wrap of an old key therefore costs
     nobody the past. The one to whom a wrap is sealed can call it damaged. The node takes nothing away for it: it
-    notes the word, names the person as one who misses the key, and lets a wrap of another device take the place.
+    notes the word, names the person as one who misses the key, and lets a wrap of another device take the place. A wrap
+    to a group is replaced only by a manager of the space, and the key of a group in another group only by an admin.
   - `space_list` names the spaces in which somebody has a role now, also those of other accounts. Example: Anna loses her
     only laptop and comes back with the printed code. She has her account and her key again, and learns here which
     spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.

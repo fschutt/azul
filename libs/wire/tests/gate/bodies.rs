@@ -438,6 +438,24 @@ fn an_order_ends_where_its_file_begins() {
     assert_eq!(body(4000, NODE_ORDER_FILE_MOST + 1), None);
 }
 
+/// The storage passes an order for the machine on and cannot see whether it is good. With a file behind it every stranger could make the storage hold
+/// 3 MiB for each connection.
+#[test]
+fn no_file_follows_an_order_for_the_machine() {
+    let check = |desk, file| {
+        let (order, file) = (OrderLength::new(4000), OrderFileLength::new(file));
+        let what = OrderAsk::CarryOut {
+            order: order.unwrap(),
+            file: file.unwrap(),
+        };
+        Ask::check(&NodeOrder { desk, what })
+    };
+    assert_eq!(check(OrderDesk::Store, 300), Ok(()));
+    assert_eq!(check(OrderDesk::Machine, 0), Ok(()));
+    let wrong = Err(Bad::NotAllowed { field: "file" });
+    assert_eq!(check(OrderDesk::Machine, 1), wrong);
+}
+
 /// The bytes for a pack start behind the header, so the two are never mixed up: the prefix says where the header ends.
 #[test]
 fn a_question_with_a_body_ends_where_its_prefix_says() {

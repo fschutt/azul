@@ -85,9 +85,8 @@ pub async fn catch_up(node: &Node) -> Result<(), NodeError> {
     let to = leader.await?;
     let raft = node.raft.handle();
     let raft = raft.ok_or_else(|| NodeError::Unavailable("the log is being started".into()))?;
-    let there = raft
-        .wait(Some(CATCH_UP))
-        .applied_index_at_least(Some(to), "the rows that the leader has");
+    let wait = raft.wait(Some(CATCH_UP));
+    let there = wait.applied_index_at_least(Some(to), "the rows that the leader has");
     there.await.map(drop).map_err(|why| {
         NodeError::Unavailable(format!(
             "this server has not read as far as the leader: {why}"

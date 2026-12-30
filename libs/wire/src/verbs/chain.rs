@@ -726,7 +726,7 @@ header! {
     ///
     /// The same message says which wraps do not open. Example: a program on Mallory's laptop seals rubbish to Anna as "the key of sales". What lies there
     /// is not replaced, so nobody would hear that Anna has no key. Her phone calls the wrap damaged. The node notes it, and Anna is again in the
-    /// list of those who miss the key ([`KeysOf::Missing`]). A wrap that another device has sealed then takes the place.
+    /// list of those who miss the key ([`KeysOf::Missing`]). Who may then bring another one says [`WrapAdded::AlreadyThere`].
     KeysAdd {}
 }
 
@@ -734,8 +734,8 @@ header! {
     /// The body of `keys_add`. The wraps may belong to several groups and spaces. One of the two lists may be empty.
     NewWraps {
         1 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
-        /// Where wraps lie that do not open. Only the one to whom a wrap is sealed can say so: a person, a device for its own, and for a group
-        /// somebody who is in it.
+        /// Where wraps lie that do not open. Only the one to whom a wrap is sealed can say so: a device for its own, a person for his newest key, and
+        /// for a group somebody who is in it, when the group may read the space.
         ///
         /// Nothing is taken away for it. Example: Mallory has Anna's laptop for an hour and calls the links to her older keys damaged. They still
         /// lie there when Anna comes back with her printed code, and she reads the files of last year.
@@ -744,8 +744,7 @@ header! {
 }
 
 impl Body for NewWraps {
-    /// No place stands in both lists. A wrap that is called damaged makes room for one of another device, never for one of the device that said so: a
-    /// thief with one device could otherwise replace the only good one.
+    /// No place stands in both lists: whoever calls a wrap damaged can never bring the next one with the same device ([`WrapAdded::AlreadyThere`]).
     fn check(&self) -> Result<(), Bad> {
         let (keys, damaged) = (self.keys.as_slice(), self.damaged.as_slice());
         if keys.is_empty() && damaged.is_empty() {
@@ -775,8 +774,18 @@ choice! {
     #[derive(Copy)]
     WrapAdded {
         1 Stored,
-        /// There is a wrap of this key to this recipient, and it stays. A thief with a device could otherwise replace the only good one. Only one
-        /// that was called damaged makes room, and only for a wrap of another device.
+        /// There is a wrap of this key to this recipient, and it stays. A thief with a device could otherwise replace the only good one.
+        ///
+        /// Only a wrap that was called damaged ([`NewWraps::damaged`]) makes room for another one, and not for one of any device:
+        ///
+        /// | the wrap is sealed to | who may bring the next one |
+        /// |---|---|
+        /// | a person or a device | another device than the one that called it damaged, if it may bring this wrap at all |
+        /// | a group, and it is the key of a space | the same, and it has to be a device of a manager of the space |
+        /// | a group, and it is the key of another group | the same, and it has to be a device of an admin |
+        ///
+        /// Example: Mallory may only read the space, through "sales". Her phone calls the wrap for "sales" damaged, though it is good, and her
+        /// laptop brings rubbish for it. It hears `AlreadyThere`. Otherwise nobody in "sales" could open the space any more.
         2 AlreadyThere,
         /// No signed entry names this key, or there is a newer one.
         3 NotNewest,
@@ -791,7 +800,8 @@ choice! {
 words! {
     /// What became of the word that a wrap is damaged.
     CalledDamaged {
-        /// The node keeps the word beside the wrap. The wrap is still given out, until another device has left a new one.
+        /// The node keeps the word beside the wrap. The wrap is still given out, until a new one has taken its place. Who may bring that one says
+        /// [`WrapAdded::AlreadyThere`].
         1 Noted,
         /// It is sealed to somebody else. The node says this before it looks whether such a wrap is there, so nobody learns who has which key.
         2 NotYours,

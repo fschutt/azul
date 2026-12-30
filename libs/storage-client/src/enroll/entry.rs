@@ -291,7 +291,7 @@ impl<'a> Deref for WithKey<'a> {
 /// account.
 pub(crate) struct Signed {
     pub(crate) entries: Vec<TeamEntry>,
-    pub(super) after: TeamState,
+    pub(crate) after: TeamState,
 }
 
 impl Signed {
