@@ -61,6 +61,8 @@ azlin-linkpass = { workspace = true }
 azlin-requests = { workspace = true }
 azlin-sync-node = { workspace = true }
 azlin-known = { workspace = true }
+# the signed time and the heads of the logs
+azlin-chain = { workspace = true }
 # A server that was started from the ISO takes the same signed orders as a provider's rescue system, with the same code.
 azlin-node-setup = { workspace = true }
 azlin-orders = { workspace = true }
@@ -125,7 +127,6 @@ azlin-syscalls = { workspace = true }
 [dev-dependencies]
 azlin-guest-proof = { workspace = true, features = ["testkit"] }
 # the rows of a space in a test
-azlin-chain = { workspace = true }
 azlin-spaces = { workspace = true }
 # made-up accounts, devices and keys for the tests of the registry in the database of a server
 azlin-registry = { workspace = true, features = ["testkit"] }
