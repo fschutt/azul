@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use azlin_chain::ChainRefusal;
 use azlin_keys::{strong::recovery::WayForm, strong::KeyBundle, SeededEntropy};
 use azlin_seams::{AccountKind, MemberId, MemberKind, Stamp};
 use azlin_teamlog::{invite_hash, AppSpec, InviteSecret, Op, Refusal, Role, Signer, TeamState};
@@ -136,4 +137,29 @@ fn a_join_without_the_signature_of_a_known_device_is_refused_here() {
         why(beside(&at, phone, &stranger)),
         Some(Refusal::BadSignature)
     );
+}
+
+/// The log has gone on since a device signed, and it does not know the device any more. Whoever sends the order hears that it is made again, and not
+/// only that a signature counts for nothing.
+#[test]
+fn an_order_behind_an_older_end_is_late_whoever_signed_it() {
+    let at = invited();
+    let phone = at.anna.first_device();
+    let later = beside(&at, phone, phone).unwrap().after;
+    let gone = OwnDevice::draw(&mut drawn(9)).unwrap();
+    let key = gone.signing_key().unwrap();
+    let signed = sign_all(
+        Spot::after(&at.log).unwrap(),
+        (Signer::Device(gone.id()), &key),
+        NOW,
+        vec![at.joins.clone()],
+        &mut drawn(10),
+    );
+    let signed = signed.unwrap();
+    let tried = |log: &TeamState| Signed::tried(log, LogEnd::JustNow, signed.clone(), NOW);
+    assert_eq!(why(tried(&at.log)), Some(Refusal::SignerUnknown));
+    assert!(matches!(
+        why(tried(&later)),
+        Some(Refusal::Chain(ChainRefusal::Gap { .. }))
+    ));
 }
