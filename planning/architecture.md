@@ -879,7 +879,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
@@ -3962,7 +3962,8 @@ that entry (`azlin-space-entry-v1`, suite 3).
 The fields, with their defaults for personal, family, team and business accounts where the table gives them (full table:
 tables.md, 5.10):
 - **`credential_ttl_s`** (credential lifetime): 12 h for personal, family and team; 1 h for business.
-- **`device_approval`**: self for personal and family; self or quorum[^quorum] for team and business.
+- **`device_approval`**: self or quorum[^quorum] for all four kinds. *Example:* a mother has lost her only phone. The other
+  owner of the family lets her new phone in. An account can set it to self.
 - **`max_devices_per_member`**: 10.
 - **`managed_default`**: no for personal; no for family (private spaces never); no for team; yes for business.
 - **`sso_required`, `sso_max_age_s`** (single sign-on, SSO[^sso]): no for personal and family; optional for team and
@@ -3981,8 +3982,8 @@ tables.md, 5.10):
 - **`external_sharing`**: allowed for personal, family and team; same workspace only for business.
 - **`allowed_networks`**: later: an allow-list checked in RAM, never stored.
 - **`updates`**: auto / ... / `managed_by_mdm`.
-- **`min_client`**: the smallest version of the program that may write. It can never be above the version of the device
-  that signs the rule.
+- **`min_client`**: the smallest version of the program that may write, 0.0.0 until an admin sets one. It can never be
+  above the version of the device that signs the rule.
 
 There is no transport-inspection policy.
 

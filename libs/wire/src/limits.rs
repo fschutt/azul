@@ -42,9 +42,9 @@ pub const PUBLIC_KEY_MOST: u32 = 4 * KIB;
 /// A set of signatures. In suite 3 it has 4,765 bytes.
 pub const SIGNATURES_MOST: u32 = 7 * KIB;
 
-/// The most bytes of the question of `session_refresh`: who asks, and a token or a set of signatures.
+/// The most bytes of the question of `session_refresh`: who asks, and his signatures.
 pub const REFRESH_BODY_MOST: u64 = 8 * KIB as u64;
-/// The most bytes of the answer to `session_refresh`: a credential with its certificate, the next token, a few words.
+/// The most bytes of the answer to `session_refresh`: a credential with its certificate, and a few words.
 pub const REFRESH_ANSWER_MOST: u64 = 32 * KIB as u64;
 
 /// The most bytes of a signed map, and of the signed list of the seeds.
@@ -139,9 +139,10 @@ pub const GUESTS_MOST: u32 = 1024;
 /// The entries in a proof that somebody belongs to an account, or that a right has ended, and the bytes of the whole proof.
 pub const PROOF_ENTRIES_MOST: u32 = 32;
 pub const PROOF_MOST: u64 = 256 * KIB as u64;
-/// The rows of the tree over an account that one answer shows: a member, his membership, and each group on the way up, of which there are at most 17.
-/// Example: Anna is in "Berlin", that is in "Germany", that is in "sales", and sales has the role in the space: five rows.
-pub const PROOF_ROWS_MOST: u32 = 19;
+/// The rows of the tree over an account that one answer shows: the one that was asked for, the device and the member of each administrator who
+/// brought him in, and the groups on the way. Example: Anna is in "Berlin", "Berlin" is in "sales", and "sales" has the role in the space. An
+/// administrator with a phone let her in, and the founder let him in.
+pub const PROOF_ROWS_MOST: u32 = 64;
 /// The bytes of one such row. The longest one that is made today has less than 1 KiB.
 pub const TEAM_STATE_ROW_MOST: u32 = 2 * KIB;
 /// The hashes on the way from one device's number to the root of the signed time: a million may ask at once.

@@ -9,7 +9,7 @@ use azul_crypto::sig::{sign, verify};
 use super::person::*;
 use super::recovery::*;
 use super::*;
-use crate::ids::{AccountId, ChainSeq, KeyId, MemberId};
+use crate::ids::{AccountId, ChainSeq, Epoch, KeyId, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 
 /// The name of a signed text that exists only here.

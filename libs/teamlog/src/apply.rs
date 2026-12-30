@@ -15,12 +15,15 @@
 //! fail and only then changes the state, and an entry that does not fit the state it is applied to
 //! (an `Admitted` made against another state of the chain) is not applied at all
 //! (`Effects::applied == false`, state untouched).
+//!
+//! An order that waits ([`When::From`]) stands in the log and in [`TeamState::waiting`] and changes no
+//! more than that. When its time has come, [`settle`] does the rest, and `apply` calls it before every entry.
 
 use std::collections::BTreeMap;
 
 use azlin_chain::{Admitted as ChainAdmitted, ChainEntry, ChainId};
-use azlin_policy::{apply as apply_patch, next_epoch, PolicyPatch};
-use azlin_regbase::{SignerId, Way};
+use azlin_policy::{apply as apply_patch, next_epoch, DeviceApproval, PolicyPatch};
+use azlin_regbase::{CosignedBy, PasskeyId, Place, SignerId, Way};
 use azlin_seams::{
     AccountId, ChainSeq, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, RestoreEpoch,
     Stamp,
@@ -32,17 +35,23 @@ use crate::effects::{
     RevocationSubject,
 };
 use crate::groups::{Group, GroupFacts, MemberFacts};
-use crate::members::{InRole, Invite, Member, MemberState};
+use crate::members::{InRole, Invite, KeyStands, Member, MemberState, WaySet};
 use crate::ops::{Op, PolicyScope, Which, Wipe};
-use crate::roles::needs_scope;
+use crate::order::A_DAY;
+use crate::passkeys::PasskeyKey;
+use crate::past::Reach;
+use crate::roles::{is_admin_class, needs_scope};
+use crate::settle::settle;
 use crate::state::{
-    Delegation, EntitlementFacts, PendingOpen, TeamState, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS,
+    Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState, MAX_DELEGATIONS,
+    MAX_PENDING_ESCROW_OPENS,
 };
+use crate::waiting::{WaitEnd, Waiting, When};
 
 /// The fields of an entry that the chain and the state read: its place in the chain and its hash.
 ///
-/// The entry's own `at` is not copied here: every change uses the leader's stamp. `admit` compares the two
-/// (`MAX_AHEAD`), and that is all that `at` is asked for.
+/// Every change uses the leader's stamp and not the time that the signer gave (`at`). `admit` compares the two
+/// (`MAX_AHEAD`).
 ///
 /// Implements planning/architecture.md section 5.9 (the chain fields `v`, `account`, `seq`, `prev`).
 ///
@@ -59,6 +68,8 @@ pub(crate) struct EntryMeta {
     pub(crate) hash: Hash48,
     /// The restore epoch the entry was written in.
     pub(crate) epoch: RestoreEpoch,
+    /// The time that the signer gave. The past of the log keeps it beside the leader's stamp.
+    pub(crate) at: Stamp,
 }
 
 /// Who acted, as `admit` resolved it.
@@ -161,6 +172,19 @@ pub struct Admitted {
     cosigners: Vec<MemberId>,
     op: Op,
     sealed: Option<Vec<u8>>,
+    /// Everybody whose signature beside the signer's counted.
+    helpers: Vec<CosignedBy>,
+    seen: Seen,
+    when: When,
+}
+
+/// Whether the signer used a passkey of his list for the entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// He did.
+    ByThePerson,
+    /// The entry has only the signature of a device. A program can make one.
+    ByNobody,
 }
 
 impl Admitted {
@@ -180,7 +204,54 @@ impl Admitted {
             cosigners,
             op,
             sealed,
+            helpers: Vec::new(),
+            seen: Seen::ByNobody,
+            when: When::AtOnce,
         }
+    }
+
+    /// The same entry, signed along by these, and counting from `when` on.
+    pub(crate) fn counting(self, when: When, helpers: Vec<CosignedBy>, seen: Seen) -> Admitted {
+        Admitted {
+            helpers,
+            seen,
+            when,
+            ..self
+        }
+    }
+
+    /// An order whose wait is over, as if its entry came now.
+    pub(crate) fn that_waited(
+        waiting: &Waiting,
+        account: AccountId,
+        cosigners: Vec<MemberId>,
+    ) -> Admitted {
+        let meta = EntryMeta {
+            account,
+            seq: waiting.place.seq,
+            prev: waiting.place.hash,
+            hash: waiting.place.hash,
+            epoch: waiting.place.restores,
+            at: waiting.asked_at,
+        };
+        let order = waiting.order.clone();
+        let sealed = waiting.sealed.clone();
+        let stamp = waiting.counts_from;
+        Admitted::new(meta, stamp, waiting.by, cosigners, order, sealed)
+    }
+
+    fn place(&self) -> Place {
+        Place {
+            seq: self.meta.seq,
+            hash: self.meta.hash,
+            restores: self.meta.epoch,
+        }
+    }
+
+    /// When the order counts. A program shows it before anybody sends the entry: "this laptop can write
+    /// from Friday, 14:00".
+    pub fn when(&self) -> When {
+        self.when
     }
 
     /// The op of the entry.
@@ -205,10 +276,13 @@ impl Admitted {
 }
 
 /// What one op changed.
-struct Out {
-    registry: Vec<RegistryDelta>,
-    credentials_invalidated: bool,
-    persons: Vec<PersonNotice>,
+#[derive(Default)]
+pub(crate) struct Out {
+    pub(crate) registry: Vec<RegistryDelta>,
+    pub(crate) credentials_invalidated: bool,
+    pub(crate) persons: Vec<PersonNotice>,
+    /// The member whose old ways back in ended with it.
+    pub(crate) new_ways: Option<MemberId>,
 }
 
 impl Out {
@@ -216,8 +290,7 @@ impl Out {
     fn rows(registry: Vec<RegistryDelta>) -> Option<Out> {
         Some(Out {
             registry,
-            credentials_invalidated: false,
-            persons: Vec::new(),
+            ..Out::default()
         })
     }
 
@@ -225,10 +298,22 @@ impl Out {
     fn rows_and_person(registry: Vec<RegistryDelta>, notice: PersonNotice) -> Option<Out> {
         Some(Out {
             registry,
-            credentials_invalidated: false,
             persons: vec![notice],
+            ..Out::default()
         })
     }
+}
+
+/// Which entry a change belongs to, and from when on it counts. For an order that waited the three differ:
+/// entry 10 asked for it, it counts from Friday, and the next entry of the log is number 41.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    /// The time from which it counts.
+    pub(crate) stamp: Stamp,
+    /// The entry with the order. The rows name it.
+    pub(crate) seq: ChainSeq,
+    /// The first place of the log at which it is so.
+    pub(crate) place: ChainSeq,
 }
 
 /// Applies an admitted entry to the state, once, in order.
@@ -267,32 +352,264 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
     if state.is_empty() != matches!(a.op, Op::Genesis { .. }) {
         return Effects::not_applied();
     }
-    let before = state.reaches_of(&a.op, a.stamp);
-    match apply_op(state, &a) {
+    // Orders whose time came before this entry count before it.
+    let settled = settle(state, a.stamp);
+    if matches!(state.life, Life::Deleted { .. }) {
+        return settled.and_then(Effects::not_applied());
+    }
+    let mark = Mark {
+        stamp: a.stamp,
+        seq: a.meta.seq,
+        place: a.meta.seq,
+    };
+    let before = state.reaches_of(&a.op, &a.actor, a.stamp);
+    let out = match a.when {
+        When::AtOnce => apply_op(state, &a, mark),
+        When::From(from) => begin_to_wait(state, &a, from, mark),
+    };
+    match out {
         Some(out) => {
             state.tip = next_tip;
-            for reach in &before {
-                let after = state.reach_again(&a.op, reach, a.stamp);
-                state.past.note_loss(a.meta.seq, reach, &after);
-            }
+            note_losses(state, &a.op, &before, &out, mark);
             state
                 .past
-                .note(a.meta.seq, a.stamp, &out.registry, &state.groups);
-            let (subject, audience) = subject_of(&a.op);
-            Effects {
-                registry: out.registry,
-                notices: vec![Notice {
-                    op: a.op.name(),
-                    subject,
-                    audience,
-                }],
-                credentials_invalidated: out.credentials_invalidated,
-                applied: true,
-                persons: out.persons,
-            }
+                .note(a.meta.seq, a.stamp, a.meta.at, &out.registry, &state.groups);
+            settled.and_then(effects_of(&a.op, out))
         }
-        None => Effects::not_applied(),
+        None => settled.and_then(Effects::not_applied()),
     }
+}
+
+/// Notes what was lost: `before` was taken before the op, and the state is the one after it.
+pub(crate) fn note_losses(state: &mut TeamState, op: &Op, before: &[Reach], out: &Out, mark: Mark) {
+    for reach in before {
+        let after = state.reach_again(op, reach, mark.stamp);
+        state.past.note_loss(mark.place, mark.stamp, reach, &after);
+    }
+    if let Some(member) = out.new_ways {
+        let reach = state.reach_of_member(&member, mark.stamp);
+        state
+            .past
+            .note_new_ways(mark.place, mark.stamp, member, &reach);
+    }
+}
+
+pub(crate) fn effects_of(op: &Op, out: Out) -> Effects {
+    let (subject, audience) = subject_of(op);
+    Effects {
+        registry: out.registry,
+        notices: vec![Notice {
+            op: op.name(),
+            subject,
+            audience,
+        }],
+        credentials_invalidated: out.credentials_invalidated,
+        applied: true,
+        persons: out.persons,
+    }
+}
+
+/// Takes an order into the log that does not count yet. What already holds of it holds at once: a device that
+/// shall delete its files is out, a passkey that is no longer in the list is gone, and a new laptop is shown
+/// as one that waits.
+fn begin_to_wait(state: &mut TeamState, a: &Admitted, from: Stamp, mark: Mark) -> Option<Out> {
+    let mut out = match &a.op {
+        Op::DeviceAdd { .. } | Op::EscrowOpen { .. } => apply_op(state, a, mark)?,
+        Op::DeviceRemove { which, .. } => device_remove(state, which, Wipe::Keep, &a.actor, mark)?,
+        Op::PasskeysSet { member, passkeys } => {
+            let mut out = Out::default();
+            end_older_list(state, member, mark, &mut out.registry);
+            let found = state.members.get_mut(member)?;
+            note_missed_passkey(found, passkeys, a.seen, mark);
+            let kept = found.passkeys.clone().into_iter();
+            found.passkeys = kept
+                .filter(|(id, key)| passkeys.get(id) == Some(key))
+                .collect();
+            found.log_seq = mark.seq;
+            out.registry.push(RegistryDelta::Member(found.clone()));
+            out
+        }
+        Op::RecoverySet { member, .. } => {
+            let mut out = Out::default();
+            end_older_sets(state, member, mark, &mut out.registry);
+            out
+        }
+        _ => Out::default(),
+    };
+    let waiting = Waiting {
+        place: a.place(),
+        order: a.op.clone(),
+        by: a.actor,
+        helpers: a.helpers.clone(),
+        asked_at: a.stamp,
+        counts_from: from,
+        sealed: a.sealed.clone(),
+    };
+    state.past.note_waiting(&waiting);
+    state.waiting.insert(mark.seq, waiting.clone());
+    out.registry.push(RegistryDelta::Waiting(waiting));
+    Some(out)
+}
+
+/// The entries whose orders wait and fit.
+fn waits(state: &TeamState, fits: impl Fn(&Waiting) -> bool) -> Vec<ChainSeq> {
+    let all = state.waiting.values().filter(|waiting| fits(waiting));
+    all.map(|waiting| waiting.place.seq).collect()
+}
+
+/// Ends the wait of an order and leaves what it had shown already as it is.
+fn forget_wait(
+    state: &mut TeamState,
+    asked: ChainSeq,
+    how: WaitEnd,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) -> Option<Waiting> {
+    let waiting = state.waiting.remove(&asked)?;
+    state.past.note_waiting_over(asked, mark.place);
+    registry.push(RegistryDelta::WaitingOver { seq: asked, how });
+    Some(waiting)
+}
+
+/// Ends the wait of an order that will never count. A laptop that waited is out with it.
+fn end_wait(
+    state: &mut TeamState,
+    asked: ChainSeq,
+    how: WaitEnd,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
+    let Some(waiting) = forget_wait(state, asked, how, mark, registry) else {
+        return;
+    };
+    if let Op::DeviceAdd { device, .. } = &waiting.order {
+        take_device_out(state, device, Wipe::Keep, mark, registry);
+    }
+    if let Op::EscrowOpen { .. } = &waiting.order {
+        state.pending_opens.remove(&asked);
+        registry.push(RegistryDelta::EscrowOpenStopped(asked));
+    }
+}
+
+/// A new list of passkeys takes the place of one that still waits.
+fn end_older_list(
+    state: &mut TeamState,
+    of: &MemberId,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
+    let older = waits(
+        state,
+        |waiting| matches!(&waiting.order, Op::PasskeysSet { member, .. } if member == of),
+    );
+    for asked in older {
+        end_wait(state, asked, WaitEnd::Replaced, mark, registry);
+    }
+}
+
+/// A new set of ways takes the place of one that still waits. `admit` lets it in only when nobody higher
+/// asked for that one.
+fn end_older_sets(
+    state: &mut TeamState,
+    of: &MemberId,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
+    let older = waits(
+        state,
+        |waiting| matches!(&waiting.order, Op::RecoverySet { member, .. } if member == of),
+    );
+    for asked in older {
+        end_wait(state, asked, WaitEnd::Replaced, mark, registry);
+    }
+}
+
+/// Takes one device out, with everything that it had begun alone. The key of the person is due from then on.
+pub(crate) fn take_device_out(
+    state: &mut TeamState,
+    id: &DeviceId,
+    wipe: Wipe,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
+    let Some(found) = state.devices.get_mut(id) else {
+        return;
+    };
+    if found.state == DeviceState::Revoked {
+        return;
+    }
+    let had_the_key = found.state.is_active_at(mark.stamp);
+    let member = found.member;
+    found.state = DeviceState::Revoked;
+    found.revoked_at = Some(mark.stamp);
+    found.out_from = Some(mark.place);
+    found.log_seq = mark.seq;
+    registry.push(RegistryDelta::Device(found.clone()));
+    registry.push(RegistryDelta::Revocation {
+        subject: RevocationSubject::Device(*id),
+        at: mark.stamp,
+        reason: RevocationReason::DeviceRemoved,
+        wipe,
+    });
+    if had_the_key {
+        key_is_due(state, &member, mark, registry);
+    }
+    end_waits_of(state, id, mark, registry);
+}
+
+/// A passkey that goes from the list without the yes of a passkey is missed for a day.
+///
+/// Example: a program on Anna's laptop sends an empty list, and a second later it wants to let a device in.
+/// Without this time nobody would ask for her finger, because she has no passkey any more.
+fn note_missed_passkey(
+    member: &mut Member,
+    next: &BTreeMap<PasskeyId, PasskeyKey>,
+    seen: Seen,
+    mark: Mark,
+) {
+    let goes = member
+        .passkeys
+        .iter()
+        .any(|(id, key)| next.get(id) != Some(key));
+    match seen {
+        Seen::ByNobody if goes => member.passkey_missed_until = mark.stamp.checked_add(A_DAY),
+        Seen::ByNobody | Seen::ByThePerson => {}
+    }
+}
+
+/// Ends what this device had begun alone, and its own wait.
+fn end_waits_of(
+    state: &mut TeamState,
+    id: &DeviceId,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
+    let its_own = waits(state, |waiting| {
+        let began = matches!(waiting.by, Actor::Device { device, .. } if device == *id);
+        let for_it = matches!(&waiting.order, Op::DeviceAdd { device, .. } if device == id);
+        (began && waiting.began_alone()) || for_it
+    });
+    for asked in its_own {
+        end_wait(state, asked, WaitEnd::DeviceOut, mark, registry);
+    }
+}
+
+/// From now on nobody seals anything to the key of this member, until a device of his has made the next one.
+fn key_is_due(
+    state: &mut TeamState,
+    member: &MemberId,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
+    let Some(found) = state.members.get_mut(member) else {
+        return;
+    };
+    if found.keys.is_none() || found.key_stands != KeyStands::InUse {
+        return;
+    }
+    found.key_stands = KeyStands::Due { since: mark.seq };
+    found.log_seq = mark.seq;
+    registry.push(RegistryDelta::Member(found.clone()));
 }
 
 /// Stores the facts of a group and gives the delta of the row that holds them. `None`: the group is not
@@ -316,9 +633,9 @@ fn group_facts_out(
 }
 
 /// The change of one op. `None`: the op does not fit the state (nothing was changed).
-fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
-    let seq = a.meta.seq;
-    let stamp = a.stamp;
+pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Option<Out> {
+    let seq = mark.seq;
+    let stamp = mark.stamp;
     match &a.op {
         Op::Genesis {
             owner,
@@ -326,9 +643,11 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             member_keys,
             device_keys,
             random: _,
+            policy,
         } => {
             // planning/architecture.md section 5.9: `genesis`, the first owner device; seq 0, prev
             // zero, account empty (`apply` checked it); pins `genesis_hash`.
+            state.policy = policy.clone();
             state.install_genesis(
                 *owner,
                 *device,
@@ -341,7 +660,6 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             let device_row = state.devices.get(device)?.clone();
             Out::rows(vec![
                 RegistryDelta::AccountGenesis {
-                    kind: state.kind,
                     genesis_hash: a.meta.hash,
                 },
                 RegistryDelta::AccountPolicy {
@@ -358,17 +676,39 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             keys,
             note: _,
         } => {
-            // `device_add`: the member's own device approves at once; admins approve by quorum and the
-            // new device starts Pending until `hold_until` (policy `enroll_hold`).
-            if !state.members.contains_key(member) || state.devices.contains_key(device) {
+            // `device_add`: `admit` has worked out who lets it in and how long it waits.
+            if !state.members.contains_key(member) {
                 return None;
             }
-            let own_device = a.actor.member() == Some(*member);
-            let (device_state, enrolled_by) = if own_device {
-                (DeviceState::Active, EnrolledBy::OwnDevice)
-            } else {
-                let hold_until = stamp.checked_add(state.policy.enroll_hold)?;
-                (DeviceState::Pending { hold_until }, EnrolledBy::Quorum)
+            let enrolled_by = match a.actor {
+                Actor::Device { member: signer, .. } if signer == *member => EnrolledBy::OwnDevice,
+                Actor::Device { .. } => EnrolledBy::Quorum,
+                Actor::Recovery { way, .. } => EnrolledBy::Recovery(way),
+                Actor::Delegate(_) | Actor::Payments => return None,
+            };
+            let mut registry = Vec::new();
+            let mut label_sealed = a.sealed.clone();
+            if let Some(there) = state.devices.get(device) {
+                // Somebody who stands higher says yes to a device that waits: it waits less or not at all.
+                let waits_with_these_keys = there.member == *member
+                    && there.keys == *keys
+                    && !there.state.is_active_at(stamp)
+                    && there.state != DeviceState::Revoked;
+                if !waits_with_these_keys {
+                    return None;
+                }
+                label_sealed = label_sealed.or_else(|| there.label_sealed.clone());
+                let older = waits(
+                    state,
+                    |waiting| matches!(&waiting.order, Op::DeviceAdd { device: id, .. } if id == device),
+                );
+                for asked in older {
+                    forget_wait(state, asked, WaitEnd::Replaced, mark, &mut registry);
+                }
+            }
+            let (device_state, hold) = match a.when {
+                When::AtOnce => (DeviceState::Active, None),
+                When::From(hold_until) => (DeviceState::Pending { hold_until }, Some(hold_until)),
             };
             let row = Device {
                 id: *device,
@@ -376,15 +716,18 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 keys: keys.clone(),
                 state: device_state,
                 enrolled_by,
-                label_sealed: a.sealed.clone(),
+                label_sealed,
                 added_at: stamp,
                 revoked_at: None,
+                hold,
+                out_from: None,
                 log_seq: seq,
             };
             state.devices.insert(*device, row.clone());
-            Out::rows(vec![RegistryDelta::Device(row)])
+            registry.push(RegistryDelta::Device(row));
+            Out::rows(registry)
         }
-        Op::DeviceRemove { which, wipe } => device_remove(state, which, *wipe, stamp, seq),
+        Op::DeviceRemove { which, wipe } => device_remove(state, which, *wipe, &a.actor, mark),
         Op::MemberInvite {
             member,
             kind,
@@ -411,8 +754,12 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 state: MemberState::Invited,
                 keys: None,
                 key_epoch: Epoch::FIRST,
+                key_seq: seq,
+                key_stands: KeyStands::InUse,
                 in_role: InRole::Since(stamp),
+                admin_since: InRole::Since(stamp),
                 passkeys: BTreeMap::new(),
+                passkey_missed_until: None,
                 recovery: None,
                 invite: Some(Invite {
                     hash: *invite_hash,
@@ -421,6 +768,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 app: app.clone(),
                 added_at: stamp,
                 removed_at: None,
+                out_from: None,
                 log_seq: seq,
             };
             state.members.insert(*member, row.clone());
@@ -454,7 +802,11 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             let found = state.members.get_mut(member)?;
             found.state = MemberState::Active;
             found.keys = Some(member_keys.clone());
+            found.key_seq = seq;
             found.invite = None;
+            // His time in the role begins with him and not with the invitation.
+            found.in_role = InRole::Since(stamp);
+            found.admin_since = InRole::Since(stamp);
             found.log_seq = seq;
             let member_row = found.clone();
             let device_row = Device {
@@ -466,6 +818,8 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 label_sealed: a.sealed.clone(),
                 added_at: stamp,
                 revoked_at: None,
+                hold: None,
+                out_from: None,
                 log_seq: seq,
             };
             state.devices.insert(*device, device_row.clone());
@@ -487,6 +841,9 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             }
             if found.role != *role {
                 found.in_role = InRole::Since(stamp);
+                if !(is_admin_class(found.role) && is_admin_class(*role)) {
+                    found.admin_since = InRole::Since(stamp);
+                }
             }
             found.role = *role;
             found.admin_scope = if needs_scope(*role) {
@@ -504,10 +861,11 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 return None;
             }
             found.state = MemberState::Suspended;
+            found.out_from = Some(mark.place);
             found.log_seq = seq;
             Out::rows(vec![RegistryDelta::Member(found.clone())])
         }
-        Op::MemberRemove { member } => member_remove(state, member, stamp, seq),
+        Op::MemberRemove { member } => member_remove(state, member, mark),
         Op::MemberManaged { member, managed } => {
             // `member_managed`: a removed member has nothing to manage.
             let found = state.members.get_mut(member)?;
@@ -635,7 +993,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 },
             )
         }
-        Op::PolicySet { scope, patch } => policy_set(state, scope, patch),
+        Op::PolicySet { scope, patch } => policy_set(state, scope, patch, mark),
         Op::EscrowSet {
             escrow_pub,
             holders,
@@ -672,7 +1030,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                     epoch,
                 }],
                 credentials_invalidated: moved,
-                persons: Vec::new(),
+                ..Out::default()
             })
         }
         Op::EscrowOpen { member, reason } => {
@@ -759,73 +1117,183 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
         }
         // `app:<name>/...`: stored and served, never interpreted: no row changes.
         Op::App { .. } => Out::rows(Vec::new()),
-        // `admit` answers `NotYet` for these, so no `Admitted` with one of them exists.
-        Op::DeviceRefuse { .. }
-        | Op::MemberRekey { .. }
-        | Op::GroupRekey { .. }
-        | Op::PasskeysSet { .. }
-        | Op::RecoverySet { .. }
-        | Op::Stop { .. }
-        | Op::AccountDelete => None,
+        Op::DeviceRefuse { device, key } => {
+            // `device_refuse`: whoever stands no higher than this member cannot let the key in any more.
+            let row = RefusedKey {
+                key: *key,
+                device: *device,
+                by: a.actor.member()?,
+                at: stamp,
+                log_seq: seq,
+            };
+            state.refused_keys.insert((*key, row.by), row.clone());
+            Out::rows(vec![RegistryDelta::DeviceRefused(row)])
+        }
+        Op::MemberRekey { member, keys } => {
+            // `member_rekey`: from now on new things are sealed to these keys.
+            state.check_next_member_keys(member, keys).ok()?;
+            let found = state.members.get_mut(member)?;
+            found.keys = Some(keys.keys.clone());
+            found.key_epoch = keys.epoch;
+            found.key_seq = seq;
+            found.key_stands = KeyStands::InUse;
+            found.log_seq = seq;
+            Out::rows(vec![RegistryDelta::Member(found.clone())])
+        }
+        Op::GroupRekey { group, keys } => {
+            state.set_group_key(group, keys)?;
+            Out::rows(vec![RegistryDelta::GroupKey {
+                group: *group,
+                key: keys.clone(),
+                log_seq: seq,
+            }])
+        }
+        Op::PasskeysSet { member, passkeys } => {
+            // `passkeys_set`: the whole list.
+            let mut registry = Vec::new();
+            if !state.members.contains_key(member) {
+                return None;
+            }
+            end_older_list(state, member, mark, &mut registry);
+            let found = state.members.get_mut(member)?;
+            note_missed_passkey(found, passkeys, a.seen, mark);
+            found.passkeys = passkeys.clone();
+            found.log_seq = seq;
+            registry.push(RegistryDelta::Member(found.clone()));
+            Out::rows(registry)
+        }
+        Op::RecoverySet {
+            member,
+            number,
+            ways,
+        } => recovery_set(
+            state,
+            member,
+            WaySet {
+                number: *number,
+                ways: ways.clone(),
+                since: stamp,
+                log_seq: seq,
+            },
+            mark,
+        ),
+        Op::Stop { entry } => {
+            // `stop`: ends an order before it counts.
+            if state.waiting.get(&entry.seq)?.place != *entry {
+                return None;
+            }
+            let mut registry = Vec::new();
+            end_wait(state, entry.seq, WaitEnd::Stopped, mark, &mut registry);
+            Out::rows(registry)
+        }
+        Op::AccountDelete => {
+            // `account_delete`: the 14 days are over, and nobody called it off.
+            state.life = Life::Deleted {
+                by: a.place(),
+                at: stamp,
+            };
+            Out::rows(vec![RegistryDelta::AccountDeleted {
+                by: a.place(),
+                at: stamp,
+            }])
+        }
     }
 }
 
-/// Takes out devices: one, all of a member, or all but one. A revoked device signs nothing, for ever.
-/// Each device has a row and a revocation of its own, so whoever reads them does not have to know which
-/// devices the member had.
+/// `recovery_set`: the set counts from now on, wraps and all, in the place of the one before. What an older
+/// way had begun ends: whoever has the old paper is out with it.
+fn recovery_set(state: &mut TeamState, member: &MemberId, set: WaySet, mark: Mark) -> Option<Out> {
+    let found = state.members.get_mut(member)?;
+    let had_ways = found.recovery.is_some();
+    let signs = set.ways.iter().map(|(way, keys)| (*way, keys.sign.clone()));
+    let ways = signs.collect();
+    found.recovery = Some(set);
+    found.log_seq = mark.seq;
+    let mut registry = vec![
+        RegistryDelta::Member(found.clone()),
+        RegistryDelta::RecoveryWays {
+            member: *member,
+            ways,
+        },
+    ];
+    if had_ways {
+        key_is_due(state, member, mark, &mut registry);
+    }
+    let of_old_ways = waits(
+        state,
+        |waiting| matches!(waiting.by, Actor::Recovery { member: whose, .. } if whose == *member),
+    );
+    for asked in of_old_ways {
+        end_wait(
+            state,
+            asked,
+            WaitEnd::NotAllowedAnyMore,
+            mark,
+            &mut registry,
+        );
+    }
+    end_older_sets(state, member, mark, &mut registry);
+    Some(Out {
+        registry,
+        new_ways: had_ways.then_some(*member),
+        ..Out::default()
+    })
+}
+
+/// `device_remove`: the devices are out at once, and each of them has a row and a revocation of its own.
 fn device_remove(
     state: &mut TeamState,
     which: &Which,
     wipe: Wipe,
-    stamp: Stamp,
-    seq: ChainSeq,
+    by: &Actor,
+    mark: Mark,
 ) -> Option<Out> {
-    let hit = state.devices_hit_by(which);
+    let hit = state.devices_hit_by(which, by, mark.stamp);
     if hit.is_empty() {
         return None;
     }
     let mut registry = Vec::with_capacity(hit.len().saturating_mul(2));
     for id in &hit {
-        let found = state.devices.get_mut(id)?;
-        found.state = DeviceState::Revoked;
-        found.revoked_at = Some(stamp);
-        found.log_seq = seq;
-        registry.push(RegistryDelta::Device(found.clone()));
-        registry.push(RegistryDelta::Revocation {
-            subject: RevocationSubject::Device(*id),
-            at: stamp,
-            reason: RevocationReason::DeviceRemoved,
-            wipe,
-        });
+        take_device_out(state, id, wipe, mark, &mut registry);
     }
     Out::rows(registry)
 }
 
 /// `member_remove`: the member is removed, every device of it is revoked, it leaves every group, and
-/// its open invitation goes. The rows come out in this order: the member, each device (in the order of
+/// its open invitation and its ways back in go. The rows come out in this order: the member, each device (in the order of
 /// the ids), each group membership that ended, the revocation of the member.
-fn member_remove(
-    state: &mut TeamState,
-    member: &MemberId,
-    stamp: Stamp,
-    seq: ChainSeq,
-) -> Option<Out> {
+fn member_remove(state: &mut TeamState, member: &MemberId, mark: Mark) -> Option<Out> {
+    let Mark { stamp, seq, .. } = mark;
     let found = state.members.get_mut(member)?;
     if found.state == MemberState::Removed {
         return None;
     }
     found.state = MemberState::Removed;
     found.removed_at = Some(stamp);
+    found.out_from = found.out_from.or(Some(mark.place));
     found.invite = None;
+    let had_ways = found.recovery.take().is_some();
     found.log_seq = seq;
     let mut registry = vec![RegistryDelta::Member(found.clone())];
+    if had_ways {
+        registry.push(RegistryDelta::RecoveryWays {
+            member: *member,
+            ways: BTreeMap::new(),
+        });
+    }
+    let mut out = Vec::new();
     for device in state.devices.values_mut() {
         if device.member == *member && device.state != DeviceState::Revoked {
             device.state = DeviceState::Revoked;
             device.revoked_at = Some(stamp);
+            device.out_from = Some(mark.place);
             device.log_seq = seq;
+            out.push(device.id);
             registry.push(RegistryDelta::Device(device.clone()));
         }
+    }
+    for id in &out {
+        end_waits_of(state, id, mark, &mut registry);
     }
     for group in state.groups.remove_all_memberships(member) {
         registry.push(RegistryDelta::GroupMember {
@@ -846,7 +1314,12 @@ fn member_remove(
 /// `policy_set`: a patch of the account's policy or of one group's. The policy epoch moves exactly
 /// when the effective policy of the subject changed (`azlin_policy::next_epoch`), and then every
 /// credential of an older epoch is invalid.
-fn policy_set(state: &mut TeamState, scope: &PolicyScope, patch: &PolicyPatch) -> Option<Out> {
+fn policy_set(
+    state: &mut TeamState,
+    scope: &PolicyScope,
+    patch: &PolicyPatch,
+    mark: Mark,
+) -> Option<Out> {
     match scope {
         PolicyScope::Account => {
             let after = apply_patch(&state.policy, patch);
@@ -857,13 +1330,33 @@ fn policy_set(state: &mut TeamState, scope: &PolicyScope, patch: &PolicyPatch) -
             let moved = epoch != state.policy_epoch;
             state.policy = after;
             state.policy_epoch = epoch;
+            let mut registry = vec![RegistryDelta::AccountPolicy {
+                policy: state.policy.clone(),
+                epoch,
+            }];
+            if state.policy.device_approval == DeviceApproval::SelfOnly {
+                // Administrators bring in no device any more, so what they had begun ends.
+                let by_admins = waits(state, |waiting| {
+                    matches!(
+                        (&waiting.order, waiting.by),
+                        (Op::DeviceAdd { member, .. }, Actor::Device { member: signer, .. })
+                            if *member != signer
+                    )
+                });
+                for asked in by_admins {
+                    end_wait(
+                        state,
+                        asked,
+                        WaitEnd::NotAllowedAnyMore,
+                        mark,
+                        &mut registry,
+                    );
+                }
+            }
             Some(Out {
-                registry: vec![RegistryDelta::AccountPolicy {
-                    policy: state.policy.clone(),
-                    epoch,
-                }],
+                registry,
                 credentials_invalidated: moved,
-                persons: Vec::new(),
+                ..Out::default()
             })
         }
         PolicyScope::Group(group) => {
@@ -892,7 +1385,7 @@ fn policy_set(state: &mut TeamState, scope: &PolicyScope, patch: &PolicyPatch) -
             Some(Out {
                 registry,
                 credentials_invalidated: moved,
-                persons: Vec::new(),
+                ..Out::default()
             })
         }
     }

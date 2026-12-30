@@ -1,11 +1,5 @@
-use azlin_content::PackId;
-use azlin_seams::SpaceId;
-
-use super::{weigh, worse_of, Enough, MayLose, Pieces, Receipt, Weighed};
+use super::{weigh, worse_of, Enough, MayLose, Pieces, Receipt};
 use crate::node::NodeId;
-
-const SPACE: SpaceId = SpaceId::from_bytes([1; 16]);
-const PACK: PackId = PackId::from_bytes([2; 16]);
 
 /// Six parts, of which four bring the data back, and three servers have to sign.
 const THREE: Enough = Enough {
@@ -17,7 +11,7 @@ fn node(number: u8) -> NodeId {
     NodeId::parse(&format!("{number:02x}").repeat(48)).unwrap()
 }
 
-fn receipts(of: &[(u8, &[u8])]) -> Vec<Receipt> {
+fn receipts(of: &[(u8, &[u64])]) -> Vec<Receipt> {
     of.iter()
         .map(|(number, parts)| Receipt {
             node: node(*number),
@@ -27,21 +21,15 @@ fn receipts(of: &[(u8, &[u8])]) -> Vec<Receipt> {
 }
 
 /// How many servers may be lost, or None when the pack does not count as stored.
-fn weighed(of: &[(u8, &[u8])], enough: Enough) -> Option<MayLose> {
-    match weigh(SPACE, PACK, &receipts(of), enough) {
-        Weighed::Enough { stored, may_lose } => {
-            assert_eq!((stored.space(), stored.pack()), (SPACE, PACK));
-            Some(may_lose)
-        }
-        Weighed::TooFew => None,
-    }
+fn weighed(of: &[(u8, &[u64])], enough: Enough) -> Option<MayLose> {
+    weigh(&receipts(of), enough)
 }
 
 #[test]
 fn enough_servers_have_signed() {
-    let two_each: &[(u8, &[u8])] = &[(1, &[0, 1]), (2, &[2, 3]), (3, &[4, 5])];
+    let two_each: &[(u8, &[u64])] = &[(1, &[0, 1]), (2, &[2, 3]), (3, &[4, 5])];
     assert_eq!(weighed(two_each, THREE), Some(MayLose::OneServer));
-    let one_each: &[(u8, &[u8])] = &[
+    let one_each: &[(u8, &[u64])] = &[
         (1, &[0]),
         (2, &[1]),
         (3, &[2]),
@@ -55,7 +43,7 @@ fn enough_servers_have_signed() {
         servers: 2,
         ..THREE
     };
-    let three_each: &[(u8, &[u8])] = &[(1, &[0, 1, 2]), (2, &[3, 4, 5])];
+    let three_each: &[(u8, &[u64])] = &[(1, &[0, 1, 2]), (2, &[3, 4, 5])];
     assert_eq!(weighed(three_each, two), Some(MayLose::NoServer));
     assert_eq!(weighed(three_each, THREE), None);
 }
@@ -67,7 +55,7 @@ fn a_storage_with_one_server_says_it_alone() {
         servers: 1,
         parts: 4,
     };
-    let all: &[(u8, &[u8])] = &[(1, &[0, 1, 2, 3, 4, 5])];
+    let all: &[(u8, &[u64])] = &[(1, &[0, 1, 2, 3, 4, 5])];
     assert_eq!(weighed(all, one), Some(MayLose::NoServer));
     assert_eq!(weighed(all, THREE), None);
     assert_eq!(weighed(&[], one), None);
@@ -76,7 +64,7 @@ fn a_storage_with_one_server_says_it_alone() {
 /// One server that somebody has taken over signs for everybody, or five times.
 #[test]
 fn one_server_does_not_sign_for_the_others() {
-    let five_times: &[(u8, &[u8])] = &[
+    let five_times: &[(u8, &[u64])] = &[
         (1, &[0, 1]),
         (1, &[2, 3]),
         (1, &[4, 5]),
@@ -84,23 +72,23 @@ fn one_server_does_not_sign_for_the_others() {
         (1, &[1]),
     ];
     assert_eq!(weighed(five_times, THREE), None);
-    let holds_nothing: &[(u8, &[u8])] = &[(1, &[0, 1, 2, 3, 4, 5]), (2, &[]), (3, &[])];
+    let holds_nothing: &[(u8, &[u64])] = &[(1, &[0, 1, 2, 3, 4, 5]), (2, &[]), (3, &[])];
     assert_eq!(weighed(holds_nothing, THREE), None);
-    let no_such_part: &[(u8, &[u8])] = &[(1, &[0, 1, 2, 3]), (2, &[32]), (3, &[255])];
+    let no_such_part: &[(u8, &[u64])] = &[(1, &[0, 1, 2, 3]), (2, &[32]), (3, &[u64::MAX])];
     assert_eq!(weighed(no_such_part, THREE), None);
 }
 
 /// Three servers hold the same two parts. Together they have two, and four are needed.
 #[test]
 fn one_part_on_two_servers_is_counted_once() {
-    let same: &[(u8, &[u8])] = &[(1, &[0, 1]), (2, &[0, 1]), (3, &[0, 1])];
+    let same: &[(u8, &[u64])] = &[(1, &[0, 1]), (2, &[0, 1]), (3, &[0, 1])];
     assert_eq!(weighed(same, THREE), None);
     // Two servers hold four different parts each, so one of them is enough.
     let two = Enough {
         servers: 2,
         ..THREE
     };
-    let four_each: &[(u8, &[u8])] = &[(1, &[0, 1, 2, 3]), (2, &[2, 3, 4, 5])];
+    let four_each: &[(u8, &[u64])] = &[(1, &[0, 1, 2, 3]), (2, &[2, 3, 4, 5])];
     assert_eq!(weighed(four_each, two), Some(MayLose::OneServer));
 }
 

@@ -16,6 +16,7 @@ use rustix::mount::MountFlags;
 
 use super::config::{ESP_FLAGS, ESP_MOUNT};
 use super::sys;
+use azlin_proto::admin_doc::StartedBy;
 use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
 use azlin_proto::units::{NodeClock, Secs, UnixSecs};
@@ -789,10 +790,10 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
 }
 
 /// The release a slot holds: `slot-<x>/version`, written when the kernel is staged there.
-const SLOT_VERSION: &str = "version";
+pub(super) const SLOT_VERSION: &str = "version";
 /// The kernel a slot holds: `slot-<x>/kernel` in the ESP (the layout of `image/mkdisk.sh` and
 /// limine.conf), not the hand-over's file of the same name in `/run/azlin/next`.
-const SLOT_KERNEL: &str = "kernel";
+pub(super) const SLOT_KERNEL: &str = "kernel";
 /// The ESP's record of the last promotion: `<unix secs> <slot> <version>`.
 const PROMOTED_FILE: &str = "promoted";
 
@@ -1061,6 +1062,9 @@ fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf
 /// an unreadable file is not "nothing pending" (X-DELTA-NODE3-5), the loop asks again and the node
 /// counts as pending meanwhile.
 pub fn after_boot() -> Bookkeeping {
+    if started_by() == StartedBy::Iso {
+        initwarn!("iso-in-drive: this server started from the ISO in its drive, which then started the release on its disk: take the ISO out, so that the next start needs only the disk");
+    }
     let esp = Path::new(ESP_MOUNT).join("azlin");
     match std::fs::metadata(&esp) {
         Ok(m) if m.is_dir() => {}
@@ -1152,6 +1156,23 @@ pub fn after_boot() -> Bookkeeping {
     Bookkeeping::Found(watched)
 }
 
+/// What this server was switched on from.
+pub(super) fn started_by() -> StartedBy {
+    started_by_line(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default())
+}
+
+/// The same from `line`, the command line of the kernel: the ISO adds a word to it when it starts the
+/// release on the disk (`installer/disk.rs`).
+pub(super) fn started_by_line(line: &str) -> StartedBy {
+    match line
+        .split_whitespace()
+        .any(|word| word == azlin_proto::iso_start::STILL_THERE)
+    {
+        true => StartedBy::Iso,
+        false => StartedBy::Disk,
+    }
+}
+
 /// What the ESP's `pending` file says (X-DELTA-NODE3-5): its text, that there is no such file, or why
 /// it could not be read. Told apart because only the second is "nothing pending".
 #[derive(Debug, PartialEq, Eq)]
@@ -1234,7 +1255,7 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
 
 /// The slot a limine.conf's `default_entry:` names: slot a is the first entry, b the second
 /// ([`menu_text`]); none for any other number, no such line or text that is no number.
-fn default_slot(conf: &str) -> Option<&'static str> {
+pub(super) fn default_slot(conf: &str) -> Option<&'static str> {
     let value = conf
         .lines()
         .find_map(|l| l.trim_start().strip_prefix("default_entry:"))?;

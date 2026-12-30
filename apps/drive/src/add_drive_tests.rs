@@ -32,6 +32,7 @@ fn tiers() -> Tiers {
         methods: Vec::new(),
     };
     Tiers {
+        list: 7,
         tiers: vec![tier("100GB", 100, 99, 990), tier("1TB", 1000, 499, 4990)],
         methods: vec!["sepa".to_string()],
         withdrawal_consent: None,
@@ -1072,6 +1073,19 @@ fn x_ar5b_20_a_renewal_under_a_price_lock_never_quotes_todays_list_price() {
     assert_eq!(locked.buy_label(), "Renew 100 GB - EUR 0.89 for 1 month");
     let quote = locked.quote_for(None).expect("a quote");
     assert_eq!((quote.price.amount, quote.at_most), (89, true));
+    assert_eq!(quote.list, 7, "the list on the page");
+    // The token server says what the lock costs: the button shows it, and the order is held to it.
+    let mut told = unknown;
+    told.renewal_costs(crate::jobs::RenewalPrice::Locked(LockPaid {
+        months: 1,
+        price: cents(109, "EUR"),
+    }));
+    assert_eq!(told.buy_label(), "Renew 100 GB - EUR 1.09 for 1 month");
+    assert!(told.quote_for(None).is_some_and(|quote| quote.at_most));
+    // The lock counts no more: today's price, which is on the list.
+    told.renewal_costs(crate::jobs::RenewalPrice::Todays);
+    assert_eq!(told.buy_label(), "Renew 100 GB - EUR 0.99 for 1 month");
+    assert!(told.quote_for(None).is_some_and(|quote| !quote.at_most));
     // Another number of months than the lock was paid for: the dialog does not guess.
     locked.yearly = true;
     assert_eq!(locked.price_shown(), None);

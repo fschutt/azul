@@ -7,7 +7,7 @@ use azlin_wire::{
     verbs::*,
 };
 
-use super::{device, head_hash, list, signatures, space, time, Rows, NOW};
+use super::{chain, device, head_hash, list, signatures, space, time, Rows, NOW};
 
 /// The record that sets the log of a space back to its entry 4. It is the only row, so it is the root itself and needs no proof.
 pub fn set_back() -> SignedRestore {
@@ -28,6 +28,7 @@ pub fn set_back() -> SignedRestore {
             },
             place: TreePlace::new(0).unwrap(),
             path: list(vec![]),
+            before: RestoreEpoch::new(1),
         }]),
     }
 }
@@ -82,6 +83,7 @@ pub(super) fn rows(rows: &mut Rows) {
             now: number(6),
             hash: head_hash(),
             from: number(4),
+            without_the_gone: Switch::On,
         },
     });
     rows.add("restore_as_of", "body", &set_back());
@@ -89,23 +91,25 @@ pub(super) fn rows(rows: &mut Rows) {
         "",
         &RestoreAsOfAnswer {
             outcome: Restored::SetBack {
+                again: Again::Now,
                 number: number(7),
                 hash: head_hash(),
                 time: time(NOW),
             },
         },
     );
-
-    rows.ask(RetentionSet {
-        space: space(),
-        keep: Retention::Days365,
-    });
-    rows.answer::<RetentionSet>(
-        "",
-        &RetentionSetAnswer {
-            outcome: RetentionNow::NotInThePlan {
-                longest: Retention::Days60,
+    rows.answer::<RestoreAsOf>(
+        " when objects are gone",
+        &RestoreAsOfAnswer {
+            outcome: Restored::Missing {
+                count: Amount::of(12),
             },
         },
+    );
+
+    chain::adding(
+        rows,
+        RetentionSet { space: space() },
+        &chain::space_change(),
     );
 }

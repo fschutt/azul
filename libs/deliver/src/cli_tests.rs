@@ -12,7 +12,7 @@ use crate::{
     engine::PassReport,
     fake_jmap::{FakeConnect, Stand, Where},
     rules::{mailbox_id, Backlog, MailboxRule, Rules},
-    test_storage::{Receipts, Storage},
+    test_storage::Storage,
     testdir::TestDir,
     time::FixedClock,
 };
@@ -35,7 +35,6 @@ impl Setup {
                 stand: self.stand.clone(),
             }),
             entropy: Box::new(Seeded::new(b"cli")),
-            papers: Box::new(Receipts),
         }
     }
 

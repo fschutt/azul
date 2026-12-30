@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{json, Fake, Shared, TOKEN};
 use crate::claim::ClaimKey;
-use crate::token::{CheckoutFor, CheckoutStatus, CheckoutVia, TokenError, TokenServer};
+use crate::token::{CheckoutFor, CheckoutStatus, CheckoutVia, Quote, TokenError, TokenServer};
 use crate::vault::RenewalLock;
 
 fn fixture() -> Value {
@@ -37,24 +37,35 @@ fn send(server: &TokenServer<'_>, what: &str, claim: &ClaimKey) -> Result<(), To
         payer: &[],
         business_vat_id: None,
     };
+    // the shop of the fixture sells 1TB for EUR 59.99 a year by its list 1, which is also the price of the lock
+    let shown = Quote {
+        list: 1,
+        price: azlin_contract::Cents {
+            amount: 5999,
+            currency: azlin_contract::Currency::parse("EUR").expect("a currency"),
+        },
+        tier: "1TB".into(),
+        months: 12,
+        at_most: what == "the next months under the price lock",
+    };
     let new = CheckoutFor::NewDrive;
     match what {
         "a new drive, by a payment page" | "a new drive, by an app of 9 December 2026" => {
-            server.checkout("1TB", 12, "sepa", claim, new).map(|_| ())
+            server.checkout(&shown, "sepa", claim, new).map(|_| ())
         }
         "a new drive, by a provider" => {
-            server.checkout_via("1TB", 12, &via, claim, new).map(|_| ())
+            server.checkout_via(&shown, &via, claim, new).map(|_| ())
         }
         "a new drive, by cash" => {
-            server.checkout_cash("1TB", 12, "DE", None, true, claim, new).map(|_| ())
+            server.checkout_cash(&shown, "DE", None, true, claim, new).map(|_| ())
         }
         "the next months under the price lock" => {
             let renewal = CheckoutFor::Renewal(&lock);
-            server.checkout_via("1TB", 12, &via, claim, renewal).map(|_| ())
+            server.checkout_via(&shown, &via, claim, renewal).map(|_| ())
         }
         "period tokens for a drive" => {
             let tokens = CheckoutFor::PeriodTokens { upgrade: false };
-            server.checkout_via("1TB", 12, &via, claim, tokens).map(|_| ())
+            server.checkout_via(&shown, &via, claim, tokens).map(|_| ())
         }
         other => panic!("no such order: {other}"),
     }

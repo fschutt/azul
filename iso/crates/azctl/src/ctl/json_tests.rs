@@ -470,6 +470,33 @@ fn the_live_figures_come_from_the_nodes_admin_status() {
     assert_eq!(live.s3_connections, Some(3));
     assert_eq!((live.requests, live.errors, live.uptime_secs), (120, 2, 60));
     assert!(live.control_fresh);
+    assert_eq!(live.started_by, None, "its init has said nothing yet");
+}
+
+#[test]
+fn the_status_names_a_server_whose_iso_is_still_in_the_drive() {
+    use azlin_proto::admin_doc::{NetStatus, NodeAdminStatus, StartedBy};
+    let text = |started_by| {
+        let status = NodeAdminStatus {
+            net: Some(NetStatus {
+                started_by,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        ops::status_text(&ops::StatusDoc {
+            blocks: vec![ops::BlockStatus {
+                nodes: vec![ops::NodeRow {
+                    live: Some(ops::live_from(&status)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    assert!(text(StartedBy::Iso).contains("the ISO is still in the drive"));
+    assert!(!text(StartedBy::Disk).contains("ISO"));
 }
 
 // ---- capacity ----------------------------------------------------------------------------------------
