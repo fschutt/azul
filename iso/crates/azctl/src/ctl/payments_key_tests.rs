@@ -88,10 +88,10 @@ fn a_lost_key_gets_a_successor() {
     on_a_new_computer(|_| name_first(&mut map, "trial", T0).expect("a key"));
     on_a_new_computer(|_| {
         let why = own_in("trial", &map, T0 + DAY).expect_err("it has none");
-        assert!(why.to_string().contains("azctl map payments-key"), "{why}");
+        assert!(why.to_string().contains("azctl map payments-key set"), "{why}");
         let public = own_or_new("trial").expect("another key");
         let why = own_in("trial", &map, T0 + DAY).expect_err("the map does not name it");
-        assert!(why.to_string().contains("azctl map payments-key"), "{why}");
+        assert!(why.to_string().contains("azctl map payments-key set"), "{why}");
         map::name_payments_key(&mut map, &public, T0 + DAY).expect("a new one");
         assert!(own_in("trial", &map, T0 + DAY).is_ok());
         // the one before ends later

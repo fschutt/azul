@@ -10,7 +10,7 @@ use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
         arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
-        DeviceNote, Foreknown, Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
+        DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
         NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
         SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom,
         CODE_LIFE, IN_TIME,
@@ -30,13 +30,13 @@ use azlin_regbase::{
     Exporter, Kept, Place, ProofError, ProofKeys, ReadList, SealPublic,
 };
 use azlin_seams::{
-    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, RestoreEpoch,
-    SpaceId, Span, Stamp,
+    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, MemberKind,
+    RestoreEpoch, SpaceId, Span, Stamp,
 };
 use azlin_sync_node::{Served, Version};
 use azlin_teamlog::{
     admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, DecodedEntry,
-    EntryCodec, EntryDecoder, Op, Refusal, SentEntry, Signer, TeamState, TrustedKeys, Wipe,
+    EntryCodec, EntryDecoder, Op, Refusal, Role, SentEntry, Signer, TeamState, TrustedKeys, Wipe,
     TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
@@ -973,4 +973,48 @@ fn a_removal_that_was_kept_back_is_told_to_the_person() {
     );
     // A stamp before the sending: the two times are both the servers', and differ by the way of one message.
     assert_eq!(arrived(at(5), at(0)), Arrived::InTime);
+}
+
+#[test]
+fn a_mail_server_comes_into_the_account_with_a_key_of_its_own() {
+    let (new, mut server) = anna();
+    let app = NewApp::draw(&mut drawn(20)).unwrap();
+    let inside = server.inside(new.first_device(), new.person(), at(60));
+    let change = app.let_in(&inside, &mut drawn(21)).unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let row = server.log.member(&app.member()).unwrap();
+    assert_eq!((row.kind, row.role), (MemberKind::App, Role::Member));
+    let keys = row.keys.as_ref().unwrap();
+    assert_eq!(strong(keys), app.public().unwrap());
+    // The one that the server gets. With another one it could not sign in.
+    assert_eq!(keys.signer(), app.signing_key().unwrap().public());
+
+    // The storage asks for a key for each device of somebody who is new.
+    let devices: Vec<KeyId> = server
+        .log
+        .devices_of(&app.member())
+        .map(|device| KeyId::of_kem(&strong(&device.keys).kem))
+        .collect();
+    let sealed: Vec<KeyId> = change.keys.as_slice().iter().map(|key| key.recipient).collect();
+    assert_eq!((devices.len(), sealed), (1, devices));
+}
+
+#[test]
+fn a_second_key_for_the_mail_server_makes_a_second_app() {
+    let (new, mut server) = anna();
+    let apps = [20, 30].map(|seed| NewApp::draw(&mut drawn(seed)).unwrap());
+    for (app, seed) in apps.iter().zip([21, 31]) {
+        let inside = server.inside(new.first_device(), new.person(), at(60));
+        let change = app.let_in(&inside, &mut drawn(seed)).unwrap();
+        server.take(&change, at(60)).unwrap();
+    }
+    let there = |app: &NewApp| server.log.member(&app.member()).is_some();
+    assert!(apps.iter().all(there));
+
+    // The same one twice is refused on this device: its number stands in the log.
+    let inside = server.inside(new.first_device(), new.person(), at(61));
+    let [first, _] = &apps;
+    let again = first.let_in(&inside, &mut drawn(22));
+    assert!(matches!(again, Err(NoEntry::Refused(Refusal::Invalid(_)))));
 }
