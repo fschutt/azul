@@ -84,6 +84,11 @@ pub struct Ear(UnixStream);
 ///
 /// As [`install`].
 pub fn ready(who: Who, signals: Signals) -> io::Result<(Ready, Ear)> {
+    ready_by(who, signals, |machine, told| compiled(machine, who, told))
+}
+
+/// [`ready`] with the filter that `list` makes.
+pub(crate) fn ready_by(who: Who, signals: Signals, list: impl Fn(Machine, Told) -> Vec<Step>) -> io::Result<(Ready, Ear)> {
     let machine = here()?;
     let signals = match (who, signals) {
         (Who::Engine | Who::CiEngine(_), Signals::ByFilter) => Some(to_itself(machine)?),
@@ -92,7 +97,7 @@ pub fn ready(who: Who, signals: Signals) -> io::Result<(Ready, Ear)> {
     };
     let (tell, ear) = UnixStream::pair()?;
     ear.set_nonblocking(true)?;
-    Ok((Ready { told: compiled(machine, who, Told::ToTheWatch), alone: compiled(machine, who, Told::Nobody), signals, tell }, Ear(ear)))
+    Ok((Ready { told: list(machine, Told::ToTheWatch), alone: list(machine, Told::Nobody), signals, tell }, Ear(ear)))
 }
 
 #[repr(C)]

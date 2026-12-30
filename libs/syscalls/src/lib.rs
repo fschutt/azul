@@ -23,6 +23,12 @@ pub mod ways;
 #[cfg(target_os = "linux")]
 pub mod worker;
 
+mod once;
+#[cfg(target_os = "linux")]
+pub mod once_linux;
+
+pub use once::{compiled_once, Word};
+
 /// One instruction: `struct sock_filter`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

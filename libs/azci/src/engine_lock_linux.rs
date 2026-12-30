@@ -1,7 +1,7 @@
 //! The lock of an engine on Linux: what is made before the fork, and what the new process puts on itself before it becomes the engine.
 
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs::File,
     io,
     os::{
@@ -17,7 +17,8 @@ use std::{
 };
 
 use azlin_syscalls::{
-    linux::{self, Ear, Ready, Watching},
+    linux::{Ear, Watching},
+    once_linux::{ready_once, ReadyOnce},
     ways::{self, Internet, Ways},
     Local, Signals, Sockets, Who,
 };
@@ -25,7 +26,7 @@ use azlin_syscalls::{
 use super::{By, Lock, Net, Reach, Refusal};
 
 /// What loads the libraries of a program: the system starts it in front of an engine that is not static.
-static LOADERS: [&str; 4] = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1"];
+pub(super) static LOADERS: [&str; 4] = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1"];
 
 /// What an engine reads of the system. Of `/proc` the numbers of the machine only: the folders of the processes hold their environments.
 static SYSTEM: [&str; 16] = [
@@ -200,14 +201,17 @@ impl Watch {
 /// The lock of one engine, made ready before the fork: the folders of the job are open, the filter is compiled. [`Held::start`] closes it.
 pub struct Held {
     rules: OwnedFd,
-    calls: Ready,
+    calls: ReadyOnce,
+    /// The name that the engine sees as its own, for example `azci-wasmer`.
+    first_word: Option<&'static str>,
     watch: Watch,
     /// Whether the command has the lock on it. The new process looks here before the engine begins, and ends when it has not.
     on: Arc<AtomicBool>,
 }
 
-/// Makes the lock of `program` ready. From here on `command` starts through [`Held::start`] only: `command.spawn()` ends with `EPERM`.
-pub fn ready(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Held, String> {
+/// Makes the lock of `program` ready. From here on `command` starts through [`Held::start`] only: `command.spawn()` ends with `EPERM`. `first_word` is the one
+/// that the caller gave `command` with `arg0`.
+pub fn ready(command: &mut Command, program: &Path, first_word: Option<&'static str>, version: u32, reach: &Reach) -> Result<Held, String> {
     // Asked here first, with a number that no open file has, because an error between fork and exec has no sentence. A container can have a filter of its
     // own that does not know this call.
     close_the_rest(u32::MAX).map_err(|e| format!("the lock of the engine: the open files of azci cannot be closed for it (close_range: {e})"))?;
@@ -219,7 +223,7 @@ pub fn ready(command: &mut Command, program: &Path, version: u32, reach: &Reach)
         Net::Ports(ports) => (azlin_syscalls::Internet::TcpAndUdp, Internet::Ports(ports.iter().copied().chain([53]).collect())),
     };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
-    let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, internet: sockets }), Signals::of_landlock(version)).map_err(|e| format!("the lock of the engine: {e}"))?;
+    let (calls, ear) = ready_once(Who::CiEngine(Sockets { local, internet: sockets }), Signals::of_landlock(version)).map_err(|e| format!("the lock of the engine: {e}"))?;
     let on = Arc::new(AtomicBool::new(false));
     let is_on = Arc::clone(&on);
     // SAFETY: the closure runs between fork and exec and reads one value in memory.
@@ -227,7 +231,7 @@ pub fn ready(command: &mut Command, program: &Path, version: u32, reach: &Reach)
         command.pre_exec(move || if is_on.load(Ordering::Relaxed) { Ok(()) } else { Err(io::Error::from_raw_os_error(libc::EPERM)) });
     }
     let watch = Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone(), sockets: reach.services.clone() } };
-    Ok(Held { rules, calls, watch, on })
+    Ok(Held { rules, calls, first_word, watch, on })
 }
 
 impl Held {
@@ -236,8 +240,12 @@ impl Held {
     ///
     /// It has to be the last step. A call that the filter does not know waits for the answer of azci, azci answers once `spawn` has returned, and `spawn`
     /// returns when the engine has begun: a step behind the lock that makes such a call would hang, and azci with it.
+    ///
+    /// The step begins the engine itself, with a word that the filter knows and the engine does not. No program starts behind this lock a second time, for
+    /// example one that a job wrote into its folder.
     pub fn start(self, mut command: Command) -> io::Result<(Child, Watching)> {
-        let Held { rules, calls, watch, on } = self;
+        let Held { rules, calls, first_word, watch, on } = self;
+        let engine = calls.start_of(&command, first_word.map(OsStr::new))?;
         // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
         unsafe {
             command.pre_exec(move || {
@@ -255,7 +263,7 @@ impl Held {
                 if libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                calls.enter()
+                Err(engine.begin())
             });
         }
         on.store(true, Ordering::Relaxed);

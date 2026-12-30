@@ -491,6 +491,55 @@ mod inside {
         assert!(text.contains("GOT false"), "{text}");
     }
 
+    /// Becomes another program in one of three ways. A program that got out of the engine cannot make a process, but it could become one. The other program is
+    /// this one again, asked for its help text, so that the test needs no program of the machine.
+    #[test]
+    fn the_second_start_inside() {
+        let Ok(way) = std::env::var(PLACE) else { return };
+        let own = std::env::current_exe().unwrap().to_str().unwrap().to_string();
+        let loader = system::LOADERS.iter().find(|loader| Path::new(loader).exists()).copied().unwrap_or("/no/loader").to_string();
+        // a file without a place on the disk: no rule for files holds for it
+        let in_memory = || {
+            // SAFETY: the name is a C string, and the new file belongs to nobody else.
+            let mut made = unsafe { fs::File::from_raw_fd(libc::memfd_create(c"program".as_ptr(), libc::MFD_CLOEXEC)) };
+            io::Write::write_all(&mut made, format!("#!{own} --help\n").as_bytes()).unwrap();
+            // a file that is open for writing does not start, so it is opened again to read
+            let again = fs::File::open(format!("/proc/self/fd/{}", made.as_raw_fd())).unwrap();
+            // it stays open until the other program begins
+            std::os::fd::IntoRawFd::into_raw_fd(again)
+        };
+        let words = match way.as_str() {
+            "again" => vec![own.clone(), "--help".to_string()],
+            "loader" => vec![loader, own.clone(), "--help".to_string()],
+            "memory" => vec![format!("/proc/self/fd/{}", in_memory())],
+            other => panic!("{other}"),
+        };
+        let words: Vec<std::ffi::CString> = words.into_iter().map(|word| std::ffi::CString::new(word).unwrap()).collect();
+        let list: Vec<*const libc::c_char> = words.iter().map(|word| word.as_ptr()).chain([std::ptr::null()]).collect();
+        // SAFETY: the texts live until the call returns, and the list ends with a null.
+        unsafe { libc::execve(list[0], list.as_ptr(), [std::ptr::null()].as_ptr()) };
+        println!("GOT {}", io::Error::last_os_error().raw_os_error().unwrap());
+    }
+
+    #[test]
+    fn an_engine_starts_no_second_program() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        for way in ["again", "loader", "memory"] {
+            let said = |lock: Lock| {
+                let args = ["engine_lock::tests::inside::the_second_start_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+                let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &Reach::nothing(lock)).unwrap();
+                start.command().env(PLACE, way);
+                let out = in_time(move || start.output().unwrap());
+                format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+            };
+            let locked = said(lock);
+            assert!(locked.contains(&format!("GOT {}", libc::ENOSYS)) && !locked.contains("Usage: "), "{way}: {locked}");
+            // the control: without the lock the same process becomes the other program
+            let open = said(Lock::Off);
+            assert!(open.contains("Usage: ") && !open.contains("GOT "), "{way}: {open}");
+        }
+    }
+
     /// `command()` lends the command, and a caller could start that one itself: an engine without its lock.
     #[test]
     fn an_engine_that_is_started_past_its_lock_does_not_begin() {

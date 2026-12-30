@@ -27,6 +27,9 @@
 //!   of Wasmer, so `--use ~/.netrc` starts no engine.
 //! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
 //!   the log of the job has a line such as "the engine was refused the system call ptrace".
+//! - **One start.** The filter opens `execve` for a random word that azci makes for each start and that the engine does not know
+//!   (`azlin_syscalls::once_linux`). So an engine that was broken out of starts no program of the job's folder through the loader, and none that it wrote
+//!   into memory. It can still load code into its own process; that code has the same lock.
 //! - **Signals to itself only.** Landlock keeps them inside from Linux 6.12 on; an older kernel gets a second filter for `tgkill`.
 //! - **Connections through azci.** The kernel hands each `connect` and `bind` to azci, which compares the address with `net` and makes the
 //!   connection itself (`azlin_syscalls::ways`). A connection to another port of the machine ends with `EACCES`.
@@ -43,9 +46,6 @@
 //! Known gaps:
 //!
 //! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
-//! - An engine that was broken out of can start another program: the loader starts any program that it can read, for example one in the folder of the job,
-//!   and Landlock has no rule for a file in memory (`memfd_create`, open for guests whose processes share memory, as those of PostgreSQL do). That program
-//!   has the same lock and can do no more than the engine could.
 //! - Without cgroups azci adds up the memory of a job from its processes, and a file in memory that no process has mapped is in none of them.
 //! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
 //!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
@@ -369,7 +369,7 @@ impl Start {
         crate::private::like_the_user(&mut command);
         #[cfg(target_os = "linux")]
         let lock = match reach.lock {
-            Lock::Linux { landlock } => Some(system::ready(&mut command, program, landlock, reach)?),
+            Lock::Linux { landlock } => Some(system::ready(&mut command, program, arg0, landlock, reach)?),
             Lock::Mac | Lock::Off | Lock::NotBuilt => None,
         };
         Ok(Start {
