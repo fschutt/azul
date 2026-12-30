@@ -20,8 +20,7 @@
 //!   the owner gave to ONE server stays there. A server that a stranger took over can hold a text back, and never make one.
 //! * A server takes a text of a network whose signed list it holds and which it is a member of ([`accept`]). It keeps the one that was issued
 //!   last (`<state>/network-sites/NETWORK/HOST.txt`), also the word that the site is gone: a server that was off must not bring it back.
-//! * A server can be in two networks. By the texts it takes a site away only when none of its networks has it any more. The order of `site remove`
-//!   is another thing: it takes the site from every server of the network that it reaches, also from one whose other network has it.
+//! * A server is in one network. The texts of the one that it was in before stay beside the new ones, and a site goes away only when no text puts it here any more.
 //! * A text or a mark that cannot be read is not the same as none: nothing is made and nothing is taken away then, and the log says it.
 //! * The text does not end after `record-days`, as an order does: a server that joins in two years has to know what the network serves.
 //! * `closed yes`: only some visitors may see the site. The settings that say who name their servers, so a new server gets them from the

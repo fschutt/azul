@@ -1997,10 +1997,8 @@ static NO_DNS: &str = "network-dns";
 #[cfg(feature = "install")]
 fn still_in(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
     let mut networks = machines::networks_of(home, name)?;
-    let known = home.network_names();
-    let left = std::fs::read_to_string(leaving_file(home, name)).unwrap_or_default();
-    networks.extend(left.lines().filter(|network| known.iter().any(|one| one == network)).map(str::to_string));
-    for network in known {
+    networks.extend(noted_leaving(home, name));
+    for network in home.network_names() {
         let names_it = match crate::serverlist::saved(home, &network) {
             Ok(Saved::Nothing) => false,
             Ok(Saved::List(list)) => list.members.iter().any(|member| member.name == name),
@@ -2018,6 +2016,14 @@ fn still_in(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
 #[cfg(feature = "install")]
 fn leaving_file(home: &Home, name: &str) -> PathBuf {
     home.dir().join("leaving").join(format!("{name}.txt"))
+}
+
+/// The networks of the note of [`note_leaving`] that are here.
+#[cfg(feature = "install")]
+fn noted_leaving(home: &Home, name: &str) -> Vec<String> {
+    let known = home.network_names();
+    let left = std::fs::read_to_string(leaving_file(home, name)).unwrap_or_default();
+    left.lines().filter(|network| known.iter().any(|one| one == network)).map(str::to_string).collect()
 }
 
 /// Writes down which networks the server `name` is leaving, so that the same command said again does all of it; without networks the note goes.
