@@ -202,6 +202,7 @@ questions! {
     MemberAssert -> MemberAssertAnswer,
     PushRegister -> PushRegisterAnswer,
     NodeOrder -> NodeOrderAnswer,
+    RestoreGet -> RestoreGetAnswer,
     PackPut -> PackPutAnswer,
     ShardPut -> ShardPutAnswer,
     ShardForward -> ShardForwardAnswer,

@@ -77,6 +77,7 @@ understood as something else.
 | `0x000b` | `member_assert` | `0x00` session |
 | `0x000c` | `push_register` | `0x00` session |
 | `0x000d` | `node_order` | `0x00` session |
+| `0x000e` | `restore_get` | `0x00` session |
 | `0x0101` | `pack_put` | `0x01` data |
 | `0x0102` | `shard_put` | `0x01` data |
 | `0x0103` | `shard_forward` | `0x01` data |
