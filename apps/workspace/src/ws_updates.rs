@@ -109,6 +109,7 @@ fn versions(a: &Installed) -> String {
         Status::Available(r) => arg("azworkspace-app-available", &r.version),
         Status::Staged(r) => arg("azworkspace-app-staged", &r.version),
         Status::Skipped(v) => arg("azworkspace-app-skipped", v),
+        Status::DidNotStart(v) => arg("azworkspace-app-did-not-start", v),
         Status::Failed(_) => arg("azworkspace-app-failed", ""),
     }
 }

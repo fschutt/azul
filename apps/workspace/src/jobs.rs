@@ -2,13 +2,20 @@
 //! and the apps' "Update now". No callback waits on the network or the disk: each step's outcome
 //! comes back to the window as a write-back ([`Progress`], `crate::on_progress`).
 
+use std::path::Path;
+
 use azul::{
+    option::OptionThreadSendMsg,
     prelude::*,
-    task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
+    task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSendMsg, ThreadSender, ThreadWriteBackMsg},
 };
 use azul_appkit::{
     azlin_config::{AzlinConfig, Channel},
-    update::{install, unix_now, AzulEngine, Registration, Release, UpdateEngine},
+    update::{
+        install, read_json,
+        trial::{self, DidNotStart, Started, Trial, Verdict, Watch},
+        unix_now, AzulEngine, AppPaths, Registration, Release, UpdateEngine,
+    },
 };
 
 use crate::model::{self, AppEntry, Fetching, Installed, PackageManager, Status, StorageAnswer};
@@ -34,7 +41,7 @@ pub(crate) enum Job {
     Revert { entry: &'static AppEntry },
     Uninstall { entry: &'static AppEntry },
     /// The apps' waiting "Update now": install the version each said yes to once its process
-    /// is gone, then start it again.
+    /// is gone, then start it again and see whether it comes up.
     Requests,
     /// A change of the update policy, into the config.
     Config(ConfigChange),
@@ -154,6 +161,12 @@ pub(crate) enum Progress {
         key: String,
         result: Result<Registration, String>,
     },
+    /// The new version of an app did not start: the version before it is back, or why it is not.
+    WentBack {
+        key: String,
+        trial: Trial,
+        result: Result<(DidNotStart, Registration), String>,
+    },
     /// A command of the package manager ran: its output's lines, or why it failed.
     RanManager {
         command: String,
@@ -175,8 +188,45 @@ impl Progress {
             Progress::Reverted { key, result } => Progress::Reverted { key, result: result.map_err(say) },
             Progress::Uninstalled { key, result } => Progress::Uninstalled { key, result: result.map_err(say) },
             Progress::Requested { key, result } => Progress::Requested { key, result: result.map_err(say) },
+            Progress::WentBack { key, trial, result } => Progress::WentBack { key, trial, result: result.map_err(say) },
             other => other,
         }
+    }
+}
+
+/// What the job of the requests does with programs. A test puts its own in: it starts nothing and does not wait.
+pub(crate) trait Programs {
+    /// Starts the installed program.
+    fn start(&mut self, program: &Path) -> Result<Box<dyn Started>, String>;
+    /// Waits for one [`trial::STEP`].
+    fn pause(&mut self) -> Pause;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pause {
+    GoOn,
+    /// AzWorkspace is being closed.
+    Stop,
+}
+
+/// The programs of this computer.
+struct Real<'a> {
+    receiver: &'a mut ThreadReceiver,
+}
+
+impl Programs for Real<'_> {
+    fn start(&mut self, program: &Path) -> Result<Box<dyn Started>, String> {
+        model::launch(program).map(|child| Box::new(child) as Box<dyn Started>)
+    }
+
+    fn pause(&mut self) -> Pause {
+        std::thread::sleep(trial::STEP);
+        while let OptionThreadSendMsg::Some(message) = self.receiver.recv() {
+            if matches!(message, ThreadSendMsg::TerminateThread) {
+                return Pause::Stop;
+            }
+        }
+        Pause::GoOn
     }
 }
 
@@ -202,7 +252,7 @@ pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, job: Job, fetching: F
     );
 }
 
-extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
     let Some((job, fetching)) = init
         .downcast_mut::<JobInit>()
         .and_then(|mut i| Some((i.job.take()?, i.fetching.clone())))
@@ -216,7 +266,7 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
             RefAny::new(progress),
         )));
     };
-    run(&AzulEngine::default(), job, &fetching, &mut send);
+    run(&AzulEngine::default(), job, &fetching, &mut Real { receiver: &mut receiver }, &mut send);
     send(Progress::Finished { kind });
 }
 
@@ -225,6 +275,7 @@ pub(crate) fn run(
     engine: &dyn UpdateEngine,
     job: Job,
     fetching: &Fetching,
+    programs: &mut dyn Programs,
     send: &mut dyn FnMut(Progress),
 ) {
     match job {
@@ -291,7 +342,7 @@ pub(crate) fn run(
             let result = model::uninstall(&fetching.places, entry);
             send(Progress::Uninstalled { key, result });
         }
-        Job::Requests => requests(engine, fetching, send),
+        Job::Requests => requests(engine, fetching, programs, send),
         Job::Config(change) => {
             let result = AzlinConfig::edit(&fetching.places.config, |c| change.apply(&mut c.updates))
                 .map(|c| c.updates)
@@ -358,12 +409,112 @@ fn install(
     }
 }
 
-/// The apps' "Update now": for each request whose app has quit, the newest release the update
-/// source offers is installed (a staged file of it is checked once more and used; see
-/// [`model::carry_out`]: the request is a trigger, it names no version and no file), and the app
-/// starts again when it asked. A request of an app still running waits for the next poll; one
-/// that is a day old is void.
-fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut(Progress)) {
+/// A new version that this job started, until it is up or taken back.
+struct OnTrial {
+    entry: &'static AppEntry,
+    paths: AppPaths,
+    watch: Watch,
+    /// Keeps a second AzWorkspace away from the app.
+    _mine: install::Lock,
+}
+
+/// The apps' "Update now": what is asked for is installed ([`carry_out_requests`]), and each app that was started again is watched until
+/// it is up ([`trial`]). A request that comes in the meantime does not wait for that. An app that does not come up gets the version
+/// before back.
+fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, programs: &mut dyn Programs, send: &mut dyn FnMut(Progress)) {
+    let mut on_trial = left_open(fetching, programs, send);
+    loop {
+        carry_out_requests(engine, fetching, programs, &mut on_trial, send);
+        on_trial.retain_mut(|app| match app.watch.step(&app.paths) {
+            Verdict::GoOn => true,
+            Verdict::Stays | Verdict::Open => false,
+            Verdict::Fails => {
+                take_back(fetching, app.entry, app.watch.trial(), programs, send);
+                false
+            }
+        });
+        if on_trial.is_empty() {
+            return;
+        }
+        match programs.pause() {
+            Pause::GoOn => {}
+            // What is still on trial stays open, and the next AzWorkspace looks at it.
+            Pause::Stop => return,
+        }
+    }
+}
+
+/// The trials that an AzWorkspace before this one did not see to their end: the apps are started once more.
+fn left_open(fetching: &Fetching, programs: &mut dyn Programs, send: &mut dyn FnMut(Progress)) -> Vec<OnTrial> {
+    let mut on_trial = Vec::new();
+    for entry in &model::APPS {
+        let paths = fetching.places.app(entry.key);
+        if trial::unwatched(&paths, model::process_alive).is_none() {
+            continue;
+        }
+        let Ok(mine) = install::lock_request(&paths) else {
+            continue;
+        };
+        // Another AzWorkspace may have ended it before this one got the lock.
+        let Some(trial) = trial::unwatched(&paths, model::process_alive) else {
+            continue;
+        };
+        let Some(registration) = read_json::<Registration>(&paths.registration()) else {
+            continue;
+        };
+        on_trial.extend(start_on_trial(fetching, entry, &trial, Path::new(&registration.binary), mine, programs, send));
+    }
+    on_trial
+}
+
+/// Starts the new version of an app. When it does not even start, the version before comes back at once.
+fn start_on_trial(
+    fetching: &Fetching,
+    entry: &'static AppEntry,
+    trial: &Trial,
+    program: &Path,
+    mine: install::Lock,
+    programs: &mut dyn Programs,
+    send: &mut dyn FnMut(Progress),
+) -> Option<OnTrial> {
+    let paths = fetching.places.app(entry.key);
+    match Watch::start(&paths, trial, || programs.start(program)) {
+        Ok(watch) => Some(OnTrial { entry, paths, watch, _mine: mine }),
+        Err(why) => {
+            eprintln!("[workspace] {why}");
+            take_back(fetching, entry, trial, programs, send);
+            None
+        }
+    }
+}
+
+/// The new version did not come up: the one before it goes back in place and is started.
+fn take_back(fetching: &Fetching, entry: &'static AppEntry, trial: &Trial, programs: &mut dyn Programs, send: &mut dyn FnMut(Progress)) {
+    let result = model::go_back(&fetching.places, entry, trial, unix_now());
+    if let Ok((_, registration)) = &result {
+        start_again(Path::new(&registration.binary), programs);
+    }
+    send(Progress::WentBack { key: entry.key.to_string(), trial: trial.clone(), result });
+}
+
+/// Starts an app that nobody watches.
+fn start_again(program: &Path, programs: &mut dyn Programs) {
+    if let Err(why) = programs.start(program) {
+        eprintln!("[workspace] {why}");
+    }
+}
+
+/// For each request whose app has quit, the newest release the update source offers is installed (a
+/// staged file of it is checked once more and used; see [`model::carry_out`]: the request is a trigger,
+/// it names no version and no file), and the app starts again when it asked. A request of an app still
+/// running waits for the next look; one that is a day old is void.
+fn carry_out_requests(
+    engine: &dyn UpdateEngine,
+    fetching: &Fetching,
+    programs: &mut dyn Programs,
+    on_trial: &mut Vec<OnTrial>,
+    send: &mut dyn FnMut(Progress),
+) {
     for (key, request) in model::pending_requests(&fetching.places.azlin_dir) {
         if model::process_alive(request.pid) {
             continue;
@@ -378,7 +529,7 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut
         }
         // A second AzWorkspace sees the same request: one of them carries it out, and only while it is there.
         let paths = fetching.places.app(&key);
-        let Ok(_mine) = install::lock_request(&paths) else {
+        let Ok(mine) = install::lock_request(&paths) else {
             continue;
         };
         if !paths.request().exists() {
@@ -388,15 +539,16 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut
         // The request is spent after the attempt, and the app comes back whatever the attempt came
         // to (X-DELTA-AZDRIVE-KEYS-35).
         let run = model::run_request(engine, fetching, entry, &request, unix_now());
-        if let Some(binary) = &run.relaunch {
-            if let Err(why) = model::launch(binary) {
-                eprintln!("[workspace] {why}");
-            }
+        let is_new = run.result.is_ok();
+        send(Progress::Requested { key, result: run.result });
+        let Some(program) = run.relaunch else {
+            continue;
+        };
+        // The new version is in the folder of the app's name of today; the request can lie in the one of its former name.
+        match trial::open(&fetching.places.app(entry.key)).filter(|_| is_new) {
+            Some(trial) => on_trial.extend(start_on_trial(fetching, entry, &trial, &program, mine, programs, send)),
+            None => start_again(&program, programs),
         }
-        send(Progress::Requested {
-            key,
-            result: run.result,
-        });
     }
 }
 

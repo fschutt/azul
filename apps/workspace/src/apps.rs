@@ -4,7 +4,13 @@
 //! copy, it never touches it. Then what the worker reports back.
 
 use azul::{dom::ClipboardContent, option::OptionString, prelude::*, str::String as AzString, vec::StyledTextRunVec};
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    update::{
+        app::said_came_back,
+        trial::{DidNotStart, Trial},
+    },
+};
 
 use crate::{
     jobs::{self, Job},
@@ -319,6 +325,37 @@ pub(crate) fn reverted(
         Err(why) => {
             println!("AZWORKSPACE_REVERT_FAILED {key} {why}");
             m.notice = why.clone();
+            if let Some(a) = find(m, key) {
+                a.status = Status::Failed(why);
+            }
+        }
+    }
+}
+
+/// The new version of an app did not start, and the one before it is back (or could not be put back).
+pub(crate) fn went_back(m: &mut Manager, key: &str, trial: &Trial, result: Result<(DidNotStart, azul_appkit::update::Registration), String>) {
+    let name = model::entry(key).map_or(key, |e| e.name);
+    match result {
+        Ok((record, registration)) => {
+            println!("AZWORKSPACE_WENT_BACK {key} {} {}", record.version, record.back);
+            m.notice = said_came_back(name, &record);
+            if let Some(a) = find(m, key) {
+                a.previous = None;
+                a.registration = registration;
+                a.status = Status::DidNotStart(record.version);
+            }
+        }
+        Err(why) => {
+            println!("AZWORKSPACE_WENT_BACK {key} error: {why}");
+            m.notice = t_args(
+                "azworkspace-back-failed",
+                &[
+                    ("app", Arg::from(name)),
+                    ("version", Arg::from(trial.version.as_str())),
+                    ("back", Arg::from(trial.before.as_str())),
+                    ("reason", Arg::from(why.as_str())),
+                ],
+            );
             if let Some(a) = find(m, key) {
                 a.status = Status::Failed(why);
             }

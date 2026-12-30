@@ -15,7 +15,9 @@ use azul_appkit::{
     anchors::{self, NoRootKey, UpdatePolicy},
     azlin_config::{AzlinConfig, Channel, UpdatesSection},
     update::{
-        audience_for, background_round, install, manifest_url_for, read_json, write_bytes,
+        audience_for, background_round, install, manifest_url_for, read_json,
+        trial::{self, DidNotStart, Trial},
+        write_bytes,
         AppPaths, ApplyRequest, Audience, Check, CheckRequest, InstallKind, Registration, Release, Round,
         RoundOutcome, Staged, UpdateEngine, Verified, APPS_DIR, REQUEST_FILE, STATE_FILE_MAX,
     },
@@ -795,6 +797,19 @@ pub fn revert(
     Ok((from, registration))
 }
 
+/// Puts the version before back in place of the one on `trial`, which did not start here ([`trial::go_back`]). Unlike [`revert`] this is
+/// no choice of the person, so nothing is skipped in the config: the version is left out because it failed.
+///
+/// # Errors
+///
+/// What failed; the version on trial is still there.
+pub fn go_back(places: &Places, entry: &AppEntry, trial: &Trial, now_unix: u64) -> Result<(DidNotStart, Registration), String> {
+    let paths = places.app(entry.key);
+    let back = trial::go_back(&paths, entry.name, trial, now_unix)?;
+    forget_staged(&paths, &trial.version);
+    Ok(back)
+}
+
 /// The bytes of `path`, at most `max` of them: a file past that is an error (`InvalidData`) and is
 /// not read into memory whole. The marks are no file to drop when they are too big - the uninstall
 /// stops before it removes anything (X-DELTA-AZDRIVE-KEYS-35).
@@ -897,7 +912,8 @@ fn remove_app(places: &Places, entry: &AppEntry, paths: &AppPaths) -> Result<(),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
         _ => Ok(()),
     };
-    for file in [paths.registration(), paths.staged(), paths.request()] {
+    let records = [paths.registration(), paths.staged(), paths.request()];
+    for file in records.into_iter().chain(trial::files(paths)) {
         gone(&file, std::fs::remove_file(&file))?;
     }
     for folder in [paths.staging(), paths.registry.join("state")] {
@@ -1360,6 +1376,8 @@ pub enum Status {
     Staged(Release),
     /// The newer release is one the user skips.
     Skipped(String),
+    /// The newer release was installed here and did not start: a higher one is offered.
+    DidNotStart(String),
     /// Being updated, reverted or removed.
     Working,
     Failed(String),
@@ -1523,6 +1541,7 @@ pub fn status_of(outcome: RoundOutcome) -> Status {
         RoundOutcome::Available(r) => Status::Available(r),
         RoundOutcome::Staged(s) => Status::Staged(s.release),
         RoundOutcome::Skipped(v) => Status::Skipped(v),
+        RoundOutcome::DidNotStart(v) => Status::DidNotStart(v),
         RoundOutcome::Failed(why) => Status::Failed(why),
     }
 }
@@ -1565,6 +1584,7 @@ pub fn release_now(
         RoundOutcome::UpToDate | RoundOutcome::Skipped(_) => {
             Err(format!("{} is up to date", app.entry.name))
         }
+        RoundOutcome::DidNotStart(version) => Err(format!("{} {version} did not start on this computer", app.entry.name)),
         RoundOutcome::Failed(why) => Err(why),
     }
 }
@@ -1697,18 +1717,17 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
-/// Starts the installed program `binary` on its own (the app after its update).
+/// Starts the installed program `binary` on its own (the app after its update). It goes on when the answer is dropped.
 ///
 /// # Errors
 ///
 /// Why it could not be started.
-pub fn launch(binary: &Path) -> Result<(), String> {
+pub fn launch(binary: &Path) -> Result<std::process::Child, String> {
     std::process::Command::new(binary)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(drop)
         .map_err(|e| format!("{}: {e}", binary.display()))
 }
 
@@ -1974,6 +1993,7 @@ pub fn row_line(app: &Installed) -> String {
         Status::Available(_) => "available",
         Status::Staged(_) => "staged",
         Status::Skipped(_) => "skipped",
+        Status::DidNotStart(_) => "did-not-start",
         Status::Working => "working",
         Status::Failed(_) => "failed",
     };
