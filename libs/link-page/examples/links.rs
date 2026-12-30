@@ -224,7 +224,7 @@ fn of_a_bucket(folder: &str, address: &str) -> Result<(), Box<dyn Error>> {
         drive.put(path, bytes)?;
     }
     for (name, bytes) in TURNED {
-        let stored = drive.entry(&format!("photos/{name}"))?.object.map_or(0, |object| object.stored_size);
+        let stored = drive.entry(&format!("photos/{name}"))?.object().map_or(0, |object| object.stored_size);
         // With its head an object of this size is longer than the file, when nothing was done to it.
         if stored >= bytes.len() as u64 + 4096 {
             return Err(format!("{name} is stored as it is: the test would show nothing").into());

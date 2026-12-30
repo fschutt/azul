@@ -125,7 +125,7 @@ impl NewApp {
         )?;
         // Once more as one change, for the rules that look at all entries together.
         let entries = invited.entries.into_iter().chain(joined.entries);
-        let signed = Signed::tried(&inside.log, entries.collect(), inside.now)?;
+        let signed = inside.tried(entries.collect())?;
         let key = self.for_its_device(&signed.after, &first, inside, ent)?;
         Ok(TeamChange {
             entries: List::new(signed.entries).ok_or(TooLong)?,

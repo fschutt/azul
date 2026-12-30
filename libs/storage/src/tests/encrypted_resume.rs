@@ -17,7 +17,7 @@ use super::{
 use crate::{
     crypto::{random_bytes, DriveKey},
     encrypted::{
-        EncryptedDrive, Expect, IndexChange, IndexEntry, IndexPage, MemoryIndex, NameIndex,
+        Content, EncryptedDrive, Expect, IndexChange, IndexEntry, IndexPage, MemoryIndex, NameIndex,
     },
     Credentials, Drive, DriveError, ListRequest, Precondition, S3Config, S3Drive,
 };
@@ -442,7 +442,7 @@ fn x_delta_azdrive_files_3_an_encrypted_file_is_named_only_if_the_name_holds_whe
         other_device: std::sync::Mutex::new(Some(IndexEntry {
             size: 3,
             modified: Some(1),
-            object: None,
+            content: Content::Folder,
         })),
     });
     let drive = EncryptedDrive::new(

@@ -2,7 +2,7 @@
 
 use azlin_keys::strong::KeyBundle;
 use azlin_regbase::{Place, ReadList};
-use azlin_seams::{DeviceId, Entropy, Hash48};
+use azlin_seams::{DeviceId, Entropy, Hash48, MemberId};
 use azlin_teamlog::{entry_hash, Op, TooLong, Which, Wipe};
 use azlin_wire::verbs::TeamChange;
 
@@ -20,6 +20,46 @@ pub enum Whom {
     /// Every device but the one that signs. Example: the phone is stolen, and nobody knows whether the thief has let
     /// another one in already. "Lock everything else" takes that one out too.
     AllOthers,
+}
+
+impl Whom {
+    /// The devices of `member`, the person of this device, as the order names them.
+    fn of(self, member: MemberId, inside: &Inside<'_>) -> Result<Which, NoLock> {
+        let me = inside.me.id();
+        match self {
+            Whom::One(device) if device == me => Err(NoLock::Itself),
+            Whom::One(device) => match inside.log.device(&device) {
+                Some(other) if other.member == member => Ok(Which::One { device }),
+                Some(_) | None => Err(NoLock::NotYours),
+            },
+            Whom::AllOthers => Ok(Which::AllBut { member, device: me }),
+        }
+    }
+}
+
+/// Locks devices of one's own while the servers do not know the time. The person gets no new key with it.
+///
+/// Example: the servers cannot reach a time server since eleven, and at three Anna's phone is stolen. The end of the log still
+/// says 11:59. Her laptop must not seal a new key by it, because somebody could be out since. The lock cannot wait, so it goes
+/// alone: from this moment on no server gives the phone anything. The next key of Anna is due then, nobody seals anything new
+/// to the one of today, and the first device of hers that is awake makes it when the servers know the time again
+/// ([`Renewed::make`](super::Renewed::make)).
+///
+/// Nothing is deleted on the locked devices: that waits for a day without a passkey, and no wait begins without a time.
+///
+/// # Errors
+///
+/// See [`NoLock`]. When the end of the log is from this moment, the rules refuse it, because then a lock has a new key behind it
+/// ([`TakeOut::make`]).
+pub fn lock_without_new_key(
+    inside: &Inside<'_>,
+    whom: Whom,
+    ent: &mut dyn Entropy,
+) -> Result<TeamChange, NoLock> {
+    let which = whom.of(inside.own()?.member, inside)?;
+    let wipe = Wipe::Keep;
+    let signed = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
+    Ok(only_entries(signed.entries).map_err(NoEntry::from)?)
 }
 
 /// Why nothing was made.
@@ -56,16 +96,8 @@ impl TakeOut {
         wipe: Wipe,
         ent: &mut dyn Entropy,
     ) -> Result<TakeOut, NoLock> {
-        let me = inside.me.id();
         let member = inside.own()?.member;
-        let which = match whom {
-            Whom::One(device) if device == me => return Err(NoLock::Itself),
-            Whom::One(device) => match inside.log.device(&device) {
-                Some(other) if other.member == member => Which::One { device },
-                Some(_) | None => return Err(NoLock::NotYours),
-            },
-            Whom::AllOthers => Which::AllBut { member, device: me },
-        };
+        let which = whom.of(member, inside)?;
         let next = NextKey::draw(inside, &member, ent)?;
         let orders = vec![Op::DeviceRemove { which, wipe }, next.order()];
         let (change, person) = next.change(inside, orders, ent)?;

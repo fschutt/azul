@@ -181,7 +181,7 @@ fn a_map_that_was_touched_is_refused() {
 /// anybody could stop every app with it.
 #[test]
 fn a_later_form_asks_for_an_update_only_when_it_is_signed() {
-    let body = r#"{"form":2,"map":{"cluster":"eu1"},"later":1}"#;
+    let body = r#"{"form":3,"map":{"cluster":"eu1"},"later":1}"#;
     let of = |key: &MapKey| SignedMap {
         key: vouched(&map_key(0), T0),
         sig: key.sign_map(body).expect("signs"),
@@ -191,7 +191,7 @@ fn a_later_form_asks_for_an_update_only_when_it_is_signed() {
     assert_eq!(
         judge(of(&map_key(0))),
         Refused::NewerThanThisProgram {
-            raised: LaterRelease::Form(2)
+            raised: LaterRelease::Form(3)
         }
     );
     assert_eq!(judge(of(&map_key_of(&root(), 0, 9))), Refused::NotSigned);

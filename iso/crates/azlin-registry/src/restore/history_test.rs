@@ -13,7 +13,7 @@ use super::{kept_since, Floors};
 use crate::dispatch::spaces::bed::{
     account, change, create, person, point, revoke, Bed, ALICE, BOB, CAROL, OTHER_SPACE, SPACE,
 };
-use crate::dispatch::spaces::{Refused, Sent, SpacesCmd};
+use crate::dispatch::spaces::{Message, Refused, Sent, SpacesCmd};
 use crate::dispatch::team_log::RecentTeams;
 use crate::error::StoreError;
 use crate::restore::bed::{after_a_restore, at, number, record_for, signs, DAY};
@@ -233,7 +233,8 @@ fn a_space_that_is_made_after_a_restore_has_it_before_the_next_one() {
         create(HistoryMode::Full),
         bed.team_place(),
     );
-    let made = bed.gives(&SpacesCmd::Create(Sent {
+    let made = bed.gives(&SpacesCmd::Change(Sent {
+        message: Message::SpaceCreate,
         account: account(),
         space: OTHER_SPACE,
         change: change(entry, vec![key]),

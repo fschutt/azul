@@ -2,6 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
+use azlin_chain::SeenHead;
 use azlin_keys::strong::person::PersonKey;
 use azlin_regbase::{
     document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
@@ -9,8 +10,8 @@ use azlin_regbase::{
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
 use azlin_teamlog::{
-    apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, Op, PasskeyParty, RawEntry,
-    SentEntry, TeamState, TrustedKeys,
+    apply_stored, read_entry, replay, settle, EntryCodec, Heads, NotAnEntry, Op, PasskeyParty,
+    RawEntry, SentEntry, TeamState, TrustedKeys,
 };
 use azlin_wire::{
     values::Setting,
@@ -39,6 +40,8 @@ pub struct TeamLog {
     lines: Vec<Arc<Line>>,
     /// The time of the newest signed head with which it was read.
     signed: Option<Stamp>,
+    /// The newest signed head that this device knows, also from before it was started.
+    seen: Option<SeenHead>,
     trusted: TrustedKeys,
 }
 
@@ -51,6 +54,7 @@ impl TeamLog {
             state: TeamState::empty(account),
             lines: Vec::new(),
             signed: None,
+            seen: None,
             trusted,
         }
     }
@@ -150,8 +154,21 @@ impl TeamLog {
         self.lines.get(found).map(Arc::as_ref)
     }
 
+    /// The newest signed head that this device knows. It goes to the disk, so that a list which leaves something out is
+    /// an alarm after a new start too.
+    pub(super) const fn seen(&self) -> Option<SeenHead> {
+        self.seen
+    }
+
+    /// Keeps a signed head: one that lies on the disk, before anything is read, or the one that came at the end, once
+    /// every entry up to it was read and checked ([`TeamLog::check_end`]).
+    pub(super) fn sees(&mut self, head: SeenHead) {
+        self.seen = Some(SeenHead::newer(self.seen, head));
+    }
+
     /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. `head` is the
-    /// time of the signed head that came with them: an entry that is said to be later is an alarm.
+    /// time of the signed head that came with them: an entry that is said to be later is an alarm. So is one that is said
+    /// to be older than a head without it that this device has seen ([`SeenHead::check`]).
     ///
     /// # Errors
     ///
@@ -176,7 +193,10 @@ impl TeamLog {
             &self.trusted,
             &EntryCodec,
             &times,
-            head,
+            Heads {
+                seen: self.seen,
+                now: head,
+            },
         );
         self.state = state.map_err(|(index, why)| BadList::Entry {
             // `replay` names one of the entries that it got.

@@ -1211,6 +1211,11 @@ azdrive-unlock-locked-detail = „Entsperren“ liest seine Schlüssel aus dem S
 azdrive-account-closed = Dieses Laufwerk ist nicht geöffnet
 azdrive-account-again = Erneut versuchen
 azdrive-account-offline = Der Speicher antwortet nicht.
+azdrive-account-not-paid = Bei diesem Speicher geht ein neues Konto nur nach einer Zahlung oder mit einer Einladung.
+azdrive-account-invite-unknown = Der Speicher kennt diese Einladung nicht. Kopieren Sie die ganze Zeile noch einmal, oder bitten Sie um eine neue.
+azdrive-account-invite-used = Mit dieser Einladung hat schon jemand ein Konto eröffnet. Wenn Sie das nicht waren, sagen Sie es der Person, die sie gesendet hat.
+azdrive-account-invite-over = Diese Einladung gilt nicht mehr. Bitten Sie um eine neue.
+azdrive-account-no-space = Dieser Computer weiß noch nicht, wo die Dateien des Kontos liegen. Öffnen Sie das Konto auf einem anderen Ihrer Computer, oder versuchen Sie es später noch einmal.
 azdrive-account-in-use = Ein anderes Programm hat dieses Konto geöffnet. Schließen Sie es zuerst.
 azdrive-account-later = Das Konto konnte nicht geöffnet werden: { $why }.
 azdrive-account-waits = Dieser Computer wurde hinzugefügt und muss noch warten, bis er zählt.
@@ -1252,6 +1257,10 @@ azdrive-storage-have-account = Ich habe ein Konto
 azdrive-storage-begun = Sie haben hier schon ein neues Konto begonnen. „Neues Konto“ macht damit weiter.
 azdrive-storage-in-already = Dieser Computer hat hier schon ein Konto.
 azdrive-storage-again-drives = Meine Laufwerke anzeigen
+azdrive-storage-name = Ihr Name
+azdrive-storage-name-empty = Geben Sie Ihren Namen ein.
+azdrive-storage-name-long = Dieser Name ist zu lang.
+azdrive-storage-name-hidden = Dieser Name enthält ein Zeichen, das sich nicht anzeigen lässt.
 azdrive-storage-paper-why = Drucken oder speichern Sie zuerst diese Seite. Sie bringt Ihr Konto zurück, wenn kein Computer mit dem Konto mehr da ist. Wer sie hat, kann das Konto übernehmen.
 azdrive-storage-paper-first = Zuerst die Seite drucken oder speichern
 azdrive-storage-paper-title = Der Weg zurück zu Ihrem Konto
@@ -1267,6 +1276,75 @@ azdrive-storage-no-line = Das ist nicht die Zeile vom anderen Computer. Kopieren
 azdrive-storage-other-line = Diese Zeile ist für einen anderen Speicher.
 azdrive-storage-code-anew = Der Code war zu alt. Das ist ein neuer.
 azdrive-storage-not-let-in = Der andere Computer hat diesen noch nicht hinzugefügt.
+# Ein Link, den jemand gesendet hat (link_window.rs)
+azdrive-openlink-title = Link öffnen
+azdrive-openlink-where = Die Dateien liegen im Speicher { $storage }.
+azdrive-openlink-open = Öffnen
+azdrive-openlink-wait = Einen Moment …
+azdrive-openlink-not-whole = Dieser Link ist unvollständig. Bitten Sie um den ganzen Link.
+azdrive-openlink-no-storage = Dieser Link nennt seinen Speicher nicht. Bitten Sie um einen neuen.
+azdrive-openlink-in-browser = Dieser Link öffnet sich im Browser.
+azdrive-openlink-browser = Im Browser öffnen
+azdrive-openlink-no-browser = Der Browser hat sich nicht geöffnet.
+azdrive-openlink-named = Wer Ihnen diesen Link gesendet hat, sieht, dass Sie ihn öffnen.
+azdrive-openlink-password = Passwort
+azdrive-openlink-left = { $count ->
+    [one] Das Passwort ist falsch. Sie haben noch einen Versuch.
+   *[other] Das Passwort ist falsch. Sie haben noch { $count } Versuche.
+}
+azdrive-openlink-show = Anzeigen
+azdrive-openlink-save = Speichern
+azdrive-openlink-save-all = Alle speichern
+azdrive-openlink-more = { $count ->
+    [one] und 1 weitere Datei
+   *[other] und { $count } weitere Dateien
+}
+azdrive-openlink-look-only = Diese Dateien lassen sich nicht speichern.
+azdrive-openlink-unseen = Diese Datei lässt sich hier nicht anzeigen.
+azdrive-openlink-mark = Link { $id } · { $day }
+azdrive-openlink-send = Dateien senden
+azdrive-openlink-sent = { $count ->
+    [one] 1 Datei gesendet
+   *[other] { $count } Dateien gesendet
+}
+azdrive-openlink-not-sent = { $name } wurde nicht gesendet.
+azdrive-openlink-broken = Dieser Link kann keine Dateien annehmen. Bitten Sie um einen neuen.
+azdrive-openlink-takes-none = Dieser Link nimmt keine Dateien an.
+azdrive-openlink-full = Dieser Link hat alle Dateien, die er annimmt.
+azdrive-openlink-other-sender = Dieser Link nimmt nur Dateien von jemand anderem an.
+azdrive-openlink-once-more = Senden Sie sie noch einmal.
+azdrive-openlink-too-long = Die Datei oder ihr Name ist zu lang.
+azdrive-openlink-cancelled = Abgebrochen
+azdrive-openlink-err-other = Das hat nicht funktioniert: { $why }
+azdrive-openlink-ask-message = Ihre Nachricht
+azdrive-openlink-ask = Senden
+azdrive-openlink-ask-file = Bitte um Zugang.txt
+azdrive-openlink-asked = Gesendet. Versuchen Sie es noch einmal, wenn Sie eine Antwort haben.
+azdrive-openlink-again = Noch einmal
+azdrive-openlink-with-account = Mit meinem Konto öffnen
+azdrive-openlink-stop-gone = Dieser Link funktioniert nicht. Vielleicht ist er abgelaufen.
+azdrive-openlink-stop-ended = Dieser Link ist beendet.
+azdrive-openlink-stop-used = Dieser Link galt für einen Download und ist schon benutzt.
+azdrive-openlink-stop-blocked = Dieser Link ist gesperrt.
+azdrive-openlink-stop-paused = Dieser Link ist pausiert. Versuchen Sie es später noch einmal.
+azdrive-openlink-stop-early = Dieser Link lässt sich ab { $when } öffnen.
+azdrive-openlink-stop-expired = Dieser Link ist abgelaufen.
+azdrive-openlink-stop-used-up = Dieser Link wurde so oft heruntergeladen, wie er darf.
+azdrive-openlink-stop-devices = Dieser Link wurde auf zu vielen Geräten geöffnet.
+azdrive-openlink-stop-today = Dieser Link hat seine Grenze für heute erreicht. Versuchen Sie es morgen noch einmal.
+azdrive-openlink-stop-sign-in = Dieser Link ist für Personen mit einem Konto. Öffnen Sie ihn mit Ihrem.
+azdrive-openlink-stop-no-account = Dieser Link ist für Personen mit einem Konto bei diesem Speicher. Fügen Sie den Speicher zuerst unter „Laufwerk hinzufügen“ hinzu.
+azdrive-openlink-stop-others = Dieser Link ist für andere Personen.
+azdrive-openlink-stop-ask-first = Wer diesen Link gesendet hat, entscheidet, wer ihn öffnet. Schreiben Sie, wer Sie sind.
+azdrive-openlink-stop-newer = Dieser Link braucht ein neueres AzDrive. Aktualisieren Sie es.
+azdrive-openlink-stop-tries = Zu viele falsche Passwörter. Versuchen Sie es ab { $when } noch einmal.
+azdrive-openlink-stop-tries-of-all = Für diesen Link wurden zu viele falsche Passwörter eingegeben. Bis { $when } kann ihn niemand öffnen.
+azdrive-openlink-stop-memory = Dieser Computer hat zu wenig freien Speicher für das Passwort. Schließen Sie andere Programme und versuchen Sie es noch einmal.
+azdrive-openlink-stop-offline = Der Speicher antwortet nicht. Versuchen Sie es noch einmal.
+azdrive-openlink-stop-busy = Der Speicher ist ausgelastet. Versuchen Sie es gleich noch einmal.
+azdrive-openlink-stop-odd = Der Speicher hat eine unverständliche Antwort gegeben. Versuchen Sie es noch einmal.
+azdrive-weblink-err-few = Zu wenige Server haben den Link gespeichert. Versuchen Sie es noch einmal.
+
 azdrive-devices-menu = Computer des Kontos…
 azdrive-devices-title = Computer des Kontos
 azdrive-devices-loading = Wird geladen…
@@ -3195,6 +3273,28 @@ azdrive-weblink-files = { $count ->
 azdrive-weblink-until = Bis { $date }
 azdrive-weblink-with-password = Passwort
 azdrive-weblink-and-more = { $name } und { $count } weitere
+azdrive-weblink-downloads = { $count ->
+        [one] 1 Download
+       *[other] { $count } Downloads
+    }
+azdrive-weblink-no-name = Link { $id }
+azdrive-weblink-key-later = Noch nicht lesbar. Öffnen Sie „Meine Links“ gleich noch einmal.
+azdrive-weblink-no-copy = Dieser Link lässt sich nicht kopieren. Beenden Sie ihn und erstellen Sie einen neuen.
+azdrive-weblink-paused = Pausiert
+azdrive-weblink-paused-operator = Pausiert vom Betreiber des Speichers
+azdrive-weblink-reported = Pausiert, weil er gemeldet wurde
+azdrive-weblink-resume = Fortsetzen
+azdrive-weblink-more = Es gibt mehr Links, als in diese Liste passen.
+azdrive-weblink-renew-ask = Sollen die Links dieses Laufwerks neue Adressen bekommen? Die alten funktionieren dann nicht mehr.
+azdrive-weblink-renew = Neue Adressen
+azdrive-weblink-err-empty = Es ist keine Datei darin.
+azdrive-weblink-err-rules = Die Regeln dieses Kontos erlauben diesen Link nicht.
+azdrive-weblink-err-key-due = Das Laufwerk bekommt zuerst einen neuen Schlüssel. Versuchen Sie es gleich noch einmal.
+azdrive-weblink-err-changed = Jemand hat diesen Link inzwischen geändert.
+azdrive-weblink-err-over = Dieser Link ist beendet.
+azdrive-weblink-err-others = Einer dieser Links gehört jemand anderem, und Sie dürfen ihn nicht beenden.
+azdrive-weblink-err-old-address = Diese Links behalten ihre alte Adresse: { $names }. Beenden Sie sie und erstellen Sie neue.
+azdrive-weblink-err-other = Der Link ließ sich nicht erstellen oder ändern: { $why }.
 azdrive-weblink-changed = Inzwischen geändert: Der Link öffnet die alte Datei.
 azdrive-weblink-gone = Verschoben oder gelöscht: Der Link öffnet die alten Dateien.
 azdrive-weblink-other-page = Führt zu einer anderen Seite als Ihre Links.

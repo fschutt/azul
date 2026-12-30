@@ -3,8 +3,8 @@
 //! What counts is the operator. Five servers of one company are one opinion, so a list needs three different operators, and
 //! [`ServerList::pick`] takes a second server of an operator only when every operator has been taken once.
 //!
-//! The list comes with the program, and the settings of a server can name another one, as with the NTP pools. This module reads no file and
-//! looks up no address; the address is a text that the network code of the server understands.
+//! The list comes with the program, and the map of the cluster, which the operator signs, can name another one. This module reads no file
+//! and looks up no address; the address is a text that the network code of the server understands.
 
 use azlin_regbase::SmallText;
 

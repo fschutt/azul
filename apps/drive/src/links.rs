@@ -18,6 +18,9 @@
 //! Before a link is handed out this computer looks at it as a browser would: the page answers, its policy lets it ask
 //! the storage, and the storage lets the page read. Else there is no link, and the dialog says why.
 //!
+//! A drive that is a space on Azlin servers has the same dialog and another way behind it ([`crate::storage_links`]): no token server, no key of
+//! a bucket, and Stop ends a link at once.
+//!
 //! On stdout, for scripts: `AZDRIVE_LINK_MADE <drive> <id> <files>`, `AZDRIVE_LINKS <drive> <count>`.
 
 use std::{
@@ -50,12 +53,14 @@ use azul_storage_azul::azul_transport::AzulTransport;
 use zeroize::Zeroizing;
 
 use crate::{
+    accounts::SpacePlace,
     actions,
     browse::Entry,
     ids,
     jobs::Job,
     l10n::{cloud_error_text, drive_error_text, token_error_text},
     periods, spawn,
+    storage_links::{Done, Files, New, Shown, SpaceJob, SpaceOutcome, Wanted},
     ui_dialogs::{button, buttons, enter_presses, label, line, on_cancel_popup, text_line, typed_button},
     way::Way,
     with_state, DriveState, Popup, USER_AGENT,
@@ -88,7 +93,7 @@ pub(crate) struct Form {
     ends: usize,
     password: Zeroizing<String>,
     /// The link, once it is made.
-    made: Option<MyLink>,
+    made: Option<Row>,
 }
 
 impl Default for Form {
@@ -100,7 +105,75 @@ impl Default for Form {
 pub(crate) enum View {
     New(Form),
     /// `None` until the drive answered.
-    Mine(Option<Vec<MyLink>>),
+    Mine(Option<Vec<Row>>),
+}
+
+/// A link as the dialog holds it.
+pub(crate) enum Row {
+    /// Into the bucket of a drive.
+    Bucket(MyLink),
+    /// Of a drive that is a space.
+    Space(Shown),
+}
+
+impl Row {
+    fn id(&self) -> String {
+        match self {
+            Row::Bucket(link) => link.id.clone(),
+            Row::Space(link) => link.id.to_string(),
+        }
+    }
+
+    /// What it is called.
+    fn name(&self) -> String {
+        match self {
+            Row::Bucket(link) => name_of(link),
+            Row::Space(link) => link.name(),
+        }
+    }
+
+    fn facts(&self) -> Text {
+        match self {
+            Row::Bucket(link) => facts(link),
+            Row::Space(link) => link.facts(),
+        }
+    }
+
+    /// The address, when there is one to copy.
+    fn address(&self, d: &Dialog) -> Option<Zeroizing<String>> {
+        match self {
+            Row::Bucket(link) => (!link.closing && d.leads_to_our_page(link)).then(|| link.url.clone()),
+            Row::Space(link) => link.address.clone(),
+        }
+    }
+
+    /// What the person has to know about it.
+    fn note(&self, d: &Dialog) -> Option<&'static str> {
+        match self {
+            Row::Bucket(link) => match link.since {
+                _ if !d.leads_to_our_page(link) => Some("azdrive-weblink-other-page"),
+                _ if link.closing => Some("azdrive-weblink-closing"),
+                Since::Same => None,
+                Since::Changed => Some("azdrive-weblink-changed"),
+                Since::Gone => Some("azdrive-weblink-gone"),
+            },
+            Row::Space(link) => link.note,
+        }
+    }
+
+    fn may_stop(&self) -> bool {
+        match self {
+            Row::Bucket(_) => true,
+            Row::Space(link) => link.may_stop,
+        }
+    }
+
+    fn may_resume(&self) -> bool {
+        match self {
+            Row::Bucket(_) => false,
+            Row::Space(link) => link.may_resume,
+        }
+    }
 }
 
 pub(crate) struct Dialog {
@@ -137,11 +210,18 @@ fn dialog(s: &mut DriveState) -> Option<&mut Dialog> {
     }
 }
 
-/// Whether Share makes such a link for the drive: an encrypted one, whose names the bucket does not know.
-///
-/// A link of a space is another one: its files are not in a bucket that a web address could point into.
+/// Whether Share makes such a link for the drive: an encrypted one, whose names the bucket does not know, or a space.
 pub(crate) fn offered(slot: &crate::Slot) -> bool {
-    crate::names_from_drive_index(slot) && slot.entry.space().is_none()
+    match slot.entry.space() {
+        None => crate::names_from_drive_index(slot),
+        Some(_) => files_of(slot).is_some(),
+    }
+}
+
+/// Where the pieces of the files of a space lie. `None`: the drive is not open.
+fn files_of(_slot: &crate::Slot) -> Option<Box<dyn Files>> {
+    // TODO(CONTENT-IN): from `slot.space`, one `SharedFile::of(name, &pointer, pieces)` for each file.
+    None
 }
 
 /// The words on the button for [`actions::Action::Share`] on the open drive: here it opens a dialog, on every other
@@ -185,22 +265,61 @@ pub(crate) fn open_mine(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
     let mut dialog = Dialog::new(s.popups_opened, drive_id, View::Mine(None));
     dialog.page.clone_from(&s.settings.link_page);
     s.popup.open(Popup::Links(Box::new(dialog)));
-    start(info, app, s, |at| LinkJob::List { at });
+    start(info, app, s, Ask::List);
 }
 
-/// Begins a job for the dialog; what stands in its way is shown there.
-fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, job: impl FnOnce(At) -> LinkJob) {
+/// What was pressed.
+enum Ask {
+    Make { paths: Vec<String>, name: Option<String>, secs: u64, password: Option<Zeroizing<String>> },
+    List,
+    /// The link with this id, or every link of the drive.
+    Stop(Option<String>),
+    /// A paused link goes on.
+    Resume(String),
+}
+
+/// Begins the work for the dialog; what stands in its way is shown there.
+fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ask: Ask) {
     let Some((number, drive_id)) = dialog(s).map(|d| (d.number, d.drive_id.clone())) else { return };
-    let at = at(s, number, &drive_id);
+    let job = job_of(s, number, &drive_id, ask);
     let Some(d) = dialog(s) else { return };
-    match at {
-        Ok(at) => {
+    match job {
+        Ok(job) => {
             d.busy = true;
             d.error = Text::default();
-            spawn(info, app, s, Job::Links(job(at)));
+            spawn(info, app, s, job);
         }
         Err(why) => d.error = why,
     }
+}
+
+fn job_of(s: &mut DriveState, dialog: u64, drive_id: &str, ask: Ask) -> Result<Job, Text> {
+    let page = s.settings.link_page.clone();
+    let not_open = || Text::key("azdrive-restore-open-first");
+    let slot = s.slot_index(drive_id).map(|index| &s.slots[index]).ok_or_else(not_open)?;
+    let Some((account, space)) = slot.entry.space() else {
+        let at = at(s, dialog, drive_id)?;
+        return Ok(Job::Links(match ask {
+            Ask::Make { paths, name: _, secs, password } => LinkJob::Make { at, page, paths, secs, password },
+            Ask::List => LinkJob::List { at },
+            Ask::Stop(id) => LinkJob::Stop { at, id },
+            // No link into a bucket is ever paused, so there is no such button.
+            Ask::Resume(_) => return Err(not_open()),
+        }));
+    };
+    let id = |id: &str| id.parse().map_err(|_| not_open());
+    let wanted = match ask {
+        Ask::Make { paths, name, secs, password } => {
+            let title = name.unwrap_or_else(|| t_args("azdrive-weblink-files", &[("count", Arg::from(paths.len() as u64))]));
+            Wanted::Make(New { paths, title, lasts: secs, password })
+        }
+        Ask::List => Wanted::List,
+        Ask::Stop(link) => Wanted::Stop(link.as_deref().map(id).transpose()?),
+        Ask::Resume(link) => Wanted::Resume(id(&link)?),
+    };
+    let place = SpacePlace { account: account.to_string(), space: space.to_string() };
+    let files = files_of(slot).ok_or_else(not_open)?;
+    Ok(Job::SpaceLinks(SpaceJob { dialog, drive_id: drive_id.to_string(), place, page, files, wanted }))
 }
 
 // ==== The work ====
@@ -545,7 +664,7 @@ pub(crate) fn finished(info: &mut CallbackInfo, s: &mut DriveState, outcome: Lin
             if let Ok(made) = &result {
                 println!("AZDRIVE_LINK_MADE {drive_id} {} {}", made.id, made.files);
             }
-            if let Some(made) = made(s, number, &drive_id, result) {
+            if let Some(made) = made(s, number, &drive_id, result.map(Row::Bucket)) {
                 copy(info, &made);
             }
         }
@@ -553,43 +672,69 @@ pub(crate) fn finished(info: &mut CallbackInfo, s: &mut DriveState, outcome: Lin
             if let Ok(links) = &result {
                 println!("AZDRIVE_LINKS {drive_id} {}", links.len());
             }
-            let Some(d) = dialog(s).filter(|d| d.number == number) else {
-                if let Some(why) = failed.or(result.err()) {
-                    s.error(why);
-                }
-                return;
-            };
-            (d.busy, d.asked) = (false, None);
-            match result {
-                Ok(links) => {
-                    d.view = View::Mine(Some(links));
-                    d.error = failed.unwrap_or_default();
-                }
-                Err(why) => d.error = why,
+            listed(s, number, result.map(|links| links.into_iter().map(Row::Bucket).collect()), failed);
+        }
+    }
+}
+
+/// The same for a drive that is a space.
+pub(crate) fn space_finished(info: &mut CallbackInfo, s: &mut DriveState, outcome: SpaceOutcome) {
+    let SpaceOutcome { dialog: number, drive_id, done } = outcome;
+    match done {
+        Done::Made(result) => {
+            if let Ok(made) = &result {
+                println!("AZDRIVE_LINK_MADE {drive_id} {}", made.id);
+            }
+            if let Some(made) = made(s, number, &drive_id, result.map(Row::Space)) {
+                copy(info, &made);
             }
         }
+        Done::Listed { links, failed } => {
+            if let Ok(links) = &links {
+                println!("AZDRIVE_LINKS {drive_id} {}", links.len());
+            }
+            listed(s, number, links.map(|links| links.into_iter().map(Row::Space).collect()), failed);
+        }
+    }
+}
+
+/// The links there are now, into the dialog `number`. `failed`: what could not be done.
+fn listed(s: &mut DriveState, number: u64, result: Result<Vec<Row>, Text>, failed: Option<Text>) {
+    let Some(d) = dialog(s).filter(|d| d.number == number) else {
+        if let Some(why) = failed.or(result.err()) {
+            s.error(why);
+        }
+        return;
+    };
+    (d.busy, d.asked) = (false, None);
+    match result {
+        Ok(links) => {
+            d.view = View::Mine(Some(links));
+            d.error = failed.unwrap_or_default();
+        }
+        Err(why) => d.error = why,
     }
 }
 
 /// The link into the dialog `number`, which asked for it. Answers what goes into the clipboard: nothing when that dialog
 /// is closed, whatever is open now.
-fn made(s: &mut DriveState, number: u64, drive_id: &str, result: Result<MyLink, Text>) -> Option<Zeroizing<String>> {
+fn made(s: &mut DriveState, number: u64, drive_id: &str, result: Result<Row, Text>) -> Option<Zeroizing<String>> {
     match (result, dialog(s)) {
         (result, Some(d)) if d.number == number => {
             d.busy = false;
+            let address = result.as_ref().ok().and_then(|made| made.address(d));
             match (result, &mut d.view) {
                 (Ok(made), View::New(form)) => {
                     form.password = Zeroizing::default();
-                    let url = made.url.clone();
                     form.made = Some(made);
-                    return Some(url);
+                    return address;
                 }
                 (Err(why), _) => d.error = why,
                 (Ok(_), View::Mine(_)) => {}
             }
         }
         (Ok(made), open) => {
-            let said = Phrase::new("azdrive-weblink-made").arg("name", name_of(&made));
+            let said = Phrase::new("azdrive-weblink-made").arg("name", made.name());
             if let Some(Dialog { view: View::Mine(Some(links)), .. }) = open.filter(|d| d.drive_id == drive_id) {
                 links.insert(0, made);
             }
@@ -641,13 +786,16 @@ fn new_parts(d: &Dialog, form: &Form, app: &RefAny) -> Parts {
     let mut rows = Vec::new();
     let mut last = vec![button("azdrive-button-close", app, on_cancel_popup)];
     if let Some(made) = &form.made {
-        rows.push(line("azdrive-weblink-copied").with_id(ids::LINKS_COPIED));
-        rows.push(text_line(&Text::from(made.url.as_str())).with_css(
-            "font-family: monospace; font-size: 12px; padding: 8px; max-height: 96px; overflow-y: auto; word-break: break-all; border: 1px solid system:separator; user-select: text;",
-        ).with_id(ids::LINKS_URL));
-        rows.push(text_line(&facts(made)).with_css(SMALL));
+        let address = made.address(d);
+        if let Some(address) = &address {
+            rows.push(line("azdrive-weblink-copied").with_id(ids::LINKS_COPIED));
+            rows.push(text_line(&Text::from(address.as_str())).with_css(
+                "font-family: monospace; font-size: 12px; padding: 8px; max-height: 96px; overflow-y: auto; word-break: break-all; border: 1px solid system:separator; user-select: text;",
+            ).with_id(ids::LINKS_URL));
+        }
+        rows.push(text_line(&made.facts()).with_css(SMALL));
         last.push(button("azdrive-weblink-mine", app, on_mine).with_id(ids::LINKS_MINE));
-        last.push(copy_button(app, made, 0, ButtonType::Primary));
+        last.extend(address.map(|address| copy_button(app, made, address, 0, ButtonType::Primary)));
         return (title, rows, last);
     }
     let ends: Vec<&str> = ENDS.iter().map(|(words, _)| *words).collect();
@@ -697,7 +845,7 @@ fn name_of(link: &MyLink) -> String {
     }
 }
 
-fn mine_parts(d: &Dialog, links: Option<&[MyLink]>, app: &RefAny) -> Parts {
+fn mine_parts(d: &Dialog, links: Option<&[Row]>, app: &RefAny) -> Parts {
     let mut rows = Vec::new();
     let mut last = vec![button("azdrive-button-close", app, on_cancel_popup)];
     match links {
@@ -711,7 +859,7 @@ fn mine_parts(d: &Dialog, links: Option<&[MyLink]>, app: &RefAny) -> Parts {
                     .with_css("display: flex; flex-direction: column; max-height: 360px; overflow-y: auto;")
                     .with_children(DomVec::from(list)),
             );
-            if !d.busy {
+            if !d.busy && links.iter().any(Row::may_stop) {
                 last.push(stop_button(d, "", "azdrive-weblink-stop-all", None, app).with_id(ids::LINKS_STOP_ALL));
             }
         }
@@ -719,29 +867,24 @@ fn mine_parts(d: &Dialog, links: Option<&[MyLink]>, app: &RefAny) -> Parts {
     (t("azdrive-weblink-mine"), rows, last)
 }
 
-fn row(d: &Dialog, link: &MyLink, at: usize, app: &RefAny) -> Dom {
-    let name = name_of(link);
+fn row(d: &Dialog, link: &Row, at: usize, app: &RefAny) -> Dom {
+    let name = link.name();
     let mut words = vec![
         Dom::create_span_with_text(AzString::from(name.as_str())).with_css("font-weight: bold;"),
-        Dom::create_span_with_text(AzString::from(t_text(&facts(link)))).with_css(SMALL),
+        Dom::create_span_with_text(AzString::from(t_text(&link.facts()))).with_css(SMALL),
     ];
-    let ours = d.leads_to_our_page(link);
-    let since = match link.since {
-        _ if !ours => Some("azdrive-weblink-other-page"),
-        _ if link.closing => Some("azdrive-weblink-closing"),
-        Since::Same => None,
-        Since::Changed => Some("azdrive-weblink-changed"),
-        Since::Gone => Some("azdrive-weblink-gone"),
-    };
-    words.extend(since.map(|key| Dom::create_span_with_text(l10n::label(key)).with_css("font-size: 12px;").with_id(AzString::from(format!("__azdrive_links_since_{at}")))));
+    words.extend(link.note(d).map(|key| Dom::create_span_with_text(l10n::label(key)).with_css("font-size: 12px;").with_id(AzString::from(format!("__azdrive_links_since_{at}")))));
     let mut cells = vec![Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
         .with_children(DomVec::from(words))];
     if !d.busy {
-        if !link.closing && ours {
-            cells.push(copy_button(app, link, at, ButtonType::Default));
+        cells.extend(link.address(d).map(|address| copy_button(app, link, address, at, ButtonType::Default)));
+        if link.may_resume() {
+            cells.push(resume_button(app, link).with_id(AzString::from(format!("__azdrive_links_resume_{at}"))));
         }
-        cells.push(stop_button(d, &link.id, "azdrive-weblink-stop", Some(&name), app).with_id(AzString::from(format!("__azdrive_links_stop_{at}"))));
+        if link.may_stop() {
+            cells.push(stop_button(d, &link.id(), "azdrive-weblink-stop", Some(&name), app).with_id(AzString::from(format!("__azdrive_links_stop_{at}"))));
+        }
     }
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 8px 0px;")
@@ -755,8 +898,16 @@ struct LinkRef {
     url: Zeroizing<String>,
 }
 
-fn copy_button(app: &RefAny, link: &MyLink, at: usize, kind: ButtonType) -> Dom {
-    let data = RefAny::new(LinkRef { app: app.clone(), id: link.id.clone(), url: link.url.clone() });
+fn resume_button(app: &RefAny, link: &Row) -> Dom {
+    let data = RefAny::new(LinkRef { app: app.clone(), id: link.id(), url: Zeroizing::default() });
+    Button::with_type(l10n::label("azdrive-weblink-resume"), ButtonType::Default)
+        .with_on_click(data, on_resume as ButtonOnClickCallbackType)
+        .dom()
+        .with_css("margin-left: 6px; flex-shrink: 0;")
+}
+
+fn copy_button(app: &RefAny, link: &Row, url: Zeroizing<String>, at: usize, kind: ButtonType) -> Dom {
+    let data = RefAny::new(LinkRef { app: app.clone(), id: link.id(), url });
     Button::with_type(l10n::label("azdrive-ribbon-copy-link"), kind)
         .with_on_click(data, on_copy as ButtonOnClickCallbackType)
         .dom()
@@ -807,11 +958,11 @@ pub(crate) fn of_scene(
         },
     };
     let view = match mine {
-        Some(mine) => View::Mine(Some(mine.iter().enumerate().map(link).collect())),
+        Some(mine) => View::Mine(Some(mine.iter().enumerate().map(link).map(Row::Bucket).collect())),
         None => {
             let path = share.unwrap_or_default();
             let name = path.trim_end_matches('/').rsplit('/').next().map(ToString::to_string);
-            let made = made.map(|made| link((0, made)));
+            let made = made.map(|made| Row::Bucket(link((0, made))));
             View::New(Form { paths: vec![path.to_string()], name, made, ..Form::default() })
         }
     };
@@ -840,7 +991,6 @@ extern "C" fn on_password(mut data: RefAny, _info: CallbackInfo, state: TextInpu
 /// "Create link".
 extern "C" fn on_make(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |info, app, s| {
-        let page = s.settings.link_page.clone();
         let Some(d) = dialog(s).filter(|d| !d.busy) else { return };
         let View::New(form) = &d.view else { return };
         let password = (!form.password.is_empty()).then(|| form.password.clone());
@@ -848,8 +998,8 @@ extern "C" fn on_make(mut data: RefAny, mut info: CallbackInfo) -> Update {
             d.error = Phrase::new("azdrive-weblink-password-short").arg("count", PASSWORD_MIN as u64).into();
             return;
         }
-        let (paths, secs) = (form.paths.clone(), ENDS[form.ends].1);
-        start(info, app, s, |at| LinkJob::Make { at, page, paths, secs, password });
+        let (paths, name, secs) = (form.paths.clone(), form.name.clone(), ENDS[form.ends].1);
+        start(info, app, s, Ask::Make { paths, name, secs, password });
     })
 }
 
@@ -881,7 +1031,19 @@ extern "C" fn on_mine(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |info, app, s| {
         let Some(d) = dialog(s) else { return };
         d.view = View::Mine(None);
-        start(info, app, s, |at| LinkJob::List { at });
+        start(info, app, s, Ask::List);
+    })
+}
+
+/// "Resume" on a paused link.
+extern "C" fn on_resume(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, id)) = data.downcast_ref::<LinkRef>().map(|link| (link.app.clone(), link.id.clone())) else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |info, app, s| {
+        if dialog(s).is_some_and(|d| !d.busy) {
+            start(info, app, s, Ask::Resume(id));
+        }
     })
 }
 
@@ -913,7 +1075,7 @@ extern "C" fn on_stop(mut data: RefAny, mut info: CallbackInfo) -> Update {
             }
         }
         let id = (!id.is_empty()).then_some(id);
-        start(info, app, s, |at| LinkJob::Stop { at, id });
+        start(info, app, s, Ask::Stop(id));
     })
 }
 

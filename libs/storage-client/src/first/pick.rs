@@ -14,7 +14,7 @@
 use std::{fmt, sync::Arc};
 
 use azlin_cluster_map::address::{
-    AccountNumber, App, AzlinText, InvitationSecret, NotRead, PersonAddress, StorageAddress,
+    AccountNumber, App, AzlinText, InvitedAddress, NotRead, PersonAddress, StorageAddress,
 };
 
 use super::{
@@ -218,15 +218,15 @@ impl Picker {
         }
     }
 
-    /// The secret in the text, when it was an invitation. Example: her brother runs the storage and has sent her a line with
-    /// `&invite=`. The app shows the secret when it opens her account ([`crate::account`]), and she gets the plan that he has signed
-    /// for her. Without it she would only get what the storage gives to everybody.
+    /// The text, when it was an invitation. Example: her brother runs the storage and has sent her a line with `&invite=` and `&kind=`. The
+    /// app opens her account with the rules of that kind and shows the secret ([`crate::account`]), and she gets the plan that he has signed
+    /// for her. Without the secret she would only get what the storage gives to everybody.
     ///
     /// An invitation into the account of somebody else is none of these. That one is in [`Picker::person`].
     #[must_use]
-    pub const fn invitation(&self) -> Option<InvitationSecret> {
-        match self.names {
-            Names::Invited(secret) => Some(secret),
+    pub const fn invitation(&self) -> Option<&InvitedAddress> {
+        match &self.names {
+            Names::Invited(invited) => Some(invited),
             Names::Storage | Names::Account(_) | Names::Person(_) => None,
         }
     }
@@ -338,8 +338,8 @@ enum Names {
     /// Nothing else.
     Storage,
     Account(AccountNumber),
-    /// The secret that opens an account of her own.
-    Invited(InvitationSecret),
+    /// The secret that opens an account of her own, and what kind of account it is.
+    Invited(InvitedAddress),
     /// An account that is there, and the invitation into it.
     Person(PersonAddress),
 }
@@ -349,7 +349,7 @@ fn storage_in(text: &str) -> Result<(StorageAddress, Names), Fault> {
         AzlinText::Storage(address) => Ok((address, Names::Storage)),
         AzlinText::Account(address) => Ok((address.storage, Names::Account(address.account))),
         AzlinText::Person(person) => Ok((person.account.storage, Names::Person(person))),
-        AzlinText::Invited(invited) => Ok((invited.storage, Names::Invited(invited.secret))),
+        AzlinText::Invited(invited) => Ok((invited.storage, Names::Invited(invited))),
         AzlinText::App(other) => Err(Fault::OtherApp(other.app())),
     }
 }

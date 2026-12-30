@@ -69,6 +69,7 @@ use super::limits::pace::Rates;
 use super::limits::{Fair, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
@@ -767,6 +768,10 @@ impl Store for Arc<Desk> {
         MapTrust::default()
     }
 
+    fn desks(&self) -> Option<&Desks> {
+        None
+    }
+
     fn prices(&self) -> Read<Arc<Prices>> {
         Read::NotKnown(Why::NoAnswer)
     }
@@ -955,7 +960,7 @@ impl Store for Arc<Desk> {
 }
 
 /// Randomness for the keys of the tests.
-struct Random;
+pub(crate) struct Random;
 
 impl Entropy for Random {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {

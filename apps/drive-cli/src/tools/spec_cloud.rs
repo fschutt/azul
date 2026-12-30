@@ -78,25 +78,27 @@ code is shown once: on the screen, or in the file --recovery-out names, which on
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
 test stops the command before any drive is made. With --storage the account is opened on the storage \
 servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account \
-back when every computer of it is lost. A line with an invitation holds a secret, so it is read from \
+back when every computer of it is lost. It also needs --name, the name that the people whom you let into \
+your spaces read, and --device-name can name this computer. Both are sealed: no server can read them, and \
+they cannot be changed later. A line with an invitation holds a secret, so it is read from \
 standard input: --storage -",
         flags: &[
             valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage, or - for a line on standard input"),
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
-            valued("name", "NAME", "the name of the drive; default Azlin Storage"),
+            valued("name", "NAME", "the name of the drive; default Azlin Storage. With --storage it is your own name"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
             valued("operator", "NAME", "the storage operator to sign up at, by its name or fingerprint; default: Azlin"),
         ],
         examples: &[
             "azdrive cloud signup --recovery-out ./recovery.txt",
-            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt",
-            "azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt",
+            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --name Anna --recovery-out ./paper.txt",
+            "azdrive cloud signup --storage - --name Anna --recovery-out ./paper.txt < invitation.txt",
         ],
     },
     CommandSpec {
         name: "cloud invite",
         summary: "make a join code for another device",
-        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS] [--out FILE]",
+        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS [--new-device-name NAME]] [--out FILE]",
         details: "Makes a join code for another device. The code is a secret: whoever has it joins \
 the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that \
 device reads the files too. The code is printed, or with --out it goes into a file that only you \
@@ -107,6 +109,7 @@ answer is a line that it needs. That line is no secret.",
         flags: &[
             valued("code-file", "FILE", "the file with the code that the new computer shows; - reads standard input"),
             valued("words", "WORDS", "the six words on the screen of the new computer"),
+            valued("new-device-name", "NAME", "what your list of devices calls the new computer; it cannot be changed later"),
             valued("member", "NAME", "the member the code is for: a family of tokens of its own"),
             valued("out", "FILE", "write the code, or the line, into this file instead of printing it"),
         ],
@@ -124,7 +127,8 @@ standard input with a dash. A code on the command line would show in ps and in t
 shell, so it is refused there. Without --code-file this computer comes into an account on storage \
 servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud \
 invite` gives on a computer of that account. The line comes on standard input. After a quarter of an \
-hour the code is too old.",
+hour the code is too old. When a colleague has let this computer in, it counts a day later: run the \
+command again then, and it goes on without a code.",
         flags: &[
             valued("code-file", "FILE", "the file with the join code"),
             valued("out", "FILE", "write the code and the words of this computer into this file (JSON) instead of showing them"),

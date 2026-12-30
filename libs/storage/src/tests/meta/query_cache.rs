@@ -2,7 +2,7 @@
 
 use super::TempDir;
 use crate::{
-    encrypted::IndexEntry,
+    encrypted::{Content, IndexEntry},
     meta::{cache::QueryCache, merge::keep_both, pointer, Change, MemoryBucket, MetaRepo, TestSealer},
 };
 
@@ -12,7 +12,7 @@ fn file(repo: &mut Repo, path: &str, size: u64, modified: u64) -> Change {
     let entry = IndexEntry {
         size,
         modified: Some(modified),
-        object: None,
+        content: Content::Folder,
     };
     Change::Put {
         path: path.to_string(),

@@ -1,0 +1,17 @@
+# row: W1S9G-g-a-key-that-was-taken-back
+# why: the operator has taken back the key of the credentials, and whoever has stolen it reads on over the connection that he has
+# killers: azlin-registry:what_a_stolen_key_has_signed_ends_on_an_open_connection_too
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -401,9 +401,7 @@
+         // get their next credential from the new key.
+         let SignedWith { group, epoch } = known.signed_with;
+         let key = RevocationSubject::KeyEpoch(group, epoch);
+-        if self.view.revocation(&key)?.is_some() {
+-            return Err(No::Is(May::Expired));
+-        }
++        self.view.revocation(&key)?;
+         let with = with(known)?;
+         match self.open_to(who.account)? {
+             // Whose account has spaces that stay, still reads them.

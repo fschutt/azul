@@ -77,6 +77,7 @@ use super::account::Account;
 use super::answer::Refused;
 use super::limit::End;
 use super::names::Bucket;
+use super::operator::Desks;
 use super::pay::Prices;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
@@ -368,6 +369,12 @@ impl<S: Store> Free<S> {
     #[must_use]
     pub fn map_keys(&self) -> MapTrust {
         self.store.map_keys()
+    }
+
+    /// The desks for the orders of the operator. `None`: this store has none.
+    #[must_use]
+    pub fn desks(&self) -> Option<&Desks> {
+        self.store.desks()
     }
 
     /// What an account costs here.

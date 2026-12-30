@@ -47,14 +47,22 @@ fn left(db: &MetaDb) -> Vec<String> {
     rows.map(Result::unwrap).collect()
 }
 
-/// RED in two directions: when the bytes of a file that was given up stay for ever, because no control row names the bucket of an
-/// account, and when a file goes that was deleted long ago and can still come back.
+/// Anna's space keeps deleted files for two years, or a hold lies on it. The control row of her account says 14 days, as every row does.
+///
+/// RED in two directions: when a file goes that was deleted long ago and can still come back, and when the bytes of a file that was given
+/// up stay for ever.
 #[tokio::test]
 async fn only_what_was_given_up_leaves_the_bucket_of_an_account() {
     let account = Bucket::of(&AccountId::from_bytes([1; 16]));
     let other = Bucket::of(&AccountId::from_bytes([2; 16]));
     let year = 366 * 86_400;
-    for paged in [true, false] {
+    // a node of a developer shortens the days of every bucket
+    for (paged, dev_window) in [
+        (true, None),
+        (false, None),
+        (true, Some(Secs::ZERO)),
+        (false, Some(Secs::ZERO)),
+    ] {
         let mut db = MetaDb::open_memory().unwrap();
         let rows = [
             (account.as_str(), "a there", None),
@@ -74,10 +82,13 @@ async fn only_what_was_given_up_leaves_the_bucket_of_an_account() {
             control_age: Secs::ZERO,
             trash: Trash::always(),
             flag: 86_400,
-            buckets: vec![],
+            buckets: vec![
+                (account.as_str().to_string(), Some(Secs::new(14 * 86_400))),
+                (other.as_str().to_string(), None),
+            ],
             given_up,
             cancelled: vec![],
-            dev_window: Some(Secs::ZERO),
+            dev_window,
             init_status: None,
             paged,
             limit: 2,

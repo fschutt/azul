@@ -138,14 +138,14 @@ fn a_folder_that_syncs_while_the_program_is_open_loses_no_file() {
 #[cfg(feature = "encryption")]
 #[test]
 fn a_change_of_the_index_goes_on_top_of_what_both_did() {
-    use crate::encrypted::{Expect, IndexChange, IndexEntry};
+    use crate::encrypted::{Content, Expect, IndexChange, IndexEntry};
     for ben_does in [Ben::Works, Ben::AddsNoFile] {
         for options in [RepoOptions::default(), lazy()] {
             let (mut anna, hers, his) = apart(ben_does, &options);
             carry(&his, &hers);
             let folder = IndexChange::Put {
                 path: String::from("photos/"),
-                entry: IndexEntry { size: 0, modified: None, object: None },
+                entry: IndexEntry { size: 0, modified: None, content: Content::Folder },
                 expect: Expect::Absent,
             };
             anna.apply_index(&[folder]).unwrap();

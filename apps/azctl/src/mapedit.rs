@@ -653,6 +653,7 @@ fn field_words(field: MapField) -> String {
         MapField::VoteCount => t("azctl-mapedit-field-votes"),
         MapField::Receipts => t("azctl-mapedit-field-receipts"),
         MapField::SignUp => t("azctl-mapedit-field-sign-up"),
+        MapField::TimeServers => t("azctl-mapedit-field-time-servers"),
         MapField::Pieces => t("azctl-mapedit-field-pieces"),
         MapField::EveryDc => t("azctl-mapedit-field-every-dc"),
         MapField::EveryServer => t("azctl-mapedit-field-every-server"),
@@ -681,6 +682,7 @@ fn value_words(field: MapField, value: Option<&str>) -> String {
         (MapField::EveryDc | MapField::EveryServer, Some("no")) => t("azctl-word-no"),
         (MapField::SignUp, Some("paid")) => t("azctl-mapedit-sign-up-paid"),
         (MapField::SignUp, Some("invited")) => t("azctl-mapedit-sign-up-invited"),
+        (MapField::TimeServers, Some("program")) => t("azctl-mapedit-time-servers-program"),
         (_, Some(value)) => value.to_string(),
     }
 }

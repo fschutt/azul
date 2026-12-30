@@ -105,6 +105,8 @@ async fn the_first_person_comes_in_with_an_invitation() {
     };
     assert_eq!(link.storage.server(), map.servers[0].udp[0]);
     assert_eq!(link.storage.root(), map.root);
+    // her app writes the first rules of the account, before a server tells it the plan
+    assert_eq!(link.kind, AccountKind::Team);
     let held = servers.has.lock().unwrap().remove(0);
     let shows = |secret: [u8; 32], now: i64| {
         let genuine = verify_entitlement(&held, &servers.anchors, at(now)).expect("a good paper");

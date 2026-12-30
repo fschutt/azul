@@ -69,7 +69,7 @@ pub mod rows;
 #[macro_use]
 pub mod store;
 pub mod apply;
-mod as_guest;
+pub mod as_guest;
 pub mod cluster_rows;
 pub mod damaged;
 pub mod digest;
