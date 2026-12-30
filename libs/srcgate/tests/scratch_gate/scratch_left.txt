@@ -203,12 +203,12 @@ temp-dir 1 libs/azci/src/native_policy.rs
 temp-dir 2 libs/azci/src/native_sent_test.rs
 temp-dir 1 libs/azci/src/own_jail_linux_test.rs
 temp-dir 1 libs/azci/src/own_sources_test.rs
+temp-dir 1 libs/azci/src/private.rs
 temp-dir 1 libs/azci/src/processor_test.rs
 temp-dir 1 libs/azci/src/repo_steps.rs
 temp-dir 1 libs/azci/src/services.rs
 temp-dir 1 libs/azci/src/services_test.rs
 temp-dir 2 libs/azci/src/system_test.rs
-temp-dir 1 libs/azci/src/update_host.rs
 temp-dir 1 libs/azci/src/verdict_test.rs
 temp-dir 1 libs/azproxy/src/door_test.rs
 temp-dir 1 libs/azproxy/src/functions/functions_test.rs
