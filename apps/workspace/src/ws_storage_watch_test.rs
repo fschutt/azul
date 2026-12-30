@@ -19,7 +19,7 @@ fn round(silent: &[(u8, Miss)], news: Vec<News<NodeId>>) -> Looked {
             Some((_, Miss::NoProof)) => Heard::NoProof,
         };
         let at = server(number);
-        (at.id, Sign { at, heard, says: None })
+        (at.id, Sign { at, heard, health: None })
     };
     let named: Vec<_> = silent.iter().map(|(number, miss)| (server(*number).id, *miss)).collect();
     Looked {
@@ -95,4 +95,21 @@ fn a_notice_holds_no_address() {
         let notice = notice("eu1", &news);
         assert!(!format!("{notice:?}").contains("192.0.2.1"), "{notice:?}");
     }
+}
+
+/// The operator reads what a server says about its disks. A server that is well has no line, as always in this list.
+#[test]
+fn the_operator_reads_which_server_is_weak() {
+    let line = |health| health_line("eu1", &server(3), health).map(|line| (line.words.key, line.level));
+    assert_eq!(line(Health::Good), None);
+    assert_eq!(line(Health::Weak), Some(("azworkspace-node-weak".to_string(), Level::Warn)));
+    assert_eq!(line(Health::Leaving), Some(("azworkspace-node-leaving".to_string(), Level::Ok)));
+}
+
+/// Everybody else gets no word about it from the server, and the list makes none up.
+#[test]
+fn without_the_key_of_the_operator_a_server_that_answers_has_no_line() {
+    let mut boards = Boards::default();
+    boards.open("eu1").looked(round(&[], Vec::new()));
+    assert_eq!(lines(&boards), []);
 }

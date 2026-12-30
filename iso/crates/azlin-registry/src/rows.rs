@@ -690,6 +690,9 @@ registry_tables! {
         pub period_until: Option<DayStart> => ["period_until" DayStart Time],
         /// `quota_bytes`: from the entitlement.
         pub quota: ByteCount => ["quota_bytes" NotATime Count],
+        /// ADDITION (D-3): what the account held when it stopped taking files ([`crate::account::held`]); `None`: it
+        /// takes them.
+        pub held: Option<ByteCount> => ["held_bytes" NotATime Count],
         /// `seats`: from the entitlement.
         pub seats: u32 => ["seats" NotATime Count],
         /// ADDITION (D-3): how long deleted files are kept (a span of days).

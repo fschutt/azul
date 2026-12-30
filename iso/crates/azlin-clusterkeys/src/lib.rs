@@ -1,7 +1,7 @@
 //! The keys of a storage cluster: what each one is for, what it means when it is gone, and what brings the cluster back.
 //!
 //! - [`keys`]: every kind of key that a cluster has, what its loss means, and where its second copy lies.
-//! - [`root`]: the founding of a cluster, and a new map key from the root key when the old one is lost.
+//! - [`root`]: a new map key from the root key when the old one is lost or stolen.
 //! - [`kit`]: the recovery kit, one text for a sheet of paper in a safe. With it and an empty computer the operator opens the off-site
 //!   copy, reads the export of the databases and signs the next map.
 //! - [`shares`]: the payments key as three texts, any two of which give it back.

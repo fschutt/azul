@@ -42,6 +42,7 @@
 pub mod ban;
 pub mod delete;
 pub mod entitlement;
+pub mod held;
 pub mod keyrev;
 pub mod lifecycle;
 pub mod notices;
@@ -57,6 +58,7 @@ pub use entitlement::{
     apply_entitlement, EntitlementError, EntitlementFacts, EntitlementPut, EntitlementVerifier,
     PolicyDefaults,
 };
+pub use held::{files, note, Files};
 pub use keyrev::{
     apply_key_revocation, carry_revocations, KeyRevocationCmd, KeyRevocationFacts,
     KeyRevocationOutcome, KeyRevocationReply, KeyRevocationVerifier,

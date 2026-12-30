@@ -147,6 +147,7 @@ pub use folder::ServiceFolder;
 pub use held::{HeldFile, Why};
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
 pub use log::{Line, Log, Written};
+pub use own_index::{LostChanges, WhyLost};
 pub use people::Rank;
 pub use service::{AccountInfo, DeviceInfo, Host, Invitation, MemberInfo, Service, Unfinished, Work, CODE_BYTES, JOIN_PREFIX};
 pub use space::{Role, Space, SpaceMember, Stamp};
