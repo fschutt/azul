@@ -367,16 +367,12 @@ async fn take_part(
     team: &TeamLog,
     signed: Stamp,
 ) -> Result<(), NotRead> {
-    let space = list.space();
-    let bad = |why| NotRead::List {
-        list: List::Space(space),
-        why,
-    };
+    let of = List::Space(list.space());
     let mut round = Round::default();
     loop {
-        let (at, who) = match list.take(rows, team, signed) {
-            Err(BadList::AskFirst { at, who }) => (at, who),
-            done => return done.map_err(bad),
+        let (at, who, otherwise) = match list.take(rows, team, signed) {
+            Err(BadList::AskFirst { at, who, otherwise }) => (at, who, otherwise),
+            done => return done.map_err(|why| NotRead::List { list: of, why }),
         };
         // Those before it are in the list by now.
         let taken = rows.iter().take_while(|row| row.seq < at).count();
@@ -387,9 +383,7 @@ async fn take_part(
         let (state, others) = list.with_others();
         match round.ask(client, state, others, &who).await? {
             Heard::SomethingNew => {}
-            Heard::NothingNew => {
-                return Err(round.stuck(bad(BadList::NotReadSoFar { at })));
-            }
+            Heard::NothingNew => return Err(round.stuck(of, *otherwise)),
         }
     }
 }
@@ -397,23 +391,19 @@ async fn take_part(
 /// For a guest: asks what became of the orders whose wait is over by the end of the list. A member finds that in the log of
 /// his team.
 async fn end_waits(client: &Client, list: &mut MemberList, team: &TeamLog) -> Result<(), NotRead> {
-    let space = list.space();
-    let bad = |why| NotRead::List {
-        list: List::Space(space),
-        why,
-    };
+    let of = List::Space(list.space());
     let mut round = Round::default();
     let mut questions: BTreeSet<ToAsk> = list.ended_wait(team).into_iter().collect();
     loop {
         let (state, others) = list.with_others();
         let heard = round.ask(client, state, others, &questions).await?;
-        let (at, who) = match list.check_waits(team) {
-            Err(BadList::AskFirst { at, who }) => (at, who),
-            done => return done.map_err(bad),
+        let (who, otherwise) = match list.check_waits(team) {
+            Err(BadList::AskFirst { who, otherwise, .. }) => (who, otherwise),
+            done => return done.map_err(|why| NotRead::List { list: of, why }),
         };
         // The same questions again, and none of them was asked now.
         if heard == Heard::NothingNew && who == questions {
-            return Err(round.stuck(bad(BadList::NotReadSoFar { at })));
+            return Err(round.stuck(of, *otherwise));
         }
         questions = who;
     }
@@ -428,7 +418,8 @@ async fn end_waits(client: &Client, list: &mut MemberList, team: &TeamLog) -> Re
 ///
 /// # Errors
 ///
-/// No server answers, or one of them shows what cannot come from an honest one ([`BadList::NoProof`]).
+/// No server answers, one of them shows what cannot come from an honest one ([`BadList::NoProof`]), or they refuse this device
+/// itself, for example because its credential ran out. What was shown until then stays in `list` and `who`.
 pub async fn read_guests(
     client: &Client,
     list: &mut MemberList,
@@ -446,7 +437,7 @@ pub async fn read_guests(
         let (state, others) = list.with_others();
         match round.ask(client, state, others, &questions).await? {
             Heard::SomethingNew => who.has_heard(list),
-            Heard::NothingNew => return Ok(()),
+            Heard::NothingNew => return round.end(),
         }
     }
 }

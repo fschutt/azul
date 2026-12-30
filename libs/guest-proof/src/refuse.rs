@@ -133,9 +133,10 @@ pub enum NoProof {
     /// away: whoever leaves is shown as out.
     #[error("somebody whom an entry brought in has no row")]
     RowIsGone,
-    /// The row says that somebody who was out is there again, or was out since another place. A number is never
-    /// given a second time, so nobody comes back under it.
-    #[error("somebody who was out is shown as if he were there")]
+    /// The row says less than an older one about when somebody was out: that somebody who was removed is there again, that he
+    /// was out since another place, or it leaves out a time in which he was suspended. A number is never given a second time,
+    /// so whoever was removed does not come back under it. Whoever was suspended does, and his row keeps from when to when.
+    #[error("somebody who was out is shown as if he had been there")]
     CameBack,
     /// This device cannot read its own copy of the log, so it cannot say whether an entry fits it.
     #[error("the log that this device has read cannot be read again")]

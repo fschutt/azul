@@ -73,7 +73,14 @@ pub enum BadList {
     /// these people first. The entries before it are taken, and the rest is given to the list once more afterwards. Whoever
     /// reads with [`read_space`](super::read_space) never sees this.
     #[error("entry {at} of the list goes by the team of another account, and nobody has asked about it yet")]
-    AskFirst { at: ChainSeq, who: BTreeSet<ToAsk> },
+    AskFirst {
+        at: ChainSeq,
+        who: BTreeSet<ToAsk>,
+        /// What it is when the servers say no more about them. Example: an entry names Anna's own laptop, and the
+        /// signature is not from it. A guest could have a device with the same number, so somebody asks. When no guest
+        /// has one, it is an alarm.
+        otherwise: Box<BadList>,
+    },
     /// What a server has shown of the team of another account cannot come from an honest one. Example: a device that no
     /// entry of that team has brought in.
     #[error("what the server shows of the team of {account} does not hold: {why}")]
