@@ -123,13 +123,14 @@ pub enum Decided {
 }
 
 impl ThisDevice {
-    /// The people of the account. Who was taken out is not among them, and neither is a program.
+    /// The people of the account. Who was taken out is not among them, and neither is a program. When the names cannot be read now, the
+    /// people are there without names.
     ///
     /// # Errors
     ///
-    /// The log or the names could not be read.
+    /// The log could not be read.
     pub fn people(&self) -> Result<Vec<Colleague>, Fault> {
-        let names = self.names()?;
+        let names = self.names_if_known()?;
         let log = self.team()?.at(self.now()?);
         let me = self.member(&log)?;
         let people = log.members().filter(|row| row.kind == MemberKind::Person);
@@ -152,7 +153,7 @@ impl ThisDevice {
     ///
     /// This person may invite nobody, or the storage did not take the entry.
     pub fn invite(&self, whom: &Invitee) -> Result<Invited, Fault> {
-        let names = self.names()?;
+        let names = self.names_if_known()?;
         let new = NewInvitation::draw(whom.role, whom.groups.clone(), &mut OsEntropy)?
             .named(whom.name.clone(), whom.mail.clone());
         let sent = self.changes(Sends::New, |inside, _team| {
