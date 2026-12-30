@@ -11,9 +11,11 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{
     reanchor, verify_record, ChainId, Common, Head, HeadPin, HeadRefusal, LogEnd, PinVerdict,
-    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreRefusal, RestoreRow, RestoreRows,
-    Restores, RowName, RowsError, Signed, StrictTrust, TeamHead, VerifiedRestore,
+    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
+    RestoreRows, Restores, RowName, RowsError, ShownRow, Signed, StrictTrust, TeamHead,
+    VerifiedRestore,
 };
+use azlin_merkle::{LeafIndex, MemStore, Tree, TreeAlg};
 use azlin_regbase::Place;
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash48, AccountId, SpaceId};
@@ -53,11 +55,16 @@ fn shown(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
     })
 }
 
-/// A device that has taken Anna's entry `n` and knows the restore `restores` only by its number.
+/// A device that was let in after the restore `restores` and has taken Anna's entry `n`.
 fn device_at(n: u64, restores: u64) -> HeadPin {
-    let mut pin = HeadPin::new();
+    let mut pin = HeadPin::starting_at(epoch(restores));
     assert_eq!(
-        pin.offer_team(ANNA, shown(n, 0, restores), &FakeDocuments),
+        pin.offer_team(
+            ANNA,
+            shown(n, 0, restores),
+            &Restores::new(),
+            &FakeDocuments
+        ),
         PinVerdict::Advanced
     );
     pin
@@ -118,7 +125,7 @@ fn an_honest_storage_raises_no_alarm_after_two_restores() {
     let mut pin = device_at(97, 0);
 
     let now = shown(101, 1, SECOND);
-    let verdict = pin.offer_team(ANNA, now.clone(), &FakeDocuments);
+    let verdict = pin.offer_team(ANNA, now.clone(), &Restores::new(), &FakeDocuments);
     let not_seen = HeadRefusal::RestoreNotSeen {
         head: epoch(SECOND),
         known: epoch(0),
@@ -142,7 +149,7 @@ fn an_honest_storage_raises_no_alarm_after_two_restores() {
     assert_eq!(moved.resend(&known), Resend::Range(again(91, 97)));
     assert_eq!(pin.head(&log()), Some(head_at(log(), 99, 0)));
     assert_eq!(
-        pin.offer_team(ANNA, now, &FakeDocuments),
+        pin.offer_team(ANNA, now, &known, &FakeDocuments),
         PinVerdict::Advanced
     );
 
@@ -290,6 +297,46 @@ fn the_rows_of_one_record_can_come_one_after_the_other_and_two_records_never_hav
         known.add(verified(&another)),
         Err(RestoreRefusal::AnotherOne(epoch(FIRST)))
     );
+}
+
+/// The program of the operator made a tree in which one log stands twice. `RestoreRows` makes none, so this one is
+/// put together by hand.
+#[test]
+fn a_record_with_two_rows_for_one_list_is_refused() {
+    let rows = [log_row(40, 0), log_row(41, 0)];
+    let mut tree = Tree::with_alg(TreeAlg::NEW_LOGS, MemStore::new()).expect("a tree in memory");
+    for row in &rows {
+        tree.append(&row.to_bytes()).expect("a tree in memory");
+    }
+    let mut record = RestoreRecord {
+        epoch: epoch(FIRST),
+        at: at(5_000),
+        rows: tree.size(),
+        root: tree.root().expect("a tree in memory"),
+        signatures: Vec::new(),
+    };
+    sign_record(&mut record, false);
+    let notice = |place: usize| {
+        let index = LeafIndex(place as u64);
+        let proof = tree.inclusion_proof(index, tree.size());
+        RestoreNotice {
+            record: record.clone(),
+            rows: vec![ShownRow {
+                row: rows[place],
+                index,
+                path: proof.expect("a tree in memory").path,
+            }],
+        }
+    };
+    let mut known = read(&[&notice(0)]);
+    known.add(verified(&notice(0))).expect("the same row again");
+    let twice = RestoreRefusal::TwoRows(RowName::Log(PLANS));
+    assert_eq!(known.add(verified(&notice(1))), Err(twice));
+    assert_eq!(twice.class(), RefusalClass::Refuse);
+    let kept = known
+        .get(epoch(FIRST))
+        .and_then(|restore| restore.log(&PLANS));
+    assert_eq!(kept, verified(&notice(0)).log(&PLANS));
 }
 
 /// The files of one space were set back to the time before their first entry, and the team log was not.

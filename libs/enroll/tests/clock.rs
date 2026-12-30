@@ -181,7 +181,7 @@ fn a_cancel_is_never_refused_for_a_clock() {
     // Cancelling is the safe direction: whatever the stamp says, an admin's veto stands.
     for stamp in [at(0), at(5_000), at(5_000 + HOUR), at(YEAR)] {
         let mut scene = Scene::full();
-        let mut request = scene.open(Path::PasskeyWrap, at(5_000));
+        let mut request = scene.open(Path::ContactShares, at(5_000));
         let notices = cancel(
             &mut request,
             &scene.facts,

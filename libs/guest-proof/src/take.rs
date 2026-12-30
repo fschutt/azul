@@ -10,10 +10,10 @@
 //! 4. Everybody who signed one of the entries, by his row: he was there before the entry.
 //! 5. The answer is about the one that was asked for.
 
-use azlin_chain::{DocumentVerifier, HeadAge, HeadPin, PinVerdict, Signed, TeamHead};
+use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, PinVerdict, Restores, Signed, TeamHead};
 use azlin_known::Read;
 use azlin_regbase::Beside;
-use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier, Stamp};
+use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier};
 use azlin_spaces::{InGroup, Moment, OtherTeam};
 use azlin_teamlog::rows::{self, MemberRow, NoRow, Row, RowId, RowWay};
 use azlin_teamlog::{DeviceState, MemberState};
@@ -48,8 +48,10 @@ pub enum Head<'a> {
     New {
         /// The newest heads that this device has seen from the metadata group of the account.
         pin: &'a mut HeadPin,
-        /// The time that a metadata group has signed, or later by a clock that only runs forward.
-        now: Stamp,
+        /// The records of the restores that this device has read, of that same group.
+        known: &'a Restores,
+        /// The time that the group has signed.
+        now: GroupTime,
     },
     /// It was new when it came, and this device kept the answer. The kept answers are taken in the order in
     /// which they came.
@@ -84,22 +86,21 @@ impl Account {
         self.is_signed(head, how, keys)?;
         let mut then = self.clone();
         then.goes_on_to(head)?;
-        let rows = open_rows(&head.says, proof)?;
-        let hands = then.take_entries(&head.says, proof, &rows, keys)?;
+        let says = head.told();
+        let rows = open_rows(says, proof)?;
+        let hands = then.take_entries(says, proof, &rows, keys)?;
         for row in rows {
-            then.take_row(row, &head.says)?;
+            then.take_row(row, says)?;
         }
-        then.take_neighbours(who, &head.says, proof)?;
+        then.take_neighbours(who, says, proof)?;
         for hand in &hands {
-            then.was_there(hand, &head.says)?;
+            then.was_there(hand, says)?;
         }
-        then.is_about(who, &head.says, proof)?;
+        then.is_about(who, says, proof)?;
         let when = |head: &TeamHead| (head.place.seq, head.signed);
-        if then
-            .newest
-            .is_none_or(|newest| when(&newest.says) <= when(&head.says))
-        {
-            then.newest = Some(*head);
+        let newest = then.newest.as_ref().map(|newest| when(newest.told()));
+        if newest.is_none_or(|newest| newest <= when(says)) {
+            then.newest = Some(head.clone());
         }
         *self = then;
         Ok(())
@@ -114,24 +115,25 @@ impl Account {
         if head.told().account != self.account {
             return Err(NoProof::OtherAccount);
         }
-        let (pin, now) = match how {
-            Head::New { pin, now } => (pin, now),
-            Head::Kept => {
-                let checked = head.check(self.account, keys.documents);
-                return checked.map(|_| ()).map_err(|_| NoProof::HeadNotSigned);
-            }
+        let checked = head.check(self.account, keys.documents);
+        let checked = checked.map_err(|_| NoProof::HeadNotSigned)?;
+        let (pin, known, now) = match how {
+            Head::New { pin, known, now } => (pin, known, now),
+            Head::Kept => return Ok(()),
         };
-        if let HeadAge::TooOld { by } = HeadAge::of(head.told().signed, now) {
-            return Err(NoProof::TooOld { by });
-        }
-        match pin.offer_team(self.account, head.clone(), keys.documents) {
+        checked.fresh(&now).map_err(NoProof::NotFresh)?;
+        match pin.offer_team(self.account, head.clone(), known, keys.documents) {
             PinVerdict::Advanced | PinVerdict::Unchanged => Ok(()),
             PinVerdict::BadSignature => Err(NoProof::HeadNotSigned),
             PinVerdict::OtherList => Err(NoProof::OtherAccount),
             verdict @ (PinVerdict::RefusedOlder { .. }
             | PinVerdict::Fork(_)
             | PinVerdict::Refused(_)
-            | PinVerdict::Full) => Err(NoProof::Head(verdict)),
+            | PinVerdict::Full
+            // These three are about the files of a space.
+            | PinVerdict::FilesAdvanced
+            | PinVerdict::OlderFiles { .. }
+            | PinVerdict::FilesFork(_)) => Err(NoProof::Head(verdict)),
         }
     }
 

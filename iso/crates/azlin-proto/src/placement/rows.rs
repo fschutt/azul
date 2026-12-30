@@ -1,7 +1,8 @@
-//! The tables `cluster_maps` and `map_keys` as a database answers them. What stands in a row is a claim: [`super::sign`] checks it.
+//! The tables `cluster_maps`, `map_keys` and those of the signed prices as a database answers them. What stands in a row is a claim: [`super::sign`] checks it.
 
 use super::sign::{KeyRow, MapRow, MAX_BODY};
 use crate::hrana::Row;
+use crate::prices::SignedRow;
 use crate::units::ByteSize;
 
 /// How many rows of `cluster_maps` one poll reads, the newest ones.
@@ -43,4 +44,17 @@ pub fn key_row(r: Row<'_>) -> Option<KeyRow> {
         vouch: r.opt_str("vouch").unwrap_or_default(),
         activated_at: r.i64("activated_at"),
     })
+}
+
+/// A signed document about prices, whose number the query calls `version`: a price list, or an announced change.
+#[must_use]
+pub fn price_row(r: Row<'_>) -> SignedRow {
+    SignedRow {
+        version: u64::try_from(r.i64("version")).unwrap_or(0),
+        body: r.str("body"),
+        hash: r.str("hash"),
+        key_gen: r.opt_i64("key_gen").and_then(|gen| u32::try_from(gen).ok()),
+        sig: r.opt_str("sig"),
+        created_at: r.i64("created_at"),
+    }
 }
