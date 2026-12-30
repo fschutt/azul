@@ -5,12 +5,13 @@ use std::fmt;
 use azlin_enroll::join_code::JoinCode;
 use azlin_keys::{
     member::{KeyBundle, KeyError},
-    strong::{sign_of, StrongError, StrongKeys, STRONG_SUITE},
+    strong::{sign_of, StrongError, StrongKeys},
     EntropyError,
 };
 use azlin_regbase::{BoundError, DocumentKey, HardwareKey, KeyFault, StrongColumns};
 use azlin_seams::{hash48, DeviceId, Entropy, Secret};
 use azlin_teamlog::PublicKeys;
+use azul_crypto::sig::SigningKeys;
 
 /// Why there are no keys.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -37,6 +38,20 @@ impl From<StrongError> for NoKeys {
     fn from(why: StrongError) -> NoKeys {
         NoKeys::Strong(why)
     }
+}
+
+/// Keys that sign, in the form in which they sign documents.
+pub(super) fn document_key(keys: &SigningKeys) -> Result<DocumentKey, NoKeys> {
+    const SUITE: usize = 2;
+    const SIGN: usize = 64;
+    let seeds = keys.to_bytes();
+    if seeds.len() != SIGN {
+        return Err(NoKeys::Signing(KeyFault::BadSecret));
+    }
+    let mut secret = Kept::<{ SUITE + SIGN }>::new();
+    secret.put(&keys.suite().0.to_be_bytes());
+    secret.put(&seeds);
+    Ok(DocumentKey::from_secret(secret.done().expose())?)
 }
 
 /// The public half of these seeds, as the team log has it.
@@ -99,19 +114,7 @@ impl OwnDevice {
     ///
     /// Like [`OwnDevice::strong`].
     pub fn signing_key(&self) -> Result<DocumentKey, NoKeys> {
-        const SUITE: usize = 2;
-        const SIGN: usize = 64;
-        let seeds = sign_of(&self.seeds.signer())?.to_bytes();
-        if seeds.len() != SIGN {
-            return Err(NoKeys::Signing(KeyFault::BadSecret));
-        }
-        let mut secret = Secret::<{ SUITE + SIGN }>::from_bytes([0; SUITE + SIGN]);
-        let suite = STRONG_SUITE.0.to_be_bytes();
-        let bytes = suite.iter().chain(seeds.iter());
-        for (to, from) in secret.expose_mut().iter_mut().zip(bytes) {
-            *to = *from;
-        }
-        Ok(DocumentKey::from_secret(secret.expose())?)
+        document_key(&sign_of(&self.seeds.signer())?)
     }
 
     /// The code that this device shows when it wants to be let in.

@@ -1,21 +1,15 @@
 //! Taking a device out, all but this one, or this one itself.
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::person::{Older, PersonKey},
-};
+use azlin_keys::member::KeyBundle;
 use azlin_regbase::{Place, ReadList};
 use azlin_seams::{DeviceId, Entropy, Hash48};
-use azlin_teamlog::{entry_hash, NextMemberKeys, Op, TooLong, Which, Wipe};
-use azlin_wire::{
-    values::{List, Setting},
-    verbs::TeamChange,
-};
+use azlin_teamlog::{entry_hash, Op, TooLong, Which, Wipe};
+use azlin_wire::verbs::TeamChange;
 
 use super::{
-    entry::{shown, Inside, NoEntry, Shown},
-    own_keys::{public_of, NoKeys},
-    person::{change_of, person_in, seal, strong_of},
+    entry::{shown, Inside, NoEntry, Shown, Signed},
+    person::only_entries,
+    renew::NextKey,
 };
 
 /// Which other devices of one's own go.
@@ -40,12 +34,6 @@ pub enum NoLock {
     /// The device belongs to somebody else, or there is none with this id.
     #[error("this is no device of yours")]
     NotYours,
-}
-
-impl From<NoKeys> for NoLock {
-    fn from(why: NoKeys) -> NoLock {
-        NoLock::Entry(NoEntry::Keys(why))
-    }
 }
 
 /// One change in which other devices go and the person gets her next keys. With the first of the two entries alone the
@@ -78,38 +66,10 @@ impl TakeOut {
             },
             Whom::AllOthers => Which::AllBut { member, device: me },
         };
-        let mut person = person_in(inside.log, &member, inside.now)?;
-        let gone = inside.log.devices_hit_by(&which);
-        person
-            .devices
-            .retain(|device| !gone.contains(&device.device));
-
-        let next = KeyBundle::generate(ent).map_err(NoKeys::from)?;
-        let keys = public_of(&next)?;
-        let epoch = person.key.epoch.next().ok_or(NoEntry::Full)?;
-        let newest = PersonKey {
-            epoch,
-            keys: strong_of(&keys)?,
-            since: person.key.since,
-        };
-        let before = std::mem::replace(&mut person.key, newest);
-        let older = Older::Held {
-            key: inside.person,
-            named: &before,
-        };
-        let envelopes = seal(inside, &person, &next, older, ent)?;
-        let orders = vec![
-            Op::DeviceRemove { which, wipe },
-            Op::MemberRekey {
-                member,
-                keys: NextMemberKeys { epoch, keys },
-            },
-        ];
-        let entries = inside.sign(orders, ent)?;
-        Ok(TakeOut {
-            change: change_of(entries, envelopes, &person, Setting::Unset)?,
-            person: next,
-        })
+        let next = NextKey::draw(inside, &member, ent)?;
+        let orders = vec![Op::DeviceRemove { which, wipe }, next.order()];
+        let (change, person) = next.change(inside, orders, ent)?;
+        Ok(TakeOut { change, person })
     }
 
     #[must_use]
@@ -150,7 +110,7 @@ impl SignOut {
     ///
     /// # Errors
     ///
-    /// This device is not in the account.
+    /// This device is not in the account, or nobody could come back in after it.
     pub fn make(
         inside: &Inside<'_>,
         wipe: Wipe,
@@ -160,16 +120,12 @@ impl SignOut {
         let which = Which::One {
             device: inside.me.id(),
         };
-        let entries = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
+        let Signed { entries, .. } = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
         let hash = entries
             .last()
             .map(|entry| entry_hash(entry.entry.as_bytes()))
             .ok_or(TooLong)?;
-        let change = TeamChange {
-            entries: List::new(entries).ok_or(TooLong)?,
-            keys: List::new(Vec::new()).ok_or(TooLong)?,
-            note: Setting::Unset,
-        };
+        let change = only_entries(entries)?;
         Ok(SignOut { change, hash })
     }
 

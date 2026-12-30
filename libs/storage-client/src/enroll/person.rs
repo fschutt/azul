@@ -10,7 +10,7 @@ use azlin_keys::{
 };
 use azlin_regbase::{SealPublic, SignerPublic, Way as WayInLog};
 use azlin_seams::{Entropy, Epoch, KeyId, MemberId, Stamp};
-use azlin_teamlog::{Op, PublicKeys, TeamState, TooLong, WayKeys};
+use azlin_teamlog::{PublicKeys, TeamState, TooLong, WayKeys, WaysStand};
 use azlin_wire::{
     values::{Envelope, List, SealedNote, Setting},
     verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey},
@@ -69,22 +69,16 @@ fn set_from_log<'a>(
 /// The sets of ways back: the one that counts, and those that wait. A key of the person is sealed to all of them. If
 /// the waiting ones were left out, the new paper would open nothing on the day on which it begins to count.
 fn ways_in(log: &TeamState, member: &MemberId) -> Result<StandingWays, NoEntry> {
-    let counts = log
-        .member(member)
-        .and_then(|found| found.recovery.as_ref())
-        .ok_or(NoEntry::NoWayBack)?;
-    let counts = set_from_log(counts.number, &counts.ways)?;
-    let waiting = log
-        .waiting()
-        .filter_map(|waiting| match &waiting.order {
-            Op::RecoverySet {
-                member: whose,
-                number,
-                ways,
-            } if whose == member => Some(set_from_log(*number, ways)),
-            _ => None,
-        })
-        .collect::<Result<Vec<WaySet>, NoKeys>>()?;
+    let mut counts = None;
+    let mut waiting = Vec::new();
+    for set in log.ways_of(member) {
+        let ways = set_from_log(set.number, set.ways)?;
+        match set.stands {
+            WaysStand::Counts => counts = Some(ways),
+            WaysStand::Waits(_) => waiting.push(ways),
+        }
+    }
+    let counts = counts.ok_or(NoEntry::NoWayBack)?;
     Ok(StandingWays::new(counts, waiting).map_err(NoKeys::from)?)
 }
 
@@ -95,8 +89,7 @@ pub(super) fn key_in(log: &TeamState, member: &MemberId) -> Result<PersonKey, No
     Ok(PersonKey {
         epoch: found.key_epoch,
         keys: strong_of(keys)?,
-        // Sealing does not look at it. Whoever opens an envelope takes the place of the entry that brought it.
-        since: found.log_seq,
+        since: found.key_seq,
     })
 }
 
@@ -136,6 +129,15 @@ pub(super) fn change_of(
         entries: List::new(entries).ok_or(TooLong)?,
         keys: keys.and_then(List::new).ok_or(TooLong)?,
         note,
+    })
+}
+
+/// A change with entries and no keys beside them.
+pub(super) fn only_entries(entries: Vec<TeamEntry>) -> Result<TeamChange, TooLong> {
+    Ok(TeamChange {
+        entries: List::new(entries).ok_or(TooLong)?,
+        keys: List::new(Vec::new()).ok_or(TooLong)?,
+        note: Setting::Unset,
     })
 }
 

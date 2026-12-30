@@ -204,11 +204,29 @@ impl Vouched {
         let member = inside.own()?.member;
         let keys = PublicKeys::from_columns(self.0.keys.clone()).map_err(|_| NotLetIn::Keys)?;
         let kem = strong_of(&keys).map_err(|_| NotLetIn::Keys)?.kem;
-        let mut person = person_in(inside.log, &member, inside.now)?;
-        person.devices.push(PersonDevice {
+        let policy = Policy::strongest().at(inside.now.as_secs());
+        let account = inside.log.account();
+        let (note, hash) = note.seal(&policy, &account, (&self.0.device, &kem), ent)?;
+        let order = Op::DeviceAdd {
+            member,
             device: self.0.device,
-            kem: kem.clone(),
-        });
+            keys,
+            note: Some(hash),
+        };
+        let signed = inside.sign(vec![order], ent)?;
+        let mut person = person_in(&signed.after, &member, inside.now)?;
+        // Some devices have to wait before they count. Theirs is sealed now too, and the servers give it out when the time
+        // is over: nobody has to open this device again for it.
+        if !person
+            .devices
+            .iter()
+            .any(|known| known.device == self.0.device)
+        {
+            person.devices.push(PersonDevice {
+                device: self.0.device,
+                kem,
+            });
+        }
         // The link to an older key exists already, or this device never had that key.
         let older = if person.key.epoch == Epoch::FIRST {
             Older::First
@@ -216,18 +234,11 @@ impl Vouched {
             Older::NotHeld
         };
         let envelopes = seal(inside, &person, inside.person, older, ent)?;
-        let policy = Policy::strongest().at(inside.now.as_secs());
-        let account = inside.log.account();
-        let (note, hash) = note.seal(&policy, &account, (&self.0.device, &kem), ent)?;
-        let entries = inside.sign(
-            vec![Op::DeviceAdd {
-                member,
-                device: self.0.device,
-                keys,
-                note: Some(hash),
-            }],
-            ent,
-        )?;
-        Ok(change_of(entries, envelopes, &person, Setting::Is(note))?)
+        Ok(change_of(
+            signed.entries,
+            envelopes,
+            &person,
+            Setting::Is(note),
+        )?)
     }
 }

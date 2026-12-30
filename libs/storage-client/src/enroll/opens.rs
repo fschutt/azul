@@ -76,8 +76,8 @@ pub enum NoPersonKey {
 
 /// Takes the key of the person out of what `space_key_get` gave for `KeysOf::Owner`.
 ///
-/// Whoever signed the envelope has to have counted at a place where he could make it: when this device came in, when the
-/// row of the person last changed, or now. That alone would not be enough. What decides is that the key inside is the one
+/// Whoever signed the envelope has to have counted at a place where he could make it: when the key was named, when this
+/// device came in, or now. That alone would not be enough. What decides is that the key inside is the one
 /// that the signed log names.
 ///
 /// # Errors
@@ -99,31 +99,43 @@ pub fn person_key(
     let public = strong
         .public()
         .map_err(|why| NoEntry::from(NoKeys::from(why)))?;
+    let to = KeyId::of_kem(&public.kem);
     let mine = keys
         .iter()
-        .find(|key| is_for(key, &member, &KeyId::of_kem(&public.kem)) && key.epoch == named.epoch)
+        .filter(|key| key.kind == WrapKind::MemberKey && of_member(key, &member))
+        .find(|key| key.recipient == to && key.epoch == named.epoch)
         .ok_or(NoPersonKey::NotGiven)?;
     let policy = Policy::strongest().at(now.as_secs());
     let envelope = StrongEnvelope::from_bytes(&policy, mine.envelope.as_bytes())
         .map_err(NoPersonKey::NotYours)?;
     let signers = SignersInLog { log, now };
-    let changed = log
-        .member(&member)
-        .map_or(device.log_seq, |row| row.log_seq);
-    let open = |at| open_on_device(&policy, &envelope, &strong, &member, &named, &signers, at);
-    let when_it_came = open(VerifyAt::ChainSeq(device.log_seq));
-    let opened = match when_it_came {
-        Err(StrongError::Directory(_)) => match open(VerifyAt::ChainSeq(changed)) {
-            Err(StrongError::Directory(_)) => open(VerifyAt::Now),
-            other => other,
-        },
-        other => other,
-    };
-    opened.map_err(NoPersonKey::NotYours)
+    let places = [
+        VerifyAt::ChainSeq(named.since),
+        VerifyAt::ChainSeq(device.log_seq),
+        VerifyAt::Now,
+    ];
+    first_that_answers(places, |at| {
+        open_on_device(&policy, &envelope, &strong, &member, &named, &signers, at)
+    })
 }
 
-fn is_for(key: &WrappedKey, member: &MemberId, to: &KeyId) -> bool {
-    key.kind == WrapKind::MemberKey
-        && key.of == KeyOf::Member { member: *member }
-        && key.recipient == *to
+/// Opens an envelope at the first of these places at which the device that signed it counted. Any other fault is one of
+/// the envelope and stays at every place.
+pub(super) fn first_that_answers<const N: usize>(
+    places: [VerifyAt; N],
+    open: impl Fn(VerifyAt) -> Result<KeyBundle, StrongError>,
+) -> Result<KeyBundle, NoPersonKey> {
+    let mut last = StrongError::Directory(DirectoryError::Unknown);
+    for place in places {
+        match open(place) {
+            Ok(key) => return Ok(key),
+            Err(StrongError::Directory(why)) => last = StrongError::Directory(why),
+            Err(why) => return Err(NoPersonKey::NotYours(why)),
+        }
+    }
+    Err(NoPersonKey::NotYours(last))
+}
+
+pub(super) fn of_member(key: &WrappedKey, member: &MemberId) -> bool {
+    key.of == KeyOf::Member { member: *member }
 }

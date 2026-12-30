@@ -3,11 +3,12 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::{member::KeyBundle, strong::person::WrapName};
-use azlin_regbase::{Fits, Place, ReadList};
+use azlin_regbase::{document_verifier, DocumentKey, Fits, Place, ReadList};
 use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
-    canonical_of, entry_bytes, entry_hash, DecodedEntry, Device, Op, Signer, TeamState, TooLong,
-    TEAM_LOG_DOMAIN,
+    admit, apply, canonical_of, entry_bytes, entry_hash, read_entry, verify_signatures,
+    DecodedEntry, Device, EntryCodec, Op, Refusal, SentEntry, Signer, TeamState, TooLong,
+    TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, Setting, Signatures, TeamEntryBytes},
@@ -31,6 +32,9 @@ pub enum NoEntry {
     /// The log names no way back for this person. Each person has one from the first day.
     #[error("the log names no way back for this person")]
     NoWayBack,
+    /// The rules of the log do not take it. The servers would say the same, so it is not sent.
+    #[error("the account does not allow this: {0}")]
+    Refused(#[from] Refusal),
     #[error(transparent)]
     TooLong(#[from] TooLong),
     #[error(transparent)]
@@ -40,6 +44,7 @@ pub enum NoEntry {
 /// A device of the account, with what it has read.
 #[derive(Clone, Copy)]
 pub struct Inside<'a> {
+    /// The log as far as it was read, settled to `now` (`azlin_teamlog::settle`): what waited until this morning counts.
     pub log: &'a TeamState,
     pub me: &'a OwnDevice,
     /// The newest keys of the person.
@@ -59,12 +64,50 @@ impl<'a> Inside<'a> {
     }
 
     /// Signs the orders, one entry after the other, behind everything that was read.
-    pub(super) fn sign(
-        &self,
+    pub(super) fn sign(&self, orders: Vec<Op>, ent: &mut dyn Entropy) -> Result<Signed, NoEntry> {
+        let key = self.me.signing_key()?;
+        let signer = Signer::Device(self.me.id());
+        Signed::behind(self.log, (signer, &key), self.now, orders, ent)
+    }
+}
+
+/// Entries that are ready to be sent, and the log as it stands after them.
+///
+/// The device reads its own entries and applies them to a copy of the log, with the rules that every server and every
+/// other device goes by. So it hears of a refusal before it sends anything, and it sees who is in the account
+/// afterwards: whoever is, gets the key of the person. Without the copy it would have to know the rules a second time.
+/// Example: a new paper that one device made alone waits for 30 days, and until then both papers have to open the
+/// account.
+pub(super) struct Signed {
+    pub(super) entries: Vec<TeamEntry>,
+    pub(super) after: TeamState,
+}
+
+impl Signed {
+    pub(super) fn behind(
+        log: &TeamState,
+        by: (Signer, &DocumentKey),
+        now: Stamp,
         orders: Vec<Op>,
         ent: &mut dyn Entropy,
-    ) -> Result<Vec<TeamEntry>, NoEntry> {
-        sign_all(Spot::after(self.log)?, self.me, self.now, orders, ent)
+    ) -> Result<Signed, NoEntry> {
+        let entries = sign_all(Spot::after(log)?, by, now, orders, ent)?;
+        let mut after = log.clone();
+        for entry in &entries {
+            let raw = read_entry(SentEntry {
+                entry: entry.entry.as_bytes().to_vec(),
+                signatures: entry.signatures.as_bytes().to_vec(),
+                cosigners: Vec::new(),
+                passkeys: Vec::new(),
+                names: None,
+            })
+            .map_err(|_| Refusal::BadSignature)?;
+            let (checks, trusted) = (document_verifier(), TrustedKeys::none());
+            let proposal = verify_signatures(&after, &raw, &checks, &trusted, &EntryCodec)?;
+            let admitted = admit(&after, &proposal, now)?;
+            apply(&mut after, admitted);
+        }
+        Ok(Signed { entries, after })
     }
 }
 
@@ -97,15 +140,15 @@ impl Spot {
     }
 }
 
-/// Signs the orders with the key of `me`. Each entry names the hash of the one before it.
+/// Signs the orders. Each entry names the hash of the one before it.
 pub(super) fn sign_all(
     mut spot: Spot,
-    me: &OwnDevice,
+    by: (Signer, &DocumentKey),
     at: Stamp,
     orders: Vec<Op>,
     ent: &mut dyn Entropy,
 ) -> Result<Vec<TeamEntry>, NoEntry> {
-    let key = me.signing_key()?;
+    let (signer, key) = by;
     let mut signed = Vec::with_capacity(orders.len());
     for op in orders {
         let entry = entry_bytes(&DecodedEntry {
@@ -114,7 +157,7 @@ pub(super) fn sign_all(
             prev: spot.prev,
             at,
             epoch: spot.epoch,
-            signer: Signer::Device(me.id()),
+            signer,
             op,
         })?;
         let text = canonical_of(&entry).ok_or(TooLong)?;
