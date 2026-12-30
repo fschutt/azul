@@ -967,8 +967,8 @@ signature backs it:
   signed map says how many are enough. Only then a program frees space, deletes a mail at the old provider or deletes
   the packs that it has packed anew.
 - **"Confirmed" says where the pieces are.** The answers of `pack_commit`, `head_set` and `request_upload` have the field
-  `pieces`: `Home` (all of them lie on their own servers, so one server may be lost), `OnTheWay` (enough are written, the
-  last ones are still being sent) or `Doubled` (a server is away, and the others hold more than their share until the
+  `pieces`: `Home` (all of them lie where the map puts them; with three servers or more, one may be lost), `OnTheWay`
+  (enough are written, the last ones are still being sent) or `Doubled` (a server is away, and the others hold more than their share until the
   repair, 2.12). A program that wants to keep its own copy until `Home` asks again: the same write once more, or
   `object_verify`, whose answer `Whole` has the same field. The field is what a server says and no proof; for a pack the
   signed receipts name the parts that each server holds, and the program believes the worse of the two.
