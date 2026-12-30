@@ -5,7 +5,7 @@
 //! delete files too early. This crate is what stands against that:
 //!
 //! 1. [`sources`]: the server compares its clock with signed answers of at least three independent operators. A clock that is more than
-//!    ten seconds off is used for no decision.
+//!    ten seconds off is used for no decision. When no answer comes, the entries go on, and whatever has to wait for a time waits.
 //! 2. [`stamp`]: the time that the leader writes. It never goes back, it does not run faster than time passes, and it is not later than
 //!    what a majority of the voters shows.
 //! 3. [`voters`]: a hold has ended once a majority of the voters says so, each by its own clock.
@@ -17,6 +17,10 @@
 //!
 //! Example: the clock of the leader jumps one day ahead. The next stamp stays at the time of the last one, because the clock no longer
 //! fits the signed answers. A minute later the leader hands over to a server with a good clock. No file is purged a day early.
+//!
+//! A voter looks at the time of an entry **before** it writes the entry into its log, and sends it back when it lies further ahead of its own
+//! clock than the group allows. It never looks at its clock while it applies an entry: two voters whose clocks differ by a second would
+//! come to two different states.
 //!
 //! The crate reads no clock, no file and no network: the server passes in what its clocks show and what the answers said.
 
@@ -50,7 +54,7 @@ pub use sources::{
     assess_sources, ClockHealth, OperatorId, SourceCheck, SourceReading, SourceRules,
 };
 pub use stamp::{Held, How, Leadership, Stamp, StampRules, Stamper};
-pub use voters::{time_has_passed, Passed, VoterClocks, VoterRules, VoterSays};
+pub use voters::{time_has_passed, Passed, VoterClocks, VoterRules, VoterSays, Whose};
 
 #[cfg(test)]
 mod hygiene_test;

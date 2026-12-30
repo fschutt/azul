@@ -35,7 +35,7 @@ use azlin_regbase::{
 };
 use azlin_requests::{Coming, Counted, Counts, DropRow};
 use azlin_seams::ByteCount;
-use azlin_spaces::{FileRequest, RequestRow};
+use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azlin_wire::limits::SIGNATURES_MOST;
 use azlin_wire::verbs::{LinkCreate, LinkParts};
 
@@ -124,6 +124,9 @@ pub struct LinkNow {
     /// Since when it has this key. What was given out for the key before opens nothing any more.
     pub keyed: LeaderTime,
     pub pauses: Pauses,
+    /// When it was made, or brought back for the last time. When whoever made it locks all her other devices after this time, the link waits, and
+    /// no row says so: whoever reads a link asks [`crate::dispatch::links::look::record_of`].
+    pub resumed: LeaderTime,
     pub ended: Option<LeaderTime>,
     pub changed: Changed,
     /// The question that made it, and the options that the policy of the account made stricter. The same question gets the same answer again.
@@ -466,6 +469,7 @@ impl Canon for LinkNow {
         self.made.put(w);
         self.keyed.put(w);
         self.pauses.put(w);
+        self.resumed.put(w);
         self.ended.put(w);
         self.changed.put(w);
         self.asked.put(w);
@@ -480,6 +484,7 @@ impl Canon for LinkNow {
             made: LeaderTime::get(r)?,
             keyed: LeaderTime::get(r)?,
             pauses: Pauses::get(r)?,
+            resumed: LeaderTime::get(r)?,
             ended: Option::<LeaderTime>::get(r)?,
             changed: Changed::get(r)?,
             asked: ChangeMark::get(r)?,
@@ -548,6 +553,9 @@ impl Canon for RequestNow {
         w.raw(self.space.as_bytes());
         self.row.request.put(w);
         self.row.made_at.put(w);
+        self.row.by.account.put(w);
+        self.row.by.member.put(w);
+        self.row.set_at.put(w);
         self.row.ended_at.put(w);
         w.u32(self.counted.files);
         self.counted.bytes.put(w);
@@ -560,6 +568,11 @@ impl Canon for RequestNow {
             row: RequestRow {
                 request: FileRequest::get(r)?,
                 made_at: LeaderTime::get(r)?,
+                by: Actor {
+                    account: AccountId::get(r)?,
+                    member: MemberId::get(r)?,
+                },
+                set_at: LeaderTime::get(r)?,
                 ended_at: Option::<LeaderTime>::get(r)?,
             },
             counted: Counted {

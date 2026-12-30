@@ -365,6 +365,7 @@ fn every_table_of_the_registry_is_known_to_the_deletion() {
     // The keys, the trust and the voters of the group, who has which number, and the journal, which stays.
     let others = [
         "reg_key_epoch",
+        "reg_map_key",
         "reg_state",
         "reg_space_owner",
         "reg_share_owner",

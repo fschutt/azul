@@ -1,8 +1,8 @@
 //! Tests of `verify_signatures` and `admit` through the production functions (checks 5 to 8, 10 and 11
 //! of the brief; lane W1-S17c2): the chain, the signatures, the preconditions of every entry, the
-//! quorum of distinct people, the groups, the roles, the policy, the entitlement and the app ops. The orders about
-//! somebody's own devices, passkeys and ways back, and the waits, are in `person_tests.rs` and `waits_tests.rs`. Every
-//! entry is made and signed by `SignedKit` and checked by `verify_signatures` then `admit`.
+//! quorum of distinct people, the groups, the roles, the policy, the entitlement and the app ops. What each
+//! order asks of a person is in `person_tests.rs`, and the waits and the orders about somebody's devices and ways back
+//! are in `waits_tests.rs`. Every entry is made and signed by `SignedKit` and checked by `verify_signatures` then `admit`.
 
 use azlin_chain::{ChainRefusal, RefusalClass};
 use azlin_policy::{AdminQuorum, Policy, PolicyPatch};
@@ -1662,18 +1662,27 @@ fn policy_set_loosening_a_group_refused() {
         patch: ttl(48),
     };
     assert_eq!(kit.verdict(&kit.entry_by(1, &[4], account_looser)), Ok(()));
-    // A group may not change what only the account sets.
-    let managed = Op::PolicySet {
-        scope: PolicyScope::Group(group(3)),
-        patch: PolicyPatch {
+    // A group may not change what only the account sets. If a group asked for eight admins, all of them would have
+    // to come together to take somebody out of it.
+    for patch in [
+        PolicyPatch {
             padding: Some(azlin_policy::PaddingPolicy::Full),
             ..PolicyPatch::none()
         },
-    };
-    assert!(matches!(
-        kit.verdict(&kit.entry_by(1, &[4], managed)),
-        Err(Refusal::PolicyForbids(PolicyReason::Loosens(_)))
-    ));
+        PolicyPatch {
+            admin_quorum: Some(AdminQuorum::MOST),
+            ..PolicyPatch::none()
+        },
+    ] {
+        let of_a_group = Op::PolicySet {
+            scope: PolicyScope::Group(group(3)),
+            patch,
+        };
+        assert!(matches!(
+            kit.verdict(&kit.entry_by(1, &[4], of_a_group)),
+            Err(Refusal::PolicyForbids(PolicyReason::Loosens(_)))
+        ));
+    }
     // The quorum applies to a policy change.
     let plain = Op::PolicySet {
         scope: PolicyScope::Group(group(3)),

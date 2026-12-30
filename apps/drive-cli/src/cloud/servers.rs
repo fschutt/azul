@@ -58,7 +58,7 @@ pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<b
     }
     Ok(match here(&folder_of(settings, args)?)? {
         Here::Nobody => false,
-        Here::Opening(_) | Here::In(_) => true,
+        Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => true,
     })
 }
 
@@ -166,6 +166,7 @@ fn storage_of(said: &str, input: impl BufRead) -> Result<Opens> {
             bail!("--storage: this line is an invitation, and other users of this computer can see it there. Give it on standard input: --storage -")
         }
         AzlinText::Account(_) => bail!("--storage: this line is for a computer that joins an account (azdrive cloud join)"),
+        AzlinText::Person(_) => bail!("--storage: this line invites a person into an account that is there already. It opens no account of its own"),
         AzlinText::App(_) => bail!("--storage: this line is for an app and names no storage"),
     }
 }
@@ -213,7 +214,7 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     let folder = folder_of(settings, args)?;
     match here(&folder)? {
         Here::Nobody => {}
-        Here::Opening(_) | Here::In(_) => return Err(Fault::HasAccount.into()),
+        Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount.into()),
     }
     let joining = Joining::begin()?;
     let shown = joining.shown()?;
@@ -234,6 +235,7 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     input.context("the line of the other computer")?;
     let address = match AzlinText::read(&line).map_err(|why| anyhow!("the line of the other computer: {why}"))? {
         AzlinText::Account(address) => address,
+        AzlinText::Person(_) => bail!("this line invites a person, and not one more computer of somebody who is in the account"),
         AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
     };
     let device = comes_in(&joining, &folder, &address)?;
@@ -332,6 +334,8 @@ fn status(settings: &Settings, args: &Args) -> Result<Output> {
     let account = match here(&folder_of(settings, args)?)? {
         Here::In(account) => account,
         Here::Opening(_) => return Err(Fault::HalfOpened.into()),
+        Here::Coming(_) => bail!("this computer was invited, and whoever invited it has not let it in yet"),
+        Here::Back(_) => bail!("this computer came with the paper and waits. Run azdrive cloud recover --paper FILE again when the wait is over"),
         Here::Nobody => return Err(Fault::NoAccount.into()),
     };
     let spaces: Vec<String> = account.spaces.iter().map(ToString::to_string).collect();

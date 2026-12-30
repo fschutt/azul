@@ -62,9 +62,8 @@ use azlin_teamlog::{
 };
 use azlin_timeguard::rules::TimeRules;
 use azlin_timeguard::{
-    assess_sources, time_has_passed, ClockHealth, How, Leadership, OperatorId, Passed, SourceCheck,
-    SourceId, SourceKind, SourceReading, Stamp, Stamper, SteadyTime, VoterClocks, VoterSays,
-    WallTime,
+    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck, SourceId,
+    SourceKind, SourceReading, Stamp, Stamper, SteadyTime, VoterClocks, VoterSays, WallTime,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey};
@@ -155,10 +154,8 @@ impl Server {
     fn says(&self, truth: u64) -> VoterSays {
         let wall = self.wall(truth);
         let check = self.signed_time(truth);
-        match check.health(wall, self.steady(truth), TimeRules::PLAN.sources()) {
-            ClockHealth::Trusted(_) => VoterSays::Clock(wall),
-            ClockHealth::Untrusted(_) => VoterSays::NoTrustedClock,
-        }
+        let health = check.health(wall, self.steady(truth), TimeRules::PLAN.sources());
+        VoterSays::of(wall, health)
     }
 
     /// Applies the orders that are not in its rows yet, and gives the answer to the last one.
@@ -658,7 +655,7 @@ impl Group {
 
     /// The regular work: what is due by now counts. It says where the leader had the time from.
     pub fn regular_work(&mut self) -> Result<How, Fault> {
-        let Stamp { time, how } = self.stamp()?;
+        let Stamp { time, how, .. } = self.stamp()?;
         let order = Command::Tick(TickCmd {
             limit: PageLimit::MAX,
         });
