@@ -235,7 +235,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         Act::OldKeys(OldKeysAct::Open | OldKeysAct::For { .. }) => Wants::Nothing,
         Act::Password(PasswordAct::Ask(_) | PasswordAct::Switch) => Wants::Nothing,
         Act::NewSite(
-            NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_) | NewAct::Make | NewAct::AskPassword(_) | NewAct::Copy | NewAct::Connect(_) | NewAct::Enter | NewAct::Close,
+            NewAct::Ask | NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_) | NewAct::Make | NewAct::AskPassword(_) | NewAct::Copy | NewAct::Connect(_) | NewAct::Enter | NewAct::Close,
         ) => Wants::Nothing,
         Act::Fleet(
             FleetAct::Look

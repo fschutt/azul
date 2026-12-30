@@ -2594,7 +2594,6 @@ azworkspace-asks-all-columns = Spalten: alle
 azworkspace-asks-no-texts = Der Text der Anweisungen wurde nicht mitgesendet.
 azworkspace-asks-show-all = Alle zeigen
 azworkspace-asks-more = { $count } weitere
-azworkspace-pages-add = Website hinzufügen
 azworkspace-pages-empty = Noch keine Website
 azworkspace-pages-beside = Auch auf Ihren Servern
 azworkspace-pages-visit = Website öffnen
@@ -5750,7 +5749,10 @@ azworkspace-cf-no-token = Für diese Domain ist kein Token gespeichert. Fügen S
 
 # ---- a new site (23 December) ----
 
-azworkspace-newsite-new = Neue WordPress-Website
+azworkspace-newsite-new = Neue Website
+azworkspace-newsite-from-wordpress = WordPress
+azworkspace-newsite-from-file = Website-Datei (.sdt)
+azworkspace-newsite-from-folder = Ordner oder CI-Job
 azworkspace-newsite-title = Neue WordPress-Website
 azworkspace-newsite-site-title = Titel
 azworkspace-newsite-site-title-ph = Mein Laden

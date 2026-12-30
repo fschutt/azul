@@ -2673,7 +2673,6 @@ azworkspace-asks-all-columns = Columns: all
 azworkspace-asks-no-texts = The text of the statements was not sent.
 azworkspace-asks-show-all = Show all
 azworkspace-asks-more = { $count } more
-azworkspace-pages-add = Add website
 azworkspace-pages-empty = No website yet
 azworkspace-pages-beside = Also on your servers
 azworkspace-pages-visit = Visit website
@@ -5750,7 +5749,10 @@ azworkspace-cf-no-token = No token is saved for this domain. Paste one.
 
 # ---- a new site (23 December) ----
 
-azworkspace-newsite-new = New WordPress website
+azworkspace-newsite-new = New website
+azworkspace-newsite-from-wordpress = WordPress
+azworkspace-newsite-from-file = Website file (.sdt)
+azworkspace-newsite-from-folder = Folder or CI job
 azworkspace-newsite-title = New WordPress website
 azworkspace-newsite-site-title = Title
 azworkspace-newsite-site-title-ph = My shop
