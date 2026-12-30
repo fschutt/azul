@@ -404,6 +404,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-metasafety",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
