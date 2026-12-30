@@ -127,3 +127,20 @@ fn the_join_code_is_in_no_text() {
     assert_eq!(refused, Err(Refused::NotThis));
     assert!(!format!("{refused:?}").contains("abc"));
 }
+
+/// The script that makes the disk image cannot take the name and the length from here.
+#[test]
+fn the_image_brings_the_file_with_this_name_and_length() {
+    let script = include_str!("../../../image/mkdisk.sh");
+    let lines = [
+        format!("head -c {MOST} /dev/zero | tr '\\0' ' ' >\"$NODE_JSON\""),
+        format!("mcopy -i \"$ESP\" \"$NODE_JSON\" ::/{FILE}"),
+    ];
+    for line in lines {
+        assert_eq!(
+            script.lines().filter(|found| *found == line).count(),
+            1,
+            "{line}"
+        );
+    }
+}

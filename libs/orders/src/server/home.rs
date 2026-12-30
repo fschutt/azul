@@ -1,15 +1,15 @@
-//! What a program keeps on its machine: who its owner is, which order was the last one, and the old settings while a change waits for a yes.
+//! What a program keeps on its machine: whose orders it takes, which order was the last one, and the old settings while a change waits for a yes.
 //!
 //! ```text
-//! /var/lib/azlin-root/owner   the key of the owner, and the random id of this machine
+//! /var/lib/azlin-root/keys    the list of keys, and the random id of this machine
 //! /var/lib/azlin-root/last    the highest number, and the last order that was more than a look
 //! /var/lib/azlin-root/undo    the old settings, while a change waits for a yes
 //! /var/lib/azlin-root/lock    held while an order is carried out
 //! /var/lib/azlin-root/copied  the program as the app copied it, until its first start has put it into its place
 //! ```
 //!
-//! A file that is missing and one that cannot be read are two things. Without an owner the program takes a claim. With one that cannot be read it does
-//! nothing at all, because otherwise a damaged disk would be a way to a new owner.
+//! A file that is missing and one that cannot be read are two things. Without a list of keys the program takes a claim. With one that cannot be read it
+//! does nothing at all, because otherwise a damaged disk would be a way to a new owner.
 
 use std::{
     fs::{File, TryLockError},
@@ -19,10 +19,7 @@ use std::{
 };
 
 use azlin_known::{Read, Why};
-use azul_crypto::{
-    hash::{HashAlg, Hasher},
-    sig::VerifyKeys,
-};
+use azul_crypto::hash::{HashAlg, Hasher};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -30,7 +27,7 @@ use super::{
     kernel,
     place::{why, Content, Place},
 };
-use crate::{copied_path, frame::LastOrder, home_path, program_path, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
+use crate::{copied_path, frame::LastOrder, home_path, program_path, Digest, Keys, Number, Part, Refusal, ServerId, StatePart};
 
 /// More than a file of the record ever has. The old settings can hold a few files of the system.
 const RECORD_MOST: u64 = 16 << 20;
@@ -48,9 +45,9 @@ pub struct Home {
 /// Whose orders count here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Owner {
+pub struct Access {
     pub server: ServerId,
-    pub key: OwnerKey,
+    pub keys: Keys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,29 +185,26 @@ impl Home {
     /// # Errors
     ///
     /// [`Refusal::NotClaimed`], or the file cannot be read.
-    pub fn owner(&self) -> Result<(Owner, VerifyKeys), Refusal> {
+    pub fn access(&self) -> Result<Access, Refusal> {
         match self.place.folder(&self.folder()) {
             Read::Known(()) => {}
             Read::NotThere => return Err(Refusal::NotClaimed),
             Read::NotKnown(_) => return Err(Refusal::State(StatePart::Folder)),
         }
-        match self.load::<Owner>("owner", StatePart::Owner)? {
-            Read::Known(owner) => match owner.key.read() {
-                Ok(keys) => Ok((owner, keys)),
-                Err(_) => Err(Refusal::State(StatePart::Owner)),
-            },
+        match self.load("keys", StatePart::Keys)? {
+            Read::Known(access) => Ok(access),
             Read::NotThere => Err(Refusal::NotClaimed),
-            Read::NotKnown(_) => Err(Refusal::State(StatePart::Owner)),
+            Read::NotKnown(_) => Err(Refusal::State(StatePart::Keys)),
         }
     }
 
-    pub(crate) fn set_owner(&self, owner: &Owner) -> Result<(), Refusal> {
-        self.save("owner", owner, StatePart::Owner)
+    pub(crate) fn set_access(&self, access: &Access) -> Result<(), Refusal> {
+        self.save("keys", access, StatePart::Keys)
     }
 
     /// # Errors
     ///
-    /// The record is missing although the machine has an owner, or it cannot be read. An order from before could then be taken twice.
+    /// The record is missing although the machine was claimed, or it cannot be read. An order from before could then be taken twice.
     pub fn record(&self) -> Result<Record, Refusal> {
         match self.load("last", StatePart::LastOrder)? {
             Read::Known(record) => Ok(record),
@@ -256,7 +250,7 @@ impl Home {
         }
     }
 
-    /// Takes the file that follows an order. The caller gets it only when it is whole and the one that the owner signed.
+    /// Takes the file that follows an order. The caller gets it only when it is whole and the one that the signed order names.
     ///
     /// # Errors
     ///

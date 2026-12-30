@@ -5,18 +5,23 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Program},
-    ssh::{HostKey, Output, SshTransport, Target},
+    secret_stores::Zeroizing,
+    ssh::{Account, Command, Door, HostKey, Output, Reached, SshTransport, Target},
+    ssh_upgrade::{KeyChange, Like},
     words::{Outcome, Words},
 };
 
-use super::{account_script, azci_install_args, error_of, install_args, AzproxyInstall, TEST_KEY};
+use super::{azci_install_args, error_of, install_args, AzproxyInstall, ACCOUNT_SCRIPT, AZCI_USER, TEST_KEY};
 use crate::ws_fakes::UnreachableSsh;
 
 const SEEN: &str = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";
@@ -38,11 +43,13 @@ impl SshTransport for ShowsKey {
 struct ScriptedSsh {
     answers: Mutex<VecDeque<Output>>,
     copies: Mutex<Vec<String>>,
+    /// How often a key was let in.
+    keys: AtomicUsize,
 }
 
 impl ScriptedSsh {
     fn new(answers: Vec<Output>) -> ScriptedSsh {
-        ScriptedSsh { answers: Mutex::new(answers.into()), copies: Mutex::new(Vec::new()) }
+        ScriptedSsh { answers: Mutex::new(answers.into()), copies: Mutex::new(Vec::new()), keys: AtomicUsize::new(0) }
     }
 }
 
@@ -53,6 +60,13 @@ impl SshTransport for ScriptedSsh {
 
     fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
         Ok(self.answers.lock().unwrap().pop_front().unwrap_or_else(|| panic!("unexpected script: {script}")))
+    }
+
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
+        assert_eq!((target.user.as_str(), command.door()), ("root", Door::LetKeyIn(Account::Other("azci"))));
+        assert!(input.starts_with(b"ssh-ed25519 "));
+        self.keys.fetch_add(1, Ordering::Relaxed);
+        Reached::Ran { code: 0, printed: b"added\n".to_vec() }
     }
 
     fn copy_file(&self, _target: &Target, _local: &Path, remote: &str, _timeout: Duration) -> Outcome<()> {
@@ -162,7 +176,7 @@ fn azci_installs_in_an_account_of_its_own_and_a_server_that_did_not_join_is_not_
     assert_eq!(stages, vec![1, 2, 3, 4]);
     assert_eq!(result, Err(InstallError::NotJoined("unknown command `__join`".to_string())), "a server outside of the network is not done");
     assert!(ssh.answers.lock().unwrap().is_empty());
-    assert_eq!(ssh.copies.lock().unwrap().len(), 1);
+    assert_eq!((ssh.copies.lock().unwrap().len(), ssh.keys.load(Ordering::Relaxed)), (1, 1));
     assert!(std::fs::read_to_string(home_dir.join("azci/nodes/web1")).unwrap().contains("azci@203.0.113.12"), "azci has an account of its own");
 
     let mut keyless = plan(Program::Azproxy, SEEN);
@@ -189,9 +203,7 @@ fn the_arguments_are_the_ones_of_the_command_line() {
 
 #[test]
 fn root_leaves_the_folder_of_the_account_to_the_account() {
-    let script = account_script(TEST_KEY).unwrap();
-    let before = script.split("runuser").next().unwrap();
-    assert!(!before.contains(".ssh"), "{before}");
-    assert!(script.contains("runuser -u azci -- env HOME=\"$folder\" sh -s <<'AZCI-KEY'\nset -eu\n") && script.ends_with("\nAZCI-KEY\n"), "{script}");
-    assert!(account_script("no key").is_err());
+    assert!(ACCOUNT_SCRIPT.contains(&format!("useradd --create-home --user-group --shell /bin/bash {AZCI_USER}\n")) && !ACCOUNT_SCRIPT.contains(".ssh"));
+    let key = KeyChange::let_in(Account::Other(AZCI_USER), TEST_KEY, Like::NoKey).unwrap();
+    assert!(key.command().text().starts_with("runuser -u azci -- env HOME="), "{}", key.command().text());
 }

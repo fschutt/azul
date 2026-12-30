@@ -58,13 +58,13 @@ They do not prove how a real provider answers. The error bodies of Vultr are not
 
 ## Test it on your own server
 
-The program `azworkspace-vmtest` installs Stalwart on a computer you own, twice, and compares the two states. The page [docs/real-server.md](docs/real-server.md) has the steps. The short form:
+The program `azworkspace-vmtest` sets Stalwart up on a computer you own, twice, and compares the two states. The page [docs/real-server.md](docs/real-server.md) has the steps. The short form:
 
 ```text
-scripts/stalwart-on-host.sh USER@HOST
+libs/workspace-testbeds/scripts/stalwart-on-host.sh USER@HOST
 ```
 
-It works on any computer with SSH, a user that may use `sudo`, systemd and a connection to GitHub. A new virtual machine is the right choice. The script changes the computer for real.
+It works on any computer with SSH, a user that may use `sudo`, `curl` and systemd. A new virtual machine is the right choice. The script changes the computer for real.
 
 ## Where the tests live
 

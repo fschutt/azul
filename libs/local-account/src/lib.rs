@@ -9,6 +9,7 @@
 
 pub mod dialog;
 pub mod pages;
+pub mod secret;
 pub mod signs;
 pub mod terminal;
 

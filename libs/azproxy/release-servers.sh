@@ -7,7 +7,8 @@
 #      azproxy command line without it can check no release and update nothing, so there is no release without it;
 #   2. runs build-servers.sh of this folder on HOST (ssh; a build host, never a server with live sites: the
 #      build fills some gigabytes) for the commit SHA, which must be pushed;
-#   3. brings the six programs and the notice with their licences to OUT_DIR and compares each with the SHA-256 that the build wrote;
+#   3. brings the six programs and the notice with their licences to OUT_DIR and compares each with the SHA-256 that the build wrote. It stops when
+#      azlin-root has new bytes and an old version: a server with that version would keep the program it has;
 #   4. runs ../azci-tools/install/release.sh prepare: OUT_DIR/release with the manifest (serial SERIAL, not signed), the programs, and
 #      rows.json, the rows for the store. It stops when a file is missing for one of the two processors;
 #   5. stops, and prints the commands that sign, upload and check it.
@@ -63,6 +64,9 @@ done < <(grep '^file ' "$OUT/build/built.txt")
 for extra in "${@:5}"; do entries+=("$extra"); done
 version="$(sed -n 's/^version //p' "$OUT/build/built.txt")"
 level="$(sed -n 's/^client-level //p' "$OUT/build/built.txt")"
+root_version="$(sed -n 's/^root-version //p' "$OUT/build/built.txt")"
+python3 -B -I "$HERE/../azci-tools/install/release_rows.py" risen azlin-root "$root_version" \
+  "x86_64-linux=$OUT/build/azproxy-root-x86_64-linux" "aarch64-linux=$OUT/build/azproxy-root-aarch64-linux" > "$OUT/released-programs.txt" || die "nothing was prepared"
 
 echo "[3/3] the manifest and the rows"
 AZLIN_MANIFEST_NEEDS_CLIENT="${AZLIN_MANIFEST_NEEDS_CLIENT:-$level}" bash "$HERE/../azci-tools/install/release.sh" prepare "$OUT/release" azproxy "$version" "$SERIAL" "$SHA" "azproxy --help" "${entries[@]}"
@@ -71,7 +75,8 @@ cat << NEXT
 Nothing is signed or published yet. Before you sign: run build-servers.sh with the same commit on a second host that shares nothing with
 $HOST, and compare the "file" lines of its built.txt with $OUT/build/built.txt. Then, with the release key:
   bash $HERE/../azci-tools/install/release.sh finish $OUT/release RELEASE_SIGN
-which prints the lines of the upload. After the upload:
+which prints the lines of the upload. After the upload commit the lines of $OUT/released-programs.txt, added to
+$HERE/../azci-tools/install/released-programs.txt, and then:
   bash $HERE/../azci-tools/install/release.sh fetched $OUT/release azproxy
 A name that the download Worker does not know yet needs a deploy of it first (libs/azci-tools/worker/deploy.sh).
 NEXT

@@ -13,11 +13,9 @@
 //! "The signing service cannot be reached" is not a domain but a [`SampleSigner`] that fails.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -27,13 +25,38 @@ use azul_storage::{
     transport::{HttpCall, HttpReply, Transport},
 };
 use azworkspace_core::{
+    admin_model::{Lock, TakesOrders},
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
-    ssh::{HostKey, SshTransport, Target},
+    mail_relay::RelayEntry,
+    mail_setup_fake::{SampleMail, OLD},
+    secret_stores::Zeroizing,
+    server_files::ServerBinary,
+    server_orders::{
+        accounts::Opens,
+        drive::{Back, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
+        mail::Got,
+        program::{self, Certificate, Program},
+        relays::{Active, OldRelays},
+        signers::{Digest, Signers},
+        watch,
+        Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Restart, Seen, ServerId, SignIn, Tried, Updates,
+    },
+    ssh::{Command, Door as SshDoor, HostKey, Reached, SshTransport, Target},
+    stalwart_plan::Secret,
     stalwart_ssh::Reach,
+    test_mail::TestMail,
+    timing::iso_from_unix,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
+};
+
+use crate::{
+    ws_mail_fakes::{knocked, reputation, Port25Sample},
+    ws_orders::{with_opens, Came, Deleting, Door, Down, Has, Met, Place, Says, Stands},
+    ws_password::Asked,
+    ws_password_fakes::SampleMailboxes,
 };
 
 /// The domain whose provider takes our template.
@@ -295,35 +318,6 @@ fn rdap_answer(name: &str) -> HttpReply {
     }
 }
 
-/// What the versions script prints on the sample server: an older version of the mail program than the
-/// newest release, the program of the sync, twelve system updates (three for security), a
-/// restart waiting and a certificate that ends in 61 and a half days (so that it reads "61 days" for half a day after the look).
-fn sample_facts(now: u64) -> String {
-    format!(
-        "AZ-SAID stalwart Stalwart Mail Server 1.2.4\nAZ-CODE stalwart 0\nAZ-SAID azdrive azdrive 0.2.0\nAZ-CODE azdrive 0\nAZ-SAID updates 12\nAZ-SAID updates 3\nAZ-CODE updates 0\n\
-         AZ-SAID restart needed\nAZ-CODE restart 0\nAZ-SAID certificate notAfter={}\nAZ-CODE certificate 0\n",
-        openssl_date(now + 61 * 86_400 + 43_200)
-    )
-}
-
-/// A time as `openssl x509 -enddate` prints it: `Mar  9 10:00:00 2027 GMT`.
-fn openssl_date(seconds: u64) -> String {
-    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
-    let rest = seconds % 86_400;
-    // civil date from days since 1970-01-01 (proleptic Gregorian)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][usize::try_from(month - 1).unwrap_or(0)];
-    format!("{name} {day:>2} {:02}:{:02}:{:02} {year} GMT", rest / 3600, rest % 3600 / 60, rest % 60)
-}
-
 /// The password the sample server makes for a mailbox.
 pub(crate) const SAMPLE_PASSWORD: &str = "valve-ocean-31-quiet";
 
@@ -338,11 +332,9 @@ pub(crate) enum SyncSample {
     Missing,
 }
 
-/// What `azdrive deliver status --json`, `azdrive sync status --json` and `azdrive deliver journal`
-/// print on the sample server, as the read script has them: the status of the deliver side (two
-/// mailboxes), the status of the upload side and the last lines of the log, oldest first.
-/// `held` are the addresses whose deleting was stopped.
-fn sample_sync(now: u64, held: &[String]) -> String {
+/// The two services of the copy on the sample server: the status of the one that reads (two mailboxes), the status of the one that sends, and the last
+/// lines of the record, oldest first. `held` are the addresses whose deleting was stopped.
+fn sample_sync(now: u64, held: &[String]) -> Services {
     use azlin_deliver::{
         journal::{Counts, Event, Step},
         rules::{mailbox_id, Backlog},
@@ -385,81 +377,32 @@ fn sample_sync(now: u64, held: &[String]) -> String {
         Event::new(now.saturating_sub(190), &anna, Step::Verified).email("e2").hash("9f3a1c04"),
         Event::new(now.saturating_sub(120), &anna, Step::Verified).email("e1").hash("b07e55d2"),
     ];
-    let mut text = String::from("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n");
-    text.push_str(&serde_json::to_string(&status).unwrap_or_default());
-    text.push_str("\nAZ-STATUS-END\nAZ-UPLOAD-BEGIN\n");
     let upload = serde_json::json!({
         "version": 1, "updated": now, "started": now.saturating_sub(7_200), "pid": 4243, "state": "running", "waiting": null,
         "drive": "team-drive", "pending_files": 2, "pending_bytes": 180_000, "oldest_pending_age": 40, "uploaded": 310, "acked": 308,
         "failed_files": 0, "unreachable_since": null, "credentials_expire": now + 40_000, "last_error": null
     });
-    text.push_str(&upload.to_string());
-    text.push_str("\nAZ-UPLOAD-END\nAZ-JOURNAL-BEGIN\n");
-    for event in &events {
-        text.push_str(&serde_json::to_string(event).unwrap_or_default());
-        text.push('\n');
+    let runs = |status: String| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status) };
+    Services {
+        reads: runs(serde_json::to_string(&status).unwrap_or_default()),
+        sends: runs(upload.to_string()),
+        record: Seen::Known(events.iter().map(|event| serde_json::to_string(event).unwrap_or_default() + "\n").collect()),
+        now: Seen::Known(now),
+        version: Seen::Known("azdrive 0.2.0".into()),
     }
-    text.push_str(&format!("AZ-JOURNAL-END\nAZ-UNITS-BEGIN\nactive\nactive\nAZ-UNITS-END\nAZ-NOW={now}\n"));
-    text
 }
 
-/// A server that shows one host key and answers the few scripts a sample run needs: the versions,
-/// the look at the running server, the list of its domains, a mailbox with a password the server
-/// makes, and the plan that has it ask for its certificate. Any other script is not answered (a
-/// sample run installs nothing). The certificate of the sample server is a temporary one until the
-/// plan was run on it, and a real one after.
+/// A server that shows one host key and answers the few scripts that a sample run still sends. Its orders go through [`SampleDoor`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
-    certified: Arc<AtomicBool>,
-    /// What the server says about the copy of mail to the storage.
-    sync: SyncSample,
-    /// The addresses whose deleting was stopped.
-    held: Arc<Mutex<Vec<String>>>,
-    /// What the server says about outgoing port 25.
-    port25: crate::ws_mail_fakes::Port25Sample,
     /// What the server says about the look at a relay.
     relay: crate::ws_mail_fakes::RelaySample,
-    /// The program and the data the upgrade changes, and the marker it leaves.
-    upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
-    /// What signs in at the mailboxes that are there.
-    keys: crate::ws_password_fakes::SampleKeys,
 }
 
 impl SampleSsh {
-    /// A sample server that says `sync` about the copy of mail to the storage.
-    pub(crate) fn with_sync(sync: SyncSample) -> SampleSsh {
-        SampleSsh { sync, ..SampleSsh::default() }
-    }
-
-    /// A sample server that says `port25` about outgoing port 25.
-    pub(crate) fn with_port25(port25: crate::ws_mail_fakes::Port25Sample) -> SampleSsh {
-        SampleSsh { port25, ..SampleSsh::default() }
-    }
-
-    /// A sample server that says `port25` about outgoing port 25 and `relay` about the look at a relay.
-    pub(crate) fn with_relay(port25: crate::ws_mail_fakes::Port25Sample, relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
-        SampleSsh { relay, ..SampleSsh::with_port25(port25) }
-    }
-
-    /// A sample server that goes wrong the way `upgrade` says, when an upgrade is run on it.
-    pub(crate) fn with_upgrade(upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>) -> SampleSsh {
-        SampleSsh { upgrade, ..SampleSsh::default() }
-    }
-
-    /// What the look at the running server prints.
-    fn health(&self) -> String {
-        let version = self.upgrade.version();
-        if !self.upgrade.running() {
-            return format!("SERVICE=failed\nREADY=000\nVERSION=Stalwart Mail Server {version}\nDISK_PCT=41\n");
-        }
-        let mut text = format!("SERVICE=active\nREADY=200\nVERSION=Stalwart Mail Server {version}\n");
-        for port in [25, 80, 143, 443, 465, 587, 993, 4190, 8080] {
-            text.push_str(&format!("LISTEN=0.0.0.0:{port} users:((\"stalwart\",pid=1,fd=3))\n"));
-        }
-        text.push_str("DISK_PCT=41\n");
-        text.push_str(if self.certified.load(Ordering::Relaxed) { "CERT_SELF=0\nCERT_FRESH=1\n" } else { "CERT_SELF=1\nCERT_FRESH=1\n" });
-        text.push_str(&format!("DOMAIN={{\"name\":\"{CASE_CONNECT}\",\"id\":\"b\"}}\n"));
-        text
+    /// A sample server that says `relay` about the look at a relay.
+    pub(crate) fn with_relay(relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
+        SampleSsh { relay }
     }
 }
 
@@ -477,96 +420,30 @@ impl SshTransport for SampleSsh {
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
         let said = |stdout: String| Ok(azworkspace_core::ssh::Output { stdout, ..azworkspace_core::ssh::Output::default() });
-        if let Some(answer) = self.upgrade.answer(&target.host, script) {
-            return answer;
-        }
-        if script.contains("AZ-JMAP=") {
-            // the questions and changes of the accounts
-            return self.keys.answer(script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
-        }
-        if script.contains("AZ-TEST-SENT=") {
-            // the test mail of a new mailbox: the server took it and the mailbox holds it
-            let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
-            return said(format!("AZ-TEST-SENT=1\nAZ-TEST-ARRIVED={nonce}\nAZ-TEST-WAITED=2\n"));
-        }
-        if script.contains("AZ-DNSBL=") || script.contains("AZ-DELIVERY=") || script.contains("AZ-DMARC-QUERY") {
-            return crate::ws_mail_fakes::reputation_answer(script, &target.host).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
-        }
         if script.contains("AZPROBE") {
             return crate::ws_mail_fakes::relay_look_answer(self.relay, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
-        if crate::ws_mail_fakes::is_relay_plan(script) {
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("ask stalwart ") {
-            return said(self.upgrade.facts(&sample_facts(azul_appkit::update::unix_now())));
-        }
-        if script.contains("healthz/ready") {
-            return said(self.health());
-        }
-        if script.contains("query Domain") {
-            return said(format!("DOMAIN={{\"name\":\"{CASE_CONNECT}\",\"id\":\"b\"}}\n"));
-        }
-        if script.contains("\"@type\":\"Automatic\"") {
-            self.certified.store(true, Ordering::Relaxed);
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("make_secret") {
-            return said(format!("AZ-SECRET={SAMPLE_PASSWORD}\nAZ-STATE=changed\n"));
-        }
-        if script.contains("AZ-P25=") {
-            return crate::ws_mail_fakes::port25_answer(self.port25, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
-        }
         if script.contains("echo 'PRIVILEGE=root'") {
-            // the look at the host that the steps of the copy to the drive start with
+            // the look at a server that takes no orders yet
             return said(SAMPLE_PROBE.to_string());
-        }
-        if script.contains("want_program") || script.contains("AZLIN_DRIVE_LINK") {
-            // the programs and the link to the drive: the server did the step
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("AZ-SYNC=") {
-            let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();
-            return said(match self.sync {
-                SyncSample::Running => sample_sync(azul_appkit::update::unix_now(), &held),
-                SyncSample::Missing => "AZ-SYNC=missing\n".to_string(),
-            });
-        }
-        if script.contains("AZLIN_MAIL_BACK") {
-            return said("RESTORED=3\nPRESENT=0\nFAILED=0\n".to_string());
-        }
-        if script.contains("systemd-creds encrypt") {
-            // a key whose id holds `WIDE` stands for one that may do more than add copies
-            let (reach, key) = if script.contains("WIDE") { ("wide", "refused") } else { ("drop", "kept") };
-            return said(format!("DRIVE=team-drive\nKEY_REACH={reach}\nAZ-STATE=unchanged\nAZ-KEY={key}\n"));
-        }
-        if script.contains(azworkspace_core::server_key::KEY_FILE) && !script.contains("AZLIN_DRIVE_LINK") {
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("AZLIN_SYNC_RULES") {
-            return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-SIGNED-IN=1") {
             // the sign-in test of a new key
             return Ok(azworkspace_core::ssh::Output { stdout: "AZ-SIGNED-IN=1\n".to_string(), let_in: azworkspace_core::ssh::LetIn::OnlyKey, ..azworkspace_core::ssh::Output::default() });
         }
-        if script.contains("AZ-KEY=keep-missing") {
-            return said("AZ-KEY=removed\n".to_string());
-        }
-        if script.contains("AZ-KEY=added") {
-            return said("AZ-KEY=added\n".to_string());
-        }
-        if script.contains(" hold --mailbox ") || script.contains(" release --mailbox ") {
-            let address = script.split("--mailbox '").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or_default().to_string();
-            if let Ok(mut held) = self.held.lock() {
-                held.retain(|a| *a != address);
-                if script.contains(" hold --mailbox ") {
-                    held.push(address);
-                }
-            }
-            return said("HOLD=ok\n".to_string());
-        }
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
+    }
+
+    fn start(&self, target: &Target, command: Command, _input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
+        let printed = match command.door() {
+            SshDoor::LetKeyIn(_) => "added\n",
+            SshDoor::TakeKeyOut => "removed\n",
+            // the orders of a sample run go through `SampleDoor`
+            SshDoor::Machine | SshDoor::Place | SshDoor::Claim | SshDoor::Order | SshDoor::IsThere | SshDoor::Fixed(_) => {
+                return Reached::NotStarted(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host));
+            }
+        };
+        Reached::Ran { code: 0, printed: printed.as_bytes().to_vec() }
     }
 }
 
@@ -650,6 +527,420 @@ impl UrlSigner for SampleSigner {
         } else {
             Err(Words::new("azworkspace-dc-signer-unreachable"))
         }
+    }
+}
+
+/// The servers of a sample run, as the program for orders sees them: a website, mail and a database that everybody can reach, until somebody locks the
+/// server down.
+pub(crate) struct SampleDoor {
+    mail: SampleMail,
+    /// What is open on the servers that are locked down, by their hosts.
+    open: Mutex<BTreeMap<String, BTreeSet<Port>>>,
+    mailboxes: SampleMailboxes,
+    /// Every list of relays that a mail server got, and the keys in it.
+    relays: Mutex<Vec<Vec<(RelayEntry, Secret)>>>,
+    /// What the servers say about the copy of the mail to the drive.
+    sync: SyncSample,
+    /// The addresses whose deleting was stopped.
+    stopped: Mutex<BTreeSet<String>>,
+    /// Every order about the drive, its rules and its key.
+    drive_orders: Mutex<Vec<Order>>,
+    /// What the servers answer when they are told where the drive is.
+    no_drive: Mutex<Option<Words>>,
+    timer: Mutex<SampleTimer>,
+    /// What the servers say about outgoing port 25.
+    port25: Port25Sample,
+    /// Every order for the graphs, the reputation and port 25.
+    watched: Mutex<Vec<watch::Order>>,
+    /// The changes of the SSH keys, for example `let in` and the public line, and the key file or the name in the key store that signed in for it.
+    ssh_keys: Mutex<Vec<(&'static str, String, String)>>,
+    /// What every server answers instead.
+    refuses: Option<Words>,
+}
+
+impl Default for SampleDoor {
+    fn default() -> SampleDoor {
+        SampleDoor {
+            mail: mail_with(sample_certificate()),
+            open: Mutex::default(),
+            mailboxes: SampleMailboxes::default(),
+            relays: Mutex::default(),
+            ssh_keys: Mutex::default(),
+            sync: SyncSample::default(),
+            stopped: Mutex::default(),
+            drive_orders: Mutex::default(),
+            no_drive: Mutex::default(),
+            timer: Mutex::default(),
+            port25: Port25Sample::default(),
+            watched: Mutex::default(),
+            refuses: None,
+        }
+    }
+}
+
+/// What a server says that takes orders only of this computer.
+fn sample_met() -> Met {
+    use azworkspace_core::server_orders::{
+        signers::{Entry, Keys, LastOrder, PublicKey, Role, Signers},
+        Disk,
+    };
+    let Ok((public, _)) = azul_crypto::sig::sig_keygen(azul_crypto::sig::default_suite(false), &mut azul_crypto::rng::OsRng) else { return Met::Not };
+    let entry = Entry { name: "Anna, laptop".into(), role: Role::Owner, key: PublicKey::of(&public) };
+    let own = entry.key.print();
+    Keys::try_from(vec![entry]).map_or(Met::Not, |keys| Met::Said(Says { signers: Signers::new(keys, own, LastOrder::None), program: Has::Newest, disk: Disk::AsBefore }))
+}
+
+/// A certificate that is valid for 61 days, also half a day from now.
+fn sample_certificate() -> Certificate {
+    let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
+    Certificate::Authority { ends: iso_from_unix(now.saturating_add(61 * 86_400 + 43_200)).as_str().into() }
+}
+
+/// A mail server of the version before, with this certificate.
+pub(crate) fn mail_with(certificate: Certificate) -> SampleMail {
+    let mail = SampleMail::running(OLD, CASE_CONNECT);
+    mail.change(|stand| stand.certificate = Seen::Known(certificate));
+    mail
+}
+
+/// The timer that writes the numbers of a sample server down.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SampleTimer {
+    #[default]
+    Off,
+    /// `page` is what it wrote so far, as `azdrive monitor dump` prints it.
+    On { page: String },
+}
+
+impl SampleDoor {
+    /// Servers with this mail server.
+    pub(crate) fn with_mail(mail: SampleMail) -> SampleDoor {
+        SampleDoor { mail, ..SampleDoor::default() }
+    }
+
+    /// Their mail server.
+    pub(crate) fn mail_server(&self) -> &SampleMail {
+        &self.mail
+    }
+
+    /// Servers whose timer wrote this down.
+    #[cfg(test)]
+    pub(crate) fn with_timer(page: String) -> SampleDoor {
+        SampleDoor { timer: Mutex::new(SampleTimer::On { page }), ..SampleDoor::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn timer(&self) -> SampleTimer {
+        self.timer.lock().expect("the timer").clone()
+    }
+
+    /// Servers that say `port25` about outgoing port 25.
+    pub(crate) fn with_port25(port25: Port25Sample) -> SampleDoor {
+        SampleDoor { port25, ..SampleDoor::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> Vec<watch::Order> {
+        self.watched.lock().expect("the orders").clone()
+    }
+
+    /// Servers that say `sync` about the copy of the mail to the drive.
+    pub(crate) fn with_sync(sync: SyncSample) -> SampleDoor {
+        SampleDoor { sync, ..SampleDoor::default() }
+    }
+
+    /// What the servers were told about the drive, its rules and its key.
+    #[cfg(test)]
+    pub(crate) fn drive_orders(&self) -> Vec<Order> {
+        self.drive_orders.lock().expect("the orders").clone()
+    }
+
+    /// The servers do not take the drive any more, or take it again.
+    #[cfg(test)]
+    pub(crate) fn refuse_drive(&self, words: Option<Words>) {
+        *self.no_drive.lock().expect("the refusal") = words;
+    }
+
+    fn note(&self, order: Order) {
+        self.drive_orders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(order);
+    }
+
+    fn note_ssh(&self, at: &Place, what: &'static str, line: &str) -> Came<()> {
+        self.ssh_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((what, line.to_string(), at.target.key_path.display().to_string()));
+        self.said(at, ())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ssh_keys(&self) -> Vec<(&'static str, String, String)> {
+        self.ssh_keys.lock().expect("the orders").clone()
+    }
+
+    /// An order that leaves the lock as it was.
+    fn said<T>(&self, at: &Place, answer: T) -> Came<T> {
+        let lock = match at.orders {
+            TakesOrders::Yes { lock, .. } => lock,
+            TakesOrders::NotYet => Lock::Open,
+        };
+        self.came(at, lock, answer)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refusing(words: Words) -> SampleDoor {
+        SampleDoor { refuses: Some(words), ..SampleDoor::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relays_given(&self) -> Vec<Vec<(RelayEntry, Secret)>> {
+        self.relays.lock().expect("the lists of relays").clone()
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<Port>>> {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn came<T>(&self, at: &Place, lock: Lock, answer: T) -> Came<T> {
+        let last = match at.orders {
+            TakesOrders::NotYet => Number::new(1),
+            TakesOrders::Yes { known, .. } => known.last.next().unwrap_or(known.last),
+        };
+        let opens = match at.orders {
+            TakesOrders::NotYet => Opens::Shell,
+            TakesOrders::Yes { opens, .. } => opens,
+        };
+        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last, changed: Number::NONE }, lock, opens };
+        match &self.refuses {
+            Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
+            None => Came { orders, met: Met::Not, result: Ok(answer) },
+        }
+    }
+}
+
+impl Door for SampleDoor {
+    fn look(&self, at: &Place) -> Came<Stands> {
+        let Came { orders, met, result } = self.around(at);
+        Came { orders, met, result: result.map(|around| Stands { around, program: ProgramThere::Newest }) }
+    }
+
+    fn mail(&self, at: &Place, order: program::Order, _file: &[u8]) -> Came<program::Done> {
+        self.said(at, self.mail.give(&order)).flat()
+    }
+
+    fn around(&self, at: &Place) -> Came<Around> {
+        let tcp = |number: u16, program: &str| Listener { port: Port { protocol: Protocol::Tcp, number }, program: Seen::Known(program.to_string()) };
+        let open = self.held().get(&at.target.host).cloned();
+        let (firewall, sign_in, updates, lock) = match open {
+            Some(open) => (Firewall::On { open }, SignIn::KeyOnly, Updates::On, Lock::Down { at: 1_800_000_000 }),
+            None => (Firewall::None, SignIn::Password, Updates::Off, Lock::Open),
+        };
+        let around = Around {
+            listens: Seen::Known(match self.mail.program() {
+                Program::None => vec![tcp(at.target.port, "sshd"), tcp(5432, "postgres")],
+                Program::Is(_) | Program::Other | Program::NotKnown => {
+                    vec![tcp(at.target.port, "sshd"), tcp(25, "stalwart"), tcp(443, "azproxy"), tcp(465, "stalwart"), tcp(993, "stalwart"), tcp(5432, "postgres")]
+                }
+            }),
+            sign_in: Seen::Known(sign_in),
+            firewall,
+            others: Seen::Known(BTreeSet::new()),
+            updates: Seen::Known(updates),
+            restart: Seen::Known(Restart::Needed),
+        };
+        self.came(at, lock, around)
+    }
+
+    fn lock(&self, at: &Place, mut open: BTreeSet<Port>) -> Came<Down> {
+        open.insert(Port { protocol: Protocol::Tcp, number: at.target.port });
+        if self.refuses.is_none() {
+            self.held().insert(at.target.host.clone(), open.clone());
+        }
+        self.came(at, Lock::Down { at: 1_800_000_000 }, Down { open, updates: Ok(()) })
+    }
+
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened> {
+        let (lock, answer) = match self.held().get_mut(&at.target.host) {
+            Some(open) => {
+                open.extend(ports);
+                (Lock::Down { at: 1_800_000_000 }, Opened::Tried(Tried { open: ports.clone(), silent: BTreeSet::new(), others: Seen::Known(BTreeSet::new()), rest: Ok(()) }))
+            }
+            None => (Lock::Open, Opened::NotLockedDown),
+        };
+        self.came(at, lock, answer)
+    }
+
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got> {
+        let lock = match self.held().get(&at.target.host) {
+            Some(_) => Lock::Down { at: 1_800_000_000 },
+            None => Lock::Open,
+        };
+        match &self.refuses {
+            Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
+            None => self.came(at, lock, self.mailboxes.give(address, asked)).flat(),
+        }
+    }
+
+    fn try_mailbox(&self, at: &Place, address: &str, _password: &Secret) -> Came<TestMail> {
+        self.said(at, TestMail { address: address.to_string(), tried: azworkspace_core::test_mail::Tried::Arrived { seconds: 2 } })
+    }
+
+    fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays> {
+        let lock = match at.orders {
+            TakesOrders::Yes { lock, .. } => lock,
+            TakesOrders::NotYet => Lock::Open,
+        };
+        if self.refuses.is_none() {
+            let list = relays.iter().map(|relay| (relay.entry.clone(), relay.secret.clone())).collect();
+            self.relays.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(list);
+        }
+        self.came(at, lock, OldRelays::Gone)
+    }
+
+    fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {
+        let lock = match at.orders {
+            TakesOrders::Yes { lock, .. } => lock,
+            TakesOrders::NotYet => Lock::Open,
+        };
+        let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
+        self.came(at, lock, after).flat()
+    }
+
+    fn let_key_in(&self, at: &Place, line: &str, _own: &str) -> Came<()> {
+        self.note_ssh(at, "let in", line)
+    }
+
+    fn opened_by(&self, at: &Place, line: &str) -> Came<()> {
+        self.note_ssh(at, "opened by", line)
+    }
+
+    fn take_key_out(&self, at: &Place, old: &str, _own: &str) -> Came<()> {
+        self.note_ssh(at, "take out", old)
+    }
+
+    fn key_opens(&self, at: &Place, opens: Opens) -> Came<()> {
+        let what = match opens {
+            Opens::Shell => "opens a shell",
+            Opens::OnlyOrders => "opens only orders",
+        };
+        let came = self.note_ssh(at, what, &at.own);
+        match &came.result {
+            Ok(()) => Came { orders: with_opens(came.orders, opens), ..came },
+            Err(_) => came,
+        }
+    }
+
+    fn new_key(&self) -> Outcome<()> {
+        self.refuses.clone().map_or(Ok(()), Err)
+    }
+
+    fn meet(&self, at: &Place) -> Came<()> {
+        let came = self.said(at, ());
+        let met = match &came.result {
+            Ok(()) => sample_met(),
+            Err(_) => Met::Not,
+        };
+        Came { met, ..came }
+    }
+
+    fn look_drive(&self, at: &Place) -> Came<Looked> {
+        self.note(Order::Look);
+        let stopped: Vec<String> = self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
+        self.said(
+            at,
+            match self.sync {
+                SyncSample::Running => Looked::There(Box::new(sample_sync(azul_appkit::update::unix_now(), &stopped))),
+                SyncSample::Missing => Looked::NoProgram,
+            },
+        )
+    }
+
+    fn bring_drive(&self, at: &Place, binary: &ServerBinary, _http: &dyn Transport) -> Came<Brought> {
+        // nothing is fetched in a sample run, so the text of the hash stands for the program
+        let bring = binary.number().map(|version| Order::Bring { version, sha384: Digest::of(binary.sha256.as_bytes()), bytes: binary.size });
+        let brought = bring.map(|order| {
+            self.note(order);
+            Brought::New
+        });
+        self.said(at, brought).flat()
+    }
+
+    fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {
+        self.note(Order::SetDrive { drive: drive.clone() });
+        let refused = self.no_drive.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        self.said(at, refused.map_or(Ok(Copying::WaitsForKey), Err)).flat()
+    }
+
+    fn set_rules(&self, at: &Place, rules: &Rules) -> Came<()> {
+        self.note(Order::SetRules { rules: rules.clone() });
+        self.said(at, ())
+    }
+
+    /// A key whose id holds `WIDE` stands for one that can do more than add copies.
+    fn give_key(&self, at: &Place, key: &Key) -> Came<()> {
+        self.note(Order::GiveKey { key: key.clone() });
+        let kept = if key.id.expose().contains("WIDE") { Err(Words::new("azworkspace-drive-key-wide")) } else { Ok(()) };
+        self.said(at, kept).flat()
+    }
+
+    fn take_key(&self, at: &Place) -> Came<()> {
+        self.note(Order::TakeKey);
+        self.said(at, ())
+    }
+
+    fn deleting(&self, at: &Place, address: &str, deleting: Deleting) -> Came<()> {
+        let mut stopped = self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // drop: whether the address was in the list before changes no answer
+        let _ = match deleting {
+            Deleting::Stops => stopped.insert(address.to_string()),
+            Deleting::GoesOn => stopped.remove(address),
+        };
+        self.said(at, ())
+    }
+
+    fn bring_back(&self, at: &Place, _address: &str, copies: &mut dyn Copies, told: &mut dyn FnMut(Back, u64) -> GoOn) -> Came<Back> {
+        let mut back = Back::default();
+        let result = loop {
+            match copies.next_batch() {
+                Ok(Some(batch)) => back.restored += batch.messages,
+                Ok(None) => break Ok(back),
+                Err(words) => break Err(words),
+            }
+            match told(back, copies.total()) {
+                GoOn::Yes => {}
+                GoOn::Stop => break Ok(back),
+            }
+        };
+        self.said(at, result).flat()
+    }
+
+    fn watch(&self, at: &Place, order: watch::Order) -> Came<watch::Done> {
+        self.watched.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(order.clone());
+        let away = || Words::new("azworkspace-ssh-unreachable").arg("host", at.target.host.as_str());
+        let mut timer = self.timer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was = timer.clone();
+        let done = match (order, was) {
+            (watch::Order::Look { server: _ }, _) => {
+                let up = watch::Measured { name: "server.uptime.seconds".to_string(), labels: BTreeMap::new(), kind: azworkspace_core::metrics::Kind::Gauge, value: 86_400.0 };
+                watch::Done::Looked(vec![up])
+            }
+            (watch::Order::LookMail { host: _ }, _) => watch::Done::Mail(watch::Mail { waiting: Seen::Known(0), certificate_ends: Seen::NotKnown, now: Seen::NotKnown }),
+            (watch::Order::LookReputation { names, domain: _ }, _) => match reputation(&at.target.host, &names) {
+                Some(found) => watch::Done::Reputation(found),
+                None => return self.said(at, Err(away())).flat(),
+            },
+            (watch::Order::Knock { hosts }, _) => match knocked(self.port25, hosts.len()) {
+                Some(knocked) => watch::Done::Knocked(knocked),
+                None => return self.said(at, Err(away())).flat(),
+            },
+            (watch::Order::History { since: _ }, SampleTimer::Off) => watch::Done::History(watch::History::NoTimer),
+            (watch::Order::History { since: _ }, SampleTimer::On { page }) => watch::Done::History(watch::History::Page(page)),
+            (watch::Order::Timer, SampleTimer::Off) => watch::Done::Timer(watch::Timer::NoTimer),
+            (watch::Order::Timer, SampleTimer::On { .. }) => watch::Done::Timer(watch::Timer::Alive { newest: azul_appkit::update::unix_now() }),
+            (watch::Order::SetTimer, SampleTimer::Off) => {
+                *timer = SampleTimer::On { page: String::new() };
+                watch::Done::TimerSet
+            }
+            (watch::Order::SetTimer, SampleTimer::On { .. }) => watch::Done::TimerSet,
+        };
+        self.said(at, done)
     }
 }
 

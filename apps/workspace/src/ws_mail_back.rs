@@ -3,7 +3,7 @@
 //! This computer opens the drive with the sign-in and the key that AzDrive keeps in the keyring here; without
 //! them the person is told to open the drive in AzDrive first. The sign-in is read and used as it is: this app
 //! never renews it, so it cannot take a token away from the app that owns it. What the server gets is mail for
-//! the mailbox that is brought back, over SSH ([`mail_back`]); neither the key nor the sign-in goes there.
+//! the mailbox that is brought back, with orders ([`crate::ws_orders`]); neither the key nor the sign-in goes there.
 
 use std::sync::Arc;
 
@@ -22,9 +22,7 @@ use azul_storage::{
 use azul_storage_azul::azul_transport::AzulTransport;
 use azworkspace_core::{
     drive_setup::endpoint_of,
-    limits::Limits,
-    mail_back::{self, Back, Batch, Copies},
-    ssh::Target,
+    server_orders::drive::{Back, Batch, Copies, GoOn},
     words::{Outcome, Words},
 };
 
@@ -32,14 +30,15 @@ use crate::{
     ws::{Busy, Services, Ws},
     ws_actions::{work, Act, Effect},
     ws_commands::BUSY,
-    ws_drive::{act, close_sheet, refused, DriveAct, Job},
+    ws_drive::{act, close_sheet, refused, Answer, DriveAct, Job},
     ws_group_sheets::said,
-    ws_jobs::{Next, WsJob},
+    ws_jobs::{Next, WsJob, WsResult},
     ws_look::{button, controls, plain, primary},
+    ws_orders::Way,
     ws_team_mail::TellJob,
 };
 
-/// The bytes of one batch: one script of a third more on the way.
+/// The bytes of one batch.
 const BATCH_BYTES: u64 = mail_restore::BATCH_BYTES;
 
 /// Which copies are asked for, and where the drive is.
@@ -246,7 +245,7 @@ impl MailCopies for SampleCopies {
 /// A mailbox that is brought back.
 #[derive(Clone)]
 pub(crate) struct BackJob {
-    pub(crate) target: Target,
+    pub(crate) way: Way,
     pub(crate) ask: CopyAsk,
     pub(crate) services: Services,
 }
@@ -260,16 +259,18 @@ pub(crate) enum BackAnswer {
 }
 
 /// Runs `job`. Blocking.
-pub(crate) fn run(job: BackJob, limits: &Limits, emit: &mut dyn FnMut(BackAnswer)) -> BackAnswer {
+pub(crate) fn run(job: BackJob, emit: &mut dyn FnMut(WsResult)) -> BackAnswer {
     let result = job.services.copies.open(&job.ask).and_then(|mut copies| {
         if copies.total() == 0 {
             return Err(Words::new("azworkspace-back-nothing"));
         }
-        mail_back::bring_back(job.services.ssh.as_ref(), &job.target, &job.ask.address, copies.as_mut(), limits, &mut |back, total| {
-            emit(BackAnswer::Going(back.done(), total));
-            true
-        })
+        let mut told = |back: Back, total: u64| {
+            emit(WsResult::Drive(Box::new(Answer::Back(BackAnswer::Going(back.done(), total)))));
+            GoOn::Yes
+        };
+        job.way.give(|door, at| door.bring_back(at, &job.ask.address, copies.as_mut(), &mut told))
     });
+    job.way.tell(emit);
     BackAnswer::Done { address: job.ask.address, result }
 }
 
@@ -316,9 +317,9 @@ pub(crate) fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     let made = (|| {
         let address = ws.drive_ui.back.clone().ok_or_else(|| Words::new("azworkspace-sync-nothing"))?;
-        let (server, target) = crate::ws_sync::server_target(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
+        let (server, way) = crate::ws_sync::server_way(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
         let ask = ask_of(ws, address)?;
-        Ok(BackJob { target, ask, services: ws.services_for(&server) })
+        Ok(BackJob { way, ask, services: ws.services_for(&server) })
     })();
     match made {
         Ok(job) => {

@@ -13,21 +13,24 @@ mod stopped;
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use azlin_known::Read;
-use azlin_orders::server::{Account as Numbers, CameBy, Carried, Desk, Place, Right};
+use azlin_orders::{
+    send::{Command, Login as SignsInAs},
+    server::{Account as Numbers, CameBy, Carried, Content, Desk, NotChanged, Place, Right},
+};
 use serde::Serialize;
 
 use self::{
-    keys::{KeyFile, Text, Without},
+    keys::{KeyFile, Opening, Text, With, Without},
     runs::All,
     stopped::List,
 };
 use super::{
     sshd,
     system::{Answered, System},
-    Root,
+    undo_no, Root, LIMIT,
 };
 use crate::{
-    accounts::{Account, Accounts, Done, KeyPrint, Login, No, Order, OtherWay, Runs, Still, StillWhy, TookKeys, Whose},
+    accounts::{Account, Accounts, Done, KeyLine, KeyPrint, Login, No, Opens, Order, OtherWay, Runs, Still, StillWhy, TookKeys, Whose},
     Seen, SshdNo,
 };
 
@@ -227,6 +230,99 @@ fn write(server: Server<'_>, change: &Change<'_>, keys: &BTreeSet<KeyPrint>, kee
     }
 }
 
+/// Puts the new line into one file. It is read again right before, as in [`write`].
+fn put(server: Server<'_>, change: &Change<'_>, line: &KeyLine, new: &KeyPrint, like: &KeyPrint) -> Result<(), StillWhy> {
+    let old: Text = match keys::read(server.place, change.person, &change.file.path) {
+        Read::Known(old) => old,
+        Read::NotThere | Read::NotKnown(_) => return Err(StillWhy::NotRead),
+    };
+    match keys::with(&old, line, new, like) {
+        With::Same => Ok(()),
+        With::Now(now) => keys::write(server.place, change.person, &change.file.path, &old, &now).map_err(|_| StillWhy::NotWritten),
+        // its owner took the key of the app out in the meantime
+        With::NotLike => Err(StillWhy::NotWritten),
+    }
+}
+
+fn let_in(server: Server<'_>, came_by: Read<CameBy>, line: &KeyLine, like: &KeyPrint) -> Result<Vec<Still>, No> {
+    let new = keys::print_of(line).ok_or(No::NoKey)?;
+    let people = people(server.system)?;
+    let own = own(came_by)?;
+    let settings = keys::settings(server, &people)?;
+    // a file that cannot be read may have the key of the app. The new one does not open that account then
+    let has_like = |file: &&KeyFile| matches!(keys::read(server.place, &people[file.of], &file.path), Read::Known(text) if keys::has(&text, like));
+    let changes = settings.files.iter().filter(has_like).map(|file| Change { file, person: &people[file.of] });
+    let (ours, others): (Vec<_>, Vec<_>) = changes.partition(|change| change.person.account.user == own.user);
+    if ours.is_empty() {
+        return Err(No::NotKept);
+    }
+    let put_all = |changes: Vec<Change<'_>>| -> Vec<Still> {
+        let failed = |change: &Change<'_>| put(server, change, line, &new, like).err().map(|why| still(change.person, change.file, why));
+        changes.iter().filter_map(failed).collect()
+    };
+    let count = ours.len();
+    let mut not = put_all(ours);
+    if not.len() == count {
+        return Err(No::NotWritten);
+    }
+    not.extend(put_all(others));
+    Ok(not)
+}
+
+/// The options of a key that starts this program and nothing else. `restrict` switches off all that a connection can do beside a command, for example a
+/// tunnel to another port. sshd starts the command whatever the other side asks for.
+fn only_orders() -> String {
+    format!("restrict,command=\"{}\"", Command::order::<crate::Order>(SignsInAs::Root).text())
+}
+
+/// Everything that can refuse comes before the first change.
+fn key_opens(server: Server<'_>, desk: &Desk<'_, Root>, key: &KeyPrint, opens: Opens) -> Result<Done, No> {
+    let people = people(server.system)?;
+    if own(desk.came_by())?.user != 0 {
+        return Err(No::NotAsRoot);
+    }
+    let settings = keys::settings(server, &people)?;
+    let mut changes: Vec<(&Path, Content)> = Vec::new();
+    let mut is_there = false;
+    for file in settings.files.iter().filter(|file| people[file.of].account.user == 0) {
+        let text = match keys::read(server.place, &people[file.of], &file.path) {
+            Read::Known(text) => text,
+            Read::NotThere => continue,
+            // the key can be in it, and would open there what it opened before
+            Read::NotKnown(_) => return Err(No::NotKept),
+        };
+        match keys::opening(&text, key, opens, &only_orders()) {
+            Opening::NotThere => continue,
+            Opening::Same => {}
+            Opening::OtherOptions => return Err(No::OtherOptions),
+            Opening::Now(now) => changes.push((&file.path, text.for_root(now).ok_or(No::NotAsRoot)?)),
+        }
+        is_there = true;
+    }
+    if !is_there {
+        return Err(No::NotKept);
+    }
+    match opens {
+        Opens::Shell => {
+            for (path, content) in &changes {
+                server.place.put(path, content).map_err(|_| No::NotWritten)?;
+            }
+        }
+        Opens::OnlyOrders if changes.is_empty() => {}
+        Opens::OnlyOrders => {
+            let paths: Vec<&Path> = changes.iter().map(|(path, _)| *path).collect();
+            let no_undo = |no| No::Undo(undo_no(no));
+            let mut change = desk.with_undo(&paths, Vec::new(), LIMIT).map_err(no_undo)?;
+            // from here on every error leaves `change` open, and the order loop puts the old files back before it answers
+            for (path, content) in &changes {
+                change.put(path, content).map_err(|_: NotChanged| No::NotWritten)?;
+            }
+            change.made().map_err(no_undo)?;
+        }
+    }
+    Ok(Done::KeyOpens(opens))
+}
+
 fn take_keys(server: Server<'_>, came_by: Read<CameBy>, keys: &BTreeSet<KeyPrint>, keep: &KeyPrint) -> Result<TookKeys, No> {
     if keys.contains(keep) {
         return Err(No::WouldTakeOwn);
@@ -283,6 +379,8 @@ fn bring_back(server: Server<'_>, home: &Path, login: &Login) -> Result<BTreeSet
 pub(super) fn rights(order: &Order) -> &'static [Right] {
     match order {
         Order::Look => &[Right::Files, Right::ChangeUser, Right::LookIntoOthers],
+        Order::OwnConnection => &[Right::Files, Right::LookIntoOthers],
+        Order::LetIn { .. } | Order::KeyOpens { .. } => &[Right::Files, Right::ChangeUser],
         Order::TakeKeys { .. } => &[Right::Files, Right::ChangeUser, Right::LookIntoOthers, Right::Signals],
         Order::End { .. } => &[Right::Files, Right::LookIntoOthers, Right::Signals],
         Order::BringBack { .. } => &[Right::Files],
@@ -293,6 +391,9 @@ pub(super) fn carry_out(order: Order, root: &Root, desk: &Desk<'_, Root>) -> Car
     let server = Server { system: &*root.system, place: desk.place(), proc: &root.proc };
     let done = match order {
         Order::Look => look(server, desk.came_by()).map(Done::Accounts),
+        Order::OwnConnection => own(desk.came_by()).map(|own| Done::OwnConnection(connections::own(server, own))),
+        Order::LetIn { key, like } => let_in(server, desk.came_by(), &key, &like).map(|not| Done::LetIn { not }),
+        Order::KeyOpens { key, opens } => key_opens(server, desk, &key, opens),
         Order::TakeKeys { keys, keep } => take_keys(server, desk.came_by(), &keys, &keep).map(Done::TookKeys),
         Order::End { account } => end(server, desk.came_by(), &desk.folder(), &account),
         Order::BringBack { account } => bring_back(server, &desk.folder(), &account).map(|stays_away| Done::Back { stays_away }),

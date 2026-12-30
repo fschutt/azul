@@ -32,6 +32,18 @@ fn a_key_goes_with_its_public_half_and_one_that_is_gone_is_fine() {
     delete(&path, &key).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn of_a_link_the_key_goes_that_it_leads_to() {
+    let dir = TempDir::new("key-files-link");
+    let (path, link, key) = (dir.path().join("dotfiles-key"), dir.path().join("id_ed25519"), generate("k").unwrap());
+    put(&path, &key);
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    std::os::unix::fs::symlink(public_of(&path), public_of(&link)).unwrap();
+    delete(&link, &key).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn another_key_in_the_file_is_not_deleted() {
     let dir = TempDir::new("key-files-another");

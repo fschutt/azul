@@ -35,7 +35,7 @@ use azul_crypto::rng::OsRng;
 use bytes::Bytes;
 
 use crate::{
-    client::{Client, Unanswered},
+    client::{Answer, Client, Unanswered},
     disk::{Name, Trouble},
     fault::{Lost, NotDone},
     head::{
@@ -453,11 +453,13 @@ impl Client {
         let make = |_| Ok(HeadGet { space, newest });
         let answer = self.ask(make, Bytes::new(), 0, whom).await;
         let answer = answer.map_err(Unanswered::into_not_done)?;
-        if answer.said.seen == Seen::Leader {
-            self.nodes.leads(Some(answer.from));
+        let Answer { from, said, body } = answer;
+        let (head, seen) = (said.to_ask_next().head, said.to_ask_next().seen);
+        if seen == Seen::Leader {
+            self.nodes.leads(Some(from));
         }
-        let shown = shown(answer.said.head, answer.body).map_err(NotDone::NoAnswer)?;
-        Ok((shown, answer.said.seen, answer.from))
+        let shown = shown(head, body).map_err(NotDone::NoAnswer)?;
+        Ok((shown, seen, from))
     }
 
     /// Sends a new head once. The caller has the turn of the space.
@@ -497,10 +499,11 @@ impl Client {
         let asked = Box::pin(self.ask_with(attempts, make, body, 0, Whom::Leader)).await;
         match asked {
             Ok(answer) => {
+                let said = answer.said.to_ask_next();
                 let said = Landed {
-                    number: answer.said.number,
-                    hash: answer.said.hash,
-                    restores: answer.said.restores,
+                    number: said.number,
+                    hash: said.hash,
+                    restores: said.restores,
                 };
                 Box::pin(self.has_landed(attempts, &now, beside, said, &value, mine)).await
             }

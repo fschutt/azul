@@ -9,13 +9,19 @@ use std::{
         Arc, Mutex, PoisonError,
     },
     thread,
+    time::Duration,
 };
 
 use super::{
-    pool::{Cell, NoStart, Start},
+    pool::{Cell, Ended, NoStart, Start},
     set::{Function, FunctionSet, Runtime},
 };
-use crate::{child, logs::Logs, sys};
+use crate::{
+    child,
+    logs::Logs,
+    room::{self, Spent},
+    sys,
+};
 
 type Job = (Command, Sender<std::io::Result<Child>>);
 
@@ -87,8 +93,8 @@ impl Cell for Program {
         Ok(())
     }
 
-    fn ended(&mut self) -> Option<String> {
-        self.child.try_wait().ok().flatten().map(|status| child::describe(Some(status)))
+    fn ended(&mut self) -> Option<Ended> {
+        self.child.try_wait().ok().flatten().map(|status| Ended::ByItself(child::describe(Some(status))))
     }
 
     fn kill(&mut self) {
@@ -101,6 +107,14 @@ impl Cell for Program {
 
     fn grown_kib(&self) -> Option<u64> {
         child::rss_kib(self.child.id()).map(|now| now.saturating_sub(self.settled_kib))
+    }
+
+    fn spent(&self) -> Spent {
+        match room::spent(self.child.id()) {
+            // Without walls only programs of the person run who owns this computer. macOS does not say their time in a file, and nobody counts it there.
+            Spent::Gone | Spent::NotKnown if cfg!(not(target_os = "linux")) => Spent::Known(Duration::ZERO),
+            spent => spent,
+        }
     }
 
     fn settled(&mut self) {

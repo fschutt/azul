@@ -22,8 +22,9 @@ fn job(store: &Store, status: Status, log: &str) -> Job {
     job
 }
 
-fn asked(store: &Store, words: &[&str]) -> (String, u8) {
-    let (value, exit) = answer(store, words).unwrap();
+/// The question goes as text, as it does over ssh.
+fn asked(store: &Store, asks: Question) -> (String, u8) {
+    let (value, exit) = answer(store, question(asks.text().as_bytes()).unwrap()).unwrap();
     (value.to_string(), exit)
 }
 
@@ -39,7 +40,7 @@ fn the_runs_come_to_the_other_machine_as_this_one_sees_them() {
     summary["missing"] = json!(["the logs did not arrive"]);
     fs::write(dir.join("run.json"), summary.to_string()).unwrap();
     let here = runs_view::runs(&store, 10);
-    let (text, exit) = asked(&store, &["look", "10"]);
+    let (text, exit) = asked(&store, Question::Look { most: 10 });
     assert_eq!((parse_runs(&text).unwrap(), exit), (here.clone(), 0));
     assert_eq!(here[0].notes, ["the logs did not arrive"], "the notes come along");
     assert_eq!((here[0].commit.as_str(), here[0].subject.as_str(), here[0].standing), ("a".repeat(40).as_str(), "fix: one thing", Standing::Failed));
@@ -50,32 +51,38 @@ fn a_red_job_names_its_failed_tests_and_how_many_more_there_are() {
     let store = store("steps");
     let log: String = (0..25).map(|n| format!("test area::case_{n} ... FAILED\n")).collect();
     let red = job(&store, Status::Failed, &log);
-    let (text, exit) = asked(&store, &["steps", &red.code.to_string()]);
+    let (text, exit) = asked(&store, Question::Steps { code: red.code });
     let found = parse_steps(&text).unwrap();
     assert_eq!((found.failed.len(), found.failed[0].as_str(), exit), (MOST_FAILED, "area::case_0", 0));
     assert_eq!(found.failed.len() + found.failed_more, 25);
     let green = job(&store, Status::Passed, "test area::case ... ok\n");
-    let page = |job: &Job| parse_steps(&asked(&store, &["steps", &job.code.to_string()]).0).unwrap();
+    let page = |job: &Job| parse_steps(&asked(&store, Question::Steps { code: job.code }).0).unwrap();
     assert_eq!(page(&green), JobSteps::default());
     let locks = Locks { kind: Kind::Native, walls: vec![(Wall::Box, Up::Stands), (Wall::Account, Up::Stands), (Wall::VirtualMachine, Up::NotOffered)] };
     locks.keep(&green.dir).unwrap();
     assert_eq!(page(&green), JobSteps { locks: Some(locks), ..JobSteps::default() });
     fs::write(green.dir.join("locks.json"), "{\"kind\":\"native\",\"walls\":[[\"moat\",\"stands\"]]}").unwrap();
     assert_eq!(page(&green), JobSteps::default(), "a lock that this azci does not know");
-    assert_eq!(parse_log(&asked(&store, &["log", &green.code.to_string(), "1000"]).0).unwrap(), "test area::case ... ok\n");
+    assert_eq!(parse_log(&asked(&store, Question::Log { code: green.code, most: 1000 }).0).unwrap(), "test area::case ... ok\n");
 }
 
 #[test]
-fn what_is_not_here_has_an_exit_of_its_own_and_other_words_are_no_question() {
+fn what_is_not_here_has_an_exit_of_its_own_and_other_texts_are_no_question() {
     let store = store("gone");
-    for words in [&["steps", "abc-defg-hij"][..], &["log", "abc-defg-hij", "10"], &["stop", "abc-defg-hij"], &["steps", "../../etc"]] {
-        let (text, exit) = asked(&store, words);
-        assert_eq!(exit, NOT_THERE, "{words:?}");
+    let code = Code::draw(&|_| false).unwrap();
+    for asks in [Question::Steps { code }, Question::Log { code, most: 10 }, Question::Stop { code }] {
+        let (text, exit) = asked(&store, asks);
+        assert_eq!(exit, NOT_THERE, "{asks:?}");
         assert!(parse_steps(&text).unwrap_err().contains("no run or job"), "{text}");
     }
-    for words in [&[][..], &["look"], &["look", "many"], &["start", "x"]] {
-        assert!(answer(&store, words).is_err(), "{words:?}");
+    for text in ["", "look 10", "{\"look\":{}}", "{\"look\":{\"most\":\"many\"}}", "{\"look\":{\"most\":1,\"more\":2}}", "{\"start\":{\"code\":\"x\"}}"] {
+        assert!(question(text.as_bytes()).is_err(), "{text}");
     }
+    for code in ["../../etc", "$(reboot)", "-rf", "a\nb", ""] {
+        assert!(question(json!({"stop": {"code": code}}).to_string().as_bytes()).is_err(), "{code:?}");
+    }
+    let long = format!("{}{}", " ".repeat(5000), Question::Look { most: 1 }.text());
+    assert!(question(long.as_bytes()).is_err(), "no more than its part is read");
 }
 
 #[test]

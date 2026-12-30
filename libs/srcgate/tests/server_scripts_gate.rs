@@ -5,9 +5,9 @@
 //! argument, and the owner of the port is asked before a sign-in.
 //!
 //! Not seen: a password in a variable with another name than those of [`SECRETS`], and a script that is put together from pieces in which the
-//! first line is missing. The scripts themselves run in `mail_admin_test.rs` of azlin-workspace-core.
+//! first line is missing.
 
-use azul_srcgate::{find::strings, Allow, Budget, Gate, Orphans, Root, Rule};
+use azul_srcgate::{find::strings, Budget, Gate, Orphans, Root, Rule};
 
 const ROOTS: &[Root] = &[Root { dir: "libs/workspace-core/src", min_files: 100 }, Root { dir: "apps/workspace/src", min_files: 100 }];
 
@@ -16,18 +16,10 @@ const OPENED: &str = "temporary-file-opened-to-others";
 const ARGUMENT: &str = "password-as-an-argument";
 const UNASKED: &str = "sign-in-without-a-look-at-the-port";
 
-/// Shrinks only. Each one is a piece of a script that begins with `PRELUDE`, whose first line is `umask 077`.
-const ALLOWED: &[Allow] = &[
-    Allow::exactly("libs/workspace-core/src/server_files.rs", OPEN_FILE, 3, "pieces after PRELUDE"),
-    Allow::exactly("libs/workspace-core/src/stalwart_doors.rs", OPEN_FILE, 1, "a piece of the step Configure, after its PRELUDE"),
-    Allow::exactly("libs/workspace-core/src/stalwart_postmaster.rs", OPEN_FILE, 1, "a piece of the step Configure, after its PRELUDE"),
-    Allow::exactly("libs/workspace-core/src/upgrade_run.rs", OPEN_FILE, 1, "LOCK, a piece after PRELUDE"),
-];
-
 /// The variables of the scripts that hold a password.
 const SECRETS: [&str; 6] = ["PASSWORD", "SECRET", "PASS", "USERPASS", "PASS_WORD", "STALWART_PASSWORD"];
-/// These run inside of the shell, so what they are given is in no list of processes. `admin_line` is a function of the scripts.
-const INSIDE: [&str; 5] = ["printf", "echo", "[", "test", "admin_line"];
+/// These run inside of the shell, so what they are given is in no list of processes.
+const INSIDE: [&str; 4] = ["printf", "echo", "[", "test"];
 
 fn makes_a_file_before_the_umask(text: &str) -> bool {
     text.find("mktemp").is_some_and(|at| !text[..at].contains("umask 077") && !text[..at].contains("PRELUDE"))
@@ -104,19 +96,7 @@ fn rules() -> Vec<Rule> {
     ]
 }
 
-fn gate(allowed: &'static [Allow]) -> Gate<'static> {
-    Gate { name: "a script for a server keeps its passwords to itself", roots: ROOTS, rules: rules(), budget: Budget(allowed), orphans: Orphans::Ignore }
-}
-
 #[test]
 fn the_scripts_keep_their_passwords_to_themselves() {
-    gate(ALLOWED).run();
-}
-
-#[test]
-fn without_the_list_its_places_are_findings() {
-    let wrong = gate(&[]).check(&azul_srcgate::workspace()).unwrap_err();
-    for place in ALLOWED {
-        assert!(wrong.iter().any(|w| w.starts_with(place.file)), "{}: {wrong:#?}", place.file);
-    }
+    Gate { name: "a script for a server keeps its passwords to itself", roots: ROOTS, rules: rules(), budget: Budget(&[]), orphans: Orphans::Ignore }.run();
 }

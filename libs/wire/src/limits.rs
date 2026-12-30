@@ -30,11 +30,6 @@ pub const TREE_PATH_MOST: u32 = MAX_PROOF_HASHES as u32;
 /// The most names in one `object_delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;
 
-/// The most bytes of the name of an object of the repository, `log/00000000000000a7-3f9c`.
-pub const REPOSITORY_NAME_MOST: u32 = 160;
-/// The most parts between the slashes of such a name.
-pub const REPOSITORY_NAME_PARTS: usize = 4;
-
 /// The most bytes of the body of `hello`: the three below and what CBOR adds.
 pub const HELLO_BODY_MOST: u64 = 36 * KIB as u64;
 /// A credential with its certificate. In suite 3 the two have about 12.6 KB; `azlin_creds::DOCUMENT_MAX` is the same number.

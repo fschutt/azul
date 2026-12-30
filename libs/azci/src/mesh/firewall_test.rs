@@ -198,6 +198,7 @@ R="$FAKE_DIR/ufw.rules"
 case "$1" in
 status)
   if [ -z "$FAKE_AS_ROOT" ]; then echo "ERROR: You need to be root to run this script" >&2; exit 1; fi
+  if [ "$LC_ALL" != C ]; then echo "Status: Aktiv"; exit 0; fi
   echo "Status: active"
   echo
   echo "To                         Action      From"
@@ -496,7 +497,10 @@ fn a_firewall_that_is_off_gets_no_rule() {
     let no_conf = bed.dir.join("missing.conf");
     let mut other = bed.sys(Os::Linux, false, true);
     other.ufw_conf = &no_conf;
-    assert_eq!(open(&other, 7477, Mode::Yes, &mut never).level, Level::Off, "ufw refuses to say to a person who is not root, and firewalld is off");
+    let not_known = open(&other, 7477, Mode::Yes, &mut never);
+    assert_eq!((not_known.level, not_known.backend), (Level::NotKnown, None), "ufw does not say it to a person who is not root");
+    assert!(not_known.lines[0].contains("need to be root") && not_known.lines[0].contains("allow UDP port 7477"), "{:?}", not_known.lines);
+    assert_eq!(check(&other, 7477), not_known);
 }
 
 #[cfg(unix)]
@@ -709,6 +713,21 @@ fn firewalld_that_does_not_run_gets_no_rule() {
     bed.set("fwd-off", "1");
     assert_eq!(open(&bed.sys(Os::Linux, false, true), 7477, Mode::Yes, &mut never).level, Level::Off);
     assert!(bed.changes().is_empty());
+}
+
+/// The rule of before is not forgotten when the system does not say whether its firewall is on.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_nobody_can_read_is_not_a_firewall_that_is_off() {
+    let bed = Bed::new("fw-not-known");
+    for (os, file, text) in [(Os::Mac, "mac.state", "no idea\n"), (Os::Windows, "win.profiles", "")] {
+        bed.set(file, text);
+        assert_eq!(check(&bed.sys(os, false, true), 7477).level, Level::NotKnown, "{os:?}");
+    }
+    let record = Record { backend: Backend::Ufw, level: Level::Open, applied: Some(Rule { port: 7477, subnets: Vec::new() }), wanted: None };
+    record.write(&bed.home);
+    assert_eq!(open(&bed.sys(Os::Mac, false, true), 7477, Mode::Yes, &mut never).level, Level::NotKnown);
+    assert_eq!(Record::read(&bed.home), Some(record));
 }
 
 #[cfg(unix)]

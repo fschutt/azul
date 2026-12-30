@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     account::Account,
     chart::{nodes_of, Chart, NotKept},
+    claimed::Claimed,
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
@@ -98,7 +99,7 @@ impl std::error::Error for NoStart {}
 /// An answer, and the node that gave it.
 pub(crate) struct Answer<A> {
     pub(crate) from: NodeId,
-    pub(crate) said: A,
+    pub(crate) said: Claimed<A>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -356,7 +357,7 @@ impl Client {
                     self.nodes.has_answered(node);
                     return Ok(Answer {
                         from: node.id,
-                        said,
+                        said: Claimed::new(said),
                         body,
                     });
                 }
@@ -480,7 +481,7 @@ impl Client {
                 // Nothing that a node may answer to this question.
                 Err(Stop::NewMap { .. }) => return Err(NotDone::NoAnswer(Lost::Odd)),
             };
-            match answer.said.body {
+            match answer.said.to_ask_next().body {
                 MapBody::Same | MapBody::Seeds if before.is_some() => {
                     self.chart.is_newest();
                     return Ok(());
