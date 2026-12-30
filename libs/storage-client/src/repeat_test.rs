@@ -243,12 +243,13 @@ fn asks_to_wait(why: WhyWait) -> Refusal {
 
 /// The verbs of this client that change nothing. A person who opens a folder while the servers choose a
 /// new leader has done nothing that could have happened twice.
-const READS: [Verb; 5] = [
+const READS: [Verb; 6] = [
     Verb::Ping,
     Verb::MapGet,
     Verb::ObjectGet,
     Verb::ObjectList,
     Verb::HeadGet,
+    Verb::SpaceList,
 ];
 
 #[test]
@@ -262,6 +263,9 @@ fn a_read_never_says_that_something_may_have_been_done() {
         }
         for why in [WhyWait::Node, WhyWait::TooFew] {
             let why = asks_to_wait(why);
+            let next = attempts().refused(verb, Claimed::of(why.clone()), &mut Always(0));
+            let is_elsewhere = matches!(next, Next::Again { at: At::Other, .. });
+            assert!(is_elsewhere, "{verb:?}: {next:?}");
             let end =
                 end_of(|attempts| attempts.refused(verb, Claimed::of(why.clone()), &mut Always(0)));
             let why = Claimed::of(why);
