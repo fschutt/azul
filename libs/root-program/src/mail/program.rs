@@ -272,6 +272,8 @@ pub enum Part {
     Postmaster,
     /// The rule that closes its administration to the outside.
     Doors,
+    /// The pages of its administration. When they are on, it fetches them from the internet, at the start and later again, without a look at who made them.
+    Pages,
     /// The keys that sign the mail of the domain. It makes them itself.
     Keys,
 }

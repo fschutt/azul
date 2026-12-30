@@ -383,6 +383,7 @@ pub fn drift_word(code: &str) -> Words {
         "dkim" => "azworkspace-drift-dkim",
         "account" => "azworkspace-drift-account",
         "doors" => "azworkspace-drift-doors",
+        "pages" => "azworkspace-drift-pages",
         "drive" => "azworkspace-drift-drive",
         "rules" => "azworkspace-drift-rules",
         "credentials" => "azworkspace-drift-credentials",

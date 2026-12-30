@@ -11,6 +11,7 @@ fn settings(domains: &[(&str, &str)], keys: Value, certificates: Value) -> Setti
         listeners: LISTENERS.iter().map(|door| Named { id: door.name.to_string(), name: door.name.to_string() }).collect(),
         postmasters: vec![Holder { domain: "d1".to_string(), name: "postmaster".to_string() }],
         doors: doors(),
+        pages: vec![Pages { id: "w".to_string(), enable: false }],
         keys: serde_json::from_value(keys).unwrap(),
         certificates: serde_json::from_value(certificates).unwrap(),
     }
@@ -60,4 +61,6 @@ fn a_whole_mail_server_differs_in_nothing() {
     // a rule that the owner made is no difference
     settings.doors = json!({ "match": { "0": { "if": "remote_ip == '192.0.2.1'", "then": "200" } }, "else": "404" });
     assert_eq!(settings.differs(&domain, &host).len(), 2);
+    settings.pages.push(Pages { id: "v".to_string(), enable: true });
+    assert_eq!(settings.differs(&domain, &host)[0], Difference { part: Part::Pages, is: Is::Different });
 }

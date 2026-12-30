@@ -109,6 +109,13 @@ struct Web {
     doors: Value,
 }
 
+/// The pages of the administration, or others that somebody added.
+#[derive(Deserialize)]
+struct Pages {
+    id: String,
+    enable: bool,
+}
+
 #[derive(Deserialize)]
 struct Key {
     #[serde(rename = "@type")]
@@ -137,6 +144,7 @@ pub struct Settings {
     listeners: Vec<Named>,
     postmasters: Vec<Holder>,
     doors: Value,
+    pages: Vec<Pages>,
     keys: Vec<Key>,
     certificates: Vec<Shows>,
 }
@@ -152,6 +160,7 @@ pub fn read(server: &dyn MailServer, place: &Place) -> Result<Settings, No> {
             "properties": ["name", "domainId"],
         }, "p"],
         ["x:Http/get", { "ids": ["singleton"], "properties": ["allowedEndpoints"] }, "w"],
+        ["x:Application/get", { "ids": null, "properties": ["enable"] }, "a"],
         ["x:DkimSignature/get", { "ids": null, "properties": ["@type", "selector", "publicKey", "stage", "domainId"] }, "k"],
         ["x:Certificate/get", { "ids": null, "properties": ["subjectAlternativeNames", "notValidAfter"] }, "c"],
     ]))?;
@@ -164,6 +173,7 @@ pub fn read(server: &dyn MailServer, place: &Place) -> Result<Settings, No> {
         listeners: answers.list("x:NetworkListener/get", "l")?,
         postmasters: answers.list("x:Account/get", "p")?,
         doors,
+        pages: answers.list("x:Application/get", "a")?,
         keys: answers.list("x:DkimSignature/get", "k")?,
         certificates: answers.list("x:Certificate/get", "c")?,
     })
@@ -204,6 +214,8 @@ impl Settings {
                 differs.push(Difference { part, is });
             }
         };
+        // the first, so that they are off before the mail server has a listener and runs as a service
+        find(Part::Pages, Is::Different, !self.pages.iter().any(|page| page.enable));
         find(Part::Domain, Is::Missing, id.is_some());
         find(Part::Names, if name.is_none() { Is::Missing } else { Is::Different }, name.is_some_and(|name| name.eq_ignore_ascii_case(host.as_str())));
         for door in &LISTENERS {
@@ -288,10 +300,6 @@ pub fn settle(server: &dyn MailServer, place: &Place, domain: &DnsName, host: &D
     let mail = Administered::new(server, place).map_err(Stop::No)?;
     let found = read(server, place).map_err(Stop::No)?;
     let mut told = Told { mail: &mail, did };
-    if found.listeners.is_empty() {
-        // a new one. This comes before everything else, so that it is done when the listeners are there
-        without_its_pages(&mut told)?;
-    }
     let id = match found.id_of(domain) {
         Some(id) => id.to_string(),
         None => {
@@ -314,26 +322,16 @@ pub fn settle(server: &dyn MailServer, place: &Place, domain: &DnsName, host: &D
                 Ok(_) | Err(Stop::No(No::AddressTaken)) => {}
                 Err(stop) => return Err(stop),
             },
+            // nobody reaches them from outside, and this program does not need them
+            Part::Pages => {
+                for page in found.pages.iter().filter(|page| page.enable) {
+                    told.change(part, "x:Application/set", &page.id, &json!({ "enable": false }))?;
+                }
+            }
             Part::Doors => told.change(part, "x:Http/set", "singleton", &json!({ "allowedEndpoints": doors() }))?,
             // the first is made above, the second by the mail server, and the others are files
             Part::Domain | Part::Keys | Part::Account | Part::Settings | Part::Environment | Part::Administrator | Part::Service => {}
         }
-    }
-    Ok(())
-}
-
-/// The mail server would fetch the pages of its administration from the internet when it starts, without a look at who made them. Nobody reaches them
-/// from outside, and this program does not need them. An owner who switches them on later keeps them.
-fn without_its_pages(told: &mut Told<'_>) -> Result<(), Stop> {
-    #[derive(Deserialize)]
-    struct Pages {
-        id: String,
-        enable: bool,
-    }
-    let pages = told.mail.ask(&json!([["x:Application/get", { "ids": null, "properties": ["enable"] }, "a"]]));
-    let pages: Vec<Pages> = pages.and_then(|mut answers| answers.list("x:Application/get", "a")).map_err(Stop::No)?;
-    for page in pages.iter().filter(|page| page.enable) {
-        told.change(Part::Doors, "x:Application/set", &page.id, &json!({ "enable": false }))?;
     }
     Ok(())
 }

@@ -144,11 +144,12 @@ fn a_part_that_is_missing_comes_back_without_the_first_start() {
     let before = recoveries();
     world.kept.borrow_mut().get_mut("x:NetworkListener").unwrap().retain(|_, one| one["name"] != "imaps");
     world.kept.borrow_mut().get_mut("x:Application").unwrap().get_mut("w").unwrap()["enable"] = true.into();
-    assert_eq!(look(&bed).differs, [Difference { part: Part::Listener(Listener::Imaps), is: Is::Missing }]);
+    let pages = Difference { part: Part::Pages, is: Is::Different };
+    assert_eq!(look(&bed).differs, [pages, Difference { part: Part::Listener(Listener::Imaps), is: Is::Missing }]);
     let found = stand(set_up(&bed));
     assert_eq!((found.differs, found.ports), (vec![], Seen::Known(PORTS.into_iter().collect())));
     assert_eq!(recoveries(), before, "it ran, so it was asked as it ran");
-    assert_eq!(world.kept.borrow()["x:Application"]["w"]["enable"], true, "somebody switched them on");
+    assert_eq!(world.kept.borrow()["x:Application"]["w"]["enable"], false, "a mail server of an earlier version of the app fetches them");
 }
 
 /// A mail server without settings lets everybody at its administration when it starts as a service, also with the machine.

@@ -66,7 +66,7 @@ use azworkspace_testbeds::{
     hand_in::{hand_in, Handed},
     smtp_relay_sim::{Event as Seen, Rcpt, SmtpRelaySim},
     test_cert::TestPki,
-    trial::{finish, Flag, Login, Place, Trial, Verdict, Way},
+    trial::{finish, Flag, Login, Place, Trial, Verdict, Way, OWN_ADDRESS},
 };
 use serde_json::{json, Value};
 
@@ -86,8 +86,6 @@ static LOG: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sud
 static TRUST: Command = Command::fixed(
     r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO mkdir -p /usr/local/share/ca-certificates && $SUDO tee /usr/local/share/ca-certificates/azlin-relay-test.crt >/dev/null && $SUDO update-ca-certificates 2>&1"#,
 );
-/// Gives the computer an address of its own that is not the loopback (RFC 1918): the rule for the administration lets the loopback in.
-static OWN_ADDRESS: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO ip address replace 10.99.0.1/32 dev lo && ip address show dev lo"#);
 /// A program registers itself at that address, and the number of the answer is printed.
 static REGISTER: Command = Command::fixed(
     r#"curl --disable --silent --insecure --noproxy "*" --max-time 30 --output /dev/null --write-out "%{http_code}" --header "Content-Type: application/json" --data-raw "{\"redirect_uris\":[\"http://127.0.0.1/cb\"],\"client_name\":\"vmrelay\",\"token_endpoint_auth_method\":\"none\"}" https://10.99.0.1/auth/register"#,

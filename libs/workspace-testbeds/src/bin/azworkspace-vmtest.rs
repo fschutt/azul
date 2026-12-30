@@ -37,7 +37,7 @@ use azworkspace_core::{
 use azworkspace_testbeds::{
     curl::{self, Curl},
     hand_in::{hand_in, Handed},
-    trial::{finish, Flag, Login, Place, Steps, Trial, Verdict, Way},
+    trial::{finish, Flag, Login, Place, Steps, Trial, Verdict, Way, OWN_ADDRESS},
 };
 use serde_json::{json, Value};
 
@@ -277,11 +277,19 @@ static CLOSED: [&str; 6] = ["/admin", "/login", "/api/", "/jmap", "/auth/device"
 /// What a stranger must not get. A server that sends the mail of strangers on is on every list of senders of spam within hours.
 fn strangers(trial: &Trial, place: &Place, login: &Login, v: &mut Verdict) -> Result<(), String> {
     println!("--- what a stranger gets");
-    let host = if place.host.contains(':') { format!("[{}]", place.host) } else { place.host.clone() };
+    // on the server itself this program is no stranger: the mail server lets the loopback in
+    let address = match place.host.as_str() {
+        "localhost" | "127.0.0.1" | "::1" => {
+            v.say(trial.text(OWN_ADDRESS, &[])?.contains("10.99.0.1"), "the server has an address that is not the loopback");
+            "10.99.0.1"
+        }
+        host => host,
+    };
+    let host = if address.contains(':') { format!("[{address}]") } else { address.to_string() };
     let elsewhere = "somebody@example.com";
     for from in ["stranger@example.net", &login.user] {
         let letter = format!("From: {from}\nTo: {elsewhere}\nSubject: azworkspace vmtest\n\nnobody may send this on\n");
-        let handed = hand_in(&place.host, from, elsewhere, &letter)?;
+        let handed = hand_in(address, from, elsewhere, &letter)?;
         v.say(matches!(&handed, Handed::Refused(why) if why.starts_with('5')), format!("port 25 sends no mail of {from} on: {handed:?}"));
 
         let file = place.work.join("stranger.eml");

@@ -192,6 +192,7 @@ fn code_of(part: Part, spec: &Spec) -> String {
         Part::Listener(listener) => format!("listener:{}", listener_name(listener)),
         Part::Postmaster => "account:postmaster".to_string(),
         Part::Doors => "doors:open".to_string(),
+        Part::Pages => "pages:on".to_string(),
         Part::Keys => "dkim:none".to_string(),
     }
 }
@@ -212,7 +213,7 @@ fn listener_name(listener: Listener) -> &'static str {
 fn step_of(part: Part) -> StepId {
     match part {
         Part::Account | Part::Settings | Part::Environment | Part::Administrator | Part::Service => StepId::Service,
-        Part::Domain | Part::Names | Part::Listener(_) | Part::Postmaster | Part::Doors | Part::Keys => StepId::Configure,
+        Part::Domain | Part::Names | Part::Listener(_) | Part::Postmaster | Part::Doors | Part::Pages | Part::Keys => StepId::Configure,
     }
 }
 

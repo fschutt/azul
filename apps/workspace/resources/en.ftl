@@ -485,6 +485,7 @@ azworkspace-drift-names = The mail server does not call itself { $what }.
 azworkspace-drift-dkim = The mail server has no DKIM keys.
 azworkspace-drift-account = The mail server has no address { $what }@. Reports about your mail bounce.
 azworkspace-drift-doors = The administration of the mail server can be reached from the internet.
+azworkspace-drift-pages = The mail server loads the pages of its administration from the internet, without a check of who made them.
 azworkspace-drift-drive = The server's link to the drive is wrong: { $what }.
 azworkspace-drift-rules = The sync rules on the server are wrong: { $what }.
 azworkspace-drift-credentials = The server's access to the drive is wrong: { $what }.

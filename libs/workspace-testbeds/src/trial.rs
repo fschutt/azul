@@ -49,6 +49,8 @@ const TIME: Duration = Duration::from_secs(180);
 pub const DOMAIN: &str = "example.test";
 
 static CURL: Command = Command::fixed(r#"curl --disable --silent --show-error --noproxy "*" --max-time 120 --config -"#);
+/// Gives the computer an address of its own that is not the loopback (RFC 1918): the rule for the administration lets the loopback in.
+pub static OWN_ADDRESS: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO ip address replace 10.99.0.1/32 dev lo && ip address show dev lo"#);
 static NOTHING: Command = Command::fixed("echo signed in");
 
 /// Everything that a call to the mail server can be about.
