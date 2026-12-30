@@ -48,15 +48,13 @@ pub enum Needs {
     BuiltPrograms,
     /// A libsql server or a Vault, with its address in the environment.
     SecretServers,
-    /// The program `sqlite3`.
-    Sqlite,
 }
 
 impl Needs {
-    pub const ALL: [Needs; 21] = [
+    pub const ALL: [Needs; 20] = [
         Needs::Plan, Needs::Iroh, Needs::Ffmpeg, Needs::Encoder, Needs::Node, Needs::Php, Needs::Perl, Needs::Python, Needs::Git, Needs::GitSha256, Needs::CCompiler,
         Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
-        Needs::SecretServers, Needs::Sqlite,
+        Needs::SecretServers,
     ];
 
     pub fn name(self) -> &'static str {
@@ -81,7 +79,6 @@ impl Needs {
             Needs::MutationRound => "mutation-round",
             Needs::BuiltPrograms => "built-programs",
             Needs::SecretServers => "secret-servers",
-            Needs::Sqlite => "sqlite",
         }
     }
 

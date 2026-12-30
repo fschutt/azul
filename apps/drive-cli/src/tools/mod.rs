@@ -85,6 +85,7 @@ pub mod sets;
 pub mod snippets;
 pub mod spec;
 pub mod sql_dump;
+pub mod sqlite;
 pub mod started;
 #[cfg(feature = "cloud")]
 pub mod spec_cloud;

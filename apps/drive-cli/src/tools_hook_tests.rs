@@ -793,6 +793,10 @@ fn the_arguments_of_an_install_are_checked() {
         (&["hook", "install", "x", "--", "backup", "db", "postgres", "shop", "--password-file", "pw"], "absolute path"),
         (&["hook", "install", "x", "--", "backup", "db", "postgres", "shop", "--recipient=key.pub"], "absolute path"),
         (&["hook", "install", "x", "--", "backup", "db", "sqlite", "app.db"], "sqlite file takes an absolute path"),
+        // An old job with commands for the sqlite3 program: the installer names the job and what to remove.
+        (&["hook", "install", "nightly", "--", "backup", "db", "sqlite", "/x.db", "--", "-cmd", ".timeout 5"], "the job nightly: "),
+        (&["hook", "install", "nightly", "--", "backup", "db", "sqlite", "/x.db", "--", "-cmd", ".timeout 5"], "-- -cmd .timeout 5"),
+        (&["hook", "print", "nightly", "--", "backup", "db", "sqlite", "/x.db", "--", "-cmd"], "the job nightly: "),
         (&["hook", "status", "a", "b"], "name one job"),
         (&["hook", "uninstall"], "name the job"),
         (&["hook", "print", "x", "--scheduler", "windows"], "systemd, cron or launchd"),
