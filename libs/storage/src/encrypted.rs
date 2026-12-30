@@ -493,6 +493,7 @@ pub trait IndexProvider: Send + Sync {
         bucket: Arc<dyn Drive>,
         drive_key: &DriveKey,
     ) -> Result<Option<ContentSetup>, DriveError> {
+        // drop: only the arguments, which a provider without chunks does not read
         let _ = (drive, bucket, drive_key);
         Ok(None)
     }
