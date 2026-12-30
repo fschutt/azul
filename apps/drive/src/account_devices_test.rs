@@ -1,6 +1,6 @@
 //! The dialog of the computers of an account: a computer comes in only after the person has compared the words.
 
-use azcloud_kit::devices::Joining;
+use azcloud_kit::devices::{Called, Joining};
 use azlin_seams::{DeviceId, Stamp};
 
 use super::*;
@@ -20,6 +20,7 @@ fn dialog() -> Dialog {
 fn listed(number: u8, is_this: bool) -> Listed {
     Listed {
         device: DeviceId::from_bytes([number; 32]),
+        called: Called::by(None, &DeviceId::from_bytes([number; 32])),
         is_this,
         since: Stamp::from_secs(1_700_000_000),
         waits_until: None,

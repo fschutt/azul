@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use azcloud_kit::devices::{words, Fault, Listed, SeenCode, ThisDevice, Vouched, Whom};
+use azcloud_kit::devices::{words, Fault, Listed, SeenCode, ThisDevice, Vouched, Whom, Wipe};
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     prelude::*,
@@ -57,14 +57,14 @@ pub(crate) enum Shows {
 }
 
 /// Who goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Leaving {
     One(Listed),
     AllOthers,
 }
 
 impl Leaving {
-    const fn whom(self) -> Whom {
+    const fn whom(&self) -> Whom {
         match self {
             Leaving::One(listed) => Whom::One(listed.device),
             Leaving::AllOthers => Whom::AllOthers,
@@ -172,7 +172,7 @@ impl Dialog {
                 self.shows = Shows::Leaving(who);
                 None
             }
-            DeviceEvent::RemoveNow => match self.shows {
+            DeviceEvent::RemoveNow => match &self.shows {
                 Shows::Leaving(who) => Some(DeviceWork::TakeOut(who.whom())),
                 Shows::List(_) | Shows::Code(_) | Shows::Words(_) | Shows::Line(_) => None,
             },
@@ -262,8 +262,9 @@ fn asks(device: &ThisDevice, work: DeviceWork) -> Result<DeviceDone, Fault> {
         DeviceWork::List => DeviceDone::Listed(device.devices()?),
         DeviceWork::LetIn(code) => DeviceDone::In(device.let_in(&code)?.to_string()),
         DeviceWork::TakeOut(whom) => {
-            let out = device.take_out(whom)?;
-            DeviceDone::Out(out.len(), device.devices()?)
+            // The page does not ask yet whether the files on those computers go too, so they stay.
+            let out = device.take_out(whom, Wipe::Keep)?;
+            DeviceDone::Out(out.devices.len(), device.devices()?)
         }
     })
 }
@@ -376,7 +377,7 @@ fn list(devices: Option<&[Listed]>, app: &RefAny, busy: Option<&str>) -> Vec<Dom
             .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 8px;")
             .with_child(said);
         if !listed.is_this {
-            let leaves = event(DeviceEvent::Remove(Leaving::One(*listed)));
+            let leaves = event(DeviceEvent::Remove(Leaving::One(listed.clone())));
             row.add_child(button(app, "azdrive-devices-remove", ButtonType::Default, leaves, busy));
         }
         row

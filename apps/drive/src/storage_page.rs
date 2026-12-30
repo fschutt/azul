@@ -524,7 +524,7 @@ impl StorageWork {
                 let found = match (here(&with.folder.folder), accounts.here_at(&with.address, keys)) {
                     (Ok(Here::Opening(_)), _) => Found::Begun,
                     (_, Some(account)) => Found::Account(account),
-                    (Ok(Here::In(_) | Here::Coming(_) | Here::Back(_) | Here::Nobody) | Err(_), None) => Found::Nothing,
+                    (Ok(Here::In(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::Nobody) | Err(_), None) => Found::Nothing,
                 };
                 Ok(StorageDone::Picked { done, found })
             }
@@ -534,7 +534,7 @@ impl StorageWork {
                     (Some(name), _) => name,
                     // It keeps the names that it has, so this one is never read.
                     (None, Here::Opening(_)) => named("-")?,
-                    (None, Here::Nobody | Here::In(_) | Here::Coming(_) | Here::Back(_)) => {
+                    (None, Here::Nobody | Here::In(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_)) => {
                         return Err(NotOpen::Stays(Text::key("azdrive-account-gone")));
                     }
                 };
