@@ -1045,16 +1045,63 @@ fn the_pools_ready_slots_are_not_sold_quota() {
             vec![V::Text(" 100 GB".into()), V::Integer(5)],
         ],
     );
-    let (sold, slots) = tiers::sold_from(&drives, &pool);
+    // two accounts of a storage come on top: each takes the size of its plan, and none of them is a drive of the pool
+    let accounts = rows(
+        &["tier", "n"],
+        vec![vec![V::Text("100gb".into()), V::Integer(2)]],
+    );
+    let (sold, slots) = tiers::sold_from(&tiers::SoldRows {
+        drives,
+        pool,
+        accounts,
+    });
     let one = &sold.tiers["1TB"];
     assert_eq!((one.drives, one.quota_bytes), (6, 6 * TB));
     let small = &sold.tiers["100GB"];
     assert_eq!(
         (small.drives, small.quota_bytes),
-        (0, 0),
-        "more ready slots than drives: nothing sold, never below"
+        (2, 2 * TB / 10),
+        "more ready slots than drives: no drive is sold, never below"
     );
     assert_eq!(slots.get("1TB"), Some(&4));
     assert_eq!(slots.get("100GB"), Some(&5));
-    assert_eq!(sold.total(), 6 * TB);
+    assert_eq!(sold.total(), 6 * TB + 2 * TB / 10);
+}
+
+/// RED when the shop sells more storage than there is, because it counts drives alone and not the accounts of a storage.
+#[test]
+fn paid_accounts_fill_the_cluster_like_drives() {
+    let open = |accounts: u64| {
+        let mut answers = priced_answers(&[(decided(1, 0), true)]);
+        let row: Row = vec![("tier", json!("1TB")), ("n", json!(accounts))];
+        answers.push(("from paid_accounts", vec![row]));
+        let (svc, _) = priced(answers);
+        let body = body_of(&ready(svc.handle(get("/v1/tiers"), T0)));
+        ids(&body["tiers"]).contains(&"20TB".to_string())
+    };
+    assert!(open(1));
+    assert!(!open(110), "20 TB more do not fit beside 110 TB");
+}
+
+/// An account that nobody pays for any more keeps its place until it is locked: its owner can pay on the last day and write again.
+#[test]
+fn an_account_counts_until_it_is_locked() {
+    let (svc, db) = crate::sqlite_db::sqlite_service();
+    let today = T0.div_euclid(86_400);
+    let lock = azlin_contract::LOCK_AFTER_SECS / 86_400;
+    for (account, tier, until) in [
+        ("0a", "'1TB'", (today + 30).to_string()),
+        ("0b", "'1TB'", (today - lock + 1).to_string()),
+        ("0c", "'1TB'", (today - lock).to_string()),
+        // a refund that came before its payment: there is a row, and nothing is paid
+        ("0d", "null", "null".to_string()),
+    ] {
+        db.exec(&format!(
+            "insert into paid_accounts(account, rev, tier, period_until, version, handed_over, seen, pending, mac) values('{account}', 1, {tier}, {until}, 1, 0, '', '', 'm')"
+        ));
+    }
+    let (sold, _) = ready(tiers::sold_in(&svc.dbs.accounts, T0)).expect("a read");
+    let one = &sold.tiers["1TB"];
+    assert_eq!((one.drives, one.quota_bytes), (2, 2 * TB));
+    assert_eq!(sold.total(), 2 * TB);
 }
