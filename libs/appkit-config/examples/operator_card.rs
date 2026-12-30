@@ -7,7 +7,7 @@
 //! operator_card show CARD             what a person sees of a card, and its link for a QR code
 //! ```
 //!
-//! BODY names `name`, `token_server`, `hosts`, `contact`, `serial` and `price_keys`; the module `operators` says what
+//! BODY names `name`, `token_server`, `hosts`, `contact`, `serial` and `prices`; the module `operators` says what
 //! each may hold. The key is the operator: whoever has it can move every customer to another address. Keep it offline.
 
 use std::{fs, path::Path, process::ExitCode};

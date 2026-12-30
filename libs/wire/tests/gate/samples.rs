@@ -6,17 +6,19 @@ mod devices;
 mod durability;
 pub mod heads;
 mod links;
-mod logs;
-mod region;
+pub mod logs;
+pub mod papers;
+pub mod region;
 mod requests;
 mod shards;
-mod team;
+pub mod team;
 mod watch;
 
+use azlin_chain::TimeQuestion;
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::Status;
 use azlin_regbase::{
-    AccountId, Challenge, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId,
+    AccountId, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId, SignatureSet,
     SmallText, SpaceId, UserGroupId,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
@@ -24,8 +26,9 @@ use azlin_wire::{
     bad::Bad,
     head::Header,
     ids::{
-        HardwareSignature, HeadHash, HeadNumber, LogName, MapEpoch, NodeId, ObjectName,
-        ObjectVersion, PricesNumber, RecordNumber, RepositoryName, RequestId, TreeHash, UploadId,
+        HardwareSignature, HeadHash, HeadNumber, LogName, MapEpoch, MapHash, MapMark, NodeId,
+        ObjectName, PasskeyDocument, PasskeyId, PasskeySignature, PricesNumber, RepositoryName,
+        RequestId, TreeHash, UploadId,
     },
     question::{Ask, Question},
     refuse::*,
@@ -82,9 +85,44 @@ pub fn head_hash() -> HeadHash {
     HeadHash::from_bytes([5; 48])
 }
 
+/// A name in the repository.
+pub const LOG: &str = "log/a7-3f9c";
+
 pub fn repository(name: &str) -> ObjectName {
     ObjectName::Repository {
         name: RepositoryName::parse(name).unwrap(),
+    }
+}
+
+/// The map with this number.
+pub fn map(number: u64) -> MapMark {
+    MapMark::new(
+        MapEpoch::new(number).unwrap(),
+        MapHash::from_bytes([0x21; 48]),
+    )
+    .unwrap()
+}
+
+/// The entry with this number, in a list that one restore has brought back.
+pub fn place(seq: u64) -> Place {
+    Place {
+        seq: ChainSeq::new(seq),
+        hash: Hash48::from_bytes([0x17; 48]),
+        restores: RestoreEpoch::new(1),
+    }
+}
+
+/// A set of two signatures. Nobody made them: it has the form of a set, and no key verifies it.
+pub fn signature_set() -> SignatureSet {
+    SignatureSet::from_bytes(&crate::bytes::signature_set(0x22)).unwrap()
+}
+
+pub fn passkey() -> PasskeyProof {
+    PasskeyProof {
+        passkey: PasskeyId::new(vec![0x25]).unwrap(),
+        client_data: PasskeyDocument::new(vec![0x7b, 0x7d]).unwrap(),
+        authenticator_data: PasskeyDocument::new(vec![0x31]).unwrap(),
+        signature: PasskeySignature::new(vec![0x32]).unwrap(),
     }
 }
 
@@ -98,22 +136,22 @@ fn features(names: &[&str]) -> Features {
     .unwrap()
 }
 
-fn time(seconds: u64) -> LeaderTime {
+pub fn time(seconds: u64) -> LeaderTime {
     LeaderTime::from_secs(seconds)
 }
 
 /// The time at which most samples happen.
-const NOW: u64 = 1_798_520_400;
+pub const NOW: u64 = 1_798_520_400;
 
-fn account() -> AccountId {
+pub fn account() -> AccountId {
     AccountId::from_bytes([0x11; 16])
 }
 
-fn member() -> MemberId {
+pub fn member() -> MemberId {
     MemberId::from_bytes([0x12; 16])
 }
 
-fn device() -> DeviceId {
+pub fn device() -> DeviceId {
     DeviceId::from_bytes([0x13; 16])
 }
 
@@ -129,11 +167,11 @@ fn request() -> RequestId {
     RequestId::from_bytes([0x16; 16])
 }
 
-fn log() -> LogName {
+pub fn log() -> LogName {
     LogName::from_bytes([8; 16])
 }
 
-fn signatures() -> Signatures {
+pub fn signatures() -> Signatures {
     Signatures::new(vec![0xa0]).unwrap()
 }
 
@@ -141,7 +179,11 @@ fn envelope() -> Envelope {
     Envelope::new(vec![0xe0, 0xe1]).unwrap()
 }
 
-fn list<T, const LEAST: u32, const MOST: u32>(values: Vec<T>) -> List<T, LEAST, MOST> {
+fn public_key() -> PublicKey {
+    PublicKey::new(vec![0xb0, 0xb1, 0xb2]).unwrap()
+}
+
+pub fn list<T, const LEAST: u32, const MOST: u32>(values: Vec<T>) -> List<T, LEAST, MOST> {
     List::new(values).unwrap()
 }
 
@@ -160,6 +202,7 @@ fn restore() -> SignedRestore {
         row,
         place: TreePlace::new(place).unwrap(),
         path: list(path),
+        before: RestoreEpoch::ZERO,
     };
     SignedRestore {
         number: RestoreEpoch::new(1),
@@ -214,8 +257,15 @@ impl Rows {
     where
         Question: From<Q>,
     {
-        self.headers
-            .push(row(format!("{} question", Q::VERB.name()), &question));
+        self.ask_too("", question);
+    }
+
+    /// Another form of a question.
+    fn ask_too<Q: Ask>(&mut self, form: &str, question: Q)
+    where
+        Question: From<Q>,
+    {
+        self.add(Q::VERB.name(), &format!("question{form}"), &question);
         self.questions.push(question.into());
     }
 
@@ -241,6 +291,7 @@ fn of_the_verbs() -> Rows {
     team::rows(&mut rows);
     watch::rows(&mut rows);
     links::rows(&mut rows);
+    papers::rows(&mut rows);
     requests::rows(&mut rows);
     durability::rows(&mut rows);
     region::rows(&mut rows);
@@ -276,6 +327,7 @@ pub fn rows() -> Vec<Row> {
             Refusal::ClientTooOld(header) => of(status, header),
         }
     }));
+    rows.extend(beside_the_refusals());
     rows
 }
 
@@ -284,9 +336,7 @@ fn session(rows: &mut Rows) {
         client: ClientVersion::new(0, 9, 300),
         platform: Platform::Linux,
         features: features(&["lock", "delta"]),
-        map: HasMap::Epoch {
-            epoch: MapEpoch::new(24).unwrap(),
-        },
+        map: HasMap::Map { map: map(24) },
         caller: Caller::Known,
     });
     rows.answer::<Hello>(
@@ -294,15 +344,13 @@ fn session(rows: &mut Rows) {
         &HelloAnswer {
             features: features(&["delta"]),
             limits: NodeLimits::of_the_contract(),
-            map: MapEpoch::new(25).unwrap(),
-            time: NodeTime::new(1_798_520_400).unwrap(),
+            map: map(25),
             load: Load::Free,
             smallest: ClientVersion::new(0, 9, 0),
-            challenge: Challenge::from_bytes([6; 16]),
+            stand: Setting::Is(place(9)),
         },
     );
     let credential = || CredentialBytes::new(vec![0xc0, 0xc1]).unwrap();
-    let public = || PublicKey::new(vec![0xb0, 0xb1, 0xb2]).unwrap();
     let hardware = Hardware::P256 {
         signature: HardwareSignature::from_bytes([7; 64]),
     };
@@ -320,7 +368,7 @@ fn session(rows: &mut Rows) {
         &HelloBody {
             credential: credential(),
             proof: Proof::Key {
-                public: public(),
+                public: public_key(),
                 signatures: signatures(),
             },
         },
@@ -331,19 +379,23 @@ fn session(rows: &mut Rows) {
         &HelloBody {
             credential: credential(),
             proof: Proof::KeyAndHardware {
-                public: public(),
+                public: public_key(),
                 signatures: signatures(),
                 hardware,
             },
         },
     );
 
-    rows.ask(Ping {});
+    rows.ask(Ping {
+        nonce: TimeQuestion::from_bytes([0x23; 32]),
+    });
     rows.answer::<Ping>(
         "",
         &PingAnswer {
             load: Load::Busy,
             says: NodeSays::Alive,
+            // Whoever is not known gets no time, because each answer costs a signature.
+            time: Told::NotThere,
         },
     );
     rows.answer::<Ping>(
@@ -356,11 +408,12 @@ fn session(rows: &mut Rows) {
                 release: SmallText::new("0.3.1").unwrap(),
                 uptime: Uptime::new(90_000).unwrap(),
                 health: Health::Weak,
-                last: Told::Known(LastEntry {
+                last: Told::Known(LastApplied {
                     index: LogIndex::new(70_000),
                     time: time(1_798_520_399),
                 }),
             },
+            time: Told::Known(papers::signed_time()),
         },
     );
 
@@ -368,7 +421,7 @@ fn session(rows: &mut Rows) {
     rows.answer::<MapGet>(
         "",
         &MapGetAnswer {
-            epoch: MapEpoch::new(25).unwrap(),
+            map: map(25),
             body: MapBody::Seeds,
         },
     );
@@ -395,7 +448,7 @@ fn data(rows: &mut Rows) {
         pack: id,
         length: ObjectLength::new(4_194_304).unwrap(),
         hash,
-        map: MapEpoch::new(25).unwrap(),
+        map: map(25),
         class: ObjectClass::Pack,
     });
     rows.answer::<PackPut>(
@@ -410,25 +463,28 @@ fn data(rows: &mut Rows) {
         space: space(),
         upload: upload(),
         name: ObjectName::Pack { id },
-        condition: Condition::Replaces {
-            version: ObjectVersion::new(2).unwrap(),
-        },
-        covers: Covers::Log {
-            log: log(),
-            through: RecordNumber::new(40).unwrap(),
-        },
     });
     rows.answer::<PackCommit>(
         "",
         &PackCommitAnswer {
-            version: ObjectVersion::new(3).unwrap(),
-            time: time(1_798_520_400),
+            again: Again::Now,
+            time: time(NOW),
+            pieces: Pieces::Home {
+                may_lose: MayLose::TwoServers,
+            },
+        },
+    );
+    rows.add(
+        "pack_commit",
+        "body of the answer",
+        &PackReceipts {
+            receipts: list(vec![papers::receipt()]),
         },
     );
 
     rows.ask(ObjectGet {
         space: space(),
-        object: repository("log/a7-3f9c").into(),
+        object: repository(LOG).into(),
         from: ReadBytes::new(0).unwrap(),
         much: HowMuch::Bytes {
             count: ReadLength::new(65_536).unwrap(),
@@ -439,26 +495,19 @@ fn data(rows: &mut Rows) {
         &ObjectGetAnswer {
             whole: ReadLength::new(65_537).unwrap(),
             hash,
-            version: ObjectVersion::FIRST,
             length: ReadBytes::new(65_536).unwrap(),
         },
     );
     rows.add("object_get", "body of the answer for a restore", &restore());
 
     rows.ask(ObjectDelete { space: space() });
-    rows.add(
-        "object_delete",
-        "body",
-        &ObjectDeleteBody {
-            names: List::new(vec![ObjectName::Pack { id }, repository("log/a7-3f9c")]).unwrap(),
-        },
-    );
-    rows.answer::<ObjectDelete>("", &ObjectDeleteAnswer {});
+    rows.add("object_delete", "body", &logs::order());
+    rows.answer::<ObjectDelete>("", &ObjectDeleteAnswer { again: Again::Now });
     rows.add(
         "object_delete",
         "body of the answer",
         &Deletions {
-            outcomes: List::new(vec![
+            outcomes: list(vec![
                 Deleted::Gone,
                 Deleted::NotThere,
                 Deleted::Locked {
@@ -472,8 +521,33 @@ fn data(rows: &mut Rows) {
                 Deleted::NotKnown {
                     why: WhyNotKnown::Failed,
                 },
-            ])
-            .unwrap(),
+                Deleted::Changed { hash },
+                Deleted::StillNeeded { by: NeededBy::Link },
+                Deleted::TooFresh { until: time(NOW) },
+            ]),
+        },
+    );
+
+    rows.ask(ObjectRestore { space: space() });
+    rows.add("object_restore", "body", &logs::order());
+    rows.answer::<ObjectRestore>(
+        "",
+        &ObjectRestoreAnswer {
+            again: Again::Already,
+        },
+    );
+    rows.add(
+        "object_restore",
+        "body of the answer",
+        &Returns {
+            outcomes: list(vec![
+                Returned::There,
+                Returned::Erased,
+                Returned::NotThere,
+                Returned::NotKnown {
+                    why: WhyNotKnown::NoAnswer,
+                },
+            ]),
         },
     );
 
@@ -488,6 +562,7 @@ fn data(rows: &mut Rows) {
     rows.ask(ObjectList {
         space: space(),
         class: ObjectClass::Pack,
+        which: WhichObjects::Hidden,
         after: After::Name {
             name: ObjectName::Pack { id },
         },
@@ -498,13 +573,30 @@ fn data(rows: &mut Rows) {
         "object_list",
         "body of the answer",
         &Objects {
-            objects: List::new(vec![Listed {
-                name: ObjectName::Pack { id },
-                length: ObjectLength::new(300).unwrap(),
-                version: ObjectVersion::FIRST,
-                time: time(1_798_520_400),
-            }])
-            .unwrap(),
+            objects: list(vec![
+                Listed {
+                    name: ObjectName::Pack { id },
+                    length: ObjectLength::new(300).unwrap(),
+                    hash,
+                    time: time(NOW),
+                    hidden_until: Setting::Is(time(NOW + 60)),
+                    needed: Needed::Needed {
+                        by: NeededBy::Record,
+                    },
+                },
+                Listed {
+                    name: ObjectName::Pack {
+                        id: PackId::from_bytes([0x29; 16]),
+                    },
+                    length: ObjectLength::new(5).unwrap(),
+                    hash: PackName::from_bytes([0x29; 32]),
+                    time: time(NOW - 60),
+                    hidden_until: Setting::Unset,
+                    needed: Needed::Unnamed {
+                        since: time(NOW - 60),
+                    },
+                },
+            ]),
         },
     );
 }
@@ -521,6 +613,7 @@ fn spaces(rows: &mut Rows) {
         &HeadGetAnswer {
             head: head_now(),
             seen: Seen::MaybeOld,
+            signed: Setting::Unset,
         },
     );
     rows.answer::<HeadGet>(
@@ -530,6 +623,7 @@ fn spaces(rows: &mut Rows) {
                 restores: RestoreEpoch::new(1),
             },
             seen: Seen::Leader,
+            signed: Setting::Is(papers::empty_space()),
         },
     );
 
@@ -541,13 +635,31 @@ fn spaces(rows: &mut Rows) {
         },
         key_epoch: Epoch::new(3).unwrap(),
     });
+    rows.add(
+        "head_set",
+        "body",
+        &NewHead {
+            entry: HeadBytes::new(vec![0xd0, 0xd1]).unwrap(),
+            needs: list(vec![Named {
+                name: ObjectName::Pack { id: pack().1 },
+                hash: pack().0,
+            }]),
+            freed: list(vec![Named {
+                name: repository(LOG),
+                hash: pack().0,
+            }]),
+        },
+    );
     rows.answer::<HeadSet>(
         "",
         &HeadSetAnswer {
+            again: Again::Now,
             number: HeadNumber::new(7).unwrap(),
             hash: head_hash(),
-            restores: RestoreEpoch::new(1),
-            time: time(1_798_520_400),
+            time: time(NOW),
+            pieces: Pieces::NotHome {
+                may_lose: MayLose::NoServer,
+            },
         },
     );
 }
@@ -560,10 +672,7 @@ pub fn refusals() -> Vec<Refusal> {
             with: Lost::Head { head: head_now() },
         }
         .into(),
-        MapStale {
-            epoch: MapEpoch::new(26).unwrap(),
-        }
-        .into(),
+        MapStale { map: map(26) }.into(),
         Overloaded {
             others: List::new(vec![node()]).unwrap(),
         }
@@ -613,5 +722,45 @@ pub fn refusals() -> Vec<Refusal> {
             smallest: ClientVersion::new(1, 0, 0),
         }
         .into(),
+    ]
+}
+
+/// Other forms of a refusal, and the bodies of refusals.
+fn beside_the_refusals() -> Vec<Row> {
+    let right = Conflict {
+        with: Lost::Right {
+            places: RightPlaces {
+                team: place(9),
+                space: Setting::Is(place(4)),
+            },
+        },
+    };
+    let ended = Forbidden {
+        why: WhyForbidden::Ended {
+            how: HowEnded::ByEntry { place: place(9) },
+        },
+    };
+    let logs = LogNames {
+        logs: list(vec![log()]),
+    };
+    let names = ObjectNames {
+        names: list(vec![ObjectName::Pack { id: pack().1 }]),
+    };
+    let of = |status: Status, what: &str| format!("{} {what}", status.name());
+    vec![
+        row(
+            of(Status::Conflict, "refusal when the right has changed"),
+            &right,
+        ),
+        row(of(Status::Conflict, "body with the logs"), &logs),
+        row(of(Status::NotFound, "body with the objects"), &names),
+        row(
+            of(Status::Forbidden, "refusal of a right that has ended"),
+            &ended,
+        ),
+        row(
+            of(Status::Forbidden, "body with the proof"),
+            &papers::end_proof(),
+        ),
     ]
 }

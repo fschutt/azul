@@ -43,14 +43,14 @@ use azlin_regbase::{
     ProofKeys, ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes,
     SignerPublic, SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 use crate::policy::{AccountPolicy, PolicyRest};
 
-/// The longest [`AppScopes`], in bytes.
-pub const APP_SCOPES_MAX_LEN: usize = 512;
+/// The longest [`AppScopes`], in bytes: 1,024 names of 48 letters, each with its line end. An entry of the team log names no more.
+pub const APP_SCOPES_MAX_LEN: usize = 1_024 * 49;
 
 /// The most voters of a metadata group (a Raft group of this size is the practical limit).
 pub const VOTERS_MAX: usize = 15;
@@ -160,7 +160,7 @@ closed_enum! {
 
 closed_enum! {
     /// How a device was enrolled (planning/architecture.md section 5.3 `enrolled_by`: own device,
-    /// quorum, recovery code).
+    /// quorum, recovery code). The words are those of the team log (`azlin_teamlog::EnrolledBy::word`).
     ///
     /// Caller: `DeviceRow::enrolled_by`; S9c (the hold applies to quorum and recovery).
     EnrolledBy, "enrolled by", {
@@ -168,8 +168,14 @@ closed_enum! {
         OwnDevice = 0 => "own_device",
         /// Approved by a quorum of admins: the hold applies.
         Quorum = 1 => "quorum",
-        /// Enrolled with a recovery code: the hold applies.
-        RecoveryCode = 2 => "recovery_code",
+        /// Brought in with the printed code: the hold applies.
+        Code = 2 => "code",
+        /// Brought in with the help of two contacts: the hold applies.
+        Contacts = 3 => "contacts",
+        /// The device that opened the account.
+        Genesis = 4 => "genesis",
+        /// The first device of somebody who was invited.
+        Invite = 5 => "invite",
     }
 }
 
@@ -413,12 +419,11 @@ impl Canon for Holds {
     }
 }
 
-/// An app principal's scopes as the canonical bytes azlin-creds' `Scopes` encodes them to:
-/// opaque to the registry, which stores them with the principal and lets S9b and S9g decode them
-/// (an app's credential must carry a subset). At most [`APP_SCOPES_MAX_LEN`] bytes. `Debug` prints
-/// the length only.
+/// The names of the apps that a principal may sign for, in order, each with a line end. Example: `azmail`
+/// and `ci` are the bytes `azmail\nci\n`. The team log has the same names in its state; this is the copy that
+/// is shown. At most [`APP_SCOPES_MAX_LEN`] bytes. `Debug` prints the length only.
 ///
-/// Caller: `AppFacts::scopes`; S9b (`GrantFacts.scopes`), S9g (`AppScopeWidened`).
+/// Caller: `AppFacts::apps`; S9b (`GrantFacts.scopes`), S9g (`AppScopeWidened`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct AppScopes(Vec<u8>);
 
@@ -642,16 +647,15 @@ impl Canon for VoterSet {
 
 canon_struct! {
     /// The facts only an app principal has (planning/architecture.md section 5.3 `reg_member`:
-    /// "For `kind = app`: `app_name`, `scopes`, `expires_at`, `attestation_policy`").
+    /// "For `kind = app`: `app_name`, `scopes`, `expires_at`, `attestation_policy`"). Its name is sealed in
+    /// the team log, so no server knows it.
     ///
     /// Caller: `MemberRow::app`; S9b (an expired principal is refused), S9g (scopes only narrow).
     pub struct AppFacts {
-        /// The app's name (a short printable text).
-        pub app_name: SmallText,
-        /// The scopes the principal may be given: azlin-creds' canonical bytes.
-        pub scopes: AppScopes,
-        /// The day the principal expires.
-        pub expires_at: DayStart,
+        /// The apps in whose name it may sign entries, as its invitation in the team log says.
+        pub apps: AppScopes,
+        /// The day the principal expires; `None`: it has no end.
+        pub expires_at: Option<DayStart>,
         /// What the app must attest, if anything (a word of the attestation units).
         pub attestation_policy: Option<SmallText>,
     }
@@ -690,6 +694,9 @@ registry_tables! {
         pub period_until: Option<DayStart> => ["period_until" DayStart Time],
         /// `quota_bytes`: from the entitlement.
         pub quota: ByteCount => ["quota_bytes" NotATime Count],
+        /// ADDITION (D-3): what the account held when it stopped taking files ([`crate::account::held`]); `None`: it
+        /// takes them.
+        pub held: Option<ByteCount> => ["held_bytes" NotATime Count],
         /// `seats`: from the entitlement.
         pub seats: u32 => ["seats" NotATime Count],
         /// ADDITION (D-3): how long deleted files are kept (a span of days).
@@ -708,7 +715,7 @@ registry_tables! {
         /// `policy_epoch`: a new epoch invalidates credentials.
         pub policy_epoch: PolicyEpoch => ["policy_epoch" NotATime Count],
         /// `genesis_hash`: hash of the log's first entry: the account's pin.
-        pub genesis_hash: Option<[u8; 32]> => ["genesis_hash" NotATime Hash],
+        pub genesis_hash: Option<Hash48> => ["genesis_hash" NotATime Hash],
         /// `audit_pub`: the team's audit public key, which its audit events are sealed to.
         pub audit_pub: Option<SealPublic> => ["audit_pub" NotATime Key],
         /// `escrow_pub`: the team's escrow public key, which escrowed keys are sealed to.
@@ -738,12 +745,15 @@ registry_tables! {
         pub state: MemberState => ["state" NotATime Word],
         /// `key_suite`, `kem_pub`, `sig_pub`: what is sealed to the member goes to `kem_pub` (P-384
         /// and ML-KEM-1024), what the member signs is checked with `sig_pub` (Ed25519 and ML-DSA-87),
-        /// and `key_suite` is the number of the suite both bundles are of.
-        pub keys: StrongColumns => [
+        /// and `key_suite` is the number of the suite both bundles are of. `None`: somebody who was
+        /// invited and has not come yet. His keys come with his first device.
+        pub keys: Option<StrongColumns> => [
             "key_suite" NotATime Word,
             "kem_pub" NotATime Key,
             "sig_pub" NotATime Key
         ],
+        /// `key_epoch`: the number of these keys. A `member_rekey` puts the next ones here.
+        pub key_epoch: azlin_keys::Epoch => ["key_epoch" NotATime Count],
         /// `quota_cap`: the most this member may use; `None`: no cap.
         pub quota_cap: Option<ByteCount> => ["quota_cap" NotATime Count],
         /// `log_seq`: the team-log position of the member's last entry.
@@ -752,10 +762,9 @@ registry_tables! {
         pub added_at: DayStart => ["added_at" DayStart Time],
         /// `removed_at`: the day the member was removed.
         pub removed_at: Option<DayStart> => ["removed_at" DayStart Time],
-        /// For `kind = app`: `app_name`, `scopes`, `expires_at`, `attestation_policy`.
+        /// For `kind = app`: `apps`, `expires_at`, `attestation_policy`.
         pub app: Option<AppFacts> => [
-            "app_name" NotATime Word,
-            "scopes" NotATime Signed,
+            "apps" NotATime Word,
             "expires_at" DayStart Time,
             "attestation_policy" NotATime Word
         ],
@@ -927,6 +936,9 @@ registry_tables! {
         pub name_sealed: Option<SealedBlob> => ["name_sealed" NotATime Sealed],
         /// `key_epoch`: the group key's epoch.
         pub key_epoch: azlin_keys::Epoch => ["key_epoch" NotATime Count],
+        /// `key_pub`: the public key of the group with this number, to which the key of a space is wrapped
+        /// for everybody in the group. `None`: nobody has made a key for the group yet.
+        pub key: Option<SealPublic> => ["key_pub" NotATime Key],
         /// `log_seq`: the team-log position of the group's last entry.
         pub log_seq: u64 => ["log_seq" NotATime Count],
     }
@@ -1044,6 +1056,8 @@ impl MemberRow {
     /// Whether `shown` was made with this member's key for this purpose, over the row's own account and
     /// member id. A member has no hardware key: a proof that carries a signature of one is refused.
     ///
+    /// A row without keys (somebody who was invited and has not come yet) proves nothing.
+    ///
     /// Implements planning/architecture.md section 5.3 ("App principals ... authenticate with a
     /// non-rotating, scoped, expiring key pair").
     ///
@@ -1053,11 +1067,14 @@ impl MemberRow {
         purpose: ProofPurpose,
         shown: &ProofOnConnection,
     ) -> Result<(), ProofError> {
+        let Some(keys) = &self.keys else {
+            return Err(ProofError::Bad);
+        };
         check_row_proof(
             purpose,
             &self.account,
             self.member.as_bytes(),
-            &self.keys,
+            keys,
             None,
             shown,
         )

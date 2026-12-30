@@ -12,8 +12,8 @@ use super::*;
 use crate::ops::NextGroupKey;
 
 /// `group_rekey` | admin; group_admin for a group of its scope; an admin or an owner of the group or of one
-/// above it | the group exists, archived or not; the number is the next one; the group never had this key |
-/// none.
+/// above it | the group exists, archived or not; the number is the next one; it is another key than the one
+/// that the group has | none.
 pub(super) fn group_rekey(
     c: &Ctx<'_>,
     group: &GroupId,

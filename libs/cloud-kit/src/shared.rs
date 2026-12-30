@@ -222,6 +222,12 @@ impl SharedKeyring {
         )
     }
 
+    /// Which map key signed the last prices this computer saw, for each storage service ([`crate::prices::SeenSigners`]).
+    #[must_use]
+    pub fn signers(&self) -> crate::prices::SeenSigners {
+        crate::prices::SeenSigners::new(Arc::clone(&self.keyring))
+    }
+
     /// What this user's computer paid for ([`crate::pending::PaidList`]): beside the open calls,
     /// in the folder every process of this user that spends the same credentials finds.
     ///

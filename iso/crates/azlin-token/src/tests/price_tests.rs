@@ -5,8 +5,11 @@
 
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{ClusterMap, Dc, Rule, Server};
+use azlin_proto::placement::prices::{PriceAnchor, SignedPrices, Signers};
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Ladder, TierPrice};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::drives::pending_tests::body_of;
@@ -194,11 +197,22 @@ fn get(path: &str) -> Request {
     r
 }
 
-fn checkout(tier: &str, months: i64, renews: Option<(&str, &str)>) -> Request {
+/// What an order names whose buyer read `amount` in `currency` on the price list with the number `list`.
+pub(crate) fn shown(list: u64, amount: u64, currency: &str) -> Value {
+    json!({"of": "list", "list": list, "price": {"amount": amount, "currency": currency}})
+}
+
+/// What a renewal under a price lock names: the buyer read that it costs at most `amount`.
+pub(crate) fn at_most(amount: u64, currency: &str) -> Value {
+    json!({"of": "at_most", "price": {"amount": amount, "currency": currency}})
+}
+
+/// An order whose buyer was shown `price` ([`shown`], [`at_most`]).
+fn checkout(tier: &str, months: i64, price: Value, renews: Option<(&str, &str)>) -> Request {
     let (_, public) = azlin_proto::claim::generate();
     let mut body = json!({
         "tier": tier, "method": "sepa", "months": months, "country": "DE",
-        "claim_key": azlin_proto::b64(&public),
+        "shown": price, "claim_key": azlin_proto::b64(&public),
     });
     if let Some((id, key)) = renews {
         body["renews"] = json!({"checkout_id": id, "issue_key": key});
@@ -224,7 +238,7 @@ fn an_unsigned_ladder_row_sells_nothing() {
     assert_eq!(r.status, 200, "{body}");
     assert!(ids(&body["tiers"]).is_empty(), "{body}");
     assert_eq!(body["unavailable_reason"], "no_price_ladder", "{body}");
-    let r = ready(svc.handle(checkout("1TB", 12, None), T0));
+    let r = ready(svc.handle(checkout("1TB", 12, shown(1, 5999, "EUR"), None), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 503, "{body}");
     assert_eq!(body["error"], "no_price_ladder", "{body}");
@@ -235,26 +249,20 @@ fn an_unsigned_ladder_row_sells_nothing() {
 #[test]
 fn an_older_map_is_refused_after_a_restart() {
     let root = fixture::root().id();
+    let mark = format!("map_epoch:{root}:eu1");
     let started = |highest: Option<u64>| {
         let mut answers = priced_answers(&[(decided(1, 0), true)]);
-        answers.extend(highest.map(|epoch| marked(&format!("map_epoch:{root}:eu1"), epoch)));
+        answers.extend(highest.map(|epoch| marked(&mark, epoch)));
         let (svc, sent) = priced(answers);
         let view = ready(tiers::view(&svc, T0));
         let sent = sent.lock().unwrap().clone();
-        let kept = sent.into_iter().find(|s| {
-            s["sql"]
-                .as_str()
-                .is_some_and(|q| q.contains("into credit_marks"))
-        });
-        (view, kept)
+        (view, kept_mark(&sent, &mark))
     };
     let epoch = one_server().epoch;
 
     let (view, kept) = started(None);
     assert_eq!(view.capacity().map(|c| c.epoch), Some(epoch));
-    let kept = kept.expect("the first map's epoch is kept");
-    let mark = format!("map_epoch:{root}:eu1");
-    assert!(kept["args"].to_string().contains(&mark), "{kept}");
+    assert!(kept.is_some(), "the first map's epoch is kept");
 
     // the same map after a restart: it counts, and there is nothing to write
     let (view, kept) = started(Some(epoch));
@@ -270,6 +278,15 @@ fn an_older_map_is_refused_after_a_restart() {
         "{said}"
     );
     assert!(view.trusted, "the key is good: {:?}", view.problems);
+}
+
+/// The statement among `sent` that keeps the mark `name`.
+fn kept_mark(sent: &[Value], name: &str) -> Option<Value> {
+    let keeps = |s: &&Value| {
+        let sql = s["sql"].as_str().unwrap_or("");
+        sql.contains("into credit_marks") && s["args"].to_string().contains(name)
+    };
+    sent.iter().find(keeps).cloned()
 }
 
 /// A mark that the server wrote before it was started again.
@@ -297,11 +314,7 @@ fn a_replaced_map_key_does_not_count_again_after_a_restart() {
         let (svc, sent) = priced(answers);
         let view = ready(tiers::view(&svc, now));
         let sent = sent.lock().unwrap().clone();
-        let kept = sent.into_iter().any(|s| {
-            let sql = s["sql"].as_str().unwrap_or("");
-            sql.contains("into credit_marks") && s["args"].to_string().contains(&mark)
-        });
-        (view, kept)
+        (view, kept_mark(&sent, &mark).is_some())
     };
     let next = || key_row_of(&fixture::map_key(1), T0);
 
@@ -322,6 +335,46 @@ fn a_replaced_map_key_does_not_count_again_after_a_restart() {
     // a week later the row alone is enough to end it
     let (view, _) = started(vec![key_row(), next()], Some(1), T0 + 7 * DAY);
     assert!(view.map.is_none() && view.book.newest().is_none());
+}
+
+/// The operator raised his prices with list 2. Then the control database was restored from a backup that ends with list 1, and the token
+/// server was started again. It knows from the other database that there was a list 2, so it sells nothing by list 1 and says what to do.
+/// The mark counts for the map key that signed list 2: one by another key, and one of another cluster, stop nothing.
+#[test]
+fn an_older_price_list_does_not_count_after_a_restore_and_a_restart() {
+    let root = fixture::root().id();
+    let mark = format!("price_list:{root}:eu1:0");
+    let started = |versions: std::ops::RangeInclusive<u64>, known: Option<(&str, u64)>| {
+        let lists: Vec<_> = versions.map(|v| (decided(v, 0), true)).collect();
+        let mut answers = priced_answers(&lists);
+        answers.extend(known.map(|(name, version)| marked(name, version)));
+        let (svc, sent) = priced(answers);
+        let view = ready(tiers::view(&svc, T0));
+        let sold = view.active(T0).map(|ladder| ladder.version);
+        let kept = kept_mark(&sent.lock().unwrap().clone(), &mark);
+        (sold, kept, view.problems.join(" "))
+    };
+
+    let (sold, kept, said) = started(1..=2, None);
+    assert_eq!(sold, Some(2), "{said}");
+    let kept = kept.expect("list 2 is kept");
+    assert!(kept["args"].to_string().contains("\"2\""), "{kept}");
+    let (sold, kept, said) = started(1..=2, Some((mark.as_str(), 2)));
+    assert_eq!((sold, kept), (Some(2), None), "{said}");
+
+    let (sold, kept, said) = started(1..=1, Some((mark.as_str(), 2)));
+    assert_eq!((sold, kept.is_some()), (None, false), "{said}");
+    assert!(said.contains("version 2 was taken before"), "{said}");
+    assert!(said.contains("azctl prices apply"), "{said}");
+
+    for other in [
+        format!("price_list:{root}:eu1:7"),
+        format!("price_list:{root}:us1:0"),
+        format!("price_list:{}:eu1:0", fixture::root_of(2).id()),
+    ] {
+        let (sold, _, said) = started(1..=1, Some((other.as_str(), 2)));
+        assert_eq!(sold, Some(1), "{other}: {said}");
+    }
 }
 
 /// The hostile act: map key 0 was stolen, and the thief signs price list 3 with it. The operator replaces the key: lists 1 and 2 have the
@@ -433,7 +486,22 @@ fn the_signed_ladder_is_what_the_tiers_and_a_checkout_show() {
     );
     assert_eq!(body["tiers"][3]["price_cents_month"], 599, "{body}");
     assert_eq!(body["ladder"]["version"], 1, "{body}");
-    let r = ready(svc.handle(checkout("1TB", 12, None), T0));
+    // an app that knows the root key alone checks the prices with what came along
+    let signed = STANDARD
+        .decode(body["signed"].as_str().expect("signed prices"))
+        .expect("base64");
+    let signed = SignedPrices::from_bytes(&signed).expect("signed prices");
+    let anchor = PriceAnchor {
+        issuer: fixture::issuer(),
+        lowest: 0,
+    };
+    let mut signers = Signers::new(&anchor, None, &signed.keys);
+    let list = signed.lists.first().expect("the list on sale");
+    let read: azlin_contract::PriceLadder = serde_json::from_str(&list.body).expect("a ladder");
+    assert_eq!(read.version, 1);
+    let checked = signers.check(list.key_gen, &read.canonical(), &list.sig, T0);
+    assert_eq!(checked, Ok(()));
+    let r = ready(svc.handle(checkout("1TB", 12, shown(1, 5999, "EUR"), None), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     assert_eq!(body["amount_cents"], 5999, "{body}");
@@ -457,6 +525,72 @@ fn the_signed_ladder_is_what_the_tiers_and_a_checkout_show() {
     );
 }
 
+/// The buyer read a price, and the operator put another list on sale before he pressed the button. An order that names another list,
+/// another amount, another currency or no price at all is refused with the price now, and no order is made: no row, no lock taken, no
+/// provider asked. The same for a renewal that costs more than its buyer was shown, or that names the price of a list.
+#[test]
+fn an_order_with_another_list_amount_or_currency_is_refused() {
+    let (key, hash) = crate::payments::new_issue_key();
+    // list 1 sold 1 TB for EUR 59.99 a year, list 2 sells it for EUR 69.99; the lock of ck_old holds the price of list 1
+    let shop = || {
+        let v2 = with_price(decided(2, T0 - 86_400), "1TB", 699, 6999);
+        let earlier: Row = vec![
+            ("id", json!("ck_old")),
+            ("tier", json!("1TB")),
+            ("status", json!("approved")),
+            ("ladder_version", json!(1)),
+            ("issue_key_hash", json!(hash)),
+            ("renewed_by", Value::Null),
+        ];
+        let mut answers = priced_answers(&[(decided(1, 0), true), (v2, true)]);
+        answers.push(("renewed_by from checkouts where id", vec![earlier]));
+        priced(answers)
+    };
+    let asked = |price: Value, renews: Option<(&str, &str)>| {
+        let (svc, sent) = shop();
+        let r = ready(svc.handle(checkout("1TB", 12, price, renews), T0));
+        let written = sent.lock().unwrap().iter().any(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.starts_with("insert into checkouts") || sql.starts_with("update checkouts")
+        });
+        let body = body_of(&r);
+        (r.status, body["error"].clone(), body["now"].clone(), written)
+    };
+    let lock = Some(("ck_old", key.as_str()));
+    let refused = |now: u64| {
+        let now = json!({"amount": now, "currency": "EUR"});
+        (409, json!("price_changed"), now, false)
+    };
+
+    let taken = asked(shown(2, 6999, "EUR"), None);
+    assert_eq!((taken.0, taken.3), (201, true), "{taken:?}");
+    for (price, why) in [
+        (shown(1, 5999, "EUR"), "the list before, at its own price"),
+        (shown(1, 6999, "EUR"), "another list"),
+        (shown(2, 6998, "EUR"), "another amount"),
+        (shown(2, 6999, "PLN"), "another currency"),
+        (at_most(6999, "EUR"), "a new order has no price lock"),
+        (Value::Null, "no price"),
+    ] {
+        assert_eq!(asked(price, None), refused(6999), "{why}");
+    }
+
+    let taken = asked(at_most(5999, "EUR"), lock);
+    assert_eq!((taken.0, taken.3), (201, true), "{taken:?}");
+    for (price, why) in [
+        (at_most(5998, "EUR"), "more than he was shown"),
+        (at_most(5999, "PLN"), "another currency"),
+        (shown(1, 5999, "EUR"), "the price of a list"),
+        (Value::Null, "no price"),
+    ] {
+        assert_eq!(asked(price, lock), refused(5999), "{why}");
+    }
+
+    // what does not read as a price is a fault of the program that sent it
+    let odd = asked(json!({"of": "list", "list": 2}), None);
+    assert_eq!((odd.0, odd.1, odd.3), (400, json!("bad_request"), false));
+}
+
 #[test]
 fn a_renewal_keeps_the_price_of_the_version_its_checkout_locked() {
     let (key, hash) = crate::payments::new_issue_key();
@@ -472,14 +606,15 @@ fn a_renewal_keeps_the_price_of_the_version_its_checkout_locked() {
     let mut answers = priced_answers(&[(decided(1, 0), true), (v2, true)]);
     answers.push(("renewed_by from checkouts where id", vec![earlier]));
     let (svc, _) = priced(answers);
-    let new = ready(svc.handle(checkout("1TB", 12, None), T0));
+    let new = ready(svc.handle(checkout("1TB", 12, shown(2, 6999, "EUR"), None), T0));
     assert_eq!(body_of(&new)["amount_cents"], 6999, "a new customer");
-    let r = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", &key))), T0));
+    let most = || at_most(5999, "EUR");
+    let r = ready(svc.handle(checkout("1TB", 12, most(), Some(("ck_old", &key))), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     assert_eq!(body["amount_cents"], 5999, "the locked price: {body}");
     assert_eq!(body["ladder_version"], 1, "{body}");
-    let wrong = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", "not-the-key"))), T0));
+    let wrong = ready(svc.handle(checkout("1TB", 12, most(), Some(("ck_old", "not-the-key"))), T0));
     assert_eq!(wrong.status, 403, "{}", body_of(&wrong));
 }
 
@@ -500,7 +635,8 @@ fn a_tier_whose_full_quota_no_longer_fits_is_closed_with_a_waitlist() {
         .expect("20TB is listed as unavailable");
     assert_eq!(twenty["reason"], "temporarily_unavailable", "{body}");
     assert_eq!(twenty["waitlist"], true, "{body}");
-    let r = ready(svc.handle(checkout("20TB", 12, None), T0));
+    // it is closed for whatever price the order names, so its buyer reads of the waitlist and not of a price
+    let r = ready(svc.handle(checkout("20TB", 12, shown(1, 1, "EUR"), None), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 409, "{body}");
     assert_eq!(body["error"], "tier_unavailable", "{body}");
@@ -710,6 +846,7 @@ fn a_tokens_only_order_is_stored_as_one() {
     let (_, public) = azlin_proto::claim::generate();
     let body = json!({
         "tier": "1TB", "method": "sepa", "months": 1, "country": "DE",
+        "shown": shown(1, 599, "EUR"),
         "claim_key": azlin_proto::b64(&public), "grant": "period_tokens", "upgrade": false,
     });
     let r = ready(svc.handle(post("/v1/checkout", &body.to_string()), T0));

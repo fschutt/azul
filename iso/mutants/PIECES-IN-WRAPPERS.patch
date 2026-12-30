@@ -1,0 +1,16 @@
+# row: batch-entries
+# why: a write with too many pieces gets into the log because it is wrapped, and the message with it is too big for the other servers
+# killers: azinit:s3d::raft::batch::tests::the_pieces_of_a_wrapped_write_are_counted
+# replay: iso/scripts/mutants.sh --patch iso/mutants/PIECES-IN-WRAPPERS.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -502,8 +502,8 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
+         RaftRequest::Charged { inner, .. }
+         | RaftRequest::PutIfMoved { inner }
+         | RaftRequest::PutIfAbsent { inner }
+-        | RaftRequest::Asked { inner, .. }
+         | RaftRequest::Proposed { inner, .. } => entry_chunks(inner),
++        RaftRequest::Asked { .. } => 0,
+         RaftRequest::Registry { objects, .. } => match objects {
+             Some(objects) => entry_chunks(objects),
+             None => 0,

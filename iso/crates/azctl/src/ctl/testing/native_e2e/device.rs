@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_client::{
-    Account, Base, Client, ClientSettings, Found, HeadStep, History, Holder, Introduction, Limits,
-    Moved, NewHead, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours, Survivor, Unsure, Uploads,
+    Account, Base, Client, ClientSettings, Found, HeadStep, HelloNeeds, History, Holder,
+    Introduction, Limits, Moved, NewHead, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours,
+    Survivor, Unsure, Uploads,
 };
 use azlin_content::PackId;
 use azlin_creds::refresh::RefreshRequest;
@@ -643,6 +644,10 @@ impl Person {
 }
 
 impl Account for Person {
+    fn hello_needs(&self) -> HelloNeeds {
+        HelloNeeds::Nothing
+    }
+
     fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential> {
         let exporter = match self.signs {
             Signs::ThisConnection => *exporter,

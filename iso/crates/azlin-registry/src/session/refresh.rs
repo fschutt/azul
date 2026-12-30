@@ -50,6 +50,7 @@ use azlin_regbase::{
     HardwareKey, LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, ProofPurpose, SignerId,
     StrongColumns, TokenHash,
 };
+use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::entries::team_place;
@@ -505,8 +506,8 @@ fn by_app_key(
     if member.state != MemberState::Active {
         return Err(RefreshRefusal::AppNotActive.into());
     }
-    // the principal works through the day it expires on
-    if today > app.expires_at {
+    // the principal works through the day it expires on; one without an end works until it is taken out
+    if app.expires_at.is_some_and(|end| today > end) {
         return Err(RefreshRefusal::AppExpired.into());
     }
     if let Some(policy) = &app.attestation_policy {
@@ -515,6 +516,7 @@ fn by_app_key(
             _ => return Err(RefreshRefusal::Unauthorized.into()),
         }
     }
+    let keys = member.keys.as_ref().ok_or(RefreshRefusal::Unauthorized)?;
     let account = view
         .account(&cmd.account)?
         .ok_or(Invariant::new("member_without_account"))?;
@@ -529,9 +531,9 @@ fn by_app_key(
             issued_at: ctx.now,
             expires_at: terms.expires_at,
             nonce: cmd.nonce,
-            scopes: Some(app.scopes.clone()),
+            scopes: Some(app.apps.clone()),
             sso: None,
-            holder: holder_of(&member.keys)?,
+            holder: holder_of(keys)?,
             hardware: None,
             place: place_of(view, cmd)?,
         },

@@ -13,17 +13,11 @@ use crate::digest::registry_digest;
 use crate::rows::{AccountState, Holds, LogAction};
 
 fn request(account: AccountId) -> DeleteFacts {
-    DeleteFacts::Requested {
-        account,
-        entry_hash: [7; 32],
-    }
+    DeleteFacts::Requested { account }
 }
 
 fn cancel(account: AccountId) -> DeleteFacts {
-    DeleteFacts::Cancelled {
-        account,
-        entry_hash: [8; 32],
-    }
+    DeleteFacts::Cancelled { account }
 }
 
 /// A world with one account paid until day 100.

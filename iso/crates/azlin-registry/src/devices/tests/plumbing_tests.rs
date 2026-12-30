@@ -110,7 +110,7 @@ fn random_step(
             let path = match rng.below(4) {
                 0 | 1 => EnrolledBy::OwnDevice,
                 2 => EnrolledBy::Quorum,
-                _ => EnrolledBy::RecoveryCode,
+                _ => EnrolledBy::Code,
             };
             let same_member: Vec<&&DeviceRow> =
                 active.iter().filter(|d| d.member == row.member).collect();

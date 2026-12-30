@@ -36,6 +36,7 @@ fn s9e_01_a_device_credential_round_trips() {
     assert!(verified.sso().is_none());
     assert_eq!(verified.holder(), g.holder);
     assert_eq!(verified.hardware(), None);
+    assert_eq!(verified.place(), g.place);
     assert_eq!(verified.group(), GROUP);
     assert_eq!(verified.claims(), credential.claims());
 }

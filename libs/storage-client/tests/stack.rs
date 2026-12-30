@@ -19,7 +19,7 @@ use azlin_chain::LogEnd;
 use azlin_client::{Client, Found, HeadStep, History, Instead, Moved, Named, Ours, Unneeded};
 use azlin_cluster_map::fixture::map_key;
 use azlin_known::Read;
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{AccountId, RestoreEpoch};
 use azlin_space_log::{EntryRef, Members};
 use azlin_wire::ids::{MapEpoch, ObjectName};
 use azul_testroom::Room;
@@ -65,6 +65,10 @@ impl Restless<'_> {
 }
 
 impl History for Restless<'_> {
+    fn account(&self) -> AccountId {
+        self.log.account()
+    }
+
     async fn ours(&self) -> Read<Ours> {
         self.log.ours().await
     }

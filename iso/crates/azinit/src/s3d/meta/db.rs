@@ -24,6 +24,7 @@ use std::path::Path;
 
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::outcome::Read;
+use azlin_proto::pghealth::AwayMark;
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
@@ -1209,6 +1210,7 @@ impl MetaDb {
                 at,
                 entries,
             } => {
+                let before = away(tx)?;
                 // a report replaces what its reporter said before, and its reporter is up
                 tx.execute("delete from liveness where reporter=?1", params![reporter])?;
                 tx.execute(
@@ -1220,6 +1222,12 @@ impl MetaDb {
                     tx.execute(
                         "insert or replace into liveness(kind, id, state, reporter, at) values(?1,?2,?3,?4,?5)",
                         params![kind, id, enc(&f.state)?, reporter, at],
+                    )?;
+                }
+                if away(tx)? != before {
+                    tx.execute(
+                        "insert or replace into sm_meta(key, value) values(?1, ?2)",
+                        params![AWAY_MARK, &index.to_be_bytes()[..]],
                     )?;
                 }
                 RaftResponse::Ok
@@ -1918,6 +1926,21 @@ impl MetaDb {
         Ok(out)
     }
 
+    /// The entry that last changed who is away ([`AwayMark`]). A server compares it with what the others say before it
+    /// goes down for its update.
+    pub fn away_mark(&self) -> Read<AwayMark> {
+        Read::total(self.meta_get(AWAY_MARK)).and_then(|entry| match entry.as_deref() {
+            None => Read::Found(AwayMark::NEVER),
+            Some(bytes) => match <[u8; 8]>::try_from(bytes) {
+                Ok(entry) => Read::Found(AwayMark::at(u64::from_be_bytes(entry))),
+                Err(_) => Read::Failed(format!(
+                    "{} bytes as the last change of who is away",
+                    bytes.len()
+                )),
+            },
+        })
+    }
+
     /// A placed chunk's acknowledged shards (position, disk, BLAKE3), as its commit recorded them.
     pub fn chunk_shards(&self, id: &[u8; 16]) -> Read<Vec<azlin_proto::ingest::ShardRecord>> {
         let b = self
@@ -2471,6 +2494,26 @@ pub const SESSION_CHUNKS_MAX: usize = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY;
 
 /// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
 const LEADER_TIME: &str = "leader_time";
+
+/// `sm_meta`'s key of [`MetaDb::away_mark`]: eight bytes, big endian.
+const AWAY_MARK: &str = "away_mark";
+
+/// The disks, servers and datacenters that the table does not call up, by kind and number. When this changes, chunks were
+/// or will be written around somebody.
+fn away(tx: &Transaction<'_>) -> Result<std::collections::BTreeSet<(i64, i64)>> {
+    let mut st = tx.prepare_cached("select kind, id, state from liveness")?;
+    let mut rows = st.query([])?;
+    let mut out = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        match dec::<LiveState>(&row.get::<_, Vec<u8>>(2)?)? {
+            LiveState::Up => {}
+            LiveState::Down { .. } | LiveState::Maintenance { .. } => {
+                out.insert((row.get(0)?, row.get(1)?));
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// Restores `keys` of `bucket` as of `as_of` (D38; [`RaftRequest::Restore`] and its pages): each
 /// key's latest version at `as_of` becomes current again, a key created after it is undone. The
@@ -3092,7 +3135,7 @@ fn load_version(
     }))
 }
 
-fn insert_chunks(tx: &Transaction<'_>, chunks: &[ChunkRef]) -> Result<Vec<[u8; 16]>> {
+fn insert_chunks(tx: &Connection, chunks: &[ChunkRef]) -> Result<Vec<[u8; 16]>> {
     let mut ids = Vec::with_capacity(chunks.len());
     for c in chunks {
         let n = tx.execute(
@@ -3176,8 +3219,8 @@ fn add_garbage(tx: &Transaction<'_>, slot: u32, l: &Locator) -> Result<()> {
     Ok(())
 }
 
-fn insert_object(
-    tx: &Transaction<'_>,
+pub(super) fn insert_object(
+    tx: &Connection,
     version: u64,
     bucket: &str,
     key: &str,
@@ -3207,7 +3250,7 @@ fn insert_object(
     Ok(())
 }
 
-fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
+fn tombstone(tx: &Connection, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
     // a live version is retained from now on: its bytes join the bucket's counter (one that was
     // retained already is not counted twice)
     let live: Option<i64> = tx
@@ -3228,7 +3271,7 @@ fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i6
 }
 
 /// The bucket's retained bytes change by `bytes` (the counter of [`MetaDb::retained`]).
-fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()> {
+fn adjust_retained(tx: &Connection, bucket: &str, bytes: i64) -> Result<()> {
     tx.execute(
         "insert into bucket_retained(bucket, bytes) values(?1,?2) on conflict(bucket) do update set bytes = max(0, bytes + ?2)",
         params![bucket, bytes],
@@ -3236,7 +3279,7 @@ fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()>
     Ok(())
 }
 
-fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) -> Result<()> {
+fn adjust_usage(tx: &Connection, bucket: &str, bytes: i64, objects: i64) -> Result<()> {
     tx.execute(
         "insert into bucket_usage(bucket, bytes, objects) values(?1,?2,?3) on conflict(bucket) do update set bytes = max(0, bytes + ?2), objects = max(0, objects + ?3)",
         params![bucket, bytes, objects],
@@ -3303,7 +3346,7 @@ fn relocate(
 }
 
 fn delete_current(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     cur: &ObjectMeta,
@@ -3317,7 +3360,7 @@ fn delete_current(
 }
 
 fn writer_of(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,
@@ -3334,7 +3377,7 @@ fn writer_of(
 
 /// Charges version `version` of `key` to `share` (none: the owner, as the column says already).
 fn set_writer(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,
@@ -3351,7 +3394,7 @@ fn set_writer(
 
 /// What `share` stores in `bucket` changes by `bytes` and `objects`; nothing for the owner.
 fn adjust_share(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     share: Option<&str>,
     bytes: i64,
@@ -3646,6 +3689,9 @@ fn purge_rows(
     }
     Ok((n, bytes))
 }
+
+#[path = "db_moves.rs"]
+pub mod moves;
 
 #[cfg(test)]
 #[path = "db_placed_tests.rs"]

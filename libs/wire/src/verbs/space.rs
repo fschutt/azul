@@ -329,6 +329,8 @@ pub struct RestoredEntry {
     pub number: HeadNumber,
     /// The hash of the opened entry, not the one in a head.
     pub hash: Hash48,
+    /// The restore in whose history the entry stands. The head `from` has the same number in `restores`.
+    pub before: RestoreEpoch,
 }
 
 impl RestoreAsOf {
@@ -348,10 +350,12 @@ impl RestoreAsOf {
                         number,
                         hash,
                     },
+                before,
                 ..
             }] if one_row && *space == self.space => Ok(RestoredEntry {
                 number: *number,
                 hash: *hash,
+                before: *before,
             }),
             _ => Err(Bad::NotAllowed { field: "shown" }),
         }

@@ -6,7 +6,7 @@ use azlin_wire::{
     verbs::*,
 };
 
-use super::{list, pack, repository, space, time, Rows, NOW};
+use super::{list, logs, pack, repository, space, time, Rows, LOG, NOW};
 
 pub(super) fn rows(rows: &mut Rows) {
     let name = ObjectName::Pack { id: pack().1 };
@@ -16,7 +16,7 @@ pub(super) fn rows(rows: &mut Rows) {
         "object_verify",
         "body",
         &ObjectVerifyBody {
-            names: list(vec![name.clone(), repository("log/a7-3f9c")]),
+            names: list(vec![name.clone(), repository(LOG)]),
         },
     );
     rows.answer::<ObjectVerify>("", &ObjectVerifyAnswer {});
@@ -27,6 +27,9 @@ pub(super) fn rows(rows: &mut Rows) {
             outcomes: list(vec![
                 ObjectHealth::Whole {
                     read: Setting::Is(time(NOW)),
+                    pieces: Pieces::Home {
+                        may_lose: MayLose::ThreeServers,
+                    },
                 },
                 ObjectHealth::Short {
                     missing: ShardCount::new(1).unwrap(),
@@ -42,13 +45,24 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(LockSet {
-        space: space(),
-        change: LockChange::NewObjects {
-            rule: LockRule::Compliance { days },
-        },
-    });
-    rows.answer::<LockSet>("", &LockSetAnswer { time: time(NOW) });
+    let outcomes = Outcomes {
+        outcomes: list(vec![
+            Ordered::Now,
+            Ordered::Waits { until: time(NOW) },
+            Ordered::NotThere,
+            Ordered::Locked {
+                held: Held::LegalHold,
+            },
+            Ordered::NotKnown {
+                why: WhyNotKnown::Failed,
+            },
+            Ordered::Changed { hash: pack().0 },
+        ]),
+    };
+    rows.ask(LockSet { space: space() });
+    rows.add("lock_set", "body", &logs::order());
+    rows.answer::<LockSet>("", &LockSetAnswer { again: Again::Now });
+    rows.add("lock_set", "body of the answer", &outcomes);
 
     rows.ask(LockGet {
         space: space(),
@@ -71,15 +85,13 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(HoldSet {
-        space: space(),
-        on: HeldThing::Space,
-        hold: Hold::Lift,
-    });
+    rows.ask(HoldSet { space: space() });
+    rows.add("hold_set", "body", &logs::order());
     rows.answer::<HoldSet>(
         "",
         &HoldSetAnswer {
-            outcome: HoldChanged::Already,
+            again: Again::Already,
         },
     );
+    rows.add("hold_set", "body of the answer", &outcomes);
 }

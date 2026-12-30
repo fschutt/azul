@@ -48,7 +48,7 @@ impl Ask for RequestCreate {
 // ---- request_upload ----
 
 header! {
-    /// Puts one sealed file into a request. The body is the file.
+    /// Puts one sealed file into a request, or one piece of a file that is longer than an object can be. The body is the file or the piece.
     RequestUpload {
         1 must request: RequestId,
         /// The sender draws it. When an answer was lost, he sends the same file with the same id again.
@@ -59,6 +59,9 @@ header! {
         /// For a request that takes files from one sender only, such as the server that takes mail in: his signatures under `azlin-drop-v1`, over the
         /// request, the id, the hash and the length.
         5 must sender: Setting<Signatures>,
+        /// For a later piece of a file: the id of its first piece. Such a piece is not counted as a file of its own. It is not signed: which pieces
+        /// belong together says their sealed head, and only a device of the space reads that.
+        6 must first: Setting<DropId>,
     }
 }
 
@@ -77,6 +80,8 @@ choice! {
         6 TooManyBytes,
         /// The request takes files from one sender only, and this file is not signed by him.
         7 OtherSender,
+        /// The first piece that this one names is not there.
+        8 NoFirst,
     }
 }
 
@@ -110,6 +115,13 @@ impl Ask for RequestUpload {
         Right::Drop
     }
 
+    fn check(&self) -> Result<(), Bad> {
+        if self.first == Setting::Is(self.drop) {
+            return Err(Bad::NotAllowed { field: "first" });
+        }
+        Ok(())
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::Exactly(self.length.get())
     }
@@ -123,7 +135,8 @@ impl Answer for RequestUploadAnswer {
             | Dropped::Over
             | Dropped::TooManyFiles
             | Dropped::TooManyBytes
-            | Dropped::OtherSender => BodyLength::None,
+            | Dropped::OtherSender
+            | Dropped::NoFirst => BodyLength::None,
         }
     }
 }
@@ -201,6 +214,8 @@ header! {
         /// The signatures that came with [`RequestUpload`]. The device checks them again with the key in the entry `request_set`, and takes a file without
         /// them only when the request is open for everybody.
         7 must sender: Setting<Signatures>,
+        /// The first piece of its file, when it is a later one.
+        8 must first: Setting<DropId>,
     }
 }
 

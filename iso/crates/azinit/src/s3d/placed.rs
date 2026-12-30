@@ -32,6 +32,7 @@ use std::time::Duration;
 use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
 use azlin_proto::outcome::{Read, ReadFailed};
+use azlin_proto::pghealth::AwayMark;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerState};
 use azlin_proto::placement::names::MapHash;
@@ -44,6 +45,7 @@ use azlin_proto::receipt::Receipt;
 use azlin_proto::units::{ByteSize, Secs, UnixSecs};
 use bytes::Bytes;
 use openraft::BasicNode;
+use tokio::time::Instant;
 
 use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
@@ -385,9 +387,8 @@ pub struct MapCache {
     state: Arc<MapState>,
     /// The control plane, for an out-of-cycle poll when a peer names a newer epoch; none in tests.
     control: Option<Arc<Control>>,
-    /// The overlay: [`ClusterView::with_own`] of the metadata group's liveness table and this
-    /// server's own facts, and the table it was made of ([`liveness_loop`] keeps both current).
-    overlay: Mutex<(ClusterView, Vec<(Subject, Liveness)>)>,
+    /// What the writers go around ([`liveness_loop`] keeps it current).
+    overlay: Mutex<Overlay>,
     /// The prepared map, with the epoch and the out and skip sets it was built for.
     view: Mutex<Option<PreparedView>>,
     /// When the last out-of-cycle poll was asked for (unix seconds).
@@ -399,6 +400,17 @@ pub struct MapCache {
     /// This server's disks its disk monitor advises draining: new shards are placed as if the
     /// map said they were draining (the PG engine moves their old ones away).
     draining: Mutex<BTreeSet<DiskId>>,
+}
+
+/// Who is away, as the writers of this server know it.
+struct Overlay {
+    /// The metadata group's liveness table as read last.
+    table: ClusterView,
+    /// [`ClusterView::with_own`] of it and this server's own facts.
+    merged: Vec<(Subject, Liveness)>,
+    /// Since when nobody has gone away or come back in it. A disk of this server counts too, before the group has it in
+    /// its table.
+    since: Instant,
 }
 
 /// A prepared map and what it was built for: the epoch, the out set, the skip set, the disks
@@ -446,7 +458,11 @@ impl MapCache {
         MapCache {
             state,
             control,
-            overlay: Mutex::new((ClusterView::default(), Vec::new())),
+            overlay: Mutex::new(Overlay {
+                table: ClusterView::default(),
+                merged: Vec::new(),
+                since: Instant::now(),
+            }),
             view: Mutex::new(None),
             asked: AtomicI64::new(0),
             dc_down_seen: Mutex::new(None),
@@ -464,7 +480,24 @@ impl MapCache {
                     Some(std::time::Instant::now());
             }
         }
-        *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = (view, merged);
+        let mut overlay = self.overlay.lock().unwrap_or_else(|p| p.into_inner());
+        let away = |entries: &[(Subject, Liveness)]| -> BTreeSet<Subject> {
+            let away = entries.iter().filter(|(_, state)| *state != Liveness::Up);
+            away.map(|(subject, _)| *subject).collect()
+        };
+        let same = overlay.table.mark() == view.mark() && away(&overlay.merged) == away(&merged);
+        *overlay = Overlay {
+            table: view,
+            merged,
+            since: if same { overlay.since } else { Instant::now() },
+        };
+    }
+
+    /// The last change of who is away that the writers go by, and since when they have gone by it. None before the table
+    /// was read.
+    pub fn away_known(&self) -> Option<(AwayMark, Instant)> {
+        let overlay = self.overlay.lock().unwrap_or_else(|p| p.into_inner());
+        Some((overlay.table.mark()?, overlay.since))
     }
 
     /// Whether something may be deleted now, or two maps of one number wait for the owner's word
@@ -495,7 +528,7 @@ impl MapCache {
         self.overlay
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .0
+            .table
             .clone()
     }
 
@@ -509,7 +542,7 @@ impl MapCache {
         self.overlay
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .1
+            .merged
             .clone()
     }
 
@@ -2009,8 +2042,9 @@ pub(crate) trait LivenessSide: Sync {
     fn me(&self) -> Option<u32>;
     /// This server's disks and its own maintenance as it sees them at `t`.
     fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)>;
-    /// The group's committed liveness table; failed when it does not read (K5-4).
-    fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>>;
+    /// The group's committed liveness table, and the last change of who is away in it; failed when one of the two does
+    /// not read (K5-4).
+    fn committed(&self) -> futures::future::BoxFuture<'_, Read<ClusterView>>;
     /// Installs the overlay: [`ClusterView::with_own`] of `view` and `own`.
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]);
     /// The start-up's mark that the first overlay is in.
@@ -2044,8 +2078,15 @@ impl LivenessSide for Node {
         }
     }
 
-    fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>> {
-        Box::pin(self.sm.read(|db| db.liveness()))
+    fn committed(&self) -> futures::future::BoxFuture<'_, Read<ClusterView>> {
+        Box::pin(self.sm.read(|db| {
+            // The mark first. A change that is written between the two reads is then in the table and not in the mark, so
+            // this server says that it knows less than it does, and an update waits for the next look.
+            db.away_mark().and_then(|mark| {
+                db.liveness()
+                    .map(|table| ClusterView::committed(table, mark))
+            })
+        }))
     }
 
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
@@ -2131,7 +2172,7 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
         // after this read and replaces the entries it carries, so judging with the older table
         // overwrote the flag with `Up` and the draining server never said it again (B3-5).
         // K5-4: an unread table is not an empty one (see leader_view).
-        let (table, flags) = match leader_view(side.committed().await) {
+        let (table, flags) = match leader_view(side.committed().await.map(|v| v.table().to_vec())) {
             Ok(v) => v,
             Err(e) => {
                 log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); no report this round");
@@ -2176,14 +2217,14 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
 async fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) -> bool {
     // unread: the overlay stays as it was (read as empty, every other server would look up)
     let committed = match side.committed().await {
-        Read::Found(l) => l,
-        Read::Absent => Vec::new(),
+        Read::Found(view) => view,
+        Read::Absent => ClusterView::default(),
         Read::Failed(e) => {
             log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); the overlay stays as it was");
             return false;
         }
     };
-    side.set_overlay(ClusterView::committed(committed), own);
+    side.set_overlay(committed, own);
     true
 }
 

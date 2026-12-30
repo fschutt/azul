@@ -10,8 +10,8 @@
 //! What a holder can do: whoever has the whole link and no password can guess, at the cost of Argon2id for each
 //! guess, because no server counts. The bucket sees which sealed objects are fetched, never a name or a key.
 
-use azlin_linkpass::{answer, register, Challenge};
 pub use azlin_linkpass::PassError;
+use azlin_linkpass::{answer, register, Challenge, COST_LINK};
 use azul_crypto::{pwhash::KdfCost, Policy, Rng};
 use zeroize::Zeroizing;
 
@@ -20,9 +20,6 @@ use crate::{open_key, UrlError, BASE_MAX};
 /// The longest link of this kind that is read: a signed address with a session token has some thousand bytes.
 pub const PAGE_LINK_MAX: usize = 32 * 1024;
 
-/// The cost of the password. It is worked out in a browser, also on a phone, where a tab does not get the 512 MiB of
-/// `azul_crypto::pwhash::COST_PHONE`. Whoever guesses needs the whole link first: the password is mixed with its key.
-pub const COST_PAGE: KdfCost = KdfCost { memory_kib: 128 * 1024, passes: 3, lanes: 4 };
 /// The most memory a link may ask of the browser that opens it, in KiB.
 const MEMORY_MAX_KIB: u32 = 512 * 1024;
 /// The shortest password of such a link, in characters: no server counts the guesses.
@@ -69,7 +66,7 @@ impl NewKeys {
         if password.chars().count() < PASSWORD_MIN {
             return Err(PassError::Length);
         }
-        let (record, answer) = register(&Policy::strongest(), password, &url_key, COST_PAGE, rng)?;
+        let (record, answer) = register(&Policy::strongest(), password, &url_key, COST_LINK, rng)?;
         let list_key = open_key(&url_key, Some(&answer.open_key), None)?;
         Ok(NewKeys { url_key, password: Some(record.challenge()), list_key })
     }

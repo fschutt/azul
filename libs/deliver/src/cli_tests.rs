@@ -2,7 +2,9 @@
 
 use std::fs;
 
-use azlin_drop::{DropPublicRecord, DropSecret, Seeded};
+use azlin_drop::Seeded;
+use azlin_regbase::{new_key_suite, SignerPublic};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 use crate::{
@@ -10,6 +12,7 @@ use crate::{
     engine::PassReport,
     fake_jmap::{FakeConnect, Stand, Where},
     rules::{mailbox_id, Backlog, MailboxRule, Rules},
+    test_storage::{Receipts, Storage},
     testdir::TestDir,
     time::FixedClock,
 };
@@ -32,6 +35,7 @@ impl Setup {
                 stand: self.stand.clone(),
             }),
             entropy: Box::new(Seeded::new(b"cli")),
+            papers: Box::new(Receipts),
         }
     }
 
@@ -78,12 +82,7 @@ fn setup() -> Setup {
         ..Flags::default()
     };
     fs::write(dir.join("rules.json"), rules.to_json()).unwrap();
-    let (_, public) = DropSecret::generate(&mut Seeded::new(b"drive")).unwrap();
-    fs::write(
-        dir.join("drop.json"),
-        json!({ "version": 1, "drop": DropPublicRecord::of(&public) }).to_string(),
-    )
-    .unwrap();
+    fs::write(dir.join("drop.json"), Storage::new(1).dropped.to_json()).unwrap();
     Setup { dir, stand, flags }
 }
 
@@ -186,11 +185,10 @@ fn check_says_unchanged_needed_or_drift_and_exits_zero_only_for_unchanged() {
 #[test]
 fn check_finds_a_drop_key_it_cannot_use_and_a_delete_rule_without_a_choice() {
     let s = setup();
-    fs::write(
-        s.flags.drop_file.as_ref().unwrap(),
-        json!({ "version": 1, "drop": { "suite": 9, "key_id": "00", "public": "AA" } }).to_string(),
-    )
-    .unwrap();
+    let drop_file = s.flags.drop_file.as_ref().unwrap();
+    let mut file: Value = serde_json::from_slice(&fs::read(drop_file).unwrap()).unwrap();
+    file["key"] = json!("AAkA"); // the suite 9, and one byte
+    fs::write(drop_file, file.to_string()).unwrap();
     let out = s.run("check");
     assert!(
         out.stdout.contains("AZ-DRIFT=drop-suite-unknown:9\n"),
@@ -245,8 +243,9 @@ fn status_journal_and_backlog_read_what_the_pass_left() {
     assert_eq!(s.run("status").stdout, "STATE=none\n");
     s.run("once");
     let status = s.run("status");
+    let suite = format!("DROP_SUITE={}\n", new_key_suite().0);
     assert!(
-        status.stdout.contains("STATE=running\n") && status.stdout.contains("DROP_SUITE=5\n"),
+        status.stdout.contains("STATE=running\n") && status.stdout.contains(&suite),
         "{}",
         status.stdout
     );
@@ -304,4 +303,23 @@ fn hold_and_release_make_and_remove_the_flags() {
         assert!(said.stdout.contains("state-unusable") && !said.stdout.contains("HOLD"));
     }
     drop(s.dir);
+}
+
+/// The app asks for this key when it makes the request for the mails: the storage takes files of this sender only.
+#[test]
+fn the_key_command_says_the_same_key_every_time_and_never_the_secret_one() {
+    let s = setup();
+    let first = s.run("key");
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    let text = first.stdout.strip_prefix("SENDER=").unwrap().trim_end();
+    SignerPublic::from_bytes(&STANDARD.decode(text).unwrap()).unwrap();
+    s.run("once");
+    assert_eq!(s.run("key").stdout, first.stdout);
+    // a broken file is not replaced: the storage knows the key that was in it
+    let file = s.flags.state.as_ref().unwrap().join("sender.key");
+    fs::write(&file, "broken").unwrap();
+    let said = s.run("key");
+    assert_eq!(said.code, 1);
+    assert!(said.stdout.contains("AZ-ERROR=sender-key-bad"), "{}", said.stdout);
+    assert_eq!(fs::read(&file).unwrap(), b"broken");
 }

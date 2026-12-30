@@ -1,0 +1,390 @@
+//! What is left of a device's own state after more than one restore.
+//!
+//! The numbers of the restores are times in seconds, so there are gaps between them.
+//!
+//! Implements planning/architecture.md section 2.17 ("What a restore re-anchors"), section 5.13 and section
+//! 6.10 V3.
+
+mod common;
+
+use std::num::NonZeroU64;
+
+use azlin_chain::{
+    reanchor, verify_record, ChainId, Common, Head, HeadPin, HeadRefusal, LogEnd, PinVerdict,
+    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreRefusal, RestoreRow, RestoreRows,
+    Restores, RowName, RowsError, Signed, StrictTrust, TeamHead, VerifiedRestore,
+};
+use azlin_regbase::Place;
+use azlin_seams::sim::Rng;
+use azlin_seams::{hash48, AccountId, SpaceId};
+
+use common::*;
+
+const FIRST: u64 = 1_798_700_000;
+const SECOND: u64 = 1_798_900_000;
+const ANNA: AccountId = AccountId::from_bytes([1; 16]);
+const PLANS: SpaceId = SpaceId::from_bytes([3; 16]);
+
+fn log() -> ChainId {
+    ChainId::team_log(ANNA)
+}
+
+fn verified(notice: &RestoreNotice) -> VerifiedRestore {
+    verify_record(notice, &StrictTrust::new(&FakeRestoreVerifier)).expect("signed by the map key")
+}
+
+/// The restore `number`, from a copy that was made after the restore `before` and ends with entry `n`.
+fn back_to(number: u64, before: u64, n: u64) -> RestoreNotice {
+    map_signed_after(number, before, vec![head_at(log(), n, 0)])
+}
+
+/// The head of Anna's log, as the storage shows it after the restore `restores`.
+fn shown(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
+    let head = head_at(log(), n, variant);
+    group_signs(TeamHead {
+        account: ANNA,
+        place: Place {
+            seq: head.seq,
+            hash: head.hash,
+            restores: epoch(restores),
+        },
+        state: hash_of_fill(7),
+        signed: at(9_000 + n),
+    })
+}
+
+/// A device that has taken Anna's entry `n` and knows the restore `restores` only by its number.
+fn device_at(n: u64, restores: u64) -> HeadPin {
+    let mut pin = HeadPin::new();
+    assert_eq!(
+        pin.offer_team(ANNA, shown(n, 0, restores), &FakeDocuments),
+        PinVerdict::Advanced
+    );
+    pin
+}
+
+fn follow(pin: &mut HeadPin, notice: &RestoreNotice) -> azlin_chain::Moved {
+    let (_, done) =
+        reanchor(pin, notice, &StrictTrust::new(&FakeRestoreVerifier)).expect("the newest restore");
+    assert_eq!((done.moved.len(), done.kept.len()), (1, 0));
+    done.moved[0]
+}
+
+fn again(from: u64, through: u64) -> ResendRange {
+    ResendRange {
+        chain: log(),
+        from: seq(from),
+        through: seq(through),
+    }
+}
+
+/// A laptop was off. It stands at 97. The first restore went back to 90, others wrote on, and the second one
+/// went back to 99. The numbers say that the storage is ahead, and the laptop's own 91 to 97 are gone.
+#[test]
+fn after_two_restores_the_range_begins_at_the_lowest_end() {
+    let first = back_to(FIRST, 0, 90);
+    let second = back_to(SECOND, FIRST, 99);
+    let mut pin = device_at(97, 0);
+    let moved = follow(&mut pin, &second);
+
+    // Before the first record is there, the device knows which one it needs, and sends nothing wrong.
+    let missing = epoch(FIRST);
+    assert_eq!(
+        moved.resend(&read(&[&second])),
+        Resend::NotRead {
+            missing,
+            sure: None
+        }
+    );
+    assert_eq!(
+        moved.resend(&read(&[&first])),
+        Resend::NotRead {
+            missing: epoch(SECOND),
+            sure: None
+        }
+    );
+    assert_eq!(
+        moved.resend(&read(&[&second, &first])),
+        Resend::Range(again(91, 97))
+    );
+}
+
+/// Nobody lied: the storage was set back twice while the device was off. Every step of it is told apart from
+/// a storage that hides something.
+#[test]
+fn an_honest_storage_raises_no_alarm_after_two_restores() {
+    let first = back_to(FIRST, 0, 90);
+    let second = back_to(SECOND, FIRST, 99);
+    let mut pin = device_at(97, 0);
+
+    let now = shown(101, 1, SECOND);
+    let verdict = pin.offer_team(ANNA, now.clone(), &FakeDocuments);
+    let not_seen = HeadRefusal::RestoreNotSeen {
+        head: epoch(SECOND),
+        known: epoch(0),
+    };
+    assert_eq!(verdict, PinVerdict::Refused(not_seen));
+    assert_eq!(verdict.alarm(&log()), None);
+
+    let mut known = Restores::new();
+    known.add(verified(&second)).expect("the first one here");
+    let moved = follow(&mut pin, &second);
+    assert_eq!(
+        known.common_chain(&log(), epoch(SECOND), epoch(0)),
+        Common::NotRead(epoch(FIRST))
+    );
+    // The older one is read and not followed. The pin does not move for it.
+    known.add(verified(&first)).expect("the one that was named");
+    assert_eq!(
+        known.common_chain(&log(), epoch(SECOND), epoch(0)),
+        Common::UpTo(head_at(log(), 90, 0))
+    );
+    assert_eq!(moved.resend(&known), Resend::Range(again(91, 97)));
+    assert_eq!(pin.head(&log()), Some(head_at(log(), 99, 0)));
+    assert_eq!(
+        pin.offer_team(ANNA, now, &FakeDocuments),
+        PinVerdict::Advanced
+    );
+
+    // A device that was there for both of them follows them one after the other, with the same result.
+    let mut there = device_at(97, 0);
+    let one = follow(&mut there, &first);
+    let two = follow(&mut there, &second);
+    assert_eq!(one.resend(&known), Resend::Range(again(91, 97)));
+    assert_eq!(two.resend(&known), Resend::Nothing);
+}
+
+/// After the first restore somebody finds a better copy, which was made before it and ends with entry 95.
+#[test]
+fn a_better_copy_from_before_the_first_restore() {
+    let first = back_to(FIRST, 0, 90);
+    let second = back_to(SECOND, 0, 95);
+    let known = read(&[&first, &second]);
+
+    // This device never heard of the first restore. Only 96 and 97 are gone, and the first record is not needed.
+    let moved = follow(&mut device_at(97, 0), &second);
+    let range = Resend::Range(again(96, 97));
+    assert_eq!(moved.resend(&read(&[&second])), range);
+    assert_eq!(moved.resend(&known), range);
+
+    // This one wrote up to 98 after the first restore. All of that is gone, though 95 is a higher number than 90.
+    let moved = follow(&mut device_at(98, FIRST), &second);
+    assert_eq!(moved.resend(&known), Resend::Range(again(91, 98)));
+    assert_eq!(
+        moved.resend(&read(&[&second])),
+        Resend::NotRead {
+            missing: epoch(FIRST),
+            sure: Some(again(96, 98))
+        }
+    );
+}
+
+/// With such a row the way back from record to record would never end.
+#[test]
+fn a_row_names_only_an_earlier_restore() {
+    let of_the_log = RowName::Chain(log());
+    for before in [SECOND, SECOND + 1, u64::MAX] {
+        let rows = chain_rows_after(before, vec![head_at(log(), 90, 0)]);
+        assert_eq!(
+            rows.record(epoch(SECOND), at(5_000)).err(),
+            Some(RowsError::NotBefore(of_the_log))
+        );
+    }
+    // Somebody signs one all the same.
+    for number in [FIRST - 1, FIRST] {
+        let mut notice = back_to(SECOND, FIRST, 90);
+        notice.record.epoch = epoch(number);
+        sign_record(&mut notice.record, false);
+        let refusal = verify_record(&notice, &StrictTrust::new(&FakeRestoreVerifier)).err();
+        assert_eq!(refusal, Some(RestoreRefusal::NotBefore(of_the_log)));
+        assert_eq!(refusal.map(|why| why.class()), Some(RefusalClass::Refuse));
+    }
+}
+
+/// The history after the first restore begins with entry 90. A copy that was made in it cannot end earlier.
+#[test]
+fn a_copy_does_not_end_before_the_history_that_it_was_made_in() {
+    let first = back_to(FIRST, 0, 90);
+    let other_90 = map_signed_after(SECOND, FIRST, vec![head_at(log(), 90, 1)]);
+    for second in [back_to(SECOND, FIRST, 89), other_90] {
+        for (one, two) in [(&first, &second), (&second, &first)] {
+            let mut known = Restores::new();
+            known.add(verified(one)).expect("the first one here");
+            assert_eq!(
+                known.add(verified(two)),
+                Err(RestoreRefusal::EndsBelow {
+                    list: RowName::Chain(log()),
+                    later: epoch(SECOND),
+                    earlier: epoch(FIRST),
+                })
+            );
+            assert!(known.get(two.record.epoch).is_none(), "taken all the same");
+        }
+    }
+    // Nobody wrote between the two, or the copy is older than the first restore.
+    read(&[&first, &back_to(SECOND, FIRST, 90)]);
+    read(&[&first, &back_to(SECOND, 0, 89)]);
+}
+
+fn log_row(number: u64, before: u64) -> RestoreRow {
+    let end = match NonZeroU64::new(number) {
+        Some(number) => LogEnd::Entry {
+            number,
+            hash: hash_of_fill(9),
+        },
+        None => LogEnd::Empty,
+    };
+    RestoreRow::Log {
+        space: PLANS,
+        end,
+        before: epoch(before),
+    }
+}
+
+/// The restore `number` with one row for Anna's team log and one for the files of a space. Each is shown by
+/// itself.
+fn two_lists(number: u64, before: u64, files: u64) -> [RestoreNotice; 2] {
+    let rows = RestoreRows::new([
+        RestoreRow::Chain {
+            head: head_at(log(), 90, 0),
+            before: epoch(before),
+        },
+        log_row(files, before),
+    ])
+    .expect("two different rows");
+    let mut record = rows
+        .record(epoch(number), at(5_000))
+        .expect("an earlier one");
+    sign_record(&mut record, false);
+    [RowName::Chain(log()), RowName::Log(PLANS)].map(|list| RestoreNotice {
+        record: record.clone(),
+        rows: rows.show(|name| *name == list).expect("the proof"),
+    })
+}
+
+#[test]
+fn the_rows_of_one_record_can_come_one_after_the_other_and_two_records_never_have_one_number() {
+    let [team, files] = two_lists(FIRST, 0, 40);
+    let mut known = read(&[&team]);
+    let files_of = |known: &Restores| known.common_log(&PLANS, epoch(FIRST), epoch(0));
+    assert_eq!(files_of(&known), Common::NotShown(epoch(FIRST)));
+    assert!(known.newest(&RowName::Log(PLANS)).is_none());
+
+    known.add(verified(&files)).expect("the other row");
+    let LogEnd::Entry { number, hash } = verified(&files).log(&PLANS).expect("its row") else {
+        panic!("the row names entry 40");
+    };
+    assert_eq!(number.get(), 40);
+    assert_eq!(
+        files_of(&known),
+        Common::UpTo(LogEnd::Entry { number, hash })
+    );
+    assert_eq!(
+        known.common_chain(&log(), epoch(FIRST), epoch(0)),
+        Common::UpTo(head_at(log(), 90, 0)),
+        "the first row went away with the second"
+    );
+
+    let [_, another] = two_lists(FIRST, 0, 41);
+    assert_eq!(
+        known.add(verified(&another)),
+        Err(RestoreRefusal::AnotherOne(epoch(FIRST)))
+    );
+}
+
+/// The files of one space were set back to the time before their first entry, and the team log was not.
+#[test]
+fn a_log_that_was_empty_has_nothing_in_common_and_the_other_lists_do_not_notice() {
+    let rows = RestoreRows::new([log_row(0, FIRST)]).expect("one row");
+    let mut record = rows
+        .record(epoch(SECOND), at(5_000))
+        .expect("an earlier one");
+    sign_record(&mut record, false);
+    let second = RestoreNotice {
+        record,
+        rows: rows.show(|_| true).expect("the proof"),
+    };
+    let [team, files] = two_lists(FIRST, 0, 0);
+    let known = read(&[&team, &files, &second]);
+    assert_eq!(
+        known.common_log(&PLANS, epoch(SECOND), epoch(0)),
+        Common::UpTo(LogEnd::Empty)
+    );
+    let newest = |list| known.newest(&list).map(VerifiedRestore::epoch);
+    assert_eq!(newest(RowName::Log(PLANS)), Some(epoch(SECOND)));
+    assert_eq!(newest(RowName::Chain(log())), Some(epoch(FIRST)));
+}
+
+/// A state of a storage: the newest restore that it knows, and the numbers of its entries, each with a name
+/// that no other entry ever gets.
+#[derive(Clone)]
+struct State {
+    restores: u64,
+    entries: Vec<(u64, u64)>,
+}
+
+impl State {
+    fn end(&self) -> Head {
+        let (number, name) = self.entries.last().expect("a list has a first entry");
+        Head {
+            chain: log(),
+            seq: seq(*number),
+            hash: hash48("azlin-chain-test-model", &[&name.to_be_bytes()]),
+        }
+    }
+}
+
+/// Storages are written to, copied and set back at random. Then each state that a device saw at any time is
+/// compared with the storage, entry by entry, and the signed rows have to say the same.
+#[test]
+fn the_rows_say_the_same_as_a_comparison_of_all_entries() {
+    for seed in 0..400u64 {
+        let mut rng = Rng::new(0x5EE0_0000 + seed);
+        let mut draw = |below: u64| rng.below(below).expect("not 0");
+        let mut names = 0u64;
+        let mut now = State {
+            restores: 0,
+            entries: vec![(1, 0)],
+        };
+        let mut newest = 0u64;
+        let mut copies = vec![now.clone()];
+        let mut seen = vec![now.clone()];
+        let mut known = Restores::new();
+        for _ in 0..60 {
+            match draw(8) {
+                0..=3 => {
+                    names += 1;
+                    let last = now.entries.last().expect("never empty").0;
+                    now.entries.push((last + 1 + draw(3), names));
+                }
+                4 => copies.push(now.clone()),
+                5 | 6 => seen.push(now.clone()),
+                _ => {
+                    let copy = copies[draw(copies.len() as u64) as usize].clone();
+                    newest += 1 + draw(1_000);
+                    let notice = map_signed_after(newest, copy.restores, vec![copy.end()]);
+                    known.add(verified(&notice)).expect("an honest restore");
+                    now = State {
+                        restores: newest,
+                        ..copy
+                    };
+                }
+            }
+        }
+        for device in &seen {
+            let same = device.entries.iter().zip(&now.entries);
+            let shared = same.take_while(|(a, b)| a == b).last().map(|(a, _)| a.0);
+            let mine = device.end().seq.get();
+            let theirs = now.end().seq.get();
+            let by_the_rows =
+                match known.common_chain(&log(), epoch(now.restores), epoch(device.restores)) {
+                    Common::Whole => mine.min(theirs),
+                    Common::UpTo(end) => end.seq.get().min(mine),
+                    Common::NotRead(number) | Common::NotShown(number) => {
+                        panic!("seed {seed}: the record {number} is there")
+                    }
+                };
+            assert_eq!(Some(by_the_rows), shared, "seed {seed}");
+        }
+    }
+}

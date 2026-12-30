@@ -4,9 +4,9 @@
 //!
 //! `azlin-policy` (S17b) owns the 5.10 TABLE: its types, its defaults per kind, tightening and its
 //! doc-table test. This module holds only the plain fields the registry's units read, as data, with
-//! NO defaults table and no `default_for` (R11): the defaults reach the registry through a glue
-//! `From<&azlin_policy::Policy> for PolicyCore` written in the integration unit S9-int, with one
-//! test per kind that compares both.
+//! NO defaults table and no `default_for` (R11): rules come in through
+//! `From<&azlin_policy::Policy> for AccountPolicy` ([`of_team`]), the defaults of a kind through
+//! [`ByKind`].
 //!
 //! - [`PolicyCore`]: the thirteen fields of section 5.10 that the registry units read or the
 //!   members' flows depend on (`credential_ttl` S9b, `sso_required` and `sso_max_age` S9b,
@@ -16,8 +16,12 @@
 //! - [`PolicyRest`]: the canonical bytes of the fields other units own (`link_policy`,
 //!   `request_policy`, `allowed_networks`, `updates`, ...), opaque to the registry.
 
+pub mod of_team;
+
 use azlin_keys::Span;
 use azlin_regbase::BoundError;
+
+pub use of_team::ByKind;
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;

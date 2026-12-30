@@ -19,8 +19,8 @@ use azlin_contract::links::{
 };
 use azlin_contract::native::{
     FrameError, LimitId, LimitValue, RequestFrame, RequestPrefix, ResponseFrame, ResponsePrefix,
-    Status, StatusClass, Verb, VerbRange, FEATURES_KNOWN, FLAGS_KNOWN, FLAG_IDEMPOTENT,
-    FLAG_ZERO_RTT, REQUEST_HEADER_MAX_BYTES, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES, RESERVED_RANGE,
+    Status, StatusClass, Verb, VerbRange, FEATURES_KNOWN, FLAGS_KNOWN, FLAG_ZERO_RTT, FREED_VERBS,
+    REQUEST_HEADER_MAX_BYTES, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES, RESERVED_RANGE,
     RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
 };
 use azlin_contract::signed::{DomainSource, SignedDomain, SIGNED_DOMAINS};
@@ -146,7 +146,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_name() {
-    assert_eq!(Verb::ALL.len(), 57);
+    assert_eq!(Verb::ALL.len(), 56);
     let mut per_range: Vec<(u8, u16)> = Vec::new();
     for v in Verb::ALL {
         assert_eq!(Verb::from_number(v.number()), Some(*v), "{}", v.name());
@@ -164,18 +164,23 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
             "{}: position 0 is no verb, an all-zero frame is none",
             v.name()
         );
-        // a range's row is counted 1, 2, 3 ... in order
-        let expected = per_range
+        // A range's row is counted 1, 2, 3 ... in order. Only a number whose verb went is left out.
+        let last = per_range
             .iter()
             .filter(|(r, _)| *r == v.range().number())
-            .count()
-            + 1;
-        assert_eq!(
-            usize::from(position),
-            expected,
-            "{}: the position is the place in the row",
-            v.name()
-        );
+            .map(|(_, position)| *position)
+            .max()
+            .unwrap_or(0);
+        let start = u16::from(v.range().number()) << 8;
+        for left_out in last + 1..position {
+            assert!(
+                FREED_VERBS.contains(&(start | left_out)),
+                "{}: nobody had the number {:#06x} before it",
+                v.name(),
+                start | left_out
+            );
+        }
+        assert!(position > last, "{}: the positions rise", v.name());
         per_range.push((v.range().number(), position));
     }
     let numbers: BTreeSet<u16> = Verb::ALL.iter().map(|v| v.number()).collect();
@@ -191,16 +196,20 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
         "the verbs are in the plan's order"
     );
     for n in [
-        0x0000u16, 0x000d, 0x010a, 0x020d, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
+        0x0000u16, 0x000d, 0x010b, 0x020e, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
         0xffff,
     ] {
         assert_eq!(Verb::from_number(n), None, "{n:#06x}");
     }
+    // A number that was free again would let an old program be understood as something else.
+    for n in FREED_VERBS {
+        assert_eq!(Verb::from_number(*n), None, "{n:#06x} had a verb once");
+    }
+    assert_eq!(FREED_VERBS, [0x0007, 0x0009, 0x0404]);
     assert_eq!(Verb::from_name("Hello"), None);
     assert_eq!(Verb::from_name(""), None);
     // the sentences the plan makes about verbs
     assert!(Verb::ShardPut.allows_zero_rtt() && !Verb::HeadSet.allows_zero_rtt());
-    assert!(Verb::PackPut.repeats_without_reading() && !Verb::LogAppend.repeats_without_reading());
 }
 
 /// A write that stood here would be reported as "nothing happened" when its answer gets lost. So whoever adds a verb to these says it twice.
@@ -229,20 +238,12 @@ fn the_verbs_that_only_read_are_these() {
             "link_list",
             "inbox_list",
             "team_log_get",
-            "audit_get",
             "member_get",
             "object_verify",
             "lock_get",
             "replica_status",
         ]
     );
-    for verb in reads {
-        assert!(
-            verb.repeats_without_reading(),
-            "{} reads, so it can be repeated",
-            verb.name()
-        );
-    }
 }
 
 #[test]
@@ -320,8 +321,8 @@ fn the_limits_have_distinct_names_and_the_defaults_the_plan_lists() {
 fn the_frame_constants_are_the_plans_layouts() {
     assert_eq!(REQUEST_PREFIX_BYTES, 2 + 2 + 4);
     assert_eq!(RESPONSE_PREFIX_BYTES, 2 + 4);
-    assert_eq!(FLAGS_KNOWN, FLAG_IDEMPOTENT | FLAG_ZERO_RTT);
-    assert_eq!(FLAG_IDEMPOTENT & FLAG_ZERO_RTT, 0);
+    // Bit 0 said once that a question may be sent again. Every question may, so the bit says nothing and is refused.
+    assert_eq!((FLAGS_KNOWN, FLAG_ZERO_RTT), (0x0002, 0x0002));
     assert!(REQUEST_LAYOUT.starts_with("u16 verb | u16 flags | u32 header length"));
     assert!(RESPONSE_LAYOUT.starts_with("u16 status | u32 header length"));
 }
@@ -378,10 +379,7 @@ fn native_tables() -> Vec<J> {
         table(
             "flags",
             &["bit", "name"],
-            vec![
-                vec![format!("0x{FLAG_IDEMPOTENT:04x}"), "idempotent".into()],
-                vec![format!("0x{FLAG_ZERO_RTT:04x}"), "zero_rtt".into()],
-            ],
+            vec![vec![format!("0x{FLAG_ZERO_RTT:04x}"), "zero_rtt".into()]],
         ),
         table(
             "framing",
@@ -463,18 +461,18 @@ fn frames() -> J {
     let requests: [RequestCase; 3] = [
         ("hello", "0001000000000001a0", Verb::Hello, 0, &[0xa0], &[]),
         (
-            "pack_put_idempotent",
-            "0101000100000004a10261786162",
+            "pack_put",
+            "0101000000000004a10261786162",
             Verb::PackPut,
-            FLAG_IDEMPOTENT,
+            0,
             &[0xa1, 0x02, 0x61, 0x78],
             b"ab",
         ),
         (
             "shard_put_zero_rtt",
-            "0102000300000001a078",
+            "0102000200000001a078",
             Verb::ShardPut,
-            FLAG_IDEMPOTENT | FLAG_ZERO_RTT,
+            FLAG_ZERO_RTT,
             &[0xa0],
             b"x",
         ),
@@ -522,7 +520,6 @@ fn frames() -> J {
             (verb, flags, header, body),
             "{name}"
         );
-        assert_eq!(frame.prefix.idempotent(), flags & FLAG_IDEMPOTENT != 0);
         assert_eq!(frame.prefix.zero_rtt(), flags & FLAG_ZERO_RTT != 0);
         entry(name, "request", &bytes, None, None);
     }
@@ -537,7 +534,7 @@ fn frames() -> J {
         );
         entry(name, "response", &bytes, None, None);
     }
-    let refused_requests: [(&str, &str, &str, Status); 8] = [
+    let refused_requests: [(&str, &str, &str, Status); 10] = [
         (
             "verb_zero",
             "0000000000000001a0",
@@ -557,8 +554,20 @@ fn frames() -> J {
             Status::UnsupportedVerb,
         ),
         (
+            "number_of_a_verb_that_went",
+            "0007000000000001a0",
+            "unknown_verb",
+            Status::UnsupportedVerb,
+        ),
+        (
             "reserved_flag_bit",
             "0001000400000001a0",
+            "reserved_flags",
+            Status::BadRequest,
+        ),
+        (
+            "the_flag_that_every_question_has",
+            "0101000100000001a0",
             "reserved_flags",
             Status::BadRequest,
         ),
@@ -643,11 +652,7 @@ fn the_frame_prefixes_hold_at_their_edges() {
     );
     // every verb round-trips through its prefix; every status through its prefix; every undefined flag bit is refused
     for v in Verb::ALL {
-        let flags = if v.allows_zero_rtt() {
-            FLAGS_KNOWN
-        } else {
-            FLAG_IDEMPOTENT
-        };
+        let flags = if v.allows_zero_rtt() { FLAGS_KNOWN } else { 0 };
         let p = RequestPrefix {
             verb: *v,
             flags,
@@ -675,7 +680,7 @@ fn the_frame_prefixes_hold_at_their_edges() {
         };
         assert_eq!(ResponsePrefix::parse(&p.to_bytes()), Ok(p), "{}", st.name());
     }
-    for bit in 2..16 {
+    for bit in (0..16).filter(|bit| *bit != 1) {
         let bytes = [
             0,
             1,
@@ -1291,7 +1296,18 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-space-version-v1", "hash: a version of a file"),
     ("azlin-spaces-capability-v1", "hash: a capability"),
     ("azlin-spaces-entry-v1", "hash: an entry of a space chain"),
-    ("azlin-spaces-state-v1", "hash: the state of a space"),
+    (
+        "azlin-account-move-v1",
+        "hash: the rows of an account that moves to another group",
+    ),
+    (
+        "azlin-account-space-rows-v1",
+        "hash: the rows of the spaces of an account",
+    ),
+    (
+        "azlin-account-move-part-v1",
+        "hash: a part of the rows of an account that moves",
+    ),
     (
         "azlin-spaces-state-v2",
         "hash: the state of the list of the members of a space",

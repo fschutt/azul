@@ -28,6 +28,8 @@
     )
 )]
 
+pub mod at_home;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -110,8 +112,8 @@ pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
 
 /// The upgrade gate. The metadata group has a leader; with placed storage (the v1 store) every
 /// group this server acts for is whole under the map it holds ([`placed_gate`]) and every other
-/// server of the map answers ready, so going down leaves each group the shards the rule keeps
-/// elsewhere. Without it, the block store's gate: every peer of the block answers its ping ready
+/// server of the map answers ready and says the same of its own groups and disks ([`at_home`]), so going down leaves
+/// each group the shards the rule keeps elsewhere. Without it, the block store's gate: every peer of the block answers its ping ready
 /// and not draining (a newcomer is not ready until its first slot audit ended), the block has no
 /// missing piece that could still be rebuilt (a lost chunk does not hold up a rollout), and this
 /// node's own repair is done.
@@ -132,11 +134,13 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             alone,
             azlin_proto::units::UnixSecs::new(now()),
         )?;
-        for s in current
-            .map
-            .members()
-            .filter(|s| u64::from(s.id) != node.node_id)
-        {
+        let mut me = format!("server {}", node.node_id);
+        let mut others = Vec::new();
+        for s in current.map.members() {
+            if u64::from(s.id) == node.node_id {
+                me.clone_from(&s.name);
+                continue;
+            }
             match node.cluster.ping(u64::from(s.id)).await {
                 Ok(p) if p.ready && !p.draining => {}
                 Ok(p) => {
@@ -148,8 +152,12 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
                 }
                 Err(e) => return Err(format!("server {} does not answer: {e}", s.name)),
             }
+            others.push((s.id, s.name.clone()));
         }
-        return Ok(());
+        if others.is_empty() {
+            return Ok(());
+        }
+        return at_home::everywhere(node, me, &others).await;
     }
     let st = node.control.get();
     for n in st.snap.nodes.iter().filter(|n| n.id as u64 != node.node_id) {
