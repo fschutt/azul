@@ -493,6 +493,7 @@ fn signed_by_a_paper(company: &Company) -> TeamEntry {
             way: Way::Code,
         },
         op: company.device_add(ALICE, PHONE),
+        names: None,
     };
     company.signed(&entry, &device(ALICE), &[])
 }

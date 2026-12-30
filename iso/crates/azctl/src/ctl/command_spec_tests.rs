@@ -102,7 +102,7 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
         }
     }
     // the ones that ask without an audit row first are the two that bootstrap an environment, the
-    // restore of a database, whose row comes after it (X-DELTA-OPS-CMD-7), the edit of the shared
+    // two restores of a database, whose row comes after it (X-DELTA-OPS-CMD-7), the edit of the shared
     // store, the two probes that make a test bucket (X-DELTA-OPS-CMD-21) and the first run that
     // lays the shared store out, which has no trail yet (`secrets init`, X-DELTA-STRUCT-KIT-6)
     let asks: Vec<&str> = COMMANDS
@@ -119,7 +119,8 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
             "secrets init",
             "secrets edit",
             "secrets set",
-            "backup restore"
+            "backup restore",
+            "kit restore"
         ]
     );
 }

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use azlin_policy::{clamp, Policy};
+use azlin_policy::Policy;
 use azlin_regbase::{AccountId, LeaderTime, MemberId};
 use azlin_seams::Span;
 use azlin_teamlog::{
@@ -130,18 +130,11 @@ pub fn team_now(
     Ok(Arc::new(without_an_end))
 }
 
-/// The rules that hold for somebody in the team: the strictest ones of the account and of all groups in which he is now, also through a
-/// group above. Example: the account allows guests and the group "legal" does not. Somebody of "legal" lets no guest in, whatever other
-/// groups he is in.
+/// The rules that hold for somebody in the team, see [`TeamState::policy_for`].
 ///
 /// Caller: [`member_policy`], the orders of the spaces.
 pub fn policy_of(team: &TeamState, member: &MemberId, now: LeaderTime) -> Policy {
-    team.effective_groups(member, now)
-        .into_iter()
-        .filter_map(|group| team.effective_policy_of(&group))
-        .fold(team.policy().clone(), |strictest, of_group| {
-            clamp(&strictest, &of_group)
-        })
+    team.policy_for(member, now)
 }
 
 /// [`policy_of`], for whoever has no state of the team at hand. The rows have the rules too, for the few questions that need one field.

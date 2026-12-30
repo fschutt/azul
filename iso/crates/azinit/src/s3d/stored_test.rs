@@ -279,6 +279,57 @@ fn an_answer_about_something_else_is_none() {
     assert_eq!(said, not_known(WhyNotKnown::Unreadable));
 }
 
+/// Map 2 brings a fourth server, and two pieces have moved to it. The server that asks still has map 1 and does not ask
+/// it. RED when these two are missing: a whole file is then a lost one, as long as that server has the old map.
+#[test]
+fn a_piece_is_missing_only_when_all_go_by_one_map() {
+    let newer = |stripes| Holds {
+        map: map(2),
+        ..has(stripes)
+    };
+    for third in [&[][..], &[4]] {
+        let answers = [
+            Some(has(vec![home(&[0, 1])])),
+            Some(newer(vec![home(&[2])])),
+            Some(newer(vec![home(third)])),
+        ];
+        let said = health_of(1, &map(1), &answers);
+        assert_eq!(said, not_known(WhyNotKnown::NoAnswer), "{third:?}");
+    }
+    // what is there is there, by whatever map
+    let answers = [
+        Some(has(vec![home(&[0, 1, 2])])),
+        Some(newer(vec![home(&[3, 4, 5])])),
+    ];
+    let said = health_of(1, &map(1), &answers);
+    assert!(matches!(said, ObjectHealth::Whole { .. }), "{said:?}");
+}
+
+/// Four pieces are left, and one of them moves while the servers look, so each look finds three. RED when the file is lost
+/// by that.
+#[test]
+fn a_piece_that_moves_is_not_lost() {
+    let look = |of_first: &[usize], of_second: &[usize]| Look {
+        here: map(1),
+        stripes: 1,
+        answers: [of_first, of_second]
+            .map(|places| Some(has(vec![home(places)])))
+            .to_vec(),
+    };
+    let one_moves = look(&[0, 1], &[2]);
+    assert_eq!(one_moves.health(), ObjectHealth::Lost);
+    // the second look finds it where it went
+    let there = look(&[0, 1], &[2, 3]);
+    assert_eq!(health_after(&one_moves, &there), short(2, 0));
+    // the second look misses another one
+    let another_moves = look(&[0], &[2, 3]);
+    let silent = not_known(WhyNotKnown::NoAnswer);
+    assert_eq!(health_after(&one_moves, &another_moves), silent);
+    // both miss the same ones
+    let said = health_after(&one_moves, &one_moves);
+    assert_eq!(said, ObjectHealth::Lost);
+}
+
 /// The disks of a server say together what the one says that knows the least.
 #[test]
 fn one_silent_disk_makes_a_server_a_silent_one() {

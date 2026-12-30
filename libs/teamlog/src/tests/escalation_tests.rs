@@ -27,7 +27,7 @@ use super::signed::{invite_op, join_op, newest, sign_with, trusted, Shape, Signe
 use crate::admit::{admit, PolicyReason, Refusal};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 use crate::hash::entry_hash;
-use crate::ops::{AppName, Op, OpName, PolicyScope};
+use crate::ops::{names_hash, AppName, Op, OpName, PolicyScope};
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{RawEntry, Signer, TEAM_LOG_DOMAIN};
 use crate::replay::replay;
@@ -200,10 +200,10 @@ fn every_typed_field_of_an_entry_is_bound_to_its_signed_bytes() {
         kit.verdict(&foreign),
         Err(Refusal::Chain(ChainRefusal::WrongChain))
     );
-    // What is NOT signed is not bound: the signatures and the sealed field may differ from nothing.
-    let mut sealed = entry.clone();
-    sealed.sealed = Some(vec![1, 2, 3]);
-    assert_eq!(kit.verdict(&sealed), Ok(()));
+    // The hash of the sealed names is signed too.
+    let mut named = entry.clone();
+    named.names = Some(names_hash(&[1, 2, 3]));
+    assert_eq!(kit.verdict(&named), Err(Refusal::BadSignature), "names");
     // And an unchanged entry stays admitted after all of the above (nothing was applied or registered).
     assert_eq!(kit.verdict(&entry), Ok(()));
 }
@@ -274,6 +274,7 @@ fn the_fake_decoder_decodes_what_was_registered_and_nothing_else() {
         epoch: RestoreEpoch::ZERO,
         signer: Signer::Device(device(1)),
         op: notes(),
+        names: None,
     };
     assert_eq!(decoder.register(b"one".to_vec(), entry.clone()), None);
     assert_eq!(decoder.len(), 1);

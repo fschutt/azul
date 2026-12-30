@@ -82,26 +82,10 @@ impl Paper {
     ///
     /// See [`NoPaper`].
     pub fn read(text: &str) -> Result<Paper, NoPaper> {
-        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-        let form = lines.next().and_then(|line| line.strip_prefix(WORD));
-        if form.ok_or(NoPaper::OtherText)? != FORM {
-            return Err(NoPaper::Newer);
-        }
-        let mut line = || lines.next().ok_or(NoPaper::NotWhole);
-        let (address, member, code) = (line()?, line()?, line()?);
-        if lines.next().is_some() {
-            return Err(NoPaper::NotWhole);
-        }
-        let address = match AzlinText::read(address)? {
-            AzlinText::Account(address) => address,
-            AzlinText::Storage(_)
-            | AzlinText::Person(_)
-            | AzlinText::Invited(_)
-            | AzlinText::App(_) => return Err(NoPaper::NoAccount),
-        };
+        let (address, member, code) = whose(WORD, text)?;
         Ok(Paper {
             address,
-            member: member.parse().map_err(|_| NoPaper::Member)?,
+            member,
             code: StrongCode::parse(code).map_err(|why| NoPaper::Code(why.into()))?,
         })
     }
@@ -114,4 +98,31 @@ impl Paper {
             member: self.member,
         }
     }
+}
+
+/// Reads a text of four lines that begins with `word`: whose way back it is, and the line with the secret. A paper and the card of a contact
+/// look alike.
+pub(super) fn whose<'t>(
+    word: &str,
+    text: &'t str,
+) -> Result<(AccountAddress, MemberId, &'t str), NoPaper> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let form = lines.next().and_then(|line| line.strip_prefix(word));
+    if form.ok_or(NoPaper::OtherText)? != FORM {
+        return Err(NoPaper::Newer);
+    }
+    let mut line = || lines.next().ok_or(NoPaper::NotWhole);
+    let (address, member, secret) = (line()?, line()?, line()?);
+    if lines.next().is_some() {
+        return Err(NoPaper::NotWhole);
+    }
+    let address = match AzlinText::read(address)? {
+        AzlinText::Account(address) => address,
+        AzlinText::Storage(_)
+        | AzlinText::Person(_)
+        | AzlinText::Invited(_)
+        | AzlinText::App(_) => return Err(NoPaper::NoAccount),
+    };
+    let member = member.parse().map_err(|_| NoPaper::Member)?;
+    Ok((address, member, secret))
 }

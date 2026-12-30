@@ -61,16 +61,22 @@ const LINE_MOST: usize = PART + 64;
 pub enum What {
     /// The public keys of a new device, see [`crate::join_code::JoinCode`].
     Device,
+    /// The answer of somebody who was invited: his invitation and the public keys that he has made.
+    Person,
+    /// What the one who invited him sends back: the signature that lets him in.
+    Welcome,
 }
 
 impl What {
     /// Every kind, each once.
-    pub const ALL: [What; 1] = [What::Device];
+    pub const ALL: [What; 3] = [What::Device, What::Person, What::Welcome];
 
     /// The word in front of each line.
     pub const fn word(self) -> &'static str {
         match self {
             What::Device => "azlin-device",
+            What::Person => "azlin-person",
+            What::Welcome => "azlin-welcome",
         }
     }
 }
@@ -124,6 +130,52 @@ pub fn cut(what: What, bytes: &[u8]) -> Result<Vec<String>, TooLong> {
         rest = after;
     }
     Ok(lines)
+}
+
+/// Why a text is no row of squares.
+///
+/// Implements planning/architecture.md section 7.4.
+///
+/// Caller: `read_text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoRow {
+    /// One of the lines is no square of ours.
+    #[error(transparent)]
+    Square(#[from] NoSquare),
+    /// Squares are missing.
+    #[error("{have} of {of} squares are there")]
+    Parts {
+        /// How many are there.
+        have: usize,
+        /// How many there are.
+        of: usize,
+    },
+    /// There is no line at all.
+    #[error("there is no code in this text")]
+    Empty,
+}
+
+/// Reads a text that has all lines of one row, in any order. Empty lines between them do no harm.
+///
+/// Example: Bob has copied his 37 lines into a mail, and Anna pastes them into her window.
+///
+/// Implements planning/architecture.md section 7.4.
+///
+/// # Errors
+///
+/// A line is none of ours, or lines are missing.
+///
+/// Caller: `JoinCode::from_text`, the answer of an invited person and what he gets back (`azlin-client`, `enroll`).
+pub fn read_text(what: What, text: &str) -> Result<Vec<u8>, NoRow> {
+    let mut reader = Reader::new(what);
+    let mut missing = NoRow::Empty;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        match reader.take(line)? {
+            Taken::All(bytes) => return Ok(bytes),
+            Taken::More { have, of } => missing = NoRow::Parts { have, of },
+        }
+    }
+    Err(missing)
 }
 
 /// Why a line is none of the squares that are read here.

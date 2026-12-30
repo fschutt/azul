@@ -1,14 +1,17 @@
-//! The orders for the copy of the mail in the drive: where the drive is, which mailboxes are copied, the key with which the server adds the copies, and
-//! copies that go back into a mailbox.
+//! The orders for the copy of the mail in the drive: the key with which the server signs the mails, where the drive is, which mailboxes are copied, the key
+//! with which the server signs in at the storage, and copies that go back into a mailbox.
 //!
 //! What the server does with them is in `azlin_root::drive`. This module makes the values from what the workspace knows, and sentences from the answers.
 
 use std::time::Duration;
 
-use azlin_orders::{Digest, SecretText};
-pub use azlin_root::drive::{Again, Brought, Copying, Drive, Key, Looked, OldMail, Order, Rules, Runs, Seconds, Service, Services, Then};
+use azlin_orders::Digest;
+pub use azlin_orders::SecretText;
+pub use azlin_root::drive::{
+    Again, Base64, Brought, Cluster, Copying, Drive, Key, Looked, Number, OldMail, Order, Root, Rules, Runs, Seconds, Service, Services, StorageText, Then,
+};
 use azlin_root::{
-    drive::{Base64, Done, Endpoint, KeyId, KeyPart, MailboxSays, Name, No, SealTo, StorageSays},
+    drive::{Done, MailboxSays, No, StorageSays},
     mail::{Address, Uploads},
 };
 
@@ -17,45 +20,9 @@ use super::{
     program::{Version, FILE_TIME},
     Ended, Known, Left, OwnedServer, Refusal, Rng, Sent,
 };
-use crate::{
-    server_files::DropKey,
-    words::{Outcome, Words},
-};
+use crate::words::{Outcome, Words};
 
 type SentDrive = Sent<azlin_root::Done, azlin_root::No, Words>;
-
-fn bad_link(field: &str) -> Words {
-    Words::new("azworkspace-drive-link-bad").arg("field", field)
-}
-
-/// The public key of the drive, for an order.
-///
-/// # Errors
-///
-/// `azworkspace-drive-link-bad` with the field that is not valid.
-pub fn seal_to(key: &DropKey) -> Outcome<SealTo> {
-    Ok(SealTo {
-        suite: key.suite,
-        key_id: KeyId::try_from(key.key_id.clone()).map_err(|_| bad_link("drop.key_id"))?,
-        public: Base64::try_from(key.public.clone()).map_err(|_| bad_link("drop.public"))?,
-    })
-}
-
-/// Where the drive is.
-///
-/// # Errors
-///
-/// `azworkspace-drive-link-bad` with the field that is not valid.
-pub fn drive(name: &str, endpoint: &str, region: &str, bucket: &str, key: &DropKey) -> Outcome<Drive> {
-    let word = |text: &str, field: &str| Name::try_from(text.to_string()).map_err(|_| bad_link(field));
-    Ok(Drive {
-        name: word(name, "drive")?,
-        endpoint: Endpoint::try_from(endpoint.to_string()).map_err(|_| bad_link("endpoint"))?,
-        region: word(region, "region")?,
-        bucket: word(bucket, "bucket")?,
-        seal_to: seal_to(key)?,
-    })
-}
 
 /// What is copied, by mailbox.
 ///
@@ -65,25 +32,6 @@ pub fn drive(name: &str, endpoint: &str, region: &str, bucket: &str, key: &DropK
 pub fn rules<'a>(mailboxes: impl IntoIterator<Item = (&'a str, Then)>) -> Outcome<Rules> {
     let rules = mailboxes.into_iter().map(|(address, then)| Ok((address_of(address)?, then))).collect::<Outcome<std::collections::BTreeMap<Address, Then>>>()?;
     Rules::try_from(rules).map_err(|_| Words::new("azworkspace-rules-bad").arg("field", "mailboxes"))
-}
-
-/// The key of the storage as a person typed it.
-///
-/// # Errors
-///
-/// `azworkspace-drive-key-bad` with the field `id` or `secret`.
-pub fn key(id: &str, secret: &str) -> Outcome<Key> {
-    let key = Key { id: SecretText::new(id.to_string()), secret: SecretText::new(secret.to_string()) };
-    match key.check() {
-        Ok(()) => Ok(key),
-        Err(part) => Err(Words::new("azworkspace-drive-key-bad").arg(
-            "field",
-            match part {
-                KeyPart::Id => "id",
-                KeyPart::Secret => "secret",
-            },
-        )),
-    }
 }
 
 /// Copies of one mailbox that go to the server with one order.
@@ -165,22 +113,17 @@ impl OwnedServer<'_> {
         let azlin_root::No::Drive(no) = no else { return self.refused(&no) };
         Words::new(match no {
             No::NoProgram | No::NoDrive => "azworkspace-drive-key-no-link",
-            No::KeyUnfit => return Words::new("azworkspace-drive-key-bad").arg("field", "json"),
+            No::KeyUnfit => return Words::new("azworkspace-drive-line-bad").arg("why", "damaged"),
             No::NoSeal => "azworkspace-drive-key-no-seal",
             No::KeyNotOpened => "azworkspace-drive-key-not-loaded",
-            No::KeyTooWide => "azworkspace-drive-key-wide",
             No::OldProgram => "azworkspace-drive-key-old-program",
             No::DidNotStay => "azworkspace-drive-key-not-running",
             No::StillRuns => "azworkspace-drive-key-still-running",
             No::Storage(says) => match says {
                 StorageSays::Down => "azworkspace-sync-code-storage-down",
                 StorageSays::Denied => "azworkspace-drive-key-denied",
-                StorageSays::KeyEnded => "azworkspace-drive-key-ended",
                 StorageSays::Full => "azworkspace-sync-code-storage-full",
-                StorageSays::Clock => "azworkspace-sync-code-clock",
-                StorageSays::Unproven => "azworkspace-sync-code-unproven",
-                StorageSays::Unsupported => "azworkspace-sync-code-unsupported",
-                StorageSays::Trust => "azworkspace-sync-code-trust",
+                StorageSays::OtherStorage => "azworkspace-sync-code-storage-other",
                 StorageSays::Other => return self.refused(&no),
             },
             No::Mailbox(says) => match says {
@@ -239,6 +182,17 @@ impl OwnedServer<'_> {
         Ok(brought)
     }
 
+    /// The public key with which this server signs each mail. The server makes the key when it has none.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-drive-key-old-program`: `azdrive` on the server does not sign yet. The rest as [`OwnedServer::look_drive`].
+    pub fn show_sender(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<Base64> {
+        let sent = self.drive(known, Order::ShowSender, &[], rng);
+        let Done::Sender(key) = self.drive_done(sent)? else { return Err(self.no_answer()) };
+        Ok(key)
+    }
+
     /// Tells the server where the drive is. The copying starts when it has the key for the storage.
     ///
     /// # Errors
@@ -261,8 +215,8 @@ impl OwnedServer<'_> {
         Ok(())
     }
 
-    /// Gives the server its key for the storage. It stays there only when the storage takes it and it can do nothing but add copies of mail. Otherwise
-    /// the one from before is in use again, and the words say why.
+    /// Gives the server its key for the storage. It stays there only when the storage lets the server in with it. Otherwise the one from before is in use
+    /// again, and the words say why.
     ///
     /// # Errors
     ///

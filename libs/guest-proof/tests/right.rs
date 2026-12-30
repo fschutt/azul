@@ -1,0 +1,707 @@
+//! "You are out": what a device needs to see before it believes that, and what it does not believe.
+//!
+//! In each test the servers sign any head. They have no key of a person's device.
+
+use azlin_chain::Running;
+use azlin_guest_proof::testkit::{
+    device, group, member, seal_key, Company, NoSuchEntry, Servers, Space, A_WEEK,
+};
+use azlin_guest_proof::{
+    show_out, show_out_of_a_space, show_request, Disk, Heads, MadeBy, Me, NoProof, NotShown,
+    OrderedBy, Out, OutOfSpace, OwnList, OwnLog, Reader, RightEntries, RowSays, What, WhoIsWrong,
+};
+use azlin_regbase::{document_verifier, Place, RequestId};
+use azlin_seams::{ChainSeq, DeviceId, MemberId, SignatureVerifier, Span};
+use azlin_spaces::{Authority, FileRequest, GrantRole, GrantTo, Grantee, Payer, SpaceOp};
+use azlin_teamlog::{entry_hash, DecodedEntry, GroupRole, Op, Role, Signer, Which, Wipe};
+use azlin_wire::values::{List, Setting};
+use azlin_wire::verbs::{RightProof, SpaceEntry, TeamEntry};
+
+/// Anna and her laptop.
+const ANNA: Me = Me {
+    device: device_number(4),
+    member: member_number(4),
+};
+
+const fn device_number(n: u8) -> DeviceId {
+    DeviceId::from_bytes([n; 16])
+}
+
+const fn member_number(n: u8) -> MemberId {
+    MemberId::from_bytes([n; 16])
+}
+
+/// Carl (3) is an administrator, Anna (4) and Dora (5) are plain members. Carl was one of them for a week.
+fn company() -> Company {
+    let mut company = Company::new(1);
+    company.lets_in(1, 3, Role::Member, &[]);
+    company.lets_in(1, 4, Role::Member, &[]);
+    company.lets_in(1, 5, Role::Member, &[]);
+    company.gets_role(3, Role::Admin);
+    company
+}
+
+fn takes_the_laptop(wipe: Wipe) -> Op {
+    Op::DeviceRemove {
+        which: Which::One {
+            device: ANNA.device,
+        },
+        wipe,
+    }
+}
+
+/// What an honest node finds for Anna's laptop.
+fn shown(company: &Company, says: RowSays) -> Result<RightEntries, NotShown<NoSuchEntry>> {
+    let signatures = document_verifier();
+    let mut read = |place| company.entry_at(place);
+    show_out(
+        &company.settled(),
+        &ANNA,
+        says,
+        (&signatures, company.now()),
+        &mut read,
+    )
+}
+
+/// The proof with the heads that the servers sign for it.
+fn signed(company: &Company, servers: &Servers, entries: RightEntries) -> RightProof {
+    let proof = entries.with_heads(company.head(servers), None);
+    proof.expect("few entries")
+}
+
+fn with(proof: &RightProof, team: Vec<TeamEntry>) -> RightProof {
+    RightProof {
+        team: List::new(team).expect("few entries"),
+        ..proof.clone()
+    }
+}
+
+/// Asks somebody who has just heard the time from the servers.
+fn with_heads<T>(
+    company: &Company,
+    servers: &Servers,
+    proof: &RightProof,
+    ask: impl FnOnce(&Heads<'_>) -> T,
+) -> T {
+    let time = servers.time(company.now());
+    let running = Running::since_the_start(Span::ZERO);
+    let account = company.account();
+    let team = proof.team_head.check(account, servers.documents());
+    let team = team.expect("signed").fresh(&time, running).expect("of now");
+    let space = match &proof.space_head {
+        Setting::Unset => None,
+        Setting::Is(head) => {
+            let known = head.check(account, head.told().space, servers.documents());
+            Some(
+                known
+                    .expect("signed")
+                    .fresh(&time, running)
+                    .expect("of now"),
+            )
+        }
+    };
+    ask(&Heads { team, space })
+}
+
+/// What Anna's laptop says. `read` is the company as it was when the laptop read the log last.
+fn laptop(
+    company: &Company,
+    servers: &Servers,
+    proof: &RightProof,
+    read: Option<&Company>,
+) -> Result<Out, NoProof> {
+    let signatures = document_verifier();
+    let read = read.map(Company::read_so_far);
+    let reader = Reader {
+        account: company.account(),
+        signatures: &signatures,
+        own: read.as_ref().map(|read| OwnLog {
+            team: &read.state,
+            log: read,
+        }),
+        list: None,
+        passkeys: None,
+    };
+    with_heads(company, servers, proof, |heads| {
+        reader.out_of_the_account(&ANNA, proof, heads)
+    })
+}
+
+/// An entry behind the end of the log that says it is from device `by`, signed with the key of device `key`, and a head
+/// that names it.
+fn made_up(company: &Company, servers: &Servers, (by, key): (u8, u8), op: Op) -> RightProof {
+    let last = company.place();
+    let entry = DecodedEntry {
+        account: company.account(),
+        seq: last.seq.next().expect("a short log"),
+        prev: last.hash,
+        at: company.now(),
+        epoch: last.restores,
+        signer: Signer::Device(device(by)),
+        op,
+        names: None,
+    };
+    let sent = company.signed(&entry, &device(key), &[]);
+    let mut head = company.head_with(company.head(servers).told().state);
+    head.place = Place {
+        seq: entry.seq,
+        hash: entry_hash(sent.entry.as_bytes()),
+        restores: last.restores,
+    };
+    let mut team: Vec<TeamEntry> = company.entries().cloned().collect();
+    team.push(sent);
+    RightProof {
+        team: List::new(team).expect("few entries"),
+        space: List::new(Vec::new()).expect("none"),
+        team_head: servers.sign(head),
+        space_head: Setting::Unset,
+    }
+}
+
+/// Carl takes Anna's laptop out. The laptop hears `revoked`, checks the entries, and says that it was Carl. It never read
+/// anything itself in the first case, and everything up to a week before in the second one.
+#[test]
+fn a_device_that_is_out_checks_who_took_it_out() {
+    let servers = Servers::default();
+    let mut company = company();
+    let before = company.clone();
+    company.adds(3, &[], takes_the_laptop(Wipe::Keep));
+    let last = company.place();
+    // Other people go on.
+    company.lets_in(1, 6, Role::Member, &[]);
+
+    let entries = shown(&company, RowSays::Keep).expect("an entry of Carl");
+    assert_eq!(entries.entry, last);
+    // Dora and the one who came later have to do with none of it.
+    assert_eq!(entries.team.len(), 7);
+    let proof = signed(&company, &servers, entries);
+    for read in [None, Some(&before)] {
+        let out = laptop(&company, &servers, &proof, read).expect("a right proof");
+        assert_eq!(out.entry, last);
+        assert_eq!(out.by, OrderedBy::Member(member(3)));
+        assert_eq!(out.what, What::Device { disk: Disk::Keep });
+    }
+}
+
+/// Without the finger of a person an order to delete everything waits a day, and the laptop counts that day itself.
+#[test]
+fn an_order_without_a_passkey_deletes_a_day_later() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.adds(3, &[], takes_the_laptop(Wipe::Erase));
+    company.waits(A_WEEK);
+    let entries = shown(&company, RowSays::Erase).expect("an entry of Carl");
+    let proof = signed(&company, &servers, entries);
+    let out = laptop(&company, &servers, &proof, None).expect("a right proof");
+    let disk = Disk::EraseInADay;
+    assert_eq!(out.what, What::Device { disk });
+}
+
+/// Carl's computer has a program on it that orders to delete everything on Anna's laptop. The owner sees the notice and stops
+/// it. The laptop stays out, and its files stay too.
+#[test]
+fn a_stopped_order_deletes_nothing() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.adds(3, &[], takes_the_laptop(Wipe::Erase));
+    let order = company.place();
+    company.adds(1, &[], Op::Stop { entry: order });
+    company.waits(A_WEEK);
+    let entries = shown(&company, RowSays::Keep).expect("both entries");
+    assert_eq!(entries.entry, order);
+    let proof = signed(&company, &servers, entries);
+    let out = laptop(&company, &servers, &proof, None).expect("a right proof");
+    assert_eq!(out.what, What::Device { disk: Disk::Keep });
+}
+
+/// Somebody has taken over all servers. He tells the computers of the company to delete everything, and has no entry that a
+/// person has signed.
+#[test]
+fn a_server_alone_erases_no_device() {
+    let servers = Servers::default();
+    let company = company();
+    let place = company.place().seq.next().expect("a short log");
+    let says = |proof: &RightProof| {
+        let mut heard = Vec::new();
+        for read in [None, Some(&company)] {
+            heard.push(laptop(&company, &servers, proof, read).expect_err("nobody signed it"));
+        }
+        heard
+    };
+
+    // An order "of Carl" with a key that the servers made up.
+    let of_carl = made_up(&company, &servers, (3, 77), takes_the_laptop(Wipe::Erase));
+    for why in says(&of_carl) {
+        assert_eq!(why, NoProof::BadSignature { place });
+        assert_eq!(why.who_is_wrong(), WhoIsWrong::TheStorage);
+    }
+    // A device of theirs that nobody has let in.
+    let unknown = made_up(&company, &servers, (77, 77), takes_the_laptop(Wipe::Erase));
+    for why in says(&unknown) {
+        assert_eq!(why, NoProof::SignerNotShown { place });
+    }
+    // A true log in which nobody took the laptop out.
+    let quiet = RightProof {
+        team_head: company.head(&servers),
+        ..with(&of_carl, company.entries().cloned().collect())
+    };
+    for why in says(&quiet) {
+        assert_eq!(why, NoProof::NotAsked);
+    }
+    // Another company, in which the servers have every key. Its number is made of the key in its first entry.
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.adds(1, &[], takes_the_laptop(Wipe::Erase));
+    let other = RightProof {
+        team_head: company.head(&servers),
+        ..with(&of_carl, theirs.entries().cloned().collect())
+    };
+    for why in says(&other) {
+        assert!(matches!(why, NoProof::AnotherAccount { .. }), "{why:?}");
+    }
+    // Another head than the one that was checked.
+    let heads = with_heads(&company, &servers, &quiet, |heads| {
+        let signatures = document_verifier();
+        let reader = Reader {
+            account: company.account(),
+            signatures: &signatures,
+            own: None,
+            list: None,
+            passkeys: None,
+        };
+        reader.out_of_the_account(&ANNA, &of_carl, heads)
+    });
+    assert_eq!(heads, Err(NoProof::HeadNotSigned));
+}
+
+/// Dora is a member like every other one, and works together with the servers. She signs that Anna's laptop is out.
+#[test]
+fn a_member_who_is_no_admin_ends_nothing() {
+    let servers = Servers::default();
+    let company = company();
+    let place = company.place().seq.next().expect("a short log");
+    let proof = made_up(&company, &servers, (5, 5), takes_the_laptop(Wipe::Erase));
+    for read in [None, Some(&company)] {
+        let why = laptop(&company, &servers, &proof, read).expect_err("she may not");
+        assert_eq!(why, NoProof::NoRight { place });
+    }
+}
+
+/// Dora's laptop was taken out. The servers show that entry to Anna's.
+#[test]
+fn an_order_about_somebody_else_ends_nothing() {
+    let servers = Servers::default();
+    let mut company = company();
+    let of_dora = Op::DeviceRemove {
+        which: Which::One { device: device(5) },
+        wipe: Wipe::Erase,
+    };
+    company.adds(1, &[], of_dora);
+    let proof = RightProof {
+        team: List::new(company.entries().cloned().collect()).expect("few entries"),
+        space: List::new(Vec::new()).expect("none"),
+        team_head: company.head(&servers),
+        space_head: Setting::Unset,
+    };
+    let why = laptop(&company, &servers, &proof, None).expect_err("it is about Dora");
+    assert_eq!(why, NoProof::NotAsked);
+    // The honest node finds nothing for Anna either.
+    let nothing = shown(&company, RowSays::Keep).expect_err("she is there");
+    assert!(matches!(nothing, NotShown::NoEntry { .. }));
+}
+
+/// The laptop was in a drawer when Carl became an administrator. That he became one stands in the proof.
+#[test]
+fn an_admin_who_became_one_later_counts() {
+    let servers = Servers::default();
+    let mut company = Company::new(1);
+    company.lets_in(1, 3, Role::Member, &[]);
+    company.lets_in(1, 4, Role::Member, &[]);
+    let in_the_drawer = company.clone();
+    company.gets_role(3, Role::Admin);
+    company.adds(3, &[], takes_the_laptop(Wipe::Keep));
+    let entries = shown(&company, RowSays::Keep).expect("an entry of Carl");
+    let proof = signed(&company, &servers, entries);
+    let out = laptop(&company, &servers, &proof, Some(&in_the_drawer));
+    assert_eq!(out.expect("a right proof").by, OrderedBy::Member(member(3)));
+}
+
+/// Carl was let go, and the laptop has read that. A month later he signs with his old phone that Anna's laptop is out, and
+/// the servers leave out of the proof that he is gone.
+#[test]
+fn an_administrator_who_was_let_go_orders_nothing() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.takes_out(3);
+    company.adds(1, &[], Op::MemberSuspend { member: member(5) });
+    let place = company.place().seq.next().expect("a short log");
+    let mut proof = made_up(&company, &servers, (3, 3), takes_the_laptop(Wipe::Erase));
+    let is_out = |sent: &TeamEntry| {
+        let mut all = company.log();
+        let known = all.find(|(known, _)| *known == sent);
+        known.is_some_and(|(_, entry)| matches!(entry.op, Op::MemberRemove { .. }))
+    };
+    let shown: Vec<TeamEntry> = proof.team.as_slice().to_vec();
+    let shown = shown.into_iter().filter(|sent| !is_out(sent)).collect();
+    proof = with(&proof, shown);
+    let why = laptop(&company, &servers, &proof, Some(&company));
+    let why = why.expect_err("he was gone");
+    assert_eq!(why, NoProof::SignerWasOut { place });
+}
+
+/// A server leaves one entry out. Whichever it is, the rest shows nothing.
+#[test]
+fn a_proof_with_a_missing_entry_is_no_proof() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.adds(3, &[], takes_the_laptop(Wipe::Keep));
+    let entries = shown(&company, RowSays::Keep).expect("an entry of Carl");
+    let proof = signed(&company, &servers, entries);
+    let whole = proof.team.as_slice().to_vec();
+    for missing in 0..whole.len() {
+        let mut rest = whole.clone();
+        rest.remove(missing);
+        let said = laptop(&company, &servers, &with(&proof, rest), None);
+        assert!(
+            said.is_err(),
+            "without the entry number {missing}: {said:?}"
+        );
+    }
+    // Two of them changed their places.
+    let mut turned = whole.clone();
+    turned.swap(1, 3);
+    let said = laptop(&company, &servers, &with(&proof, turned), None);
+    assert!(matches!(said, Err(NoProof::OutOfOrder { .. })), "{said:?}");
+    // The node does not read one of them: it shows nothing, and never a shorter proof.
+    let signatures = document_verifier();
+    let mut read = |place: ChainSeq| {
+        if place == ChainSeq::new(1) {
+            Err(NoSuchEntry)
+        } else {
+            company.entry_at(place)
+        }
+    };
+    let says = (&signatures as &dyn SignatureVerifier, company.now());
+    let nothing = show_out(&company.settled(), &ANNA, RowSays::Keep, says, &mut read);
+    assert_eq!(nothing, Err(NotShown::Entry(NoSuchEntry)));
+}
+
+const INVOICES: RequestId = RequestId::from_bytes([8; 16]);
+
+fn request(key: u8) -> FileRequest {
+    FileRequest {
+        request: INVOICES,
+        key: seal_key(key),
+        writer: None,
+        expires: None,
+        most_files: FileRequest::START_FILES,
+        most_bytes: FileRequest::START_SIZE,
+    }
+}
+
+fn grants(to: GrantTo, role: GrantRole) -> SpaceOp {
+    SpaceOp::Grant {
+        to,
+        role,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    }
+}
+
+fn request_shown(company: &Company, space: &Space) -> Result<RightEntries, NotShown<NoSuchEntry>> {
+    let signatures = document_verifier();
+    show_request(
+        &company.settled(),
+        space.state(),
+        &INVOICES,
+        (&signatures, company.now()),
+        &mut |place| company.entry_at(place),
+        &mut |place| space.entry_at(place),
+    )
+}
+
+fn of_space(
+    company: &Company,
+    space: &Space,
+    servers: &Servers,
+    entries: RightEntries,
+) -> RightProof {
+    let heads = (company.head(servers), space.head(company, servers));
+    let proof = entries.with_heads(heads.0, Some(heads.1));
+    proof.expect("few entries")
+}
+
+/// What Bob says, who may only send files: he has read neither of the lists.
+fn bob(
+    company: &Company,
+    space: &Space,
+    servers: &Servers,
+    proof: &RightProof,
+) -> Result<MadeBy, NoProof> {
+    let signatures = document_verifier();
+    let reader = Reader {
+        account: company.account(),
+        signatures: &signatures,
+        own: None,
+        list: None,
+        passkeys: None,
+    };
+    with_heads(company, servers, proof, |heads| {
+        reader.who_made(space.id(), &INVOICES, proof, heads)
+    })
+}
+
+/// Bob may send invoices and see nothing else. He sends them only when a manager of the space has signed the key.
+#[test]
+fn a_key_without_a_managers_entry_gets_no_file() {
+    let servers = Servers::default();
+    let company = company();
+    let mut space = Space::new(&company, 1, 7);
+    let to = GrantTo::Member(member(3));
+    space.adds(
+        &company,
+        1,
+        Authority::Manager,
+        grants(to, GrantRole::Manager),
+    );
+    let without = space.clone();
+    space.adds(
+        &company,
+        3,
+        Authority::Manager,
+        SpaceOp::RequestSet(request(1)),
+    );
+
+    let entries = request_shown(&company, &space).expect("an entry of Carl");
+    let proof = of_space(&company, &space, &servers, entries);
+    let made = bob(&company, &space, &servers, &proof).expect("a right proof");
+    assert_eq!((made.by, made.request), (member(3), request(1)));
+
+    // The servers have a key of their own. Dora helps them, who may read in the space.
+    let shows = |sent: SpaceEntry, before: &Space| {
+        let mut all: Vec<SpaceEntry> = proof.space.as_slice().to_vec();
+        all.pop();
+        all.push(sent);
+        let mut head = *before.head(&company, &servers).told();
+        let hash = azlin_spaces::entry_hash(all.last().expect("one").entry.as_bytes());
+        head.place = Place {
+            seq: head.place.seq.next().expect("a short list"),
+            hash,
+            ..head.place
+        };
+        let proof = RightProof {
+            // The whole log of the team, so that Dora stands in it too.
+            team: List::new(company.entries().cloned().collect()).expect("few entries"),
+            space: List::new(all).expect("few entries"),
+            space_head: Setting::Is(servers.sign(head)),
+            ..proof.clone()
+        };
+        bob(&company, before, &servers, &proof).expect_err("no manager signed it")
+    };
+    let theirs = without.next(&company, 5, SpaceOp::RequestSet(request(66)));
+    let place = ChainSeq::new(2);
+    assert_eq!(shows(theirs, &without), NoProof::NoRight { place });
+    // The entry of Carl with another key in it.
+    let mut turned = without.next(&company, 3, SpaceOp::RequestSet(request(66)));
+    turned.signatures = proof.space.as_slice()[2].signatures.clone();
+    assert_eq!(shows(turned, &without), NoProof::BadSignature { place });
+}
+
+/// A request that has ended is not shown, and neither is one that never was.
+#[test]
+fn an_ended_request_is_not_shown() {
+    let company = company();
+    let mut space = Space::new(&company, 1, 7);
+    let not_there = |said: Result<RightEntries, NotShown<NoSuchEntry>>| {
+        assert!(matches!(said, Err(NotShown::NoEntry { .. })), "{said:?}");
+    };
+    not_there(request_shown(&company, &space));
+    space.adds(
+        &company,
+        1,
+        Authority::Manager,
+        SpaceOp::RequestSet(request(1)),
+    );
+    let end = SpaceOp::RequestEnd { request: INVOICES };
+    space.adds(&company, 1, Authority::Manager, end);
+    not_there(request_shown(&company, &space));
+}
+
+/// The managers of the space are a group. Carl is in the one below it, and the head of that group has put him there.
+#[test]
+fn a_manager_through_a_group_is_shown() {
+    let servers = Servers::default();
+    let mut company = Company::new(1);
+    company.lets_in(1, 3, Role::Member, &[]);
+    company.lets_in(1, 5, Role::Member, &[]);
+    company.makes_group(1, None);
+    company.makes_group(2, Some(1));
+    company.puts(5, 1, true);
+    // Dora looks after the upper group, and so after the one below it.
+    let looks_after = Op::GroupRole {
+        group: group(1),
+        member: member(5),
+        role: GroupRole::Admin,
+        ends: None,
+    };
+    company.adds(1, &[], looks_after);
+    let puts_carl = Op::GroupMember {
+        group: group(2),
+        member: member(3),
+        present: true,
+    };
+    company.adds(5, &[], puts_carl);
+
+    let mut space = Space::new(&company, 1, 7);
+    let to = GrantTo::Group(group(1));
+    space.adds(
+        &company,
+        1,
+        Authority::Manager,
+        grants(to, GrantRole::Manager),
+    );
+    space.adds(
+        &company,
+        3,
+        Authority::Manager,
+        SpaceOp::RequestSet(request(1)),
+    );
+    let entries = request_shown(&company, &space).expect("all that shows it");
+    let proof = of_space(&company, &space, &servers, entries);
+    let made = bob(&company, &space, &servers, &proof).expect("a right proof");
+    assert_eq!(made.by, member(3));
+
+    // Each entry of the log of the team is needed.
+    let whole = proof.team.as_slice().to_vec();
+    for missing in 0..whole.len() {
+        let mut rest = whole.clone();
+        rest.remove(missing);
+        let said = bob(&company, &space, &servers, &with(&proof, rest));
+        assert!(
+            said.is_err(),
+            "without the entry number {missing}: {said:?}"
+        );
+    }
+}
+
+/// Dora signs that she is in the group of the managers. No member of the company takes that entry, and Bob cannot know it: he
+/// sees that she had no right to it.
+#[test]
+fn nobody_puts_himself_into_a_group() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.makes_group(1, None);
+    company.puts(3, 1, true);
+    let mut space = Space::new(&company, 1, 7);
+    let to = GrantTo::Group(group(1));
+    space.adds(
+        &company,
+        1,
+        Authority::Manager,
+        grants(to, GrantRole::Manager),
+    );
+    space.adds(
+        &company,
+        5,
+        Authority::Manager,
+        SpaceOp::RequestSet(request(66)),
+    );
+    let puts_herself = Op::GroupMember {
+        group: group(1),
+        member: member(5),
+        present: true,
+    };
+    let place = company.place().seq.next().expect("a short log");
+    let team = made_up(&company, &servers, (5, 5), puts_herself);
+    let entries = (0..3).map(|n| space.entry_at(ChainSeq::new(n)).expect("three entries"));
+    let proof = RightProof {
+        space: List::new(entries.collect()).expect("few entries"),
+        space_head: Setting::Is(space.head(&company, &servers)),
+        ..team
+    };
+    let said = bob(&company, &space, &servers, &proof);
+    assert_eq!(said, Err(NoProof::NoRight { place }));
+}
+
+/// What Anna's laptop says of the space, which it has read up to `read`.
+fn out_of_the_space(
+    company: &Company,
+    space: &Space,
+    servers: &Servers,
+    proof: &RightProof,
+    read: Option<&Space>,
+) -> Result<OutOfSpace, NoProof> {
+    let signatures = document_verifier();
+    let (log, list) = (company.read_so_far(), read.map(Space::read_so_far));
+    let reader = Reader {
+        account: company.account(),
+        signatures: &signatures,
+        own: Some(OwnLog {
+            team: &log.state,
+            log: &log,
+        }),
+        list: list.as_ref().map(|list| OwnList {
+            space: &list.state,
+            log: list,
+        }),
+        passkeys: None,
+    };
+    with_heads(company, servers, proof, |heads| {
+        reader.out_of_a_space(space.id(), &Grantee::Member(member(4)), proof, heads)
+    })
+}
+
+/// Anna is in the space herself and as a member of a group. She is out when both have ended.
+#[test]
+fn somebody_is_out_of_a_space_when_every_way_in_has_ended() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.makes_group(1, None);
+    company.puts(4, 1, true);
+    let mut space = Space::new(&company, 1, 7);
+    let (herself, sales) = (GrantTo::Member(member(4)), GrantTo::Group(group(1)));
+    let lets_in = |to| grants(to, GrantRole::Editor);
+    space.adds(&company, 1, Authority::Manager, lets_in(herself));
+    space.adds(&company, 1, Authority::Manager, lets_in(sales));
+    let before = space.clone();
+    let shows = |space: &Space| {
+        let signatures = document_verifier();
+        show_out_of_a_space(
+            &company.settled(),
+            space.state(),
+            &Grantee::Member(member(4)),
+            (&signatures, company.now()),
+            &mut |place| company.entry_at(place),
+            &mut |place| space.entry_at(place),
+        )
+    };
+    let ends = |to: GrantTo| SpaceOp::Revoke {
+        grantee: to.grantee(),
+    };
+
+    space.adds(&company, 1, Authority::Manager, ends(herself));
+    let still = shows(&space).expect_err("she is in the group");
+    assert!(matches!(still, NotShown::NoEntry { .. }));
+
+    // Carl manages nothing here, and he is an administrator of the account.
+    space.adds(&company, 3, Authority::AdminRevoke, ends(sales));
+    let entries = shows(&space).expect("both entries");
+    assert_eq!(entries.space.len(), 3);
+    let proof = of_space(&company, &space, &servers, entries);
+    let out = out_of_the_space(&company, &space, &servers, &proof, Some(&before));
+    let out = out.expect("a right proof");
+    assert_eq!((out.by, out.entry.seq), (member(3), ChainSeq::new(4)));
+
+    // A server shows only that her own right has ended.
+    let mut half = proof.space.as_slice().to_vec();
+    half.pop();
+    let half = RightProof {
+        space: List::new(half).expect("few entries"),
+        ..proof.clone()
+    };
+    let said = out_of_the_space(&company, &space, &servers, &half, Some(&before));
+    assert_eq!(said, Err(NoProof::NotAsked));
+    // A device that has never read the list has no files of the space.
+    let said = out_of_the_space(&company, &space, &servers, &proof, None);
+    assert_eq!(said, Err(NoProof::OwnLogNotRead));
+}

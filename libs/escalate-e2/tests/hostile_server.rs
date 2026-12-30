@@ -42,6 +42,7 @@ fn rewritten(entry: &RawEntry, change: impl FnOnce(&mut DecodedEntry)) -> Result
         epoch: entry.epoch,
         signer: entry.signer,
         op: entry.op.clone(),
+        names: entry.names,
     };
     change(&mut decoded);
     let preimage = entry_bytes(&decoded).map_err(Fault::at("the bytes of an entry"))?;
@@ -54,6 +55,7 @@ fn rewritten(entry: &RawEntry, change: impl FnOnce(&mut DecodedEntry)) -> Result
         epoch: decoded.epoch,
         signer: decoded.signer,
         op: decoded.op,
+        names: decoded.names,
         preimage,
         ..entry.clone()
     })
@@ -413,6 +415,7 @@ fn a_restore_that_nobody_announced() -> Result<(), Fault> {
         epoch: later,
         signer: true_one.signer,
         op: true_one.op.clone(),
+        names: true_one.names,
     };
     let entry = account.sign_as(&decoded, &Draft::new(&paper, add(&new)))?;
     let answer = account.offer("an entry of another epoch", entry)?;

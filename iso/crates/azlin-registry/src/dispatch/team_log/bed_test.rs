@@ -363,6 +363,7 @@ impl Bed {
             random: RANDOM,
             names_key: self.names_key().id(),
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         }
     }
 
@@ -696,6 +697,7 @@ impl Bed {
             epoch: self.restores,
             signer: signer(says.by),
             op: says.op.clone(),
+            names: None,
         });
         let bytes = bytes.expect("a short entry");
         let text = canonical_of(&bytes).expect("the name of the format is in front");

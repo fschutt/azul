@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_drive_key",
-    "description": "The upload key of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora). The sheet takes the key's id and its secret and says in one line what the key may do. The server tries the key: one that works is named by its last four characters, one that can do more than add mail copies is taken off again. Removing it asks one question. A mailbox is brought back out of the storage after one question.",
+    "description": "The key with which the mail server signs in at the storage, on the phone's layout (Pixel 8, 412 x 915, flora). The form gives a command for a computer that is signed in to the drive, and takes the line that it makes. The server tries the key of the line: one that works is named by four digits, and when the storage refuses one, the key from before stays. Removing it asks one question. A mailbox is brought back out of the storage after one question.",
     "only_on": [
       "linux",
       "windows",
@@ -50,7 +50,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "sheet-drive-upload-key"
+        "name": "sheet-drive-command"
       },
       {
         "op": "wait_frame"
@@ -71,23 +71,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-rights"
+        "selector": "#workspace-drive-command"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-id"
+        "selector": "#workspace-drive-command-copy"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-secret"
+        "selector": "#workspace-drive-line"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-drive-key-go"
+        "op": "assert_not_exists",
+        "selector": "#workspace-drive-sender-ask"
       },
       {
         "op": "find_node_by_text",
-        "text": "Add to server"
+        "text": "Copy command"
       },
       {
         "op": "assert_response",
@@ -95,7 +95,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The sheet for the upload key: what the key may do, the button that copies those rights, the two fields and one button"
+        "text": "SHOT The form with the public key of the server read: the button that copies the command, and the field for the line"
       },
       {
         "op": "take_screenshot"
@@ -127,10 +127,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": ".offers-workspace-drive-key-change"
-      },
-      {
-        "op": "assert_exists",
         "selector": ".offers-workspace-drive-key-take"
       },
       {
@@ -143,7 +139,7 @@
       {
         "op": "assert_response",
         "path": "result.drive.upload_key",
-        "equals": "7Q4M"
+        "equals": "7a4e"
       },
       {
         "op": "azworkspace_state"
@@ -155,14 +151,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT The key works: the card names its last four characters and has the buttons to change and to remove it"
+        "text": "SHOT The key works: the card names its last four digits and has the button to remove it"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "drive-key-wide"
+        "name": "drive-key-refused"
       },
       {
         "op": "wait_frame"
@@ -183,14 +179,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-missing"
-      },
-      {
-        "op": "assert_exists",
-        "selector": ".offers-workspace-drive-key-add"
-      },
-      {
-        "op": "assert_not_exists",
         "selector": "#workspace-drive-key-there"
       },
       {
@@ -198,12 +186,20 @@
       },
       {
         "op": "assert_response",
+        "path": "result.drive.upload_key",
+        "equals": "7a4e"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
         "path": "result.notice",
-        "equals": "azworkspace-drive-key-wide"
+        "equals": "azworkspace-drive-key-denied"
       },
       {
         "op": "print",
-        "text": "SHOT The key could do more than add mail copies: it is off the server again, and the window says so"
+        "text": "SHOT The storage refuses the key of a second line: the window says so, and the key from before stays"
       },
       {
         "op": "take_screenshot"
@@ -235,7 +231,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The mail backup stops. The mail stays on the server and in the storage."
+        "text": "The mail backup stops. The mail stays on the server and in the drive."
       },
       {
         "op": "assert_response",
@@ -243,7 +239,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Remove the upload key: the copy stops, the mail stays, and the key is to be deleted at the storage"
+        "text": "SHOT Remove the server key: the copy stops and the mail stays"
       },
       {
         "op": "take_screenshot"

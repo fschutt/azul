@@ -181,6 +181,7 @@ impl Anna {
             epoch: place.restores,
             signer: By::Device(self.phone().id()),
             op,
+            names: None,
         });
         let bytes = bytes.unwrap();
         let key = self.phone().signing_key().unwrap();

@@ -9,7 +9,7 @@
 //! written or none.
 
 use azlin_contract::native::Right;
-use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
+use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse, Sure};
 use azlin_regbase::{AccountId, LeaderTime, LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::check::{About, Asker, Whether};
@@ -35,12 +35,13 @@ fn from(kind: Kind) -> OrderFrom {
     }
 }
 
-/// The order as an entry of the log. The leader writes the time into it.
+/// The order as an entry of the log. The leader writes the time into it, and whether the servers agree on it.
 #[must_use]
 pub fn request(order: &Command) -> RaftRequest {
     RaftRequest::Registry {
         from: from(order.kind()),
         at: 0,
+        sure: Sure::NotAgreed,
         order: to_vec(order),
         objects: None,
     }
@@ -52,6 +53,7 @@ pub fn request_with(order: &Command, objects: RaftRequest) -> RaftRequest {
     RaftRequest::Registry {
         from: from(order.kind()),
         at: 0,
+        sure: Sure::NotAgreed,
         order: to_vec(order),
         objects: Some(Box::new(objects)),
     }
@@ -153,6 +155,8 @@ pub struct Logged<'a> {
     pub from: OrderFrom,
     /// The time that the leader wrote into the entry.
     pub at: i64,
+    /// Whether the servers agree on that time.
+    pub sure: Sure,
     pub order: &'a [u8],
     pub objects: Option<&'a RaftRequest>,
 }
@@ -185,6 +189,7 @@ pub fn apply(
             MetaGroupId::FIRST,
             LogIndex::new(index),
             LeaderTime::from_secs(now),
+            logged.sure,
         ),
         checks: &checker.checks(),
     };

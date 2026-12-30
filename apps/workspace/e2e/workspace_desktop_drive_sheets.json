@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_drive_sheets",
-    "description": "The sheets of the copy to the drive on a desktop window (1280 x 800, flora): the form with the bucket, the region, the key of the drive and the folder; the same form refusing a text that is no key, with the reason in words; the form again over the inputs that are kept, with the note that an empty key field keeps the key; and the question before the inputs are forgotten.",
+    "description": "The sheets of the copy to the drive on a desktop window (1280 x 800, flora): the form with the line, the folder and the bucket of older copies; the same form refusing a text that is no such line, with the reason in words; the form again over the inputs that are kept, with the note that an empty field keeps the file request; and the question before the inputs are forgotten.",
     "only_on": [
       "linux",
       "windows",
@@ -81,7 +81,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key"
+        "selector": "#workspace-drive-sender-ask"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-line"
       },
       {
         "op": "assert_exists",
@@ -97,7 +101,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-drive-key-kept"
+        "selector": "#workspace-drive-line-kept"
       },
       {
         "op": "azworkspace_state"
@@ -109,7 +113,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The form: the bucket, the region, the key of the drive and the folder, and Save"
+        "text": "SHOT The form: the button for the command, the line, the folder, the bucket of older copies, and Save"
       },
       {
         "op": "take_screenshot"
@@ -157,7 +161,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The text is not a key. Paste the record that the drive shows."
+        "text": "This is not the line from mail-copy.txt."
       },
       {
         "op": "assert_response",
@@ -185,11 +189,11 @@
       {
         "op": "assert_response",
         "path": "result.notice",
-        "equals": "azworkspace-drive-drop-bad"
+        "equals": "azworkspace-drive-line-bad"
       },
       {
         "op": "print",
-        "text": "SHOT A text that is no key was pasted: the form says so in words and keeps nothing"
+        "text": "SHOT A text that is no such line was pasted: the form says so in words and keeps nothing"
       },
       {
         "op": "take_screenshot"
@@ -233,11 +237,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-kept"
+        "selector": "#workspace-drive-line-kept"
       },
       {
         "op": "find_node_by_text",
-        "text": "A key is saved (01234567). Leave this empty to keep it."
+        "text": "File request 33333333 is saved. Leave this empty to keep it."
       },
       {
         "op": "assert_response",
@@ -257,7 +261,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The form over the inputs that are kept: the key is not shown again, an empty field keeps it"
+        "text": "SHOT The form over the inputs that are kept: the line is not shown again, an empty field keeps the file request"
       },
       {
         "op": "take_screenshot"
@@ -309,7 +313,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Removes the bucket, the region, the key and the folder from the app. Nothing changes on the server."
+        "text": "Removes the file request, the bucket and the folder from the app. Nothing changes on the server."
       },
       {
         "op": "assert_response",
