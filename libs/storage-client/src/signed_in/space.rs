@@ -248,11 +248,20 @@ impl MemberList {
             restores: self.others.restores(),
             now: time,
         };
+        let otherwise = || match then.device(&entry.text.signer) {
+            // The team has a device with this number, and it did not sign this, or it had no right to.
+            Some(_) => refused(at, why.clone()),
+            None => BadList::NotReadSoFar { at },
+        };
         let signed = signed_by_a_guest(&self.state, entry, time, &known, &document_verifier());
         signed.map_err(|not_taken| match not_taken {
-            NotTaken::Refused(_) => refused(at, why),
-            NotTaken::Ask(who) => BadList::AskFirst { at, who },
-            NotTaken::NotShown => BadList::NotReadSoFar { at },
+            NotTaken::Refused(_) => refused(at, why.clone()),
+            NotTaken::Ask(who) => BadList::AskFirst {
+                at,
+                who,
+                otherwise: Box::new(otherwise()),
+            },
+            NotTaken::NotShown => otherwise(),
         })
     }
 
@@ -402,7 +411,11 @@ enum JudgedBy<'a> {
 fn not_taken(at: ChainSeq, why: NotTaken) -> BadList {
     match why {
         NotTaken::Refused(why) => refused(at, why),
-        NotTaken::Ask(who) => BadList::AskFirst { at, who },
+        NotTaken::Ask(who) => BadList::AskFirst {
+            at,
+            who,
+            otherwise: Box::new(BadList::NotReadSoFar { at }),
+        },
         // Everything was asked, and no answer says it. A server can leave something out by a fault.
         NotTaken::NotShown => BadList::NotReadSoFar { at },
     }
