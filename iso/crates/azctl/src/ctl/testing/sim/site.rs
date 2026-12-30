@@ -664,6 +664,11 @@ impl Out for Got {
         Ok(())
     }
 
+    /// A device of the simulation waits for its answer.
+    async fn left(&mut self) {
+        std::future::pending().await
+    }
+
     fn end(&mut self) -> Result<(), Gone> {
         self.whole = true;
         Ok(())

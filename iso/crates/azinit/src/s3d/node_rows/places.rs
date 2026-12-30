@@ -12,14 +12,16 @@
 //! ```
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_proto::hrana::{Client, HttpPost};
+use azlin_proto::hrana::{jwt_exp, Client, HttpPost};
 use azlin_proto::placement::endpoints::{
-    Database, DatabaseList, NotOpened, OpenAddress, OpenPlace, SignedDatabases, Zeroizing,
+    access, Database, DatabaseList, NotOpened, OpenAddress, OpenPlace, Principal, SignedDatabases,
+    TokenScope, Zeroizing,
 };
 use azlin_proto::placement::map::ServerId;
 use azlin_proto::placement::sign::{key_trust, Issuer, KeyRow};
+use azlin_proto::q::Db;
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
@@ -128,10 +130,62 @@ pub struct Places<H> {
     makes: Makes<H>,
 }
 
-/// A list that counts, with the client of the control database.
+/// The databases of a list that counts.
 pub struct Found<H> {
     pub number: u64,
-    pub control: Client<H>,
+    pub databases: Listed<H>,
+}
+
+/// The client of each database of a list, each with the token of its own.
+pub struct Listed<H>(BTreeMap<Database, Client<H>>);
+
+impl<H: HttpPost> Listed<H> {
+    /// The client for statements about the databases in `about`; `ctl` when they are about none.
+    ///
+    /// As long as several databases lie at one address, a statement about two of them works, and so does one call with statements about
+    /// several. Then the token that may write is the one to send: an example is `ctl`, which a server only reads, beside `tele`, where it
+    /// writes its events.
+    ///
+    /// # Errors
+    /// They lie at two addresses, or this server has no token for one of them.
+    pub fn client(&self, about: &BTreeSet<Db>) -> Result<Client<H>, String> {
+        let ctl = BTreeSet::from([Db::Ctl]);
+        let about = if about.is_empty() { &ctl } else { about };
+        let mut found: Option<(Database, &Client<H>)> = None;
+        for db in about {
+            let listed = Database::parse(db.name()).and_then(|name| self.0.get_key_value(&name));
+            let Some((database, client)) = listed else {
+                return Err(format!("this server has no token for `{}`", db.name()));
+            };
+            match found {
+                Some((other, before)) if before.base_url() != client.base_url() => {
+                    return Err(format!(
+                        "`{}` and `{}` lie at two addresses, and one call asks about both",
+                        other.name(),
+                        database.name()
+                    ))
+                }
+                Some((other, _)) if writes(other) => {}
+                Some(_) | None => found = Some((*database, client)),
+            }
+        }
+        let (_, client) = found.ok_or("the statement is about no database")?;
+        Ok(client.clone())
+    }
+
+    /// When the first of the tokens ends, in seconds since 1970. None: they have no end.
+    pub fn end(&self) -> Option<i64> {
+        let tokens = self.0.values().filter_map(Client::token);
+        tokens.filter_map(|token| jwt_exp(&token)).min()
+    }
+}
+
+/// Whether the token of a server may write in `database`.
+fn writes(database: Database) -> bool {
+    match access(Principal::Node, database).token() {
+        TokenScope::ReadWrite => true,
+        TokenScope::ReadOnly | TokenScope::None => false,
+    }
 }
 
 impl<H: HttpPost> Places<H> {
@@ -152,7 +206,7 @@ impl<H: HttpPost> Places<H> {
     /// What to answer the store.
     pub async fn find(&self, me: u64, change: &Change) -> Result<Found<H>, Changed> {
         let (number, places) = self.read(me, change).map_err(Changed::Refused)?;
-        let mut control = None;
+        let mut databases = BTreeMap::new();
         let mut shut = Vec::new();
         for (database, place) in &places {
             let (at, older) = match place {
@@ -168,9 +222,7 @@ impl<H: HttpPost> Places<H> {
             };
             match (self.makes)(at) {
                 Ok(client) => {
-                    if *database == Database::Ctl {
-                        control = Some((at.url.clone(), client));
-                    }
+                    databases.insert(*database, client);
                 }
                 Err(why) => shut.push(Shut::new(*database, format!("{}: {why}", at.url))),
             }
@@ -182,24 +234,9 @@ impl<H: HttpPost> Places<H> {
                 }
             }
         }
-        let Some((ctl, control)) = control else {
-            shut.push(Shut::new(
-                Database::Ctl,
-                "no address that this program can ask".to_string(),
-            ));
-            return Err(Changed::Stayed(shut));
-        };
-        // every statement of this release goes to one address
-        for (database, place) in &places {
-            if let OpenPlace::Remote { at, .. } = place {
-                if at.url != ctl {
-                    let why = format!("{}: this release asks one address, {ctl}", at.url);
-                    shut.push(Shut::new(*database, why));
-                }
-            }
-        }
         if shut.is_empty() {
-            Ok(Found { number, control })
+            let databases = Listed(databases);
+            Ok(Found { number, databases })
         } else {
             Err(Changed::Stayed(shut))
         }

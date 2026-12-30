@@ -5,7 +5,6 @@
 //!
 //! Every read and mount has a time limit, so one dying disk cannot stop the boot.
 
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use azlin_proto::node_toml::labels;
@@ -36,15 +35,6 @@ pub fn block_devices() -> Vec<String> {
         .unwrap_or_default();
     out.sort();
     out
-}
-
-/// `len` bytes of the device `dev` at `offset`; none when it does not open or does not read.
-pub(super) fn read_at(dev: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
-    let mut f = std::fs::File::open(format!("/dev/{dev}")).ok()?;
-    f.seek(SeekFrom::Start(offset)).ok()?;
-    let mut buf = vec![0u8; len];
-    f.read_exact(&mut buf).ok()?;
-    Some(buf)
 }
 
 /// The key of every bounded call that reads or writes the device `dev`: a device that hangs costs

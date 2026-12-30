@@ -762,7 +762,7 @@ fn beside_the_refusals() -> Vec<Row> {
         ),
         row(
             of(Status::Forbidden, "body with the proof"),
-            &papers::end_proof(),
+            &papers::right_proof(),
         ),
     ]
 }

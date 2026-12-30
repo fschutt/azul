@@ -41,6 +41,7 @@ pub mod config;
 pub mod config_source;
 pub mod consoles;
 pub mod data_disk;
+pub mod disk_program;
 pub mod disk_reconcile;
 pub mod disks;
 pub mod firewall;

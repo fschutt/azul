@@ -999,8 +999,6 @@ pub(crate) struct Given {
     rest: Bytes,
     /// How it ends when it does not end in the ordinary way.
     breaks: Option<Broke>,
-    /// Says when the client is gone. Without one he stays.
-    leaves: Option<oneshot::Receiver<()>>,
 }
 
 impl Given {
@@ -1008,18 +1006,7 @@ impl Given {
         Given {
             rest: Bytes::copy_from_slice(bytes),
             breaks,
-            leaves: None,
         }
-    }
-
-    /// The whole body of a client who is gone as soon as the other end is told so.
-    pub(crate) fn of_one_who_leaves(bytes: &[u8]) -> (Given, oneshot::Sender<()>) {
-        let (gone, leaves) = oneshot::channel();
-        let given = Given {
-            leaves: Some(leaves),
-            ..Given::of(bytes, None)
-        };
-        (given, gone)
     }
 }
 
@@ -1030,13 +1017,6 @@ impl Body for Given {
         }
         let piece = self.rest.split_to(most.min(self.rest.len()));
         Ok(Some(piece))
-    }
-
-    async fn left(&mut self) {
-        match &mut self.leaves {
-            Some(leaves) => leaves.await.expect("the test says when he is gone"),
-            None => std::future::pending().await,
-        }
     }
 }
 
@@ -1049,6 +1029,8 @@ pub(crate) struct Got {
     pub(crate) longest: usize,
     /// Whether it came to its end. An answer that did not is no answer.
     pub(crate) whole: bool,
+    /// Says when the client is gone. Without one he waits for his answer.
+    leaves: Option<oneshot::Receiver<()>>,
 }
 
 impl Out for Got {
@@ -1065,6 +1047,13 @@ impl Out for Got {
         Ok(())
     }
 
+    async fn left(&mut self) {
+        match &mut self.leaves {
+            Some(leaves) => leaves.await.expect("the test says when he is gone"),
+            None => std::future::pending().await,
+        }
+    }
+
     fn end(&mut self) -> Result<(), Gone> {
         assert!(self.start.is_some() && !self.whole);
         self.whole = true;
@@ -1073,6 +1062,16 @@ impl Out for Got {
 }
 
 impl Got {
+    /// The answer to a client who is gone as soon as the other end is told so.
+    pub(crate) fn of_one_who_leaves() -> (Got, oneshot::Sender<()>) {
+        let (gone, leaves) = oneshot::channel();
+        let got = Got {
+            leaves: Some(leaves),
+            ..Got::default()
+        };
+        (got, gone)
+    }
+
     /// Whether the client heard anything at all.
     pub(crate) fn began(&self) -> bool {
         self.start.is_some()
