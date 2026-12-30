@@ -108,6 +108,11 @@ impl<S: Store> Verbs<S> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn inner(&self) -> &Arc<Inner<S>> {
+        &self.inner
+    }
+
     /// Takes no more uploads and gives up the ones that are open. The node stops after this.
     pub async fn close(&self) {
         let left = self.inner.uploads.close().await;

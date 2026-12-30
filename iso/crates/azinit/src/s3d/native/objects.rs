@@ -44,7 +44,7 @@ fn named(wanted: &Wanted) -> Option<ObjectName> {
 
 impl Asked for ObjectGet {
     fn about(&self) -> About {
-        match name_of(&self.object) {
+        match named(&self.object) {
             Some(name) => About::Object(self.space, name),
             None => About::Space(self.space),
         }
@@ -71,7 +71,7 @@ pub(super) async fn object_get<S: Store>(
     allowed: Allowed<S, may::Open>,
     ask: ObjectGet,
 ) -> Result<Reply<S>, Refused> {
-    let Some(name) = name_of(&ask.object) else {
+    let Some(name) = named(&ask.object) else {
         // nothing was brought back from a copy here yet, and `head_get` says so
         return Err(Refused::Missing(Missing::Restore));
     };
