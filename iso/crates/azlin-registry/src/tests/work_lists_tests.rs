@@ -1,14 +1,12 @@
 //! The tick's work lists (`devices_unapproved_before`, `accounts_step_due`,
-//! `families_idle_before`, `revocations_prunable`): each follows its row's own column at the
-//! boundary, answers oldest due
+//! `revocations_prunable`): each follows its row's own column at the boundary, answers oldest due
 //! first with ties by id, and is bounded by its limit (S9A-07's "bounded" half for the lists that
 //! have no cursor). The predicates are shared by `MemRegistry` and `Overlay`, so the differential
 //! test of S9A-05 cannot see a wrong boundary: these checks name it.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, DeviceId, FamilyId, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime};
 
-use crate::family::first;
 use crate::rows::{DeviceState, RevocationRow, RevocationSubject, RevokeReason};
 use crate::store::{Overlay, RegistryRead};
 use crate::testkit::Fixture;
@@ -73,67 +71,6 @@ fn s9a_07_accounts_step_due_follows_step_due() {
             .accounts_step_due(at(u64::MAX), PageLimit::new(2).unwrap())
             .unwrap(),
         vec![ids[1], ids[3]]
-    );
-}
-
-/// A family is idle before a day when it is not revoked and `last_used < day`: a family last used ON
-/// the day is not idle; a revoked family never is. Least recently used first, ties by id.
-#[test]
-fn s9a_07_families_idle_before_follows_last_used() {
-    let mut f = Fixture::personal();
-    let (account, owner, device) = (f.account, f.owner, f.device);
-    let mk = |f: &mut Fixture, last_used: u64, revoked: bool| -> FamilyId {
-        let id = FamilyId::from_bytes(f.rng.bytes::<16>());
-        let token = crate::testkit::TestToken::new(&mut f.rng).hash;
-        let mut row = first(account, owner, device, id, token, day(0));
-        row.last_used = day(last_used);
-        if revoked {
-            row.revoked_at = Some(day(last_used));
-        }
-        f.reg.seed(&[Change::PutFamily(row)]);
-        id
-    };
-    let old_a = mk(&mut f, 2, false);
-    let old_b = mk(&mut f, 2, false);
-    let older = mk(&mut f, 1, false);
-    let on_the_day = mk(&mut f, 5, false);
-    let _revoked_old = mk(&mut f, 0, true);
-    let many = PageLimit::MAX;
-    // the personal fixture's own family was last used on day 0 (the fixture's today is day 0)
-    let idle = f.reg.families_idle_before(day(5), many).unwrap();
-    assert!(
-        idle.contains(&f.family),
-        "the fixture's family, last used on day 0"
-    );
-    assert!(
-        !idle.contains(&on_the_day),
-        "last used ON the day is not idle"
-    );
-    assert!(
-        !idle.contains(&_revoked_old),
-        "a revoked family is never idle"
-    );
-    let mut ties = [old_a, old_b];
-    ties.sort();
-    let pos = |id: &FamilyId| idle.iter().position(|x| x == id).unwrap();
-    assert!(
-        pos(&f.family) < pos(&older)
-            && pos(&older) < pos(&ties[0])
-            && pos(&ties[0]) < pos(&ties[1])
-    );
-    assert!(
-        f.reg.families_idle_before(day(0), many).unwrap().is_empty(),
-        "nothing was used before day 0"
-    );
-    assert_eq!(
-        f.reg.families_idle_before(day(6), many).unwrap().len(),
-        idle.len() + 1
-    );
-    assert_eq!(
-        f.reg
-            .families_idle_before(day(5), PageLimit::new(2).unwrap())
-            .unwrap(),
-        idle[..2].to_vec()
     );
 }
 
