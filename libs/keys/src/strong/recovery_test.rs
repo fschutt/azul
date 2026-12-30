@@ -5,7 +5,7 @@
 use super::person::{open_person_key, PersonKey};
 use super::recovery::*;
 use super::*;
-use crate::ids::{AccountId, ChainSeq, Epoch, MemberId};
+use crate::ids::{AccountId, Epoch, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 use azul_crypto::sig::{sign, verify};
 
@@ -39,7 +39,7 @@ fn signer(party: &Party) -> Signer<'_> {
 
 /// What the log says about the key of a person.
 fn named(party: &Party) -> PersonKey {
-    PersonKey { epoch: Epoch::FIRST, keys: party.keys.public().expect("public keys"), since: ChainSeq::new(1) }
+    PersonKey { epoch: Epoch::FIRST, keys: party.keys.public().expect("public keys") }
 }
 
 /// The key of a person, sealed by a laptop to a way of hers.

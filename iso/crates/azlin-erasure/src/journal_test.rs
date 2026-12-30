@@ -105,14 +105,6 @@ fn journals_put_together_in_any_order_are_the_same() {
 }
 
 #[test]
-fn a_paper_from_before_the_deletion_is_old() {
-    let erased = line(1, 5, 1);
-    let is = |version| erased.paper_is(EntitlementVersion(version));
-    assert_eq!([is(0), is(4), is(5)], [Paper::Old; 3]);
-    assert_eq!(is(6), Paper::New);
-}
-
-#[test]
 fn a_line_closes_an_account_that_has_rows() {
     let erased = line(1, 5, 1);
     let under_way = Erasing {

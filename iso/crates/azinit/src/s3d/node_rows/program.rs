@@ -6,14 +6,16 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use azlin_proto::dbs::databases_of;
 use azlin_proto::hrana::{jwt_exp, Call, Client, HttpPost, Stmt};
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use super::places::{Change, Changed, Listed, Places};
 use super::statement::{Refused, Step, Tests, Texts};
 use super::talk;
 use crate::s3d::node_token::{keeps_current, takes};
@@ -37,6 +39,8 @@ pub enum Question {
     Token(Offer),
     /// When does the token in use end?
     TokenEnds,
+    /// Ask the databases of this list from now on.
+    Places(Box<Change>),
 }
 
 /// Another token for the database.
@@ -95,6 +99,7 @@ pub enum Answer {
     Refused(String),
     Token(Taken),
     TokenEnds(Option<i64>),
+    Places(Changed),
 }
 
 /// An [`Answer`] without the rows, which follow it.
@@ -106,6 +111,7 @@ enum Head {
     Refused(String),
     Token(Taken),
     TokenEnds(Option<i64>),
+    Places(Changed),
 }
 
 /// Whoever answers the questions of the store.
@@ -113,9 +119,29 @@ pub trait Answers: Send + Sync + 'static {
     fn answer(&self, question: Question) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>>;
 }
 
+/// Whom the program asks.
+enum Asks<H> {
+    /// One address, with the token of node.toml, which the token server renews.
+    One(Client<H>),
+    /// The databases of the newest list that the operator signed, each with a token of its own.
+    Listed(Arc<Listed<H>>),
+}
+
+impl<H> Clone for Asks<H> {
+    fn clone(&self) -> Self {
+        match self {
+            Asks::One(client) => Asks::One(client.clone()),
+            Asks::Listed(databases) => Asks::Listed(Arc::clone(databases)),
+        }
+    }
+}
+
 /// The program, with the transport `H` to the database.
 pub struct Program<H> {
-    client: Client<H>,
+    /// The databases that are asked now. A question on its way keeps the ones it began with.
+    asks: RwLock<Asks<H>>,
+    /// How it finds another one. None: this server knows no root key, so no list counts for it.
+    places: Option<Places<H>>,
     node_id: u64,
     texts: Texts,
     tests: Tests,
@@ -126,10 +152,38 @@ impl<H: HttpPost + Clone> Program<H> {
     #[must_use]
     pub fn new(client: Client<H>, node_id: u64, tests: Tests) -> Program<H> {
         Program {
-            client,
+            asks: RwLock::new(Asks::One(client)),
+            places: None,
             node_id,
             texts: Texts::new(),
             tests,
+        }
+    }
+
+    /// The same program, which can change over to the databases that the operator names.
+    #[must_use]
+    pub fn that_moves(mut self, places: Places<H>) -> Program<H> {
+        self.places = Some(places);
+        self
+    }
+
+    fn asks(&self) -> Asks<H> {
+        self.asks.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    async fn change(&self, change: &Change) -> Changed {
+        let Some(places) = &self.places else {
+            return Changed::Refused("node.toml names no root key of the cluster".to_string());
+        };
+        match places.find(self.node_id, change).await {
+            Ok(found) => {
+                let listed = Asks::Listed(Arc::new(found.databases));
+                *self.asks.write().unwrap_or_else(|p| p.into_inner()) = listed;
+                Changed::Now {
+                    number: found.number,
+                }
+            }
+            Err(not) => not,
         }
     }
 
@@ -142,19 +196,25 @@ impl<H: HttpPost + Clone> Program<H> {
             Ok(stmts) => stmts,
             Err(why) => return Answer::Refused(why.to_string()),
         };
-        match self.client.send(call, &stmts).await {
+        let client = match self.asks() {
+            Asks::One(client) => client,
+            Asks::Listed(databases) => {
+                let about = stmts.iter().flat_map(|stmt| databases_of(&stmt.sql));
+                match databases.client(&about.collect()) {
+                    Ok(client) => client,
+                    Err(why) => return Answer::Refused(why),
+                }
+            }
+        };
+        match client.send(call, &stmts).await {
             Ok((status, body)) => Answer::Said { status, body },
             Err(why) => Answer::NoAnswer(why),
         }
     }
 
-    /// Whether the database answers to `token`.
-    async fn answers_to(&self, token: &str) -> Result<(), String> {
-        let with_it = Client::new(
-            self.client.http().clone(),
-            self.client.base_url(),
-            Some(token.to_string()),
-        );
+    /// Whether the database of `now` answers to `token`.
+    async fn answers_to(&self, now: &Client<H>, token: &str) -> Result<(), String> {
+        let with_it = Client::new(now.http().clone(), now.base_url(), Some(token.to_string()));
         with_it
             .query("select 1", Vec::new())
             .await
@@ -163,7 +223,15 @@ impl<H: HttpPost + Clone> Program<H> {
     }
 
     async fn token(&self, offer: Offer) -> Taken {
-        let current = self.client.token().unwrap_or_default();
+        let client = match self.asks() {
+            Asks::One(client) => client,
+            Asks::Listed(_) => {
+                return Taken::Kept(
+                    "the tokens come with the list that the operator signs".to_string(),
+                )
+            }
+        };
+        let current = client.token().unwrap_or_default();
         let token = offer.token.expose();
         let ends = jwt_exp(token);
         match offer.from {
@@ -171,15 +239,15 @@ impl<H: HttpPost + Clone> Program<H> {
                 if *token == current || !takes(&current, ends) {
                     return Taken::Kept("the token in use lasts as long or longer".to_string());
                 }
-                if let Err(why) = self.answers_to(token).await {
+                if let Err(why) = self.answers_to(&client, token).await {
                     return Taken::NoAnswer(why);
                 }
             }
             TokenFrom::Given => {
-                if let Err(why) = self.answers_to(token).await {
+                if let Err(why) = self.answers_to(&client, token).await {
                     return Taken::NoAnswer(why);
                 }
-                let current_answers = || async { self.answers_to(&current).await.is_ok() };
+                let current_answers = || async { self.answers_to(&client, &current).await.is_ok() };
                 if let Some(why) = keeps_current(&current, token, ends, current_answers).await {
                     return Taken::Kept(why);
                 }
@@ -187,7 +255,7 @@ impl<H: HttpPost + Clone> Program<H> {
         }
         match offer.then {
             Then::Say => {}
-            Then::Use => self.client.set_token(Some(token.clone())),
+            Then::Use => client.set_token(Some(token.clone())),
         }
         Taken::Right { ends }
     }
@@ -200,8 +268,13 @@ impl<H: HttpPost + Clone> Answers for Program<H> {
                 Question::Rows { call, steps } => self.rows(call, &steps).await,
                 Question::Token(offer) => Answer::Token(self.token(offer).await),
                 Question::TokenEnds => {
-                    Answer::TokenEnds(self.client.token().as_deref().and_then(jwt_exp))
+                    let ends = match self.asks() {
+                        Asks::One(client) => client.token().as_deref().and_then(jwt_exp),
+                        Asks::Listed(databases) => databases.end(),
+                    };
+                    Answer::TokenEnds(ends)
                 }
+                Question::Places(change) => Answer::Places(self.change(&change).await),
             }
         })
     }
@@ -218,6 +291,7 @@ async fn say(to: &mut (impl AsyncWrite + Unpin), answer: Answer) -> io::Result<(
         Answer::Refused(why) => (Head::Refused(why), None),
         Answer::Token(taken) => (Head::Token(taken), None),
         Answer::TokenEnds(ends) => (Head::TokenEnds(ends), None),
+        Answer::Places(changed) => (Head::Places(changed), None),
     };
     talk::put(to, &head).await?;
     if let Some(body) = body {
@@ -241,6 +315,7 @@ pub(super) async fn hear(from: &mut (impl AsyncRead + Unpin), most: usize) -> io
         Head::Refused(why) => Answer::Refused(why),
         Head::Token(taken) => Answer::Token(taken),
         Head::TokenEnds(ends) => Answer::TokenEnds(ends),
+        Head::Places(changed) => Answer::Places(changed),
     })
 }
 

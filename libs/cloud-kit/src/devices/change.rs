@@ -17,7 +17,7 @@ use azlin_client::{
 };
 use azlin_contract::native::Status;
 use azlin_keys::strong::KeyBundle;
-use azlin_regbase::Place;
+use azlin_regbase::{DayStart, Place};
 use azlin_seams::{DeviceId, Hash48, OsEntropy, Stamp};
 use azlin_teamlog::{entry_hash, Wipe};
 use azlin_wire::verbs::{Adding, EntryAdded, KeyOf, TeamChange, TeamLogAppend};
@@ -46,15 +46,32 @@ pub struct Listed {
     pub since: Stamp,
     /// It was let in, and it counts from this time on. Until then every other device can still take it out.
     pub waits_until: Option<Stamp>,
+    /// The day on which it got a credential last. `None`: the servers did not say it.
+    pub last_seen: Option<DayStart>,
+    /// The last day on which two computers seem to have used its key. One of them may be a copy that somebody made. It may also be the same
+    /// computer after its folder came back from a backup, so a person decides: he takes it out, and lets it in again when it is his.
+    pub twice_on: Option<DayStart>,
 }
 
 impl ThisDevice {
     /// The devices of the person, the oldest first. Those that were taken out are not in it.
     ///
+    /// Which ones there are stands in the signed log. When each was seen last is the word of the servers, and it comes with a credential. So a
+    /// program that has just started asks for a new one here.
+    ///
     /// # Errors
     ///
-    /// The log could not be read.
+    /// The log could not be read, or the servers do not take this computer any more.
     pub fn devices(&self) -> Result<Vec<Listed>, Fault> {
+        if self.voice().seen().is_empty() {
+            match self.renew() {
+                // The list is good without the days.
+                Ok(()) | Err(Fault::NoAnswer(_) | Fault::Busy) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        let seen = self.voice().seen().clone();
+        let days = |device: &DeviceId| seen.iter().find(|seen| seen.device == *device);
         let now = self.now()?;
         let log = self.team()?.at(now);
         let member = self.member(&log)?;
@@ -66,6 +83,8 @@ impl ThisDevice {
                 is_this: device.id == self.id(),
                 since: device.added_at,
                 waits_until: device.hold.filter(|_| !device.state.is_active_at(now)),
+                last_seen: days(&device.id).map(|seen| seen.last_seen),
+                twice_on: days(&device.id).and_then(|seen| seen.twice_on),
             })
             .collect();
         listed.sort_by_key(|device| (device.since, device.device));

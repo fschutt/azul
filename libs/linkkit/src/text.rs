@@ -4,22 +4,19 @@
 use azlin_beneath::shared::is_invisible;
 use azlin_keys::Entropy;
 use azlin_wire::values::{SealedMessage, SealedTitle};
-use azul_crypto::{
-    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg, TAG_BYTES},
-    kdf::{kdf, Context},
-};
-use zeroize::Zeroizing;
+use azul_crypto::kdf::Context;
 
-use crate::names::ends_a_line;
+use crate::{
+    names::ends_a_line,
+    sealed::{self, NotSealed, MORE},
+};
 
 const TITLE: Context = Context("azlin-linkkit key of the title v1");
 const MESSAGE: Context = Context("azlin-linkkit key of the message v1");
-const CIPHER: AeadAlg = AeadAlg::XChaCha20Poly1305;
-const NONCE: usize = CIPHER.nonce_len();
 /// The longest title, in bytes.
-pub const TITLE_MOST: usize = SealedTitle::MOST as usize - NONCE - TAG_BYTES;
+pub const TITLE_MOST: usize = SealedTitle::MOST as usize - MORE;
 /// The longest message, in bytes.
-pub const MESSAGE_MOST: usize = SealedMessage::MOST as usize - NONCE - TAG_BYTES;
+pub const MESSAGE_MOST: usize = SealedMessage::MOST as usize - MORE;
 
 /// Why a text was not sealed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -85,12 +82,6 @@ pub fn open_message(link: &[u8; 32], sealed: &SealedMessage) -> Option<String> {
     Some(shown.trim().to_string()).filter(|shown| !shown.is_empty())
 }
 
-fn key_of(context: &Context, link: &[u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
-    let mut key = Zeroizing::new([0u8; 32]);
-    kdf(context, &[link], key.as_mut_slice()).ok()?;
-    Some(key)
-}
-
 fn seal(
     context: &Context,
     link: &[u8; 32],
@@ -101,19 +92,11 @@ fn seal(
     if text.len() > most {
         return Err(NoText::TooLong);
     }
-    let key = key_of(context, link).ok_or(NoText::Crypto)?;
-    let mut sealed = vec![0u8; NONCE];
-    entropy.fill(&mut sealed).map_err(|_| NoText::Crypto)?;
-    let body = aead_seal_with_nonce(CIPHER, key.as_slice(), &sealed, &[], text.as_bytes())
-        .map_err(|_| NoText::Crypto)?;
-    sealed.extend_from_slice(&body);
-    Ok(sealed)
+    sealed::seal(context, link, &[], text.as_bytes(), entropy).map_err(|NotSealed| NoText::Crypto)
 }
 
 fn open(context: &Context, link: &[u8; 32], sealed: &[u8]) -> Option<String> {
-    let key = key_of(context, link)?;
-    let (nonce, body) = sealed.split_at_checked(NONCE)?;
-    let plain = aead_open_with_nonce(CIPHER, key.as_slice(), nonce, &[], body).ok()?;
+    let plain = sealed::open(context, link, &[], sealed)?;
     String::from_utf8(plain.to_vec()).ok()
 }
 

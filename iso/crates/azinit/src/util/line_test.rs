@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
+use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -72,7 +73,7 @@ async fn a_message_arrives_whole_with_its_handle() {
     let (asks, answers) = line();
     for word in [b"first", b"other"] {
         let (mut ours, theirs) = UnixStream::pair().unwrap();
-        asks.send(word, theirs.as_fd()).await.unwrap();
+        asks.send(word, &theirs).await.unwrap();
         ours.write_all(word).unwrap();
         drop(ours);
         let (message, handle) = answers.receive::<5>().await.unwrap();
@@ -139,7 +140,7 @@ async fn a_full_line_answers_at_once_and_has_room_again() {
     let some = File::open("/dev/null").unwrap();
     let mut waiting = 0;
     let why = loop {
-        match asks.give(b"m", some.as_fd()) {
+        match asks.give(b"m", &some) {
             Ok(()) => waiting += 1,
             Err(why) => break why,
         }
@@ -150,7 +151,7 @@ async fn a_full_line_answers_at_once_and_has_room_again() {
     for _ in 0..waiting {
         answers.receive::<1>().await.unwrap();
     }
-    asks.send(b"m", some.as_fd()).await.unwrap();
+    asks.send(b"m", &some).await.unwrap();
     answers.receive::<1>().await.unwrap();
 }
 
@@ -171,4 +172,28 @@ async fn a_socket_without_the_mark_does_not_stop_the_thread() {
     );
     assert!(filled.await.is_err(), "nobody read, and all was written");
     drop(ours);
+}
+
+/// Whoever answers a question can hear that nobody waits for the answer any more, also when the question was never read.
+#[tokio::test]
+async fn an_end_hears_that_the_other_one_has_gone() {
+    let half = Duration::from_millis(50);
+    for unread in [&b""[..], b"a question"] {
+        let (ours, theirs) = Wire::pair().unwrap();
+        let theirs = Shared::new(Wire::of(theirs).unwrap());
+        let mut ours = ours;
+        ours.write_all(unread).await.unwrap();
+        assert!(tokio::time::timeout(half, theirs.left()).await.is_err());
+        // it can still be spoken to
+        theirs.clone().write_all(b"yes").await.unwrap();
+        let mut heard = [0u8; 3];
+        ours.read_exact(&mut heard).await.unwrap();
+        let mut rest = theirs.clone();
+        let mut question = vec![0; unread.len()];
+        rest.read_exact(&mut question).await.unwrap();
+        assert_eq!(question, unread);
+        drop(ours);
+        let left = tokio::time::timeout(3 * LOOK, theirs.left()).await;
+        assert!(left.is_ok(), "{unread:?}");
+    }
 }

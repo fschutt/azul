@@ -215,7 +215,7 @@ choice! {
         7 Unpaid,
         /// The account takes no writes for another reason: its operator holds it, its recovery code was used, or it is being closed.
         8 ReadOnly,
-        /// The device had a right in this space, and it has ended. The body is an [`crate::verbs::EndProof`]: the entry that ended it, or the one that gave it
+        /// The device had a right in this space, and it has ended. The body is a [`crate::verbs::RightProof`]: the entry that ended it, or the one that gave it
         /// for a time. Whether files go from the disk stands there under a signature.
         9 Ended { how: HowEnded },
         /// The entry of a signed log needs the signatures of more people.
@@ -315,7 +315,7 @@ words! {
 words! {
     /// Whether the proof stands behind a `revoked`.
     ProofSent {
-        /// The body is an [`crate::verbs::EndProof`].
+        /// The body is a [`crate::verbs::RightProof`].
         1 Follows,
         /// There is no body. The server cannot show the entry now, or nobody signed one: a single credential was taken back, or the operator closed the
         /// account.

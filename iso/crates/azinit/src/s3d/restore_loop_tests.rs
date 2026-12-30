@@ -161,7 +161,7 @@ impl Bed {
     }
 
     fn new() -> Bed {
-        Bed::with_schema(include_str!("../../../../schema/control.sql"))
+        Bed::with_schema(azlin_proto::schema::CTL_SET)
     }
 
     fn apply(&self, req: RaftRequest) -> RaftResponse {

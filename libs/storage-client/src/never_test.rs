@@ -1,16 +1,19 @@
 use std::num::NonZeroU64;
 
 use azlin_chain::{
-    DocumentRefusal, GroupTime, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog, HEAD_AGE_MOST,
+    DocumentRefusal, LastEntry, NotByTheGroup, NotFresh, Signed, SpaceHead, SpaceLog, HEAD_AGE_MOST,
 };
 use azlin_regbase::{MetaGroupId, Place};
 use azlin_seams::{hash48, AccountId, ChainSeq, RestoreEpoch, SpaceId, Span, Stamp, VerifyError};
 use azlin_space_log::EntryNumber;
 
 use super::{counts, Measure, NoWord};
-use crate::group::{
-    tests::{changed, Group, ACCOUNT, GROUP, NOW},
-    GroupKey, NoGroupKey,
+use crate::{
+    clock::{tests::told_now, Now},
+    group::{
+        tests::{changed, Group, ACCOUNT, GROUP, NOW},
+        GroupKey, NoGroupKey,
+    },
 };
 
 const SPACE: SpaceId = SpaceId::from_bytes([2; 16]);
@@ -54,7 +57,7 @@ fn weigh(
     told: RestoreEpoch,
     signed: Option<&Signed<SpaceHead>>,
     key: Result<&GroupKey, NoGroupKey>,
-    now: Option<GroupTime>,
+    now: Option<Now>,
 ) -> Result<EntryNumber, NoWord> {
     let by = Measure {
         account: ACCOUNT,
@@ -70,7 +73,7 @@ fn weigh(
 fn never_counts_only_with_a_fresh_signed_head_that_says_it_too() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
-    let now = group.says_time(NOW);
+    let now = told_now(&group, NOW);
     let weigh = |told, head| weigh(told, Some(&group.sign(head)), Ok(&key), Some(now));
     assert_eq!(weigh(NEW, head(never(1, 0), NOW)), FIRST);
     let oldest = NOW.checked_sub(HEAD_AGE_MOST).unwrap();
@@ -109,7 +112,7 @@ fn never_counts_only_with_a_fresh_signed_head_that_says_it_too() {
 fn a_space_that_was_set_back_to_nothing_counts_on() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
-    let now = group.says_time(NOW);
+    let now = told_now(&group, NOW);
     let weigh = |told, log| {
         let signed = group.sign(head(log, NOW));
         weigh(RestoreEpoch::new(told), Some(&signed), Ok(&key), Some(now))
@@ -129,7 +132,7 @@ fn a_space_that_was_set_back_to_nothing_counts_on() {
 fn what_cannot_be_checked_is_not_known() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
-    let now = Some(group.says_time(NOW));
+    let now = Some(told_now(&group, NOW));
     let signed = group.sign(head(never(1, 0), NOW));
     let signed = Some(&signed);
     let nothing = weigh(NEW, None, Ok(&key), now);
@@ -139,15 +142,14 @@ fn what_cannot_be_checked_is_not_known() {
     assert_eq!(without_map, Err(NoWord::NoKey(no_map)));
     assert_eq!(weigh(NEW, signed, Ok(&key), None), Err(NoWord::NoTime));
     // The device spoke for another account a moment ago, and knows the time of the group of that one.
-    let other = Group::new(MetaGroupId::new(1), 3).says_time(NOW);
+    let other = told_now(&Group::new(MetaGroupId::new(1), 3), NOW);
     let by_another = weigh(NEW, signed, Ok(&key), Some(other));
     assert_eq!(by_another, Err(NoWord::NoTime));
     let next = Group::new(GROUP, 4);
     let by_the_next = weigh(NEW, signed, Ok(&next.key()), now);
     assert_eq!(by_the_next, Err(NoWord::OtherKey));
     let forged = changed(&group.sign(head(at(40, 0), NOW)), head(never(1, 0), NOW));
-    let bad = Err(NoWord::Refused(DocumentRefusal::BadSignature(
-        VerifyError::BadSignature,
-    )));
+    let bad = NotByTheGroup::BadSignature(VerifyError::BadSignature);
+    let bad = Err(NoWord::Refused(DocumentRefusal::NotSigned(bad)));
     assert_eq!(weigh(NEW, Some(&forged), Ok(&key), now), bad);
 }

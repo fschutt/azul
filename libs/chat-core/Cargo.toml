@@ -15,6 +15,8 @@ publish = false
 [dependencies]
 # The record a sealed room carries (kinds, limits) and the room's own rules.
 azlin-room-core = { path = "../room-core" }
+# The one reader of `azlin://` texts.
+azlin-cluster-map = { path = "../cluster-map" }
 # The one crypto crate: the store seals each segment through its roles (aead, kdf).
 azlin-crypto = { path = "../crypto" }
 # The Drive trait the backup writes through (a folder on disk, a bucket).
