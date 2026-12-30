@@ -1583,7 +1583,7 @@ pub fn try_open(node: &Node) -> Result<bool, NotOpened> {
     // joins the store when it is done instead of keeping the others closed
     let store = ShardStore::open_shared(
         specs,
-        node.cfg.seed.identity(),
+        node.store_keys.identity(),
         node.store.faults.clone(),
         cfg,
         AskDelete::of({
@@ -1650,7 +1650,7 @@ fn local_disks(node: &Node) -> Vec<(String, PathBuf)> {
         .disks()
         .iter()
         .filter_map(|d| {
-            super::inventory::data_disk_tag(&node.cfg.seed, &d.dir, process_mode)
+            super::inventory::data_disk_tag(&node.store_keys, &d.dir, process_mode)
                 .map(|t| (t, d.dir.clone()))
         })
         .collect()

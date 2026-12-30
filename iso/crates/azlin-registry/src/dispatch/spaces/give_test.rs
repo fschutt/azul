@@ -8,6 +8,7 @@ use azlin_wire::values::SealedNote;
 use super::super::bed::*;
 use super::super::lists::NoMemory;
 use super::*;
+use crate::damaged::Called;
 use crate::store::Change;
 use crate::team_rows::TeamRowOf;
 use crate::testkit::FaultyRead;
@@ -65,6 +66,7 @@ fn lies_there(bed: &mut Bed, of: TeamKeyOf, kind: WrapKind, number: u32, recipie
             recipient,
         },
         envelope: wrapped(WrapKind::SpaceKey, recipient, number).envelope,
+        called: Called::Never,
     };
     let row = TeamRowOf {
         account: account(),
@@ -347,10 +349,8 @@ fn whoever_sends_files_may_see_who_made_the_request() {
         };
         bed.does(ALICE, SpaceOp::RequestSet(request), Vec::new());
     }
-    let his = bed.key_of(&person(DAVE)).expect("his key");
-    let address = wrapped(WrapKind::RequestAddress, his, 1);
     let sends = GrantRole::Uploader { request: INBOX };
-    bed.does(ALICE, grant(person(DAVE), sends), vec![address]);
+    bed.does(ALICE, grant(person(DAVE), sends), Vec::new());
     let of = |request| KeysOf::Request {
         space: SPACE,
         request,
@@ -361,6 +361,8 @@ fn whoever_sends_files_may_see_who_made_the_request() {
     };
     let none = Given::Not(NotGiven::NoSuch(Missing::Request));
     assert_eq!(gets(&bed, DAVE, of(INBOX)), proof(INBOX));
+    let keys = KeysOf::Space { space: SPACE };
+    assert_eq!(gets(&bed, DAVE, keys), Given::Not(NotGiven::NoRight));
     assert_eq!(gets(&bed, ALICE, of(photos)), proof(photos));
     let nobodys = RequestId::from_bytes([0x73; 16]);
     for (n, request) in [

@@ -118,7 +118,8 @@ impl Joining {
             Foreknown::Nothing => Vec::new(),
             Foreknown::Places(note) => take_over(&device, &note)?,
         };
-        folder.is_in(*address, device.own(), spaces)?;
+        let member = device.member(&team.at(now))?;
+        folder.is_in(*address, (device.own(), member), spaces)?;
         // drop: the note names the spaces that count, and the next look finds what is newer
         drop(device.look_for_spaces());
         Ok(device)

@@ -96,6 +96,31 @@ fn in_another_plan_a_gift_stays_a_gift() {
     assert_eq!(anna.paid_left(day(TODAY)), Days::new(35));
 }
 
+/// Anna has no storage, buys a month at noon and wants her money back in the evening. The rest of the first day came on top, and she
+/// has used one of her 30 days. RED when the first day costs nothing: then somebody stores every day and pays for none.
+#[test]
+fn the_rest_of_the_first_day_is_no_day_that_was_paid_for() {
+    let book = book();
+    let mut l = ledger(&book);
+    l.apply(day(TODAY), paid("P1", 30, Rest::BeginsToday, 1))
+        .unwrap();
+    let anna = state(&l, 1);
+    assert_eq!(anna.left(day(TODAY)), Days::new(31));
+    assert_eq!(anna.gifts, Days::new(1));
+    assert_eq!(anna.paid_left(day(TODAY)), Days::new(29));
+    assert_eq!(anna.paid_left(day(TODAY + 12)), Days::new(17));
+
+    // the next month finds days there: today does not come on top once more
+    l.apply(day(TODAY + 1), paid("P1", 30, Rest::BeginsToday, 2))
+        .unwrap();
+    let anna = state(&l, 1);
+    assert_eq!(anna.left(day(TODAY + 1)), Days::new(60));
+    assert_eq!(anna.gifts, Days::new(1));
+    // in another plan the days that are left have to be weighed
+    let other = l.apply(day(TODAY + 1), paid("B10", 30, Rest::BeginsToday, 3));
+    assert_eq!(other, Err(LedgerError::RestNotWeighed));
+}
+
 /// The end of an order asked for twice takes its days once.
 #[test]
 fn an_order_is_taken_back_once() {

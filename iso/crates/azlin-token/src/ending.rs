@@ -77,12 +77,27 @@ pub struct Order {
     pub issued: i64,
     /// Its price, in its currency's smallest unit; of a monthly plan, one month's.
     price: i64,
+    /// A plan that is paid every month: `months` is what one payment pays for.
     recurring: bool,
+    /// How many payments arrived for it, corrections of the books left out.
+    payments: i64,
     /// What arrived for it, corrections of the books left out.
     pub paid: i64,
     /// What went back already: refunds, returned debits and chargebacks that stand, and the refunds that were asked of a
     /// provider and are not booked yet.
     pub back: i64,
+}
+
+impl Order {
+    /// The months that were paid for so far. Example: a plan of one month at a time that was paid six times has six, and `months` says 1.
+    pub(crate) fn paid_months(&self) -> i64 {
+        let times = if self.recurring {
+            self.payments.max(1)
+        } else {
+            1
+        };
+        self.months.max(1).saturating_mul(times)
+    }
 }
 
 /// The databases an end reads and writes. AzCtl has one connection that reaches all of them.
@@ -111,10 +126,12 @@ pub async fn order<H: HttpPost>(
     let sql = format!(
         "select c.tier, c.months, c.status, c.currency, c.amount_cents, c.recurring, c.approved_at, c.renews, c.tokens_only, c.tokens_issued, \
          (select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = c.id and p.kind = 'paid' and not {}) as paid, \
+         (select count(*) from payment_events p where p.checkout_id = c.id and p.kind = 'paid' and not {}) as payments, \
          (select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = c.id and {}) as back, \
          (select coalesce(sum(q.cents), 0) from refund_requests q where q.checkout_id = c.id) as asked, \
          (select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = c.id and r.kind = 'refund') as answered \
          from checkouts c where c.id = ?",
+        payments::correction_sql("p"),
         payments::correction_sql("p"),
         standing_sql("r")
     );
@@ -144,6 +161,7 @@ pub async fn order<H: HttpPost>(
         issued: r.i64("tokens_issued").max(noted),
         price: r.i64("amount_cents"),
         recurring: r.i64("recurring") == 1,
+        payments: r.i64("payments"),
         paid: r.i64("paid"),
         back: r.i64("back") + (r.i64("asked") - r.i64("answered")).max(0),
     }))
@@ -281,6 +299,9 @@ pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: Now) -> Se
     let now = clock(order, place, fill, now);
     let handed = order.issued.max(0).saturating_mul(INSTALMENT_SECS);
     let handed = Secs::from_i64(handed).unwrap_or_default();
+    let paid_hours = order.paid_months() * INSTALMENT_SECS / HOUR.to_i64();
+    // months beyond the ones that were paid for: no money goes back for them, so they stay where they are
+    let unpaid = handed.saturating_sub(Secs::hours(u64::try_from(paid_hours).unwrap_or(0)));
     // a locked drive has no time left, and one of another size has other months
     let place = place.filter(|p| p.tier == order.tier && !archive::is_locked(&p.status));
     let mut free = if order.with_drive {
@@ -293,7 +314,7 @@ pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: Now) -> Se
         // its time in the order it runs: the free month, vouchers, months that were paid
         let given = p.until.min(p.free_until().max(p.given_until));
         let paid_left = p.until.since(given.max(now)).unwrap_or_default();
-        back = Secs::hours(paid_left.min(handed).get() / HOUR.get());
+        back = Secs::hours(paid_left.min(handed).get() / HOUR.get()).saturating_sub(unpaid);
         let came_with = p.came_with(order);
         let mut left = p.until.minus(back);
         if came_with {
@@ -324,7 +345,6 @@ pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: Now) -> Se
             uncounted = DAY;
         }
     }
-    let paid_hours = order.months.max(1) * INSTALMENT_SECS / HOUR.to_i64();
     let free_hours = begun(free);
     let months = handed.saturating_sub(back).saturating_add(uncounted);
     let months = months.min(handed);

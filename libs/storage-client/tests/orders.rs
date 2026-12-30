@@ -6,7 +6,10 @@ use std::{collections::BTreeSet, sync::Arc, time::Instant};
 use azlin_chain::Restores;
 use azlin_client::{
     enroll::{DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, WithKey},
-    new_keys::JustRead,
+    new_keys::{
+        names::{EntryNames, Name},
+        JustRead,
+    },
     signed_in::{
         orders::{
             add_log_end, end_request, keep, set_history, stop, Counts, KeepOrder, NoOrder,
@@ -54,6 +57,15 @@ fn drawn(seed: u64) -> Drawn {
     Drawn(Rng::new(seed))
 }
 
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
@@ -69,7 +81,8 @@ struct Anna {
 impl Anna {
     /// The phone opens the account, lets the laptop in at 60, and makes a group at 70. The laptop makes "Plans" at 100.
     fn with_plans() -> Anna {
-        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+        let new =
+            NewAccount::draw(AccountKind::Personal, &called("Anna"), at(0), &mut drawn(1)).unwrap();
         let laptop = NewDevice::draw(None, Instant::now(), &mut drawn(2)).unwrap();
         let code = laptop.code(Instant::now()).unwrap();
         let mut anna = Anna {
@@ -133,6 +146,7 @@ impl Anna {
                 group: LEADS,
                 parent: None,
             },
+            names: None,
         });
         let bytes = bytes.unwrap();
         let key = self.phone().signing_key().unwrap();

@@ -1060,6 +1060,26 @@ impl<H: HttpPost> Client<H> {
         &self.moved
     }
 
+    /// A client for each address: this one's own, and that of each database that has moved. For a question that names no table of ours, such
+    /// as "which tables are there": asked with this client it goes to its own address alone.
+    #[must_use]
+    pub fn places(&self) -> Vec<(Option<crate::q::Db>, Client<H>)> {
+        let at = |base: &str, token| Client {
+            http: std::sync::Arc::clone(&self.http),
+            base: base.to_string(),
+            token,
+            guard: self.guard.clone(),
+            moved: std::sync::Arc::default(),
+        };
+        let own = at(&self.base, std::sync::Arc::clone(&self.token));
+        let moved = self.moved.iter().map(|(db, place)| {
+            let token = crate::secret::Secret::new(place.token().to_string());
+            let token = std::sync::Arc::new(std::sync::RwLock::new(Some(token)));
+            (Some(db), at(place.base(), token))
+        });
+        std::iter::once((None, own)).chain(moved).collect()
+    }
+
     /// This client under `guard`: every statement it sends, or a clone of it sends, is read first ([`crate::dbs::Guard::check`]).
     #[must_use]
     pub fn guarded(mut self, guard: std::sync::Arc<crate::dbs::Guard>) -> Self {

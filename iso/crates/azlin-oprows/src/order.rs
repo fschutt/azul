@@ -143,6 +143,9 @@ pub struct Said {
     /// The account that it is about.
     pub account: AccountId,
     /// The number of the order among those about this account. One with a lower number than the newest changes no row.
+    ///
+    /// Whoever signs takes the second in which he signs, or one more than the highest number in the table if that is higher. So a table that was
+    /// set back to the copy of yesterday gives out no number a second time. The registry refuses a number that lies more than a day ahead.
     pub number: NonZeroU64,
     /// The day on which it was signed.
     pub day: DayStart,
