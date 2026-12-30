@@ -1414,18 +1414,13 @@ pub fn round_for(fetching: &Fetching, app: &Installed) -> Result<Round, String> 
     let proof = fetching.policy().map_err(|e| e.to_string())?;
     let choices = fetching.updates.policy_for(app.entry.key);
     let manifest_url = fetching.manifest(app.entry, choices.channel)?;
-    let kind = if app.is_managed() {
-        InstallKind::UserWritable
-    } else {
-        InstallKind::ReadOnly
-    };
     Ok(Round {
         paths: fetching.places.app(app.entry.key),
         current_version: app.registration.version.clone(),
         manifest_url,
         channel: choices.channel,
         cohort: fetching.cohort,
-        audience: audience_for(kind, choices.channel),
+        audience: app.owner.audience(choices.channel),
         policy: proof,
         autoupdate: choices.autoupdate && app.is_managed(),
         skip_version: choices.skip_version,

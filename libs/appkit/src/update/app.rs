@@ -32,11 +32,12 @@ use azul::{
 };
 
 use super::{
-    audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
+    background_round, install_dir, machine_cohort, manifest_url_for, read_json,
     opened::{self, Report},
+    owner::{Computer, Owner, Packages},
     seen::Weight,
-    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
-    InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
+    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, AzulEngine,
+    Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
 use crate::{
     anchors,
@@ -78,8 +79,8 @@ pub struct AppUpdates {
     /// The running program is the manager's install: "Update now" goes through the manager,
     /// and only then is anything staged for it.
     managed: bool,
-    /// Somebody else installs this copy (a package manager): the banner only tells.
-    told: bool,
+    /// Who installed this copy, as the last check found it.
+    owner: Owner,
     /// Whether AzWorkspace still has to hear that the window was drawn.
     window: Report,
     /// What the banner offers (`None`: no banner).
@@ -97,7 +98,7 @@ pub struct AppUpdates {
 impl AppUpdates {
     /// The background round of now, under the policy the config says now (`None`: no update
     /// source is configured, or this build cannot prove an update and checks for none).
-    fn round(&self) -> Option<Round> {
+    fn round(&self) -> Option<(Round, Owner)> {
         let (shared, _) = AzlinConfig::load(&self.config);
         let updates = shared.updates;
         // collapse-ok: start() said once why a build has no way to prove an update.
@@ -109,23 +110,26 @@ impl AppUpdates {
         if let Some(problem) = problem {
             eprintln!("[{}] {problem}", self.key);
         }
-        let kind = if self.managed {
-            InstallKind::UserWritable
+        let owner = if self.managed {
+            Owner::Manager
         } else {
-            engine.install_kind(&self.binary)
+            let kind = engine.install_kind(&self.binary);
+            // only the plain name counts here
+            Computer::this().owner(kind, &self.binary, false, &Packages::of(self.name, ""))
         };
-        Some(Round {
+        let round = Round {
             paths: self.paths.clone(),
             current_version: self.version.to_string(),
             manifest_url,
             channel: policy.channel,
             cohort,
-            audience: audience_for(kind, policy.channel),
+            audience: owner.audience(policy.channel),
             policy: proof,
             autoupdate: policy.autoupdate && self.managed,
             skip_version: policy.skip_version,
             maintenance_window: updates.maintenance_window.clone().unwrap_or_default(),
-        })
+        };
+        Some((round, owner))
     }
 }
 
@@ -204,7 +208,7 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         paths,
         config: config_path,
         managed,
-        told: false,
+        owner: if managed { Owner::Manager } else { Owner::Elsewhere },
         window,
         offer,
         later_until: 0,
@@ -262,11 +266,11 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         return TimerCallbackReturn::continue_unchanged();
     }
     u.last_check = now;
-    let Some(round) = u.round() else {
+    let Some((round, owner)) = u.round() else {
         return TimerCallbackReturn::continue_unchanged();
     };
     u.checking = true;
-    u.told = round.audience == Audience::NotifyOnly;
+    u.owner = owner;
     drop(k);
     info.callback_info.add_thread(
         ThreadId::unique(),
@@ -353,11 +357,11 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     let weight = offer.release.weight(u.key, u.version);
     let line = if u.note.is_empty() {
         t_args(
-            match (weight, u.told) {
-                (Weight::Security, true) => "kit-update-banner-fix-elsewhere",
-                (Weight::Security, false) => "kit-update-banner-fix",
-                (Weight::Ordinary, true) => "kit-update-banner-elsewhere",
-                (Weight::Ordinary, false) => "kit-update-banner",
+            match (weight, u.owner.is_of_the_person()) {
+                (Weight::Security, false) => "kit-update-banner-fix-elsewhere",
+                (Weight::Security, true) => "kit-update-banner-fix",
+                (Weight::Ordinary, false) => "kit-update-banner-elsewhere",
+                (Weight::Ordinary, true) => "kit-update-banner",
             },
             &[
                 ("app", Arg::from(u.name)),
@@ -380,7 +384,7 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
         Dom::create_icon(AzString::from("system_update_alt")),
         pieces::block("flex-grow: 1;", pieces::text(line)),
     ];
-    if !u.told {
+    if u.owner.is_of_the_person() {
         children.push(button("kit-update-now", "kit-update-now", true, on_update_now));
     }
     children.push(button("kit-update-later", "kit-update-later", false, on_later));
