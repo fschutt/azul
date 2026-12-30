@@ -528,7 +528,7 @@ impl ListChange {
     /// [`End::Done`] when the list is safe here and every other machine has it.
     pub fn end(&self) -> End {
         match self.in_file {
-            InFile::Yes | InFile::NotKept => self.handed_to.end(),
+            InFile::Yes | InFile::InPlaceOfDamaged(_) | InFile::NotKept => self.handed_to.end(),
             InFile::No(_) => End::NotDone,
         }
     }

@@ -473,21 +473,7 @@ impl Signed {
     ///
     /// Every [`Refused`] but the ones that compare it with a list that is held.
     pub fn open(text: &str, owner: &VerifyKeys) -> Result<Signed, Refused> {
-        if text.len() > MOST_BYTES {
-            return Err(Wrong::TooLong.into());
-        }
-        let lines = text.strip_suffix('\n').ok_or(Wrong::NoEnd)?;
-        let at = lines.rfind('\n').map_or(0, |at| at + 1);
-        let (body, last) = lines.split_at(at);
-        let signature = last.strip_prefix("sig ").and_then(unhex).ok_or(Wrong::NoSignature)?;
-        let policy = Policy::strongest();
-        let set = SigSet::from_bytes(&signature, &policy.limits).map_err(|_| Refused::NotSigned)?;
-        // No more than the signature: whoever hands a list on could put something of his own behind it.
-        let is_whole = sigset_len(SUITE).is_ok_and(|length| signature.len() == length) && set.to_bytes() == signature;
-        if owner.suite != SUITE || set.suite != SUITE || !is_whole || !sig::verify(&policy, owner, DOMAIN, body.as_bytes(), &set).is_verified() {
-            return Err(Refused::NotSigned);
-        }
-        Ok(Signed { list: List::parse(body)?, text: text.to_string() })
+        Ok(Signed { list: List::parse(signed_body(text, owner)?)?, text: text.to_string() })
     }
 
     #[must_use]
@@ -499,6 +485,25 @@ impl Signed {
     pub fn text(&self) -> &str {
         &self.text
     }
+}
+
+/// The part of `text` that `owner` signed, which may still be a list that this version cannot read.
+fn signed_body<'a>(text: &'a str, owner: &VerifyKeys) -> Result<&'a str, Refused> {
+    if text.len() > MOST_BYTES {
+        return Err(Wrong::TooLong.into());
+    }
+    let lines = text.strip_suffix('\n').ok_or(Wrong::NoEnd)?;
+    let at = lines.rfind('\n').map_or(0, |at| at + 1);
+    let (body, last) = lines.split_at(at);
+    let signature = last.strip_prefix("sig ").and_then(unhex).ok_or(Wrong::NoSignature)?;
+    let policy = Policy::strongest();
+    let set = SigSet::from_bytes(&signature, &policy.limits).map_err(|_| Refused::NotSigned)?;
+    // No more than the signature: whoever hands a list on could put something of his own behind it.
+    let is_whole = sigset_len(SUITE).is_ok_and(|length| signature.len() == length) && set.to_bytes() == signature;
+    if owner.suite != SUITE || set.suite != SUITE || !is_whole || !sig::verify(&policy, owner, DOMAIN, body.as_bytes(), &set).is_verified() {
+        return Err(Refused::NotSigned);
+    }
+    Ok(body)
 }
 
 /// The serial that a text says, unchecked: enough to see that it is not worth a check of its signature.
@@ -800,6 +805,36 @@ pub fn judge(held: Option<&Known>, offered: &str, kind: NetworkKind, network: &s
         }
     }
     Ok(Taken { held: known, news, theirs: stand })
+}
+
+/// What can still be read of the text of a damaged file: every list in it that is whole and signed, taken together. One damaged byte spoils the list in which it
+/// is, and no other. `None` when there is none.
+///
+/// # Errors
+///
+/// The file is not ours to replace: it says that it is of another kind of network, or the owner signed a list in it that belongs to another network or that
+/// this version cannot read (a newer version of this program wrote it).
+pub(crate) fn salvage(damaged: &str, kind: NetworkKind, network: &str, owner: &VerifyKeys) -> Result<Option<Known>, Refused> {
+    let starts = damaged.match_indices("azlin-servers ").map(|(at, _)| at).filter(|at| *at == 0 || damaged[..*at].ends_with('\n'));
+    let mut known: Option<Known> = None;
+    for start in starts.take(MOST_FORKS + 1) {
+        let rest = &damaged[start..];
+        if let Some(other) = rest.lines().nth(1).and_then(|line| NetworkKind::parse(line.strip_prefix("kind ")?)).filter(|said| *said != kind) {
+            return Err(Refused::OtherKind(other));
+        }
+        let Some(signature) = rest.find("\nsig ").map(|at| at + 1) else { break };
+        let end = rest[signature..].find('\n').map_or(rest.len(), |at| signature + at + 1);
+        let one = &rest[..end];
+        if signed_body(one, owner).is_err() {
+            continue;
+        }
+        match judge(known.as_ref(), one, kind, network, owner) {
+            Ok(taken) => known = Some(taken.held),
+            Err(Refused::Older { .. }) => {}
+            Err(refused) => return Err(refused),
+        }
+    }
+    Ok(known)
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ fn a_signed_list_reads_back_as_it_was() {
     let read = Signed::open(signed.text(), &public).unwrap();
     assert_eq!(read, signed);
     assert_eq!(read.list(), &full());
-    assert_eq!(said_serial(signed.text()), Some(4));
+    assert_eq!((said_serial(signed.text()), said_network(signed.text())), (Some(4), Some("main")));
     assert_eq!(read.list().server(&id(2)).unwrap().addresses.len(), 2);
     assert!(read.list().server(&id(9)).is_none());
 }

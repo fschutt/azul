@@ -167,3 +167,6 @@ mod help;
 #[cfg(test)]
 #[path = "sim_test.rs"]
 mod sim_tests;
+#[cfg(test)]
+#[path = "vectors_test.rs"]
+mod vectors_tests;

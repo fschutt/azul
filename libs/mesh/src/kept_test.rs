@@ -5,7 +5,7 @@ use azul_crypto::rng::OsRng;
 use super::*;
 use crate::{
     help::{id, keys, list, server, signed, Folder, KIND, NOW},
-    list::{Server, TakenOut, MOST_BEFORE},
+    list::{Removed, Server, TakenOut, MOST_BEFORE},
 };
 
 #[cfg(unix)]
@@ -285,7 +285,7 @@ fn a_file_that_was_taken_away_does_not_come_back_by_itself() {
     // It is taken away while a thread that has seen the list waits to write it: before and after another one has seen that it is gone.
     fs::remove_file(&path).unwrap();
     for _ in 0..2 {
-        assert!(matches!(kept.store(&one, &before), Err(Trouble::Refused(Refused::NoNetwork))));
+        assert!(matches!(kept.store(&one, &before, By::Owner), Err(Trouble::Refused(Refused::NoNetwork))));
         assert!(!path.exists() && matches!(kept.held(), Held::NoFile));
     }
 }
@@ -575,8 +575,67 @@ fn a_damaged_file_gives_way_to_a_list_of_the_owner_and_to_none_of_a_server() {
         assert!(matches!(by_server.unwrap().stored, Stored::Not(_)));
         assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
         assert!(matches!(of().offer(by_another.text()), Err(Refused::NotSigned)));
-        assert!(matches!(of().offer(good.text()).unwrap().stored, Stored::Safe));
+        let aside = folder.path().join("servers.damaged");
+        assert!(matches!(of().offer(good.text()).unwrap().stored, Stored::InPlaceOfDamaged(at) if at == aside), "the owner hears that the file was damaged");
         assert_eq!((fs::read_to_string(&path).unwrap().as_str(), fs::read_to_string(folder.path().join("servers.damaged")).unwrap().as_str()), (good.text(), damaged));
         assert_eq!(kept.held().member(&id(1)), Member::Yes, "the running program goes on with the new file");
+        assert_eq!(kept.leave().unwrap(), Left::Now);
+        assert!(!aside.exists(), "the names of the network do not stay on a server that left it");
+    }
+}
+
+/// The file holds several signed lists, the newest first. One damaged byte in the last one makes the whole file unreadable, and the newest stands in it whole: a
+/// list of the owner that is older than that one brings nobody back.
+#[test]
+fn an_older_list_of_the_owner_takes_nothing_from_a_file_that_is_damaged_in_one_place() {
+    let folder = Folder::new("one_place");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let of = || Kept::new(&path, KIND, "main", public.clone());
+    let (a, gone) = (server("a", id(1)), server("gone", id(2)));
+    let old = signed(list(5, &[a.clone(), gone.clone()]), &secret);
+    // Two changes at once: each of the two lists takes out a server that the other does not name.
+    let fork = signed(List { removed: vec![Removed { id: id(3), serial: 8 }], ..list(8, &[a.clone(), gone]) }, &secret);
+    let newest = signed(List { removed: vec![Removed { id: id(2), serial: 9 }], ..list(9, &[a]) }, &secret);
+    drop(of().offer(fork.text()).unwrap());
+    drop(of().offer(newest.text()).unwrap());
+    let whole = fs::read_to_string(&path).unwrap();
+    assert_eq!(whole, format!("{}{}", newest.text(), fork.text()));
+    let spoil = |at: usize| {
+        let mut bytes = whole.clone().into_bytes();
+        bytes[at] ^= 0x80;
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(of().held(), Held::NotRead(_)));
+    };
+    for at in [newest.text().len() + 40, whole.len() - 40] {
+        spoil(at);
+        let offered = of().offer(old.text()).unwrap();
+        assert!(matches!(offered.stored, Stored::InPlaceOfDamaged(_)));
+        assert_eq!(offered.taken.held.newest(), &newest);
+        assert_eq!((of().held().member(&id(1)), of().held().member(&id(2))), (Member::Yes, Member::No));
+    }
+    // The newest is the damaged one: what the other one takes out stays out.
+    spoil(40);
+    assert_eq!(of().offer(old.text()).unwrap().taken.held.newest(), &fork);
+    assert_eq!(fs::read_to_string(&path).unwrap(), fork.text());
+}
+
+/// A file that the owner has signed and that this version cannot read, or that belongs to somebody else, is not damaged: nobody writes over it.
+#[test]
+fn a_file_of_another_version_or_of_another_kind_is_not_replaced() {
+    let folder = Folder::new("other_version");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let good = signed(list(3, &[server("a", id(1))]), &secret);
+    let body = good.text()[..good.text().rfind("sig ").unwrap()].replace("azlin-servers 2", "azlin-servers 3");
+    let set = azul_crypto::sig::sign(&azul_crypto::policy::Policy::strongest(), &secret, crate::list::DOMAIN, body.as_bytes(), &mut OsRng).unwrap();
+    let newer = format!("{body}sig {}\n", crate::hex(&set.to_bytes()));
+    let of_the_ci = signed(List { kind: NetworkKind::Ci, ..list(9, &[]) }, &keys().1);
+    for (text, why) in [(newer.as_str(), Refused::Malformed(Wrong::Header)), (of_the_ci.text(), Refused::OtherKind(NetworkKind::Ci))] {
+        fs::write(&path, text).unwrap();
+        let offered = Kept::new(&path, KIND, "main", public.clone()).offer(good.text()).unwrap();
+        assert!(matches!(offered.stored, Stored::Not(trouble) if matches!(&*trouble, Trouble::Refused(refused) if *refused == why)), "{why}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(!folder.path().join("servers.damaged").exists());
     }
 }

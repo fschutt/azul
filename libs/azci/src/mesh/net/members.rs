@@ -183,6 +183,8 @@ pub enum InFile {
     Yes,
     /// It holds in this program. Why it is not in the file, or may be gone after a power cut.
     No(String),
+    /// It is in the file, which was damaged before. The sentence says where the damaged one is now.
+    InPlaceOfDamaged(String),
     /// It was read from a message, and nobody kept it.
     NotKept,
 }
@@ -192,7 +194,7 @@ impl InFile {
     pub fn trouble(&self) -> Option<&str> {
         match self {
             InFile::Yes | InFile::NotKept => None,
-            InFile::No(why) => Some(why),
+            InFile::No(why) | InFile::InPlaceOfDamaged(why) => Some(why),
         }
     }
 }
@@ -201,6 +203,7 @@ impl From<Stored> for InFile {
     fn from(stored: Stored) -> InFile {
         match stored {
             Stored::Safe => InFile::Yes,
+            Stored::InPlaceOfDamaged(aside) => InFile::InPlaceOfDamaged(format!("the file of the list was damaged and is written anew; what was in it is in {}", aside.display())),
             Stored::Not(why) => InFile::No(why.to_string()),
         }
     }
@@ -428,7 +431,7 @@ impl Network {
         match (view.settings >= settings, view.in_file) {
             (false, _) => Err(format!("the list of the members names version {} of the settings, not {settings}", view.settings)),
             (true, InFile::No(why)) => Err(why),
-            (true, InFile::Yes | InFile::NotKept) => Ok(()),
+            (true, InFile::Yes | InFile::InPlaceOfDamaged(_) | InFile::NotKept) => Ok(()),
         }
     }
 

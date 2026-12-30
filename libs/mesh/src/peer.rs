@@ -372,6 +372,11 @@ impl Peer {
         stream.set_nodelay(true).map_err(Failed::NoSocket)?;
         let number = self.links.fetch_add(1, Ordering::Relaxed);
         lock(&self.open).insert(number, stream.try_clone().map_err(Failed::NoSocket)?);
+        // Taken off the list while the socket was made: `dismiss` found no socket to end, and a silent server would keep this thread for the whole handshake.
+        if self.is_gone() {
+            lock(&self.open).remove(&number);
+            return Err(Failed::Removed);
+        }
         let opened = call(me, stream, &self.network, &self.id, Instant::now() + HANDSHAKE_TIME);
         // Taken off the list while the link was opened: `cut` may have run before this socket was there.
         let link = opened.map_err(Failed::NoLink).and_then(|link| if self.is_gone() { Err(Failed::Removed) } else { Ok(link) });
