@@ -360,17 +360,13 @@ pub enum LogLevel {
 /// The UDP port of the door for `azlin/1` on a server.
 pub const NATIVE_PORT: u16 = 12611;
 
-/// node.toml's `[native]`: the door for `azlin/1` and the keys whose credentials it takes.
+/// node.toml's `[native]`: the door for `azlin/1`. Whose credentials it takes stands in the signed map of the cluster and
+/// not here: a key in a file of the server would still count after the operator has dropped it.
 ///
 /// ```toml
 /// [native]
 /// address = "every"
 /// port = 12611
-///
-/// [[native.anchors.identity]]
-/// group = 0
-/// key = "base64 of the public key"
-/// from = 1790000000
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -380,10 +376,6 @@ pub struct NativeToml {
     /// The UDP port: [`NATIVE_PORT`] on a server. 0: the system picks one, so that several nodes of a
     /// test run on one machine.
     pub port: u16,
-    /// The keys the door trusts at its first start, before it has the anchors of the metadata group.
-    /// Without any it refuses every credential.
-    #[serde(default)]
-    pub anchors: AnchorsToml,
 }
 
 /// The address a door listens on: `"every"` or one IP address. `0.0.0.0` and `::` are refused, so
@@ -421,93 +413,6 @@ impl From<ListenAddress> for String {
             ListenAddress::Every => "every".to_string(),
             ListenAddress::Only(ip) => ip.to_string(),
         }
-    }
-}
-
-/// node.toml's `[native.anchors]`: the public keys a credential, an entitlement and an operator's
-/// order are checked with. Three lists, because a key that may sign the one may not sign the other.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnchorsToml {
-    /// The identity keys of the metadata groups: they certify the keys that sign credentials.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identity: Vec<IdentityAnchor>,
-    /// The payments keys: they sign entitlements.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub payments: Vec<KeyAnchor>,
-    /// The operator's keys: they sign orders to the node.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub operator: Vec<KeyAnchor>,
-}
-
-/// One identity key of one metadata group, and when it is trusted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdentityAnchor {
-    /// The number of the metadata group; the first one is 0.
-    pub group: u16,
-    /// The public key.
-    pub key: AnchorKey,
-    /// The first second the key is trusted.
-    pub from: crate::units::UnixSecs,
-    /// The first second it is no longer trusted. Without the key: until it is replaced.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<crate::units::UnixSecs>,
-}
-
-/// One key for payments or for the operator, and when it is trusted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KeyAnchor {
-    /// The public key.
-    pub key: AnchorKey,
-    /// The first second the key is trusted.
-    pub from: crate::units::UnixSecs,
-    /// The first second it is no longer trusted. Without the key: until it is replaced.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<crate::units::UnixSecs>,
-}
-
-/// The bytes of a public key, base64 in the file. How many bytes a key has is checked where the bytes
-/// become a key of `azlin-creds`, once, at the start of the node; here they are only bounded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct AnchorKey(Vec<u8>);
-
-/// The most bytes of an [`AnchorKey`]: an Ed25519 key with an ML-DSA-87 key (2,592 bytes) and room.
-pub const ANCHOR_KEY_MAX: usize = 4096;
-
-impl AnchorKey {
-    /// The key with these bytes; none for no bytes and for more than [`ANCHOR_KEY_MAX`].
-    #[must_use]
-    pub fn new(key: Vec<u8>) -> Option<AnchorKey> {
-        (!key.is_empty() && key.len() <= ANCHOR_KEY_MAX).then_some(AnchorKey(key))
-    }
-
-    /// The bytes of the key, as they stand in the file.
-    #[must_use]
-    pub fn raw(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for AnchorKey {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<AnchorKey, String> {
-        // four characters stand for three bytes: a longer text is over the limit before it is read
-        if text.len() > ANCHOR_KEY_MAX.div_ceil(3) * 4 {
-            return Err(format!("a public key of more than {ANCHOR_KEY_MAX} bytes"));
-        }
-        crate::b64_decode(&text)
-            .and_then(AnchorKey::new)
-            .ok_or_else(|| "no public key in base64".to_string())
-    }
-}
-
-impl From<AnchorKey> for String {
-    fn from(key: AnchorKey) -> String {
-        crate::b64(&key.0)
     }
 }
 
