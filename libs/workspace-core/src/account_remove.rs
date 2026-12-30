@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The files and folders of the workspace in the home folder.
-static OURS: [&str; 25] = [
+static OURS: [&str; 26] = [
     "signed-in.json",
     "workspace.json",
     // the workspace that several people share: its list, and what was read of its space
@@ -44,6 +44,7 @@ static OURS: [&str; 25] = [
     "registrar-limits.json",
     "ssh-signatures.jsonl",
     "access-log.jsonl",
+    crate::signing_change::CAME_BACK,
     "known_hosts",
     "account.json.broken",
     // the last one: while it is there the folder is this account's

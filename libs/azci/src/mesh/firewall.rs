@@ -160,6 +160,8 @@ pub enum Level {
     Blocked,
     /// No firewall that azci manages is on.
     Off,
+    /// The system did not say whether one is on.
+    NotKnown,
     Removed,
 }
 
@@ -169,6 +171,7 @@ impl Level {
             Level::Open => "open",
             Level::Blocked => "blocked",
             Level::Off => "off",
+            Level::NotKnown => "not-known",
             Level::Removed => "removed",
         }
     }
@@ -305,6 +308,8 @@ impl<'a> Sys<'a> {
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
+        // the answers are read, and `ufw` gives them in the language of the person
+        command.env("LC_ALL", "C");
         for (name, value) in &self.vars {
             command.env(name, value);
         }
@@ -314,6 +319,13 @@ impl<'a> Sys<'a> {
     /// What a command printed; a failure says its first line. A program that is not on the PATH is also looked for in the folders
     /// the system programs are in (`ip` and `ufw` are there, and a user's PATH does not always name them).
     fn ask(&self, words: &[&str]) -> Result<String, String> {
+        self.said(words).map_err(|failed| match failed {
+            Failed::Missing => format!("{}: not found", words[0]),
+            Failed::With(why) => why,
+        })
+    }
+
+    fn said(&self, words: &[&str]) -> Result<String, Failed> {
         let words: Vec<String> = words.iter().map(ToString::to_string).collect();
         let mut command = self.command(&words);
         command.stdin(Stdio::null());
@@ -324,15 +336,14 @@ impl<'a> Sys<'a> {
                     with_folder[0] = format!("{folder}/{}", words[0]);
                     let mut command = self.command(&with_folder);
                     command.stdin(Stdio::null());
-                    if let Ok(said) = capture(&mut command, &with_folder) {
-                        return Ok(said);
+                    match capture(&mut command, &with_folder) {
+                        Err(Failed::Missing) => {}
+                        said => return said,
                     }
                 }
-                Err(format!("{}: not found", words[0]))
+                Err(Failed::Missing)
             }
-            Err(Failed::Missing) => Err(format!("{}: not found", words[0])),
-            Err(Failed::With(why)) => Err(why),
-            Ok(said) => Ok(said),
+            said => said,
         }
     }
 
@@ -597,27 +608,66 @@ fn defender_has(text: &str, port: u16, exe: &Path) -> bool {
 // ---------------------------------------------------------------------------------------------------------------
 // which firewall, and what it holds
 
-fn detect(sys: &Sys) -> Option<Backend> {
+/// Which firewall is on.
+#[derive(Debug, PartialEq, Eq)]
+enum Firewall {
+    On(Backend),
+    Off,
+    /// The system did not say it, for this reason.
+    NotKnown(String),
+}
+
+fn detect(sys: &Sys) -> Firewall {
     match sys.os {
-        Os::Linux => {
-            let on = match read_capped(sys.ufw_conf, MOST_RECORD_BYTES).ok().and_then(|b| ufw_on(&String::from_utf8_lossy(&b))) {
-                Some(on) => on,
-                None => sys.ask(&["ufw", "status"]).is_ok_and(|said| said.contains("Status: active")),
-            };
-            if on {
-                Some(Backend::Ufw)
-            } else if sys.ask(&["firewall-cmd", "--state"]).is_ok_and(|said| said.trim() == "running") {
-                Some(Backend::Firewalld)
-            } else {
-                None
+        Os::Linux => match (ufw(sys), firewalld(sys)) {
+            (Firewall::On(backend), _) | (_, Firewall::On(backend)) => Firewall::On(backend),
+            (Firewall::NotKnown(why), _) | (Firewall::Off, Firewall::NotKnown(why)) => Firewall::NotKnown(why),
+            (Firewall::Off, Firewall::Off) => Firewall::Off,
+        },
+        Os::Mac => match sys.mac(&["--getglobalstate"]) {
+            Ok(said) => match mac_state(&said) {
+                Some(0) => Firewall::Off,
+                Some(_) => Firewall::On(Backend::AppFirewall),
+                None => Firewall::NotKnown("the macOS application firewall did not say its state".to_string()),
+            },
+            Err(why) => Firewall::NotKnown(why),
+        },
+        Os::Windows => match sys.powershell("Get-NetFirewallProfile | ForEach-Object { '{0}|{1}' -f $_.Name, $_.Enabled }") {
+            Ok(said) => {
+                let has = |word: &str| said.lines().any(|line| line.trim().to_ascii_lowercase().ends_with(word));
+                if has("|true") {
+                    Firewall::On(Backend::Defender)
+                } else if has("|false") {
+                    Firewall::Off
+                } else {
+                    Firewall::NotKnown("Windows Defender Firewall did not say its state".to_string())
+                }
             }
-        }
-        Os::Mac => sys.mac(&["--getglobalstate"]).ok().filter(|said| mac_state(said).is_some_and(|s| s > 0)).map(|_| Backend::AppFirewall),
-        Os::Windows => sys
-            .powershell("Get-NetFirewallProfile | ForEach-Object { '{0}|{1}' -f $_.Name, $_.Enabled }")
-            .ok()
-            .filter(|said| said.lines().any(|l| l.trim().to_ascii_lowercase().ends_with("|true")))
-            .map(|_| Backend::Defender),
+            Err(why) => Firewall::NotKnown(why),
+        },
+    }
+}
+
+fn ufw(sys: &Sys) -> Firewall {
+    let of = |on| if on { Firewall::On(Backend::Ufw) } else { Firewall::Off };
+    // everybody may read the file, and ufw itself answers root alone
+    match read_capped(sys.ufw_conf, MOST_RECORD_BYTES).ok().and_then(|text| ufw_on(&String::from_utf8_lossy(&text))) {
+        Some(on) => of(on),
+        None => match sys.said(&["ufw", "status"]) {
+            Ok(said) => of(said.contains("Status: active")),
+            Err(Failed::Missing) => Firewall::Off,
+            Err(Failed::With(why)) => Firewall::NotKnown(why),
+        },
+    }
+}
+
+fn firewalld(sys: &Sys) -> Firewall {
+    match sys.said(&["firewall-cmd", "--state"]) {
+        Ok(said) if said.trim() == "running" => Firewall::On(Backend::Firewalld),
+        Ok(said) => Firewall::NotKnown(format!("firewall-cmd --state: {}", said.trim())),
+        Err(Failed::Missing) => Firewall::Off,
+        Err(Failed::With(why)) if why.trim() == "not running" => Firewall::Off,
+        Err(Failed::With(why)) => Firewall::NotKnown(why),
     }
 }
 
@@ -848,6 +898,11 @@ fn off_line(os: Os, port: u16) -> String {
     }
 }
 
+fn not_known(port: u16, why: &str) -> Report {
+    let line = format!("firewall: azci could not find out whether one is on ({why}); when other machines cannot connect, allow UDP port {port} from your network");
+    report(Level::NotKnown, None, None, vec![line])
+}
+
 fn report(level: Level, backend: Option<Backend>, rule: Option<Rule>, lines: Vec<String>) -> Report {
     Report { level, backend, rule, lines }
 }
@@ -876,9 +931,14 @@ fn want_rule(sys: &Sys, backend: Backend, port: u16) -> Result<Rule, String> {
 /// Opens the port of the listener in the firewall, when one is on and does not have the rule. `mode` says whether to ask,
 /// to run without asking or only to print the command.
 pub fn open(sys: &Sys, port: u16, mode: Mode, confirm: Confirm) -> Report {
-    let Some(backend) = detect(sys) else {
-        forget(sys.home);
-        return report(Level::Off, None, None, vec![off_line(sys.os, port)]);
+    let backend = match detect(sys) {
+        Firewall::On(backend) => backend,
+        Firewall::Off => {
+            forget(sys.home);
+            return report(Level::Off, None, None, vec![off_line(sys.os, port)]);
+        }
+        // a rule of azci's can still be there
+        Firewall::NotKnown(why) => return not_known(port, &why),
     };
     let recorded = Record::read(sys.home).filter(|r| r.backend == backend);
     let old = recorded.as_ref().and_then(|r| r.applied.clone());
@@ -964,8 +1024,10 @@ pub fn close(sys: &Sys, mode: Mode, confirm: Confirm) -> Report {
 
 /// What the firewall does with the port, without a change: for `azci status`.
 pub fn check(sys: &Sys, port: u16) -> Report {
-    let Some(backend) = detect(sys) else {
-        return report(Level::Off, None, None, vec![off_line(sys.os, port)]);
+    let backend = match detect(sys) {
+        Firewall::On(backend) => backend,
+        Firewall::Off => return report(Level::Off, None, None, vec![off_line(sys.os, port)]),
+        Firewall::NotKnown(why) => return not_known(port, &why),
     };
     let want = match want_rule(sys, backend, port) {
         Ok(rule) => rule,

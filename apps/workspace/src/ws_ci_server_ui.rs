@@ -9,7 +9,7 @@ use crate::{
     ws::{Field, Ws},
     ws_actions::Act,
     ws_ci::CiAct,
-    ws_ci_server::{CiServerAct, Work},
+    ws_ci_server::{CiServerAct, HostKey, Work},
     ws_look::{button, card, controls, field, heading, muted, plain, primary, say},
 };
 
@@ -39,9 +39,15 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, server: &Server) -> Option<Dom> {
             address(&mut rows);
         }
         Work::Fetching(repository) => rows.extend([plain(repository.name()), muted(&t("azworkspace-ci-server-fetching")).with_id("workspace-ci-server-fetching")]),
-        Work::NeedsKey(repository, line) => {
+        Work::NeedsKey { repository, line, host } => {
             rows.push(plain(&named("azworkspace-ci-server-key", repository.name())).with_id("workspace-ci-server-key"));
             rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, "-ci-server"));
+            let name = ("name", Arg::from(repository.host()));
+            match host {
+                HostKey::Published => {}
+                HostKey::Shown(print) => rows.push(plain(&t_args("azworkspace-ci-server-host-key", &[name, ("print", Arg::from(print.as_str()))])).with_id("workspace-ci-server-host-key")),
+                HostKey::NotRead => rows.push(plain(&t_args("azworkspace-ci-server-host-key-not-read", &[name])).with_id("workspace-ci-server-host-key")),
+            }
             let page = repository.key_page().map(|page| button(app, &named("azworkspace-ci-server-key-page", repository.host()), "workspace-ci-server-key-page", Act::OpenUrl(page)));
             rows.push(controls(page.into_iter().chain([primary(app, "azworkspace-try-again", "workspace-ci-server-again", act(CiServerAct::Find)), other()]).collect()));
         }

@@ -1,26 +1,21 @@
 //! The Reputation tab: the look from this computer and the server, the findings the core makes of it,
 //! and the buttons. The server and the DNS are stand-ins; nothing here reaches a real list or a real
-//! server, and a test that looks counts the scripts.
+//! server, and a test that looks counts the orders.
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc};
 
 use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
     admin_model::sample,
     dns_records::{Role, State},
-    ssh::{HostKey, Output, SshTransport},
-    words::Outcome,
+    server_orders::watch::Order,
 };
 
 use super::*;
 use crate::{
     ws::{Services, Sheet},
     ws_e2e::made_key,
-    ws_fakes::SampleSsh,
+    ws_fakes::SampleDoor,
     ws_mail_fakes::{FOREIGN_SENDER, IP_DMARC, IP_DOWN, IP_GOOD, IP_LISTED, IP_NO_RDNS, IP_UNSURE},
     ws_mail_relay::{self, RelayAct},
     ws_mail_work::MailField,
@@ -28,35 +23,20 @@ use crate::{
 
 const NOWHERE: &str = "/azworkspace-test-nothing-is-written-here";
 
-/// The sample server that writes down every script.
-struct Wire {
-    inner: SampleSsh,
-    scripts: Mutex<Vec<String>>,
-}
-
-impl Wire {
-    fn new() -> Arc<Wire> {
-        Arc::new(Wire { inner: SampleSsh::default(), scripts: Mutex::new(Vec::new()) })
-    }
-
-    fn scripts(&self) -> Vec<String> {
-        self.scripts.lock().expect("the list").clone()
-    }
-}
-
-impl SshTransport for Wire {
-    fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
-        self.inner.scan_host_key(host, port)
-    }
-
-    fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
-        self.scripts.lock().expect("the list").push(script.to_string());
-        self.inner.run(target, script, timeout)
-    }
+/// The names that each look asked for.
+fn asked(door: &SampleDoor) -> Vec<Vec<String>> {
+    let names = |order: Order| match order {
+        Order::LookReputation { names, domain } => {
+            assert_eq!(domain.as_str(), "example.org");
+            names.into_iter().map(String::from).collect()
+        }
+        other => panic!("{other:?}"),
+    };
+    door.watched().into_iter().map(names).collect()
 }
 
 /// The sample workspace with the key of its mail server at the address `ip`; every DNS row is found.
-fn window_at(ip: &str) -> (Ws, Arc<Wire>) {
+fn window_at(ip: &str) -> (Ws, Arc<SampleDoor>) {
     let mut workspace = sample();
     if let Some(server) = workspace.servers.first_mut() {
         server.key = Some(made_key());
@@ -69,9 +49,9 @@ fn window_at(ip: &str) -> (Ws, Arc<Wire>) {
         }
     }
     let mut ws = Ws::with(PathBuf::from(NOWHERE), workspace, Limits::default(), Services::sample(), None);
-    let wire = Wire::new();
-    ws.services.ssh = wire.clone();
-    (ws, wire)
+    let door = Arc::new(SampleDoor::default());
+    ws.services.door = door.clone();
+    (ws, door)
 }
 
 /// A press with the work done at once, as the worker does it.
@@ -110,7 +90,7 @@ fn ids(ws: &Ws) -> Vec<String> {
 
 #[test]
 fn before_a_look_the_findings_are_the_dns_rows_and_nothing_is_guessed() {
-    let (ws, wire) = window_at(IP_GOOD);
+    let (ws, door) = window_at(IP_GOOD);
     let found = ids(&ws);
     for id in ["rep-spf", "rep-dkim", "rep-dmarc"] {
         assert!(found.contains(&id.to_string()), "{id}: {found:?}");
@@ -119,21 +99,21 @@ fn before_a_look_the_findings_are_the_dns_rows_and_nothing_is_guessed() {
     for id in ["rep-rdns", "rep-dnsbl", "rep-delivery", "rep-tls"] {
         assert!(!found.contains(&id.to_string()), "{id} was not measured: {found:?}");
     }
-    assert!(wire.scripts().is_empty());
+    assert!(asked(&door).is_empty());
     assert!(ws.mail_ui.rep.looks.is_empty());
 }
 
 #[test]
 fn a_clean_server_has_a_confirmed_reverse_name_clear_lists_and_healthy_delivery() {
-    let (mut ws, wire) = window_at(IP_GOOD);
+    let (mut ws, door) = window_at(IP_GOOD);
     look(&mut ws);
     for id in ["rep-rdns", "rep-dnsbl", "rep-delivery", "rep-tls", "rep-spf", "rep-dkim", "rep-dmarc"] {
         assert_eq!(level_of(&ws, id), Some(Level::Ok), "{id}: {:?}", ids(&ws));
     }
-    // one call to the server: the block lists and the log together, and it holds no secret
-    let scripts = wire.scripts();
-    assert_eq!(scripts.len(), 1);
-    assert!(scripts[0].contains("AZ-DNSBL=") && scripts[0].contains("AZ-DELIVERY=") && scripts[0].contains("zen.spamhaus.org"));
+    // one order to the server
+    let asked = asked(&door);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains(&"7.113.0.203.zen.spamhaus.org".to_string()), "{asked:?}");
     assert_eq!(ws.running, 0);
     assert!(ws.mail_ui.rep.pending.is_none());
     assert!(ws.notice.is_none());
@@ -171,17 +151,14 @@ fn a_reverse_name_that_does_not_match_a_list_that_refuses_and_a_new_server_are_c
 // ---- the DMARC reports of the server ----
 
 fn reports_of(ws: &Ws) -> Option<usize> {
-    ws.mail_ui.rep.look_of("example.org").and_then(|l| l.dmarc.as_ref()).map(|read| read.reports.len())
+    ws.mail_ui.rep.look_of("example.org").and_then(|l| l.dmarc.as_ref()).map(|read| read.reports)
 }
 
 #[test]
-fn the_look_asks_the_server_for_the_dmarc_reports_in_the_same_call_and_sums_them_up() {
-    let (mut ws, wire) = window_at(IP_GOOD);
+fn the_look_asks_the_server_for_the_dmarc_reports_in_the_same_order() {
+    let (mut ws, door) = window_at(IP_GOOD);
     look(&mut ws);
-    let scripts = wire.scripts();
-    assert_eq!(scripts.len(), 1, "the reports are asked with the block lists and the log");
-    // the real tool (Stalwart 1.2.4) does not filter by domain: the script asks for the newest ids and the app keeps the reports of the domain
-    assert!(scripts[0].contains("cli query DmarcExternalReport --json --fields id") && !scripts[0].contains("domain="), "{}", scripts[0]);
+    assert_eq!(asked(&door).len(), 1, "the reports are asked with the block lists and the log");
     assert_eq!(reports_of(&ws), Some(2));
     assert_eq!(level_of(&ws, "rep-dmarc-reports"), Some(Level::Ok), "{:?}", ids(&ws));
     assert_eq!(state_json(&ws)["domains"][0]["dmarc_reports"], 2);
@@ -202,7 +179,7 @@ fn reports_with_failing_mail_from_another_address_are_calm_warnings_that_name_th
 }
 
 #[test]
-fn a_server_with_no_report_yet_says_so_and_a_server_without_the_tool_says_nothing() {
+fn a_server_with_no_report_yet_says_so_and_one_that_cannot_read_them_says_nothing() {
     let (mut fresh, _) = window_at(IP_NO_RDNS);
     look(&mut fresh);
     assert_eq!(reports_of(&fresh), Some(0));
@@ -210,7 +187,7 @@ fn a_server_with_no_report_yet_says_so_and_a_server_without_the_tool_says_nothin
 
     let (mut without, _) = window_at(IP_UNSURE);
     look(&mut without);
-    assert_eq!(reports_of(&without), None, "the tool did not run: no 'none yet' is made up");
+    assert_eq!(reports_of(&without), None, "no 'none yet' is made up");
     assert!(!ids(&without).contains(&"rep-dmarc-reports".to_string()), "{:?}", ids(&without));
 }
 
@@ -220,7 +197,7 @@ fn a_report_that_could_not_be_read_is_told_with_its_number_and_is_not_counted() 
     let (mut ws, _) = window_at(IP_GOOD);
     ws.mail_ui.rep.looks.push((
         "example.org".to_string(),
-        Look { at: 1, ip: Some(IP_GOOD.to_string()), rdns: None, lists: Vec::new(), delivery: None, dmarc: Some(Read { asked: true, reports: Vec::new(), unreadable: 3 }), server: None },
+        Look { at: 1, ip: Some(IP_GOOD.to_string()), rdns: None, lists: Vec::new(), delivery: None, dmarc: Some(Reports { unreadable: 3, ..Reports::default() }), server: None },
     ));
     let dom = page_of(ws);
     has(&dom, &["workspace-rep-dmarc-unreadable-0"]);
@@ -236,25 +213,23 @@ fn a_mail_log_and_reports_that_could_not_be_read_are_told() {
 
 #[test]
 fn a_server_that_does_not_answer_is_told_and_the_reverse_name_still_shows() {
-    let (mut ws, wire) = window_at(IP_DOWN);
+    let (mut ws, door) = window_at(IP_DOWN);
     look(&mut ws);
     let look = ws.mail_ui.rep.look_of("example.org").expect("a look is kept");
     assert!(matches!(&look.server, Some(w) if w.key == "azworkspace-ssh-unreachable"), "{:?}", look.server);
     assert!(look.lists.is_empty() && look.delivery.is_none());
     assert_eq!(level_of(&ws, "rep-rdns"), Some(Level::Ok));
     assert!(!ids(&ws).contains(&"rep-delivery".to_string()));
-    assert_eq!(wire.scripts().len(), 1, "one try and no repeat by itself");
+    assert_eq!(asked(&door).len(), 1, "one try and no repeat by itself");
 }
 
 #[test]
 fn with_a_relay_the_address_checks_are_left_out_and_the_domain_lists_stay() {
-    let (mut ws, wire) = window_at(IP_LISTED);
+    let (mut ws, door) = window_at(IP_LISTED);
     ws_mail_relay_on(&mut ws);
-    let before = wire.scripts().len();
     look(&mut ws);
-    let script = wire.scripts().pop().expect("the look");
-    assert_eq!(wire.scripts().len(), before + 1);
-    assert!(script.contains("dbl.spamhaus.org") && !script.contains("zen.spamhaus.org") && !script.contains("bl.spamcop.net"), "only the lists of the domain: {script}");
+    let asked = asked(&door);
+    assert_eq!(asked, [["test.dbl.spamhaus.org", "example.org.dbl.spamhaus.org"]], "only the lists of the domain");
     let found = ids(&ws);
     assert_eq!(level_of(&ws, "rep-rdns"), Some(Level::Ok), "{found:?}");
     assert!(!found.contains(&"rep-dnsbl-spamhaus-zen".to_string()));
@@ -285,26 +260,26 @@ fn ws_mail_relay_on(ws: &mut Ws) {
 
 #[test]
 fn a_look_needs_the_mail_server_with_its_key_and_says_so() {
-    let (mut ws, wire) = window_at(IP_GOOD);
+    let (mut ws, door) = window_at(IP_GOOD);
     ws.workspace.servers[0].host_key = None;
     look(&mut ws);
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-rep-need-server"));
-    assert!(wire.scripts().is_empty() && ws.mail_ui.rep.looks.is_empty() && ws.running == 0);
+    assert!(asked(&door).is_empty() && ws.mail_ui.rep.looks.is_empty() && ws.running == 0);
     // a domain that is not in the workspace is not looked at
-    let (mut other, wire) = window_at(IP_GOOD);
+    let (mut other, door) = window_at(IP_GOOD);
     press(&mut other, RepAct::Check("nowhere.example".to_string()));
-    assert!(wire.scripts().is_empty());
+    assert!(asked(&door).is_empty());
 }
 
 #[test]
 fn a_press_while_work_runs_starts_no_second_look() {
-    let (mut ws, wire) = window_at(IP_GOOD);
+    let (mut ws, door) = window_at(IP_GOOD);
     ws.running = 1;
     assert!(crate::ws_actions::reduce(&mut ws, act(RepAct::Check("example.org".to_string()))).is_empty());
     ws.running = 0;
     ws.mail_ui.rep.pending = Some("example.org".to_string());
     assert!(crate::ws_actions::reduce(&mut ws, act(RepAct::Check("example.org".to_string()))).is_empty());
-    assert!(wire.scripts().is_empty());
+    assert!(asked(&door).is_empty());
 }
 
 #[test]

@@ -23,7 +23,7 @@ fn data() -> NodePart {
 }
 
 fn restart(bed: &Bed) -> Ended<Done, No> {
-    bed.owned.own(Order::Restart { image: image_id() })
+    bed.owned.own(bed.restart_for(image_id()))
 }
 
 fn clear(bed: &Bed, disk: &DiskId, old_node: OldNode, stop: &[Use]) -> Ended<Done, No> {
@@ -91,9 +91,15 @@ fn an_image_is_written_and_compared_and_then_the_server_starts() {
     );
     assert_eq!(now[2].holds, Content::Blank);
     let other = Digest::of(b"another image");
-    for order in [Order::Restart { image: other }, bed.settings_for(other)] {
+    for order in [bed.restart_for(other), bed.settings_for(other)] {
         assert_eq!(bed.owned.own(order), Ended::No(No::OtherImage));
     }
+    // a second computer of the owner takes the image to be on the other disk
+    let to = bed.written.replace(Identity::Serial("S1".into()));
+    for order in [bed.restart_for(image_id()), bed.settings_for(image_id())] {
+        assert_eq!(bed.owned.own(order), Ended::No(No::OtherImage));
+    }
+    bed.written.replace(to);
     assert_eq!(restart(&bed), Ended::No(No::Restart(RestartNo::NoSettings)));
     assert_eq!(give(&bed), Ended::Done(Done::Settings));
     assert_eq!(old(&bed), before, "the other disk is as it was");
@@ -566,6 +572,7 @@ fn settings_that_did_not_reach_the_disk_start_no_server() {
     long.dns = vec!["2001:db8:1:2:3:4:5:6".parse().unwrap(); 200];
     let order = Order::FirstSettings {
         image: image_id(),
+        disk: bed.written.borrow().clone(),
         node: long,
     };
     assert_eq!(

@@ -18,7 +18,7 @@ use azul_crypto::{
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
-use crate::{frame, Act, Head, Number, OrderSet, Part, Refusal, ServerId};
+use crate::{frame, Act, Entry, Head, Keys, Number, OrderSet, Part, Refusal, ServerId};
 
 const MAGIC: &[u8; 8] = b"AZORDER1";
 /// What the signature is about. A signature of the same key for something else, for example a list of servers, is none for an order.
@@ -97,11 +97,11 @@ impl From<NotRead> for Refusal {
     }
 }
 
-/// No good signature of the owner over exactly these bytes.
+/// No good signature over exactly these bytes, of a key that counts here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotSigned;
 
-/// An order as it came, not checked yet. It gives nothing away but [`Sealed::check`].
+/// An order as it came, not checked yet. It gives nothing away but [`Sealed::check`] and [`Sealed::check_with`].
 pub struct Sealed {
     head: Zeroizing<Vec<u8>>,
     act: Zeroizing<Vec<u8>>,
@@ -137,25 +137,41 @@ impl Sealed {
         Ok(Sealed { head: part(from, head)?, act: part(from, act)?, signature: part(from, signature)? })
     }
 
-    /// Checks the signature with the key of the owner of this machine.
+    fn is_signed(&self, key: &VerifyKeys) -> Result<(), NotSigned> {
+        let set = SigSet::from_bytes(&self.signature, &Limits::default()).map_err(|_| NotSigned)?;
+        // the length of a set with one signature for each part of the key, and nothing beside them
+        if set.suite != key.suite || sig::sigset_len(key.suite) != Ok(self.signature.len()) {
+            return Err(NotSigned);
+        }
+        match sig::verify(&Policy::strongest(), key, DOMAIN, &signed_bytes(&self.head, &self.act), &set) {
+            Verdict::Verified(_) => Ok(()),
+            Verdict::Unverified(_) => Err(NotSigned),
+        }
+    }
+
+    /// Checks the signature with one key.
     ///
     /// # Errors
     ///
     /// [`NotSigned`]: another key, another kind of key, changed bytes, or bytes that are no signature.
-    pub fn check(self, owner: &VerifyKeys) -> Result<Checked, NotSigned> {
-        let set = SigSet::from_bytes(&self.signature, &Limits::default()).map_err(|_| NotSigned)?;
-        // the length of a set with one signature for each part of the key, and nothing beside them
-        if set.suite != owner.suite || sig::sigset_len(owner.suite) != Ok(self.signature.len()) {
-            return Err(NotSigned);
-        }
-        match sig::verify(&Policy::strongest(), owner, DOMAIN, &signed_bytes(&self.head, &self.act), &set) {
-            Verdict::Verified(_) => Ok(Checked { head: self.head, act: self.act }),
-            Verdict::Unverified(_) => Err(NotSigned),
-        }
+    pub fn check(self, key: &VerifyKeys) -> Result<Checked, NotSigned> {
+        self.is_signed(key).map(|()| Checked { head: self.head, act: self.act })
+    }
+
+    /// Finds the key of the list that signed this. The order does not say which one it is, because nothing in it is read before the signature is good. So
+    /// each key is tried, and a list is short.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSigned`]: none of them did.
+    pub fn check_with(self, keys: &Keys) -> Result<(Checked, &Entry), NotSigned> {
+        let signed = |entry: &&Entry| entry.key.read().is_ok_and(|key| self.is_signed(&key).is_ok());
+        let by = keys.entries().iter().find(signed).ok_or(NotSigned)?;
+        Ok((Checked { head: self.head, act: self.act }, by))
     }
 }
 
-/// An order that the owner signed. Whether it is for this machine and new is still open.
+/// An order with a good signature. Whether it is for this machine and new, and whether the role of the key may give it, is still open.
 pub struct Checked {
     head: Zeroizing<Vec<u8>>,
     act: Zeroizing<Vec<u8>>,

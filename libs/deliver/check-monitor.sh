@@ -8,8 +8,8 @@
 # the ring file and prints how many numbers it took, check says ok, dump prints them back, the two unit texts are printed, a wrong verb is
 # usage (exit 64).
 #
-# With --systemd it also puts the timer on this machine with the same steps as the app's button "Install the history timer"
-# (install_script() in azul-workspace-core/src/metrics/source_server.rs): the group, the user azlin-monitor, the folder, the two units the
+# With --systemd it also puts the timer on this machine, with the same steps as azlin-root when the app gives it the order SetTimer
+# (libs/root-program/src/server/watch.rs): the group, the user azlin-monitor, the folder, the two units the
 # program prints, `systemctl enable --now`. Then the unit runs under its own user with its sandbox, and the history it wrote is read back
 # as that user. The timer must make a second look by itself. Needs sudo without a password and systemd: a Linux runner.
 set -euo pipefail
@@ -83,7 +83,7 @@ if [ "$mode" != "--systemd" ]; then
   exit 0
 fi
 
-echo "== the timer on this machine, as the app's button puts it"
+echo "== the timer on this machine, as azlin-root puts it there for the app"
 home=/var/lib/azlin/monitor
 sudo install -m 0755 "$azdrive" /usr/local/bin/azdrive
 getent group azlin >/dev/null 2>&1 || sudo groupadd --system azlin

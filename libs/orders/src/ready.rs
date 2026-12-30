@@ -1,4 +1,4 @@
-//! The whole way until a machine takes the orders of its owner: the program is on it, belongs to this owner, and knows the orders of the app.
+//! The whole way until a machine takes the orders of this computer: the program is on it, has the key in its list, and knows the orders of the app.
 //!
 //! ```text
 //! a new machine              what are you? -> copy the program -> claim it -> look
@@ -12,16 +12,16 @@ use std::cmp::Ordering;
 use azul_crypto::rng::Rng;
 
 use crate::{
-    frame,
+    frame::{self, Looked},
     send::{bring, machine, Brought, Known, MachineIs, Processor, Sender, Sent, Way},
-    Claimed, Digest, Ended, Number, OrderSet, OwnerKey, Refusal, Release,
+    Claimed, Digest, Ended, Number, OrderSet, PublicKey, Refusal, Role,
 };
 
 /// How the program got to where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Came {
     WasThere,
-    /// It was copied there now, and the machine has its owner.
+    /// It was copied there now, and this computer is the owner of the machine.
     Brought,
     /// An older one was there.
     Replaced,
@@ -36,18 +36,21 @@ pub enum Stays<P> {
     NoNewer,
     /// The machine did not take the new one, for example because it does not start there.
     NotTaken(frame::No),
+    /// Among them [`Refusal::NotAllowed`]: only an owner sends another program, and this computer is an admin there.
     Refused(Refusal),
 }
 
 /// Whether a machine takes orders. `E` is why there was no connection, and `P` why the app has no program for it.
+///
+/// `looked` is what the machine said about itself: whose orders it takes, and who gave the last one.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ready<E, P> {
     /// The caller stores `known`.
-    Takes { known: Known, came: Came },
+    Takes { known: Known, came: Came, looked: Looked },
     /// It takes them with an older program that has the same orders. The caller stores `known` and says that the program is old: until it is replaced, the
     /// machine keeps the faults that the newer one does not have.
-    TakesOld { known: Known, version: Release, why: Stays<P> },
+    TakesOld { known: Known, looked: Looked, why: Stays<P> },
     NotStarted(E),
     /// The machine did not say what it is.
     NoAnswer,
@@ -88,14 +91,14 @@ pub fn ready<S: OrderSet, W: Way, P>(
         };
         looked = sender.frame::<S>(&mut known, frame::Order::Look, &[], rng);
     }
-    let have = match looked {
-        Sent::Ended(Ended::Done(frame::Done::Looked(looked))) => looked.program,
+    let looked = match looked {
+        Sent::Ended(Ended::Done(frame::Done::Looked(looked))) => looked,
         not => return Ready::NotLooked(not),
     };
-    match (have.orders.cmp(&S::VERSION), have.version.cmp(&S::RELEASE)) {
-        (Ordering::Equal, Ordering::Equal | Ordering::Greater) => Ready::Takes { known, came },
-        (Ordering::Greater, _) => Ready::AppOlder { have: have.orders },
-        (Ordering::Less, _) | (Ordering::Equal, Ordering::Less) => replace::<S, W, P>(sender, known, &have, program, rng),
+    match (looked.program.orders.cmp(&S::VERSION), looked.program.version.cmp(&S::RELEASE)) {
+        (Ordering::Equal, Ordering::Equal | Ordering::Greater) => Ready::Takes { known, came, looked },
+        (Ordering::Greater, _) => Ready::AppOlder { have: looked.program.orders },
+        (Ordering::Less, _) | (Ordering::Equal, Ordering::Less) => replace::<S, W, P>(sender, known, looked, program, rng),
     }
 }
 
@@ -118,56 +121,62 @@ fn file<S: OrderSet, W: Way, P>(way: &W, program: &dyn Fn(Processor) -> Result<V
 
 fn place<S: OrderSet, W: Way, P>(sender: &Sender<'_, W>, program: &dyn Fn(Processor) -> Result<Vec<u8>, P>) -> Result<(Known, Came), Ready<W::Error, P>> {
     let file = file::<S, W, P>(sender.way, program)?;
-    match bring::<S, W>(sender.way, sender.login, &file, OwnerKey::of(&sender.keys.verify_keys())) {
+    match bring::<S, W>(sender.way, sender.login, &file, sender.name.into(), PublicKey::of(&sender.keys.verify_keys())) {
         Brought::Claim(Ended::Done(claimed)) => {
             let came = match claimed {
                 Claimed::New { .. } => Came::Brought,
-                // another computer of the owner was here before. The machine says which number was the last one when it gets an old one
+                // it has the key in its list. The machine says which number was the last one when it gets an old one
                 Claimed::Already { .. } => Came::WasThere,
             };
-            Ok((Known { server: claimed.server(), last: Number::NONE }, came))
+            Ok((Known { server: claimed.server(), last: Number::NONE, changed: Number::NONE }, came))
         }
         not => Err(Ready::NotBrought(not)),
     }
 }
 
-/// Sends a newer program than `have`.
+/// Sends a newer program than the one in `looked`.
 fn replace<S: OrderSet, W: Way, P>(
     sender: &Sender<'_, W>,
     mut known: Known,
-    have: &frame::Facts,
+    looked: Looked,
     program: &dyn Fn(Processor) -> Result<Vec<u8>, P>,
     rng: &mut dyn Rng,
 ) -> Ready<W::Error, P> {
+    let have = looked.program.orders;
     // with the same orders the old one can go on: a source of programs that is down keeps nobody from closing a port
-    let stays = |known, why| match (have.orders == S::VERSION, why) {
-        (true, why) => Ready::TakesOld { known, version: have.version, why },
+    let stays = |known, looked, why| match (have == S::VERSION, why) {
+        (true, why) => Ready::TakesOld { known, looked, why },
         (false, Stays::NoFile(why)) => Ready::NoFile(why),
-        (false, Stays::NoNewer) => Ready::FileOlder { have: have.orders },
+        (false, Stays::NoNewer) => Ready::FileOlder { have },
         (false, Stays::NotTaken(no)) => Ready::NotReplaced(Sent::Ended(Ended::No(no))),
         (false, Stays::Refused(refusal)) => Ready::NotReplaced(Sent::Ended(Ended::Refused(refusal))),
     };
+    // the machine would refuse it, so the file is not fetched and sent for nothing
+    match looked.keys.entry(&PublicKey::of(&sender.keys.verify_keys())).map(|entry| entry.role) {
+        Some(Role::Admin) => return stays(known, looked, Stays::Refused(Refusal::NotAllowed { needs: Role::Owner })),
+        Some(Role::Owner) | None => {}
+    }
     let file = match file::<S, W, P>(sender.way, program) {
         Ok(file) => file,
-        Err(Ready::NoFile(why)) => return stays(known, Stays::NoFile(why)),
+        Err(Ready::NoFile(why)) => return stays(known, looked, Stays::NoFile(why)),
         Err(not) => return not,
     };
     let sha384 = Digest::of(&file);
-    if sha384 == have.sha384 {
-        return stays(known, Stays::NoNewer);
+    if sha384 == looked.program.sha384 {
+        return stays(known, looked, Stays::NoNewer);
     }
     let order = frame::Order::NewProgram { sha384, bytes: u64::try_from(file.len()).unwrap_or(u64::MAX) };
-    let now = match sender.frame::<S>(&mut known, order, &file, rng) {
-        Sent::Ended(Ended::Done(frame::Done::Replaced { program })) => program.orders,
+    let program = match sender.frame::<S>(&mut known, order, &file, rng) {
+        Sent::Ended(Ended::Done(frame::Done::Replaced { program })) => program,
         // nothing was changed, for example because the new one does not start there
-        Sent::Ended(Ended::No(no)) => return stays(known, Stays::NotTaken(no)),
-        Sent::Ended(Ended::Refused(refusal)) => return stays(known, Stays::Refused(refusal)),
+        Sent::Ended(Ended::No(no)) => return stays(known, looked, Stays::NotTaken(no)),
+        Sent::Ended(Ended::Refused(refusal)) => return stays(known, looked, Stays::Refused(refusal)),
         not => return Ready::NotReplaced(not),
     };
-    match now.cmp(&S::VERSION) {
-        Ordering::Equal => Ready::Takes { known, came: Came::Replaced },
-        Ordering::Greater => Ready::AppOlder { have: now },
-        Ordering::Less => Ready::FileOlder { have: now },
+    match program.orders.cmp(&S::VERSION) {
+        Ordering::Equal => Ready::Takes { known, came: Came::Replaced, looked: Looked { program, ..looked } },
+        Ordering::Greater => Ready::AppOlder { have: program.orders },
+        Ordering::Less => Ready::FileOlder { have: program.orders },
     }
 }
 

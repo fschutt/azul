@@ -42,6 +42,7 @@ pub mod header;
 pub mod ids;
 pub mod kdf;
 pub mod kem;
+pub mod key_loss;
 pub mod limits;
 pub mod policy;
 pub mod pwhash;

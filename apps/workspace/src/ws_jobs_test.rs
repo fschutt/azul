@@ -5,7 +5,8 @@ use azworkspace_core::{
     domain_facts::Verdict,
     ssh::HostKey,
     ssh_keys::KeyRef,
-    stalwart_plan::StepId,
+    mail_setup_fake::SampleMail,
+    stalwart_plan::{HostReport, StepId},
     zone_net::CheckSource,
 };
 
@@ -420,7 +421,7 @@ fn a_server_whose_key_is_in_the_key_store_is_reached_through_the_ssh_that_reads_
         .id;
     let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), keyring: None }, &Limits::default()) else { panic!("the key was made") };
     ws.workspace.server_mut(&id).expect("the server").key = Some(key);
-    let Some(WsJob::HostCheck { target, services, .. }) = host_check_job(&ws, &id) else { panic!("a look at the host") };
+    let Some(WsJob::HostCheck { asked: AskHost::Script(target), services, .. }) = host_check_job(&ws, &id) else { panic!("a look at the host") };
     assert!(target.key_path.as_os_str().is_empty(), "the target names no file");
     assert!(!std::ptr::addr_eq(Arc::as_ptr(&services.ssh), Arc::as_ptr(&ws.services.ssh)), "the job has the ssh of its key");
 }
@@ -438,7 +439,12 @@ fn a_look_at_the_server_needs_its_key() {
         key_id: None,
         generated: false,
     });
-    assert!(host_check_job(&ws, &id).is_some());
+    assert!(matches!(host_check_job(&ws, &id), Some(WsJob::HostCheck { asked: AskHost::Script(_), .. })), "it has no program for orders yet");
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+    let job = host_check_job(&ws, &id).expect("a look");
+    assert!(matches!(&job, WsJob::HostCheck { asked: AskHost::Order(_), .. }));
+    let WsResult::HostChecked { result, .. } = run(job, &ws.limits) else { panic!("a look at the host") };
+    assert_eq!(result.expect("an answer").report.ipv4, "203.0.113.7");
 }
 
 // ---- the install on a server ----
@@ -480,25 +486,14 @@ fn a_step_that_began_is_running_and_one_that_ended_is_saved() {
     assert!(next.save);
 }
 
-/// A server with nothing on it, which keeps the scripts it was given. The download is refused, so the install ends there.
+/// A web without the files of the mail server, which keeps the addresses that it was asked for.
 #[derive(Default)]
-struct EmptyServer(std::sync::Mutex<Vec<String>>);
+struct NoFiles(std::sync::Mutex<Vec<String>>);
 
-impl azworkspace_core::ssh::SshTransport for EmptyServer {
-    fn scan_host_key(&self, host: &str, _port: u16) -> azworkspace_core::words::Outcome<HostKey> {
-        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
-    }
-
-    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
-        let out = |code: i32, stdout: &str| azworkspace_core::ssh::Output { code, stdout: stdout.to_string(), ..azworkspace_core::ssh::Output::default() };
-        self.0.lock().expect("the scripts").push(script.to_string());
-        Ok(if script.contains("PRIVILEGE=") {
-            out(0, "KERNEL=Linux\nARCH=x86_64\nRAM_KB=4000000\nDISK_KB=31457280\nPRIVILEGE=root\nSYSTEMD=1\nPACKAGES=apt-get\nINSTALLED=\n")
-        } else if script.contains("MODE=check") {
-            out(0, "AZ-STATE=needed\n")
-        } else {
-            out(21, "")
-        })
+impl azul_storage::transport::Transport for NoFiles {
+    fn send(&self, call: &azul_storage::transport::HttpCall) -> Result<azul_storage::transport::HttpReply, String> {
+        self.0.lock().expect("the addresses").push(call.url.clone());
+        Err("no such file".to_string())
     }
 }
 
@@ -508,19 +503,49 @@ fn a_try_that_failed_with_a_withdrawn_version_goes_on_with_the_checked_one() {
     let (mut ws, id) = server_with_key();
     // what an older app wrote down: the version whose files are gone, and the failure
     let install = &mut ws.workspace.server_mut(&id).expect("the server").install;
-    install.release = Release { stalwart: "v1.2.4".to_string(), cli: "v2.0.1".to_string() };
+    install.release = Release { stalwart: "v1.2.4".to_string() };
     install.set(StepId::Download, StepStatus::Failed(Words::new("azworkspace-install-failed")));
-    let server = Arc::new(EmptyServer::default());
-    ws.services.ssh = server.clone();
-    let Some(WsJob::Install { server: name, target, domain, install, lists, mut services }) = install_job(&ws, &id) else { panic!("an install job") };
-    services.ssh = server.clone();
-    run(WsJob::Install { server: name, target, domain, install, lists, services }, &ws.limits);
-    let scripts = server.0.lock().expect("the scripts");
-    let downloads: Vec<&String> = scripts.iter().filter(|s| s.contains("DIR=\"/opt/stalwart/releases/")).collect();
-    assert_eq!(downloads.len(), 2, "a look and a download");
-    for script in downloads {
-        assert!(script.contains(&format!("VER='{DEFAULT_STALWART}'")) && !script.contains("v1.2.4"));
+    let web = Arc::new(NoFiles::default());
+    ws.services.http = web.clone();
+    ws.services.door = Arc::new(crate::ws_fakes::SampleDoor::with_mail(SampleMail::missing()));
+    let job = install_job(&ws, &id).expect("an install job");
+    let WsResult::Installed { install, result, .. } = run(job, &ws.limits) else { panic!("an install") };
+    assert_eq!(result.expect_err("there is no file").key, "azworkspace-install-download");
+    assert!(matches!(install.status(StepId::Download), StepStatus::Failed(_)));
+    let asked = web.0.lock().expect("the addresses");
+    assert!(!asked.is_empty() && asked.iter().all(|url| url.contains(DEFAULT_STALWART) && !url.contains("v1.2.4")), "{asked:?}");
+}
+
+#[test]
+fn the_window_hears_how_far_the_orders_of_an_install_are_also_when_it_fails() {
+    let (mut ws, id) = server_with_key();
+    ws.services.door = Arc::new(crate::ws_fakes::SampleDoor::with_mail(SampleMail::missing()));
+    ws.services.http = Arc::new(crate::ws_fakes::Offline);
+    let mut heard = 0;
+    let _ended = run_with(install_job(&ws, &id).expect("an install job"), &ws.limits, &mut |result| heard += usize::from(matches!(result, WsResult::Heard(_))));
+    assert_eq!(heard, 1, "their number is used up");
+}
+
+#[test]
+fn a_fix_is_an_order_and_the_look_after_it_shows_what_it_changed() {
+    use azworkspace_core::server_orders::{program::{Answers, Certificate, Order, Runs}, Seen};
+    let (mut ws, id) = server_with_key();
+    let door = Arc::new(crate::ws_fakes::SampleDoor::default());
+    ws.services.door = door.clone();
+    door.mail_server().change(|stand| (stand.runs, stand.answers, stand.certificate) = (Seen::Known(Runs::No), Answers::No, Seen::Known(Certificate::Own)));
+    for fix in [Fix::RestartService, Fix::OpenPorts, Fix::GetCertificate] {
+        let answer = run(fix_job(&ws, &id, fix).expect("a fix"), &ws.limits);
+        assert!(matches!(&answer, WsResult::Fixed { result: Ok(()), .. }), "{answer:?}");
+        assert_eq!(apply(&mut ws, answer).jobs.iter().map(WsJob::name).collect::<Vec<_>>(), ["health"]);
     }
+    let orders: Vec<&str> = door.mail_server().orders().iter().map(Order::word).collect();
+    assert_eq!(orders, ["mail-restart", "mail-get-certificate"]);
+    let answer = run(health_job(&ws, &id).expect("a look"), &ws.limits);
+    apply(&mut ws, answer);
+    let checks = &ws.workspace.server(&id).expect("the server").checks;
+    assert!(!checks.is_empty() && checks.iter().all(|check| check.level == Level::Ok), "{checks:?}");
+    let other = run(fix_job(&ws, &id, Fix::AddKey).expect("a fix"), &ws.limits);
+    assert!(matches!(other, WsResult::Fixed { result: Err(_), .. }));
 }
 
 #[test]
@@ -538,6 +563,22 @@ fn an_install_that_stopped_keeps_what_the_steps_came_to_and_says_why() {
     let kept = &ws.workspace.server(&id).expect("the server").install;
     assert!(matches!(kept.status(StepId::Service), StepStatus::Failed(_)));
     assert!(matches!(kept.status(StepId::Download), StepStatus::Done(_)));
+}
+
+#[test]
+fn a_mail_server_that_comes_after_the_lock_down_gets_its_ports() {
+    let done = |server: &str| {
+        let installed = azworkspace_core::mail_setup::Installed { checks: Vec::new(), keys: Vec::new(), version: azworkspace_core::mail_setup_fake::OLD };
+        let found = (HostCheck { report: HostReport::default(), checks: Vec::new() }, SetUp { installed, drift: Vec::new() });
+        WsResult::Installed { server: server.to_string(), domain: CASE_CONNECT.to_string(), install: Box::new(Install::default()), result: Ok(Box::new(found)) }
+    };
+    let (mut ws, id) = server_with_key();
+    let next = apply(&mut ws, done(&id));
+    assert!(next.save && next.jobs.is_empty(), "no firewall of ours is there");
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+    let next = apply(&mut ws, done(&id));
+    assert!(next.save);
+    assert_eq!(next.jobs.iter().map(WsJob::name).collect::<Vec<_>>(), ["ssh-keys"]);
 }
 
 #[test]
@@ -667,8 +708,8 @@ fn a_mailbox_that_could_not_be_made_and_a_server_with_no_key_send_no_test_mail()
 #[test]
 fn the_test_mail_runs_against_the_server_and_says_it_arrived() {
     let (ws, id) = server_with_key();
-    let target = target_of(&ws, &id).expect("a target");
-    let job = WsJob::TestMail { target, address: "ben@example.org".to_string(), password: a_password(), services: Services::sample() };
+    let way = crate::ws_orders::Way::to(&ws, &id).expect("a way");
+    let job = WsJob::TestMail { way, address: "ben@example.org".to_string(), password: a_password() };
     let WsResult::MailTested { address, check } = run(job, &Limits::default()) else { panic!("a test mail was tried") };
     assert_eq!(address, "ben@example.org");
     assert_eq!(check.words.key, "azworkspace-test-mail-ok");
@@ -676,10 +717,10 @@ fn the_test_mail_runs_against_the_server_and_says_it_arrived() {
 }
 
 #[test]
-fn an_address_that_cannot_go_into_the_script_is_a_failed_line_with_the_words_of_the_core() {
+fn an_address_that_is_none_is_a_failed_line_with_the_words_of_the_core() {
     let (ws, id) = server_with_key();
-    let target = target_of(&ws, &id).expect("a target");
-    let job = WsJob::TestMail { target, address: "Ben Example@example.org".to_string(), password: a_password(), services: Services::sample() };
+    let way = crate::ws_orders::Way::to(&ws, &id).expect("a way");
+    let job = WsJob::TestMail { way, address: "Ben Example@example.org".to_string(), password: a_password() };
     let WsResult::MailTested { check, .. } = run(job, &Limits::default()) else { panic!("a test mail was tried") };
     assert_eq!(check.words.key, "azworkspace-test-mail-address-bad");
     assert_eq!(check.level, azworkspace_core::checks::Level::Fail);
@@ -689,7 +730,7 @@ fn an_address_that_cannot_go_into_the_script_is_a_failed_line_with_the_words_of_
 fn what_the_test_mail_found_is_kept_for_its_mailbox_and_goes_to_the_activity() {
     let (mut ws, _id) = server_with_key();
     ws.mail_test = Some(MailTest { address: "ben@example.org".to_string(), check: None });
-    let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: false, waited_seconds: 30 };
+    let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), tried: azworkspace_core::test_mail::Tried::Late { seconds: 30 } };
     let check = azworkspace_core::test_mail::check_of(&found);
     let other = azworkspace_core::test_mail::check_of(&azworkspace_core::test_mail::TestMail { address: "dora@example.org".to_string(), ..found.clone() });
     apply(&mut ws, WsResult::MailTested { address: "dora@example.org".to_string(), check: other });
@@ -729,7 +770,7 @@ fn the_list_that_came_before_an_installation_is_the_one_the_window_goes_on_with(
     let Some(WsJob::Install { lists, .. }) = install_job(&ws, &id) else { panic!("an install job") };
     assert_eq!(lists, ws.services.sample_dns.is_none().then(|| ws.dir.clone()), "a sample run asks nobody");
     let built_in = (*ws.services.approved).clone();
-    let release = azworkspace_core::stalwart_plan::Release { stalwart: "v99.0.0".to_string(), cli: built_in.release.cli.clone() };
+    let release = azworkspace_core::stalwart_plan::Release { stalwart: "v99.0.0".to_string() };
     let list = Approved { serial: 9, release, ..built_in };
     let _next = apply(&mut ws, WsResult::MailList(Box::new(list)));
     assert_eq!((ws.services.approved.serial, ws.services.approved.release.stalwart.as_str()), (9, "v99.0.0"));

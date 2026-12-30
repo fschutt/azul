@@ -3,31 +3,33 @@
 //!
 //! ```text
 //! azdrive monitor sample      [--state D] [--spool D] [--mail] [--unit NAME]...
-//! azdrive monitor dump        [--state D] [--since SECONDS]
+//! azdrive monitor dump        [--state D] [--since SECONDS] [--bytes N]
 //! azdrive monitor check       [--state D]
 //! azdrive monitor print-unit | print-timer
 //! ```
 //!
-//! `sample` is what the timer runs once a minute. It runs the same script the app runs over SSH
-//! (`azlin_metrics::host::script`), reads the names in the spool folder, and appends one record to
+//! `sample` is what the timer runs once a minute. It looks at the machine as `azlin-root` does when the app asks
+//! (`azlin_metrics::host::look`), reads the names in the spool folder, and appends one record to
 //! the ring file (`<state>/metrics.azm`). `dump` prints what is newer than a time, as lines the app
-//! reads. `check` says whether the timer is alive. Nothing here is secret and nothing is encrypted:
+//! reads, and stops after `--bytes`. `check` says whether the timer is alive. Nothing here is secret and nothing is encrypted:
 //! the file holds numbers and the names of services. The file is made for its own user (mode 0600),
-//! and the app reads it over SSH with `dump`.
+//! and `azlin-root` reads it with `dump` as that user.
 //!
 //! Output is `KEY=value` lines on stdout, like the other two sides. Exit codes: 0 done, 1 failed
 //! (the file cannot be written), 2 the file is of a newer version or the timer is not alive,
 //! 64 usage.
 
 use std::{
-    io::Write,
+    fs,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
+    time::Duration,
 };
 
 use azlin_metrics::{
-    dump::dump,
-    host::{self, Options},
+    dump::page,
+    host::{look, Ended, Got, Machine, Paper, Question, Role, UnitName, UNITS_MAX},
     journal::{read_file, Journal},
     Limits, Refusal, Retention,
 };
@@ -35,7 +37,8 @@ use azlin_metrics::{
 use crate::time::{Clock, SystemClock};
 
 pub mod spool;
-pub mod units;
+
+pub use azlin_metrics::units;
 
 /// The folder of the ring file.
 pub static STATE_DIR: &str = "/var/lib/azlin/monitor";
@@ -43,57 +46,59 @@ pub static STATE_DIR: &str = "/var/lib/azlin/monitor";
 pub static SPOOL_DIR: &str = "/var/lib/azlin/spool";
 /// The name of the ring file in the state folder.
 pub static FILE_NAME: &str = "metrics.azm";
-/// The most bytes of what the script prints that are read.
-pub const SCRIPT_OUTPUT_MAX: usize = 1024 * 1024;
-/// The most `--unit` names (the names go into a script).
-pub const UNITS_MAX: usize = 16;
+/// The most bytes of a file of `/proc`, and of what a program prints, that are read.
+pub const ANSWER_MAX: usize = 1024 * 1024;
 /// A look older than this is "the timer is not alive" (seconds).
 pub const STALE_AFTER: u64 = 10 * 60;
 
-const USAGE: &str = "usage: azdrive monitor sample|dump|check|print-unit|print-timer [--state D] [--spool D] [--mail] [--unit NAME] [--since SECONDS]";
+const USAGE: &str = "usage: azdrive monitor sample|dump|check|print-unit|print-timer [--state D] [--spool D] [--mail] [--unit NAME] [--since SECONDS] [--bytes N]";
 
-/// Runs the script of the look at the machine and returns what it printed.
-pub trait Runner {
-    /// # Errors
-    ///
-    /// A code that says why the script could not run.
-    fn run(&self, script: &str) -> Result<String, String>;
+/// This machine: its files, and its programs from the `PATH` of the service.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThisMachine;
+
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(ANSWER_MAX)]).into_owned()
 }
 
-/// The real thing: `/bin/sh -s` with the script on its standard input.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ShellRunner;
+fn missing(why: &std::io::Error) -> Got {
+    if why.kind() == ErrorKind::NotFound { Got::NotThere } else { Got::NotKnown }
+}
 
-impl Runner for ShellRunner {
-    fn run(&self, script: &str) -> Result<String, String> {
-        let mut child = Process::new("/bin/sh")
-            .arg("-s")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("spawn-{}", e.kind()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(script.as_bytes()).map_err(|e| format!("write-{}", e.kind()))?;
+impl Machine for ThisMachine {
+    fn read(&mut self, paper: Paper) -> Got {
+        let mut bytes = Vec::new();
+        match fs::File::open(paper.path()).and_then(|file| file.take(ANSWER_MAX as u64).read_to_end(&mut bytes)) {
+            Ok(_) => Got::Text(text_of(&bytes)),
+            Err(why) => missing(&why),
         }
-        let output = child.wait_with_output().map_err(|e| format!("wait-{}", e.kind()))?;
-        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-        text.truncate(text.floor_char_boundary(SCRIPT_OUTPUT_MAX));
-        Ok(text)
+    }
+
+    // the service that runs this ends it after a minute (TimeoutStartSec), so there is no limit here
+    fn ask(&mut self, question: &Question) -> Got {
+        let (program, args) = question.command();
+        match Process::new(program).args(args).env("LC_ALL", "C").stdin(Stdio::null()).stderr(Stdio::null()).output() {
+            Ok(ran) => Got::printed(text_of(&ran.stdout), if ran.status.success() { Ended::Well } else { Ended::WithError }),
+            Err(why) => missing(&why),
+        }
+    }
+
+    fn wait(&mut self) {
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
 /// What a command is given.
 pub struct Parts {
     pub clock: Box<dyn Clock>,
-    pub runner: Box<dyn Runner>,
+    pub machine: Box<dyn Machine>,
 }
 
 impl Parts {
-    /// The real clock and the real shell.
+    /// The real clock and this machine.
     #[must_use]
     pub fn system() -> Parts {
-        Parts { clock: Box::new(SystemClock), runner: Box::new(ShellRunner) }
+        Parts { clock: Box::new(SystemClock), machine: Box::new(ThisMachine) }
     }
 }
 
@@ -110,11 +115,13 @@ pub struct Output {
 pub struct Flags {
     pub state: Option<PathBuf>,
     pub spool: Option<PathBuf>,
-    /// The machine is a mail server: its mail ports are looked at.
-    pub mail: bool,
+    /// The machine is a mail server (`--mail`): its mail ports are looked at.
+    pub role: Role,
     /// The services whose state is read.
-    pub units: Vec<String>,
+    pub units: Vec<UnitName>,
     pub since: Option<u64>,
+    /// The most bytes of the lines of a dump.
+    pub bytes: Option<usize>,
 }
 
 impl Flags {
@@ -155,20 +162,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         match arg.as_str() {
             "--state" => flags.state = Some(PathBuf::from(value("--state")?)),
             "--spool" => flags.spool = Some(PathBuf::from(value("--spool")?)),
-            "--mail" => flags.mail = true,
+            "--mail" => flags.role = Role::Mail,
             "--unit" => {
                 let unit = value("--unit")?;
                 if flags.units.len() >= UNITS_MAX {
                     return Err(format!("at most {UNITS_MAX} units"));
                 }
-                if host::plain_units(&[unit.as_str()]).is_empty() {
-                    return Err(format!("{unit} is not the name of a unit"));
-                }
-                flags.units.push(unit);
+                flags.units.push(UnitName::new(&unit).map_err(|_| format!("{unit} is not the name of a unit"))?);
             }
             "--since" => {
                 let text = value("--since")?;
                 flags.since = Some(text.parse().map_err(|_| format!("--since needs a number of seconds, not {text}"))?);
+            }
+            "--bytes" => {
+                let text = value("--bytes")?;
+                flags.bytes = Some(text.parse().map_err(|_| format!("--bytes needs a number of bytes, not {text}"))?);
             }
             other => return Err(format!("unknown argument {other}")),
         }
@@ -193,7 +201,7 @@ fn failed(code: i32, refusal: &Refusal) -> Output {
 
 /// Runs a command.
 #[must_use]
-pub fn execute(command: &Command, parts: &Parts) -> Output {
+pub fn execute(command: &Command, parts: &mut Parts) -> Output {
     match command {
         Command::Sample(flags) => sample(flags, parts),
         Command::Dump(flags) => dump_command(flags, parts.clock.now()),
@@ -203,8 +211,8 @@ pub fn execute(command: &Command, parts: &Parts) -> Output {
     }
 }
 
-/// One look: the script, the spool folder, one record in the file, and a snapshot when one is due.
-fn sample(flags: &Flags, parts: &Parts) -> Output {
+/// One look: the machine, the spool folder, one record in the file, and a snapshot when one is due.
+fn sample(flags: &Flags, parts: &mut Parts) -> Output {
     let now = parts.clock.now();
     let limits = Limits::default();
     let (mut journal, notes) = match Journal::open(&flags.file(), &limits, Retention::default()) {
@@ -212,16 +220,9 @@ fn sample(flags: &Flags, parts: &Parts) -> Output {
         Err(refusal @ Refusal::FileNewer(_)) => return failed(2, &refusal),
         Err(refusal) => return failed(1, &refusal),
     };
-    let units: Vec<&str> = flags.units.iter().map(String::as_str).collect();
     let mut text = String::new();
     let mut problems: Vec<String> = Vec::new();
-    let mut samples = match parts.runner.run(&host::script(&units)) {
-        Ok(printed) => host::parse(&printed, &Options { mail: flags.mail }, &limits),
-        Err(code) => {
-            problems.push(format!("AZ-ERROR=script-{code}\n"));
-            Vec::new()
-        }
-    };
+    let mut samples = look(&mut *parts.machine, flags.role, &flags.units, &limits);
     samples.extend(spool::samples(&flags.spool_dir(), now, &limits));
     let refused = journal.record(now, &samples);
     let mut code = 0;
@@ -250,7 +251,7 @@ fn dump_command(flags: &Flags, now: u64) -> Output {
         Err(refusal @ Refusal::FileNewer(_)) => return failed(2, &refusal),
         Err(refusal) => return failed(1, &refusal),
     };
-    out(0, dump(&store, flags.since.unwrap_or(0), now).text)
+    out(0, page(&store, flags.since.unwrap_or(0), now, flags.bytes.unwrap_or(usize::MAX)).text)
 }
 
 /// Whether the timer is alive: the newest look is not older than [`STALE_AFTER`].

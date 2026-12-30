@@ -13,8 +13,7 @@
 //! - SPF, DKIM and DMARC: the rows of the domain's DNS check (`crate::dns_records::Expected`);
 //! - the block lists ([`crate::rep_dnsbl`]), asked from the server;
 //! - the DMARC aggregate reports ([`crate::rep_dmarc`]);
-//! - what the server did with the mail of the last day ([`Delivery`], read from the service log with
-//!   [`delivery_script`]).
+//! - what the server did with the mail of the last day ([`Deliveries`], counted by `azlin-root` in the log of the mail server).
 //!
 //! With a relay for the domain ([`crate::mail_relay`]) the mail leaves from the addresses of the
 //! relay. The reverse-name check and the block lists of the server address do not apply then, and the
@@ -25,21 +24,19 @@
 //!
 //! Where it may differ from the real world: the rates in [`BOUNCE_WARN`] and the next constants are
 //! the rules of thumb of the sender guides of the big providers, not a rule that any of them
-//! publishes. The patterns that [`delivery_script`] counts are the event names of the log of a real
-//! Stalwart 1.2.4 (`azworkspace-vmrelay`, ledger row WS-29d). A pattern that matches nothing gives
-//! "too early to say" ([`MIN_SAMPLE`]), never a false alarm. The count of mail without TLS is zero
-//! with the log at its default level: the server writes that line at debug level only.
+//! publishes. A log in which nothing is found gives "too early to say" ([`MIN_SAMPLE`]), never a false
+//! alarm. The count of mail without TLS is zero with the log at its default level: the server writes that
+//! line at debug level only.
 
 use std::net::IpAddr;
 
+pub use crate::server_orders::watch::Deliveries;
 use crate::{
     checks::{Check, Fix, Level},
     dns::{DnsLookup, Kind},
     dns_records::{mail_host, Expected, Role, State},
-    limits::Limits,
     rep_dmarc,
     rep_dnsbl::{BlResult, BlStatus, Target},
-    stalwart_plan::values,
     words::Words,
 };
 
@@ -97,87 +94,10 @@ pub fn fcrdns(dns: &dyn DnsLookup, ip: &str) -> Rdns {
     }
 }
 
-/// What the server did with the mail of the last hours.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Delivery {
-    /// Mails delivered to the next server.
-    pub delivered: u32,
-    /// Of them, delivered without TLS. Zero when the log is at its default level (info): the server
-    /// writes the line about a delivery without TLS at debug level.
-    pub plain: u32,
-    /// Delivery attempts the next server asked to try again later (4xx).
-    pub deferred: u32,
-    /// Mails the next server refused for good (5xx), or that gave up.
-    pub bounced: u32,
-}
-
-impl Delivery {
-    /// Mails that have an outcome.
-    #[must_use]
-    pub fn total(&self) -> u32 {
-        self.delivered.saturating_add(self.bounced)
-    }
-}
-
-/// Where the log of the mail service is. The default log of Stalwart 1.2.4 is a file per day,
-/// `stalwart.log.<date>`, in `/var/log/stalwart`; the unit of the install has `LogsDirectory=stalwart`,
-/// which makes the directory for the service user (without it the server wrote no log at all).
-pub const LOG_DIR: &str = "/var/log/stalwart";
-
-/// The Stalwart log patterns that are counted, read from the log of a real Stalwart 1.2.4
-/// (`azworkspace-vmrelay`, run on 2026-12-10). A line is `<UTC time> <LEVEL> <text> (<event>) <fields>`;
-/// the event is the word in brackets, and that is what is counted.
-///
-/// - `delivery.delivered`: the next server took the message (`code = 250`).
-/// - `delivery.dsn-perm-fail`: the message was given up for good and the sender gets a report: a 5xx at
-///   the recipient, a relay that offers no STARTTLS when it is required, an address that has no MX.
-/// - `queue.rescheduled`: an attempt failed for now and the message waits for the next one: a 4xx, a
-///   login that was refused, a certificate that was not good, a STARTTLS that was refused.
-/// - `delivery.start-tls-unavailable`: the next server offers no STARTTLS and the policy lets the message
-///   go in the clear. The server writes it at debug level only, so a server that logs at info (the
-///   default) counts none; `delivery.start-tls-disabled` (info) is the same for a policy that
-///   switches STARTTLS off.
-const P_DELIVERED: &str = "\\(delivery\\.delivered\\)";
-const P_BOUNCED: &str = "\\(delivery\\.dsn-perm-fail\\)";
-const P_DEFERRED: &str = "\\(queue\\.rescheduled\\)";
-const P_PLAIN: &str = "\\(delivery\\.start-tls-(unavailable|disabled)\\)";
-
-/// The script that counts the outcomes of the last `hours` hours in the log of the mail service. It
-/// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>`, for example `AZ-DELIVERY=120 3 7 2`, or `AZ-DELIVERY=not-known`
-/// when reading the log failed.
+/// The mails that have an outcome.
 #[must_use]
-pub fn delivery_script(hours: u32) -> String {
-    delivery_script_in(hours, LOG_DIR, "if [ \"$(id -u)\" = 0 ]; then AS='runuser -u stalwart --'; else AS='sudo -n -u stalwart'; fi")
-}
-
-/// [`delivery_script`] with another log directory and another command to switch to the user of the mail service. The tests use it with a
-/// directory of their own. `dir` is inserted into the script unescaped, so it has to be a fixed path.
-#[must_use]
-pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_user: &str) -> String {
-    let hours = hours.clamp(1, 24 * 14);
-    // the files that may hold a line of the window: a file is written until its day ends
-    let minutes = u64::from(hours) * 60 + 24 * 60;
-    format!(
-        "{become_user}\ncd /\n\
-         CUT=$(date -u -d \"{hours} hours ago\" +%Y-%m-%dT%H:%M:%SZ) || CUT=''\n\
-         {{ $AS find '{dir}' -maxdepth 1 -type f -name 'stalwart.log*' -mmin -{minutes} -exec cat {{}} + && printf '\\nAZ-LOG-READ\\n'; }} 2>/dev/null | awk -v cut=\"$CUT\" '\n\
-         $0 == \"AZ-LOG-READ\" {{ all = 1; next }}\n\
-         $1 < cut {{ next }}\n\
-         /{P_DELIVERED}/ {{ delivered++ }}\n\
-         /{P_PLAIN}/ {{ plain++ }}\n\
-         /{P_DEFERRED}/ {{ deferred++ }}\n\
-         /{P_BOUNCED}/ {{ bounced++ }}\n\
-         END {{ if (cut == \"\" || !all) print \"AZ-DELIVERY=not-known\"; else printf \"AZ-DELIVERY=%d %d %d %d\\n\", delivered, plain, deferred, bounced }}'\n"
-    )
-}
-
-/// Reads the answer of [`delivery_script`]. `None` when the script could not read the log, or when the line is missing or malformed.
-#[must_use]
-pub fn parse_delivery(stdout: &str, limits: &Limits) -> Option<Delivery> {
-    let line = values(stdout, "AZ-DELIVERY", limits.name_chars).into_iter().next()?;
-    let numbers: Vec<u32> = line.split_whitespace().map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?;
-    let [delivered, plain, deferred, bounced] = numbers[..] else { return None };
-    Some(Delivery { delivered, plain: plain.min(delivered), deferred, bounced })
+pub fn total(delivery: &Deliveries) -> u32 {
+    delivery.delivered.saturating_add(delivery.bounced)
 }
 
 /// What the panel is told.
@@ -192,8 +112,8 @@ pub struct Inputs<'a> {
     pub records: &'a [Expected],
     pub rdns: Option<&'a Rdns>,
     pub lists: &'a [BlResult],
-    pub dmarc: Option<&'a rep_dmarc::Summary>,
-    pub delivery: Option<&'a Delivery>,
+    pub dmarc: Option<&'a rep_dmarc::Reports>,
+    pub delivery: Option<&'a Deliveries>,
     /// Days since the server sent its first mail, when it is known.
     pub age_days: Option<u32>,
 }
@@ -352,12 +272,12 @@ fn list_checks(i: &Inputs<'_>) -> Vec<Check> {
 
 fn delivery_check(i: &Inputs<'_>) -> Option<Check> {
     let d = i.delivery?;
-    if d.total() < MIN_SAMPLE {
-        return Some(Check::new("rep-delivery", Level::Ok, Words::new("azworkspace-rep-delivery-early").arg("mails", d.total()).arg("needed", MIN_SAMPLE)));
+    if total(d) < MIN_SAMPLE {
+        return Some(Check::new("rep-delivery", Level::Ok, Words::new("azworkspace-rep-delivery-early").arg("mails", total(d)).arg("needed", MIN_SAMPLE)));
     }
-    let bounced = share(d.bounced, d.total());
-    let deferred = share(d.deferred, d.total().saturating_add(d.deferred));
-    let args = |w: Words| w.arg("bounced", percent(bounced)).arg("deferred", percent(deferred)).arg("mails", d.total());
+    let bounced = share(d.bounced, total(d));
+    let deferred = share(d.deferred, total(d).saturating_add(d.deferred));
+    let args = |w: Words| w.arg("bounced", percent(bounced)).arg("deferred", percent(deferred)).arg("mails", total(d));
     Some(if bounced > BOUNCE_FAIL {
         Check::new("rep-delivery", Level::Fail, args(Words::new("azworkspace-rep-delivery-bounces")))
     } else if bounced > BOUNCE_WARN || deferred > DEFER_WARN {
@@ -405,7 +325,3 @@ pub fn findings(i: &Inputs<'_>) -> Vec<Check> {
 #[cfg(test)]
 #[path = "reputation_test.rs"]
 mod reputation_test;
-
-#[cfg(test)]
-#[path = "reputation_log_test.rs"]
-mod reputation_log_test;

@@ -1,5 +1,5 @@
 //! The sources of a workspace: which servers are looked at, which domains, and what is asked of
-//! each. The app hands in the world it has (the SSH seam, the port check, DNS, the registry, the
+//! each. The app hands in the world it has (the way to each server, the port check, DNS, the registry, the
 //! three readers of the parts that are not set up yet) and gets the list of sources back; a test
 //! hands in the stand-ins.
 //!
@@ -28,14 +28,16 @@ use crate::{
         source_reputation::ID_PREFIX,
         source_server::ServerSource,
     },
-    ssh::{SshTransport, Target},
+    server_orders::watch::{self, Asks},
+    ssh::Target,
     stalwart_ssh::Reach,
 };
 
 /// The world the sources look at.
 #[derive(Clone)]
 pub struct Env {
-    pub ssh: Arc<dyn SshTransport>,
+    /// The way to each server that can be asked, by its id ([`reachable`]).
+    pub servers: BTreeMap<String, Arc<dyn Asks>>,
     pub reach: Arc<dyn Reach>,
     pub dns: Arc<dyn DnsLookup>,
     pub expiry: Arc<dyn Expiry>,
@@ -43,8 +45,6 @@ pub struct Env {
     pub runners: Arc<dyn RunnersApi>,
     pub watch: Arc<dyn WatchApi>,
     pub storage: Arc<dyn StorageApi>,
-    /// The workspace's own `known_hosts`: the keys the user confirmed.
-    pub known_hosts: PathBuf,
 }
 
 /// The way in to a server, when it has a key and its code was confirmed.
@@ -57,7 +57,7 @@ pub fn target_of(server: &Server, known_hosts: &Path) -> Option<Target> {
     Some(Target { host: server.host.clone(), port: server.port, user: server.user.clone(), key_path, known_hosts: known_hosts.to_path_buf() })
 }
 
-/// The servers whose history timers can be read, with the way in to each.
+/// The servers that can be asked, with the way in to each. `known_hosts` is the workspace's own: the keys the user confirmed.
 #[must_use]
 pub fn reachable(workspace: &Workspace, known_hosts: &Path) -> Vec<(String, Target)> {
     workspace.servers.iter().filter_map(|s| Some((s.id.clone(), target_of(s, known_hosts)?))).collect()
@@ -80,20 +80,21 @@ pub fn mail_domain(workspace: &Workspace, server: &str) -> Option<String> {
 pub fn sources(workspace: &Workspace, env: &Env) -> Vec<Arc<dyn Source>> {
     let mut out: Vec<Arc<dyn Source>> = Vec::new();
     for server in &workspace.servers {
-        let Some(target) = target_of(server, &env.known_hosts) else { continue };
+        let Some(asks) = env.servers.get(&server.id) else { continue };
         let mail = server.roles.contains(&ServerRole::Mail);
-        out.push(Arc::new(ServerSource::new(&server.id, env.ssh.clone(), target.clone(), mail)));
+        let is = if mail { watch::Server::Mail } else { watch::Server::Other };
+        out.push(Arc::new(ServerSource { id: server.id.clone(), asks: asks.clone(), is }));
         if mail {
             if let Some(domain) = mail_domain(workspace, &server.id) {
                 out.push(Arc::new(MailSource {
                     server: server.id.clone(),
-                    ssh: env.ssh.clone(),
-                    target: target.clone(),
+                    asks: asks.clone(),
+                    host: server.host.clone(),
                     reach: env.reach.clone(),
                     mail_host: dns_records::mail_host(&domain),
                 }));
             }
-            out.push(Arc::new(DriveSource { server: server.id.clone(), ssh: env.ssh.clone(), target }));
+            out.push(Arc::new(DriveSource { server: server.id.clone(), asks: asks.clone() }));
         }
     }
     if !workspace.domains.is_empty() {

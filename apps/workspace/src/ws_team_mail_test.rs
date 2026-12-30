@@ -2,8 +2,8 @@ use std::{path::PathBuf, sync::{Arc, Mutex}};
 
 use azworkspace_core::{
     admin_model::{self, Mailbox, StorageAnswer},
-    mail_back::Copies,
     server_key::KeyNote,
+    server_orders::drive::Copies,
 };
 
 use super::*;
@@ -44,7 +44,7 @@ fn window(drive: Drive) -> (Ws, Arc<Drive>) {
     ws.workspace.drive.bucket = "d-team".into();
     ws.workspace.drive.region = "auto".into();
     let server = ws.workspace.servers[0].id.clone();
-    ws.workspace.drive.upload = Some(KeyNote { tail: "0001".into(), server, since: 1, expires: None });
+    ws.workspace.drive.upload = Some(KeyNote { tail: "0001".into(), server, since: 1 });
     for person in &mut ws.workspace.people {
         person.mail.as_mut().unwrap().mailbox = Mailbox::Yes;
     }

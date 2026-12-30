@@ -198,6 +198,15 @@ class Commands(unittest.TestCase):
         self.assertTrue(all(" | " in line for line in lines))
         self.assertEqual(len({line.split(" | ")[0] for line in lines}), len(lines))
 
+    def test_a_package_of_the_third_list_has_a_command_too(self):
+        # rust.yml does not name this one, and its command stands in apart_tests.txt
+        self.assertNotIn("azlin-build-marker", {name for unit in own_ci.units() for name in unit.packages})
+        named = own_ci.named_here()
+        self.assertIn("azlin-build-marker", named)
+        self.assertIn("azlin-storage", named)
+        # a package of another workspace is no member here
+        self.assertNotIn("azctl", named)
+
     def test_a_known_red_without_a_reason_is_refused(self):
         with self.assertRaises(SystemExit):
             own_ci.known_red("x::y | \n")

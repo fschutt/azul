@@ -384,10 +384,11 @@ impl Engine {
         &self.journal
     }
 
-    /// Whether a "Stop deleting" flag holds this mailbox.
+    /// Whether a "Stop deleting" flag holds this mailbox. When the disk does not say whether there is one, it does: a mail that was deleted is gone.
     #[must_use]
     pub fn held(&self, mailbox: &str) -> bool {
-        self.paths.hold(None).exists() || self.paths.hold(Some(mailbox)).exists()
+        let is_free = |flag: PathBuf| matches!(flag.try_exists(), Ok(false));
+        !(is_free(self.paths.hold(None)) && is_free(self.paths.hold(Some(mailbox))))
     }
 
     fn log(&mut self, ev: &Event) -> Result<(), Stop> {

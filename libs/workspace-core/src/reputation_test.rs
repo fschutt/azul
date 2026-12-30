@@ -173,33 +173,33 @@ fn all_lists_clear_is_one_calm_row() {
 #[test]
 fn the_delivery_rates_say_too_early_below_the_sample_and_judge_above_it() {
     let rec = rows(State::Found);
-    let check = |d: Delivery| {
+    let check = |d: Deliveries| {
         let mut i = inputs(&rec);
         i.delivery = Some(&d);
         findings(&i).into_iter().find(|c| c.id == "rep-delivery").unwrap()
     };
-    let early = check(Delivery { delivered: 3, bounced: 9, ..Delivery::default() });
+    let early = check(Deliveries { delivered: 3, bounced: 9, ..Deliveries::default() });
     assert_eq!((early.level, early.words.key.as_str()), (Level::Ok, "azworkspace-rep-delivery-early"), "12 mails: too few to call it");
-    assert_eq!(check(Delivery { delivered: 99, bounced: 1, ..Delivery::default() }).level, Level::Ok);
-    let some = check(Delivery { delivered: 96, bounced: 4, ..Delivery::default() });
+    assert_eq!(check(Deliveries { delivered: 99, bounced: 1, ..Deliveries::default() }).level, Level::Ok);
+    let some = check(Deliveries { delivered: 96, bounced: 4, ..Deliveries::default() });
     assert_eq!((some.level, some.words.key.as_str()), (Level::Warn, "azworkspace-rep-delivery-some-bounces"));
-    let bad = check(Delivery { delivered: 90, bounced: 10, ..Delivery::default() });
+    let bad = check(Deliveries { delivered: 90, bounced: 10, ..Deliveries::default() });
     assert_eq!((bad.level, bad.words.key.as_str()), (Level::Fail, "azworkspace-rep-delivery-bounces"));
-    let later = check(Delivery { delivered: 100, deferred: 30, ..Delivery::default() });
+    let later = check(Deliveries { delivered: 100, deferred: 30, ..Deliveries::default() });
     assert_eq!((later.level, later.words.key.as_str()), (Level::Warn, "azworkspace-rep-delivery-deferred"));
 }
 
 #[test]
 fn mail_sent_without_tls_is_said_only_with_a_sample() {
     let rec = rows(State::Found);
-    let tls = |d: Delivery| {
+    let tls = |d: Deliveries| {
         let mut i = inputs(&rec);
         i.delivery = Some(&d);
         findings(&i).into_iter().find(|c| c.id == "rep-tls")
     };
-    assert!(tls(Delivery { delivered: 5, plain: 5, ..Delivery::default() }).is_none());
-    assert_eq!(tls(Delivery { delivered: 100, plain: 2, ..Delivery::default() }).unwrap().level, Level::Ok);
-    let warn = tls(Delivery { delivered: 100, plain: 40, ..Delivery::default() }).unwrap();
+    assert!(tls(Deliveries { delivered: 5, plain: 5, ..Deliveries::default() }).is_none());
+    assert_eq!(tls(Deliveries { delivered: 100, plain: 2, ..Deliveries::default() }).unwrap().level, Level::Ok);
+    let warn = tls(Deliveries { delivered: 100, plain: 40, ..Deliveries::default() }).unwrap();
     assert_eq!((warn.level, warn.words.get("percent")), (Level::Warn, Some("40")));
 }
 
@@ -220,7 +220,7 @@ fn the_warm_up_advice_is_advice_not_a_failure() {
 #[test]
 fn the_dmarc_reports_join_the_same_list() {
     let rec = rows(State::Found);
-    let summary = rep_dmarc::summarise(&[]);
+    let summary = rep_dmarc::Reports::default();
     let mut i = inputs(&rec);
     i.dmarc = Some(&summary);
     assert_eq!(find(&findings(&i), "rep-dmarc-reports").words.key, "azworkspace-rep-dmarc-none-yet");

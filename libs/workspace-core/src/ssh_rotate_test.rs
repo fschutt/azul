@@ -1,8 +1,6 @@
 use std::{
     collections::BTreeMap,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 use azul_storage::testing::TempDir;
@@ -10,9 +8,9 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     key_store::MemoryKeyStore,
-    ssh::LetIn,
     ssh_keys::{generate, generate_in_store},
     ssh_move::RealFs,
+    ssh_upgrade::ssh_upgrade_test::in_home,
 };
 
 /// What a server of the test does with a key that is not the old one.
@@ -26,40 +24,66 @@ enum New {
     OldIsLetIn,
 }
 
-/// Servers as folders: one lets a key in when its line is in `.ssh/authorized_keys`, then runs the script in `sh` with HOME set to its
+/// Servers as folders: one lets a key in when its line is in `.ssh/authorized_keys`, then changes the file in its
 /// folder.
 struct Servers {
     homes: BTreeMap<String, (PathBuf, &'static str, New)>,
     old_blob: String,
+    /// The version of the `ssh` of this computer.
+    here: &'static str,
 }
 
 fn blob(line: &str) -> String {
     line.split_whitespace().nth(1).unwrap_or_default().to_string()
 }
 
-impl Reach for Servers {
-    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &str) -> Result<Output, String> {
+impl Servers {
+    /// The home folder and the version of a server that lets the key in, and whether it is this key that it let in.
+    fn sign_in(&self, spot: &Spot, with: SignIn<'_>, is_test: bool) -> Result<(&Path, &'static str, bool), String> {
         let (home, version, new) = self.homes.get(spot.name()).ok_or("no such host")?;
-        let line = match with {
-            SignIn::File(file) => std::fs::read_to_string(with_suffix(file, ".pub")).map_err(|e| e.to_string())?,
-            SignIn::Kept(key) => key.public_line.clone().unwrap_or_default(),
-        };
-        let blob = blob(&line);
+        if let SignIn::File { path, line } = with {
+            assert_eq!(std::fs::read_to_string(with_suffix(path, ".pub")).map_err(|e| e.to_string())?.trim(), line);
+        }
+        let blob = blob(with.line());
         let is_new = blob != self.old_blob;
         if !authorized(home).contains(&blob) || (is_new && *new == New::Refused) {
             return Err("Permission denied (publickey).".to_string());
         }
-        if is_new && *new == New::LineStays && script != SIGNED_IN_SCRIPT {
+        if is_new && *new == New::LineStays && !is_test {
             return Err("Connection reset".to_string());
         }
-        let fingerprint = if is_new && *new == New::OldIsLetIn { "SHA256:the old key".to_string() } else { crate::ssh_keys::fingerprint_of_line(line.trim()).unwrap() };
-        if script == VERSION_SCRIPT {
-            return Ok(Output { code: 0, stdout: format!("OPENSSH={version}\n"), ..Output::default() });
+        Ok((home, version, !(is_new && *new == New::OldIsLetIn)))
+    }
+
+    fn change(&self, spot: &Spot, with: SignIn<'_>, change: &KeyChange) -> Result<(), String> {
+        let (home, _, _) = self.sign_in(spot, with, false)?;
+        let (code, printed) = in_home(home, &change.command().text(), change.input().as_bytes());
+        came(change.came(code, &printed))
+    }
+}
+
+impl Reach for Servers {
+    fn openssh(&self, spot: &Spot, with: SignIn<'_>) -> String {
+        self.sign_in(spot, with, false).map(|(_, version, _)| version.to_string()).unwrap_or_default()
+    }
+
+    fn here(&self) -> String {
+        self.here.to_string()
+    }
+
+    fn let_in(&self, spot: &Spot, with: SignIn<'_>, line: &str) -> Result<(), String> {
+        self.change(spot, with, &KeyChange::let_in(Account::Own, line, Like::Line(with.line())).unwrap())
+    }
+
+    fn signs_in(&self, spot: &Spot, with: SignIn<'_>) -> Result<(), String> {
+        match self.sign_in(spot, with, true)? {
+            (_, _, true) => Ok(()),
+            (_, _, false) => Err("another key was let in".to_string()),
         }
-        let mut child = Command::new("sh").arg("-s").env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), let_in: LetIn::Key(fingerprint), ..Output::default() })
+    }
+
+    fn take_out(&self, spot: &Spot, with: SignIn<'_>, old: &str) -> Result<(), String> {
+        self.change(spot, with, &KeyChange::take_out(old, with.line()).unwrap())
     }
 }
 
@@ -76,7 +100,7 @@ fn servers(dir: &Path, old_line: &str, web: (&'static str, New)) -> Servers {
         std::fs::write(home.join(".ssh/authorized_keys"), format!("{old_line}\n")).unwrap();
         homes.insert(name.to_string(), (home, version, new));
     }
-    Servers { homes, old_blob: blob(old_line) }
+    Servers { homes, old_blob: blob(old_line), here: "OpenSSH_10.6p1" }
 }
 
 fn spots() -> Vec<Spot> {
@@ -126,6 +150,22 @@ fn servers_that_all_have_10_6_get_the_hybrid() {
     let reach = servers(dir.path(), &old_line, ("OpenSSH_10.6p2", New::LetIn));
     let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
     assert!(matches!(done.end, End::File { public_line, .. } if public_line.starts_with("ssh-mldsa44-ed25519 ")));
+}
+
+#[test]
+fn a_file_gets_no_key_that_the_ssh_of_this_computer_cannot_read() {
+    for here in ["OpenSSH_9.9p2, LibreSSL 3.3.6", ""] {
+        let dir = TempDir::new("rotate-old-ssh-here");
+        let (file, old_line) = old_file(dir.path());
+        let reach = Servers { here, ..servers(dir.path(), &old_line, ("OpenSSH_10.6p2", New::LetIn)) };
+        let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
+        assert!(matches!(done.end, End::File { public_line, .. } if public_line.starts_with("ssh-ed25519 ")), "{here}");
+    }
+    // a key of the key store is read by the app itself
+    let (dir, store) = (TempDir::new("rotate-old-ssh-kept"), MemoryKeyStore::new());
+    let old = generate_in_store(&store, "web").unwrap();
+    let reach = Servers { here: "", ..servers(dir.path(), old.public_line.as_deref().unwrap(), ("OpenSSH_10.6p2", New::LetIn)) };
+    assert!(matches!(put_new_kept(&reach, &store, &old, &spots()).unwrap().end, End::Kept(new) if new.algorithm == "ssh-mldsa44-ed25519"));
 }
 
 /// Also when somebody was signed in, but with the old key: the config of ssh names it for the same host.
@@ -220,5 +260,5 @@ fn no_server_and_too_many_are_refused_before_anything_is_made() {
     assert_eq!(replace_file(&reach, &RealFs, &file, &old_line, &[]).unwrap_err().key, "azworkspace-rotate-no-hosts");
     let many = vec![Spot::Host("build".to_string()); MAX_SPOTS + 1];
     assert_eq!(replace_file(&reach, &RealFs, &file, &old_line, &many).unwrap_err().key, "azworkspace-rotate-too-many");
-    assert_eq!(own_ssh("-oProxyCommand=x", &file, "true").unwrap_err(), "host");
+    assert_eq!(own_ssh("-oProxyCommand=x", &file, Sent::Script(SIGNED_IN_SCRIPT)).unwrap_err(), "host");
 }
