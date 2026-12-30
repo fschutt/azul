@@ -3,6 +3,7 @@
 
 use azlin_chain::{LogEnd, RestoreNotice, RestoreRows, RestoreSig, RestoreSigner};
 use azlin_proto::contract4::native::Status;
+use azlin_registry::sync_rows::FilesBack;
 use azlin_seams::{Hash48, RestoreEpoch, Stamp};
 use azlin_sync_node::{Order, What, WhichLog};
 use azlin_wire::ids::{Again, HeadHash, HeadNumber, Named};
@@ -157,4 +158,33 @@ async fn each_object_has_its_own_outcome_and_silence_is_not_a_loss() {
     got.done::<ObjectVerifyAnswer>();
     let healths = Healths::decode(&got.body).unwrap().outcomes;
     assert_eq!(healths.as_slice(), [NO_ANSWER; 2]);
+}
+
+/// While the storage comes back from a copy, a file whose pieces no server has can still come. RED when the device hears "lost", or "it is not there".
+#[tokio::test]
+async fn a_file_that_is_still_on_its_way_is_not_lost() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let (here, _) = bed.store(&laptop, HERS, &pack(1_000)).await;
+    let coming = name_of(&pack(2_000));
+    let mut names = [&here, &coming];
+    names.sort();
+    bed.desk.around().health = ObjectHealth::Lost;
+
+    bed.desk.around().comes_back();
+    let got = looks(&bed, &laptop, &names).await;
+    let healths = Healths::decode(&got.body).unwrap().outcomes;
+    assert_eq!(healths.as_slice(), [NO_ANSWER; 2]);
+
+    bed.desk.around().files_of_the_copy(FilesBack::All);
+    let got = looks(&bed, &laptop, &names).await;
+    let healths = Healths::decode(&got.body).unwrap().outcomes;
+    let right = names.map(|name| {
+        if *name == here {
+            ObjectHealth::Lost
+        } else {
+            ObjectHealth::NotThere
+        }
+    });
+    assert_eq!(healths.as_slice(), right);
 }

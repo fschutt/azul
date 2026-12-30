@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use azlin_chain::{ChainRefusal, Restores};
+use azlin_chain::{ChainRefusal, Restores, SeenHead};
 use azlin_known::{Read, Why};
 use azlin_regbase::{
     document_verifier, CosignedBy, EntryRead, Kept, PasskeyProof, Place, ReadList,
@@ -10,11 +10,11 @@ use azlin_regbase::{
 use azlin_seams::{signing_input, AccountId, ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp};
 use azlin_space_log::{Author, KeyChange, Members, Position, Writer};
 use azlin_spaces::{
-    admit, apply, guest_let_in, settle, settle_by_proofs, signed_by_a_guest, take_by_proofs,
-    verify_entry, AccountView, ByProofs, Cosig, HeadsOf, NotTaken, SignerFacts, SpaceEntry,
-    SpaceProposal, SpaceRefusal, SpaceState, ToAsk, Writers, SPACE_CHAIN_DOMAIN,
+    admit, apply, fits_the_heads, guest_let_in, settle, settle_by_proofs, signed_by_a_guest,
+    take_by_proofs, verify_entry, AccountView, ByProofs, Cosig, HeadsOf, NotTaken, SignerFacts,
+    SpaceEntry, SpaceProposal, SpaceRefusal, SpaceState, ToAsk, Writers, SPACE_CHAIN_DOMAIN,
 };
-use azlin_teamlog::TeamState;
+use azlin_teamlog::{Heads, TeamState};
 use azlin_wire::verbs::{SpaceEntry as SentEntry, SpaceRow};
 
 use super::{
@@ -34,6 +34,8 @@ pub struct MemberList {
     state: SpaceState,
     /// The time of the newest signed head with which it was read.
     signed: Option<Stamp>,
+    /// The newest signed head that this device knows, also from before it was started.
+    seen: Option<SeenHead>,
     /// What this device was shown of the accounts of the guests, and for a guest also of the one of the space.
     others: Others,
 }
@@ -45,6 +47,7 @@ impl MemberList {
         MemberList {
             state: SpaceState::new(space, team.account()),
             signed: None,
+            seen: None,
             others: Others::default(),
         }
     }
@@ -60,6 +63,7 @@ impl MemberList {
         MemberList {
             state: SpaceState::new(space, host),
             signed: None,
+            seen: None,
             others,
         }
     }
@@ -108,15 +112,37 @@ impl MemberList {
         self.signed
     }
 
+    /// See [`TeamLog::seen`].
+    pub(super) const fn seen(&self) -> Option<SeenHead> {
+        self.seen
+    }
+
+    /// See [`TeamLog::sees`].
+    pub(super) fn sees(&mut self, head: SeenHead) {
+        self.seen = Some(SeenHead::newer(self.seen, head));
+    }
+
     /// The number of the entry that comes next. `None`: every number is used.
     #[must_use]
     pub fn next(&self) -> Option<ChainSeq> {
         self.state.chain().tip().next_seq()
     }
 
+    /// The earliest time that the servers can give to the next entry, as far as this device knows: `now`, or that of the
+    /// newest entry or of the newest signed head when one of these is later.
+    ///
+    /// Example: the head of the team log is from 12:00, and that of this list from 12:05. An own entry that is tried with
+    /// 12:00 would seem to be one that somebody has dated back.
+    pub(crate) fn time_of_the_next(&self, now: Stamp) -> Stamp {
+        let head = self.seen.map(|head| head.signed);
+        let known = [self.state.chain().tip().last_at(), head, self.signed];
+        known.into_iter().flatten().fold(now, Stamp::max)
+    }
+
     /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. Each is judged
-    /// by the team as it was when the servers took the entry. `head` is the time of the signed head that came with them.
-    /// `team` is the log of the own team, also for a guest.
+    /// by the team as it was when the servers took the entry. `head` is the time of the signed head that came with them: an
+    /// entry that is said to be later is an alarm. So is one that is said to be older than a head without it that this
+    /// device has seen. `team` is the log of the own team, also for a guest.
     ///
     /// # Errors
     ///
@@ -162,15 +188,16 @@ impl MemberList {
         head: Stamp,
     ) -> Result<(), BadList> {
         let at = row.seq;
-        let bad = |why: WhyNot| BadList::Entry { at, why };
-        if row.time > head {
-            return Err(bad(WhyNot::AfterHead {
-                stamp: row.time,
-                head,
-            }));
-        }
         let entry = read(&row.entry).filter(|entry| entry.text.seq == at);
-        let entry = entry.ok_or(bad(WhyNot::NoEntry))?;
+        let entry = entry.ok_or(BadList::Entry {
+            at,
+            why: WhyNot::NoEntry,
+        })?;
+        let heads = Heads {
+            seen: self.seen,
+            now: head,
+        };
+        fits_the_heads(&entry.text, row.time, heads).map_err(|why| refused(at, why))?;
         match by {
             JudgedBy::TheLog(past) => {
                 let then = past.go_to(row.time, entry.text.team.seq)?;

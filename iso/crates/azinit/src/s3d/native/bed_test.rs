@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use azlin_chain::{
-    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
+    RestoreSig, RestoreSigner, Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer,
+    TimeQuestion, TimeQuestions,
 };
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -38,10 +39,13 @@ use azlin_registry::check::{identity_keys_now, Places, SignedWith};
 use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
 use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
 use azlin_registry::keys::{credential_key_standing, EpochPin, KeyPins, KeyStanding, Pinned};
+use azlin_registry::restore::coming::{all_back, ComesBack};
+use azlin_registry::restore::Plan;
 use azlin_registry::rows::{KeyKind, KeyState};
-use azlin_registry::sync_rows::ObjectAt;
+use azlin_registry::sync_rows::{FilesBack, ObjectAt, RestoreRow, SyncFact, SyncRow};
 use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_wire::body::BodyLength;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
@@ -85,6 +89,7 @@ use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::row::RowSays;
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
@@ -591,6 +596,33 @@ impl World {
         self.may_by(&self.rights, whether)
     }
 
+    /// The storage was lost and comes back from a copy. Alice's space is there, and its files come one by one.
+    pub(crate) fn comes_back(&mut self) {
+        let time = LeaderTime::from_secs(self.now);
+        let plan = Plan::read(&self.registry, RestoreEpoch::new(NOW), time).unwrap();
+        let signed = RestoreSig {
+            by: RestoreSigner::MapKey,
+            key: Hash48::ZERO,
+            sig: vec![1; 48],
+        };
+        plan.write(&mut self.registry, vec![signed]).unwrap();
+        self.files_of_the_copy(FilesBack::OnTheWay);
+    }
+
+    /// How far the files of Alice's space are, after [`World::comes_back`].
+    pub(crate) fn files_of_the_copy(&mut self, files: FilesBack) {
+        let row = RestoreRow {
+            number: RestoreEpoch::new(NOW),
+            document: Vec::new(),
+            head: None,
+            files,
+        };
+        let fact = SyncFact::Restore(HERS, row);
+        let account = ALICE;
+        let row = Change::PutSyncRow(SyncRow { account, fact });
+        self.registry.seed(&[row]);
+    }
+
     fn leader_may(&self, whether: &Whether) -> May {
         self.may_by(&self.rights_of_the_leader, whether)
     }
@@ -604,6 +636,19 @@ impl World {
         };
         known.cloned().unwrap_or_else(|| by_the_credential(whether))
     }
+}
+
+fn is_an_app(reach: &Reach) -> bool {
+    let Reach::Only(scopes) = reach else {
+        return false;
+    };
+    scopes.as_slice().iter().any(|scope| match scope {
+        Scope::App(_) | Scope::AppItself => true,
+        Scope::LinkRead { .. }
+        | Scope::RequestUpload { .. }
+        | Scope::LogAppend { .. }
+        | Scope::Recovering => false,
+    })
 }
 
 /// What an app may, by its credential alone. That is all that the node of the tests knows about somebody of whom a test has
@@ -630,6 +675,8 @@ fn by_the_credential(whether: &Whether) -> May {
         Right::Manage => AppPerms::MANAGE,
         // the list of the uploads says who began one
         Right::OwnUpload => return yes(owner),
+        // a mail server watches the spaces that it was let into
+        Right::Own if is_an_app(&known.reach) => return yes(owner),
         Right::Anybody
         | Right::Own
         | Right::Member
@@ -644,17 +691,10 @@ fn by_the_credential(whether: &Whether) -> May {
         return May::Smaller;
     };
     let allows = |need| scopes.allows(&ScopedOp::App { space, need });
-    let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
-        Scope::App(_) | Scope::AppItself => true,
-        Scope::LinkRead { .. }
-        | Scope::RequestUpload { .. }
-        | Scope::LogAppend { .. }
-        | Scope::Recovering => false,
-    });
     let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
     if allows(need) {
         yes(owner)
-    } else if is_an_app && !one_of_them.into_iter().any(allows) {
+    } else if is_an_app(&known.reach) && !one_of_them.into_iter().any(allows) {
         May::Never
     } else {
         May::Smaller
@@ -885,6 +925,30 @@ impl Store for Arc<Desk> {
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
         self.unread()?;
         Ok(self.holds(&bucket.as_str().parse().unwrap()))
+    }
+
+    async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
+        let row = self.row(place).await?;
+        let around = Desk::around(self);
+        Ok(match (around.leader_may(whether), row) {
+            (May::Yes(_), Some(row)) => RowSays::There(Box::new(row)),
+            (May::Yes(_), None) => {
+                let lies = where_lies(place.bucket().as_str(), place.key()).unwrap();
+                match all_back(&around.registry, &lies.account, &lies.space).unwrap() {
+                    ComesBack::Whole => RowSays::NotThere,
+                    ComesBack::StillComing => RowSays::StillComing,
+                }
+            }
+            (
+                May::Never
+                | May::Smaller
+                | May::Ended
+                | May::Behind
+                | May::Expired
+                | May::Revoked(_),
+                _,
+            ) => RowSays::RightGone,
+        })
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
@@ -1292,7 +1356,13 @@ impl Got {
         let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
-            assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
+            match answered.body() {
+                // no header promises the length of a row of documents: whoever reads them looks at each
+                BodyLength::Frames { .. } => {}
+                body @ (BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_)) => {
+                    assert_eq!(body.fits(length), Ok(()), "{length} bytes");
+                }
+            }
         }
         answered
     }

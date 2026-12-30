@@ -185,8 +185,7 @@ fn opened_by(key: &TeamKey) -> OpenedBy {
             | WrapKind::Escrow
             | WrapKind::GroupKey
             | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => OpenedBy::NoDevice,
+            | WrapKind::Names => OpenedBy::NoDevice,
         },
         TeamKeyOf::Group(_) | TeamKeyOf::Names => OpenedBy::Has(key.place.recipient),
     }

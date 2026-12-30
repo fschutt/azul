@@ -23,10 +23,6 @@ pub enum WhyNot {
     /// Its bytes are no entry, or they stand at another place than the server says.
     #[error("it is no entry of this list")]
     NoEntry,
-    /// A head is signed after the entries that it covers. Whoever puts an entry into next week wants an order that waits
-    /// to count today.
-    #[error("it is said to have come at {} (seconds since 1970), and the head of the list was signed at {}", .stamp.as_secs(), .head.as_secs())]
-    AfterHead { stamp: Stamp, head: Stamp },
     #[error(transparent)]
     Team(#[from] Refusal),
     #[error(transparent)]

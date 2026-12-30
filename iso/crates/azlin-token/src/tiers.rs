@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use azlin_proto::args;
-use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Rows, Stmt};
 use azlin_proto::ladder::{self, GB};
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::names::{ClusterName, RootId};
@@ -42,7 +42,7 @@ use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use azlin_contract::{Legal, RetentionAddon, TiersAnswer};
+use azlin_contract::{Legal, RetentionAddon, TiersAnswer, LOCK_AFTER_SECS};
 
 use crate::tax_settings::{self, Reading};
 use crate::{log_err, Config, Problem, Response, Service};
@@ -291,7 +291,7 @@ pub fn cents_per_month(t: &LadderTier, currency: &str) -> Option<i64> {
 /// keeps the last good one or says so in its problems (`refresh`), and nothing is sold on a
 /// ladder nobody could read - not "no rows" from a table that is not there (REVIEW28 X-AR3-N6).
 async fn rows_or_empty<H: HttpPost>(
-    db: &azlin_proto::hrana::Client<H>,
+    db: &Client<H>,
     sql: &str,
     args: Vec<azlin_proto::hrana::Value>,
 ) -> Result<Rows, HranaError> {
@@ -300,39 +300,72 @@ async fn rows_or_empty<H: HttpPost>(
 
 /// The live drives per tier and their quota (pool drives included: they are counted out by
 /// their slots).
-pub const SOLD_SQL: &str = "select tier, count(*) as n, sum(quota_bytes) as q from drives where status in ('pool', 'active', 'read_only') and deleted_at is null group by tier";
+const DRIVES_SQL: &str = "select tier, count(*) as n, sum(quota_bytes) as q from drives where status in ('pool', 'active', 'read_only') and deleted_at is null group by tier";
 /// The pool's ready slots per tier: drives made ahead and sold to nobody yet.
-pub const SLOTS_SQL: &str = "select tier, count(*) as n from drive_pool group by tier";
+const SLOTS_SQL: &str = "select tier, count(*) as n from drive_pool group by tier";
+/// The accounts of a storage per plan, those whose period ended after the day that is asked for and those that have no end.
+const ACCOUNTS_SQL: &str = "select tier, count(*) as n from paid_accounts where tier is not null and (period_until is null or period_until > ?) group by tier";
 
-/// The quota sold from the rows of [`SOLD_SQL`] and [`SLOTS_SQL`]: each tier's live drives minus
-/// its ready slots (whose quota is the tier's size), and the slots per tier.
-pub fn sold_from(drives: &Rows, pool: &Rows) -> (Sold, BTreeMap<String, u64>) {
+/// The rows that say what is sold.
+pub(crate) struct SoldRows {
+    /// The answer to [`DRIVES_SQL`].
+    pub drives: Rows,
+    /// The answer to [`SLOTS_SQL`].
+    pub pool: Rows,
+    /// The answer to [`ACCOUNTS_SQL`].
+    pub accounts: Rows,
+}
+
+/// The quota sold, and the ready slots per tier. A tier has sold its live drives without the ready slots, and its accounts. An account
+/// takes the whole size of its plan, however little is in it: somebody with 1 TB may fill it tomorrow.
+pub(crate) fn sold_from(rows: &SoldRows) -> (Sold, BTreeMap<String, u64>) {
     let count = |v: i64| u64::try_from(v).unwrap_or(0);
-    let slots: BTreeMap<String, u64> = pool
+    let size = |tier: &str| ladder::parse_size(tier).map_or(0, |gb| u64::from(gb) * GB);
+    let slots: BTreeMap<String, u64> = rows
+        .pool
         .iter()
         .map(|r| (prices::normalize_id(&r.str("tier")), count(r.i64("n"))))
         .collect();
     let mut sold = Sold::default();
-    for r in drives.iter() {
+    for r in rows.drives.iter() {
         let tier = prices::normalize_id(&r.str("tier"));
         let ready = slots.get(&tier).copied().unwrap_or(0);
-        let size = ladder::parse_size(&tier).map_or(0, |gb| u64::from(gb) * GB);
+        let of_ready = ready.saturating_mul(size(&tier));
         let t = SoldTier {
             drives: count(r.i64("n")).saturating_sub(ready),
-            quota_bytes: count(r.i64("q")).saturating_sub(ready.saturating_mul(size)),
+            quota_bytes: count(r.i64("q")).saturating_sub(of_ready),
         };
         sold.tiers.insert(tier, t);
+    }
+    for r in rows.accounts.iter() {
+        let tier = prices::normalize_id(&r.str("tier"));
+        let (accounts, each) = (count(r.i64("n")), size(&tier));
+        let t = sold.tiers.entry(tier).or_default();
+        t.drives = t.drives.saturating_add(accounts);
+        t.quota_bytes = t.quota_bytes.saturating_add(accounts.saturating_mul(each));
     }
     (sold, slots)
 }
 
-/// The quota sold now ([`sold_from`]).
-pub async fn sold_now<H: HttpPost>(
-    svc: &Service<H>,
+/// The quota sold at `now` ([`sold_from`]), from the database that has the drives and the accounts.
+///
+/// An account counts until it is locked, [`LOCK_AFTER_SECS`] after the end of its period: its files stay on the servers until then,
+/// and its owner can pay and write again. *Example:* a period ended on 1 January. On 1 February the account is read-only and still
+/// takes its 1 TB of the cluster.
+///
+/// # Errors
+/// The database does not answer, or it has no such table.
+pub async fn sold_in<H: HttpPost>(
+    db: &Client<H>,
+    now: i64,
 ) -> Result<(Sold, BTreeMap<String, u64>), HranaError> {
-    let drives = rows_or_empty(&svc.dbs.accounts, SOLD_SQL, vec![]).await?;
-    let pool = rows_or_empty(&svc.dbs.accounts, SLOTS_SQL, vec![]).await?;
-    Ok(sold_from(&drives, &pool))
+    let locked = now.saturating_sub(LOCK_AFTER_SECS).div_euclid(86_400);
+    let rows = SoldRows {
+        drives: rows_or_empty(db, DRIVES_SQL, vec![]).await?,
+        pool: rows_or_empty(db, SLOTS_SQL, vec![]).await?,
+        accounts: rows_or_empty(db, ACCOUNTS_SQL, args![locked]).await?,
+    };
+    Ok(sold_from(&rows))
 }
 
 /// How far this server has come with the maps and the map keys. It is kept in `biz`, because the maps and the keys come from `ctl`: a
@@ -486,7 +519,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         vec![],
     )
     .await?;
-    let (sold, slots) = sold_now(svc).await?;
+    let (sold, slots) = sold_in(&svc.dbs.accounts, now).await?;
     let mut problems = Vec::new();
     // a permission counts only in a set that is all there and the operator's
     let s3_permitted: BTreeSet<String> = match svc.tax_trust(now).await {
@@ -963,7 +996,7 @@ pub async fn report<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
         }
         return problems;
     };
-    let sold = match sold_now(svc).await {
+    let sold = match sold_in(&svc.dbs.accounts, now).await {
         Ok((s, _)) => s,
         Err(e) => {
             problems.push(Problem::new(EVENT_PRICES, format!("sold quota: {e}")));

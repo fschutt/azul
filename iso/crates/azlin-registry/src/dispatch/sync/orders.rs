@@ -25,7 +25,7 @@
 //! lock is over, and it would count without her.
 
 use azlin_contract::{BucketOp, ReadOnlyWhy};
-use azlin_regbase::{LeaderTime, Named, RecordNumber, RecordPlace};
+use azlin_regbase::{LeaderTime, Named, ObjectName, RecordNumber, RecordPlace};
 use azlin_seams::Span;
 use azlin_sync_node::{HoldOn, LockKind, Order, SignedRecord, What, WhichLog};
 use azlin_wire::head::Header;
@@ -39,6 +39,7 @@ use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::{after, Step, Stop, Thing, HIDDEN_LEAST, OTHER_ROW};
 use super::{Again, GivenOrder, OrderDone, OrderSays, OrderWay};
 use crate::check::{takes, AccountSays};
+use crate::dispatch::requests;
 use crate::erase_rows::{open_to, OpenTo};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::restore::newest_of_storage;
@@ -311,18 +312,40 @@ fn how_it_is<V: RegistryRead>(
 fn delete<V: RegistryRead>(step: &mut Step<'_, V>, names: &[Named]) -> Result<Done, Stop> {
     let sync = step.sync()?;
     let mut outcomes = Vec::with_capacity(names.len());
-    let mut changed = false;
+    let mut gone = Vec::new();
     for named in names {
         outcomes.push(match may_go(step, named, &sync)? {
             Deleting::Stays(outcome) => outcome,
             Deleting::Goes(thing) => {
                 hide(step, thing);
-                changed = true;
+                gone.push(&named.name);
                 Deleted::Gone
             }
         });
     }
-    Ok(done(deleted(outcomes)?, changed))
+    out_of_the_inbox(step, &gone)?;
+    Ok(done(deleted(outcomes)?, !gone.is_empty()))
+}
+
+/// Writes down that files which came in through a file request were taken out of it. Otherwise the list of the files that wait there shows them for
+/// ever, and a sender who asks again gets the same file in a second time.
+///
+/// All files of an order go in one call, because the count of a request is one row. Whoever brings such a file back later finds it among the objects
+/// of the space and not in the list.
+fn out_of_the_inbox<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    gone: &[&ObjectName],
+) -> Result<(), StoreError> {
+    let files: Vec<_> = gone
+        .iter()
+        .filter_map(|name| match name {
+            ObjectName::Drop { request, drop } => Some((*request, *drop)),
+            ObjectName::Pack { .. } | ObjectName::Repository { .. } => None,
+        })
+        .collect();
+    let out = requests::taken_out(&step.rows, step.account.account, &files, step.now)?;
+    step.change(&out);
+    Ok(())
 }
 
 fn bring_back<V: RegistryRead>(step: &mut Step<'_, V>, names: &[Named]) -> Result<Done, Stop> {
@@ -824,11 +847,16 @@ pub(super) fn counts_now<V: RegistryRead>(
         Waiting::Erase { names } => {
             let sync = step.sync()?;
             let mut left = Vec::new();
-            for named in names {
-                if let Erased::NotYet = erase_now(step, &named, &sync)? {
-                    left.push(named);
+            let mut gone = Vec::new();
+            for named in &names {
+                match erase_now(step, named, &sync)? {
+                    Erased::Now => gone.push(&named.name),
+                    Erased::Before => {}
+                    Erased::NotYet => left.push(named.clone()),
                 }
             }
+            // Not before: when somebody stops the order, the file waits for its reader again.
+            out_of_the_inbox(step, &gone)?;
             left
         }
         Waiting::HoldEnd { hold } => {
@@ -876,7 +904,9 @@ fn lock_now<V: RegistryRead>(
 }
 
 enum Erased {
-    Done,
+    Now,
+    /// It went before, or somebody has sent other bytes with this name since.
+    Before,
     /// A hold, or a lock that nobody can shorten, came since. It wins, and the order asks again a day later.
     NotYet,
 }
@@ -888,13 +918,13 @@ fn erase_now<V: RegistryRead>(
 ) -> Result<Erased, Stop> {
     let thing = step.thing(&named.name)?;
     let Some(thing) = thing.filter(|thing| thing.fact.hash == named.hash) else {
-        return Ok(Erased::Done);
+        return Ok(Erased::Before);
     };
     match thing.row.gone {
         // It can wait for another order that names it too. This one was not stopped, and its time has come.
         Gone::Erasing { .. } => {}
         Gone::No | Gone::Hidden { .. } | Gone::Purged { .. } | Gone::Erased { .. } => {
-            return Ok(Erased::Done)
+            return Ok(Erased::Before)
         }
     }
     if keeps(step, &thing.row, sync).is_some() {
@@ -907,7 +937,7 @@ fn erase_now<V: RegistryRead>(
     }
     let gone = Gone::Erased { at: step.now };
     step.put_object(ObjectRow { gone, ..row });
-    Ok(Erased::Done)
+    Ok(Erased::Now)
 }
 
 /// The records of an erased pack leave the registry with the next regular work, and not weeks later.

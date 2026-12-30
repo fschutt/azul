@@ -189,6 +189,23 @@ fn a_camera_without_a_picture_is_turned_off() {
     assert!(matches!(lens, Lens::On(_)));
 }
 
+/// Some systems give frames before they ask the person, black ones for example. The frames after her answer are read at once and not only when a clock
+/// that was set back has come to its old place again.
+#[test]
+fn the_question_of_the_system_does_not_set_the_clock_of_the_reader_back() {
+    let mut lens = Lens::default();
+    lens.turn(For::NewComputer);
+    let opened = on(&mut lens).opened;
+    let after = |seconds| opened + StdDuration::from_secs(seconds);
+    assert!(!lens.looks_after(PermissionState::Requested, after(20)));
+    let camera = on(&mut lens);
+    let before = camera.clock(after(20));
+    assert!(camera.scan.looks_at(before));
+    let next = camera.clock(after(21));
+    assert!(next > before && camera.scan.looks_at(next));
+    assert_eq!(next, 21_000);
+}
+
 #[test]
 fn what_was_read_is_not_printed() {
     let laptop = new_computer();

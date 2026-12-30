@@ -7,7 +7,7 @@ use azlin_keys::strong::{recovery::WayForm, KeyBundle, StrongKeys};
 use azlin_known::Read;
 use azlin_regbase::{LogName, RecordNumber, RecordPlace, SignerId};
 use azlin_seams::{
-    sim::Rng, AccountKind, ChainSeq, Entropy, EntropyError, Epoch, Hash48, KeyId, SpaceId, Stamp,
+    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, EntropyError, Epoch, Hash48, KeyId, SpaceId, Stamp,
 };
 use azlin_space_log::UpTo;
 use azlin_spaces::{DueReason, EntryText, HistoryMode, SpaceKind, SpaceOp};
@@ -156,14 +156,14 @@ impl Anna {
 
     pub(super) fn log_gets(&mut self, entries: &[TeamEntry], time: Stamp) {
         for entry in entries {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
     }
 
     pub(super) fn plans_takes(&mut self, entry: SpaceEntry, time: Stamp) {
-        let seq = ChainSeq::new(self.plans.len() as u64 + 1);
+        let seq = ChainSeq::new(self.plans.len() as u64);
         self.plans.push(SpaceRow { seq, time, entry });
     }
 
@@ -404,6 +404,18 @@ fn a_device_that_is_out_makes_no_key() {
     let anna = Anna::after_the_theft();
     let by_the_thief = anna.reads(&anna.laptop, at(210), |_| ());
     assert_eq!(by_the_thief, Err(NoNewKey::NotIn));
+}
+
+/// "Plans" is a space of another company, and Anna is a guest in it. Her team log names her colleagues. If it decided who is in,
+/// all of them would get the key of the other company.
+#[test]
+fn a_guest_makes_no_key_for_the_space_of_another_company() {
+    let anna = Anna::after_the_theft();
+    let log = anna.log(at(210));
+    let other_company = AccountId::from_bytes([0x77; 16]);
+    let list = MemberList::of_another(PLANS, other_company, Hash48::from_bytes([1; 48]));
+    let read = JustRead::of(&log, &list, Arc::new(Restores::new()), anna.phone(), at(210));
+    assert_eq!(read.map(|_| ()), Err(NoNewKey::NotIn));
 }
 
 /// When somebody is out, a new name for each piece would mean that every file is uploaded again.

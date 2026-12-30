@@ -9,6 +9,9 @@
 //!
 //! An empty list means "you have no space", and a program may offer to make a first one then. So whatever cannot be read here is "ask again later".
 //!
+//! A space of an account that is closed or locked stays in the list. Without it the guest's device would take itself for thrown out and let go of
+//! its copy. That the account is closed it hears when it asks for something in the space.
+//!
 //! Another example. Erin leaves the company, and the folder with the contracts is hers alone. Alice, an administrator, asks before that for the spaces that
 //! would have no manager without Erin, and Erin shares it first. This list is for the owners and administrators of the account, and it says nothing about
 //! what is in a space, not even its name: this server does not know it.

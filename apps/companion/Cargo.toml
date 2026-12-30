@@ -26,8 +26,6 @@ azlin-qr-read = { path = "../../libs/qr-read", features = ["azul"] }
 [dev-dependencies]
 # A clock for the tests of speed: how long the thread has computed.
 azlin-testroom = { path = "../../libs/testroom" }
-# The encoder AzReview draws the code with: what the tests of the reader read (`src/scan_test.rs`).
-azlin-appkit = { path = "../../libs/appkit", default-features = false }
 
 # Android loads the app as a library (its entry is a load-time constructor, see lib.rs); iOS and the desktop run the binary.
 [target.'cfg(target_os = "android")'.dependencies]
