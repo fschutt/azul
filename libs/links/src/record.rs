@@ -31,7 +31,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{
-    hash32, ByteCount, Entropy, EntropyError, Hash48, KeyId, MemberId, SpaceId, Stamp,
+    hash32, ByteCount, Entropy, EntropyError, Hash32, KeyId, MemberId, SpaceId, Stamp,
 };
 
 use crate::audience::Audience;
@@ -64,7 +64,7 @@ pub const MAX_WRAPS: usize = 1_000;
 /// Implements planning/architecture.md section 1.4 (rule 4, limits) and section 5.12 (`wraps`).
 ///
 /// Caller: `Wrap::new`.
-pub const WRAP_MAX_LEN: usize = 4096;
+pub const WRAP_MAX_LEN: usize = 8192;
 
 /// The longest OPAQUE record of a password (a registration upload is about 200 bytes). An estimate
 /// (drift register of lane W1-S16c1).
@@ -136,31 +136,64 @@ held_id16! {
     LogId
 }
 
-/// A reference to one stored object (a pack or the AZS2 manifest): the hash that names it, 48 bytes.
-/// Opaque to this crate ("`ObjectRef` and the AZS2 manifest are opaque").
+/// The most bytes of an [`ObjectRef`]. The longest name of an object that a node writes is that of a
+/// part of a repository: 160 bytes and a few for its frame.
+///
+/// Implements planning/architecture.md section 1.4 (rule 4, limits).
+///
+/// Caller: `ObjectRef::new`.
+pub const OBJECT_REF_MAX_LEN: usize = 200;
+
+/// Why bytes are no [`ObjectRef`].
+///
+/// Implements planning/architecture.md section 1.4 (rule 4, limits).
+///
+/// Caller: `ObjectRef::new`; Seam: LINKS-NODE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the name of an object has 1 to {} bytes, not {len}", OBJECT_REF_MAX_LEN)]
+pub struct ObjectRefError {
+    /// The length of the bytes.
+    pub len: usize,
+}
+
+/// The name of one stored object (a pack, or the sealed list of what a link shows), as the node writes
+/// it. This crate only compares it: two names are the same object when their bytes are the same. The
+/// node reads the name back from these bytes when it answers which object a link shows.
 ///
 /// Implements planning/architecture.md section 5.12 (`manifest_object`, `grants`).
 ///
 /// Caller: `LinkRecord::manifest_object`, `Grant`, `repoint`; Seam: S14 (the content crate names its
 /// objects), S9 (the node serves what the grants name).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectRef(Hash48);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ObjectRef(Vec<u8>);
 
 impl ObjectRef {
-    /// The reference to the object with this hash.
-    pub const fn from_hash(hash: Hash48) -> ObjectRef {
-        ObjectRef(hash)
+    /// The name that these bytes are.
+    pub fn new(bytes: Vec<u8>) -> Result<ObjectRef, ObjectRefError> {
+        if bytes.is_empty() || bytes.len() > OBJECT_REF_MAX_LEN {
+            return Err(ObjectRefError { len: bytes.len() });
+        }
+        Ok(ObjectRef(bytes))
     }
 
-    /// The hash that names the object.
-    pub const fn as_hash(&self) -> &Hash48 {
+    /// The name of an object that is called by the hash of its bytes.
+    pub fn from_hash(hash: &Hash32) -> ObjectRef {
+        ObjectRef(hash.as_bytes().to_vec())
+    }
+
+    /// The bytes of the name.
+    pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 }
 
 impl fmt::Debug for ObjectRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ObjectRef({})", self.0)
+        f.write_str("ObjectRef(")?;
+        for byte in &self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -233,7 +266,7 @@ impl ByteRange {
 ///
 /// Caller: `Grants`; Seam: S16c2 (the credential is "limited to the link's grants"), S9 (the node
 /// serves nothing else).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Grant {
     /// The object.
     pub object: ObjectRef,
