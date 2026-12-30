@@ -1,6 +1,5 @@
-use azlin_cluster_map::names::{LinkId, RootId};
-
 use super::*;
+use crate::testing::elsewhere;
 
 fn id() -> PublicLinkId {
     "abcdefghijkl".parse().unwrap()
@@ -32,11 +31,6 @@ fn a_damaged_link_says_what_is_missing() {
     assert_eq!(LinkUrl::new("a#b", id(), [7; 32]), Err(UrlError::BadBase));
 }
 
-fn a_storage() -> StorageAddress {
-    let (key, root) = (LinkId::from_bytes([3; 48]), RootId::from_bytes([4; 48]));
-    StorageAddress::new("203.0.113.7:12611".parse().unwrap(), key, root).unwrap()
-}
-
 #[test]
 fn a_link_can_have_a_readable_name_and_the_way_to_its_storage() {
     let link = LinkUrl::new("https://files.example.org", id(), [7; 32]).unwrap();
@@ -48,16 +42,16 @@ fn a_link_can_have_a_readable_name_and_the_way_to_its_storage() {
     assert_eq!(LinkUrl::parse(&text).unwrap(), named);
     assert_eq!((named.id(), named.key()), (None, link.key()));
 
-    let far = link.clone().at_storage(a_storage());
+    let far = link.clone().at_storage(elsewhere());
     let text = far.to_text();
-    assert!(text.ends_with(&format!("&at={}", a_storage())));
+    assert!(text.ends_with(&format!("&at={}", elsewhere())));
     assert_eq!(LinkUrl::parse(&text).unwrap(), far);
-    assert_eq!(far.storage(), Some(&a_storage()));
+    assert_eq!(far.storage(), Some(&elsewhere()));
     assert_eq!(far.without_key(), link.without_key(), "the way to the storage is no secret, and not sent either");
 
     // Cut off, an account in place of a storage, and two of them.
     let account = format!("{}&account={}", text.as_str(), "0".repeat(32));
-    for bad in [&text[..text.len() - 1], account.as_str(), &format!("{}&at={}", text.as_str(), a_storage())] {
+    for bad in [&text[..text.len() - 1], account.as_str(), &format!("{}&at={}", text.as_str(), elsewhere())] {
         assert_eq!(LinkUrl::parse(bad), Err(UrlError::BadEnd), "{bad}");
     }
     let odd = format!("{}&new=1", link.to_text().as_str());
