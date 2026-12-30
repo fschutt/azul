@@ -11,6 +11,7 @@
 //! mode staged
 //! closed no
 //! approval -
+//! start from-before <the id of a server>
 //! state here
 //! issued 1800000000
 //! sig HEX
@@ -28,6 +29,9 @@
 //! * `closed yes`: only some visitors may see the site. The settings that say who name their servers, so a new server gets them from the
 //!   owner, and shows nothing until they are there. The other servers say so too, for settings that were made after this text.
 //! * `approval`: the build that an admin let on the site ([`crate::approval`]); a new server takes no other one.
+//! * `start`: a server of the network was moved there from another one, and it has files that visitors of the site made, or secrets that azproxy made for its app.
+//!   The owner is asked before the text is signed whether the site takes them over from that server or begins empty, so no server begins with something else
+//!   meanwhile. Without such files the line is not there ([`crate::store::served`]).
 //! * A site that the owner took away from one server does not come back to it by an earlier text ([`forget`]).
 
 use std::{
@@ -64,6 +68,32 @@ pub const DOMAIN: &str = "azproxy-network-site-1";
 /// The most texts that a server names to a peer, and that it reads from one: more than a server has sites.
 pub const MOST: usize = 512;
 
+/// What a site begins with in a network, when one of its servers has files of visitors, or secrets of the app, from the network where it was before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    Empty,
+    /// With the ones of the server with this id. It alone makes a new secret for the app, and the app runs there when it keeps files.
+    FromBefore(String),
+}
+
+impl Start {
+    fn word(&self) -> String {
+        match self {
+            Start::Empty => "empty".to_string(),
+            Start::FromBefore(server) => format!("from-before {server}"),
+        }
+    }
+
+    fn of_word(word: &str) -> Option<Start> {
+        if word == "empty" {
+            return Some(Start::Empty);
+        }
+        let server = word.strip_prefix("from-before ")?;
+        let is_id = server.len() == crate::records::FINGERPRINT_DIGITS && server.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        is_id.then(|| Start::FromBefore(server.to_string()))
+    }
+}
+
 /// One site of a network, as the owner signed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkSite {
@@ -77,6 +107,8 @@ pub struct NetworkSite {
     /// Only some visitors may see it.
     pub closed: bool,
     pub approval: Option<ApprovedBuild>,
+    /// The answer of the owner about the files from before; `None` when no server has some, or he was not asked.
+    pub start: Option<Start>,
     /// The owner took the site away from the network.
     pub gone: bool,
     /// Seconds since 1970 when the owner signed it, or later than the text before it.
@@ -100,7 +132,7 @@ impl NetworkSite {
     #[must_use]
     pub fn body(&self) -> String {
         format!(
-            "{HEADER}\nnetwork {}\norigin {}\nsite {}\npublisher {}\nmode {}\nclosed {}\napproval {}\nstate {}\nissued {}\n",
+            "{HEADER}\nnetwork {}\norigin {}\nsite {}\npublisher {}\nmode {}\nclosed {}\napproval {}\n{}state {}\nissued {}\n",
             self.network,
             hex(&self.origin),
             self.host,
@@ -108,6 +140,7 @@ impl NetworkSite {
             self.mode.word(),
             yes_no(self.closed),
             self.approval.as_ref().map_or_else(|| "-".to_string(), approval::word_of),
+            self.start.as_ref().map_or_else(String::new, |start| format!("start {}\n", start.word())),
             if self.gone { "gone" } else { "here" },
             self.issued
         )
@@ -123,6 +156,7 @@ impl NetworkSite {
         if lines.next() != Some(HEADER) {
             return Err(malformed(format!("the text of a site of a network starts with the line {HEADER:?}")));
         }
+        let has_start = text.lines().any(|line| line.starts_with("start "));
         let mut field = |name: &str| -> Result<&str, Refusal> { lines.next().and_then(|line| line.strip_prefix(name)).and_then(|rest| rest.strip_prefix(' ')).ok_or_else(|| malformed(format!("the next line is \"{name} VALUE\""))) };
         let one_of = |value: &str, yes: &str, no: &str| match value {
             value if value == yes => Ok(true),
@@ -139,6 +173,7 @@ impl NetworkSite {
             "-" => None,
             word => Some(approval::of_word(word).ok_or_else(|| malformed("an approval is \"PUBLISHER ROOT later\" or \"PUBLISHER ROOT single\""))?),
         };
+        let start = if has_start { Some(Start::of_word(field("start")?).ok_or_else(|| malformed("a start is \"empty\" or \"from-before ID\""))?) } else { None };
         let gone = one_of(field("state")?, "gone", "here")?;
         let issued = field("issued")?.parse::<u64>().map_err(|_| malformed("the time of signing is a whole number"))?;
         if !crate::home::valid_name(&network) {
@@ -147,7 +182,7 @@ impl NetworkSite {
         if !valid_site_name(&host) {
             return Err(malformed(format!("{host:?} cannot name a site")));
         }
-        let site = NetworkSite { network, origin, host, publisher, mode, closed, approval, gone, issued };
+        let site = NetworkSite { network, origin, host, publisher, mode, closed, approval, start, gone, issued };
         // The one way to write it: a number with a zero in front, a line more or a capital digit is refused.
         if site.body() != text {
             return Err(malformed("the text is not written the one way it is written"));
@@ -265,6 +300,15 @@ pub(crate) fn is_gone(store: &Store, host: &str) -> Result<bool, Failure> {
 /// As [`held_in`].
 pub(crate) fn is_closed(store: &Store, host: &str) -> Result<bool, Failure> {
     held(store, host).map(|text| text.is_some_and(|text| !text.gone && text.closed))
+}
+
+/// What the owner said that `host` begins with in the network whose folder `store` is.
+///
+/// # Errors
+///
+/// As [`held_in`].
+pub(crate) fn start_of(store: &Store, host: &str) -> Result<Option<Start>, Failure> {
+    held(store, host).map(|text| text.filter(|text| !text.gone).and_then(|text| text.start))
 }
 
 fn held(store: &Store, host: &str) -> Result<Option<NetworkSite>, Failure> {
@@ -492,7 +536,8 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
             return Ok(None);
         }
         if !there {
-            // It is followed: a site of that name that the owner puts here later stays.
+            // It is followed: a site of that name that the owner puts here later stays, and a copy from the network before does not come back with it.
+            crate::store::served::end_before(store, host)?;
             followed(store, host)?;
             return Ok(None);
         }

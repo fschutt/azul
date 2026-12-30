@@ -717,6 +717,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             // An app that keeps files runs on one server of the network. Until it is known which, nothing starts here and nothing stops. That holds
             // for a server that is alone now, too, when it has written down that the files are elsewhere.
             match hub.place(&host) {
+                Place::Open | Place::Any | Place::Here if hub.starts_nothing().is_some() => stuck = hub.starts_nothing(),
                 Place::Open if hub.may_start_alone(&host) => {}
                 Place::Open => return true,
                 Place::Stuck(why) => stuck = Some(why),

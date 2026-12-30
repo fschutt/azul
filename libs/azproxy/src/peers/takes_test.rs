@@ -278,7 +278,7 @@ pub(crate) fn live_text(proxy: &Store, asker: &Store) -> String {
 
 /// The text of the owner that the site is one of the network `main`.
 pub(crate) fn on_network(keys: &Keyset, owner: &SigningKeys, change: impl FnOnce(&mut netsite::NetworkSite)) -> String {
-    let mut site = netsite::NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, gone: false, issued: NOW };
+    let mut site = netsite::NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, start: None, gone: false, issued: NOW };
     change(&mut site);
     netsite::sign(&site, owner, NOW, &mut OsRng).unwrap()
 }

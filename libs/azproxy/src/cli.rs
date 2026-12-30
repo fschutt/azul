@@ -1300,6 +1300,8 @@ fn tell_site(job: &Job<'_>, target: &Target, standing: folders::Staging, servers
         mode: if standing == folders::Staging::Staged { crate::plan::Mode::Staged } else { crate::plan::Mode::Auto },
         closed: crate::visitor::known::asks_for_sign_in(job.home, &target.host),
         approval: crate::approval::remembered(job.home, &target.host),
+        // An answer that was signed once goes on in each later text.
+        start: crate::netsite::last(job.home, network, &target.host).ok().flatten().filter(|site| !site.gone).and_then(|site| site.start),
         gone: false,
         issued: job.env.now,
     };
@@ -1389,6 +1391,7 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
         mode: crate::plan::Mode::Auto,
         closed: false,
         approval: None,
+        start: None,
         gone: true,
         issued: env.now,
     };
@@ -2649,6 +2652,7 @@ fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &s
             },
             closed: crate::visitor::known::asks_for_sign_in(home, &site.host),
             approval,
+            start: None,
             gone: false,
             issued: env.now,
         };

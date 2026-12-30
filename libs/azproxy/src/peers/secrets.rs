@@ -8,9 +8,9 @@
 //! database) stays on its server. An app that misses such a secret here does not start here; the server that has it runs the app, and
 //! `azproxy status` says what to set.
 
-use std::{fs, time::UNIX_EPOCH};
+use std::{fs, io, time::UNIX_EPOCH};
 
-use azdrive_cli::tools::perm;
+use azdrive_cli::tools::{exit::Failure, perm};
 use azlin_sdt::{
     text::{hex, unhex, unhex_vec},
     Suite,
@@ -134,10 +134,60 @@ pub fn is_marked(store: &Store, app: &str, name: &str, value: &str) -> bool {
 }
 
 /// The secrets of `app` that azproxy made and that are still the ones it made.
-#[must_use]
-pub fn made(store: &Store, app: &str) -> Vec<Secret> {
-    let names = fs::read_dir(store.secrets_dir().join(".made").join(app)).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
-    names.take(MOST).filter_map(|name| Secret::read(store, app, &name)).filter(|secret| secret.made > 0).collect()
+///
+/// # Errors
+///
+/// An IO failure (74) for a folder or a file that cannot be read. Without the secret the app reads nothing that it encrypted, so nobody may take that for none.
+pub fn made(store: &Store, app: &str) -> Result<Vec<Secret>, Failure> {
+    let dir = store.secrets_dir().join(".made").join(app);
+    let failed = |error: &io::Error| Failure::io(&dir.display().to_string(), error);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed(&error)),
+    };
+    let mut found = Vec::new();
+    for entry in entries.take(MOST) {
+        let Ok(name) = entry.map_err(|error| failed(&error))?.file_name().into_string() else { continue };
+        if text_of(store, app, &name)?.is_some() {
+            found.extend(Secret::read(store, app, &name).filter(|secret| secret.made > 0));
+        }
+    }
+    Ok(found)
+}
+
+/// The text of a secret; `None` when it is not there or empty.
+fn text_of(store: &Store, app: &str, name: &str) -> Result<Option<String>, Failure> {
+    let file = folder(store, app).join(name);
+    match perm::read_capped(&file, MOST_VALUE as u64) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())),
+        Err(failure) if failure.code == "file-missing" => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Which of the secrets `names` of `app` are not here and come from a person alone: the password of a database, one that he set on another server, and one that
+/// he had set in the network before, whose folder is `before`. azproxy makes the others when the app starts.
+///
+/// # Errors
+///
+/// An IO failure (74) for a file that cannot be read.
+pub fn lacks(store: &Store, app: &str, names: &[String], before: &Store) -> Result<Vec<String>, Failure> {
+    // The relay gives the app the password of its database, and reads the one of the database itself.
+    let relay = crate::relay::store::secrets_named(&store.site(app)?.relay_dir());
+    let has_relay = !relay.names.is_empty();
+    let mut missing = Vec::new();
+    for name in relay.names.iter().chain(names.iter().filter(|name| !relay.names.contains(name))) {
+        let is_from_the_relay = has_relay && name == "DB_PASSWORD" && !relay.names.contains(name);
+        if is_from_the_relay || !name_ok(name) || text_of(store, app, name)?.is_some() {
+            continue;
+        }
+        let set_before = text_of(before, app, name)?.is_some_and(|value| !is_marked(before, app, name, &value));
+        if relay.names.contains(name) || crate::takeaway::is_database_password(name) || elsewhere(store, app, name).is_some() || set_before {
+            missing.push(name.clone());
+        }
+    }
+    Ok(missing)
 }
 
 impl Secret {

@@ -12,7 +12,7 @@ const NOW: u64 = 1_800_000_000;
 const HOST: &str = "site.example.org";
 
 fn text(keys: &Keyset, issued: u64) -> NetworkSite {
-    NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, gone: false, issued }
+    NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, start: None, gone: false, issued }
 }
 
 /// A server that trusts the owner and is in the network `main`, without a site.
@@ -34,6 +34,21 @@ fn a_text_is_written_the_one_way_and_anything_else_is_refused() {
     }
     assert!(NetworkSite::parse_body(&format!("{body}more\n")).is_err());
     assert!(site.says_the_same(&NetworkSite { issued: 5, ..site.clone() }) && !site.says_the_same(&NetworkSite { closed: false, ..site.clone() }));
+}
+
+/// What the site begins with is a line only when the owner was asked, so every other text is written as before.
+#[test]
+fn the_answer_about_the_files_from_before_is_signed_with_the_site() {
+    let plain = text(&keyset(), NOW);
+    assert!(!plain.body().contains("start"));
+    for start in [Start::Empty, Start::FromBefore("0f".repeat(16))] {
+        let site = NetworkSite { start: Some(start), ..plain.clone() };
+        assert_eq!(NetworkSite::parse_body(&site.body()).unwrap(), site);
+        assert!(!site.says_the_same(&plain));
+    }
+    for start in ["", "from-before", "from-before 0F", "perhaps"] {
+        assert!(NetworkSite::parse_body(&plain.body().replacen("state here", &format!("start {start}\nstate here"), 1)).is_err(), "{start:?}");
+    }
 }
 
 #[test]

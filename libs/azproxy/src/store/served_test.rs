@@ -154,7 +154,7 @@ fn the_word_that_the_site_is_gone_from_the_network_ends_the_copy_of_before() {
     let bed = bed();
     bed.publishes(7, "");
     let b = bed.goes_to(B);
-    let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, gone: true, issued: NOW };
+    let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone: true, issued: NOW };
     let folder = netsite::dir(&b);
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
@@ -201,6 +201,83 @@ fn the_owner_says_whether_uploads_and_made_secrets_come_along() {
         note_start(&b, HOST, Start::Empty).unwrap();
         assert_eq!((start_of(&b, HOST).unwrap(), bed.shown()), (Some(Start::Empty), Some((1, false))));
     }
+}
+
+/// The owner signs the answer with the text of the site: it holds on every server of the network, also on one that has no such files.
+#[test]
+fn the_signed_answer_says_which_server_takes_its_files_over() {
+    use netsite::Start as Signed;
+    let bed = bed();
+    bed.publishes_app(7, UPLOADS);
+    let b = bed.goes_to(B);
+    bed.publishes_app(1, UPLOADS);
+    let folder = netsite::dir(&b);
+    fs::create_dir_all(&folder).unwrap();
+    let says = |start: Option<Signed>| {
+        let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start, gone: false, issued: NOW };
+        fs::write(folder.join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
+        waits(&b, HOST, &bed.old())
+    };
+    assert_eq!(says(None), Some(Waits::ForTheAnswerAboutTheUploads));
+    assert_eq!(says(Some(Signed::Empty)), None);
+    assert_eq!(says(Some(Signed::FromBefore("0".repeat(32)))), None, "the files of another server count");
+    assert_eq!(says(Some(Signed::FromBefore(bed.id()))), Some(Waits::ForTheUploads));
+    assert_eq!(bed.shown(), Some((7, true)), "until they are copied");
+    note_start(&b, HOST, Start::Brought).unwrap();
+    assert_eq!(bed.shown(), Some((1, false)));
+}
+
+/// The app needs a password that a person sets. RED when the new version takes over without it: it does not start, and the copy that worked never comes back.
+#[test]
+fn a_site_waits_for_the_secrets_that_only_a_person_can_give_it() {
+    let secrets = |names: &str| format!("\nsecrets = [{names}]\n");
+    let sets = |store: &Store, name: &str| {
+        fs::create_dir_all(store.secrets_dir().join(HOST)).unwrap();
+        fs::write(store.secrets_dir().join(HOST).join(name), "a word of a person").unwrap();
+    };
+    for (names, name) in [("\"APP_KEY\", \"DB_PASSWORD\"", "DB_PASSWORD"), ("\"APP_KEY\", \"SMTP_PASSWORD\"", "SMTP_PASSWORD")] {
+        let bed = bed();
+        bed.publishes_app(7, &secrets(names));
+        sets(&bed.now(), name);
+        let b = bed.goes_to(B);
+        bed.publishes_app(1, &secrets(names));
+        assert_eq!(waits(&b, HOST, &bed.old()), Some(Waits::ForItsSecrets(vec![name.to_string()])), "azproxy makes APP_KEY itself");
+        assert_eq!(bed.shown(), Some((7, true)));
+        sets(&b, name);
+        assert_eq!(bed.shown(), Some((1, false)));
+    }
+}
+
+/// RED when a folder that cannot be read counts as one without secrets: nobody is asked then, and the app gets a new key that does not open its data.
+#[test]
+fn secrets_that_cannot_be_read_are_not_none() {
+    let bed = bed();
+    bed.publishes_app(7, "");
+    let a = bed.now();
+    fs::create_dir_all(a.secrets_dir().join(".made")).unwrap();
+    fs::write(a.secrets_dir().join(".made").join(HOST), "a file where a folder has to be").unwrap();
+    let b = bed.goes_to(B);
+    bed.publishes_app(1, "");
+    assert!(matches!(waits(&b, HOST, &bed.old()), Some(Waits::NotRead(_))));
+    assert_eq!(bed.shown(), Some((7, true)));
+}
+
+/// The owner took the site out of the network before a version was live there, and puts it on it again later.
+#[test]
+fn a_site_that_was_taken_away_before_its_first_version_does_not_bring_the_copy_of_before_back() {
+    let bed = bed();
+    bed.publishes(7, "");
+    let b = bed.goes_to(B);
+    let says = |gone: bool, issued: u64| {
+        let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone, issued };
+        fs::create_dir_all(netsite::dir(&b)).unwrap();
+        fs::write(netsite::dir(&b).join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
+        netsite::settle(&b, &Limits::default(), HOST, NOW).unwrap();
+    };
+    says(true, NOW);
+    assert_eq!(bed.shown(), None);
+    says(false, NOW + 5);
+    assert_eq!(bed.shown().filter(|(_, is_of_before)| *is_of_before), None);
 }
 
 #[test]
@@ -278,6 +355,12 @@ fn the_app_of_a_copy_of_before_runs_only_where_its_files_are() {
             None => assert!(matches!(bed.old().app(HOST), OldApp::Stopped(_))),
         }
     }
+    // The other server was taken out of A later. It runs the app with the files all the same.
+    list.members.truncate(1);
+    fs::write(a.room_root().join("network/main.txt"), crate::fixtures::signed_list(&list, &bed.owner)).unwrap();
+    assert!(matches!(bed.old().app(HOST), OldApp::Stopped(_)));
+    fs::remove_file(crate::peers::seat::file(&a, HOST)).unwrap();
+    assert_eq!(bed.old().app(HOST), OldApp::Runs { jobs: true }, "nobody else ever had it");
 }
 
 #[test]

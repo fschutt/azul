@@ -44,7 +44,7 @@ use crate::{
     kept::word::What,
     limits::{spread, Limits},
     mayhave::{self, OfNetwork},
-    orderer,
+    netsite, orderer,
     runner_says::{MemoryCap, Walls},
     server::Shared,
     serverlist::Origin,
@@ -1014,7 +1014,12 @@ impl Hub {
             let need = if self.is_loading(&name) { Need::Unknown } else { own.get(&name).copied().unwrap_or_default() };
             let mut seen = vec![Seen { id: self.own.clone(), need, runs }];
             seen.extend(reports.iter().filter_map(|(id, report)| Some(Seen { id: id.clone(), need: report.site(&name)?.need, runs: report.runner.is_some() })));
-            let Choice::Give(server) = seat::choose(&name, &seen) else { continue };
+            let choice = match self.takes_over_from(&name) {
+                Ok(Some(server)) => Choice::Give(server),
+                Ok(None) => seat::choose(&name, &seen),
+                Err(_) => Choice::Wait,
+            };
+            let Choice::Give(server) = choice else { continue };
             match seat::take(&self.store, &name, &Seat { number: 1, server, said: Said::Given }) {
                 Ok(seat) => {
                     self.say(format!("{name} keeps files, so it runs on one server: {}", self.name_of(&seat.server)));
@@ -1086,11 +1091,27 @@ impl Hub {
     /// loaded later than the first look at the seats, so it is not known when this is asked for the first time.
     #[must_use]
     pub fn may_start_alone(&self, name: &str) -> bool {
-        if !self.partners(name).is_empty() {
+        if !self.roster().is_known() || !self.partners(name).is_empty() {
             return false;
         }
         let seats = lock(&self.seats);
         seats.trouble.is_none() && seats.known.get(name).is_none_or(|seat| seat.as_ref().is_ok_and(|seat| seat.server == self.own))
+    }
+
+    /// Why no app may be started here now, for a server that cannot say who else is in its network: the pages without an app go on.
+    #[must_use]
+    pub fn starts_nothing(&self) -> Option<String> {
+        let roster = self.roster();
+        (!roster.is_known()).then(|| format!("no app is started and no job runs until it is known which servers are in the network: {}", roster.trouble.clone().unwrap_or_default()))
+    }
+
+    /// The server whose files from the network before the site takes over, by the word of the owner, while that server is in the network.
+    fn takes_over_from(&self, name: &str) -> Result<Option<String>, String> {
+        let start = netsite::start_of(&self.store, name).map_err(|failure| failure.message)?;
+        Ok(match start {
+            Some(netsite::Start::FromBefore(server)) if server == self.own || self.peers().iter().any(|peer| peer.id == server) => Some(server),
+            Some(netsite::Start::FromBefore(_) | netsite::Start::Empty) | None => None,
+        })
     }
 
     /// Whether a request of the app is for the hub: there are other servers, or this one alone must not run the app.
@@ -1240,7 +1261,12 @@ impl Hub {
         if partners.is_empty() {
             return Missing::Make;
         }
-        let missing = self.look_for_secret(&partners, name, secret);
+        let missing = match (self.look_for_secret(&partners, name, secret), self.takes_over_from(name)) {
+            // The server that has the secrets from before makes the ones that are new as well: they come from there.
+            (Missing::Make, Ok(Some(server))) if server != self.own => Missing::Wait,
+            (Missing::Make, Err(_)) => Missing::Wait,
+            (missing, Ok(_) | Err(_)) => missing,
+        };
         if missing != Missing::Wait {
             // The next secret that is missing (a later version names one more) has the whole time again.
             lock(&self.waits).remove(name);
@@ -1418,6 +1444,9 @@ impl Hub {
     /// Which server runs the jobs on a clock of `name`: one of those that have the app ready, by the same rule on every server.
     #[must_use]
     pub fn runs_jobs(&self, name: &str) -> bool {
+        if !self.roster().is_known() {
+            return false;
+        }
         if self.place(name) != Place::Any {
             return self.app(name).runs_here();
         }

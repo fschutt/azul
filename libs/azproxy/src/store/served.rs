@@ -19,17 +19,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
-use azdrive_cli::tools::{exit::Failure, perm};
+use azdrive_cli::tools::{exit::{self, Failure}, perm};
 use azlin_sdt::{
     sitemeta::SiteMeta,
     sitemeta_run::{Mount, MountSource, PreviewMode},
 };
 
 use super::{live_of, rooms::{Base, OldRoom}, valid_site_name, Store};
-use crate::{netsite, pause, visitor::access};
+use crate::{netsite, pause, peers::{seat::{self, Seat}, secrets}, visitor::access};
 
 /// The folder of the marks in the folder of a network.
 static OVER: &str = "over";
@@ -70,20 +70,24 @@ pub fn end_before(store: &Store, host: &str) -> Result<(), Failure> {
     perm::write_file(&over_file(store, host), OVER_TEXT.as_bytes(), 0o600, true)
 }
 
-/// What a site of the network of now begins with when the copy of before holds files of its visitors.
+/// What is written down on this server about the files of the copy of before. For a server in a network the owner says it in the text of the site
+/// ([`crate::netsite::Start`]), and only [`Start::Brought`] is noted here.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
-    /// With the uploads and the secrets that azproxy made for the app, which were copied from there.
-    WithThoseOfBefore,
+    /// The owner of a server without a network wants the site to have them. They are not copied yet.
+    FromBefore,
     Empty,
+    /// The uploads and the secrets that azproxy made for the app were copied.
+    Brought,
 }
 
 impl Start {
     fn word(self) -> &'static str {
         match self {
-            Start::WithThoseOfBefore => "from-before",
+            Start::FromBefore => "from-before",
             Start::Empty => "empty",
+            Start::Brought => "brought",
         }
     }
 }
@@ -92,7 +96,7 @@ fn start_file(store: &Store, host: &str) -> PathBuf {
     store.room_root().join(START).join(host)
 }
 
-/// What the owner answered about `host`, `None` when he was not asked yet.
+/// What is noted about `host`, `None` when nothing is.
 ///
 /// # Errors
 ///
@@ -103,10 +107,10 @@ pub fn start_of(store: &Store, host: &str) -> Result<Option<Start>, Failure> {
         return Ok(None);
     }
     let text = Store::read_text(&path)?;
-    [Start::WithThoseOfBefore, Start::Empty].into_iter().find(|start| start.word() == text.trim()).map(Some).ok_or_else(|| Failure::config("start-unread", format!("{} says neither from-before nor empty", path.display())))
+    [Start::FromBefore, Start::Empty, Start::Brought].into_iter().find(|start| start.word() == text.trim()).map(Some).ok_or_else(|| Failure::config("start-unread", format!("{} says neither from-before nor empty nor brought", path.display())))
 }
 
-/// Notes the answer of the owner.
+/// Notes the answer of the owner, or that the files are here.
 ///
 /// # Errors
 ///
@@ -124,8 +128,12 @@ pub enum Waits {
     ForItsFirstVersion,
     /// Only some visitors may see the site, and the settings that say who are not here.
     ForItsSignIn,
+    /// Its app needs these secrets, which only a person can give it: the password of a database, or one that he had set in the network before.
+    ForItsSecrets(Vec<String>),
     /// The copy of before holds uploads, or secrets that azproxy made for its app: the owner says whether the new site takes them over.
     ForTheAnswerAboutTheUploads,
+    /// The owner said that the site takes them over, and they are not copied yet.
+    ForTheUploads,
     /// A file cannot be read, and it could say one of these.
     NotRead(String),
 }
@@ -137,6 +145,11 @@ impl Waits {
         match self {
             Waits::ForItsFirstVersion => format!("{host} has no version in this network yet"),
             Waits::ForItsSignIn => format!("only some visitors may see {host}, and the settings that say who are not in this network yet: run azproxy access set --site {host}"),
+            Waits::ForItsSecrets(names) => {
+                let set: Vec<String> = names.iter().map(|name| format!("azproxy set --site {host} --secret {name}")).collect();
+                format!("the app of {host} needs {} in this network too: {}", names.join(", "), set.join("; "))
+            }
+            Waits::ForTheUploads => format!("the files of {host} from the network before are copied"),
             Waits::ForTheAnswerAboutTheUploads => format!("the site from before has files of its visitors or secrets of its app: azproxy site uploads {host} --from-before takes them over, and azproxy site uploads {host} --empty begins without them"),
             Waits::NotRead(why) => format!("a file of {host} cannot be read: {why}"),
         }
@@ -307,11 +320,40 @@ pub fn waits(now: &Store, host: &str, old: &OldSite) -> Option<Waits> {
         Ok(_) => {}
         Err(failure) => return not_read(failure),
     }
-    match start_of(now, host) {
-        Ok(None) if old.has_something_to_take_over() => Some(Waits::ForTheAnswerAboutTheUploads),
-        Ok(_) => None,
-        Err(failure) => not_read(failure),
+    match lacking(now, host, &current, old) {
+        Ok(names) if names.is_empty() => {}
+        Ok(names) => return Some(Waits::ForItsSecrets(names)),
+        Err(failure) => return not_read(failure),
     }
+    waits_for_files(now, host, old).unwrap_or_else(not_read)
+}
+
+/// The secrets that the version in `current` needs here and that nobody but a person can give it.
+fn lacking(now: &Store, host: &str, current: &Path, old: &OldSite) -> Result<Vec<String>, Failure> {
+    let names = crate::site::meta_if_any(current)?.and_then(|meta| meta.run).map(|run| run.secrets).unwrap_or_default();
+    let own = crate::control::proxy_fingerprint(now)?;
+    let seat = Seat::read(now, host).map_err(|why| Failure::new(exit::IO, "io", why))?;
+    // The app runs on another server, and that one needs them.
+    if names.is_empty() || seat.is_some_and(|seat| seat.server != own) {
+        return Ok(Vec::new());
+    }
+    secrets::lacks(now, host, &names, &old.site.proxy())
+}
+
+/// Whether the site waits for the files of the copy of before, or for the word of the owner about them.
+fn waits_for_files(now: &Store, host: &str, old: &OldSite) -> Result<Option<Waits>, Failure> {
+    let noted = start_of(now, host)?;
+    if noted == Some(Start::Brought) {
+        return Ok(None);
+    }
+    let wait = match (netsite::start_of(now, host)?, noted) {
+        (Some(netsite::Start::Empty), _) | (None, Some(Start::Empty)) => return Ok(None),
+        // The ones of another server count, and they come from there.
+        (Some(netsite::Start::FromBefore(server)), _) if server != crate::control::proxy_fingerprint(now)? => return Ok(None),
+        (Some(netsite::Start::FromBefore(_)), _) | (None, Some(Start::FromBefore | Start::Brought)) => Waits::ForTheUploads,
+        (None, None) => Waits::ForTheAnswerAboutTheUploads,
+    };
+    Ok(old.has_something_to_take_over()?.then_some(wait))
 }
 
 /// How a copy of before runs its app.
@@ -402,12 +444,15 @@ impl OldSite {
 
     /// The files of its app that visitors made, and the secrets that azproxy made for it: without them the new site shows no picture of the old one, and reads
     /// nothing that the app encrypted.
-    #[must_use]
-    pub fn has_something_to_take_over(&self) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74) for a folder that cannot be read: nobody may take that for a site without them.
+    pub fn has_something_to_take_over(&self) -> Result<bool, Failure> {
         // A cache, which a preview begins without, is nothing to take over.
         let is_kept = |mount: &Mount| matches!(&mount.source, MountSource::Persist { version_scope: false, preview, .. } if *preview != PreviewMode::Empty);
         let keeps_files = self.of_its_app(&|meta| meta.run.as_ref().is_some_and(|run| run.mounts.iter().any(is_kept)));
-        keeps_files || !crate::peers::secrets::made(&self.site.proxy(), &self.host).is_empty()
+        Ok(keeps_files || !secrets::made(&self.site.proxy(), &self.host)?.is_empty())
     }
 
     /// What `asks` finds in the head of its live version. One that cannot be read may name anything: true.
@@ -417,27 +462,31 @@ impl OldSite {
     }
 
     /// Whether this server runs the app of this copy. The other servers of the network from before may run it as well, and they are not asked any more. So an app
-    /// that keeps files runs here only when that network had given it to this server.
+    /// that keeps files runs here only when that network had given it to this server. That is asked first, also of a server that was alone at the end.
+    ///
+    /// Example: the files of the shop were on eu2. The owner took eu2 out of the network, and moved eu1 out of it later. The shop runs on eu2 with its files; if eu1
+    /// started it too, two shops would work on one database and send each mail twice.
     pub fn app(&self, name: &str) -> OldApp {
         let store = self.site.proxy();
         let own = match crate::control::proxy_fingerprint(&store) {
             Ok(own) => own,
             Err(failure) => return OldApp::Stopped(failure.message),
         };
+        match Seat::read(&store, name) {
+            Ok(Some(seat)) if seat.server == own => return OldApp::Runs { jobs: true },
+            Ok(Some(seat)) => return OldApp::Stopped(format!("its files are on another server of the network from before (id {})", seat.server)),
+            Ok(None) => {}
+            Err(why) => return OldApp::Stopped(why),
+        }
         let alone = match crate::serverlist::mine(&store) {
             Ok(None) => true,
             Ok(Some(list)) => list.members.iter().all(|member| member.id == own),
             Err(failure) => return OldApp::Stopped(failure.message),
         };
-        if alone || !self.of_its_app(&|meta| !crate::peers::seat::tied_folders(&store, name, meta).is_empty()) {
+        if alone || !self.of_its_app(&|meta| !seat::tied_folders(&store, name, meta).is_empty()) {
             return OldApp::Runs { jobs: alone };
         }
-        match crate::peers::seat::Seat::read(&store, name) {
-            Ok(Some(seat)) if seat.server == own => OldApp::Runs { jobs: true },
-            Ok(Some(seat)) => OldApp::Stopped(format!("its files are on another server of the network from before (id {})", seat.server)),
-            Ok(None) => OldApp::Stopped("the network from before had not said which server has its files".to_string()),
-            Err(why) => OldApp::Stopped(why),
-        }
+        OldApp::Stopped("the network from before had not said which server has its files".to_string())
     }
 }
 

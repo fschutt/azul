@@ -365,7 +365,7 @@ pub(super) fn on_network(node: &Node, network: &str, origin: Origin) {
     // A store of these tests is one folder for all of its networks: a text for the next one has to be a later one.
     let before = std::fs::read_to_string(netsite::dir(&node.store).join(format!("{HOST}.txt"))).ok();
     let issued = before.and_then(|text| text.lines().find_map(|line| line.strip_prefix("issued ")?.parse::<u64>().ok())).map_or(NOW, |issued| issued + 1);
-    let site = NetworkSite { network: network.to_string(), origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, gone: false, issued };
+    let site = NetworkSite { network: network.to_string(), origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: None, gone: false, issued };
     let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
 }
 
@@ -1616,9 +1616,10 @@ fn a_list_that_nobody_can_read_lets_nobody_in_and_the_one_before_it_stays() {
     assert_eq!((knows(&again), again.roster().server(&of_a)), (InList::NotKnown, None));
 }
 
-/// Two servers whose list cannot be read since they started. Each has a runner.
+/// Two servers whose list cannot be read since they started. Each has a runner with the app from before the start. RED when they start an app or run its jobs: neither
+/// knows of the other one, which does the same with the same database.
 #[test]
-fn servers_with_a_damaged_list_serve_by_themselves_and_talk_when_the_next_one_is_there() {
+fn servers_with_a_damaged_list_show_what_runs_start_nothing_and_talk_when_the_next_one_is_there() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     let tears = |node: &Node| {
@@ -1632,7 +1633,8 @@ fn servers_with_a_damaged_list_serve_by_themselves_and_talk_when_the_next_one_is
     look_around(&[&a, &b]);
     for (node, name, other) in [(&a, "a", &b), (&b, "b", &a)] {
         assert!(node.hub().look_at_lists().is_some());
-        assert!(node.hub().peers().is_empty() && node.hub().roster().list.is_none() && node.hub().may_start_alone(HOST));
+        assert!(node.hub().peers().is_empty() && node.hub().roster().list.is_none());
+        assert!(!node.hub().may_start_alone(HOST) && !node.hub().runs_jobs(HOST) && node.hub().starts_nothing().is_some());
         assert_eq!(node.hub().joined().unwrap().net.kept().held().member(&crate::fixtures::link_of(&other.store)), InList::NotKnown);
         assert!(get(node, "/hello").ends_with(&format!("{name} 0")), "its own app answers");
         assert!(get(node, "/static/a.css").contains("body{}"));
@@ -1642,6 +1644,7 @@ fn servers_with_a_damaged_list_serve_by_themselves_and_talk_when_the_next_one_is
     list(&[&a, &b], &[&a, &b]);
     look_around(&[&a, &b]);
     for node in [&a, &b] {
+        assert_eq!(node.hub().starts_nothing(), None);
         assert!(node.hub().peers().len() == 1 && node.hub().peers()[0].is_up());
         assert!(get(node, "/hello").starts_with("HTTP/1.1 200"));
         assert_eq!(node.hub().roster().trouble, None);
@@ -1772,6 +1775,28 @@ fn a_secret_is_made_by_one_server_while_the_other_waits() {
     start(&mut [&mut a, &mut b]);
     let said = [a.hub().missing_secret(HOST, "APP_SECRET"), b.hub().missing_secret(HOST, "APP_SECRET")];
     assert!(said == [Missing::Make, Missing::Wait] || said == [Missing::Wait, Missing::Make], "{said:?}");
+}
+
+/// b has the files and the secrets of the app from the network where it was before, and the owner said that the site takes them over.
+#[test]
+fn only_the_server_that_takes_the_files_over_makes_a_secret() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let says = |start: netsite::Start, issued: u64| {
+        for node in [&a, &b] {
+            let site = NetworkSite { network: "main".to_string(), origin: node.hub().roster().list.as_ref().unwrap().origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: Some(start.clone()), gone: false, issued };
+            let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
+        }
+    };
+    for (number, server, other) in [(1, &a, &b), (2, &b, &a)] {
+        says(netsite::Start::FromBefore(server.id()), NOW + number);
+        assert_eq!(other.hub().missing_secret(HOST, &format!("KEY_{number}")), Missing::Wait);
+    }
+    // A server that is not in the network any more makes none.
+    says(netsite::Start::FromBefore("0".repeat(32)), NOW + 3);
+    let said = [&a, &b].map(|node| node.hub().missing_secret(HOST, "KEY_3"));
+    assert!(said.contains(&Missing::Make), "{said:?}");
 }
 
 #[test]

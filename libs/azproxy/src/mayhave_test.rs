@@ -42,7 +42,7 @@ impl Bed {
 
     /// "The site is on the network `network`."
     fn word(&self, network: &str) -> NetworkSite {
-        NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: self.keys.owner.publisher(), mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW }
+        NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: self.keys.owner.publisher(), mode: Mode::Auto, closed: false, approval: None, start: None, gone: false, issued: NOW }
     }
 
     /// The owner says of the site what `change` makes of "it is on the network `network`".

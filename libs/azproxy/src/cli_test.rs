@@ -2612,7 +2612,7 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
         home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 1, members: vec!["fra1".to_string()] }).unwrap();
     }
     for (network, host, gone) in [("main", "gone.test", true), ("main", "both.test", true), ("other", "both.test", false), ("main", "here.test", false)] {
-        let text = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, gone, issued: 1_800_000_000 };
+        let text = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone, issued: 1_800_000_000 };
         crate::netsite::note(&home, &text).unwrap();
     }
     let torn = home.dir().join("network-sites/main/torn.test.txt");

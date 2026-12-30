@@ -21,6 +21,13 @@ pub struct Roster {
 }
 
 impl Roster {
+    /// Whether this server can say with whom it shares its apps: it has a list, or it is in no network. One whose list cannot be read since the start may have others
+    /// beside it that run the same app with the same database.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        self.list.is_some() || self.trouble.is_none()
+    }
+
     /// The name inside azproxy (the fingerprint) of the server with this link id.
     #[must_use]
     pub fn server(&self, link: &Id) -> Option<String> {

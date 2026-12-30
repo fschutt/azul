@@ -20,7 +20,7 @@ fn server(dir: &TempDir, name: &str, hosts: &[&str]) -> Store {
     perm::make_private_dir(&folder).unwrap();
     for host in hosts {
         store.ensure_site(host).unwrap();
-        let text = NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: (*host).to_string(), publisher: [1; 32], mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
+        let text = NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: (*host).to_string(), publisher: [1; 32], mode: Mode::Auto, closed: false, approval: None, start: None, gone: false, issued: NOW };
         perm::write_file(&folder.join(format!("{host}.txt")), format!("{}sig 00\n", text.body()).as_bytes(), 0o600, true).unwrap();
     }
     store
