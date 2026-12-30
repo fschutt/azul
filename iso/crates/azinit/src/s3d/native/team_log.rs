@@ -308,6 +308,7 @@ fn refused(why: NotAdded) -> Refused {
             not_allowed("entries")
         }
         NotAdded::Rules(rule) => by_a_rule(rule),
+        NotAdded::TimeNotAgreed => Refused::TimeNotKnown,
     }
 }
 

@@ -154,6 +154,11 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         }
     }
 
+    /// The time of everything that is written from here on.
+    pub(super) fn goes_on_at(&mut self, now: LeaderTime) {
+        self.ctx.now = now;
+    }
+
     pub(super) fn account(&self) -> AccountId {
         self.account
     }

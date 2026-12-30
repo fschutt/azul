@@ -1301,6 +1301,7 @@ fn refusals() -> Vec<NotAdded> {
         },
         NotAdded::Together(Apart::LockWithoutNewKey),
         NotAdded::Rules(RuleSays::RoleTooNew),
+        NotAdded::TimeNotAgreed,
     ]
 }
 

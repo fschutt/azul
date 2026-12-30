@@ -568,6 +568,7 @@ fn a_refusal_says_what_the_device_can_do() {
             NotAdded::Together(Apart::LockWithoutNewKey),
             Refused::Bad(Bad::NotAllowed { field: "entries" }),
         ),
+        (NotAdded::TimeNotAgreed, Refused::TimeNotKnown),
     ];
     for (says, hears) in cases {
         assert_eq!(refused(says), hears, "{says:?}");
