@@ -30,7 +30,8 @@
 //!
 //! The numbers and keys of the people who write in the space and of those who brought them in, and which of the
 //! space's groups they are in. An invitation names the groups in it, so he sees the numbers of these too. He
-//! sees no name: they are sealed beside the entry, and the answer leaves them out.
+//! sees no name: they are sealed beside the entry, and the answer leaves them out. When he asks for somebody who
+//! is not there he hears only that ([`To::Guest`]), because a proof of it names two others.
 //!
 //! ## The parts
 //!
@@ -67,5 +68,5 @@ pub mod testkit;
 pub use account::Account;
 pub use own::{compare, OwnRoot};
 pub use refuse::{NoProof, SignedLie, WhoIsWrong};
-pub use show::{show, NotShown, LOOK_BACK_MOST};
+pub use show::{show, NotShown, To, LOOK_BACK_MOST};
 pub use take::{Head, Keys};

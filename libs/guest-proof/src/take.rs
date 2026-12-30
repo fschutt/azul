@@ -69,7 +69,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`NoProof`]: the answer shows nothing, and this account is as it was before. Whoever was asked about
+    /// [`NoProof`]: the answer is not taken, and this account is as it was before. Whoever was asked about
     /// stays "not known". [`NoProof::who_is_wrong`] says whether to ask again.
     ///
     /// Implements planning/architecture.md section 5.12.
@@ -196,7 +196,7 @@ impl Account {
             if !goes_up || place > head.place.seq || entry.epoch > head.place.restores {
                 return Err(NoProof::OutOfOrder { place });
             }
-            // A place that was named before the newest restore may be lost, so it says nothing here.
+            // A place that was named before the newest restore may be lost, so it does not count here.
             let least = self
                 .least
                 .filter(|least| least.restores == head.place.restores);
@@ -347,6 +347,16 @@ impl Account {
         }
     }
 
+    /// Whether a signed entry took this member out of a group, or his row says that he is out of the account. Then
+    /// there is no row of him in the group.
+    fn was_taken_out(&self, id: &MemberId) -> bool {
+        let of_him = self.in_groups.get(id).into_iter().flatten();
+        let mut newest = of_him.filter_map(|(_, line)| line.newest());
+        let row = self.members.get(id).and_then(|person| person.row);
+        row.is_some_and(|seen| seen.row.out_from.is_some())
+            || newest.any(|says| *says == Direct::Out)
+    }
+
     fn is_about(&self, who: &WhoIs, head: &TeamHead, proof: &MemberProof) -> Result<(), NoProof> {
         let place = head.place.seq;
         let is_nobody = |id: RowId| self.nobody.get(&id) == Some(&place);
@@ -369,7 +379,8 @@ impl Account {
                     now: head.signed,
                 };
                 let is_in = || self.in_group(id, group, &now) == Read::Known(InGroup::Yes);
-                member(id) && (matches!(proof.neighbours, Setting::Is(_)) || is_in())
+                let has_neighbours = matches!(proof.neighbours, Setting::Is(_));
+                member(id) && (has_neighbours || is_in() || self.was_taken_out(id))
             }
         };
         if is_answered {

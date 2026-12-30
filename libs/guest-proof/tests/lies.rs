@@ -5,7 +5,7 @@ mod common;
 use azlin_guest_proof::testkit::{
     answer, device, invitation, member, neighbours, Company, Servers,
 };
-use azlin_guest_proof::{Account, Head, Keys, NoProof, WhoIsWrong};
+use azlin_guest_proof::{Account, Head, Keys, NoProof, To, WhoIsWrong};
 use azlin_known::{Read, Why};
 use azlin_regbase::{document_verifier, Place};
 use azlin_seams::{ChainSeq, Hash48, MemberKind, RestoreEpoch};
@@ -327,8 +327,12 @@ fn a_row_that_is_not_shown_is_not_known() {
 fn only_the_two_rows_beside_it_show_that_somebody_is_not_there() {
     let servers = Servers::default();
     let theirs = company();
+    let about_nine = theirs.shows(&whose(9), To::Colleague).expect("an answer");
+    let head = theirs.head(&servers);
     let mut phone = Phone::of(&servers, &theirs);
-    phone.asks(&theirs, &whose(9)).expect("a right answer");
+    phone
+        .takes(&whose(9), &head, &about_nine, theirs.now())
+        .expect("a right answer");
     let at = Moment {
         place: theirs.place().seq,
         time: theirs.now(),
@@ -337,8 +341,7 @@ fn only_the_two_rows_beside_it_show_that_somebody_is_not_there() {
     let stood = phone.knows.device(&device(9), &member(9), &at);
     assert_eq!(stood, Read::NotThere);
 
-    // The neighbours of device 9 say nothing about device 3, which is there.
-    let (head, about_nine) = theirs.answers(&servers, &whose(9));
+    // The neighbours of device 9 are not those of device 3, which is there.
     let mut other = Phone::of(&servers, &theirs);
     let taken = other.takes(&whose(3), &head, &about_nine, theirs.now());
     assert_eq!(taken, Err(NoProof::Row(NoRow::NotBeside)));
@@ -428,7 +431,7 @@ fn two_histories_of_a_log_are_noticed() {
 
 /// After an answer that was refused the phone knows what it knew before.
 #[test]
-fn a_refused_answer_changes_nothing() {
+fn a_refused_answer_leaves_all_as_it_was() {
     let servers = Servers::default();
     let theirs = company();
     let mut phone = Phone::of(&servers, &theirs);

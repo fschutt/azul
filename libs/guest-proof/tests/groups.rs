@@ -5,12 +5,12 @@ mod common;
 use std::collections::BTreeSet;
 
 use azlin_guest_proof::testkit::{device, group, member, Company, Servers, A_WEEK};
-use azlin_guest_proof::NotShown;
+use azlin_guest_proof::{NotShown, To};
 use azlin_known::{Read, Why};
 use azlin_seams::ChainSeq;
 use azlin_space_log::{Position, Writer};
 use azlin_spaces::{GrantRole, GrantTo, InGroup, Moment, OtherTeam, ToAsk};
-use azlin_teamlog::rows::{is_in, is_in_everyone, GroupRow};
+use azlin_teamlog::rows::{is_in, is_in_everyone, open, GroupRow, Row, RowWay};
 use azlin_teamlog::{read_entry, GroupKind, GroupRole, Op, Role, SentEntry, TeamState};
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::WhoIs;
@@ -161,7 +161,7 @@ fn an_answer_names_nobody_else() {
     for n in [5, 6, 7] {
         ours.lets_in(4, n, Role::Member, &[]);
     }
-    let proof = ours.shows(&whose(6)).expect("an answer");
+    let proof = ours.shows(&whose(6), To::Guest).expect("an answer");
     let mut people = BTreeSet::new();
     for sent in proof.entries.as_slice() {
         assert_eq!(sent.names, Setting::Unset);
@@ -196,8 +196,9 @@ fn a_way_back_that_is_too_long_is_said() {
         ours.lets_in(n - 1, n, Role::Member, &[]);
         ours.gets_role(n, Role::Admin);
     }
-    assert!(ours.shows(&whose(4)).is_ok());
-    assert_eq!(ours.shows(&whose(13)), Err(NotShown::TooLong));
+    assert!(ours.shows(&whose(4), To::Guest).is_ok());
+    let too_long = ours.shows(&whose(13), To::Guest);
+    assert_eq!(too_long, Err(NotShown::TooLong));
 }
 
 /// Every member and every group of a company: the rows say the same as the state that has read the log.
@@ -262,6 +263,50 @@ fn rows_say(state: &TeamState, n: u8, of: u8, now: azlin_seams::Stamp) -> bool {
     })
 }
 
+/// Somebody asks as a guest for people who are there, who have left, and who never were. No answer has the row of
+/// anybody else, and for an invented number there is none.
+#[test]
+fn a_guest_gets_no_row_of_anybody_who_has_no_part_in_the_answer() {
+    let mut ours = Company::new(1);
+    ours.makes_group(2, None);
+    for n in 5..12 {
+        ours.lets_in(1, n, Role::Member, &[2]);
+    }
+    ours.puts(6, 2, false);
+    ours.takes_out(7);
+    // Member 1 let in all of them, so he has a part in each answer.
+    for n in 5..8 {
+        for who in [whose(n), who(n), is_in_group(n, 2)] {
+            let proof = ours.shows(&who, To::Guest).expect("an answer");
+            assert_eq!(proof.neighbours, Setting::Unset, "{who:?}");
+            let state = ours.settled();
+            let root = state.rows().expect("a tree").root();
+            for row in proof.rows.as_slice() {
+                let way = RowWay {
+                    row: row.row.as_bytes().to_vec(),
+                    place: row.place.get(),
+                    path: row.path.as_slice().to_vec(),
+                };
+                let row = open(&way, proof.size.get(), &root).expect("a right row");
+                let is_about = match row {
+                    Row::Member(row) => [member(1), member(n)].contains(&row.id),
+                    Row::Device(row) => [member(1), member(n)].contains(&row.member),
+                    Row::InGroup(row) => row.member == member(n),
+                    Row::Group(row) => row.id == group(2),
+                    Row::State(_) => false,
+                };
+                assert!(is_about, "{who:?} brought {row:?}");
+            }
+        }
+    }
+    for invented in 100..140 {
+        for who in [whose(invented), who(invented), is_in_group(invented, 2)] {
+            let answer = ours.shows(&who, To::Guest);
+            assert_eq!(answer, Err(NotShown::NobodyLikeThat), "{who:?}");
+        }
+    }
+}
+
 /// The whole way back through a proof says the same.
 #[test]
 fn a_proof_says_who_is_in_a_group() {
@@ -277,16 +322,22 @@ fn a_proof_says_who_is_in_a_group() {
         now: ours.now(),
     };
     let mut phone = Phone::of(&servers, &ours);
-    for (n, of) in [(5, 1), (5, 2), (6, 2)] {
-        phone.asks(&ours, &is_in_group(n, of)).expect("an answer");
-        let says = phone.knows.in_group(&member(n), &group(of), &at);
-        let expected = if n == 5 {
-            Read::Known(InGroup::Yes)
-        } else {
-            Read::NotKnown(Why::NoAnswer)
-        };
-        assert_eq!(says, expected, "member {n} in group {of}");
+    for of in [1, 2] {
+        phone.asks(&ours, &is_in_group(5, of)).expect("an answer");
+        let says = phone.knows.in_group(&member(5), &group(of), &at);
+        assert_eq!(says, Read::Known(InGroup::Yes), "group {of}");
     }
+    // Member 6 never was in one. A colleague gets the two rows beside the one that is missing, and a guest gets
+    // no answer.
+    let who = is_in_group(6, 2);
+    assert_eq!(ours.shows(&who, To::Guest), Err(NotShown::NobodyLikeThat));
+    let proof = ours.shows(&who, To::Colleague).expect("an answer");
+    assert!(matches!(proof.neighbours, Setting::Is(_)));
+    phone
+        .takes(&who, &ours.head(&servers), &proof, ours.now())
+        .expect("a right answer");
+    let says = phone.knows.in_group(&member(6), &group(2), &at);
+    assert_eq!(says, Read::NotKnown(Why::NoAnswer));
     // At the first entry nobody was in a group.
     let first = Moment {
         place: ChainSeq::MIN,

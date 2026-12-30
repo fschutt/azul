@@ -60,12 +60,27 @@ impl<T: PartialEq> Line<T> {
         self.entries.insert(place, says);
     }
 
+    /// The entry at `place` ended it. That is known without a row: at this place it was over, and before it the
+    /// entries say how it was.
+    pub(crate) fn ended(&mut self, place: ChainSeq, says: T)
+    where
+        T: Clone,
+    {
+        self.changed(place, says.clone());
+        self.row(place, says, Some(place));
+    }
+
     /// The row under the head at `head` says this, and that it was changed last at `since`.
     pub(crate) fn row(&mut self, head: ChainSeq, says: T, since: Option<ChainSeq>) {
         let is_newer = self.row.as_ref().is_none_or(|row| row.head <= head);
         if is_newer {
             self.row = Some(Row { says, head, since });
         }
+    }
+
+    /// What the newest entry says, whatever the row says.
+    pub(crate) fn newest(&self) -> Option<&T> {
+        self.entries.last_key_value().map(|(_, says)| says)
     }
 
     /// What the newest entry before `place` says, whatever the row says.
@@ -90,12 +105,12 @@ impl<T: PartialEq> Line<T> {
     /// Anna was in a group until she was taken out of the account. Her row in the group is gone, and no entry
     /// has taken her out of the group.
     pub(crate) fn at(&self, place: ChainSeq, until: Option<ChainSeq>) -> Held<'_, T> {
-        let Some(row) = &self.row else {
-            return Held::NotKnown;
-        };
         if until.is_some_and(|until| place < until) {
             return self.by_the_entries(place);
         }
+        let Some(row) = &self.row else {
+            return Held::NotKnown;
+        };
         if place > row.head {
             return Held::NotKnown;
         }

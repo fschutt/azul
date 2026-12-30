@@ -1,6 +1,6 @@
 //! Makes the answer to `member_get`: the entries, the rows and their ways to the root.
 //!
-//! It answers what was asked and decides nothing about who may ask. That is the question of the node.
+//! It answers what was asked. Whether somebody may ask it does not know. That is the question of the node.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +25,23 @@ use crate::entries::read as read_entry;
 ///
 /// Caller: `show`.
 pub const LOOK_BACK_MOST: u32 = 4096;
+
+/// Who gets the answer.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `show`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    /// A member of the account. He may read its whole log.
+    Colleague,
+    /// Somebody who asks over a space. He gets no row of anybody who has no part in the answer.
+    ///
+    /// That somebody is not there is shown by the two rows beside the missing one, and these belong to any two
+    /// people of the company. Whoever asks for a hundred invented numbers would have a list of the staff. So a
+    /// guest is refused instead ([`NotShown::NobodyLikeThat`]).
+    Guest,
+}
 
 /// Bytes that an entry or a row needs in the answer besides its own (est.).
 const AROUND: usize = 64;
@@ -59,9 +76,15 @@ pub enum NotShown<E> {
     /// when about ten administrators have let in one another in a row.
     #[error("the proof is larger than an answer")]
     TooLong,
+    /// The account has nobody like that, and whoever asked is a guest. He hears the same as for somebody whom he
+    /// may not ask about.
+    #[error("there is nobody like that, and a guest gets no proof of it")]
+    NobodyLikeThat,
 }
 
 /// Makes the answer to a question about `who`.
+///
+/// `to` is whoever gets it: a guest gets no neighbours.
 ///
 /// `team` is the state at the head of the log, settled to `signed`, the time of the signed head. `rows` is the
 /// tree over exactly this state, and its root stands in the head. `read` gives the entry at a place.
@@ -80,6 +103,7 @@ pub fn show<E>(
     team: &TeamState,
     rows: &TeamRows,
     who: &WhoIs,
+    to: To,
     signed: Stamp,
     read: &mut dyn FnMut(ChainSeq) -> Result<TeamEntry, E>,
 ) -> Result<MemberProof, NotShown<E>> {
@@ -105,6 +129,11 @@ pub fn show<E>(
             }
         }
         WhoIs::InGroup { member, group } => answer.in_group(*member, *group, signed)?,
+    }
+    match (to, answer.has.nobody) {
+        (To::Colleague, _) | (To::Guest, None) => {}
+        (To::Guest, Some(id)) if answer.says_that_he_left(&id) => answer.has.nobody = None,
+        (To::Guest, Some(_)) => return Err(NotShown::NobodyLikeThat),
     }
     answer.proof()
 }
@@ -430,6 +459,21 @@ impl<E> Answer<'_, E> {
         self.while_there_is_room(places)
     }
 
+    /// Whether the answer says without the neighbours that this one has left: he is out of the account, or the entry
+    /// that took him out of the group is in it.
+    fn says_that_he_left(&self, id: &RowId) -> bool {
+        let RowId::InGroup { group, member } = id else {
+            return false;
+        };
+        let row = self.team.member_row(member);
+        let mut entries = self.has.entries.values().map(|(_, entry)| &entry.op);
+        row.is_some_and(|row| row.out_from.is_some())
+            || entries.any(|op| {
+                matches!(op, Op::GroupMember { group: of, member: who, present: false }
+                    if of == group && who == member)
+            })
+    }
+
     /// The entries about groups say how it was at an earlier place. The rows say how it is now, so these are
     /// not needed for that, and the newest ones go in first while there is room.
     fn while_there_is_room(&mut self, places: BTreeSet<ChainSeq>) -> Result<(), NotShown<E>> {
@@ -439,7 +483,7 @@ impl<E> Answer<'_, E> {
                 continue;
             }
             let (sent, entry) = self.entry(place)?;
-            // One that a service signed shows nothing about a group to a guest.
+            // A guest does not go by one that a service signed.
             if !is_about_a_group(entry.op.name()) || !matches!(entry.signer, Signer::Device(_)) {
                 continue;
             }

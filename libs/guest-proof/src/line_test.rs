@@ -27,10 +27,41 @@ fn the_entries_say_what_held_at_each_place_up_to_the_head() {
 }
 
 #[test]
-fn entries_without_a_row_say_nothing() {
+fn entries_without_a_row_leave_it_open() {
     let mut line = Line::default();
     line.made(place(5), 'a');
     assert_eq!(line.at(place(5), None), Held::NotKnown);
+}
+
+/// Bob was in a group from entry 5 to entry 20. The entry that took him out is signed, so nobody has to show that he
+/// has no row there.
+#[test]
+fn an_entry_that_ended_it_needs_no_row() {
+    let mut line = Line::default();
+    line.made(place(5), 'a');
+    line.ended(place(20), 'z');
+    let held = |n| line.at(place(n), None);
+    assert_eq!(held(4), Held::NotYet);
+    assert_eq!(held(19), Held::Was(&'a'));
+    assert_eq!(held(20), Held::Was(&'z'));
+    assert_eq!(held(21), Held::NotKnown, "he may have come back");
+    // The same entry comes once more, after a row has shown that he did come back.
+    line.changed(place(25), 'a');
+    line.row(place(30), 'a', None);
+    line.ended(place(20), 'z');
+    let held = |n| line.at(place(n), None);
+    assert_eq!(held(20), Held::Was(&'z'));
+    assert_eq!(held(26), Held::Was(&'a'));
+}
+
+/// Anna was in a group from entry 5 on and left the account at entry 40. Then she has no row in the group.
+#[test]
+fn until_somebody_left_the_account_the_entries_say_it() {
+    let mut line = Line::default();
+    line.made(place(5), 'a');
+    let held = |n| line.at(place(n), Some(place(40)));
+    assert_eq!(held(39), Held::Was(&'a'));
+    assert_eq!(held(40), Held::NotKnown);
 }
 
 /// The server leaves out the entry that changed it. From the newest entry that it shows up to the head nobody
@@ -60,7 +91,7 @@ fn a_row_that_names_its_last_change_holds_from_there_on() {
 }
 
 #[test]
-fn a_row_of_an_older_head_changes_nothing() {
+fn a_row_of_an_older_head_is_left_out() {
     let mut line = shown_in_full();
     line.row(place(25), 'x', None);
     assert_eq!(line, shown_in_full());
