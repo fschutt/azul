@@ -7,7 +7,7 @@ use azlin_regbase::{document_verifier, DocumentKey, Fits, Place, ReadList};
 use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, entry_bytes, entry_hash, read_entry, verify_signatures,
-    DecodedEntry, Device, EntryCodec, Op, Refusal, SentEntry, Signer, TeamState, TooLong,
+    DecodedEntry, Device, EntryCodec, Invalid, Op, Refusal, SentEntry, Signer, TeamState, TooLong,
     TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
@@ -105,7 +105,11 @@ impl Signed {
             let (checks, trusted) = (document_verifier(), TrustedKeys::none());
             let proposal = verify_signatures(&after, &raw, &checks, &trusted, &EntryCodec)?;
             let admitted = admit(&after, &proposal, now)?;
-            apply(&mut after, admitted);
+            if !apply(&mut after, admitted).applied {
+                // `admit` and `apply` disagree. The key must not be sealed for a log that nobody will have.
+                let why = "an entry that was let in changes nothing";
+                return Err(Refusal::Invalid(Invalid::StateDamaged(why)).into());
+            }
         }
         Ok(Signed { entries, after })
     }
