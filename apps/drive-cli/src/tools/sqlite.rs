@@ -958,6 +958,8 @@ impl Watch {
         // `accessor` is the trigger or the view that asks. The statement of a dump asks by itself.
         let answer = match (&asked.action, asked.accessor, self.asked) {
             (AuthAction::Select | AuthAction::Read { .. }, None, Asked::Statistics) => Ok(()),
+            // SQLite counts the lines of its statistics before it reads them.
+            (AuthAction::Function { function_name }, None, Asked::Statistics) if function_name.eq_ignore_ascii_case("count") => Ok(()),
             (AuthAction::Select, None, Asked::Nothing) => {
                 self.asked = Asked::Rows;
                 Ok(())
