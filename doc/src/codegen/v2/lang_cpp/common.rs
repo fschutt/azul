@@ -1809,11 +1809,6 @@ pub fn should_skip_class(struct_def: &StructDef) -> bool {
     )
 }
 
-/// Check if a struct is a VecRef type (borrowed slice)
-pub fn is_vecref_type(struct_def: &StructDef) -> bool {
-    matches!(struct_def.category, TypeCategory::VecRef)
-}
-
 /// Check if a struct should render as a type alias instead of a class
 pub fn renders_as_type_alias(struct_def: &StructDef) -> bool {
     // Option/Result wrappers always get a real class, even when their inner
@@ -1826,11 +1821,6 @@ pub fn renders_as_type_alias(struct_def: &StructDef) -> bool {
     }
     // Empty structs with Copy derive are just type aliases
     struct_def.fields.is_empty() && struct_def.traits.is_copy
-}
-
-/// Check if this is a simple enum (no data in variants)
-pub fn is_simple_enum(enum_def: &EnumDef) -> bool {
-    !enum_def.is_union
 }
 
 // ============================================================================
@@ -1919,11 +1909,6 @@ pub fn arg_to_cpp_type_ex(
     }
 }
 
-/// Convert a function argument to C++ type (without callback substitution)
-pub fn arg_to_cpp_type(arg: &FunctionArg, ir: &CodegenIR, config: &CodegenConfig) -> String {
-    arg_to_cpp_type_ex(arg, ir, config, false)
-}
-
 /// Get C++ return type for a function
 pub fn get_cpp_return_type(return_type: Option<&str>, ir: &CodegenIR) -> String {
     match return_type {
@@ -1960,17 +1945,6 @@ pub fn get_cpp_return_type(return_type: Option<&str>, ir: &CodegenIR) -> String 
             }
         }
     }
-}
-
-/// Generate C++ function argument signature
-pub fn generate_args_signature(
-    args: &[FunctionArg],
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-    is_method: bool,
-    class_name: &str,
-) -> String {
-    generate_args_signature_ex(args, ir, config, is_method, class_name, false)
 }
 
 /// Generate C++ argument signature with optional callback substitution
@@ -2010,17 +1984,6 @@ pub fn array_ptr_cpp_type(arg: &FunctionArg, config: &CodegenConfig) -> String {
     } else {
         format!("const {}*", config.apply_prefix(&arg.type_name))
     }
-}
-
-/// Generate C++ function call arguments
-pub fn generate_call_args(
-    args: &[FunctionArg],
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-    is_method: bool,
-    class_name: &str,
-) -> String {
-    generate_call_args_ex(args, ir, config, is_method, class_name, false)
 }
 
 /// Generate C++ function call arguments with optional callback substitution

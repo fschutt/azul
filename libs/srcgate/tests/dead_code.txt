@@ -52,7 +52,6 @@
 1 doc/src/codegen/v2/lang_ada/mod.rs
 1 doc/src/docgen/app_copy.rs
 1 doc/src/main.rs
-2 doc/src/patch/parser.rs
 1 doc/src/reftest/apply_midlevel.rs
 1 doc/src/spec/executor.rs
 1 iso/crates/azctl/src/ctl/devsim.rs

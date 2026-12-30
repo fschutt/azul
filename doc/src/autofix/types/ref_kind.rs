@@ -63,15 +63,6 @@ impl RefKind {
         }
     }
 
-    /// Returns true if this ref kind represents an opaque pointer type
-    /// that should not be recursed through for type resolution
-    pub fn is_opaque_pointer(&self) -> bool {
-        matches!(
-            self,
-            RefKind::ConstPtr | RefKind::MutPtr | RefKind::Boxed | RefKind::OptionBoxed
-        )
-    }
-
     /// Returns true if this is the default value (Value)
     pub fn is_default(&self) -> bool {
         matches!(self, RefKind::Value)

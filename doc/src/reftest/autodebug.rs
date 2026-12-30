@@ -2436,40 +2436,6 @@ fn collect_autodebug_patches(project_root: &Path) -> Result<(), String> {
 
 // ── Summary JSON ───────────────────────────────────────────────────────
 
-/// Write a summary JSON file with overall results.
-fn write_summary_json(
-    project_root: &Path,
-    results: &[(String, AgentResult)],
-) -> Result<(), String> {
-    let summary_path = output_dir(project_root).join("summary.json");
-
-    let entries: Vec<serde_json::Value> = results
-        .iter()
-        .map(|(name, result)| {
-            serde_json::json!({
-                "test": name,
-                "success": result.success,
-                "patches": result.patches,
-                "error": result.error,
-            })
-        })
-        .collect();
-
-    let summary = serde_json::json!({
-        "total": results.len(),
-        "success": results.iter().filter(|(_, r)| r.success).count(),
-        "failed": results.iter().filter(|(_, r)| !r.success).count(),
-        "total_patches": results.iter().map(|(_, r)| r.patches).sum::<usize>(),
-        "results": entries,
-    });
-
-    let json = serde_json::to_string_pretty(&summary)
-        .map_err(|e| format!("Failed to serialize summary: {}", e))?;
-    fs::write(&summary_path, json).map_err(|e| format!("Failed to write summary: {}", e))?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 #[path = "autodebug_chrome_test.rs"]
 mod chrome_tests;

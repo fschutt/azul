@@ -4226,21 +4226,6 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         false
     }
 
-    /// Check if a class (by name) needs unsendable
-    /// Used for determining if &mut self methods should be skipped
-    fn class_needs_unsendable(&self, class_name: &str, ir: &CodegenIR) -> bool {
-        // Check struct
-        if let Some(struct_def) = ir.find_struct(class_name) {
-            return self.type_needs_unsendable(struct_def, ir);
-        }
-        // Check enum
-        if let Some(enum_def) = ir.find_enum(class_name) {
-            return self.enum_needs_unsendable(enum_def, ir);
-        }
-        // Unknown types default to unsendable for safety
-        true
-    }
-
     fn function_has_unsupported_args(
         &self,
         func: &FunctionDef,
@@ -4611,32 +4596,6 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // Not a class at all (a bare `Refstr`, a generic parameter, a spelling
         // the IR never saw): nothing to generate against.
         false
-    }
-
-    /// Lookup the TypeCategory for a type name
-    fn get_type_category(&self, type_name: &str, ir: &CodegenIR) -> TypeCategory {
-        // Check structs first
-        if let Some(s) = ir.find_struct(type_name) {
-            return s.category;
-        }
-        // Check enums
-        if let Some(e) = ir.find_enum(type_name) {
-            return e.category;
-        }
-        // Check callback typedefs
-        for cb in &ir.callback_typedefs {
-            if cb.name == type_name {
-                return TypeCategory::CallbackTypedef;
-            }
-        }
-        // Check type aliases
-        for ta in &ir.type_aliases {
-            if ta.name == type_name {
-                return TypeCategory::TypeAlias;
-            }
-        }
-        // Default to Regular for unknown types
-        TypeCategory::Regular
     }
 
     fn rust_type_to_python(&self, rust_type: &str, prefix: &str, ir: &CodegenIR) -> String {
