@@ -257,6 +257,8 @@ macro_rules! carried {
 carried! {
     /// A credential as `azlin_creds::Credential::encode` writes it, with the certificate of the key that signed it.
     CredentialBytes = CREDENTIAL_MOST;
+    /// The certificate of the key with which the metadata group signs, as `azlin_creds::Certificate::encode` writes it.
+    CertificateBytes = CERTIFICATE_MOST;
     /// The public key with which somebody signs, as `azlin_regbase::SignerPublic::to_bytes` writes it.
     PublicKey = PUBLIC_KEY_MOST;
     /// A set of signatures as `azul_crypto::sig::SigSet::to_bytes` writes it.
