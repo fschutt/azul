@@ -28,7 +28,6 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "ProtectKernelTunables=yes",
         "ProtectKernelModules=yes",
         "ProtectKernelLogs=yes",
-        "ProtectProc=invisible",
         "SystemCallErrorNumber=ENOSYS",
         "MemoryDenyWriteExecute=no",
         "NoNewPrivileges=yes",
@@ -85,4 +84,12 @@ fn the_apps_get_their_share_of_the_memory_and_never_less_than_one_app_needs() {
         assert!(percent(bad).unwrap_err().contains("from 10 to 90"), "{bad}");
     }
     assert_eq!((Names::default().share_file().as_str(), Names::new(Some("shop")).unwrap().share_file().as_str()), ("/usr/local/lib/azrun/memory-percent", "/usr/local/lib/azrun/memory-percent-shop"));
+}
+
+/// With `ProtectProc=invisible` the kernel hides the processes of other users, and the apps of each site have a user of their own: no app would have a
+/// measured memory, and none that an earlier run left would be ended.
+#[test]
+fn the_runner_sees_the_processes_of_its_apps_whose_users_are_others() {
+    let text = unit_text(&Names::new(None).unwrap(), BINARY_PATH, "/e", 60, None).unwrap();
+    assert!(!text.lines().any(|line| line.starts_with("ProtectProc=") || line.starts_with("ProcSubset=")), "{text}");
 }
