@@ -277,7 +277,10 @@ impl Company {
 
     fn keys_of(&self, device: &DeviceId) -> PublicKeys {
         let signer = self.signer(device);
-        let (sealing, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &[7; 32]).expect("a key");
+        let mut seed = [0; 32];
+        let mut drawn = Drawn::new(&[b"to seal to", &[self.number], device.as_bytes()]);
+        drawn.fill(&mut seed).expect("the test kit draws");
+        let (sealing, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &seed).expect("a key");
         let columns = StrongColumns::new(signer.suite(), sealing.bytes, signer.keys().to_vec());
         PublicKeys::from_columns(columns.expect("the lengths of the suite")).expect("a key")
     }
