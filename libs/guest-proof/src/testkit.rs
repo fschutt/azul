@@ -32,9 +32,9 @@ use azlin_spaces::{
 };
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
-    account_number, entry_bytes, invite_hash, replay, settle, AccountRandom, DecodedEntry,
-    EntryCodec, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState, TrustedKeys,
-    Which, Wipe, TEAM_LOG_DOMAIN,
+    account_number, entry_bytes, invite_hash, names_hash, replay, settle, AccountRandom,
+    DecodedEntry, EntryCodec, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState,
+    TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{
     List, SealedNames, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes, TeamStateRow,
@@ -93,6 +93,9 @@ impl Entropy for Drawn {
         Ok(())
     }
 }
+
+/// What stands beside an entry that names somebody. Nobody opens it in these tests.
+const NAMES: &[u8] = b"sealed names";
 
 /// The metadata group: it signs the heads. Its map names one group with one key, and that group keeps every account.
 #[derive(Debug)]
@@ -291,15 +294,15 @@ impl Company {
             at: self.now,
             epoch: self.state.tip().epoch(),
             signer: Signer::Device(device(by)),
+            names: op.names_about().map(|_| names_hash(NAMES)),
             op,
-            names: None,
         };
         let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
         self.takes(self.signed(&entry, &device(by), &along));
     }
 
     /// Any entry, signed with the keys of these devices. Whether it is allowed is the question of whoever takes
-    /// it.
+    /// it. The sealed names go beside it when it signs their hash.
     pub fn signed(&self, entry: &DecodedEntry, by: &DeviceId, along: &[DeviceId]) -> TeamEntry {
         let bytes = entry_bytes(entry).expect("a short entry");
         // `entry_bytes` has the domain in front, and `sign` puts it there itself.
@@ -317,7 +320,10 @@ impl Company {
             signatures: Signatures::new(sign(by).as_bytes().to_vec()).expect("a set"),
             cosigners: List::new(cosigners.collect()).expect("few"),
             passkeys: List::new(Vec::new()).expect("none"),
-            names: Setting::Is(SealedNames::new(b"sealed names".to_vec()).expect("short")),
+            names: match entry.names {
+                Some(_) => Setting::Is(SealedNames::new(NAMES.to_vec()).expect("short")),
+                None => Setting::Unset,
+            },
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         }
     }
