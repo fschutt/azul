@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{DeviceId, Epoch, KeyId};
 use azlin_spaces::{Grantee, SpaceEffects, SpaceState};
-use azlin_teamlog::{KeysNow, NewestKey, SealsTo, TeamState};
+use azlin_teamlog::{KeysNow, NewestKey, PublicKeys, SealsTo, TeamState};
 use azlin_wire::limits::ENVELOPES_MOST;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
@@ -33,11 +33,7 @@ pub const fn seals_to(to: &Grantee) -> Option<SealsTo> {
 /// The last public key that the team log names for somebody, also when nothing may be sealed to it any more.
 pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
     match of {
-        SealsTo::Member(member) => {
-            let keys = team.member(&member)?.keys.as_ref()?;
-            let columns = keys.columns();
-            Some(KeyId::of_sealing(columns.suite(), columns.kem_pub()))
-        }
+        SealsTo::Member(member) => team.member(&member)?.keys.as_ref().map(id_of),
         SealsTo::Group(group) => {
             let newest = team.head()?.seq;
             let key = team.group_key_at(&group, newest).ok()??;
@@ -45,6 +41,12 @@ pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
             Some(KeyId::of_sealing(public.suite(), public.keys()))
         }
     }
+}
+
+/// The id of the key to which somebody seals for a person or a device.
+pub(super) fn id_of(keys: &PublicKeys) -> KeyId {
+    let columns = keys.columns();
+    KeyId::of_sealing(columns.suite(), columns.kem_pub())
 }
 
 /// What is wrong with the keys of a change.

@@ -15,6 +15,8 @@ pub enum Trouble {
     NoRight(String),
     /// The drive is full.
     DriveFull(String),
+    /// A line of the log cannot be read yet, and what stands behind it depends on it. The next look tries again.
+    NotYet(String),
     /// The drive says something else.
     Drive(String),
     /// The folder of this computer.
@@ -48,6 +50,7 @@ impl fmt::Display for Trouble {
             Trouble::NotReached(why) => write!(f, "the drive was not reached: {why}"),
             Trouble::NoRight(why) => write!(f, "this account cannot do that on the drive: {why}"),
             Trouble::DriveFull(why) => write!(f, "the drive is full: {why}"),
+            Trouble::NotYet(why) => write!(f, "a line of the project cannot be read yet: {why}"),
             Trouble::Drive(why) => write!(f, "the drive: {why}"),
             Trouble::Shelf(why) => why.fmt(f),
         }

@@ -83,7 +83,10 @@ impl Canon for Refused {
                 w.u8(13);
                 says.put(w);
             }
-            Refused::NamesOldFiles => w.u8(14),
+            Refused::NamesOldFiles(head) => {
+                w.u8(14);
+                head.put(w);
+            }
             Refused::WriterNotKnown => w.u8(15),
             Refused::Key(why) => {
                 w.u8(16);
@@ -118,7 +121,7 @@ impl Canon for Refused {
             11 => Refused::NoTeam,
             12 => Refused::TablesNotTaken,
             13 => Refused::List(ListSays::get(r)?),
-            14 => Refused::NamesOldFiles,
+            14 => Refused::NamesOldFiles(Canon::get(r)?),
             15 => Refused::WriterNotKnown,
             16 => Refused::Key(KeyRefused::get(r)?),
             17 => Refused::Ends(Canon::get(r)?),

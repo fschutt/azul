@@ -4,6 +4,7 @@
 //! ```text
 //! azctl map group-key set                       the key that the first server has made
 //! azctl map payments-key set --file bills.pub   the key of the service that signs what somebody has paid for
+//! azctl map payments-key set                    the key of this computer, for a storage of one's own
 //! ```
 //!
 //! **Where the first one comes from.** The identity key certifies the keys that sign the credentials of the devices, so whoever puts his own
@@ -28,8 +29,9 @@ use azlin_proto::units::Secs;
 use serde::Serialize;
 
 use super::super::control::Ctl;
-use super::super::out;
 use super::super::words::Said;
+use super::super::{out, payments_key};
+use super::end_key::EndedKey;
 use super::{draft, now, save_draft, DEFAULT_CLUSTER};
 
 /// The number of the first metadata group.
@@ -50,6 +52,11 @@ pub enum GroupKeyCmd {
         #[arg(long, default_value = DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// End a key of the group that somebody else may have: the identity key, or one that it certified.
+    Revoke {
+        #[command(flatten)]
+        ended: EndedKey,
+    },
 }
 
 /// `azctl map payments-key`.
@@ -57,11 +64,16 @@ pub enum GroupKeyCmd {
 pub enum PaymentsKeyCmd {
     /// Name the key that signs what somebody has paid for. The one before it stays good for 45 days.
     Set {
-        /// The public key: base64, on one line.
+        /// The public key of a payments service: base64, on one line (default: the key of this computer).
         #[arg(long)]
-        file: PathBuf,
+        file: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_CLUSTER)]
         cluster: String,
+    },
+    /// End a payments key that somebody else may have.
+    Revoke {
+        #[command(flatten)]
+        ended: EndedKey,
     },
 }
 
@@ -274,17 +286,22 @@ pub async fn group_key(
     })
 }
 
-/// `azctl map payments-key set --file FILE`: the public key in the file comes into the draft.
+/// `azctl map payments-key set`: the public key in `file` comes into the draft. Without a file it is the one of this computer.
+///
+/// *Example:* somebody runs a storage for her family, and no payments service. Her own computer signs who may store how much.
 ///
 /// # Errors
-/// The file does not read, or there is no key in it, or as [`name_payments_key`].
+/// The file does not read, or there is no key in it. Or the key store of this computer does not answer. Or as [`name_payments_key`].
 pub async fn payments_key(
     ctl: &Ctl,
     env: &str,
     cluster: &str,
-    file: &Path,
+    file: Option<&Path>,
 ) -> anyhow::Result<NamedKey> {
-    let key = read_key(file)?;
+    let key = match file {
+        Some(file) => read_key(file)?,
+        None => payments_key::own_or_new(env)?,
+    };
     let (mut draft, _) = draft(ctl, env, cluster).await?;
     let named = name_payments_key(&mut draft.map, &key, now())?;
     save_draft(env, &draft)?;

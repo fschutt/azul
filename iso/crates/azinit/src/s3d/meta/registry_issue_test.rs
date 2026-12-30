@@ -220,10 +220,6 @@ impl Leads for Behind<'_> {
         self.group.now()
     }
 
-    fn restores(&self) -> RestoreEpoch {
-        self.group.restores()
-    }
-
     async fn look_with<T: Send + 'static>(
         &self,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
@@ -534,10 +530,6 @@ async fn a_key_that_was_replaced_on_the_way_is_not_used() {
 
         fn now(&self) -> LeaderTime {
             self.group.now()
-        }
-
-        fn restores(&self) -> RestoreEpoch {
-            self.group.restores()
         }
 
         async fn look_with<T: Send + 'static>(

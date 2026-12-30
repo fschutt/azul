@@ -21,12 +21,13 @@ use std::time::{Duration, Instant};
 use azlin_proto::node_toml::labels::{self, DataLabel};
 use azlin_proto::units::{NodeClock, UnixSecs};
 
-use super::disk_program::{ask, Holds, Start};
+use super::disk_program::{ask, Holds, Start, Volume};
 use super::reconcile::Once;
 use super::sys::{self, Bounded};
 use super::{disks, parse};
 use crate::initwarn;
 use crate::s3d::health::{LabelState, LabeledDisk, LabelsAnswer};
+use crate::s3d::inventory::FsId;
 
 /// How long one device's read may take.
 pub const PROBE_LIMIT: Duration = Duration::from_secs(10);
@@ -50,8 +51,8 @@ fn say_once(text: &str) {
 pub enum Seen {
     /// Its first sector was read.
     Read {
-        /// The XFS label, when it holds XFS.
-        xfs: Option<String>,
+        /// The XFS file system that starts there, when there is one.
+        xfs: Option<Xfs>,
         /// The FAT volume label, when it holds FAT.
         fat: Option<String>,
         /// Whether a whole disk is blank (both ends zero); none for a partition, and none when the
@@ -62,6 +63,37 @@ pub enum Seen {
     Stuck,
     /// The device did not open or did not read (no medium, a device that went away).
     Unreadable,
+}
+
+/// An XFS file system, as its first sector describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Xfs {
+    pub label: String,
+    pub id: FsId,
+}
+
+impl From<Volume> for Xfs {
+    fn from(Volume { label, id }: Volume) -> Xfs {
+        Xfs {
+            label,
+            id: FsId::new(id),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Xfs {
+    /// A file system with this label. Another label is another file system.
+    pub(crate) fn labelled(label: &str) -> Xfs {
+        let mut id = [0; 16];
+        for (to, from) in id.iter_mut().zip(label.bytes().rev()) {
+            *to = from;
+        }
+        Xfs {
+            label: label.to_string(),
+            id: FsId::new(id),
+        }
+    }
 }
 
 /// One block device and what is on it.
@@ -78,20 +110,20 @@ pub struct Probed {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Census {
     pub devices: Vec<Probed>,
-    /// `(device, label)` of the devices that did not answer in this look and carried a data label
-    /// when they last did ([`Held`]): they hold it still, though this look cannot read it
+    /// The devices that did not answer in this look and carried a data label when they last did
+    /// ([`Held`]), with their file systems: they hold it still, though this look cannot read it
     /// (X-DELTA-NODE-INIT-13).
-    pub silent: Vec<(String, String)>,
+    pub silent: Vec<(String, Xfs)>,
 }
 
-/// The data label each device carried when it last answered. A disk whose read hangs is "unknown"
+/// The file system with a data label that each device carried when it last answered. A disk whose read hangs is "unknown"
 /// to a look, and a label that only it carried was free in that look: a format handed it to a new
 /// disk, and when the old disk answered again the label was on two devices, the mounted one
 /// included (X-DELTA-NODE-INIT-13). A device that does not answer keeps the label it had; one that
 /// is gone from the look holds nothing (a disk that was pulled and replaced gives its label back).
 #[derive(Debug, Default)]
 pub struct Held {
-    by_device: BTreeMap<String, String>,
+    by_device: BTreeMap<String, Xfs>,
 }
 
 impl Held {
@@ -104,32 +136,34 @@ impl Held {
 
     /// Takes in a look at `devices`: a device that answered carries what it read (no label: none),
     /// one that did not keeps what it had, one that is not in the look any more holds nothing.
-    /// Returns `(device, label)` of the devices that did not answer and hold a label.
-    pub fn note(&mut self, devices: &[Probed]) -> Vec<(String, String)> {
+    /// Returns the devices that did not answer and hold a label, with what they hold.
+    pub fn note(&mut self, devices: &[Probed]) -> Vec<(String, Xfs)> {
         self.by_device
             .retain(|name, _| devices.iter().any(|d| d.name == *name));
         let mut silent = Vec::new();
         for d in devices {
             match &d.seen {
-                Seen::Read { xfs, .. } => {
-                    match xfs.as_deref().filter(|l| DataLabel::parse(l).is_some()) {
-                        Some(label) => {
-                            self.by_device.insert(d.name.clone(), label.to_string());
-                        }
-                        None => {
-                            self.by_device.remove(&d.name);
-                        }
+                Seen::Read { xfs, .. } => match xfs.as_ref().filter(|x| is_data(&x.label)) {
+                    Some(xfs) => {
+                        self.by_device.insert(d.name.clone(), xfs.clone());
                     }
-                }
+                    None => {
+                        self.by_device.remove(&d.name);
+                    }
+                },
                 Seen::Stuck | Seen::Unreadable => {
-                    if let Some(label) = self.by_device.get(&d.name) {
-                        silent.push((d.name.clone(), label.clone()));
+                    if let Some(xfs) = self.by_device.get(&d.name) {
+                        silent.push((d.name.clone(), xfs.clone()));
                     }
                 }
             }
         }
         silent
     }
+}
+
+fn is_data(label: &str) -> bool {
+    DataLabel::parse(label).is_some()
 }
 
 /// What the looks of this boot saw: [`Census::take_saying`] feeds it.
@@ -144,7 +178,7 @@ pub type Reader = fn(&str, bool) -> Option<Seen>;
 fn read_device(name: &str, whole: bool) -> Option<Seen> {
     match ask::start_of(name) {
         Ok(Start::Read { xfs, fat, holds }) => Some(Seen::Read {
-            xfs: xfs.map(|volume| volume.label),
+            xfs: xfs.map(Xfs::from),
             fat,
             blank: match holds {
                 Holds::Nothing if whole => Some(true),
@@ -225,9 +259,9 @@ impl Census {
         }
     }
 
-    fn read(&self) -> impl Iterator<Item = (&Probed, Option<&str>, Option<&str>, Option<bool>)> {
+    fn read(&self) -> impl Iterator<Item = (&Probed, Option<&Xfs>, Option<&str>, Option<bool>)> {
         self.devices.iter().filter_map(|d| match &d.seen {
-            Seen::Read { xfs, fat, blank } => Some((d, xfs.as_deref(), fat.as_deref(), *blank)),
+            Seen::Read { xfs, fat, blank } => Some((d, xfs.as_ref(), fat.as_deref(), *blank)),
             Seen::Stuck | Seen::Unreadable => None,
         })
     }
@@ -235,7 +269,7 @@ impl Census {
     /// `(device, label)` of every XFS label found, in device order.
     pub fn xfs_labels(&self) -> Vec<(String, String)> {
         self.read()
-            .filter_map(|(d, xfs, _, _)| xfs.map(|l| (d.name.clone(), l.to_string())))
+            .filter_map(|(d, xfs, _, _)| xfs.map(|x| (d.name.clone(), x.label.clone())))
             .collect()
     }
 
@@ -243,8 +277,8 @@ impl Census {
     /// be none of them).
     pub fn data_labels(&self) -> Vec<String> {
         self.read()
-            .filter_map(|(_, xfs, _, _)| xfs.filter(|l| DataLabel::parse(l).is_some()))
-            .map(String::from)
+            .filter_map(|(_, xfs, _, _)| xfs.filter(|x| is_data(&x.label)))
+            .map(|x| x.label.clone())
             .collect()
     }
 
@@ -253,9 +287,9 @@ impl Census {
     /// them.
     pub fn held_labels(&self) -> Vec<String> {
         let mut labels = self.data_labels();
-        for (_, label) in &self.silent {
-            if !labels.contains(label) {
-                labels.push(label.clone());
+        for (_, xfs) in &self.silent {
+            if !labels.contains(&xfs.label) {
+                labels.push(xfs.label.clone());
             }
         }
         labels
@@ -281,7 +315,7 @@ impl Census {
     /// The devices that carry the metadata SSD's label.
     pub fn meta_devices(&self) -> Vec<String> {
         self.read()
-            .filter(|(_, xfs, _, _)| *xfs == Some(labels::META))
+            .filter(|(_, xfs, _, _)| xfs.is_some_and(|x| x.label == labels::META))
             .map(|(d, ..)| d.name.clone())
             .collect()
     }
@@ -309,21 +343,21 @@ impl Census {
         mounted_devs: &[String],
         at: UnixSecs<NodeClock>,
     ) -> LabelsAnswer {
-        let found: Vec<(String, String)> = self
-            .xfs_labels()
-            .into_iter()
-            .filter(|(_, l)| DataLabel::parse(l).is_some())
-            .chain(self.silent.iter().cloned())
+        let found: Vec<(&str, &Xfs)> = self
+            .read()
+            .filter_map(|(d, xfs, _, _)| Some((d.name.as_str(), xfs?)))
+            .filter(|(_, xfs)| is_data(&xfs.label))
+            .chain(self.silent.iter().map(|(dev, xfs)| (dev.as_str(), xfs)))
             .collect();
         let disks = found
             .iter()
-            .map(|(dev, label)| {
-                let carriers = found.iter().filter(|(_, l)| l == label).count();
+            .map(|(dev, Xfs { label, id })| {
+                let carriers = found.iter().filter(|(_, x)| x.label == *label).count();
                 let label_mounted = mounted
                     .iter()
                     .any(|m| m == &format!("{}/{label}", disks::DATA_ROOT));
                 let state = if carriers > 1 {
-                    if label_mounted && mounted_devs.contains(dev) {
+                    if label_mounted && mounted_devs.iter().any(|m| m == dev) {
                         LabelState::Mounted
                     } else {
                         LabelState::Doubled
@@ -334,8 +368,9 @@ impl Census {
                     LabelState::Unmounted
                 };
                 LabeledDisk {
-                    dev: dev.clone(),
+                    dev: dev.to_string(),
                     label: label.clone(),
+                    id: *id,
                     state,
                 }
             })
@@ -350,7 +385,7 @@ mod tests {
 
     fn read(xfs: Option<&str>, fat: Option<&str>, blank: Option<bool>) -> Seen {
         Seen::Read {
-            xfs: xfs.map(String::from),
+            xfs: xfs.map(Xfs::labelled),
             fat: fat.map(String::from),
             blank,
         }
@@ -519,7 +554,7 @@ mod tests {
             probed("sdb", data("azlin-data4")),
         ];
         let silent = held.note(&second);
-        assert_eq!(silent, [("sda".to_string(), "azlin-data3".to_string())]);
+        assert_eq!(silent, [("sda".to_string(), Xfs::labelled("azlin-data3"))]);
         let c = Census {
             devices: second.clone(),
             silent,
@@ -584,7 +619,7 @@ mod tests {
         assert!(second.data_labels().is_empty());
         assert_eq!(
             second.silent,
-            [("sdz-held-label".to_string(), "azlin-data9".to_string())]
+            [("sdz-held-label".to_string(), Xfs::labelled("azlin-data9"))]
         );
         assert_eq!(second.held_labels(), ["azlin-data9"]);
     }
@@ -602,7 +637,7 @@ mod tests {
         };
         let c = Census {
             devices: vec![p("sdn", "azlin-data7"), p("sdo", "azlin-data7")],
-            silent: vec![("sdq".to_string(), "azlin-data8".to_string())],
+            silent: vec![("sdq".to_string(), Xfs::labelled("azlin-data8"))],
         };
         let at = UnixSecs::new(1_790_000_000);
         let states = |mounted: &[&str], devs: &[&str]| -> Vec<(String, LabelState)> {
