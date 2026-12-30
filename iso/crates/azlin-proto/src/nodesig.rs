@@ -16,7 +16,7 @@
 //! row born this way ([`FrozenRecord`]).
 
 use crate::hrana::Stmt;
-use crate::keys::{ed, Seed};
+use crate::keys::{ed, HasStoreKeys};
 use crate::rowsig::Msg;
 use crate::units::{NodeClock, UnixSecs};
 
@@ -77,10 +77,9 @@ pub struct NodeSigned<T> {
 }
 
 impl<T: NodeReport> NodeSigned<T> {
-    /// `report`, signed with the node's identity key (`seed.identity()`, the key behind
-    /// `nodes.sign_pubkey`).
-    pub fn sign(report: T, seed: &Seed) -> NodeSigned<T> {
-        let sig = ed::sign_b64(&seed.identity(), &report.message());
+    /// `report`, signed with the node's identity key (the one behind `nodes.sign_pubkey`).
+    pub fn sign(report: T, by: &impl HasStoreKeys) -> NodeSigned<T> {
+        let sig = ed::sign_b64(&by.store_keys().identity(), &report.message());
         NodeSigned { report, sig }
     }
 
@@ -338,7 +337,7 @@ impl VerifiedBoot {
 /// [`judge_frozen`], and the leader deletes one that does not verify and records again.
 #[must_use]
 pub fn frozen_insert(
-    seed: &Seed,
+    by: &impl HasStoreKeys,
     node_id: u64,
     bucket: &str,
     sealed: &str,
@@ -350,7 +349,7 @@ pub fn frozen_insert(
         sealed: sealed.to_string(),
         at,
     };
-    let sig = NodeSigned::sign(record, seed).sig().to_string();
+    let sig = NodeSigned::sign(record, by).sig().to_string();
     Stmt::new(
         "insert or ignore into bucket_frozen(bucket, sealed, at, node_id, sig) values(?1, ?2, ?3, ?4, ?5)",
         crate::args![

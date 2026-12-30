@@ -28,6 +28,7 @@ use azlin_proto::inventory::{
     DiskRole, InvDisk, Inventory, InventoryRow, Nic, SmartSummary, MAX_INV_DISKS, MAX_INV_NICS,
 };
 
+use azlin_proto::keys::HasStoreKeys;
 use azlin_proto::outcome::Read;
 
 use super::Node;
@@ -73,12 +74,8 @@ fn serial_of(name: &str) -> Option<String> {
 
 /// The tag the cluster map knows the data disk mounted at `dir` by, as the hardware report tags
 /// it ([`data_disk`]). None when the disk cannot be told from others now.
-pub fn data_disk_tag(
-    seed: &azlin_proto::keys::Seed,
-    dir: &Path,
-    process_mode: bool,
-) -> Option<String> {
-    data_disk(seed, dir, "", process_mode).map(|(d, _)| d.tag)
+pub fn data_disk_tag(keys: &impl HasStoreKeys, dir: &Path, process_mode: bool) -> Option<String> {
+    data_disk(keys, dir, "", process_mode).map(|(d, _)| d.tag)
 }
 
 /// Model strings of RAID controllers' virtual disks.
@@ -107,12 +104,12 @@ fn smart_of(data_dir: Option<&Path>) -> Option<SmartSummary> {
 /// The whole block device `name` (`sda`, `nvme0n1`), which holds no data of the cluster, as an
 /// inventory disk.
 pub(crate) fn empty_disk(
-    seed: &azlin_proto::keys::Seed,
+    keys: &impl HasStoreKeys,
     name: &str,
     role: DiskRole,
 ) -> (InvDisk, ToldBy) {
     let told_by = ToldBy::of_empty(serial_of(name), name);
-    (block_disk(name, told_by.tag(seed), role, None), told_by)
+    (block_disk(name, told_by.tag(keys), role, None), told_by)
 }
 
 /// The whole block device `name` as an inventory disk. `data_dir` is the data directory mounted
@@ -200,7 +197,7 @@ fn ram_bytes() -> u64 {
 /// process-mode directory stands in for a disk: its path is its serial. None when no block
 /// device is found behind the directory, or when nothing tells it from the others now (logged).
 pub(crate) fn data_disk(
-    seed: &azlin_proto::keys::Seed,
+    keys: &impl HasStoreKeys,
     dir: &Path,
     label: &str,
     process_mode: bool,
@@ -220,7 +217,7 @@ pub(crate) fn data_disk(
         };
         let identity = fake.as_ref().and_then(|h| h.identity.clone());
         let told_by = ToldBy::Serial(dir.display().to_string());
-        let tag = told_by.tag(seed);
+        let tag = told_by.tag(keys);
         let (_, total) = super::store::fs_usage(dir);
         let disk = InvDisk {
             tag,
@@ -267,7 +264,7 @@ pub(crate) fn data_disk(
         log::warn!(target: "azlin::inventory", "{}: {name} reports no serial number, and init did not say yet which file system it holds; the disk is not used until then", dir.display());
         return None;
     };
-    let disk = block_disk(&name, told_by.tag(seed), DiskRole::Data, Some(dir));
+    let disk = block_disk(&name, told_by.tag(keys), DiskRole::Data, Some(dir));
     Some((disk, told_by))
 }
 
@@ -322,14 +319,14 @@ pub fn blank_disks() -> Vec<String> {
 
 /// What the node finds now, and the serials by tag. A disk that reports none has no line there.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
-    let seed = &node.cfg.seed;
+    let keys = &node.store_keys;
     let platform = super::platform::Platform::current();
     let process_mode = platform.is_process();
     let mut disks = Vec::new();
     let mut serials = BTreeMap::new();
     let mut data_devs: Vec<String> = Vec::new();
     for d in node.store.disks() {
-        let Some((disk, told_by)) = data_disk(seed, &d.dir, &d.label, process_mode) else {
+        let Some((disk, told_by)) = data_disk(keys, &d.dir, &d.label, process_mode) else {
             continue;
         };
         if let Some(s) = told_by.serial() {
@@ -344,7 +341,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
         // the disks init found blank (no file system, no partition table): new disks to format
         let blank = blank_disks();
         for name in &blank {
-            let (disk, told_by) = empty_disk(seed, name, DiskRole::Blank);
+            let (disk, told_by) = empty_disk(keys, name, DiskRole::Blank);
             if let Some(s) = told_by.serial() {
                 serials.insert(disk.tag.clone(), s.to_string());
             }
@@ -372,7 +369,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
                 } else {
                     DiskRole::Boot
                 };
-                let (disk, told_by) = empty_disk(seed, &name, role);
+                let (disk, told_by) = empty_disk(keys, &name, role);
                 if let Some(s) = told_by.serial() {
                     serials.insert(disk.tag.clone(), s.to_string());
                 }
@@ -480,13 +477,9 @@ fn row(node: &Node) -> Result<(InventoryRow, String), String> {
     same.reported_at = 0;
     let fingerprint = serde_json::to_string(&same).map_err(|e| e.to_string())?;
     Ok((
-        InventoryRow::sign(seed_of(node), &inv, sealed)?,
+        InventoryRow::sign(&node.store_keys, &inv, sealed)?,
         fingerprint,
     ))
-}
-
-fn seed_of(node: &Node) -> &azlin_proto::keys::Seed {
-    &node.cfg.seed
 }
 
 /// Writes the row; returns whether it went through.
