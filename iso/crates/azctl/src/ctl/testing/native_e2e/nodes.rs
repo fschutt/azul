@@ -207,7 +207,7 @@ impl Nodes {
 
     /// Takes one more server into the running cluster: it starts, its disks are tested, and the next map has it. The
     /// same map says how many pieces of a chunk one server may hold, as for a cluster that began with so many
-    /// servers. Returns its name; it does not serve yet.
+    /// servers. Returns its name; it does not serve yet, and its repair is paused from its start.
     ///
     /// # Errors
     /// It does not start, or the map is refused.
@@ -224,6 +224,7 @@ impl Nodes {
         let joins = Joins {
             in_the_map: Some(front.address()),
             rule: Some(shape.rule()),
+            repair_paused_for: Some(PAUSE),
         };
         let name = devsim::node_add_as(None, &joins).await?.name;
         self.view = DevView::load()?;
@@ -270,14 +271,27 @@ impl Nodes {
         Ok((status.ready, status.reason))
     }
 
-    /// How many pieces a node has rebuilt or brought to their homes since its last start.
+    /// Waits until a node says that it has rebuilt or brought home at least so many pieces since its last start; the
+    /// answer is how many. A pass of the repair writes the number at its end, which is later than the last piece.
     ///
     /// # Errors
-    /// It gave no answer, or has no map.
-    pub async fn repaired(&self, name: &str) -> Result<u64, String> {
-        let health = store_view::pg_health(self.node(name)?).await?;
-        let health = health.ok_or_else(|| format!("{name} repairs under no map"))?;
-        Ok(health.repaired)
+    /// It says less for [`STATUS_WITHIN`], or gave no answer.
+    pub async fn has_repaired(&self, name: &str, least: u64) -> Result<u64, String> {
+        let started = Instant::now();
+        loop {
+            let health = store_view::pg_health(self.node(name)?).await?;
+            let repaired = health.map(|health| health.repaired);
+            if let Some(repaired) = repaired.filter(|repaired| *repaired >= least) {
+                return Ok(repaired);
+            }
+            if started.elapsed() > STATUS_WITHIN {
+                return Err(format!(
+                    "{name} has to have repaired {least} pieces or more, and its status says {repaired:?} for {} s",
+                    STATUS_WITHIN.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// Deletes all pieces on one disk of a node that is down; the answer is how many files that were.
