@@ -65,7 +65,9 @@ impl Writes {
     pub const fn of(class: ObjectClass) -> Writes {
         match class {
             ObjectClass::Pack | ObjectClass::Drop => Writes::Files,
-            ObjectClass::Repository => Writes::Index,
+            // the records of a conversation go out of the metadata when they lie in a pack, so a full account may
+            // tidy up too. The room beyond its plan is small, whoever uses it
+            ObjectClass::Repository | ObjectClass::Records => Writes::Index,
         }
     }
 
@@ -154,8 +156,9 @@ impl Account {
         let plan = self.quota;
         match (writes, self.may(BucketOp::Write), self.frozen_at) {
             (Writes::Files, _, _) => Ok(Room::Plan { plan }),
-            (Writes::Index, Ok(()), _) => Ok(Room::PlanAndMore { plan }),
-            (Writes::Index, Err(_), Some(held)) => Ok(Room::HeldAndMore { held, plan }),
+            // it is not paid, or it has more than it pays for since its plan became smaller
+            (Writes::Index, _, Some(held)) => Ok(Room::HeldAndMore { held, plan }),
+            (Writes::Index, Ok(()), None) => Ok(Room::PlanAndMore { plan }),
             // what it held is not written down yet
             (Writes::Index, Err(why), None) => Err(why),
         }

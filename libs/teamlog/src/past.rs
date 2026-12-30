@@ -40,6 +40,7 @@ use crate::member_keys::MemberKeys;
 use crate::members::MemberState;
 use crate::ops::{GroupKind, Op};
 use crate::roles::Role;
+use crate::settle::settled_to;
 use crate::state::TeamState;
 use crate::waiting::Waiting;
 
@@ -667,6 +668,21 @@ impl TeamState {
 }
 
 impl TeamState {
+    /// Everybody who lost something after `place` and before `time`, oldest first.
+    ///
+    /// It counts the orders that waited too, whether an entry came after them or not. Example: entry 10 takes
+    /// Bob out from Friday on, and the newest entry is 40. Somebody asks on Saturday what was lost after 35.
+    /// Bob is in the answer, and he is in it as well on Monday, when the log has an entry 41.
+    ///
+    /// Implements planning/architecture.md section 5.6 (what a removal costs).
+    ///
+    /// Caller: `azlin_spaces::AccountView::taken_out_until` (SPACES-APPLY).
+    pub fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Vec<Loss> {
+        let settled = settled_to(self, time);
+        let after = settled.past.losses_after(place);
+        after.filter(|loss| loss.since < time).cloned().collect()
+    }
+
     /// Every place at which this member changed, oldest first, and what held from there on.
     ///
     /// Implements planning/architecture.md section 5.9.

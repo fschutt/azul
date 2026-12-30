@@ -90,7 +90,7 @@ fn crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-seams", "thiserror"]
+    let expected: BTreeSet<String> = ["azlin-regbase", "azlin-seams", "thiserror"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -190,6 +190,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "patch",
         "tighten",
         "effective",
+        "ends",
         "quorum",
         "link_policy",
     ]
@@ -443,9 +444,7 @@ fn every_cited_plan_section_exists_in_the_plan() {
             "the code does not cite section {expected}: {cited:?}"
         );
     }
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = plan_text();
     let headings: Vec<&str> = plan
         .lines()
         .filter(|l| l.starts_with('#'))

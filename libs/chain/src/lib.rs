@@ -18,6 +18,7 @@
 //! | heads exchanged between devices: [`compare_peer`], [`PeerVerdict`] | [`peers`] | 5.9 |
 //! | checkpoints: [`checkpoint_due`], [`Checkpoint`], [`verify_from_checkpoint`] | [`checkpoint`] | 5.9 |
 //! | what the metadata group signs: [`TeamHead`], [`SpaceHead`], [`SignedTime`], [`SignedEnds`] | [`signed`], [`heads`], [`signed_time`], [`ends`] | 5.9, 5.13, 2.4 |
+//! | signed by the group, and a moment ago: [`Proven`], [`Fresh`], [`GroupTime`] | [`fresh`], [`signed_time`] | 5.9 |
 //! | how far an author had read: [`Position`], [`Home`] | [`position`] | 5.9 |
 //! | a device's re-anchoring after an announced restore: [`reanchor`], [`RestoreTrust`] | [`restore`] | 2.17, 5.13, 12 E4 |
 //! | what is left of a device's own state after several restores: [`Restores`] | [`restores`] | 2.17, 5.13, 6.10 V3 |
@@ -62,6 +63,7 @@
 pub mod checkpoint;
 pub mod ends;
 pub mod entry;
+pub mod fresh;
 pub mod heads;
 pub mod link;
 pub mod peers;
@@ -85,7 +87,8 @@ pub use ends::{LogRecordEnd, SignedEnds, LOG_ENDS_MOST};
 pub use entry::{
     require_signed, Alarm, ChainEntry, ChainId, ChainKind, Head, HeadVerifier, SignedHead,
 };
-pub use heads::{HeadAge, LastEntry, SpaceHead, SpaceLog, TeamHead, HEAD_AGE_MOST};
+pub use fresh::{Fresh, NotFresh, Proven, HEAD_AGE_MOST};
+pub use heads::{LastEntry, SpaceHead, SpaceLog, TeamHead};
 pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, RefusalClass, Tip};
 pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
@@ -102,8 +105,8 @@ pub use signed::{
     TEAM_HEAD_V1, TIME_V1,
 };
 pub use signed_time::{
-    NoTime, SignedTime, TimeAnswer, TimeQuestion, TimeQuestions, TimeRefusal, TIME_PATH_MOST,
-    TIME_QUESTIONS_MOST,
+    GroupTime, NoTime, SignedTime, TimeAnswer, TimeQuestion, TimeQuestions, TimeRefusal,
+    TIME_PATH_MOST, TIME_QUESTIONS_MOST,
 };
 
 #[cfg(test)]

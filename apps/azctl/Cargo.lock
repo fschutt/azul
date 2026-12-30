@@ -789,6 +789,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -894,6 +895,18 @@ dependencies = [
  "azlin-regbase",
  "azlin-seams",
  "base64 0.22.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-entitle"
+version = "0.1.0"
+dependencies = [
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
 ]
 
@@ -1351,9 +1364,11 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay-methods",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-tax",
  "base64 0.22.1",
  "blake3",

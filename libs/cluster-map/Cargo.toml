@@ -21,6 +21,8 @@ default = []
 fixtures = []
 
 [dependencies]
+# The databases of an operator, as the signed list of their addresses names them (`endpoints`).
+azlin-contract = { path = "../contract" }
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
