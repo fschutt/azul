@@ -206,10 +206,12 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         return None;
     }
     // A device that may connect for a room's chat (`chat_link`). If it calls, it says hello on its connection (`on_hello`).
-    if s.chat_known.contains_key(node_id) {
+    let for_a_chat = s.chat_known.contains_key(node_id);
+    if for_a_chat && !s.direct.in_call {
         return None;
     }
-    // Someone calling, perhaps: a caller once it says hello.
+    // Someone calling, perhaps: a caller once it says hello. In a call, perhaps also a newcomer whose connection was faster than the word
+    // about them (`on_expect`), and they can be somebody of the room, too.
     s.direct.knocks.push(Knock {
         handle,
         id: node_id.to_string(),
@@ -217,7 +219,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         joins_as: None,
     });
     // Or a member of the room on the screen that this side has not heard of yet: the chat asks the service who it is.
-    if s.chat_link.is_some() && !accepts_peers(s) {
+    if for_a_chat || (s.chat_link.is_some() && !accepts_peers(s)) {
         return None;
     }
     Some(false)
@@ -419,7 +421,7 @@ pub(crate) fn on_not_understood(s: &mut MeetState, handle: u64) -> bool {
     }
     let in_call = s.direct.in_call;
     on_disconnected(s, handle);
-    s.chat_pending.retain(|(h, _)| *h != handle);
+    chat_link::on_disconnected(s, handle);
     disconnect(s, handle);
     if inside {
         forget_peer(s, handle);
@@ -451,8 +453,7 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
             .unwrap_or_default(),
     };
     // It is a call and no chat of a room.
-    s.chat_conns.retain(|c| c.handle != handle);
-    s.chat_pending.retain(|(h, _)| *h != handle);
+    chat_link::on_disconnected(s, handle);
     // Their address is the one they say when it leads to them. Else it is their id: the connection proved that one.
     let who = s.endpoint.as_ref().and_then(|endpoint| {
         let known = Reachable::in_address(endpoint, &id)?;
@@ -546,6 +547,8 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
 }
 
 /// The person on connection `handle` wants `peer` in the call too. Whom the dialog has to ask about now; `None` for nobody new.
+        // It is a call and no chat of a room.
+        chat_link::on_disconnected(s, knock.handle);
 fn bring(s: &mut MeetState, handle: u64, peer: &RosterPeer, way: Way) -> Option<Reachable> {
     if !s.direct.in_call {
         return None;

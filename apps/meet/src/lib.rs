@@ -2323,6 +2323,8 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
         IrohEventKind::PeerConnected => peer_connected(s, event.peer, event.text.as_str().to_string()),
         IrohEventKind::PeerDisconnected => {
             if chat_link::on_disconnected(s, event.peer) {
+                // (perhaps it was waiting for a hello, too)
+                s.direct.knocks.retain(|k| k.handle != event.peer);
                 return false;
             }
             s.pending.retain(|p| p.handle != event.peer);
