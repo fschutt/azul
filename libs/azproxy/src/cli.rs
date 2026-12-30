@@ -47,8 +47,8 @@ use crate::{
 #[cfg(feature = "install")]
 use crate::serverlist::{About, CaughtUp, Hears, Leavers, Renewed, Saved};
 
-#[cfg(feature = "install")]
 mod account;
+#[cfg(feature = "install")]
 mod network;
 mod uploads;
 
@@ -1714,11 +1714,7 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
 fn cert_acme_remote(env: &Env, home: &Home, scope: acme_owner::Scope<'_>, ask: &acme_owner::Ask<'_>, connect: acme_owner::Connect<'_>, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let ssh = CliSsh::of(env);
     if ask.new_account {
-        let (holder, servers) = match scope {
-            acme_owner::Scope::Network(network) => (network_holder(home, network)?, networks::all_servers(home, network)?),
-            acme_owner::Scope::Proxy(name) => (acme::Holder::proxy(name), vec![name.to_string()]),
-        };
-        account::renew(env, &ssh, home, &holder, &servers, out, err)?;
+        account::renew(env, &ssh, home, &scope, out, err)?;
     }
     // The account is new already, and the servers have it.
     let done = acme_owner::run_remote(&ssh, home, scope, &acme_owner::Ask { new_account: false, ..ask.clone() }, connect, &mut azul_crypto::rng::OsRng, sleep, out, err);
@@ -2020,6 +2016,19 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
 
 #[cfg(feature = "install")]
 fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let done = remove_steps(ssh, parsed, env, ask, out, err);
+    if let (Err(_), Ok(home)) = (&done, home_of(env)) {
+        // A removal that stopped half way took the server out of some networks already, and it knows their ACME accounts.
+        if crate::acme_change::leaving(&home).is_ok_and(|notes| !notes.is_empty()) {
+            // drop: what is open was said, and `azproxy status` names it
+            let _ = account::go_on(env, ssh, &home, &mut Vec::new(), err);
+        }
+    }
+    done
+}
+
+#[cfg(feature = "install")]
+fn remove_steps(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     use crate::farewell::{self, How};
     let [name] = parsed.positionals.as_slice() else {
         return Err(Failure::usage("remove: say which proxy: azproxy remove NAME (azproxy list shows them). Try: azproxy help remove"));
@@ -2035,9 +2044,6 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         How::TakeAway => farewell::find(&home, name)?,
     };
     let networks = still_in(&home, name)?;
-    // Read now: the lists of the networks are signed anew below.
-    let mut knew = vec![(acme::Holder::proxy(name), None)];
-    knew.extend(account::of_networks(&home, &networks, err));
     let json = parsed.has("json");
     let found = match how {
         How::Forget => None,
@@ -2074,6 +2080,8 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
     // Every network is left before anything happens to the server, and one that does not work does not keep it in the others.
     let mut not_told: Vec<(&str, Failure)> = Vec::new();
     let mut no_dns: Vec<(&str, Failure)> = Vec::new();
+    crate::acme_change::will_leave(&home, &acme::Holder::proxy(name).scope, None, name)?;
+    account::before_removal(&home, name, &networks, err)?;
     note_leaving(&home, name, &networks)?;
     let one = [name.as_str()];
     let about = match how {
@@ -2145,14 +2153,14 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         say(out, &removed.to_text())?;
     }
     let mut text = Vec::new();
-    let after = account::after_removal(env, ssh, &home, &knew, &mut text, err);
+    let after = account::after_removal(env, ssh, &home, &mut text, err);
     let text = String::from_utf8_lossy(&text).into_owned();
     if json {
         err.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))?;
     } else {
         say(out, &text)?;
         if how == How::Forget && after.had_account {
-            say(out, &zone_token_left(name))?;
+            say(out, &left_with_the_account(name))?;
         }
     }
     Ok(match after.left {
@@ -2214,11 +2222,11 @@ fn note_leaving(home: &Home, name: &str, networks: &[String]) -> Result<(), Fail
     azdrive_cli::tools::perm::write_file(&file, format!("{}\n", networks.join("\n")).as_bytes(), 0o600, true)
 }
 
-/// The line for a server that left a network, or was taken out of the list with `--forget`: a token of a DNS zone that was given to it cannot be taken back
-/// from here.
+/// The lines for a server that knew an ACME account, and left its network or was taken out of the list with `--forget`: what it shows still ends with its
+/// certificates, and a token of a DNS zone that was given to it cannot be taken back from here.
 #[cfg(feature = "install")]
-pub(crate) fn zone_token_left(name: &str) -> String {
-    format!("If a certificate was ordered with --dns-01, the token of that DNS zone is still on {name}: delete it at the DNS host, and give the others a new one: azproxy cert HOST --acme --dns-01 cloudflare --token -\n")
+fn left_with_the_account(name: &str) -> String {
+    format!("What {name} still shows of the websites from before gets no new certificate there: the page ends with the certificate that it has.\nIf a certificate was ordered with --dns-01, the token of that DNS zone is still on {name}: delete it at the DNS host, and give the others a new one: azproxy cert HOST --acme --dns-01 cloudflare --token -\n")
 }
 
 #[cfg(not(feature = "install"))]
@@ -2494,6 +2502,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         }
         return Ok(status);
     };
+    crate::acme_change::stays(&home, &installed.name)?;
     // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
     let changed = network_changed(&home, &ssh, env, network, caught, Leavers::NOBODY, &mesh_request.dns, token.as_ref(), out, err)?;
     if crate::serverlist::undelivered(&home, network).contains(&installed.name) {
@@ -2501,6 +2510,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         return Ok(if changed == exit::OK { exit::TRY_LATER } else { changed });
     }
     let brought = bring_sites(&home, &ssh, env, network, &installed.name, out, err)?;
+    accounts_go_on(env, &home, out, err);
     Ok(if brought == exit::OK { changed } else { brought })
 }
 

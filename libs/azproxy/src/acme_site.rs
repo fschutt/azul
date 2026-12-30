@@ -684,35 +684,47 @@ pub fn keep_account(proxy: &Store, account: &AccountName, key_pem: &str, thumbpr
 }
 
 /// Puts another key in the place of the one of `account`, for every site that is kept with it, and says which one was there. A server that has no such account
-/// gets no key.
+/// gets no key. The copies of a network from before order certificates with the key in their own folder, so each folder that has the account gets the new one.
+/// Example: a server was in `main`, then in `shop`, and is in `main` again.
 ///
 /// # Errors
 ///
-/// A failure (65) for text that is no key, and an IO failure (74).
+/// A failure (65) for text that is no key, an IO failure (74), and the failures of [`Served::look`].
 pub fn change_account(proxy: &Store, account: &AccountName, key_pem: &str) -> Result<Had, Failure> {
-    let key = acme::key_from_pem(key_pem, "the new key")?;
-    let file = proxy.acme_account_file(account);
-    if !file.exists() {
-        return Ok(Had::None);
+    let thumbprint = acme::thumbprint(&acme::key_from_pem(key_pem, "the new key")?);
+    let mut had = Had::None;
+    for (_, folder) in Served::look(proxy)?.folders() {
+        let file = folder.acme_account_file(account);
+        if !file.exists() {
+            continue;
+        }
+        let here = acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old)));
+        keep_account(&folder, account, key_pem, &thumbprint)?;
+        // The owner hears of the first key that is not the new one already.
+        if matches!(&had, Had::None) || had == Had::Key(thumbprint.clone()) {
+            had = here;
+        }
     }
-    let had = acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old)));
-    keep_account(proxy, account, key_pem, &acme::thumbprint(&key))?;
     Ok(had)
 }
 
-/// The accounts that this server has a key of, in the network that it is in now.
+/// The accounts that this server has a key of, in the network that it is in now and in the ones before.
 ///
 /// # Errors
 ///
-/// An IO failure (74) for a folder that cannot be read.
+/// An IO failure (74) for a folder that cannot be read, and the failures of [`Served::look`].
 pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
-    let folder = proxy.acme_dir();
-    let read = match std::fs::read_dir(&folder) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
-    };
-    let mut found: Vec<AccountName> = read.iter().filter_map(|entry| AccountName::parse(entry.file_name().to_str()?.strip_suffix(".key")?).ok()).collect();
+    let mut found: Vec<AccountName> = Vec::new();
+    for (_, store) in Served::look(proxy)?.folders() {
+        let folder = store.acme_dir();
+        let read = match std::fs::read_dir(&folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
+        };
+        found.extend(read.iter().filter_map(|entry| AccountName::parse(entry.file_name().to_str()?.strip_suffix(".key")?).ok()));
+    }
     found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+    found.dedup();
     Ok(found)
 }
 

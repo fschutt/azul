@@ -208,7 +208,7 @@ fn a_server_that_came_later_keeps_no_site_that_is_gone_from_the_network() {
         let _in = crate::serverlist::accept(&bed.now(), &crate::fixtures::signed_list(&list, &bed.owner)).unwrap();
         let on = NetworkSite { network: "main".to_string(), origin: B, list: 3, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone: false, issued: NOW };
         let gone = NetworkSite { list: 4, gone: true, issued: NOW + 1, ..on.clone() };
-        let mut say = |site: &NetworkSite| {
+        let say = |site: &NetworkSite| {
             // drop: the earlier text is refused after the later one
             let _ = netsite::apply(&bed.now(), &netsite::sign(site, &bed.owner, NOW, &mut OsRng).unwrap(), NOW);
         };

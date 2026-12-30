@@ -625,7 +625,7 @@ pub enum Ended {
     Now,
     /// It was ended before.
     Before,
-    /// The authority never had an account for this key.
+    /// The authority has no account with this key. It never had one, or somebody gave the account another key (RFC 8555, section 7.3.5).
     NeverThere,
 }
 

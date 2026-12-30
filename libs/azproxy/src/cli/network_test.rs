@@ -3,6 +3,8 @@
 
 use std::{cell::RefCell, net::IpAddr};
 
+use azul_crypto::rng::OsRng;
+
 use super::*;
 use crate::{
     args,
@@ -837,6 +839,40 @@ fn a_removal_holds_when_the_authority_is_away_and_the_old_account_is_named_until
     assert_eq!(there.trim(), acme::thumbprint(&new));
     let rests = acme_change::open(&home).unwrap();
     assert!(matches!(rests.as_slice(), [rest] if rest.waits.is_empty() && rest.line("the network main").contains("the old account is not ended")));
+}
+
+/// `three` was moved to `blog` and still shows sites of `main`. RED when a removal from `main` ends the account that it renews their certificates with, or when a
+/// server that is taken out of `blog` keeps the good account of `main`, where it was before.
+#[test]
+fn a_server_that_was_moved_keeps_up_with_the_account_until_it_is_taken_out_itself() {
+    use crate::{acme, acme_change};
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    let scope = azlin_sdt::text::hex(&serverlist::origin_of(&home, "main").unwrap());
+    let directory = "https://127.0.0.1:1/dir";
+    let (old, _) = acme::account_key(&home, &scope, directory, &mut OsRng, false).unwrap();
+    let account = acme::AccountName::of(&scope, directory).unwrap();
+    for server in ["one", "three"] {
+        crate::acme_site::keep_account(&servers.store(server), &account, &acme::key_pem(&old), &acme::thumbprint(&old)).unwrap();
+    }
+    let here = || acme::thumbprint(&acme::read_key(&acme::account_file(&home, &scope, directory).unwrap(), "the key").unwrap());
+    let there = |server: &str| std::fs::read_to_string(servers.store(server).acme_thumbprint_file(&account)).unwrap().trim().to_string();
+    done(&servers, &home, "create blog");
+    done(&servers, &home, "move three blog");
+    assert_eq!(here(), acme::thumbprint(&old), "it is a server of the owner still");
+    // The removal was typed and cut off before its first step.
+    acme_change::will_leave(&home, &scope, Some("main"), "two").unwrap();
+    let lines = account::open_lines(&home);
+    assert!(matches!(lines.as_slice(), [line] if line.contains("network main") && line.contains("changed when two is out")), "{lines:?}");
+    let (_, out, err) = typed(&servers, &home, "remove two");
+    let second = here();
+    assert!(second != acme::thumbprint(&old) && out.contains("is on one, three\n"), "{out}{err}");
+    assert!(out.contains("What two still shows of the websites from before gets no new certificate there"), "{out}");
+    assert_eq!((there("one"), there("three")), (second.clone(), second.clone()));
+    let (_, out, err) = typed(&servers, &home, "remove three");
+    assert!(here() != second && out.contains("is on one\n"), "{out}{err}");
+    assert_eq!((there("one"), there("three")), (here(), second));
+    assert!(acme_change::leaving(&home).unwrap().is_empty());
 }
 
 /// RED when a network goes while a server of it, or one that was taken out and has not heard of it, still goes by its list.

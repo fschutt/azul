@@ -25,7 +25,7 @@ use crate::{
     clock::Clock,
     commands,
     config::Config,
-    control::{proxy_fingerprint, trust},
+    control::trust,
     fixtures::{authored, container_with, in_network, keyset, Keyset, HOST, SITE},
     limits::Limits,
     peers::takes::{

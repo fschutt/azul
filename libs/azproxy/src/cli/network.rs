@@ -302,6 +302,7 @@ impl Servers<'_> {
         if !stays {
             self.agree(server, network, ask, out)?;
         }
+        crate::acme_change::stays(self.home, server)?;
         let left = self.leave(server, &olds, &place.says, &again, out, err)?;
         let joined = self.change(&Step { network, server, way: Way::In, again: &again, says: &place.says }, out, err)?;
         // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
@@ -370,13 +371,14 @@ impl Servers<'_> {
             // One that does not answer may be in a network that another computer put it in.
             return Err(place.silent.unwrap_or_else(|| Failure::new(exit::REFUSED, "not-a-member", format!("{server} is in no network"))));
         }
-        // Read now: with its last server a network may go.
-        let knew = account::of_networks(self.home, &networks, err);
-        let status = self.leave(server, &networks, &place.says, &format!("azproxy network remove {server}"), out, err)?;
+        account::before_removal(self.home, server, &networks, err)?;
+        let left = self.leave(server, &networks, &place.says, &format!("azproxy network remove {server}"), out, err);
+        // Also when not everybody could be told: it is out here, and it knows the accounts.
+        let after = account::after_removal(self.env, self.ssh, self.home, out, err);
+        let status = left?;
         self.say_what_stays(server, None, out, err)?;
-        let after = account::after_removal(self.env, self.ssh, self.home, &knew, out, err);
         if after.had_account {
-            say(out, &super::zone_token_left(server))?;
+            say(out, &super::left_with_the_account(server))?;
         }
         Ok(match after.left {
             Left::Something if status == exit::OK => exit::TRY_LATER,

@@ -23,6 +23,8 @@ struct Bed {
     off: RefCell<Vec<String>>,
     /// The thumbprint of the key of each server.
     keys: RefCell<Vec<(String, String)>>,
+    /// The servers of the network.
+    members: RefCell<Vec<String>>,
     rng: RefCell<SeqRng>,
 }
 
@@ -33,8 +35,9 @@ fn bed() -> Bed {
     let (key, _) = acme::account_key(&home, SCOPE, DIRECTORY, &mut rng, false).unwrap();
     let authority = Arc::new(ca(&Arc::new(Mutex::new(Vec::new()))));
     authority.with(|state| state.account_public = Some(key.public_sec1().to_vec()));
-    let keys = ["web1", "web2", "web3"].iter().map(|name| ((*name).to_string(), acme::thumbprint(&key))).collect();
-    Bed { _dir: dir, home, ca: authority, is_away: RefCell::new(false), off: RefCell::default(), keys: RefCell::new(keys), rng: RefCell::new(rng) }
+    let members: Vec<String> = ["web1", "web2", "web3"].iter().map(ToString::to_string).collect();
+    let keys = members.iter().map(|name| (name.clone(), acme::thumbprint(&key))).collect();
+    Bed { _dir: dir, home, ca: authority, is_away: RefCell::new(false), off: RefCell::default(), keys: RefCell::new(keys), members: RefCell::new(members), rng: RefCell::new(rng) }
 }
 
 impl Bed {
@@ -44,8 +47,13 @@ impl Bed {
     }
 
     fn begin(&self, staying: &[&str]) -> usize {
+        self.changed(staying).len()
+    }
+
+    fn changed(&self, staying: &[&str]) -> Vec<Changed> {
         let staying: Vec<String> = staying.iter().map(ToString::to_string).collect();
-        begin(&self.home, SCOPE, &staying, &mut *self.rng.borrow_mut()).unwrap().len()
+        self.members.borrow_mut().clone_from(&staying);
+        begin(&self.home, SCOPE, &staying, &mut *self.rng.borrow_mut()).unwrap()
     }
 
     /// One try, with what it said and what it warned of.
@@ -59,7 +67,7 @@ impl Bed {
             let Some((_, key)) = keys.iter_mut().find(|(name, _)| name == server) else { return Ok(Had::None) };
             Ok(Had::Key(std::mem::replace(key, acme::thumbprint(&acme::key_from_pem(pem, "the key").unwrap()))))
         };
-        let whose = |_: &AccountName| Whose { name: "the network main".to_string(), servers: self.keys.borrow().iter().map(|(name, _)| name.clone()).collect() };
+        let whose = |_: &AccountName| Whose { name: "the network main".to_string(), servers: Ok(self.members.borrow().clone()) };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let left = finish(&self.home, &Ways { connect: &connect, sleep: &|_| {}, give: &give, whose: &whose }, &mut *self.rng.borrow_mut(), &mut out, &mut err).unwrap();
         (left, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
@@ -138,7 +146,8 @@ fn without_a_server_that_stays_the_key_goes_and_a_second_removal_ends_the_second
     let rests = open(&bed.home).unwrap();
     assert!(matches!(rests.as_slice(), [rest] if rest.old.len() == 2 && rest.old.iter().any(|old| old.thumbprint == second) && rest.waits.is_empty()));
     let (left, out, err) = bed.finish();
-    assert_eq!((left, err.as_str(), out.lines().count()), (Left::Nothing, "", 2), "the authority never had an account for the second one: {out}");
+    assert_eq!((left, out.lines().count(), err.lines().count()), (Left::Nothing, 1, 1), "{out}{err}");
+    assert!(err.contains(&format!("no account with the old key of the network main ({second})")), "nobody ordered with it: {err}");
     assert_eq!(bed.begin(&["web1"]), 0, "there is no account that could be changed");
 }
 
@@ -182,4 +191,67 @@ fn each_word_about_the_key_of_before_is_read_as_it_was_written() {
     for bad in ["", "yes", &"a".repeat(42), &"/".repeat(43)] {
         assert_eq!(Had::of_word(bad), None, "{bad}");
     }
+}
+
+/// Whoever has the key of an account can give the account another one (RFC 8555, section 7.3.5). RED when the person reads "ended" about an account that goes on.
+#[test]
+fn an_account_whose_key_was_changed_by_somebody_else_is_not_said_to_be_ended() {
+    let bed = bed();
+    let old = bed.key().unwrap();
+    bed.ca.with(|state| state.account_public = Some(acme::new_key(&mut *bed.rng.borrow_mut()).unwrap().public_sec1().to_vec()));
+    bed.begin(&["web1"]);
+    let (left, out, err) = bed.finish();
+    assert_eq!((left, bed.ended()), (Left::Nothing, 0));
+    assert!(!out.contains("is ended") && err.contains(&old) && err.contains("gave the account another key") && err.contains("only the authority can end the account"), "{out}{err}");
+}
+
+/// `web4` came into the network while `web2` was off, and got the certificate with the old key from it. RED when `web4` keeps a key that is good for nothing.
+#[test]
+fn a_server_that_came_in_while_a_change_was_open_gets_the_new_key() {
+    let bed = bed();
+    let old = bed.key().unwrap();
+    bed.begin(&["web1", "web2"]);
+    bed.off.borrow_mut().push("web2".to_string());
+    let (left, ..) = bed.finish();
+    assert_eq!(left, Left::Something);
+    bed.members.borrow_mut().push("web4".to_string());
+    bed.keys.borrow_mut().push(("web4".to_string(), old));
+    bed.off.borrow_mut().clear();
+    let (left, out, err) = bed.finish();
+    assert_eq!((left, err.as_str(), bed.has("web2"), bed.has("web4")), (Left::Nothing, "", bed.key().unwrap(), bed.key().unwrap()));
+    assert!(out.contains("is on web2, web4\n"), "web1 has it already: {out}");
+}
+
+/// RED when `cert --new-account` stops at the very file that it is typed for.
+#[test]
+fn a_damaged_key_is_replaced_and_its_account_is_said_to_be_lost() {
+    let bed = bed();
+    let account = AccountName::of(SCOPE, DIRECTORY).unwrap();
+    std::fs::write(key_file(&bed.home, &account), "torn").unwrap();
+    let changed = bed.changed(&["web1"]);
+    assert!(matches!(changed.as_slice(), [Changed { old: OldAccount::Lost(_), .. }]), "{changed:?}");
+    let (left, _, err) = bed.finish();
+    assert_eq!((left, bed.ended(), bed.has("web1")), (Left::Nothing, 0, bed.key().unwrap()));
+    assert!(err.contains("web1 had an ACME account"), "nobody can tell any more that it is the lost one: {err}");
+    // The power went after the note of who waits: the damaged file is there still.
+    std::fs::write(key_file(&bed.home, &account), "torn").unwrap();
+    write_waits(&bed.home, &account, &["web1".to_string()]).unwrap();
+    assert_eq!(bed.finish().0, Left::Nothing);
+    assert_eq!(bed.has("web1"), bed.key().unwrap());
+}
+
+/// RED when nobody knows after a power cut that a server which was taken out has the key.
+#[test]
+fn a_removal_is_noted_until_the_accounts_are_changed_or_the_server_stays() {
+    let bed = bed();
+    will_leave(&bed.home, SCOPE, Some("main"), "web2").unwrap();
+    will_leave(&bed.home, SCOPE, Some("main"), "web3").unwrap();
+    will_leave(&bed.home, SCOPE, Some("main"), "web3").unwrap();
+    will_leave(&bed.home, "web3", None, "web3").unwrap();
+    let note = |scope: &str, network: Option<&str>, servers: &[&str]| Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: servers.iter().map(ToString::to_string).collect() };
+    assert_eq!(leaving(&bed.home).unwrap(), [note(SCOPE, Some("main"), &["web2", "web3"]), note("web3", None, &["web3"])]);
+    stays(&bed.home, "web3").unwrap();
+    assert_eq!(leaving(&bed.home).unwrap(), [note(SCOPE, Some("main"), &["web2"])]);
+    bed.begin(&["web1", "web3"]);
+    assert_eq!(leaving(&bed.home).unwrap(), []);
 }
