@@ -259,7 +259,7 @@ fn files_of(index: &dyn NameIndex) -> Vec<(String, IndexEntry)> {
     let mut request = ListRequest::recursive("");
     loop {
         let page = index.list(&request).unwrap();
-        found.extend(page.entries.into_iter().filter(|(_, e)| e.object.is_some()));
+        found.extend(page.entries.into_iter().filter(|(_, e)| e.is_file()));
         match page.next {
             Some(token) => request = request.with_continuation(token),
             None => return found,

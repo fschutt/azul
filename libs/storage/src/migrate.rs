@@ -321,10 +321,7 @@ fn move_one<D: Drive>(
         // encrypted since: the bytes decide.
         Ok(entry) => {
             let hash = hash_of(bucket, object)?;
-            let same = entry
-                .object
-                .as_ref()
-                .is_some_and(|stored| ct_eq(&hash, &stored.blake3));
+            let same = entry.blake3().is_some_and(|stored| ct_eq(&hash, &stored));
             if !same {
                 return Ok(Outcome::Skipped(String::from(
                     "the encrypted drive has other contents under this name: both are kept",
@@ -354,8 +351,8 @@ fn move_one<D: Drive>(
                 Err(e) => return Err(e),
             };
             let read = reader.hasher.snapshot();
-            let stored = encrypted.entry(key)?.object;
-            let checked = stored.as_ref().is_some_and(|stored| ct_eq(&read, &stored.blake3));
+            let stored = encrypted.entry(key)?;
+            let checked = stored.blake3().is_some_and(|stored| ct_eq(&read, &stored));
             // The delete names the version the listing showed (and has the window the doc of
             // `delete_unchanged` names).
             if !checked || !unchanged(bucket, object)? || !delete_unchanged(bucket, object)? {

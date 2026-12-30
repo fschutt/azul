@@ -4,7 +4,7 @@
 //! azlin://203.0.113.7:12611/<key of the server>?map=<name of the root key>    a storage: an address with a port
 //! azlin://203.0.113.7:12611/<key>?map=<root key>&account=<number>             the same, and an account there
 //! azlin://203.0.113.7:12611/<key>?map=<root key>&account=<number>&person=<invitation>   an account that is there, for a new person in it
-//! azlin://203.0.113.7:12611/<key>?map=<root key>&invite=<secret>              the same, and a secret that opens an account there
+//! azlin://203.0.113.7:12611/<key>?map=<root key>&invite=<secret>&kind=team    the same, and a secret that opens an account there, for a team
 //! azlin://meet/...   azlin://chat/...   azlin://drive/...                     one of our apps: a word
 //! azlin://join/...   azlin://tasks/...  azlin://voucher/...
 //! ```
@@ -20,6 +20,8 @@
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+
+use azlin_seams::AccountKind;
 
 use crate::names::{LinkId, RootId};
 
@@ -296,14 +298,19 @@ fn digits(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// An invitation to open an account in a storage: `azlin://203.0.113.7:12611/<key>?map=<root>&invite=<secret>`.
+/// An invitation to open an account in a storage: `azlin://203.0.113.7:12611/<key>?map=<root>&invite=<secret>&kind=<kind>`.
 ///
 /// The operator has signed a plan for whoever shows this secret first, and `azctl account invite` shows the text. Whoever else gets to see
 /// it can take the plan away from the one it is for, so a log never has it.
+///
+/// The app writes the first rules of the account before a server says anything about the plan, so the text says what the plan is for. Example:
+/// the operator invites a company. Its account begins with the rules of a company: two admins for the large steps, and no files leave it. A
+/// wrong word here gives nobody softer rules, because the servers compare the rules with the signed plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvitedAddress {
     pub storage: StorageAddress,
     pub secret: InvitationSecret,
+    pub kind: AccountKind,
 }
 
 impl fmt::Display for InvitedAddress {
@@ -312,7 +319,8 @@ impl fmt::Display for InvitedAddress {
         self.secret
             .bytes()
             .iter()
-            .try_for_each(|byte| write!(out, "{byte:02x}"))
+            .try_for_each(|byte| write!(out, "{byte:02x}"))?;
+        write!(out, "&kind={}", self.kind)
     }
 }
 
@@ -381,7 +389,8 @@ pub enum NotRead {
     #[error("the root key of the storage is not whole")]
     NoRoot,
     /// Behind the root key stands something else than one whole number of an account, with or without an invitation of a person behind it, or
-    /// one whole secret of an invitation. Example: `&account=12`, `&new=1`, `&person=<invitation>` without an account before it.
+    /// one whole secret of an invitation with the kind of the account behind it. Example: `&account=12`, `&new=1`, `&person=<invitation>` without
+    /// an account before it, `&invite=<secret>` without `&kind=`.
     #[error("the text says something that this program does not know, or the number of the account or the invitation is not whole")]
     OddField,
 }
@@ -425,8 +434,8 @@ fn after_scheme(text: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case(SCHEME).then_some(rest)
 }
 
-/// `<key>?map=<root>`, and behind it nothing, `&account=<number>`, `&account=<number>&person=<invitation>`, or `&invite=<secret>`. Each field stands there
-/// once and in this order, so a text has one spelling. A field that this program does not know can be one that has to be kept to, so it does not go on
+/// `<key>?map=<root>`, and behind it nothing, `&account=<number>`, `&account=<number>&person=<invitation>`, or `&invite=<secret>&kind=<kind>`. Each field
+/// stands there once and in this order, so a text has one spelling. A field that this program does not know can be one that has to be kept to, so it does not go on
 /// without it.
 fn storage(server: SocketAddr, rest: &str) -> Result<AzlinText, NotRead> {
     let (key, fields) = rest.split_once('?').unwrap_or((rest, ""));
@@ -461,8 +470,18 @@ fn storage(server: SocketAddr, rest: &str) -> Result<AzlinText, NotRead> {
                 invitation,
             }))
         }
-        (None, Some(secret), None) => Ok(AzlinText::Invited(InvitedAddress { storage, secret })),
-        (None, Some(_), Some(_)) | (None, None, _) => Err(NotRead::OddField),
+        (None, Some(secret), Some(kind)) => {
+            let kind = kind
+                .strip_prefix("kind=")
+                .and_then(|kind| kind.parse().ok())
+                .ok_or(NotRead::OddField)?;
+            Ok(AzlinText::Invited(InvitedAddress {
+                storage,
+                secret,
+                kind,
+            }))
+        }
+        (None, Some(_), None) | (None, None, _) => Err(NotRead::OddField),
     }
 }
 

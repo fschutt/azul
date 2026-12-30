@@ -136,7 +136,7 @@ fn x_ar5a_21_an_index_that_keeps_history_releases_only_what_its_history_still_na
     let index: Arc<dyn NameIndex> = Arc::new(Index::new(repo).with_poll_every(0));
     let drive = EncryptedDrive::new(meta.clone(), key, Arc::clone(&index));
     drive.put("a.txt", b"version one").unwrap();
-    let first = drive.entry("a.txt").unwrap().object.unwrap().id;
+    let first = drive.entry("a.txt").unwrap().object().cloned().unwrap().id;
     drive.put("a.txt", b"version two").unwrap();
     let second = drive.entry("a.txt").unwrap();
     let data = |bucket: &MemoryBucket| -> Vec<String> {

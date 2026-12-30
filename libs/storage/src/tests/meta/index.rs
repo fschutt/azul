@@ -6,7 +6,7 @@ use super::{TempDir, Unplugged};
 use crate::{
     crypto::DriveKey,
     encrypted::{
-        EncryptedDrive, Expect, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex,
+        Content, EncryptedDrive, Expect, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex,
     },
     meta::{
         keys, merge::keep_both, open_encrypted_drive, pointer, Bucket, IndexProfile, Maintenance,
@@ -58,7 +58,7 @@ fn a_pointer_reads_back_as_the_entry_it_was_written_from() {
     let marker = IndexEntry {
         size: 0,
         modified: None,
-        object: None,
+        content: Content::Folder,
     };
     assert_eq!(pointer::decode(&pointer::encode(&marker)).unwrap(), marker);
     assert!(pointer::decode(b"something else\nsize 1\n").is_err());
@@ -557,7 +557,7 @@ fn a_refreshed_listing_asks_the_bucket_again_before_its_poll_time() {
             entry: IndexEntry {
                 size: 3,
                 modified: Some(1_760_000_000),
-                object: None,
+                content: Content::Folder,
             },
             expect: Expect::Absent,
         }])
@@ -602,7 +602,7 @@ fn an_index_whose_bucket_cannot_be_reached_still_answers_reads_from_the_copy() {
     let entry = IndexEntry {
         size: 1,
         modified: Some(1_760_000_000),
-        object: None,
+        content: Content::Folder,
     };
     index
         .apply(vec![IndexChange::Put {

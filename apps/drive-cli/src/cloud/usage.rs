@@ -18,11 +18,12 @@ commands:
                                  operator O (dev servers: POST /v1/drives),
                                  encrypted as it is made: its RECOVERY CODE shows once (or goes
                                  into F, readable by you only)
-  signup --storage L --recovery-out F
-                                 the same on storage servers: L is their azlin:// line
+  signup --storage L --name N --recovery-out F
+                                 the same on storage servers: L is their azlin:// line, N is what
+                                 the people whom you let in read (--device-name: this computer)
   invite [--member M] [--out F]  a join code for another device (a member token family of its own;
                                  it holds a secret: --out writes it to a file only you can read)
-  invite --code-file F --words W [--out F]
+  invite --code-file F --words W [--new-device-name N] [--out F]
                                  an account on storage servers: lets in the computer whose code is in
                                  the first F when W are its six words, and gives the line for it
   join [--out F]                 this computer shows its code and six words for `invite`, and waits

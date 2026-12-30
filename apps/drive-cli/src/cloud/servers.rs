@@ -5,7 +5,7 @@
 //! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
 //!
 //! ```text
-//! laptop$ azdrive cloud signup --storage azlin://203.0.113.7:12611/<key>?map=<root key> --recovery-out ./paper.txt
+//! laptop$ azdrive cloud signup --storage azlin://203.0.113.7:12611/<key>?map=<root key> --name "Anna" --recovery-out ./paper.txt
 //! phone$  azdrive cloud join --out ./shown.json          (shows a code and six words, and waits for a line)
 //! laptop$ azdrive cloud invite --code-file ./code.txt --words "tamo ruda ..." --out ./line.txt
 //! phone$  (gets the line on its standard input, and is in)
@@ -20,8 +20,8 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Fault, Here, Joining,
-        MadeWays, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, Here, Joining,
+        MadeWays, Name, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -180,17 +180,21 @@ fn storage_of(said: &str, input: impl BufRead) -> Result<Opens> {
 }
 
 fn signup(settings: &Settings, args: &Args) -> Result<Output> {
-    if args.value("--name").is_some() || args.value("--tier").is_some() || args.value("--operator").is_some() {
-        bail!("azdrive cloud signup --storage takes no --name, --tier and --operator: the storage has its own plans. Nothing was done");
+    if args.value("--tier").is_some() || args.value("--operator").is_some() {
+        bail!("azdrive cloud signup --storage takes no --tier and --operator: the storage has its own plans. Nothing was done");
     }
-    let line = args.value("--storage").ok_or_else(|| anyhow!("azdrive cloud signup --storage LINE --recovery-out FILE"))?;
+    let line = args.value("--storage").ok_or_else(|| anyhow!("azdrive cloud signup --storage LINE --name NAME --recovery-out FILE"))?;
+    let name = named(args, "--name")?.ok_or_else(|| {
+        anyhow!("--name NAME is missing: the people whom you let into your spaces read it. No server can read it, and it cannot be changed later")
+    })?;
+    let who = EntryNames::Person { name, mail: None, device: named(args, "--device-name")? };
     let Opens { storage, voucher } = storage_of(line, std::io::stdin().lock())?;
     // Before the account is opened: nobody shall have an account whose paper could not be written.
     let paper = args.path("--recovery-out");
     let paper = paper.ok_or_else(|| anyhow!("--recovery-out FILE is missing: without this paper nobody can bring the account back"))?;
     let paper = OutFile::prepare(&paper).with_context(|| format!("{}", paper.display()))?;
     let folder = folder_of(settings, args)?;
-    let new = SignUp::begin(&folder, &storage, AccountKind::Personal)?;
+    let new = SignUp::begin(&folder, &storage, AccountKind::Personal, &who)?;
     paper.write(new.paper().as_bytes()).with_context(|| format!("{}", paper.path().display()))?;
 
     let client = connect(&folder, &storage, &starts)?;
@@ -216,6 +220,11 @@ fn signup(settings: &Settings, args: &Args) -> Result<Output> {
     );
     device.stop();
     Ok((value, text))
+}
+
+/// A name that others will read. Nothing is guessed when the flag is missing.
+fn named(args: &Args, flag: &str) -> Result<Option<Name>> {
+    args.value(flag).map(|name| Name::new(name).with_context(|| format!("{flag} {name:?}"))).transpose()
 }
 
 fn join(settings: &Settings, args: &Args) -> Result<Output> {
@@ -475,7 +484,12 @@ fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
     }
     // Before anything is signed: a line that nobody gets leaves a computer in the account that never comes in.
     let out = args.path("--out").map(|out| OutFile::prepare(&out).with_context(|| format!("{}", out.display()))).transpose()?;
-    let line = device.let_in(&seen.same_words())?.to_string();
+    let same = seen.same_words();
+    let same = match named(args, "--new-device-name")? {
+        Some(name) => same.called(name),
+        None => same,
+    };
+    let line = device.let_in(&same)?.to_string();
     match out {
         Some(out) => {
             out.write(format!("{line}\n").as_bytes()).with_context(|| format!("{}", out.path().display()))?;
