@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
+use super::limits::Fair;
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
 use super::pay::Prices;
@@ -173,6 +174,10 @@ pub trait Store: Send + Sync + 'static {
     /// Tells the connections that `watch` what changes in the metadata group.
     fn feed(&self) -> &Arc<Feed>;
 
+    /// The shares of the customers in the streams of news. Questions and bodies count in [`Shares`], as long as there is
+    /// another door that takes from them too.
+    fn fair(&self) -> &Fair;
+
     /// Who leads the metadata group, as far as this server knows.
     fn leader(&self) -> impl Future<Output = Leader> + Send;
 
@@ -269,17 +274,19 @@ pub struct Shares {
 pub struct NodeStore {
     node: Arc<Node>,
     shares: Shares,
+    fair: Fair,
     feed: Arc<Feed>,
     signs: GroupSigns,
 }
 
 impl NodeStore {
     #[must_use]
-    pub fn new(node: Arc<Node>, shares: Shares, feed: Arc<Feed>) -> NodeStore {
+    pub fn new(node: Arc<Node>, shares: Shares, fair: Fair, feed: Arc<Feed>) -> NodeStore {
         let signs = GroupSigns::new(node.keys.clone());
         NodeStore {
             node,
             shares,
+            fair,
             feed,
             signs,
         }
@@ -440,6 +447,10 @@ impl Store for NodeStore {
 
     fn feed(&self) -> &Arc<Feed> {
         &self.feed
+    }
+
+    fn fair(&self) -> &Fair {
+        &self.fair
     }
 
     async fn leader(&self) -> Leader {

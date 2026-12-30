@@ -24,7 +24,7 @@ use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whe
 use azinit::s3d::native::answer::Ended;
 use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
-use azinit::s3d::native::limits::{Seat as Seated, Turn};
+use azinit::s3d::native::limits::{Fair, Seat as Seated, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
 use azinit::s3d::native::pay::Prices;
@@ -310,6 +310,10 @@ impl Store for Front {
 
     fn feed(&self) -> &Arc<Feed> {
         &self.feed
+    }
+
+    fn fair(&self) -> &Fair {
+        self.machine.fair()
     }
 
     async fn leader(&self) -> Leader {

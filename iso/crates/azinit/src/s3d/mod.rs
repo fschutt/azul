@@ -2164,7 +2164,10 @@ fn native_door(
     let copy = feed::source::NodeSource::new(node.sm.clone(), Arc::clone(&node.raft));
     let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
     tokio::spawn(Arc::clone(&feed).run());
-    let store = native::store::NodeStore::new(Arc::clone(node), shares, Arc::clone(&feed));
+    // the streams of news, of which one customer gets a fifth at most
+    let sizes = native::limits::Sizes::of(memory, &settings.limits);
+    let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
+    let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let door = native::door::open(settings, tls, prover, verbs.clone())
         .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
