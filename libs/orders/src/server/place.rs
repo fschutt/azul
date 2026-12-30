@@ -113,14 +113,24 @@ impl Place {
         }
     }
 
-    /// Makes the folder `path` when it is missing. The one above it has to be there.
+    /// Makes the folder `path` when it is missing, and gives it this mode. The one above it has to be there.
+    ///
+    /// One that is there can have another mode: this program was ended between the two steps below, and the folder that a service has to enter stayed
+    /// closed for it.
     ///
     /// # Errors
     ///
     /// Something else is there, or the disk refused.
     pub fn make_folder(&self, path: &Path, mode: u32) -> Result<(), Why> {
         match self.folder(path) {
-            Read::Known(()) => Ok(()),
+            Read::Known(()) => {
+                // nobody else can put a link here, because the folder above is only ours too
+                let at = self.at(path);
+                let is = fs::symlink_metadata(&at).map_err(|error| why(&error))?.mode() & 0o7777;
+                // the bits above say to which group new files belong, and that stays
+                let wanted = is & 0o7000 | mode;
+                if is == wanted { Ok(()) } else { fs::set_permissions(&at, Permissions::from_mode(wanted)).map_err(|error| why(&error)) }
+            }
             Read::NotKnown(why) => Err(why),
             Read::NotThere => {
                 self.parent(path)?;

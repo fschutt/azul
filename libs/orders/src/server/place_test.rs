@@ -22,6 +22,23 @@ fn text(read: Read<Content>) -> Read<String> {
 
 static FILE: &str = "/etc/a.conf";
 
+/// The power went after the folder was made and before it got its mode. A service that has to read a file in it would never get in.
+#[test]
+fn a_folder_that_was_left_closed_is_opened_the_next_time() {
+    let (_room, place) = place("place-folder");
+    let (folder, mode) = (Path::new("/etc/azlin"), |place: &Place| fs::metadata(place.at(Path::new("/etc/azlin"))).unwrap().mode() & 0o7777);
+    place.make_folder(folder, 0o700).unwrap();
+    place.make_folder(folder, 0o755).unwrap();
+    assert_eq!(mode(&place), 0o755);
+    // and one that is to be closed does not stay open
+    place.make_folder(folder, 0o700).unwrap();
+    assert_eq!(mode(&place), 0o700);
+    // one that others can write in is refused as before
+    fs::set_permissions(place.at(folder), Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(place.make_folder(folder, 0o755), Err(Why::Refused));
+    assert_eq!(mode(&place), 0o777);
+}
+
 #[test]
 fn a_file_is_replaced_whole_with_its_mode() {
     let (room, place) = place("place-put");
