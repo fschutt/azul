@@ -1,19 +1,21 @@
 // The page behind a link in a real browser that knows nothing but the link.
 //
-//   node run.mjs SITE DATA chrome|firefox BROWSER OUT
+//   node run.mjs SITE DATA chrome|firefox BROWSER OUT LINKS
 //
 // SITE is what build.sh made. DATA is what the example `links` made for the address http://127.0.0.1:48731 (its bucket, the links, the
-// digests of the files). Two servers stand in for the web server and for the bucket: the bucket hands out sealed objects to signed
-// addresses only, knows ranges, and writes down every request. OUT gets pictures and the zip file. Exit code 0 when everything was right.
+// digests of the files), and LINKS is the program of that example. Two servers stand in for the web server and for the bucket: the
+// bucket hands out sealed objects to signed addresses only, knows ranges, and writes down every request. The web server passes the
+// questions of a storage on to LINKS. OUT gets pictures and the zip file. Exit code 0 when everything was right.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { start } from "../../php-client/web/test/driver.mjs";
 
-const [site, data, kind, program, out] = process.argv.slice(2);
+const [site, data, kind, program, out, answers] = process.argv.slice(2);
 const BUCKET = 48731;
 const PASSWORD = "apfel baum";
 const read = (name) => JSON.parse(fs.readFileSync(path.join(data, name), "utf8"));
@@ -25,7 +27,7 @@ const texts = new Function(`${/const TEXTS = \{[\s\S]*?\n\};/.exec(fs.readFileSy
 /** The texts in the language that the page chose: it is the one of the browser. */
 let say = texts.en;
 
-// ---- the two servers ----
+// ---- the web server ----
 
 const asked = [];
 const note = (where, request) => asked.push(`${where} ${request.method} ${request.url} ${JSON.stringify(request.headers)}`);
@@ -38,52 +40,117 @@ const rules = JSON.parse(fs.readFileSync(path.join(site, "azproxy.json"), "utf8"
 let trap = "";
 const web = http.createServer((request, reply) => {
   note("web", request);
-  const name = request.url === "/" ? "index.html" : request.url.slice(1);
+  // What azproxy.json says about the links of a storage.
+  const name = request.url === "/" ? "index.html" : /^\/[lr]\/[^/]+$/.test(request.url) ? "link.html" : request.url.slice(1);
   const file = path.join(site, path.basename(name));
   if (!fs.existsSync(file)) return reply.writeHead(404).end();
-  // The stand-in for the bucket has no certificate: this is the one thing the test loosens.
-  const headers = { ...rules, "Content-Security-Policy": rules["Content-Security-Policy"].replace("connect-src 'self' https://*.azlin.io", `connect-src 'self' http://127.0.0.1:${BUCKET}`) };
+  // The stand-ins have no certificate: this is the one thing the test loosens.
+  const { port } = web.address();
+  const loose = (text) => text.replace("wss://open.azlin.io https://*.azlin.io", `ws://127.0.0.1:${port} http://127.0.0.1:${BUCKET}`);
+  const headers = { ...rules, "Content-Security-Policy": loose(rules["Content-Security-Policy"]) };
   let body = fs.readFileSync(file);
   if (name === "worker.js") body = `${body}${trap}`;
-  if (name === "index.html") body = String(body).replace("connect-src 'self' https://*.azlin.io", `connect-src 'self' http://127.0.0.1:${BUCKET}`);
+  if (name.endsWith(".html")) body = loose(String(body));
   reply.writeHead(200, { ...headers, "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
   return reply.end(body);
 });
 await new Promise((done) => web.listen(0, "127.0.0.1", done));
 const page = `http://127.0.0.1:${web.address().port}/`;
 
-/** Stands in for the token server: a ticket is the id of the list, and the passes are those of the example `links`. `token.secs` is how
- * long its addresses work, as it says, and `token.mark` is in those that work now. */
-const token = { secs: 900, asked: 0, over: false, mark: "a1" };
-async function tickets(request, reply, [, ticket, more]) {
-  const cors = { "Access-Control-Allow-Origin": "*" };
-  const gone = () => reply.writeHead(404, cors).end('{"error":"no_such_link"}');
-  const signed = (key) => `http://127.0.0.1:${BUCKET}/${key}?X-Amz-Signature=${token.mark}`;
-  const list = `.azlin/shares/${ticket}.azs`;
-  if (token.over || !/^[0-9a-f]{32}$/.test(ticket) || !fs.existsSync(path.join(data, "bucket", list))) return gone();
-  if (!more) return request.method === "GET" ? reply.writeHead(200, cors).end(JSON.stringify({ list: signed(list), secs: token.secs })) : gone();
-  // Anything else than plain text would be asked for first (OPTIONS), and the real server answers no such question.
-  if (request.method !== "POST" || !request.headers["content-type"].startsWith("text/plain")) return gone();
-  let body = "";
-  for await (const part of request) body += part;
-  const { objects } = JSON.parse(body);
-  const pass = (key) => createHmac("sha256", Buffer.alloc(32, 7)).update(key).digest().subarray(0, 16).toString("base64url");
-  if (objects.length > 500 || !objects.every(([key, given]) => given === pass(key))) return gone();
-  token.asked += 1;
-  return reply.writeHead(200, cors).end(JSON.stringify({ addresses: objects.map(([key]) => signed(key)), secs: token.secs }));
+// ---- the storage, behind the web server ----
+
+const storage = spawn(answers, ["answer"], { stdio: ["pipe", "pipe", "inherit"] });
+const waiting = [];
+createInterface({ input: storage.stdout }).on("line", (line) => waiting.shift().done(JSON.parse(line)));
+storage.on("exit", (code) => {
+  for (const { fail } of waiting.splice(0)) fail(new Error(`the storage stopped with ${code}`));
+});
+/** Says a line to LINKS and gives its answer. It answers in the order of the lines. */
+const tell = (line) =>
+  new Promise((done, fail) => {
+    waiting.push({ done, fail });
+    storage.stdin.write(`${JSON.stringify(line)}\n`);
+  });
+
+/** The sockets that are open, and every message that went through them. */
+const sockets = new Set();
+const passed = [];
+/** Whether this web server knows a way to the storage. */
+let way = true;
+let connections = 0;
+
+/** The first whole frame of a WebSocket in `bytes`, or `null`. */
+function unwrap(bytes) {
+  if (bytes.length < 2) return null;
+  let [at, length] = [2, bytes[1] & 127];
+  if (length === 126) {
+    if (bytes.length < 4) return null;
+    [at, length] = [4, bytes.readUInt16BE(2)];
+  } else if (length === 127) {
+    if (bytes.length < 10) return null;
+    [at, length] = [10, Number(bytes.readBigUInt64BE(2))];
+  }
+  const end = at + 4 + length;
+  if (bytes.length < end) return null;
+  const mask = bytes.subarray(at, at + 4);
+  return { kind: bytes[0] & 15, last: bytes[0] >= 128, end, body: Buffer.from(bytes.subarray(at + 4, end).map((byte, n) => byte ^ mask[n & 3])) };
 }
+
+function wrap(kind, body) {
+  const head = Buffer.alloc(body.length < 126 ? 2 : body.length < 65536 ? 4 : 10);
+  head[0] = 128 | kind;
+  head[1] = body.length < 126 ? body.length : body.length < 65536 ? 126 : 127;
+  if (head.length === 4) head.writeUInt16BE(body.length, 2);
+  if (head.length === 10) head.writeBigUInt64BE(BigInt(body.length), 2);
+  return Buffer.concat([head, body]);
+}
+
+web.on("upgrade", (request, socket) => {
+  note("web", request);
+  if (!way || request.url !== "/_azl/storage" || request.headers["sec-websocket-protocol"] !== "azlin1") return socket.destroy();
+  const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: azlin1\r\n\r\n`);
+  connections += 1;
+  const connection = connections;
+  sockets.add(socket);
+  socket.on("close", () => sockets.delete(socket));
+  socket.on("error", () => {});
+  /** The number stays as it is, and the frame goes to the storage. */
+  const pass = async (message) => {
+    const { answer } = await tell({ connection, frame: message.subarray(4).toString("hex") });
+    const back = Buffer.from(answer, "hex");
+    passed.push(message, back);
+    if (!socket.destroyed) socket.write(wrap(2, Buffer.concat([message.subarray(0, 4), back])));
+  };
+  let held = Buffer.alloc(0);
+  let parts = [];
+  return socket.on("data", (bytes) => {
+    held = Buffer.concat([held, bytes]);
+    for (let frame = unwrap(held); frame; frame = unwrap(held)) {
+      held = held.subarray(frame.end);
+      if (frame.kind === 8) return socket.end(wrap(8, frame.body));
+      if (frame.kind === 9) socket.write(wrap(10, frame.body));
+      if (frame.kind > 2) continue;
+      parts.push(frame.body);
+      if (!frame.last) continue;
+      pass(Buffer.concat(parts)).catch(() => socket.destroy());
+      parts = [];
+    }
+    return undefined;
+  });
+});
+
+// ---- the bucket ----
 
 const bucket = http.createServer((request, reply) => {
   note("bucket", request);
   const url = new URL(request.url, "http://x");
-  const ticket = /^\/l\/([^/]*)(\/objects)?$/.exec(url.pathname);
-  if (ticket) return tickets(request, reply, ticket);
   const key = decodeURIComponent(url.pathname.slice(1));
   const cors = { "Access-Control-Allow-Origin": page.slice(0, -1) };
   const fault = [...faults].find(([part]) => key.includes(part))?.[1] || {};
   if (fault.times !== undefined && fault.times-- > 0) return reply.writeHead(503, cors).end("<Error><Code>SlowDown</Code></Error>");
   const file = path.join(data, "bucket", key);
-  if (!["f00d", token.mark].includes(url.searchParams.get("X-Amz-Signature")) || fault.expired) return reply.writeHead(403, cors).end("<Error><Code>AccessDenied</Code></Error>");
+  if (url.searchParams.get("X-Amz-Signature") !== "f00d" || fault.expired) return reply.writeHead(403, cors).end("<Error><Code>AccessDenied</Code></Error>");
   if (!path.resolve(file).startsWith(path.resolve(data)) || !fs.existsSync(file)) return reply.writeHead(404, cors).end("<Error><Code>NoSuchKey</Code></Error>");
   let bytes = fs.readFileSync(file);
   if (fault.flip !== undefined) bytes[fault.flip < 0 ? bytes.length + fault.flip : fault.flip] ^= 1;
@@ -296,70 +363,6 @@ await visit("a folder with 3,000 files", links.many, async ({ run, press, head, 
   assert.equal((await saved(1)).size, 9);
 });
 
-// A link that lasts longer than an address of the storage: the token server gives the addresses.
-await visit("a link of the token server, with a password", links.served, async ({ run, until, press, head, saved }) => {
-  await head(say.title);
-  await run(`(() => { const i = document.getElementById("password"); i.value = ${JSON.stringify(PASSWORD)}; return 1; })()`);
-  await press(say.open);
-  await head("folder");
-  await press("red.png");
-  assert.equal(await until(`document.querySelector(".look img")?.naturalWidth`), 1);
-  assert.equal(token.asked, 1, "all addresses at once");
-  await press(say.back);
-  await head("folder");
-  await press("deep");
-  await press("big.bin");
-  await head("big.bin");
-  await press(say.download);
-  await saved(1);
-  assert.equal(await run(digest(1)), digests["folder/deep/big.bin"]);
-  assert.equal(token.asked, 1, "they are used again");
-});
-// The computer slept: the addresses are over, and the page does not know it yet.
-token.asked = 0;
-await visit("addresses that ended while the computer slept", links.served, async ({ run, until, press, head }) => {
-  await head(say.title);
-  await run(`(() => { const i = document.getElementById("password"); i.value = ${JSON.stringify(PASSWORD)}; return 1; })()`);
-  await press(say.open);
-  await head("folder");
-  await press("red.png");
-  assert.equal(await until(`document.querySelector(".look img")?.naturalWidth`), 1);
-  token.mark = "b2";
-  await press(say.back);
-  await head("folder");
-  await press("deep");
-  await press("big.bin");
-  await head("big.bin");
-  await press(say.download);
-  await until("window.saved.length === 1");
-  assert.equal(token.asked, 2, "asked once more");
-});
-token.asked = 0;
-await visit("3,000 files of a link of the token server", links["served many"], async ({ press, head, saved }) => {
-  await head("many");
-  await press(say.all);
-  assert.equal((await saved(1)).name, "many.zip");
-  assert.ok(token.asked >= 6 && token.asked <= 9, `asked ${token.asked} times`);
-});
-// They work for less than half a minute: each file is asked for anew, and all is well.
-Object.assign(token, { asked: 0, secs: 20 });
-await visit("addresses that end soon", links["served many"], async ({ run, press, head, saved }) => {
-  await head("many");
-  for (const [folder, file] of [["00", "0.txt"], ["29", "2999.txt"]]) {
-    await press(folder);
-    await press(file);
-    await head(file);
-    await press(say.download);
-    await saved(folder === "00" ? 1 : 2);
-    await run("history.go(-2)");
-    await head("many");
-  }
-  assert.equal(token.asked, 2, "once for each file, which is kept for saving it");
-});
-Object.assign(token, { over: true, secs: 900 });
-await visit("a link of the token server that was stopped", links.served, ({ head }) => head(say.gone));
-token.over = false;
-
 // Whatever is wrong with a link, the page says the same: a stranger who tries hears nothing.
 const wrong = {
   "a link that was stopped": links.stopped,
@@ -405,7 +408,151 @@ for (const [what, fault, good] of [
   faults.clear();
 }
 
+// ---- links of a storage ----
+
+/** Opens the link of the example `links` with this name. The tools of `visit`, and `link` and `drive`: the same link in the app. */
+async function guest(what, name, work) {
+  const { link, big } = await tell({ begin: name, base: page.slice(0, -1) });
+  const rest = link.slice(page.length);
+  await visit(what, rest, async (tools) => {
+    const { run, until, press, head } = tools;
+    const type = (text) => until(`(() => { const i = document.getElementById("password"); if (!i) return false; i.value = ${JSON.stringify(text)}; return true; })()`);
+    const names = () => until(`(() => { const all = [...document.querySelectorAll(".files .name")]; return all.length > 0 && all.map((n) => n.textContent); })()`);
+    /** Opens the link without a password. */
+    const opened = async () => {
+      await head("Offer");
+      await press(say.open);
+      return names();
+    };
+    const drive = () => run(`document.querySelector("a.button")?.getAttribute("href") === ${JSON.stringify(`azlin://drive/${rest}`)}`);
+    await work({ ...tools, type, names, opened, drive, big });
+  });
+}
+const text = `document.querySelector(".look pre")?.textContent`;
+const LETTER = "Grüße aus Köln\n";
+
+await guest("a folder of a storage", "folder", async ({ run, until, press, head, body, saved, opened, big, tab }) => {
+  await head("Offer");
+  assert.match(await body(), /Hello Ben/);
+  assert.equal(await run(`document.querySelectorAll(".files").length`), 0, "it opens when somebody presses the button");
+  await picture(tab, "front", 390);
+  assert.deepEqual(await opened(), ["deep", "letter.txt", "red.png"]);
+  await picture(tab, "storage", 1000);
+  assert.equal(await run("localStorage.length + sessionStorage.length + document.cookie.length"), 0);
+  await press("red.png");
+  assert.equal(await until(`document.querySelector(".look img")?.naturalWidth`), 1);
+  await press(say.back);
+  await press("deep");
+  await press("big.bin");
+  await head("big.bin");
+  await press(say.download);
+  assert.deepEqual(await saved(1), { name: "big.bin", size: 3_000_000 });
+  assert.equal(await run(digest(1)), big);
+});
+
+await guest("a password of a storage counts the tries", "password", async ({ until, press, head, type, names }) => {
+  await head(say.title);
+  await type("birne baum");
+  await press(say.open);
+  await until(`document.querySelector(".bad")?.textContent === ${JSON.stringify(say.left.replace("{n}", "4"))}`);
+  await type(PASSWORD);
+  await press(say.open);
+  await names();
+  // The computer slept, and the storage lets nobody in with what he had. The password is not asked for again.
+  await tell({ does: "sleep" });
+  await press("letter.txt");
+  assert.equal(await until(text), LETTER);
+});
+
+trap = `\n{ const { next } = calls; let n = 0; calls.next = (more) => { if (n++) return next(more); throw new WebAssembly.RuntimeError("planted"); }; }`;
+await guest("a file that stops the module does not end the visit", "password", async ({ until, press, head, saved, type, names }) => {
+  await head(say.title);
+  await type(PASSWORD);
+  await press(say.open);
+  await names();
+  await press("letter.txt");
+  await until(`document.body.innerText.includes(${JSON.stringify(say.damaged)})`);
+  await press(say.download);
+  assert.deepEqual(await saved(1), { name: "letter.txt", size: 18 });
+});
+trap = "";
+
+await guest("the connection breaks", "folder", async ({ until, press, opened }) => {
+  await opened();
+  for (const socket of sockets) socket.destroy();
+  await press("letter.txt");
+  assert.equal(await until(text), LETTER);
+});
+
+await guest("a folder that got other files", "folder", async ({ until, press, opened }) => {
+  await opened();
+  await tell({ does: "newer" });
+  // The storage says so when something is read, and the page shows the folder as it is now.
+  await press("letter.txt");
+  await until(`[...document.querySelectorAll(".files .name")].map((n) => n.textContent).join() === "new.txt,newer.txt"`);
+  await press("new.txt");
+  assert.equal(await until(text), "new");
+});
+
+await guest("a link that ends while it is open", "folder", async ({ press, head, opened }) => {
+  await opened();
+  await tell({ does: "end" });
+  await press("letter.txt");
+  await head(say.ended);
+});
+
+await guest("a link that counts devices", "devices", async ({ run, opened }) => {
+  await opened();
+  assert.deepEqual(await run("Object.keys(localStorage)"), ["azlin.device./l/abcdefghijkl"]);
+  assert.match(await run("Object.values(localStorage)[0]"), /^[0-9a-f]{32}$/);
+  await run("(localStorage.clear(), 1)");
+});
+
+await guest("a file to look at only", "look", async ({ run, until, press, head, tab }) => {
+  await head("Offer");
+  await press(say.open);
+  await head("red.png");
+  assert.equal(await until(`document.querySelector(".look img")?.naturalWidth`), 1);
+  assert.match(await run(`document.querySelector(".mark span").textContent`), /abcdefghijkl/);
+  assert.equal(await run(`document.querySelectorAll("button").length`), 0, "no button saves it");
+  await picture(tab, "look", 390);
+});
+
+await guest("who opens it is told that he is seen", "named", async ({ until, opened }) => {
+  await until(`document.querySelector(".seen")?.textContent === ${JSON.stringify(say.named)}`);
+  await opened();
+});
+
+await guest("a link that takes files leads to the app", "takes files", async ({ opened, drive }) => {
+  await opened();
+  assert.ok(await drive());
+});
+
+await guest("a link for the apps", "app", async ({ head, drive }) => {
+  await head(say.app);
+  assert.ok(await drive());
+});
+
+await guest("a link that has ended", "ended", ({ head }) => head(say.ended));
+for (const whose of ["tries", "tries_of_all"]) {
+  await guest(`too many wrong passwords: ${whose}`, whose, async ({ run, press, head, type }) => {
+    await head(say.title);
+    await type(PASSWORD);
+    await press(say.open);
+    await head(await run(`say(${JSON.stringify(whose)}, { day: day(1800000000) })`));
+  });
+}
+
+way = false;
+await guest("a host without a way to the storage leads to the app", "folder", async ({ head, drive }) => {
+  await head(say.app);
+  assert.ok(await drive());
+});
+way = true;
+await visit("a request for files leads to the app", "r/abcdefghijkl#x", ({ head }) => head(say.app));
+
 await browser.quit();
+storage.stdin.end();
 web.close();
 bucket.close();
 
@@ -421,9 +568,12 @@ const keys = Object.values(links).map((link) => /k=([0-9a-f]{64})/.exec(link)[1]
 const log = asked.join("\n");
 fs.writeFileSync(path.join(out, `${kind}-requests.txt`), log);
 check(`no key and no password in ${asked.length} requests`, asked.length > 50 && !keys.some((key) => log.includes(key)) && !/apfel|birne|&k=|#/.test(log));
+const through = Buffer.concat(passed);
+const secrets = [Buffer.alloc(32, 7), PASSWORD, "Offer", "Hello Ben", "letter.txt", LETTER];
+check(`the web server passed on ${passed.length} messages and could read none`, passed.length > 50 && !secrets.some((secret) => through.includes(secret)));
 check("no request has a referrer, a cookie or a sign-in", !/"referer"|"cookie"|"authorization"/i.test(log));
 check("no script of a shared file ran: it would have asked the bucket", !log.includes("/ran"));
-check("the web server was asked for the files of the page only", asked.filter((line) => line.startsWith("web")).every((line) => /^web GET \/(index\.html|page\.(css|js)|worker\.js|link_page\.wasm|favicon\.ico)? /.test(line)));
+check("the web server was asked for the files of the page only", asked.filter((line) => line.startsWith("web")).every((line) => /^web GET \/(index\.html|page\.(css|js)|worker\.js|link_page\.wasm|favicon\.ico|[lr]\/abcdefghijkl|_azl\/storage)? /.test(line)));
 
 const shape = (language) => Object.entries(texts[language]).map(([key, text]) => `${key}:${(text.match(/\{\w+\}/g) || []).sort()}`).sort().join();
 check("both languages have the same texts", shape("en") === shape("de"));

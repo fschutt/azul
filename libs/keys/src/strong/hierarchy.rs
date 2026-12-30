@@ -1,11 +1,5 @@
-//! The key hierarchy on the strong lane: the member key to a device, the group key to a member
-//! (planning/architecture.md section 5.5 "Key hierarchy"; crypto audit 2026-12-09, rows CRYPTO-30 to
-//! 34). The keys of a space are in [`space`](super::space).
-//!
-//! The contexts are `member/<id>/key` and `group/<id>/epoch/<n>`. Every
-//! function writes a [`StrongEnvelope`] and signs it with the strong keys of the wrapping device.
-//! The recipient is a [`KemPublic`]: the `kem` of a [`StrongPublic`](super::StrongPublic) for a
-//! member or a device, the public half of its key for a group.
+//! The key of a group on the strong lane (planning/architecture.md section 5.5 "Key hierarchy"). The keys of
+//! a person are in [`person`](super::person), those of a space in [`space`](super::space).
 //!
 //! The key of a group is a KEM key pair of its own ([`new_group_key`]). The team log names the
 //! public half and its number (`group_rekey`). Who gets it, and when a group needs another one,
@@ -13,53 +7,19 @@
 
 use azul_crypto::kem::{kem_keygen, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
-use azul_crypto::{seal, SuiteId};
+use azul_crypto::SuiteId;
 
-use super::{open, wrap, EntropyRng, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target};
-use crate::envelope::Ctx;
-use crate::ids::{Epoch, GroupId, MemberId};
-use crate::member::{KeyBundle, KeyError, PublicBundle};
+use super::{unseal, wrap, Ctx, EntropyRng, Holds, Signer, StrongEnvelope, StrongError, Target};
+use crate::ids::{Epoch, GroupId, KeyId};
+use crate::member::KeyError;
 use crate::seam::Entropy;
-use crate::sign::VerifyAt;
 
-/// Wraps the member key `m` to the device whose strong KEM key is `to`, for the context
-/// `member/<member id>/key`, signed by the wrapping device. Adding a device is exactly ONE such
-/// wrap, however many spaces the member has.
+/// What an envelope with key `epoch` of `group` says about itself. `named` is the public half that the team log
+/// names for it.
 ///
-/// Caller: INT-S15-1 (device enrollment and account setup), S17.
-pub fn wrap_member_key_to_device(
-    policy: &Policy,
-    m: &KeyBundle,
-    to: &KemPublic,
-    member: &MemberId,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    let plaintext = m.to_plaintext();
-    let ctx = Ctx::member_key(member);
-    wrap(policy, &Target { to, ctx: &ctx }, plaintext.expose(), signer, ent)
-}
-
-/// Opens the wrap of a member key with the strong keys of one device. The opened bytes must be the
-/// member's registered keys: a wrap of any other key is `Key(BundleMismatch)`, so a device never
-/// adopts a member key the registry does not name.
-///
-/// Caller: INT-S15-1 (a new device adopts the member key; recovery re-opens it), S17.
-pub fn open_member_key(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    device: &StrongKeys,
-    member: &MemberId,
-    expect: &PublicBundle,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<KeyBundle, StrongError> {
-    let plaintext = open(policy, envelope, device, &Ctx::member_key(member), dir, at)?;
-    let bundle = KeyBundle::from_plaintext(&plaintext).map_err(StrongError::Key)?;
-    if bundle.public() != *expect {
-        return Err(StrongError::Key(KeyError::BundleMismatch));
-    }
-    Ok(bundle)
+/// Caller: this module; a server, for [`StrongEnvelope::check`].
+pub fn group_ctx(group: &GroupId, epoch: Epoch, named: &KemPublic) -> Ctx {
+    Ctx { of: Holds::Group(*group), epoch, key: KeyId::of_kem(named) }
 }
 
 /// A new key of a group, from fresh randomness. It is made from no older key: whoever has the one
@@ -76,8 +36,7 @@ pub fn new_group_key(suite: SuiteId, ent: &mut dyn Entropy) -> Result<(KemPublic
     made.map_err(|error| rng.explain(error))
 }
 
-/// Wraps key `epoch` of a group to a member of it, or to the key of a group in it, for the context
-/// `group/<group id>/epoch/<n>`.
+/// Wraps key `epoch` of a group to a member of it, or to the key of a group in it.
 ///
 /// # Errors
 ///
@@ -93,9 +52,8 @@ pub fn wrap_group_key(
     signer: &Signer<'_>,
     ent: &mut dyn Entropy,
 ) -> Result<StrongEnvelope, StrongError> {
-    let plaintext = key.to_bytes();
-    let ctx = Ctx::group_epoch(group, epoch);
-    wrap(policy, &Target { to, ctx: &ctx }, &plaintext, signer, ent)
+    let ctx = group_ctx(group, epoch, &key.public()?);
+    wrap(policy, &Target { to, ctx: &ctx }, &key.to_bytes(), signer, ent)
 }
 
 /// Opens the wrap of key `epoch` of a group. `named` is the public half that the team log names for
@@ -108,7 +66,7 @@ pub fn wrap_group_key(
 ///
 /// # Errors
 ///
-/// `CtxMismatch`: it is for another group or another number. `Crypto`: `me` does not open it, or a byte
+/// `CtxMismatch`: it says that it holds another key. `Crypto`: `me` does not open it, or a byte
 /// was changed. `Key(BundleMismatch)`: another key is inside than the one that the log names.
 ///
 /// Caller: `azlin_groupkeys::unlock`.
@@ -120,11 +78,7 @@ pub fn open_group_key(
     named: &KemPublic,
     me: &KemSecret,
 ) -> Result<KemSecret, StrongError> {
-    let ctx = Ctx::group_epoch(group, epoch);
-    if envelope.ctx != ctx {
-        return Err(StrongError::CtxMismatch);
-    }
-    let plaintext = seal::open(policy, me, ctx.as_str().as_bytes(), &envelope.sealed)?;
+    let plaintext = unseal(policy, envelope, &group_ctx(group, epoch, named), me)?;
     let key = KemSecret::from_bytes(named.suite, &plaintext)?;
     if key.public()? == *named {
         Ok(key)

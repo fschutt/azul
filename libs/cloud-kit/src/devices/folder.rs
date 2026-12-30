@@ -40,9 +40,9 @@ const FORM: u32 = 1;
 /// How long a program waits for another one that writes `account.json`.
 const OTHER_WRITES: Duration = Duration::from_secs(10);
 
-/// How a program starts a client: with its version, its system, its limits and its cryptography. The folder is handed to it; the root key and
-/// the servers that it names are replaced by those of the account.
-pub type Starts = dyn Fn(PathBuf) -> ClientSettings + Send + Sync;
+/// What a program starts its client with: its version, its system, its limits and its cryptography. The folder is handed to it, and the root
+/// key and the first servers out of the line of the storage.
+pub type Starts = dyn Fn(PathBuf, Way) -> ClientSettings + Send + Sync;
 
 /// Whose folder this is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,12 +107,6 @@ pub fn connect(
     starts: &Starts,
 ) -> Result<Arc<Client>, Fault> {
     create_private_dir(&folder.dir()).map_err(|why| Fault::Computer(why.to_string()))?;
-    let Way { anchors, nodes } = Way::by_text(storage);
-    let settings = ClientSettings {
-        anchors,
-        nodes,
-        ..starts(client_folder(folder))
-    };
     block_on(accepted(settings))?.map(Arc::new)
 }
 

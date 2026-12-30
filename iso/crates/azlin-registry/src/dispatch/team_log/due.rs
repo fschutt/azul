@@ -1,4 +1,5 @@
-//! Orders that waited and count now: the part of the regular work that belongs to the team log.
+//! Orders that waited and count now: the part of the regular work that belongs to the two signed lists. For a team log it is here, for the
+//! member list of a space in `spaces/waits.rs`. One loop goes over both, in the order in which they are due.
 //!
 //! Example: on Friday at noon an owner takes another owner out. The entry stands in the log at once, and it counts from Sunday at noon.
 //! No entry comes on Sunday. The mark of the log says "due: Sunday, noon", so the regular work finds the account, and the library of the
@@ -18,6 +19,8 @@ use super::rows::{broken, waits, Cause, NotTaken, Rows};
 use super::state::{team_at, TeamStates};
 use crate::apply::{Applied, ApplyCtx};
 use crate::canon::{Canon, Reader, Writer};
+use crate::dispatch::spaces::waits::end_waits;
+use crate::dispatch::Entry;
 use crate::entries::{LogMark, LogOf};
 use crate::error::{ApplyError, CanonError, StoreError};
 use crate::events::{DerivedEvent, Effect};
@@ -30,9 +33,9 @@ const AFTER_A_CONTRADICTION: Span = Span::hours(1);
 /// What one run did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TeamsSettled {
-    /// Logs in which something counts since this run.
+    /// Lists in which something counts since this run.
     pub settled: usize,
-    /// Logs that contradict the tables, or of which a row is damaged. Nothing of them was written, and the server says so in its own log.
+    /// Lists that contradict the tables, or of which a row is damaged. Nothing of them was written, and the server says so in its own log.
     pub contradictions: usize,
     /// There were more than one run looks at.
     pub more: bool,
@@ -65,17 +68,17 @@ pub(super) fn next(state: &TeamState, now: LeaderTime) -> Option<LeaderTime> {
     orders.filter(|from| *from > now).min()
 }
 
-/// Lets everything in the logs of the teams count whose time has come. At most `limit` accounts, the ones that wait longest first.
+/// Lets everything in the signed lists count whose time has come. At most `limit` of them, the ones that wait longest first.
 ///
 /// # Errors
 ///
 /// The store did not answer. Then nothing counts, and the next run begins again.
 pub fn settle_due(
     view: &impl RegistryRead,
-    ctx: &ApplyCtx,
-    teams: &dyn TeamStates,
+    entry: &Entry<'_>,
     limit: PageLimit,
 ) -> Result<Applied<TeamsSettled>, ApplyError> {
+    let ctx = &entry.ctx;
     let due = view.logs_due(ctx.now, limit)?;
     let mut seen = Overlay::new(view);
     let mut events: Vec<DerivedEvent> = Vec::new();
@@ -86,15 +89,14 @@ pub fn settle_due(
         more: due.len() >= limit.get(),
     };
     for (account, log) in due {
-        match log {
-            LogOf::Team => {}
-            // The list of a space has its own regular work.
-            LogOf::Space(_) => continue,
-        }
         let mark = seen
-            .log_mark(&account, &LogOf::Team)?
+            .log_mark(&account, &log)?
             .ok_or(StoreError::Corrupt("a log is due and has no mark"))?;
-        match settle_one(&seen, ctx, teams, account, &mark) {
+        let one = match log {
+            LogOf::Team => settle_one(&seen, ctx, entry.checks.teams, account, &mark),
+            LogOf::Space(space) => end_waits(&seen, entry, &account, &space),
+        };
+        match one {
             Ok(one) => {
                 seen.push(&one.changes);
                 events.extend(one.events);
