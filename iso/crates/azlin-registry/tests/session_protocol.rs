@@ -523,7 +523,7 @@ fn the_question_of_one_connection_is_refused_on_another() {
 /// deletes nothing.
 #[test]
 fn a_device_that_was_taken_out_gets_nothing_new_and_loses_nothing() {
-    // The registry does not know the key of such a device any more. The family of the token is still there.
+    // To a key of a device that was taken out the registry says the same as to one that it never saw.
     for (kind, ended) in [(Kind::Key, Ended::NotKnown), (Kind::Token, Ended::TakenOut)] {
         let mut server = Server::new();
         let mut device = Device::new(&mut server, kind);
