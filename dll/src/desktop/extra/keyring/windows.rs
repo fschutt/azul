@@ -35,7 +35,7 @@ use winapi::{
 };
 
 use super::{
-    parts::{self, Before, Entries, Entry},
+    parts::{self, Before, Entries, Entry, Version},
     record::{hello_account, hello_status, HelloStatus, HELLO_CHALLENGE},
     Interaction,
 };
@@ -107,11 +107,18 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             let was_protected = is_protected(service, key.as_str());
             match delete(service, key.as_str()) {
                 // Idempotent: a missing target also reports Deleted.
-                Ok(()) => {
+                Ok(before) => {
                     if was_protected {
                         hello_delete(&hello_account(service, key.as_str()));
                     }
-                    KeyringResult::Deleted
+                    match before {
+                        Before::Gone => KeyringResult::Deleted,
+                        // a piece of the secret is still here: no yes, and another try looks for it again
+                        Before::Left(why) => {
+                            crate::plog_warn!("[keyring] entries of \"{}\" may be left: {}", key.as_str(), why);
+                            KeyringResult::Error
+                        }
+                    }
                 }
                 Err(_) => KeyringResult::Error,
             }
@@ -200,12 +207,11 @@ struct Record {
 
 /// Keeps `blob` as the secret `service:key`; `label`: the name of a plain one.
 fn store(service: &str, key: &str, blob: &[u8], protection: KeyringProtection, label: Option<&str>) -> io::Result<()> {
-    // the time and the process: a name that the secret before does not have
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-    let version = format!("{since:x}-{:x}", std::process::id());
-    match parts::store(&Credentials, &target_of(service, key), blob, protection, label, &version)? {
+    let version = Version { at: since, by: std::process::id() };
+    match parts::store(&Credentials, &target_of(service, key), blob, protection, label, version)? {
         Before::Gone => {}
-        Before::Left(why) => crate::plog_warn!("[keyring] \"{}\" is kept; entries of the secret before are left: {}", key, why),
+        Before::Left(why) => crate::plog_warn!("[keyring] \"{}\" is kept; entries of the secret before may be left: {}", key, why),
     }
     Ok(())
 }
@@ -214,7 +220,7 @@ fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
     Ok(parts::read(&Credentials, &target_of(service, key))?.map(|(blob, protection)| Record { blob, protection }))
 }
 
-fn delete(service: &str, key: &str) -> io::Result<()> {
+fn delete(service: &str, key: &str) -> io::Result<Before> {
     parts::remove(&Credentials, &target_of(service, key))
 }
 
@@ -232,6 +238,10 @@ impl Entries for Credentials {
 
     fn remove(&self, target: &str) -> io::Result<()> {
         remove_entry(target)
+    }
+
+    fn names(&self, start: &str) -> io::Result<Vec<String>> {
+        names_of(start)
     }
 }
 
@@ -307,6 +317,40 @@ fn remove_entry(target: &str) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(err as i32));
     }
     Ok(())
+}
+
+/// The names of the generic credentials that begin with `start`. The system brings the credentials whole; only their names are copied.
+fn names_of(start: &str) -> io::Result<Vec<String>> {
+    let advapi32 = advapi32()?;
+    let filter = wide(&format!("{start}*"));
+    let mut count: DWORD = 0;
+    let mut list: *mut PCREDENTIALW = ptr::null_mut();
+    let ok = unsafe { (advapi32.CredEnumerateW)(filter.as_ptr(), 0, &mut count, &mut list) };
+    if ok == FALSE {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        return Err(io::Error::from_raw_os_error(err as i32));
+    }
+    // `list` is one allocated block with `count` pointers, which point inside it; copy the names out, then free it once.
+    let names = unsafe {
+        std::slice::from_raw_parts(list, count as usize)
+            .iter()
+            .map(|&credential| &*credential)
+            .filter(|credential| credential.Type == CRED_TYPE_GENERIC && !credential.TargetName.is_null())
+            .map(|credential| {
+                let mut len = 0usize;
+                while *credential.TargetName.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(credential.TargetName, len))
+            })
+            .filter(|name| name.starts_with(start))
+            .collect()
+    };
+    unsafe { (advapi32.CredFree)(list.cast()) };
+    Ok(names)
 }
 
 // Windows Hello
