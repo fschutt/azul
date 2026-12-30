@@ -17,7 +17,8 @@ use crate::rows::{
     RevocationRow, VoterSet,
 };
 use crate::testkit::{
-    filler_signer, for_each_field_mutation, golden_changes, golden_registry, Fixture, SeededRng,
+    filler_signer, for_each_field_mutation, from_map, golden_changes, golden_registry, Fixture,
+    SeededRng,
 };
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, RegistryStore};
 
@@ -32,11 +33,11 @@ fn hex(bytes: &[u8]) -> String {
 /// messages together from the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "f696449441053f65f03c869732ebcebae9d2ebd0a49a5525ba41cc2facd0944a";
+    "74381d71529fedd8eb796f66d5a0aea763b28e22c81ff29214adc5bebf2d53e1";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "e4c55eb583163d3c216746a8cdd78981d4d89eef3c3d0d11ef146297b92995d7";
+    "b32cffd923e621bdc267b5ed8bbfc42bf501d3128a8edbb6c51dea2b89bff92d";
 
 /// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal; the hashed
 /// message starts with the domain `azlin-registry-state-v1` and a version byte, and its BLAKE3 is
@@ -235,7 +236,7 @@ fn s9a_09_digest_is_field_sensitive() {
     )]);
     assert_ne!(registry_digest(&registry).unwrap(), base);
     let edits: [fn(&mut crate::base::AnchorSet); 7] = [
-        |a| a.map_epoch += 1,
+        |a| a.from = from_map(7),
         |a| a.payments[0].public = filler_signer(0),
         |a| a.operator[0].not_after = None,
         |a| a.identity[0].0 = crate::base::MetaGroupId::new(4),

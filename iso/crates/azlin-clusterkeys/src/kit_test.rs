@@ -319,6 +319,42 @@ fn a_name_or_a_value_that_does_not_fit_the_sheet_is_refused() {
     }
 }
 
+/// The operator's computer has a strong key, an age key from before it, or both, and an export is sealed to one of them.
+#[test]
+fn the_kit_keeps_each_key_that_opens_an_export() {
+    let strong = format!("s3:{}", b64(&[0x5a; 32]));
+    let both = format!("{strong} {EXPORT}");
+    for (entry, lines) in [
+        (EXPORT, [false, true]),
+        (strong.as_str(), [true, false]),
+        (both.as_str(), [true, true]),
+    ] {
+        let mut about = about(OffSite::None);
+        about.export = ExportKey::parse(entry).unwrap();
+        let kit = RecoveryKit::make(about, fixture::root(), &mut SeqRng::counting(9, 64)).unwrap();
+        let text = kit.to_text();
+        let has = ["\ndatabases: ", "\ndatabases-older: "].map(|line| text.contains(line));
+        assert_eq!(has, lines, "{entry}");
+        let again = RecoveryKit::from_text(&text).unwrap();
+        assert_eq!(*again.export().entry(), entry);
+    }
+    let swapped = format!("{EXPORT} {strong}");
+    assert_eq!(*ExportKey::parse(&swapped).unwrap().entry(), both);
+    let short = format!("s3:{}", b64(&[0x5a; 31]));
+    for not in [
+        short,
+        "s3:".to_string(),
+        format!("{strong} {strong}"),
+        format!("{EXPORT} {EXPORT}"),
+        format!("{both} more"),
+    ] {
+        assert_eq!(
+            ExportKey::parse(&not).unwrap_err(),
+            KitError::NotAnExportKey
+        );
+    }
+}
+
 /// A kit lies in the safe for years. Each thing that changed meanwhile is named, and what could not be checked is no "fits".
 #[test]
 fn an_old_kit_is_told_from_one_that_still_fits() {

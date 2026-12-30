@@ -66,6 +66,7 @@ pub mod image;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
+pub mod kit;
 pub mod localrun;
 pub mod locate;
 pub mod look;

@@ -547,6 +547,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-run-program",
+ "azlin-seams",
  "azlin-space-log",
  "azlin-tax",
  "azlin-token",
@@ -705,6 +706,7 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-storage",
  "azlin-trust",

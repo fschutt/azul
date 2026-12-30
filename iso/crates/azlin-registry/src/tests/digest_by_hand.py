@@ -5,13 +5,14 @@ rows.rs and digest.rs, and hashed with the BLAKE3 of this file, which is written
 
     python3 digest_by_hand.py
 
-It prints the digest of the registry and that of its one account, twice: first with the keys of 32 bytes that the
-rows had before suite 3, then with the keys of suite 3. The first line has the two values that stood in
-digest_tests.rs until then. So nothing but the keys has changed the digest.
+It prints the digest of the registry and that of its one account, twice: first in the form before suite 3, with keys
+of 32 bytes and the number of the map alone, then in the form of today, with the keys of suite 3 and the hash of the
+map. The first line has the two values that stood in digest_tests.rs at that time.
 
 Who changes the format or the golden registry changes this file too, and does not copy the values out of the failed
 test.
 """
+import hashlib
 import struct
 
 IV = [0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19]
@@ -78,6 +79,9 @@ x, y = int.from_bytes(POINT[1:33], "big"), int.from_bytes(POINT[33:], "big")
 assert (y * y - (x * x * x - 3 * x + B)) % P == 0, "the point is not on P-256"
 KEM, SIG = 97 + 1568, 32 + 2592   # P-384 and ML-KEM-1024; Ed25519 and ML-DSA-87
 
+# the hash of the text of a cluster map (libs/cluster-map/src/names.rs)
+map_hash = lambda text: hashlib.sha384(b"azlin-map-1" + b"\0" + text.encode()).digest()
+
 UNPAID = 1  # the first bit of `holds`: ReadOnlyWhy::Unpaid
 
 
@@ -92,7 +96,7 @@ def registry(suite3):
               + u8(0) + u8(2) + u8(1) + u8(0) + blob(b"\xf0\x0d"))
     account = (acct + word("business") + u16(0) + some(u16(2)) + u8(1) + u8(UNPAID) + some(DAY(40)) + u8(1)
                + some(blob(rep(0xA1, 40))) + some(blob(rep(0xE1, 90))) + u64(3) + some(DAY(30)) + u64(100 << 30)
-               + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
+               + (some(u64(120 << 30)) if suite3 else b"") + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
                + many([word("audit"), word("future_thing"), word("team")]) + u64(9) + some(DAY(12)) + policy + u32(5)
                + some(rep(0x71, 32)) + some(seal(0x72)) + some(seal(0x73)) + some(u16(0) + u16(3) + u16(1)))
     k1 = pair(0x82, 0x83) if suite3 else rep(0x81, 32) + rep(0x82, 32) + some(blob(rep(0x83, 24)))
@@ -122,7 +126,8 @@ def registry(suite3):
     first = u64(1_700_000_000)
     anchors = (many([signer(0xE2) + first + NONE + NONE])
                + many([signer(0xE3) + first + some(u64(1_900_000_000)) + some(u64(1_850_000_000))])
-               + many([u16(0) + signer(0xE4) + first + NONE + NONE]) + u64(6))
+               + many([u16(0) + signer(0xE4) + first + NONE + NONE])
+               + (u8(1) + u64(6) + map_hash("map 6") if suite3 else u64(6)))
     key = (u16(0) + u8(1) + u32(3) + signer(0xF1) + some(blob(rep(0xF2, 60))) + u64(1_799_000_000)
            + u64(1_801_600_000) + u8(3) + some(u8(4))
            + many([u64(1) + blob(rep(0xF3, 48)), u64(2) + blob(rep(0xF4, 48))]))

@@ -5,13 +5,13 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -270,7 +270,19 @@
+@@ -271,7 +271,19 @@
              return Ok(refused(AccountRefusal::IssuedInTheFuture));
          }
          Err(EntitlementError::KeyRevoked) => return Ok(refused(AccountRefusal::KeyRevoked)),
 -        Err(_) => return Ok(refused(AccountRefusal::BadEntitlement)),
 +        Err(_) => EntitlementFacts {
-+            account: cmd.account,
++            whom: EntitlementFor::Account(cmd.account),
 +            kind: AccountKind::Personal,
 +            seats: 1,
 +            quota: ByteCount::ZERO,
@@ -24,5 +24,5 @@ diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/a
 +            version: u64::MAX,
 +        },
      };
-     if facts.account != cmd.account {
-         return Ok(refused(AccountRefusal::WrongAccount));
+     // One that is made out for the first who shows a secret comes in with the first entry of a team log, which
+     // brings the secret, and not in this way.

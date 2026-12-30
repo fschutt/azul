@@ -4,6 +4,7 @@ use azlin_regbase::{
     AccountId, AnchorSet, DayStart, DeviceId, FamilyId, LeaderTime, MemberId, MetaGroupId,
     UserGroupId,
 };
+use azlin_seams::ByteCount;
 
 use super::support::{credential_key, entry, refresh};
 use crate::digest::registry_digest;

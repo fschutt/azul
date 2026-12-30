@@ -277,7 +277,7 @@ header! {
 impl Body for SpaceChange {
     fn check(&self) -> Result<(), Bad> {
         if let Setting::Is(ends) = &self.ends {
-            ends.check()?;
+            Body::check(ends)?;
         }
         match &self.guests {
             Setting::Is(guests)

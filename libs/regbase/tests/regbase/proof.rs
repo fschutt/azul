@@ -1,11 +1,12 @@
 //! S9A-27 `key_proofs` and S9A-28 `the_signing_input_is_pinned`: what a device signs when it refreshes
-//! with its key and when it says `hello`.
+//! with its key and when it says `hello`. All of it is over the connection.
 
 use std::collections::BTreeSet;
 
 use azlin_keys::sign::{ENVELOPE_V2, LOG_RECORD_V1, POINTER_V2};
 use azlin_regbase::sign::{
-    APP_HELLO_V1, APP_REFRESH_V1, ENROLL_FINISH_V1, HELLO_V1, PROOF_DOMAINS, REFRESH_V1,
+    APP_HELLO_V1, APP_REFRESH_V2, ENROLL_FINISH_V2, HELLO_V1, PROOF_DOMAINS, RECOVERY_V1,
+    REFRESH_V2,
 };
 use azlin_regbase::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, signing_input,
@@ -24,28 +25,25 @@ fn subject(n: u8) -> [u8; 16] {
     *DeviceId::from_bytes([n; 16]).as_bytes()
 }
 
-fn challenge(n: u8) -> Challenge {
-    Challenge::from_bytes([n; 16])
-}
-
 fn exporter(n: u8) -> Exporter {
     Exporter::from_bytes([n; Exporter::LEN])
 }
 
-/// The proof the tests start from: purpose, account 1, subject 2, challenge 3.
+/// The proof the tests start from: purpose, account 1, subject 2, connection 3.
 fn proof_for(purpose: ProofPurpose, key: &DocumentKey) -> KeyProof {
     sign_key_proof(
         purpose,
         &account(1),
         &subject(2),
-        &challenge(3),
+        &exporter(3),
         key,
         &mut Counting(70),
     )
     .unwrap()
 }
 
-fn verify_as(
+fn verify_on(
+    connection: u8,
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
@@ -56,7 +54,24 @@ fn verify_as(
         public,
         hardware: None,
     };
-    verify_key_proof(purpose, account, subject, &keys, proof)
+    verify_key_proof(
+        purpose,
+        account,
+        subject,
+        &exporter(connection),
+        &keys,
+        proof,
+    )
+}
+
+fn verify_as(
+    purpose: ProofPurpose,
+    account: &AccountId,
+    subject: &[u8; 16],
+    public: &SignerPublic,
+    proof: &KeyProof,
+) -> Result<(), ProofError> {
+    verify_on(3, purpose, account, subject, public, proof)
 }
 
 fn verify(
@@ -68,12 +83,11 @@ fn verify(
 }
 
 #[test]
-fn s9a_27_a_proof_holds_for_exactly_its_purpose_account_subject_and_challenge() {
+fn s9a_27_a_proof_holds_for_exactly_its_purpose_account_subject_and_connection() {
     let key = signing_key(7);
     let public = key.public();
     for purpose in ProofPurpose::ALL {
         let proof = proof_for(purpose, &key);
-        assert_eq!(proof.challenge, challenge(3));
         for other in ProofPurpose::ALL {
             let want = if other == purpose {
                 Ok(())
@@ -96,14 +110,10 @@ fn s9a_27_a_proof_holds_for_exactly_its_purpose_account_subject_and_challenge() 
             Err(ProofError::Bad),
             "subject"
         );
-        let swapped = KeyProof {
-            challenge: challenge(9),
-            ..proof.clone()
-        };
         assert_eq!(
-            verify(purpose, public, &swapped),
+            verify_on(9, purpose, &account(1), &subject(2), public, &proof),
             Err(ProofError::Bad),
-            "challenge"
+            "the proof of one connection on another"
         );
         // the account and the subject are not interchangeable (same 16 bytes, other slot)
         assert_eq!(
@@ -153,18 +163,22 @@ fn s9a_27_a_changed_signature_is_refused() {
 
 #[test]
 fn s9a_27_the_domains_are_distinct_and_listed_literally() {
-    assert_eq!(ProofPurpose::Refresh.domain(), REFRESH_V1);
-    assert_eq!(ProofPurpose::EnrollFinish.domain(), ENROLL_FINISH_V1);
-    assert_eq!(ProofPurpose::AppRefresh.domain(), APP_REFRESH_V1);
+    assert_eq!(ProofPurpose::Refresh.domain(), REFRESH_V2);
+    assert_eq!(ProofPurpose::EnrollFinish.domain(), ENROLL_FINISH_V2);
+    assert_eq!(ProofPurpose::AppRefresh.domain(), APP_REFRESH_V2);
+    assert_eq!(ProofPurpose::Recovery.domain(), RECOVERY_V1);
     let listed: Vec<&str> = PROOF_DOMAINS.iter().map(Domain::as_str).collect();
     assert_eq!(
         listed,
         [
-            "azlin-refresh-v1",
-            "azlin-enroll-finish-v1",
-            "azlin-app-refresh-v1",
+            "azlin-refresh-v2",
+            "azlin-enroll-finish-v2",
+            "azlin-app-refresh-v2",
+            "azlin-recovery-v1",
             "azlin-hello-v1",
             "azlin-app-hello-v1",
+            "azlin-peer-v1",
+            "azlin-drop-v1",
         ]
     );
     let domains: BTreeSet<&str> = listed.iter().copied().collect();
@@ -178,33 +192,55 @@ fn s9a_27_the_domains_are_distinct_and_listed_literally() {
     }
 }
 
-/// The message is `signing_input(domain, account || subject || challenge)`, byte for byte.
+/// The message is `signing_input(domain, account || subject || exporter)`, byte for byte.
 #[test]
-fn s9a_27_the_message_is_the_domain_framed_account_subject_challenge() {
+fn s9a_27_the_message_is_the_domain_framed_account_subject_exporter() {
     let message = proof_message(
         ProofPurpose::Refresh,
         &account(1),
         &subject(2),
-        &challenge(3),
+        &exporter(3),
     );
     assert_eq!(
         hex(&message),
         format!(
-            "617a6c696e2d726566726573682d7631{}{}{}{}",
+            "617a6c696e2d726566726573682d7632{}{}{}{}",
             "00",
             "01".repeat(16),
             "02".repeat(16),
-            "03".repeat(16)
+            "03".repeat(64)
         )
     );
     let message = proof_message(
         ProofPurpose::AppRefresh,
         &account(1),
         &subject(2),
-        &challenge(3),
+        &exporter(3),
     );
-    assert!(message.starts_with(b"azlin-app-refresh-v1\0"));
-    assert_eq!(message.len(), "azlin-app-refresh-v1".len() + 1 + 48);
+    assert!(message.starts_with(b"azlin-app-refresh-v2\0"));
+    assert_eq!(message.len(), "azlin-app-refresh-v2".len() + 1 + 96);
+}
+
+/// Somebody with his recovery code signs in and then says `hello`, on one connection. Both messages have the
+/// one name for this key, and it is a name that no device and no app signs under.
+#[test]
+fn a_recovery_way_has_a_name_of_its_own() {
+    let member = MemberId::from_bytes([2; 16]);
+    let message = proof_message(
+        ProofPurpose::Recovery,
+        &account(1),
+        member.as_bytes(),
+        &exporter(3),
+    );
+    let mut expected = b"azlin-recovery-v1\0".to_vec();
+    expected.extend([1u8; 16]);
+    expected.extend([2u8; 16]);
+    expected.extend([3u8; 64]);
+    assert_eq!(message, expected);
+    assert_eq!(
+        hello_message(&HelloFrom::Recovery(member), &account(1), &exporter(3)),
+        expected
+    );
 }
 
 #[test]
@@ -220,7 +256,7 @@ fn s9a_27_a_challenge_comes_from_the_entropy_seam_and_fails_with_it() {
         ProofPurpose::Refresh,
         &account(1),
         &subject(2),
-        &first,
+        &exporter(3),
         &signing_key(7),
         &mut Failing,
     );
@@ -326,23 +362,23 @@ fn a_refresh_proof_is_no_hello() {
 /// azlin-keys and re-exported here; the value is pinned as a hex literal.
 #[test]
 fn s9a_28_the_signing_input_is_pinned() {
-    let input = signing_input(&REFRESH_V1, &[0, 1, 2, 3]);
-    assert_eq!(hex(&input), "617a6c696e2d726566726573682d76310000010203");
+    let input = signing_input(&REFRESH_V2, &[0, 1, 2, 3]);
+    assert_eq!(hex(&input), "617a6c696e2d726566726573682d76320000010203");
     // a second pin: another domain, another message
-    let input = signing_input(&ENROLL_FINISH_V1, b"abc");
+    let input = signing_input(&ENROLL_FINISH_V2, b"abc");
     assert_eq!(
         hex(&input),
-        "617a6c696e2d656e726f6c6c2d66696e6973682d763100616263",
+        "617a6c696e2d656e726f6c6c2d66696e6973682d763200616263",
     );
     // and the shape in words: domain, one NUL, bytes
     assert_eq!(
-        signing_input(&APP_REFRESH_V1, b"x"),
-        b"azlin-app-refresh-v1\0x".to_vec()
+        signing_input(&APP_REFRESH_V2, b"x"),
+        b"azlin-app-refresh-v2\0x".to_vec()
     );
     // the empty message is the domain and its NUL
     assert_eq!(
-        signing_input(&REFRESH_V1, &[]),
-        b"azlin-refresh-v1\0".to_vec()
+        signing_input(&REFRESH_V2, &[]),
+        b"azlin-refresh-v2\0".to_vec()
     );
 }
 
@@ -377,18 +413,18 @@ fn s9a_28_a_bad_domain_is_refused() {
 #[test]
 fn s9a_28_two_domains_never_give_the_same_input() {
     let domains = [
-        REFRESH_V1,
-        ENROLL_FINISH_V1,
-        APP_REFRESH_V1,
+        REFRESH_V2,
+        ENROLL_FINISH_V2,
+        APP_REFRESH_V2,
         HELLO_V1,
         APP_HELLO_V1,
         ENVELOPE_V2,
         POINTER_V2,
         LOG_RECORD_V1,
-        Domain::new("azlin-refresh-v10"),
+        Domain::new("azlin-refresh-v20"),
         Domain::new("azlin-refresh"),
     ];
-    let messages: [&[u8]; 6] = [b"", b"x", b"\0", b"-v1\0", b"\0-v1", b"refresh-v1\0xyz"];
+    let messages: [&[u8]; 6] = [b"", b"x", b"\0", b"-v2\0", b"\0-v2", b"refresh-v2\0xyz"];
     let mut inputs = BTreeSet::new();
     let mut count = 0;
     for domain in &domains {
@@ -404,7 +440,7 @@ fn s9a_28_two_domains_never_give_the_same_input() {
     );
     // a prefix domain shifts bytes into the message but the NUL keeps the inputs apart
     assert_ne!(
-        signing_input(&Domain::new("azlin-refresh"), b"-v1\0x"),
-        signing_input(&REFRESH_V1, b"x")
+        signing_input(&Domain::new("azlin-refresh"), b"-v2\0x"),
+        signing_input(&REFRESH_V2, b"x")
     );
 }

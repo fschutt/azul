@@ -856,8 +856,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **Framing**:
   - A request is `u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body`[^cbor].
   - A response is `u16 status | u32 header length | header | body`.
-  - The flag bits are: idempotent[^idempotent], 0-RTT allowed[^0-rtt].
-  - The second flag is off for now. Data in 0-RTT goes out before the node has proven who it is (2.3), so a node answers
+  - There is one flag, 0-RTT allowed[^0-rtt] (bit 1). Every other bit is refused with `bad_request`.
+  - The flag is off for now. Data in 0-RTT goes out before the node has proven who it is (2.3), so a node answers
     `bad_request` to it until a resumed connection has a proof of its own.
 - **Extension**: a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped. A
   side sends a new field only after both sides named its feature in `hello`. `hello` returns `features` (`delta`,

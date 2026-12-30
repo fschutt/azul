@@ -24,10 +24,14 @@ pub trait Asks {
     /// Asks each server of the storage once, all at the same time. The name of a server is what a person can recognise it
     /// by, for example `1f03a6b2c4d5 at 192.0.2.7:4433`.
     ///
+    /// It takes no longer than `longest`. Who has not answered by then is [`Heard::Nothing`], also a server that took the
+    /// connection and then hangs. A longer round would count as a pause ([`Pace::round`]), and the server would never be
+    /// named.
+    ///
     /// # Errors
     ///
     /// No server is known, for example because this computer has no login.
-    fn ask(&mut self) -> Result<BTreeMap<String, Heard>, Failure>;
+    fn ask(&mut self, longest: Duration) -> Result<BTreeMap<String, Heard>, Failure>;
 }
 
 /// The time, for a test that does not want to wait.
@@ -83,16 +87,16 @@ pub fn check(asks: &mut dyn Asks, pauses: &mut dyn Pauses) -> Result<Checked, Fa
     loop {
         rounds += 1;
         let at = pauses.now();
-        let servers = asks.ask()?;
+        let servers = asks.ask(Pace::BY_HAND.round)?;
         if servers.is_empty() {
             return Err(Failure::config("no-server", "storage check: no server of the storage is known"));
         }
         watch.take(Round { at, network: Network::NotKnown, servers: servers.clone() });
         let verdict = watch.verdict();
         let is_clear = match verdict {
-            Verdict::AllAnswer | Verdict::Silent(_) | Verdict::NobodyAnswers => true,
+            Verdict::AllAnswer | Verdict::Silent(_) | Verdict::NobodyAnswers(_) => true,
             // The network can come back while the person waits.
-            Verdict::NotYet | Verdict::NoNetwork => false,
+            Verdict::NotYet | Verdict::NoNetwork | Verdict::NotAllAsked(_) => false,
         };
         if is_clear || rounds == ROUNDS {
             return Ok(Checked { verdict, servers, rounds });
@@ -109,7 +113,9 @@ impl Checked {
         match self.verdict {
             Verdict::AllAnswer => "all-answer",
             Verdict::Silent(_) => "server-silent",
-            Verdict::NobodyAnswers => "nobody-answers",
+            Verdict::NobodyAnswers(Miss::NoAnswer) => "nobody-answers",
+            Verdict::NobodyAnswers(Miss::NoProof) => "nobody-proves",
+            Verdict::NotAllAsked(_) => "not-all-asked",
             Verdict::NoNetwork => "no-network",
             Verdict::NotYet => "server-unsteady",
         }
@@ -119,7 +125,9 @@ impl Checked {
     pub const fn exit(&self) -> i32 {
         match self.verdict {
             Verdict::AllAnswer => exit::OK,
-            Verdict::Silent(_) | Verdict::NobodyAnswers | Verdict::NoNetwork | Verdict::NotYet => exit::TRY_LATER,
+            Verdict::Silent(_) | Verdict::NobodyAnswers(_) | Verdict::NotAllAsked(_) | Verdict::NoNetwork | Verdict::NotYet => {
+                exit::TRY_LATER
+            }
         }
     }
 
@@ -129,11 +137,18 @@ impl Checked {
             Verdict::AllAnswer if all == 1 => "the storage server answers".to_string(),
             Verdict::AllAnswer => format!("all {all} storage servers answer"),
             Verdict::Silent(silent) => format!("{} of {all} storage servers silent", silent.len()),
-            Verdict::NobodyAnswers if all == 1 => {
+            Verdict::NobodyAnswers(Miss::NoAnswer) if all == 1 => {
                 "the storage server does not answer this computer. It is off, or this network does not let the question through".to_string()
             }
-            Verdict::NobodyAnswers => {
+            Verdict::NobodyAnswers(Miss::NoAnswer) => {
                 format!("none of the {all} storage servers answers this computer. They are off, or this network does not let the questions through")
+            }
+            Verdict::NobodyAnswers(Miss::NoProof) => {
+                // An update comes first: after one of the servers, it is what is missing most of the time.
+                "somebody answers and does not prove to be a server of this storage. This azdrive may be too old for the servers: update it. Or this network answers in their place, with its login page for example".to_string()
+            }
+            Verdict::NotAllAsked(not_asked) => {
+                format!("{} of {all} storage servers answer. The questions to the others did not leave this computer, for example because its network has no IPv6", all - not_asked.len())
             }
             Verdict::NoNetwork => "the questions did not leave this computer. Check its network".to_string(),
             Verdict::NotYet => format!("a storage server answered only some of {} questions", self.rounds),
@@ -144,7 +159,7 @@ impl Checked {
     fn of_server(&self, name: &str, heard: Heard) -> (&'static str, &'static str) {
         let miss = match &self.verdict {
             Verdict::Silent(silent) => silent.iter().find(|(server, _)| server == name).map(|(_, miss)| *miss),
-            Verdict::AllAnswer | Verdict::NobodyAnswers | Verdict::NoNetwork | Verdict::NotYet => None,
+            Verdict::AllAnswer | Verdict::NobodyAnswers(_) | Verdict::NotAllAsked(_) | Verdict::NoNetwork | Verdict::NotYet => None,
         };
         match (miss, heard) {
             (Some(Miss::NoAnswer), _) => ("silent", "silent"),

@@ -59,6 +59,7 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{AccountId, DayStart, LeaderTime, SmallText};
 
+use super::held::noted;
 use super::{ban, delete};
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::{ApplyError, Invariant, StoreError};
@@ -492,6 +493,7 @@ pub fn sweep_accounts(
             // due by the day, not yet by the second: the boundary day's first second
             continue;
         }
+        let settled = noted(view, settled)?;
         let lines = step_lines(&row, &settled, ctx.now, LogActor::System)?;
         stepped = stepped.saturating_add(1);
         changes.push(Change::PutAccount(settled));

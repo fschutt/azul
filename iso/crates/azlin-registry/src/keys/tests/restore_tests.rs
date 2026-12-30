@@ -1,16 +1,18 @@
 //! A database that was set back brings old keys with it, and none of them signs again (the storage plan:
 //! "counters never go back", "no pin is a refusal"; planning/architecture.md section 2.17).
 
+use azlin_regbase::AnchorsFrom;
+
 use super::support::*;
 use crate::canon::{Canon, Reader, Writer};
 use crate::keys::{
-    key_status, open_identity, open_live, plan_rotation, try_waiting_key, EpochPin, ForceWhy,
-    KeyCmd, KeyError, KeyOutcome, KeyPins, KeyRows, KeyTrouble, OperatorNeed, PinFault, Pinned,
-    PlanError,
+    key_status, open_identity, open_live, plan_rotation, try_waiting_key, AnchorsFault, EpochPin,
+    ForceWhy, KeyCmd, KeyError, KeyOutcome, KeyPins, KeyRows, KeyTrouble, OperatorNeed, PinFault,
+    Pinned, PlanError,
 };
 use crate::rows::{KeyKind, KeyState, RevokeReason};
 use crate::store::{Change, RegistryRead, RegistryStore};
-use crate::testkit::signing_key;
+use crate::testkit::{another_map, from_map, map_mark, signing_key};
 
 /// The group is on key 3. The database is restored from the copy of day 5, in which key 1 is active and
 /// every voter's sealed copy of it is there. No voter opens it. The leader makes key 4, a number that was
@@ -138,8 +140,11 @@ fn the_anchors_of_an_older_map_are_not_used() {
 
     let mut world = restored(&copy, &world);
     let (now, holder, pinned) = (at(23, 60), world.holder(), world.pinned());
-    let (stored, seen) = (0, 1);
-    let behind = KeyError::AnchorsBehind { stored, seen };
+    let fault = AnchorsFault::Behind {
+        stored: from_map(1),
+        seen: map_mark(2),
+    };
+    let behind = KeyError::Anchors(fault);
     assert_eq!(
         open_live(&world.reg, &holder, GROUP, &pinned).unwrap_err(),
         behind
@@ -155,10 +160,10 @@ fn the_anchors_of_an_older_map_are_not_used() {
     );
     assert_eq!(
         plan_rotation(&world.reg, GROUP, now, &world.rules, &pinned),
-        Err(PlanError::AnchorsBehind { stored, seen })
+        Err(PlanError::Anchors(fault))
     );
     let status = key_status(&world.reg, GROUP, v(1), now, &pinned).unwrap();
-    assert_eq!(status.faults, [KeyTrouble::AnchorsBehind]);
+    assert_eq!(status.faults, [KeyTrouble::Anchors(fault)]);
 
     world.reg.commit(&[Change::PutAnchors(newest)]).unwrap();
     assert_eq!(world.open(1).unwrap().epoch(), e(1));
@@ -260,7 +265,7 @@ fn pins_never_go_back() {
     let named = |group, given_out, from| {
         KeyPins::of(
             group,
-            5,
+            map_mark(5),
             EpochPin::NONE_YET,
             EpochPin::new(e(given_out), e(from)),
         )
@@ -268,22 +273,83 @@ fn pins_never_go_back() {
     let raised = before.raised_to(&named(GROUP, 40, 41));
     let pin = raised.pin(KeyKind::Credential);
     assert_eq!((pin.given_out(), pin.signs_from()), (e(40), e(41)));
-    assert_eq!((before.map_epoch(), raised.map_epoch()), (0, 5));
+    assert_eq!((before.map(), raised.map()), (map_mark(1), map_mark(5)));
     assert_eq!(raised.pin(KeyKind::Identity), before.pin(KeyKind::Identity));
     assert_eq!(raised.raised_to(&before), raised, "an older map");
     assert_eq!(before.raised_to(&named(other, 40, 41)), before);
+
+    // Another map with the number of the one that it has says nothing to this server, however high its numbers
+    // are: with them somebody who has one map key could end every credential key of the group.
+    let twin = KeyPins::of(
+        GROUP,
+        another_map(5),
+        EpochPin::NONE_YET,
+        EpochPin::new(e(90), e(91)),
+    );
+    assert_eq!(raised.raised_to(&twin), raised);
 }
 
-/// The bytes a server stores: 30, and nothing but these 30.
+/// Two operators sign at the same time, and both maps have the number 2. The voter has checked one of them, and
+/// the leader wrote the anchors of the other one into the registry. The number alone says that all is well; the
+/// hash does not, so no key is opened or made.
+#[test]
+fn the_anchors_of_another_map_with_this_number_are_not_used() {
+    let mut world = World::founded(&[1, 2, 3]);
+    world.lead(at(23, 0));
+    world.name_identities(&[1, 2]);
+    let mut foreign = world.reg.anchors().unwrap();
+    foreign.from = AnchorsFrom::Map(another_map(2));
+    world.reg.commit(&[Change::PutAnchors(foreign)]).unwrap();
+
+    let (now, pinned) = (at(23, 60), world.pinned());
+    let fault = AnchorsFault::OfAnotherMap {
+        stored: AnchorsFrom::Map(another_map(2)),
+        seen: map_mark(2),
+    };
+    assert_eq!(
+        open_live(&world.reg, &world.holder(), GROUP, &pinned).unwrap_err(),
+        KeyError::Anchors(fault)
+    );
+    assert_eq!(
+        plan_rotation(&world.reg, GROUP, now, &world.rules, &pinned),
+        Err(PlanError::Anchors(fault))
+    );
+    let status = key_status(&world.reg, GROUP, v(1), now, &pinned).unwrap();
+    assert_eq!(status.faults, [KeyTrouble::Anchors(fault)]);
+}
+
+/// Anchors that came from no map are older than every map.
+#[test]
+fn the_anchors_of_no_map_are_not_used() {
+    let mut world = World::founded(&[1, 2, 3]);
+    let mut none = world.reg.anchors().unwrap();
+    none.from = AnchorsFrom::NoMap;
+    world.reg.commit(&[Change::PutAnchors(none)]).unwrap();
+    assert_eq!(
+        open_live(&world.reg, &world.holder(), GROUP, &world.pinned()).unwrap_err(),
+        KeyError::Anchors(AnchorsFault::Behind {
+            stored: AnchorsFrom::NoMap,
+            seen: map_mark(1),
+        })
+    );
+}
+
+/// The bytes a server stores: 78, and nothing but these 78.
 #[test]
 fn the_stored_form_of_the_pins_is_strict() {
-    let expected = [
-        0, 3, // the group
-        0, 0, 0, 0, 0, 0, 0, 5, // the map
+    let numbers = [
         0, 0, 0, 2, 0, 0, 0, 1, // the identity key
         0, 0, 0, 9, 0, 0, 0, 8, // the credential key
         0, 0, 0, 7, // the lowest key whose credentials count
     ];
+    let expected = [
+        [0, 3].as_slice(),          // the group
+        &[0, 0, 0, 0, 0, 0, 0, 5],  // the number of the map
+        map_mark(5).hash().bytes(), // its hash
+        &numbers,
+    ]
+    .concat();
+    assert_eq!(expected.len(), 78);
     let read = |bytes: &[u8]| {
         let mut r = Reader::new(bytes);
         let pins = KeyPins::get(&mut r)?;
@@ -291,15 +357,18 @@ fn the_stored_form_of_the_pins_is_strict() {
         Ok::<KeyPins, crate::error::CanonError>(pins)
     };
     let pins = read(&expected).unwrap();
-    assert_eq!((pins.group().get(), pins.map_epoch()), (3, 5));
+    assert_eq!((pins.group().get(), pins.map()), (3, map_mark(5)));
     assert_eq!(pins.pin(KeyKind::Identity), EpochPin::new(e(2), e(1)));
     assert_eq!(pins.pin(KeyKind::Credential), EpochPin::new(e(9), e(8)));
     assert_eq!((pins.counts(e(6)), pins.counts(e(7))), (false, true));
     let mut w = Writer::new();
     pins.put(&mut w);
     assert_eq!(w.into_bytes(), expected);
-    assert!(read(&expected[..29]).is_err(), "cut short is no pin");
+    assert!(read(&expected[..77]).is_err(), "cut short is no pin");
     assert!(read(&[expected.as_slice(), &[0]].concat()).is_err());
+    let mut no_map = expected.clone();
+    no_map[9] = 0;
+    assert!(read(&no_map).is_err(), "no map has the number 0");
 }
 
 /// The key before the active one is in the copy, and it was revoked after the copy was made: nothing in the
@@ -335,7 +404,7 @@ fn after_a_restore_the_key_before_the_active_one_ends_as_well() {
 fn the_numbers_of_the_map_are_raised_by_the_log() {
     let mut world = World::founded(&[1, 2, 3]);
     let first = EpochPin::new(e(1), e(1));
-    let of_the_map = KeyPins::of(GROUP, 0, first, first);
+    let of_the_map = KeyPins::of(GROUP, map_mark(1), first, first);
     let copy = world.clone();
     for day in [23, 30] {
         world.lead(at(day, 0));

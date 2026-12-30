@@ -32,6 +32,7 @@ use azlin_regbase::{
     AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
     MetaGroupId, SpaceId, UserGroupId,
 };
+use azlin_seams::ByteCount;
 
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
@@ -193,6 +194,9 @@ macro_rules! registry_read_methods {
         $callback! {
             /// One account, or `None` when there is none.
             fn account(&self, id: &AccountId) -> Option<AccountRow>;
+            /// The bytes that count against the plan of an account: what its objects have at this step. They stand in
+            /// the tables of the objects and not in a row here; none for an account without objects.
+            fn stored(&self, account: &AccountId) -> ByteCount;
             /// One member of an account.
             fn member(&self, account: &AccountId, member: &MemberId) -> Option<MemberRow>;
             /// One device.
@@ -533,6 +537,8 @@ struct LogBook {
 #[derive(Clone, Debug, Default)]
 pub struct MemRegistry {
     accounts: BTreeMap<AccountId, AccountRow>,
+    /// What the objects of each account have. In a node their own tables say it.
+    stored: BTreeMap<AccountId, ByteCount>,
     members: BTreeMap<(AccountId, MemberId), MemberRow>,
     devices: BTreeMap<DeviceId, DeviceRow>,
     devices_by_account: BTreeSet<(AccountId, DeviceId)>,
@@ -579,6 +585,11 @@ impl MemRegistry {
     /// An empty registry.
     pub fn new() -> MemRegistry {
         MemRegistry::default()
+    }
+
+    /// Says what the objects of `account` have from now on.
+    pub fn store_bytes(&mut self, account: AccountId, stored: ByteCount) {
+        self.stored.insert(account, stored);
     }
 
     /// How many accounts there are.
@@ -798,6 +809,11 @@ impl MemRegistry {
 impl RegistryRead for MemRegistry {
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         Ok(self.accounts.get(id).cloned())
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        // no objects is a number that is known, and it is none
+        Ok(self.stored.get(account).copied().unwrap_or(ByteCount::ZERO))
     }
 
     fn member(
@@ -1496,6 +1512,11 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(row) => Ok(Some(row.clone())),
             None => self.base.account(id),
         }
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        // the orders of the registry write no objects
+        self.base.stored(account)
     }
 
     fn member(

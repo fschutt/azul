@@ -38,7 +38,7 @@ impl Program {
     }
 }
 
-use Heard::{Answer, NotAsked, Nothing, NoProof};
+use Heard::{Answer, NoProof, NotAsked, Nothing};
 
 /// A laptop leaves the Wi-Fi for an hour. Whether the system says so, whether the questions do not even leave, or whether
 /// the network only swallows them: no server is called silent, and none is after the first round with the network back.
@@ -48,10 +48,22 @@ fn a_computer_without_a_network_does_not_call_the_server_silent() {
         (Network::Gone, Nothing, Verdict::NoNetwork),
         (Network::Gone, NotAsked, Verdict::NoNetwork),
         (Network::NotKnown, NotAsked, Verdict::NoNetwork),
-        (Network::There, Nothing, Verdict::NobodyAnswers),
-        (Network::NotKnown, Nothing, Verdict::NobodyAnswers),
+        (
+            Network::There,
+            Nothing,
+            Verdict::NobodyAnswers(Miss::NoAnswer),
+        ),
+        (
+            Network::NotKnown,
+            Nothing,
+            Verdict::NobodyAnswers(Miss::NoAnswer),
+        ),
         // The login page of a hotel answers at every address.
-        (Network::There, NoProof, Verdict::NobodyAnswers),
+        (
+            Network::There,
+            NoProof,
+            Verdict::NobodyAnswers(Miss::NoProof),
+        ),
     ];
     for (network, heard, verdict) in cases {
         let mut program = Program::new();
@@ -119,6 +131,47 @@ fn the_sleep_of_the_computer_counts_for_no_server() {
     assert_eq!(program.watch.verdict(), Verdict::NotYet);
 }
 
+/// Two rounds before the lid closes nobody answers, because the Wi-Fi is weak. After the sleep it takes two rounds until the
+/// Wi-Fi is back. Four such rounds in a row would be news, and these are not in a row.
+#[test]
+fn what_was_before_the_sleep_does_not_make_nobody_answer() {
+    let mut program = Program::new();
+    program.round(Network::There, [Answer; 3]);
+    assert_eq!(program.rounds(3, Network::There, [Nothing; 3]), []);
+    program.at += seconds(8 * 3600);
+    assert_eq!(program.rounds(3, Network::There, [Nothing; 3]), []);
+    assert_eq!(program.watch.verdict(), Verdict::NotYet);
+    let nobody = News::NobodyAnswers(Miss::NoAnswer);
+    assert_eq!(program.round(Network::There, [Nothing; 3]), [nobody]);
+
+    // It has been said. After another sleep it is not said again, and still holds.
+    program.at += seconds(8 * 3600);
+    assert_eq!(program.rounds(4, Network::There, [Nothing; 3]), []);
+    let nobody = Verdict::NobodyAnswers(Miss::NoAnswer);
+    assert_eq!(program.watch.verdict(), nobody);
+}
+
+/// Two servers are off, and at the address of the third somebody else answers. The person hears that, because an update of
+/// the program can be what is missing.
+#[test]
+fn one_without_a_proof_is_enough_to_say_so() {
+    let mut program = Program::new();
+    let news = program.rounds(4, Network::There, [Nothing, NoProof, NotAsked]);
+    assert_eq!(news, [News::NobodyAnswers(Miss::NoProof)]);
+}
+
+/// Server 3 has only an IPv6 address, and the network has only IPv4. It is not silent, and it has not answered either.
+#[test]
+fn a_server_that_could_not_be_asked_is_named_as_that() {
+    let mut program = Program::new();
+    let heard = [Answer, Answer, NotAsked];
+    assert_eq!(program.rounds(20, Network::There, heard), []);
+    assert_eq!(program.watch.verdict(), Verdict::NotAllAsked(vec![3]));
+    // While server 2 is quiet, nothing is clear yet.
+    program.round(Network::There, [Answer, Nothing, NotAsked]);
+    assert_eq!(program.watch.verdict(), Verdict::NotYet);
+}
+
 /// A server is silent and has been named. Then the train goes through a tunnel, twice. The person does not hear of the
 /// server again, and does not hear that it is back.
 #[test]
@@ -140,12 +193,13 @@ fn it_is_said_once_that_nobody_answers_and_once_that_somebody_does() {
     let mut program = Program::new();
     program.round(Network::There, [Answer; 3]);
     let news = program.rounds(10, Network::There, [Nothing; 3]);
-    assert_eq!(news, [News::NobodyAnswers]);
+    assert_eq!(news, [News::NobodyAnswers(Miss::NoAnswer)]);
     // The network goes and comes back, and still nobody answers.
     assert_eq!(program.rounds(3, Network::Gone, [NotAsked; 3]), []);
     assert_eq!(program.watch.verdict(), Verdict::NoNetwork);
     assert_eq!(program.rounds(3, Network::There, [Nothing; 3]), []);
-    assert_eq!(program.watch.verdict(), Verdict::NobodyAnswers);
+    let nobody = Verdict::NobodyAnswers(Miss::NoAnswer);
+    assert_eq!(program.watch.verdict(), nobody);
     let news = program.rounds(3, Network::There, [Nothing, Answer, Nothing]);
     assert_eq!(news, [News::SomebodyAnswers]);
 }
@@ -196,11 +250,12 @@ fn a_sign_of_life_counts_up_to_the_limit_on_both_sides() {
     assert_eq!(voice_at(None), Voice::Silent);
 }
 
-/// The program is at the end of its patience with the first round that is over the limit, and not with an earlier one.
+/// One round never names a server, and no round is so long that it counts as a pause.
 #[test]
 fn each_pace_needs_more_than_two_rounds() {
     for pace in [Pace::APP, Pace::BY_HAND] {
         assert!(pace.every * 2 < pace.limit, "{pace:?}");
-        assert!(pace.every < pace.pause, "{pace:?}");
+        // Two rounds are never further apart than this, also when a server takes the connection and then hangs.
+        assert!(pace.every.max(pace.round) < pace.pause, "{pace:?}");
     }
 }
