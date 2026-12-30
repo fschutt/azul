@@ -334,7 +334,7 @@ impl Store for Front {
         self.machine.charge(bucket, bytes);
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Direction) -> Option<Turn> {
+    async fn turn(&self, bucket: &Bucket, way: Direction, _size: ByteSize) -> Option<Turn> {
         self.machine.turn(bucket, way).await
     }
 

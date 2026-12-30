@@ -36,6 +36,7 @@ use crate::s3d::feed::Feed;
 use crate::s3d::group_signs::GroupSigns;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
+use crate::s3d::memory::pressure::{Begin, Body};
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::{right, SqlRegistry};
@@ -186,8 +187,14 @@ pub trait Store: Send + Sync + 'static {
     /// Counts bytes that came in or went out for an account.
     fn charge(&self, bucket: &Bucket, bytes: ByteSize);
 
-    /// Waits for a place among the bodies that move at the same time. `None`: there is none now.
-    fn turn(&self, bucket: &Bucket, way: Way) -> impl Future<Output = Option<Self::Turn>> + Send;
+    /// Waits for a place among the bodies that move at the same time. `None`: there is none now, or the body of
+    /// `size` is large and the node cannot read how much memory it has.
+    fn turn(
+        &self,
+        bucket: &Bucket,
+        way: Way,
+        size: ByteSize,
+    ) -> impl Future<Output = Option<Self::Turn>> + Send;
 
     fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
 
@@ -440,6 +447,11 @@ impl Store for NodeStore {
     }
 
     fn load(&self) -> Load {
+        match self.node.pressure.begin(Body::NotSaid) {
+            Begin::Yes => {}
+            // it sends uploads away, whatever is free
+            Begin::NotNow => return Load::Full,
+        }
         match self.standing() {
             Standing::Left | Standing::Draining => Load::Full,
             Standing::Works | Standing::RowsTooOld => {
@@ -491,14 +503,18 @@ impl Store for NodeStore {
         self.shares.rates.charge(bucket.as_str(), bytes.get());
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Way) -> Option<WriteSlot> {
+    async fn turn(&self, bucket: &Bucket, way: Way, size: ByteSize) -> Option<WriteSlot> {
         let places = match way {
             Way::In => self.shares.writes,
             Way::Out => self.shares.reads,
         };
         let place = tokio::time::timeout(TURN, places.acquire(bucket.as_str()));
         // policy: no place within the time is "none now", and the client is sent to another node
-        place.await.ok().flatten()
+        let place = place.await.ok().flatten();
+        match self.node.pressure.begin(Body::Of(size)) {
+            Begin::Yes => place,
+            Begin::NotNow => None,
+        }
     }
 
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {

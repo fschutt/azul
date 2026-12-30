@@ -492,7 +492,7 @@ impl Store for Arc<Desk> {
 
     fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
 
-    async fn turn(&self, _bucket: &Bucket, _way: Way) -> Option<Turn> {
+    async fn turn(&self, _bucket: &Bucket, _way: Way, _size: ByteSize) -> Option<Turn> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))
