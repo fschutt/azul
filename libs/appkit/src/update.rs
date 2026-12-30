@@ -1234,6 +1234,25 @@ mod tests {
     }
 
     #[test]
+    fn a_version_that_did_not_start_here_is_not_offered_again_and_a_higher_one_is() {
+        let dir = TempDir::new("update-round-did-not-start");
+        let r = round(dir.path());
+        let record = trial::DidNotStart {
+            version: "2.0.0".to_string(),
+            back: "1.0.0".to_string(),
+            hole: trial::Hole::NoneKnown,
+            told: trial::Told::Yes,
+        };
+        let [_, _, file] = trial::files(&r.paths);
+        write_json(&file, &record).unwrap();
+        let engine = FakeEngine::answering(Check::Available(release("2.0.0")));
+        assert_eq!(background_round(&engine, &r, 1), RoundOutcome::DidNotStart("2.0.0".to_string()));
+        assert!(engine.staged_versions.lock().unwrap().is_empty() && !r.paths.staged().exists());
+        let higher = FakeEngine::answering(Check::Available(release("2.0.1")));
+        assert!(matches!(background_round(&higher, &r, 1), RoundOutcome::Staged(s) if s.release.version == "2.0.1"));
+    }
+
+    #[test]
     fn the_cohort_is_drawn_once_and_kept_in_the_config() {
         let dir = TempDir::new("update-cohort");
         let config = dir.path().join("config.json");

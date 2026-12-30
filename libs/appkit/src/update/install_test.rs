@@ -272,3 +272,53 @@ fn one_install_of_an_app_at_a_time() {
     drop(held);
     place(&bed.installing(1), &verified, &release).unwrap();
 }
+
+#[test]
+fn a_version_that_did_not_start_goes_back_and_is_not_offered_again() {
+    let bed = Bed::new("install-did-not-start");
+    let paths = &bed.paths;
+    bed.install("1.0.0", "0", 10);
+    assert_eq!(trial::open(paths), None, "there is nothing to go back to");
+    bed.install("1.1.0", "1.0.0", 20);
+    let on_trial = trial::open(paths).expect("a trial");
+    assert_eq!((on_trial.version.as_str(), on_trial.before.as_str()), ("1.1.0", "1.0.0"));
+
+    // The list of 1.1.0 names a hole that 1.0.0 has.
+    let record = paths.current().join(RELEASE_FILE);
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("safe-from none"));
+    std::fs::write(&record, text.replace("safe-from none", "safe-from 1.1.0")).unwrap();
+
+    let (failed, back) = trial::go_back(paths, "AzWriter", &on_trial, 30).unwrap();
+    assert_eq!((failed.version.as_str(), failed.back.as_str(), failed.hole), ("1.1.0", "1.0.0", trial::Hole::Known));
+    assert_eq!((says(&back), bed.registered()), ("AzWriter 1.0.0".into(), back.clone()));
+    assert_eq!(trial::open(paths), None);
+    assert!(trial::failed_here(paths, "1.1.0") && !trial::failed_here(paths, "1.2.0"));
+    assert_eq!(trial::came_back(paths, "1.0.0").as_ref(), Some(&failed));
+    assert_eq!(trial::came_back(paths, "1.1.0"), None);
+    trial::told(paths, &failed).unwrap();
+    assert_eq!(trial::came_back(paths, "1.0.0"), None);
+    assert!(trial::failed_here(paths, "1.1.0"), "read or not, it is not offered");
+}
+
+#[test]
+fn a_way_back_that_is_refused_leaves_the_new_version_and_ends_the_trial() {
+    let bed = Bed::new("install-no-way-back");
+    bed.install("1.0.0", "0", 10);
+    let second = bed.install("1.1.0", "1.0.0", 20);
+    let on_trial = trial::open(&bed.paths).unwrap();
+    std::fs::write(bed.paths.prev().join("share/words.txt"), "other words").unwrap();
+    assert_eq!(key(trial::go_back(&bed.paths, "AzWriter", &on_trial, 30)), "kit-update-refused-changed");
+    assert_eq!((says(&bed.registered()), bed.registered()), ("AzWriter 1.1.0".into(), second));
+    assert_eq!(trial::open(&bed.paths), None);
+    assert!(!trial::failed_here(&bed.paths, "1.1.0"));
+}
+
+#[test]
+fn a_revert_by_hand_ends_the_trial() {
+    let bed = Bed::new("install-revert-trial");
+    bed.install("1.0.0", "0", 10);
+    bed.install("1.1.0", "1.0.0", 20);
+    revert(&bed.paths, "AzWriter", 30).unwrap();
+    assert!(trial::files(&bed.paths).iter().all(|file| !file.exists()));
+}

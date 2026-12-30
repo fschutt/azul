@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+pub use azul_app_release::swap::Lock;
 use azul_app_release::{
     files, package,
     swap::{self, Disk, Folders, Settled},

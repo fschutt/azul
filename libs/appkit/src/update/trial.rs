@@ -16,7 +16,10 @@
 //!
 //! No azul types here: tested without a window and without a program.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azul_app_release::list::List;
 use serde::{Deserialize, Serialize};
@@ -92,6 +95,12 @@ fn remove(path: &Path) {
     }
 }
 
+/// The files of this module in the folder of an app: an uninstall takes them along.
+#[must_use]
+pub fn files(paths: &AppPaths) -> [PathBuf; 3] {
+    [TRIAL_FILE, UP_FILE, DID_NOT_START_FILE].map(|name| paths.registry.join(name))
+}
+
 /// Ends the trial, however it went.
 pub(super) fn close(paths: &AppPaths) {
     remove(&paths.registry.join(TRIAL_FILE));
@@ -104,11 +113,19 @@ pub(super) fn close(paths: &AppPaths) {
 /// # Errors
 ///
 /// The trial could not be written. The version must not be put in place then: nobody would take it back.
-pub(super) fn prepare(paths: &AppPaths, version: &str, before: Option<&str>) -> std::io::Result<()> {
+pub(super) fn prepare(
+    paths: &AppPaths,
+    version: &str,
+    before: Option<&str>,
+) -> std::io::Result<()> {
     close(paths);
     match before.filter(|before| *before != version) {
         Some(before) => {
-            let trial = Trial { version: version.to_string(), before: before.to_string(), began: Began::ByNobody };
+            let trial = Trial {
+                version: version.to_string(),
+                before: before.to_string(),
+                began: Began::ByNobody,
+            };
             write_json(&paths.registry.join(TRIAL_FILE), &trial)
         }
         None => Ok(()),
@@ -147,9 +164,15 @@ fn accept(paths: &AppPaths, version: &str) {
 
 /// Writes down who started the version on trial.
 fn note(paths: &AppPaths, trial: &Trial, began: Began) {
-    let trial = Trial { began, ..trial.clone() };
+    let trial = Trial {
+        began,
+        ..trial.clone()
+    };
     if let Err(e) = write_json(&paths.registry.join(TRIAL_FILE), &trial) {
-        eprintln!("[update] {}: the trial of {}: {e}", paths.key, trial.version);
+        eprintln!(
+            "[update] {}: the trial of {}: {e}",
+            paths.key, trial.version
+        );
     }
 }
 
@@ -178,7 +201,12 @@ impl InApp {
         }
         match self {
             InApp::NoWindow if frames == 0 => InApp::NoWindow,
-            InApp::NoWindow => match write_json(&paths.registry.join(UP_FILE), &Up { version: version.to_string() }) {
+            InApp::NoWindow => match write_json(
+                &paths.registry.join(UP_FILE),
+                &Up {
+                    version: version.to_string(),
+                },
+            ) {
                 Ok(()) => InApp::Up(0),
                 Err(e) => {
                     // AzWorkspace would take a version back that runs, so the next step tries it again.
@@ -233,7 +261,9 @@ impl Ended {
             // DBG_TERMINATE_PROCESS and STATUS_CONTROL_C_EXIT. A program that is ended in the Task Manager has the code 1, and so has one that
             // stops with an error: it counts as a crash.
             match status.code() {
-                Some(code) if [0x4001_0004, 0xC000_013A].contains(&code.cast_unsigned()) => Ended::Told,
+                Some(code) if [0x4001_0004, 0xC000_013A].contains(&code.cast_unsigned()) => {
+                    Ended::Told
+                }
                 Some(_) | None => Ended::Crashed,
             }
         }
@@ -299,12 +329,20 @@ impl Watch {
     /// # Errors
     ///
     /// It did not start at all: [`go_back`].
-    pub fn start(paths: &AppPaths, trial: &Trial, start: impl FnOnce() -> Result<Box<dyn Started>, String>) -> Result<Watch, String> {
+    pub fn start(
+        paths: &AppPaths,
+        trial: &Trial,
+        start: impl FnOnce() -> Result<Box<dyn Started>, String>,
+    ) -> Result<Watch, String> {
         // The word of an earlier run says nothing about this one.
         remove(&paths.registry.join(UP_FILE));
         let app = start()?;
         note(paths, trial, Began::ByAzWorkspace { pid: app.pid() });
-        Ok(Watch { trial: trial.clone(), app, steps: 0 })
+        Ok(Watch {
+            trial: trial.clone(),
+            app,
+            steps: 0,
+        })
     }
 
     #[must_use]
@@ -384,7 +422,9 @@ pub fn unwatched(paths: &AppPaths, is_running: impl FnOnce(u32) -> bool) -> Opti
     let trial = open(paths)?;
     match trial.began {
         Began::ByNobody => None,
-        Began::ByAzWorkspace { pid } => (!is_up(paths, &trial.version) && !is_running(pid)).then_some(trial),
+        Began::ByAzWorkspace { pid } => {
+            (!is_up(paths, &trial.version) && !is_running(pid)).then_some(trial)
+        }
     }
 }
 
@@ -394,7 +434,12 @@ pub fn unwatched(paths: &AppPaths, is_running: impl FnOnce(u32) -> bool) -> Opti
 /// # Errors
 ///
 /// The text of a refusal; the new version is still there, and the trial is over all the same, or it would start for ever.
-pub fn go_back(paths: &AppPaths, name: &str, trial: &Trial, now_unix: u64) -> Result<(DidNotStart, Registration), String> {
+pub fn go_back(
+    paths: &AppPaths,
+    name: &str,
+    trial: &Trial,
+    now_unix: u64,
+) -> Result<(DidNotStart, Registration), String> {
     let record = DidNotStart {
         version: trial.version.clone(),
         back: trial.before.clone(),
@@ -421,7 +466,9 @@ pub fn go_back(paths: &AppPaths, name: &str, trial: &Trial, now_unix: u64) -> Re
 /// Whether the signed list that came with the version in place names a hole in `version`.
 fn hole_of(paths: &AppPaths, version: &str) -> Hole {
     let there: Option<Release> = read_json(&paths.current().join(RELEASE_FILE));
-    let list = there.and_then(|release| release.proof).and_then(|bundle| List::parse(&bundle.list.text).ok());
+    let list = there
+        .and_then(|release| release.proof)
+        .and_then(|bundle| List::parse(&bundle.list.text).ok());
     match list {
         Some(list) if list.safe_from(&paths.key).has_hole(version) => Hole::Known,
         Some(_) | None => Hole::NoneKnown,
@@ -450,7 +497,13 @@ pub fn came_back(paths: &AppPaths, version: &str) -> Option<DidNotStart> {
 ///
 /// It could not be written, and the notice comes again at the next start.
 pub fn told(paths: &AppPaths, record: &DidNotStart) -> std::io::Result<()> {
-    write_json(&paths.registry.join(DID_NOT_START_FILE), &DidNotStart { told: Told::Yes, ..record.clone() })
+    write_json(
+        &paths.registry.join(DID_NOT_START_FILE),
+        &DidNotStart {
+            told: Told::Yes,
+            ..record.clone()
+        },
+    )
 }
 
 #[cfg(test)]
