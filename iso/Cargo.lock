@@ -651,6 +651,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
