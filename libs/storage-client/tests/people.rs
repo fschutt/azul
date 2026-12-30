@@ -652,16 +652,16 @@ fn a_second_owner_brings_a_colleague_back_who_has_lost_everything() {
     let back = comes_back(&anna, &bob, &mut account);
     let now = at(back.now);
     let team = account.team(now);
-    let key = back.renewed.person().public();
-    assert_ne!(key, anna.person().public());
+    let key = back.renewed.person().signer().verify_key();
+    assert_ne!(key, anna.person().signer().verify_key());
 
     // The laptop has her key, and so has the new paper. Both count at once, because Bob has let the laptop in after all others were
     // out. The old paper is worth nothing any more.
     let on_laptop = person_key(&team, &back.laptop, &account.wraps, now).unwrap();
-    assert_eq!(on_laptop.public(), key);
+    assert_eq!(on_laptop.signer().verify_key(), key);
     assert_eq!(back.new_paper.standing(&team), WayStanding::Counts);
     let by_paper = back.new_paper.person_key(&team, &account.wraps, now);
-    assert_eq!(by_paper.unwrap().public(), key);
+    assert_eq!(by_paper.unwrap().signer().verify_key(), key);
     assert_eq!(old_paper(&anna).standing(&team), WayStanding::NotKnown);
 
     // She is who she was: an owner, with the number that she had.
@@ -724,7 +724,7 @@ fn after_that_her_files_open_again() {
     // It opens the one that she had when it was made. With that key her diary opens too.
     let old = paper.person_keys(&account.log(now), &account.wraps, now);
     let [old] = old.unwrap().try_into().unwrap();
-    assert_eq!(old.public(), anna.person().public());
+    assert_eq!(old.signer().verify_key(), anna.person().signer().verify_key());
     let both = OpensWith::new(member, [person, &old]).unwrap();
     let list = account.list(DIARY, now);
     let diary = SpaceKeys::open(list.state(), &both, &account.wraps, now).unwrap();
@@ -791,7 +791,7 @@ fn of_two_new_devices_one_makes_the_key() {
     let team = account.team(now);
     assert!(!team.device_is_active_at(&phone.own().id(), now));
     let key = person_key(&team, laptop.own(), &account.wraps, now).unwrap();
-    assert_eq!(key.public(), renewed.person().public());
+    assert_eq!(key.signer().verify_key(), renewed.person().signer().verify_key());
 }
 
 /// Her phone is only at home. Then it gives her key to the new laptop, and nothing is lost.
@@ -824,7 +824,7 @@ fn no_new_key_as_long_as_another_device_has_the_old_one() {
     wraps.extend(given.unwrap().keys.into_vec());
     let team = account.team(now);
     let key = person_key(&team, laptop.own(), &wraps, now).unwrap();
-    assert_eq!(key.public(), anna.person().public());
+    assert_eq!(key.signer().verify_key(), anna.person().signer().verify_key());
 
     // She says that the phone is gone after all. It goes out in the same change. Her key was not due when the laptop came, so the new
     // paper waits: a laptop that Bob has brought in must not end her old paper on its own.
@@ -836,10 +836,10 @@ fn no_new_key_as_long_as_another_device_has_the_old_one() {
     let waits = new_paper.standing(&team);
     assert!(matches!(waits, WayStanding::Waits { .. }), "{waits:?}");
     // Both papers open the new key meanwhile.
-    let key = renewed.person().public();
+    let key = renewed.person().signer().verify_key();
     for paper in [old_paper(&anna), new_paper] {
         let opened = paper.person_key(&team, &account.wraps, now).unwrap();
-        assert_eq!(opened.public(), key);
+        assert_eq!(opened.signer().verify_key(), key);
     }
 }
 
