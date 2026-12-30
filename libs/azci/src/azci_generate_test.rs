@@ -55,6 +55,10 @@ fn the_registry_that_the_repository_names_counts_and_a_look_alike_never() {
     assert_eq!(hosts(&read(&own).unwrap()), ["npm.example.com"]);
     let scope = repository("scope", &[(".github/workflows/build.yml", &steps), (".npmrc", "@acme:registry=https://npm.example.com/\n")]);
     assert_eq!(hosts(&read(&scope).unwrap()), ["npm.example.com", "registry.npmjs.org"]);
+    // npm goes to evil.example, and other programs to the host behind the @
+    let two = repository("two-hosts", &[(".github/workflows/build.yml", &steps), (".npmrc", "registry=https://evil.example\\@registry.npmjs.org/\n")]);
+    let found = read(&two).unwrap();
+    assert!(hosts(&found).is_empty() && found.open.iter().any(|line| line.contains(".npmrc")), "{found:?}");
     let fake = repository("fake", &[(".github/workflows/build.yml", &steps), ("package-lock.json", &lock.replace("npm.example.com", "registry.npmjs.org.evil.example"))]);
     let found = read(&fake).unwrap();
     assert!(hosts(&found).is_empty() && found.fakes.iter().any(|line| line.contains("only looks like npmjs.org")), "{found:?}");

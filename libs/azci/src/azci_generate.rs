@@ -350,12 +350,19 @@ struct Reader<'a> {
     found: Found,
 }
 
-/// The host of the first https address in a text.
-fn host_of(text: &str) -> Option<String> {
-    let (_, rest) = text.split_once("https://")?;
+/// Where the first https address of a text leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Address {
+    None,
+    Host(String),
+    /// Its host is a variable or has a port, or programs do not agree on it ([`door_reach::host_of_authority`]).
+    NotClear,
+}
+
+fn address_of(text: &str) -> Address {
+    let Some((_, rest)) = text.split_once("https://") else { return Address::None };
     let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '?' | '#' | ',')).unwrap_or(rest.len());
-    let host = rest[..end].rsplit('@').next().unwrap_or("").trim_end_matches(":443").to_ascii_lowercase();
-    azci_json::is_host(&host).then_some(host)
+    door_reach::host_of_authority(&rest[..end]).map_or(Address::NotClear, Address::Host)
 }
 
 /// The names of the secrets in the expressions of a text, without the token that each run has.
@@ -504,6 +511,7 @@ impl Reader<'_> {
         let tracked = if tracked.is_empty() { &files } else { &tracked };
         for manager in &MANAGERS {
             let scoped = std::cell::Cell::new(true);
+            let not_clear = std::cell::RefCell::new(BTreeSet::new());
             let read = |rows: &[(&str, &[&str])]| -> Named {
                 let mut out = Named::new();
                 for (name, marks) in rows {
@@ -511,7 +519,16 @@ impl Reader<'_> {
                         let text = self.text_of(file);
                         let lines = text.lines().map(str::trim_start).filter(|line| !line.starts_with(['#', ';']) && marks.iter().any(|mark| line.contains(mark)));
                         // an index beside the public one, or one for the packages of a scope
-                        let hosts: BTreeSet<String> = lines.inspect(|line| scoped.set(scoped.get() && (line.starts_with('@') || line.contains("extra-index-url")))).filter_map(host_of).collect();
+                        let hosts: BTreeSet<String> = lines.inspect(|line| scoped.set(scoped.get() && (line.starts_with('@') || line.contains("extra-index-url"))))
+                            .filter_map(|line| match address_of(line) {
+                                Address::None => None,
+                                Address::Host(host) => Some(host),
+                                Address::NotClear => {
+                                    not_clear.borrow_mut().insert(format!("an address in {file}: where it leads"));
+                                    None
+                                }
+                            })
+                            .collect();
                         out.extend(hosts.into_iter().map(|host| (host, file.clone())));
                     }
                 }
@@ -519,8 +536,11 @@ impl Reader<'_> {
             };
             let names = read(manager.names);
             let of_scopes = scoped.get();
+            // a registry that is named and not understood is not the public one
+            let is_named = !names.is_empty() || !not_clear.borrow().is_empty();
             let locks = read(manager.locks);
-            let beside = names.is_empty() || of_scopes;
+            let beside = !is_named || of_scopes;
+            self.found.open.extend(not_clear.into_inner());
             for (host, file) in names.iter().chain(&locks) {
                 if let Some(like) = is_like(host, &self.known).filter(|like| like.sure) {
                     self.found.fakes.insert(format!("{host} only looks like {}: {file}", like.imitates));
@@ -854,6 +874,9 @@ impl Reader<'_> {
             self.found.called.insert(file);
         }
         let report = check::check(&read, &Catalogue::default(), Some(self.root));
+        if report.is_cut {
+            self.found.open.insert(format!("{shown}: it is too large, so not every command of it was read"));
+        }
         let scripts: BTreeSet<&str> = report.commands.iter().filter_map(|ran| ran.via.as_deref()).collect();
         let mut texts: BTreeMap<&str, String> = BTreeMap::new();
         for Ran { job, step, via, command } in &report.commands {
@@ -874,8 +897,12 @@ impl Reader<'_> {
         // actions/setup-node writes the registry down for the steps after it
         for job in &read.jobs {
             self.now = who(&job.key);
-            for host in job.steps.iter().filter_map(|step| if let workflow::What::Uses { with, .. } = &step.what { host_of(with.get("registry-url")?) } else { None }) {
-                self.host(&host, &format!("registry-url in {shown}"));
+            for address in job.steps.iter().filter_map(|step| if let workflow::What::Uses { with, .. } = &step.what { with.get("registry-url") } else { None }) {
+                match address_of(address) {
+                    Address::None => {}
+                    Address::Host(host) => self.host(&host, &format!("registry-url in {shown}")),
+                    Address::NotClear => _ = self.found.open.insert(format!("registry-url in {shown}: where it leads")),
+                }
             }
         }
         self.native(&read, &report, shown);
@@ -896,8 +923,11 @@ impl Reader<'_> {
             for (at, step) in field(job, "steps").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
                 // with the variable of its login
                 if let Some(address) = field(step, "with").and_then(|with| field(with, "registry-url")).and_then(Yaml::as_str) {
-                    let host = host_of(address).filter(|host| !is_like(host, &self.known).is_some_and(|like| like.sure));
-                    logins = vec![("NODE_AUTH_TOKEN".to_string(), host.unwrap_or_default())];
+                    let host = match address_of(address) {
+                        Address::Host(host) if !is_like(&host, &self.known).is_some_and(|like| like.sure) => host,
+                        Address::Host(_) | Address::None | Address::NotClear => String::new(),
+                    };
+                    logins = vec![("NODE_AUTH_TOKEN".to_string(), host)];
                 }
                 if let Some(action) = field(step, "uses").and_then(Yaml::as_str) {
                     let name = action.split('@').next().unwrap_or("");
