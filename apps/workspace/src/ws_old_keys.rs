@@ -42,6 +42,7 @@ use crate::{
     ws_login_log as log,
     ws_look::{button, controls, dot, plain, primary, say},
     ws_recovery::SHARED,
+    ws_recovery_keys::Sources,
 };
 
 /// The keyring of the system as it is: no account is put in front of a name.
@@ -274,8 +275,8 @@ fn names(home: &Path, dir: &Path, records: &Records, id: &str, limits: &Limits) 
     }
     let by_a_list = if is_all_read { NamedBy::Lists } else { NamedBy::NotKnown };
     let lists = beside.keys.into_iter().map(|name| (name, by_a_list));
-    let own = shared(crate::ws_recovery::names(&workspace)).chain(shared(of_code)).chain(next_server).map(|name| (name, NamedBy::Workspace));
-    let every = shared(crate::ws_recovery::names(&Workspace::default())).map(|name| (name, NamedBy::EveryWorkspace));
+    let own = shared(Sources::of(&workspace).names()).chain(shared(of_code)).chain(next_server).map(|name| (name, NamedBy::Workspace));
+    let every = shared(Sources::of(&Workspace::default()).names()).map(|name| (name, NamedBy::EveryWorkspace));
     // the last one counts for a name that is there more than once
     lists.chain(own).chain(every).filter(|(name, _)| account_key(name).is_some()).collect()
 }

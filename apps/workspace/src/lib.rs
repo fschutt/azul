@@ -209,6 +209,7 @@ mod ws_programs;
 mod ws_question;
 mod ws_programs_ui;
 mod ws_recovery;
+mod ws_recovery_keys;
 mod ws_requests;
 mod ws_rights;
 mod ws_requests_sql;

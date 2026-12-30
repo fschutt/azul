@@ -866,7 +866,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
 
 /// Puts an answer into the state. The jobs that follow are counted by the one that starts them, not here.
 pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
-    ws.uncounted(|ws| put_in(ws, result))
+    let next = ws.uncounted(|ws| put_in(ws, result));
+    // whatever the job was: a key that it made or took away changes what a backup still needs
+    if ws.services.proven.take_changed() {
+        ws.look_keys();
+    }
+    next
 }
 
 #[allow(clippy::too_many_lines)] // one match: an answer, its effect

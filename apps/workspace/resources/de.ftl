@@ -622,7 +622,7 @@ azworkspace-line-dns-advised = { $count ->
     [one] Ein weiterer DNS-Eintrag wird empfohlen.
    *[other] { $count } weitere DNS-Einträge werden empfohlen.
 }
-azworkspace-line-keys-backup = Die Schlüssel Ihrer Server und Websites liegen nur auf diesem Computer.
+azworkspace-line-keys-backup = Ihre Schlüssel liegen nur auf diesem Computer.
 azworkspace-line-updates = { $count ->
     [one] Eine App hat ein Update.
    *[other] { $count } Apps haben ein Update.
