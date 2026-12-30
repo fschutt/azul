@@ -32,6 +32,16 @@ pub enum Needs {
     /// A git with the object format sha256 (2.29).
     GitSha256,
     CCompiler,
+    /// `strace`, which only Linux has.
+    Strace,
+    Ruby,
+    /// `luac5.4`.
+    Lua,
+    /// `gofmt`.
+    Go,
+    Rustfmt,
+    /// The generated bindings in target/codegen (`azul-doc codegen all`).
+    Bindings,
     SshKeygen,
     /// The shell tools of a Linux server: bash, timeout, base64, openssl, getent, sha256sum, find, awk, a `date` with `-d`.
     ServerTools,
@@ -53,9 +63,9 @@ pub enum Needs {
 }
 
 impl Needs {
-    pub const ALL: [Needs; 21] = [
+    pub const ALL: [Needs; 27] = [
         Needs::Plan, Needs::Iroh, Needs::Ffmpeg, Needs::Encoder, Needs::Node, Needs::Php, Needs::Perl, Needs::Python, Needs::Git, Needs::GitSha256, Needs::CCompiler,
-        Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
+        Needs::Strace, Needs::Ruby, Needs::Lua, Needs::Go, Needs::Rustfmt, Needs::Bindings, Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
         Needs::SecretServers, Needs::Sqlite,
     ];
 
@@ -72,6 +82,12 @@ impl Needs {
             Needs::Git => "git",
             Needs::GitSha256 => "git-sha256",
             Needs::CCompiler => "c-compiler",
+            Needs::Strace => "strace",
+            Needs::Ruby => "ruby",
+            Needs::Lua => "lua",
+            Needs::Go => "go",
+            Needs::Rustfmt => "rustfmt",
+            Needs::Bindings => "bindings",
             Needs::SshKeygen => "ssh-keygen",
             Needs::ServerTools => "server-tools",
             Needs::Qemu => "qemu",
