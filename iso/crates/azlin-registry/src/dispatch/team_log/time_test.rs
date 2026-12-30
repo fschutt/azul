@@ -10,7 +10,7 @@ use super::state::{team_as_it_stands, team_at};
 use super::{AddsAs, NotAdded};
 use crate::digest::registry_digest;
 use crate::entries::{LogMark, LogOf};
-use crate::store::{Overlay, RegistryRead};
+use crate::store::{Change, Overlay, RegistryRead};
 
 const AN_HOUR: u64 = 3_600;
 
@@ -265,4 +265,28 @@ fn a_device_goes_out_while_the_time_stands_still() {
     let goes = bed.phone_goes(40);
     bed.must(AddsAs::Member, goes, 40);
     assert!(!phone_is_in(&bed.team(41), at(41)));
+}
+
+/// The tables of the account contradict its list, so the regular work looks again an hour later and writes that into the mark. Whoever asks meanwhile
+/// goes by the list: Bob is an admin from his day on, and the head says so with the time of today. Every device comes to the same state.
+#[test]
+fn a_wait_ends_on_its_day_also_after_a_contradiction() {
+    let mut bed = Bed::with_bob();
+    let change = bed.change(vec![says(ALICES_LAPTOP, bob_is_admin())], Vec::new(), 20);
+    bed.must(AddsAs::Member, change, 20);
+    let its_day = 20 + A_DAY;
+    let looks_again = LogMark {
+        due: Some(at(its_day + AN_HOUR)),
+        ..mark(&bed)
+    };
+    bed.fx.reg.seed(&[Change::PutLogMark(looks_again)]);
+
+    let role_at = |now: u64| {
+        let stands = team_as_it_stands(&bed.fx.reg, &Forgets, &bed.account, at(now));
+        let (team, right_until) = stands.expect("a team with an entry");
+        assert_eq!(right_until, at(now));
+        team.member(&member(BOB)).map(|bob| bob.role)
+    };
+    assert_eq!(role_at(its_day - 1), Some(Role::Member));
+    assert_eq!(role_at(its_day), Some(Role::Admin));
 }
