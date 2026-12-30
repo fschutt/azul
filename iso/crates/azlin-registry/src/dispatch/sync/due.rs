@@ -7,6 +7,9 @@
 //! | an order that waited | 48 hours after it was given | it counts |
 //! | records that lie in a pack | the history of the space is over | they leave the registry |
 //!
+//! While the files of a storage come back out of a copy, a row about one that is not here yet waits a day. Otherwise a deleted file on which a court
+//! has put a hold would count as gone, only because it comes back an hour later.
+//!
 //! Nothing goes because a time was written down once. Each time the hold, the locks and the history of the space are read again, as they are now.
 //! Example: Anna deletes a folder in March, the space keeps deleted files for 30 days, and in April a manager sets that to a year. The folder can
 //! still come back in December. The other way round a shorter time counts for what goes from then on.
@@ -21,6 +24,7 @@ use super::heads::{head_row, stays_until};
 use super::objects::held;
 use super::orders;
 use super::records::{bytes_of_logs, forget, page};
+use super::refused::NoSync;
 use super::step::{after, Step, Stop, HIDDEN_LEAST, OTHER_ROW};
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::{ApplyError, Invariant, StoreError};
@@ -105,14 +109,10 @@ fn one<V: RegistryRead>(
         // One damaged account must not keep the files of the others from being tidied up.
         Err(Stop::No(_) | Stop::Failed(ApplyError::Invariant(_))) => {
             swept.lost = swept.lost.saturating_add(1);
-            let fact = at(fact, after(ctx.now, TOMORROW));
-            let mut applied = Applied::nothing(());
-            applied
-                .changes
-                .push(Change::PutSyncRow(SyncRow { account, fact }));
-            return Ok(applied);
+            return Ok(tomorrow(account, fact, ctx.now));
         }
     };
+    let (before, so_far) = (fact.clone(), *swept);
     let done = match fact {
         SyncFact::Head(_, row) => head(&mut step, row, swept),
         SyncFact::Object(_, row) => object(&mut step, &row.object.name, swept),
@@ -130,11 +130,26 @@ fn one<V: RegistryRead>(
         | SyncFact::Signed(_)
         | SyncFact::OfTeam(_) => Err(OTHER_ROW.into()),
     };
-    match done {
+    match step.unless_on_its_way(done) {
         Ok(()) => Ok(step.end(())),
         Err(Stop::Failed(why)) => Err(why),
+        Err(Stop::No(why)) if *why == NoSync::OnTheWay => {
+            *swept = so_far;
+            swept.later = swept.later.saturating_add(1);
+            Ok(tomorrow(account, before, ctx.now))
+        }
         Err(Stop::No(_)) => Err(Invariant::new("the_regular_work_was_refused").into()),
     }
+}
+
+/// The row stays as it is, and is looked at again a day later.
+fn tomorrow(account: AccountId, fact: SyncFact, now: LeaderTime) -> Applied<()> {
+    let fact = at(fact, after(now, TOMORROW));
+    let mut applied = Applied::nothing(());
+    applied
+        .changes
+        .push(Change::PutSyncRow(SyncRow { account, fact }));
+    applied
 }
 
 /// The same row, due at another time.

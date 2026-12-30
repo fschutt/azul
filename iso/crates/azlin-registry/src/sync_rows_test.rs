@@ -313,6 +313,7 @@ fn facts() -> Vec<SyncFact> {
                 number: RestoreEpoch::new(3),
                 document: b"signed".to_vec(),
                 head: None,
+                files: FilesBack::OnTheWay,
             },
         ),
         SyncFact::Restore(
@@ -325,6 +326,7 @@ fn facts() -> Vec<SyncFact> {
                     hash: HeadHash::from_bytes([8; 48]),
                     time: NOW,
                 }),
+                files: FilesBack::All,
             },
         ),
         SyncFact::Restores(NewestRestores {

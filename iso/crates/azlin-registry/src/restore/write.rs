@@ -5,7 +5,8 @@
 //!    head 9    -> an old head now, it stays as long as the history of the space
 //!    head 10   -> the value of head 9, "made by the operator", with the number of the restore
 //!    the space -> newest head 10, newest restore
-//!    a row with the signed record and the three rows about space 7: the team log, the member list, the files
+//!    a row with the signed record and the three rows about space 7: the team log, the member list, the files.
+//!              It also says "the files are still on their way"
 //!  for account 3: a row with the signed record and the row about its team log
 //!  for all: the list of the restores, with this one as the newest. The numbers in all logs begin with its number from now on
 //! ```
@@ -30,8 +31,8 @@ use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::sync_rows::{
-    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, NewestRestores, RestoreRow, SignedRow,
-    SpaceSync, SyncFact, SyncRow, CLUSTER,
+    FilesBack, HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, NewestRestores, RestoreRow,
+    SignedRow, SpaceSync, SyncFact, SyncRow, CLUSTER,
 };
 
 /// How many spaces or teams go into one step. Each one has a few rows, and their proofs are in the memory for so long.
@@ -185,6 +186,8 @@ fn of_a_space(
             number: record.epoch,
             document: document(record, its_own.cloned().collect())?,
             head: None,
+            // The rows are here with this entry, and the files come one by one. See [`super::coming`].
+            files: FilesBack::OnTheWay,
         },
     )));
     Ok(changes)

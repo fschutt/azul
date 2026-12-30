@@ -44,6 +44,7 @@ pub(crate) mod step;
 mod bed;
 
 use azlin_regbase::{AccountId, Again, DeviceId, LeaderTime, MemberId, RecordPlace, SpaceId};
+use azlin_seams::RestoreEpoch;
 use azlin_wire::verbs as wire;
 
 pub use due::{sweep_sync, SyncSwept};
@@ -69,6 +70,8 @@ pub enum SyncCmd {
     Order(GivenOrder),
     /// `restore_as_of`.
     RestoreAsOf(RestoreAsOf),
+    /// From the leader, after a restore of the whole storage.
+    FilesBack(FilesAreBack),
 }
 
 /// A new state of the files of a space.
@@ -148,6 +151,19 @@ pub struct RestoreAsOf {
     pub record: wire::SignedRestore,
 }
 
+/// The word of the leader that no file of a space is on its way any more. It wrote them back out of the copy.
+///
+/// Until this word, a server that misses an object of the space says "the storage is coming back" and never "it is not there"
+/// ([`crate::restore::coming`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilesAreBack {
+    /// The account that has the space.
+    pub account: AccountId,
+    pub space: SpaceId,
+    /// The restore that brought them.
+    pub restore: RestoreEpoch,
+}
+
 /// The answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncReply {
@@ -155,6 +171,8 @@ pub enum SyncReply {
     Appended(Appended),
     Ordered(OrderDone),
     Restored(wire::RestoreAsOfAnswer),
+    /// To [`SyncCmd::FilesBack`].
+    FilesBack,
     /// The order was not done, and nothing was changed.
     No(NoSync),
 }
@@ -199,6 +217,7 @@ impl SyncCmd {
             SyncCmd::LogAppend(append) => append.ask.space,
             SyncCmd::Order(order) => order.space,
             SyncCmd::RestoreAsOf(restore) => restore.ask.space,
+            SyncCmd::FilesBack(said) => said.space,
         }
     }
 
@@ -216,6 +235,9 @@ impl SyncCmd {
             SyncCmd::RestoreAsOf(restore) => {
                 let outcome = restore::set_back(step, restore)?;
                 Ok(SyncReply::Restored(wire::RestoreAsOfAnswer { outcome }))
+            }
+            SyncCmd::FilesBack(said) => {
+                restore::files_are_back(step, said).map(|()| SyncReply::FilesBack)
             }
         }
     }
@@ -239,6 +261,7 @@ impl Order for SyncCmd {
                 OrderWay::Hold => Kind::HoldSet,
             },
             SyncCmd::RestoreAsOf(_) => Kind::RestoreAsOf,
+            SyncCmd::FilesBack(_) => Kind::FilesBack,
         }
     }
 
@@ -248,6 +271,7 @@ impl Order for SyncCmd {
             SyncCmd::LogAppend(append) => append.account,
             SyncCmd::Order(order) => order.account,
             SyncCmd::RestoreAsOf(restore) => restore.account,
+            SyncCmd::FilesBack(said) => said.account,
         }
     }
 
@@ -260,6 +284,9 @@ impl Order for SyncCmd {
                 OrderWay::Back | OrderWay::Lock | OrderWay::Hold => AccountNeeds::Open,
             },
             SyncCmd::RestoreAsOf(_) => AccountNeeds::Open,
+            // It says something about the servers and asks nothing of the account. A closed account can be opened again, and nobody would say it
+            // a second time then.
+            SyncCmd::FilesBack(_) => AccountNeeds::LooksItself,
         }
     }
 
@@ -281,8 +308,11 @@ impl SyncCmd {
         entry: &Entry<'_>,
         writers: &dyn Writers,
     ) -> Result<Applied<SyncReply>, ApplyError> {
-        let done = Step::begin(view, &entry.ctx, self.account(), self.space())
-            .and_then(|mut step| self.take(&mut step, writers).map(|reply| (step, reply)));
+        let done =
+            Step::begin(view, &entry.ctx, self.account(), self.space()).and_then(|mut step| {
+                let reply = self.take(&mut step, writers);
+                step.unless_on_its_way(reply).map(|reply| (step, reply))
+            });
         match done {
             Ok((step, reply)) => Ok(step.end(reply)),
             Err(Stop::No(why)) => Ok(Applied::nothing(SyncReply::No(*why))),
@@ -298,11 +328,15 @@ impl Reply for SyncReply {
             SyncReply::Head(_)
             | SyncReply::Appended(_)
             | SyncReply::Ordered(_)
-            | SyncReply::Restored(_) => None,
+            | SyncReply::Restored(_)
+            | SyncReply::FilesBack => None,
         }
     }
 }
 
+#[cfg(test)]
+#[path = "sync/coming_test.rs"]
+mod coming_test;
 #[cfg(test)]
 #[path = "sync/history_test.rs"]
 mod history_test;

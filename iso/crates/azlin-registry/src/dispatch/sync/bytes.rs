@@ -11,8 +11,8 @@ use azlin_wire::verbs::{
 
 use super::refused::{BadRecord, HeadIs, NoSync, NotHis};
 use super::{
-    Appended, GivenOrder, HeadBy, HeadDone, HeadSet, LogAppend, OrderDone, OrderSays, OrderWay,
-    PackRead, RestoreAsOf, SyncCmd, SyncReply, SyncSwept,
+    Appended, FilesAreBack, GivenOrder, HeadBy, HeadDone, HeadSet, LogAppend, OrderDone, OrderSays,
+    OrderWay, PackRead, RestoreAsOf, SyncCmd, SyncReply, SyncSwept,
 };
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
@@ -33,6 +33,7 @@ variants_in_bytes! { SyncCmd {
     2 => LogAppend(append),
     3 => Order(order),
     4 => RestoreAsOf(restore),
+    5 => FilesBack(said),
 } }
 
 fields_in_bytes! { HeadSet { account, by, ask, new } }
@@ -68,6 +69,22 @@ impl Canon for GivenOrder {
     }
 }
 
+impl Canon for FilesAreBack {
+    fn put(&self, w: &mut Writer) {
+        self.account.put(w);
+        w.raw(self.space.as_bytes());
+        self.restore.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<FilesAreBack, CanonError> {
+        Ok(FilesAreBack {
+            account: AccountId::get(r)?,
+            space: SpaceId::from_bytes(r.array::<16>()?),
+            restore: <RestoreEpoch as Canon>::get(r)?,
+        })
+    }
+}
+
 impl Canon for PackRead {
     fn put(&self, w: &mut Writer) {
         w.raw(self.hash.as_bytes());
@@ -92,6 +109,7 @@ variants_in_bytes! { SyncReply {
     3 => Ordered(done),
     4 => Restored(answer),
     5 => No(why),
+    6 => FilesBack,
 } }
 
 variants_in_bytes! { OrderSays {
@@ -177,6 +195,7 @@ variants_in_bytes! { NoSync {
     13 => NoSuchRestore,
     14 => OtherRestore { newest },
     15 => BadRestore,
+    16 => OnTheWay,
 } }
 
 variants_in_bytes! { NotHis {

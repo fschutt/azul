@@ -3,6 +3,8 @@
 //! Everything is written into an overlay, so the second name of an order sees what the first one did. The caller gets the changes at the end
 //! and commits them together, or gets none of them when the order is refused.
 
+use core::cell::Cell;
+
 use azlin_regbase::{AccountId, LeaderTime, Named, ObjectName, SpaceId};
 use azlin_seams::Span;
 use azlin_spaces::{HistoryDays, SpaceRow};
@@ -12,6 +14,7 @@ use super::refused::NoSync;
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::{rows, NoRow};
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::coming::{all_back, ComesBack};
 use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, Overlay, RegistryRead};
@@ -70,6 +73,16 @@ pub(super) struct Step<'a, V: RegistryRead> {
     pub now: LeaderTime,
     pub account: AccountRow,
     pub space: SpaceRow,
+    /// Whether an object was asked for that is not here and may still come out of the copy. See [`Step::unless_on_its_way`].
+    misses: Misses,
+}
+
+/// What a step knows about files that are still on their way.
+#[derive(Debug, Default)]
+struct Misses {
+    /// Whether the space has all its files. `None`: nobody has asked yet, because no object was missing.
+    space: Cell<Option<ComesBack>>,
+    one: Cell<bool>,
 }
 
 impl<'a, V: RegistryRead> Step<'a, V> {
@@ -96,7 +109,31 @@ impl<'a, V: RegistryRead> Step<'a, V> {
             now: ctx.now,
             account,
             space: row,
+            misses: Misses::default(),
         })
+    }
+
+    /// The answer of the order, unless it asked for an object that may still come out of the copy.
+    ///
+    /// Example: the servers burnt down, the rows are back, and the files are written back one by one. Anna deletes a file that comes in an hour.
+    /// "It is not there" would be wrong, and the file would be there again tomorrow. So the whole order changes nothing, and her device sends it
+    /// again later. This is asked here, once for all orders, whatever they say about an object that they do not find.
+    pub fn unless_on_its_way<R>(&self, reply: Result<R, Stop>) -> Result<R, Stop> {
+        match reply {
+            Err(Stop::Failed(why)) => Err(Stop::Failed(why)),
+            Ok(_) | Err(Stop::No(_)) if self.misses.one.get() => Err(NoSync::OnTheWay.into()),
+            answer @ (Ok(_) | Err(Stop::No(_))) => answer,
+        }
+    }
+
+    /// Whether files of the space may still come out of the copy.
+    pub fn comes_back(&self) -> Result<ComesBack, StoreError> {
+        if let Some(known) = self.misses.space.get() {
+            return Ok(known);
+        }
+        let says = all_back(&self.rows, &self.account.account, &self.space.space)?;
+        self.misses.space.set(Some(says));
+        Ok(says)
     }
 
     /// The changes, with the answer.
@@ -170,9 +207,14 @@ impl<'a, V: RegistryRead> Step<'a, V> {
         object_row(&self.rows, &self.at(name))
     }
 
-    /// The object with this name. `None`: nobody can bring one back.
+    /// The object with this name. `None`: nobody can bring one back, or it is still on its way and the order ends with that
+    /// ([`Step::unless_on_its_way`]).
     pub fn thing(&self, name: &ObjectName) -> Result<Option<Thing>, StoreError> {
-        thing(&self.rows, &self.at(name))
+        let found = thing(&self.rows, &self.at(name))?;
+        if found.is_none() && self.comes_back()? == ComesBack::StillComing {
+            self.misses.one.set(true);
+        }
+        Ok(found)
     }
 
     pub fn put_object(&mut self, row: ObjectRow) {
@@ -191,7 +233,7 @@ impl<'a, V: RegistryRead> Step<'a, V> {
 }
 
 /// The row of a space of this account.
-pub(super) fn space_row(
+pub(crate) fn space_row(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     space: &SpaceId,
@@ -226,7 +268,7 @@ pub(super) fn sync_of(
 /// A row whose key says something else than the row itself.
 pub(super) const OTHER_ROW: StoreError = StoreError::Corrupt("a row about files in another place");
 
-pub(super) fn object_row(
+pub(crate) fn object_row(
     rows: &(impl RegistryRead + ?Sized),
     at: &ObjectAt,
 ) -> Result<Option<ObjectRow>, StoreError> {

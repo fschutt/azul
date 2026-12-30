@@ -325,7 +325,7 @@ impl Table {
 }
 
 /// The first space of the account from this number on. Its other rows are not read: a space can have thousands.
-fn first_space(
+pub(super) fn first_space(
     copy: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     from: SpaceId,
@@ -336,7 +336,7 @@ fn first_space(
 }
 
 /// The number behind this one. `None`: it is the last one.
-fn behind(space: SpaceId) -> Option<SpaceId> {
+pub(super) fn behind(space: SpaceId) -> Option<SpaceId> {
     let number = u128::from_be_bytes(*space.as_bytes());
     let next = number.checked_add(1)?;
     Some(SpaceId::from_bytes(next.to_be_bytes()))
