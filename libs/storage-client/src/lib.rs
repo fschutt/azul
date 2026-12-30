@@ -128,7 +128,7 @@ pub use azlin_wire::{
 };
 pub use calls::{
     AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
-    Renewal, Renewed, SpaceEnds, SpacePart, Spaces, TeamPart, WhoIsThere,
+    Renewal, Renewed, SpaceEnds, SpacePart, Spaces, TeamPart, WhoIsThere, WrapsLeft,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};
