@@ -547,8 +547,13 @@ extern "C" fn on_period_timer(mut data: RefAny, info: TimerCallbackInfo) -> Time
     }
     // The trash of the local drives, once a day (the start looked at it once).
     crate::trash::look_if_due(&mut callback_info, &app, &mut s);
+    // What is new about the drives of spaces.
+    #[cfg(feature = "encryption")]
+    let news = crate::space_state::tick(&mut callback_info, &app, &mut s);
+    #[cfg(not(feature = "encryption"))]
+    let news = false;
     // A banned drive's banner counts its hours down.
-    if s.bans.is_empty() {
+    if s.bans.is_empty() && !news {
         TimerCallbackReturn::continue_unchanged()
     } else {
         TimerCallbackReturn::continue_and_refresh_dom()

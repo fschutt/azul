@@ -127,8 +127,8 @@ pub const MUTANT_IDS: [&str; 12] = [
 ///
 /// Implements planning/architecture.md section 5.9 and section 7.5.
 ///
-/// Caller: `admit`, and `replay` for the stamp against the time of the reader; the second model of these rules
-/// (`azlin-escalate-e1`) compares its own number with it.
+/// Caller: `admit`; the second model of these rules (`azlin-escalate-e1`) compares its own number with it; a client,
+/// for a head against the time that it knows.
 pub const MAX_AHEAD: Span = Span::minutes(10);
 
 /// Why the policy forbids an entry.
@@ -251,18 +251,18 @@ pub enum Refusal {
         /// The leader's stamp.
         stamp: Stamp,
     },
-    /// The leader's stamp of an entry lies more than [`MAX_AHEAD`] after the time of whoever reads it. A clock of
-    /// the servers is wrong, or a server wants a wait to be over that is not. An alarm.
+    /// An entry has a later stamp than the signed head that covers it. The servers sign a head after its entries,
+    /// so this one wants a wait to be over that is not. An alarm.
     #[error(
-        "the server says that the entry came at {} (seconds since 1970), and it is {} now",
+        "the server says that the entry came at {} (seconds since 1970), and the head that covers it was signed at {}",
         .stamp.as_secs(),
-        .now.as_secs()
+        .head.as_secs()
     )]
     StampedAhead {
-        /// The leader's stamp.
+        /// The leader's stamp of the entry.
         stamp: Stamp,
-        /// The time of the reader.
-        now: Stamp,
+        /// The time of the head.
+        head: Stamp,
     },
     /// A signature of the entry does not verify, or the entry is not what was signed: its preimage is
     /// not a team-log entry's bytes, or a typed field (the account, the position, the claimed time, the
@@ -1976,6 +1976,10 @@ fn group_move(
 /// `policy_set` | admin; group_admin for a group of its subtree [plan 'policies in its scope'] | a
 /// group's policy must tighten (`azlin_policy::check_tightens`); the account's may change anything;
 /// bumps `policy_epoch` | PolicyChange.
+///
+/// One question is the caller's, here and at `genesis`: whether the program that asks fits a new `min_client` itself
+/// (`azlin_policy::min_client_fits`). The log does not know the version of a program. A server that does not ask lets
+/// a program shut out every program, also the one that would take the rule back.
 fn policy_set(
     c: &Ctx<'_>,
     scope: &PolicyScope,

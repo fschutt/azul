@@ -8,9 +8,9 @@
 //! `From<&azlin_policy::Policy> for AccountPolicy` ([`of_team`]), the defaults of a kind through
 //! [`ByKind`].
 //!
-//! - [`PolicyCore`]: the thirteen fields of section 5.10 that the registry units read or the
+//! - [`PolicyCore`]: the eleven fields of section 5.10 that the registry units read or the
 //!   members' flows depend on (`credential_ttl` S9b, `sso_required` and `sso_max_age` S9b,
-//!   `enroll_hold`, `max_devices_per_member` and `device_approval` S9c, the rest by the glue and
+//!   `max_devices_per_member` and `device_approval` S9c, the rest by the glue and
 //!   the policy-changed event). A field is added only with its reader: `PolicyCore::FIELDS` is
 //!   pinned by a test.
 //! - [`PolicyRest`]: the canonical bytes of the fields other units own (`link_policy`,
@@ -77,7 +77,7 @@ canon_struct! {
     /// 5.10). Plain data: the defaults per kind are azlin-policy's table, never this crate's.
     ///
     /// Caller: `AccountRow::policy`; S9b (`credential_ttl`, `sso_required`, `sso_max_age`), S9c
-    /// (`enroll_hold`, `max_devices_per_member`, `device_approval`); the others by the glue.
+    /// (`max_devices_per_member`, `device_approval`); the others by the glue.
     pub struct PolicyCore {
         /// How long a credential lives (`credential_ttl_s`).
         pub credential_ttl: Span,
@@ -91,10 +91,6 @@ canon_struct! {
         pub sso_required: bool,
         /// How old an attestation may be (`sso_max_age_s`); `None`: no limit.
         pub sso_max_age: Option<Span>,
-        /// The hold of an enrollment without the person's own device (`enroll_hold_s`).
-        pub enroll_hold: Span,
-        /// Whether recovery by passkey is on.
-        pub passkey_recovery: bool,
         /// How long an escrow open waits for an active member (`escrow_open_wait_s`).
         pub escrow_open_wait: Span,
         /// What the audit log records.

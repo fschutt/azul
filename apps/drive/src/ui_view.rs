@@ -259,6 +259,11 @@ pub(crate) fn content(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
     if let Some(bar) = crate::archive::banner(s, app) {
         area.add_child(bar);
     }
+    // The drive of a space in view: what is wrong with it, or what has happened to it.
+    #[cfg(feature = "encryption")]
+    if let Some(bar) = crate::space_state::bar(s, app) {
+        area.add_child(bar);
+    }
     // Drives whose keys wait for the user: which, and Unlock.
     if let Some(bar) = crate::unlock::bar(s, app) {
         area.add_child(bar);
