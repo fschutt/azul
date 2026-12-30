@@ -1,0 +1,17 @@
+# row: S1135
+# why: a chunk counts as lost while a server is away that may have the rest of it
+# killers: azinit:s3d::pg::short_test::nothing_is_lost_while_a_disk_is_quiet_that_may_have_it azinit:s3d::pg::short_test::four_pieces_have_to_come_together
+# replay: iso/scripts/mutants.sh --patch iso/mutants/LOST-WHILE-AWAY.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/heal.rs
++++ b/iso/crates/azinit/src/s3d/pg/heal.rs
+@@ -194,8 +194,8 @@
+         Rest::NotAsked
+     } else {
+         match anybody {
+-            Behind::Quiet => Rest::Maybe,
+-            Behind::LongQuiet => Rest::LongMaybe,
++            Behind::Quiet => Rest::Lost,
++            Behind::LongQuiet => Rest::Lost,
+             Behind::Nobody => Rest::Lost,
+         }
+     }
