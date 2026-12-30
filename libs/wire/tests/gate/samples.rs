@@ -207,6 +207,7 @@ fn restore() -> SignedRestore {
     SignedRestore {
         number: RestoreEpoch::new(1),
         time: time(NOW),
+        of: RestoreOf::Storage,
         rows: TreeRows::new(5).unwrap(),
         root: hash(0x50),
         signed: list(vec![RestoreSigned {

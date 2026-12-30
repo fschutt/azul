@@ -3,12 +3,14 @@
 //! An object is named by its [`ObjectName`]: "the pack with this id". Where it lies in the store is worked out here, from
 //! the account and the space of the right. So a handler that mixes up two spaces cannot be written.
 
-use azlin_proto::raft::{ListPage, ObjectMeta, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_registry::dispatch::sync::read;
 use azlin_registry::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
+use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::{Again, ObjectName};
-use azlin_wire::verbs::ObjectClass;
+use azlin_wire::verbs::{Listed, ObjectClass, Rest, WhichObjects};
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
@@ -17,7 +19,8 @@ use super::{may, About, Allowed, By, Kind, NotDone, OfSpace, Part, Said};
 use crate::s3d::native::account::{Account, Writes};
 use crate::s3d::native::answer::Refused;
 use crate::s3d::native::commit::{time_of, Fate, Verdict};
-use crate::s3d::native::mark::Mark;
+use crate::s3d::native::listed::PAGE;
+use crate::s3d::native::mark::{Holds, Mark};
 use crate::s3d::native::names::{Bucket, Place, Shelf};
 use crate::s3d::native::room::{Room, Used};
 use crate::s3d::native::store::{Store, Way};
@@ -274,28 +277,96 @@ impl<S: Store, R: Reads> Allowed<S, R> {
     }
 }
 
-impl<S: Store> Allowed<S, may::Read> {
-    /// All objects of one class in the space: the way from a key back to a name.
-    #[must_use]
-    pub fn shelf(&self, class: ObjectClass) -> Shelf {
-        Shelf::in_bucket(&self.held.bucket, &self.held.space, class)
-    }
+/// Which objects of a space somebody wants to have in a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sought {
+    pub class: ObjectClass,
+    pub which: WhichObjects,
+}
 
-    /// The next objects of a class after a key, as the metadata group has them. There can be some among them that this
-    /// protocol did not put there.
+impl Sought {
+    /// Whether an object belongs into the list. A pack of records lies among the other packs, and only its mark says what it
+    /// is.
+    fn is(&self, mark: &str) -> bool {
+        match Mark::parse(mark) {
+            Some(mark) => mark.holds == Holds::of(self.class),
+            None => {
+                log::warn!(target: "azlin::native", "azlin/1: an object is there that this door did not write; a list leaves it out");
+                false
+            }
+        }
+    }
+}
+
+/// The names of one page that belong into the list, each with what the registry says about it. An object that somebody had
+/// erased is in no list.
+fn listed_of(
+    rows: &dyn RegistryRead,
+    names: Vec<ObjectAt>,
+    which: WhichObjects,
+) -> Result<Vec<Listed>, StoreError> {
+    let mut list = Vec::new();
+    for at in names {
+        // it can have changed since the page was read, and then the newer word counts
+        let Some(fact) = rows.object(&at)? else {
+            continue;
+        };
+        let wanted = match (which, &fact.seen) {
+            (WhichObjects::There, ObjectSeen::There) => true,
+            (WhichObjects::Hidden, ObjectSeen::Hidden { .. }) => !read::is_erased(rows, &at)?,
+            (WhichObjects::There, ObjectSeen::Hidden { .. })
+            | (WhichObjects::Hidden, ObjectSeen::There) => false,
+        };
+        if wanted {
+            list.push(read::listed(rows, &at, &fact)?);
+        }
+    }
+    Ok(list)
+}
+
+impl<S: Store> Allowed<S, may::Read> {
+    /// The next `most` objects behind a name, in the order of the names, and whether there are more.
+    ///
+    /// The list has everything that was done before the question came: a program looks here what is left to clear away, and an
+    /// object that is missing in the list would stay for ever.
     ///
     /// # Errors
     /// See [`Allowed::row`].
-    pub async fn page(
+    pub async fn list(
         &self,
-        class: ObjectClass,
-        after: Option<&str>,
-        most: u32,
-    ) -> Result<ListPage, Refused> {
-        self.held.account.may_read()?;
-        let shelf = self.shelf(class);
-        let page = self.inner.free.store.page(&shelf, after, most).await;
-        page.map_err(|why| Refused::by_store(&why, "listing objects"))
+        sought: Sought,
+        after: Option<&ObjectName>,
+        most: usize,
+    ) -> Result<(Vec<Listed>, Rest), Refused> {
+        self.lets_read()?;
+        self.catch_up().await?;
+        let shelf = Shelf::in_bucket(&self.held.bucket, &self.held.space, sought.class);
+        let mut after = after.map(|name| shelf.key(name));
+        let mut list = Vec::new();
+        loop {
+            let page = self.inner.free.store.page(&shelf, sought.which, after);
+            let page = page.await;
+            let page = page.map_err(|why| Refused::by_store(&why, "listing objects"))?;
+            let ends = page.len() < PAGE as usize;
+            after = page.last().map(|row| row.key.clone());
+            let names = page.iter().filter(|row| sought.is(&row.mark));
+            let names = names.filter_map(|row| shelf.name(&row.key));
+            let names = names.map(|name| ObjectAt {
+                account: self.held.owner,
+                space: self.held.space,
+                name,
+            });
+            let names: Vec<ObjectAt> = names.collect();
+            let more = self.look(move |rows| listed_of(rows, names, sought.which));
+            list.extend(more.await?);
+            if list.len() > most {
+                list.truncate(most);
+                return Ok((list, Rest::More));
+            }
+            if ends {
+                return Ok((list, Rest::End));
+            }
+        }
     }
 }
 

@@ -35,7 +35,7 @@ use noq::{ConnectError, Connecting, VarInt};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::{
-    account::{Account, Speaker},
+    account::{Account, Holder, Introduction, Speaker},
     fault::NoLink,
     link::{close_when_unused, Link, Proven, Sending, Unproven},
     node::{NodeAt, NodeId},
@@ -44,6 +44,7 @@ use crate::{
     tasks::{Owned, Tasks},
     tls::{self, NoTls},
     turns::held,
+    visit::VisitsAs,
 };
 
 /// How long a failed connection counts for the questions that come right after it.
@@ -143,6 +144,12 @@ pub(crate) struct Pool {
     sockets: Mutex<Option<Sockets>>,
     /// By the address too: a node whose first address is dead is tried at the second one meanwhile.
     seats: Mutex<BTreeMap<(NodeId, SocketAddr), Arc<Seat>>>,
+}
+
+/// What somebody says about himself, as the body of a `hello`.
+fn written(said: Introduction) -> Result<Vec<u8>, NoLink> {
+    let body = said.into_body().and_then(|body| body.encode().ok());
+    body.ok_or(NoLink::NoCredential)
 }
 
 impl Pool {
@@ -358,6 +365,24 @@ impl Pool {
         node.greet(&hello, self.limits.answer).await
     }
 
+    /// Greets a node for a visit to a link. The account of this program is not named.
+    pub(crate) async fn greet_on_a_visit(
+        &self,
+        node: Proven,
+        visits_as: VisitsAs,
+    ) -> Result<Link, NoLink> {
+        let (caller, body) = match visits_as {
+            VisitsAs::Nobody => (Caller::Stranger, Vec::new()),
+            VisitsAs::Link(credential) => {
+                let holder = Holder::Link;
+                let said = Introduction { credential, holder };
+                (Caller::Known, written(said)?)
+            }
+        };
+        let hello = self.hello_as(caller, HasMap::Never, body)?;
+        node.greet(&hello, self.limits.answer).await
+    }
+
     /// Says who we are, for this one connection. There is no time limit: the program may have to ask
     /// a person to open the keychain. A stop ends the question at once, and waits itself until the
     /// program has answered.
@@ -376,10 +401,18 @@ impl Pool {
                     .map_err(|_| NoLink::Ended)?
                     .map_err(|_| NoLink::NoCredential)?;
                 self.speaker.has_shown(&said.credential);
-                let body = said.into_body().and_then(|body| body.encode().ok());
-                (Caller::Known, body.ok_or(NoLink::NoCredential)?)
+                (Caller::Known, written(said)?)
             }
         };
+        self.hello_as(caller, map, body)
+    }
+
+    fn hello_as(
+        &self,
+        caller: Caller,
+        map: HasMap,
+        body: Vec<u8>,
+    ) -> Result<Sending<Hello>, NoLink> {
         let hello = Hello {
             client: self.version,
             platform: self.platform,
