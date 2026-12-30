@@ -2,7 +2,7 @@
 //! manager. The signatures and the check of his program are the real ones.
 
 use azlin_chain::Running;
-use azlin_creds::GrantClaims;
+use azlin_creds::{Certificate, GrantClaims};
 use azlin_guest_proof::testkit::{device, member, seal_key, Company, Servers, Space};
 use azlin_guest_proof::{Heads, Reader};
 use azlin_proto::contract4::native::Status;
@@ -26,6 +26,7 @@ use azlin_wire::verbs::RightProof;
 use super::super::allowed::{May, Yes};
 use super::super::between::After;
 use super::super::guests::tests::log_of;
+use super::super::proofs::tests::key_row;
 use super::super::session::Guest;
 use super::super::test_bed::{row, Bed, Got, Person, NOW};
 use super::*;
@@ -79,6 +80,7 @@ impl Office {
             around.registry.seed(&[Change::PutAccount(first)]);
             around.registry.seed(&log_of(&company));
             around.registry.seed(&list.all(&company, &space));
+            around.registry.seed(&[key_row(&bed.desk.signs)]);
             let rows = [Change::PutMember(bobs), Change::PutDevice(laptop)];
             around.registry.seed(&rows);
         }
@@ -203,6 +205,11 @@ async fn whoever_sends_files_gets_the_key_with_the_entry_of_a_manager() {
     let got = office.asks(INVOICES).await;
     got.done::<SpaceKeyGetAnswer>();
     let proof = RightProof::read(&got.body).expect("a proof");
+
+    // Both ends are signed by the key that this certificate names.
+    let certificate = Certificate::decode(proof.certificate.as_bytes());
+    let key = certificate.expect("a certificate").cred_pub.id();
+    assert_eq!(proof.team_head.signer(), key);
 
     let servers: &Servers = &office.bed.desk.signs;
     let (account, space) = (office.company.account(), office.space.id());

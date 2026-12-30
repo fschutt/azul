@@ -48,6 +48,7 @@ use super::allowed::orders::{Entry, Order};
 use super::allowed::{may, About, Allowed, Asked, Kind};
 use super::answer::Refused;
 use super::between::Body;
+use super::proofs::certificate_of;
 use super::reply::{document, ours, Reply};
 use super::store::Store;
 use crate::s3d::meta::registry::order;
@@ -346,7 +347,8 @@ pub(super) async fn space_key_get<S: Store>(
 }
 
 /// The entry that made a file request, with everything that a device needs to check it. Whoever only sends files cannot read the list of the space, and
-/// takes the key for his files from here.
+/// takes the key for his files from here. The certificate says whose key signed the ends of the lists: a scan station that was off for two months does not
+/// know this key yet.
 async fn proof_of_a_request<S: Store>(
     allowed: &Allowed<S, may::Own>,
     shown: Shown,
@@ -369,8 +371,11 @@ async fn proof_of_a_request<S: Store>(
             Read::NotThere | Read::NotKnown(_) => return Err(Refused::NotReadable),
         },
     };
-    // A list can have grown since the rows were read. The next question gets a head and entries that fit.
-    let proof = unsigned.signed(team, space).ok_or(Refused::NotReadable)?;
+    let key = team.signer();
+    let certificate = allowed.look(move |rows| certificate_of(rows, &key)).await?;
+    // A list can have grown since the rows were read, and the key of the group can have changed. The next question gets a head and entries that fit.
+    let proof = unsigned.signed(team, space, &certificate);
+    let proof = proof.ok_or(Refused::NotReadable)?;
     let answer = SpaceKeyGetAnswer { rest: Rest::End };
     Reply::checked(answer, "the proof of a file request", &proof)
 }
