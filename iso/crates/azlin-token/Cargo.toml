@@ -8,6 +8,9 @@ rust-version.workspace = true
 description = "Azlin Storage token server logic, shared by `azctl token` and the Cloudflare Worker"
 
 [dependencies]
+azlin-regbase = { workspace = true }
+# the paper that says what an account of a storage has paid for
+azlin-entitle = { workspace = true }
 azlin-proto = { workspace = true }
 # the client's hello every app request carries
 azlin-contract = { workspace = true }

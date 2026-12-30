@@ -20,6 +20,8 @@ use core::fmt;
 
 use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
+use crate::heads::SpaceLog;
+
 /// The two kinds of chain: the account's team log and a space's membership chain.
 ///
 /// Implements planning/architecture.md section 5.9 (the team log carries account-level ops only;
