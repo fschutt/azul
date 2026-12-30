@@ -165,11 +165,14 @@ impl Log for Logger {
                 message: record.args().to_string(),
             };
             #[cfg(test)]
-            TAP.with(|t| {
-                if let Some(v) = t.borrow_mut().as_mut() {
-                    v.push(e.clone());
-                }
-            });
+            {
+                TAP.with(|t| {
+                    if let Some(v) = t.borrow_mut().as_mut() {
+                        v.push(e.clone());
+                    }
+                });
+                watched(&e);
+            }
             if let Ok(mut ev) = self.events.lock() {
                 ev.push(e);
             }
@@ -258,6 +261,57 @@ thread_local! {
 pub fn tap() {
     init("", LevelFilter::Info, false);
     TAP.with(|t| *t.borrow_mut() = Some(Vec::new()));
+}
+
+/// The open [`Watch`]es: what each one waits for, and what came.
+#[cfg(test)]
+static WATCHES: Mutex<Vec<(std::sync::Arc<str>, Vec<Event>)>> = Mutex::new(Vec::new());
+
+/// The events whose message begins with a certain text, from every thread, while this lives. For a test whose event is logged on
+/// another thread, e.g. by the writer of a disk, where [`tap`] does not hear it. No other test can take them away, as it can
+/// with [`take_events`], which empties one list for the whole process.
+#[cfg(test)]
+pub struct Watch(std::sync::Arc<str>);
+
+#[cfg(test)]
+impl Watch {
+    /// `start` must be a text that only this test's events begin with, e.g. the name of a disk that no other test opens.
+    pub fn new(start: &str) -> Watch {
+        init("", LevelFilter::Info, false);
+        let start: std::sync::Arc<str> = start.into();
+        let mut all = WATCHES.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            all.iter().all(|(other, _)| *other != start),
+            "two tests watch for {start}"
+        );
+        all.push((start.clone(), Vec::new()));
+        Watch(start)
+    }
+
+    /// What has come so far.
+    pub fn events(&self) -> Vec<Event> {
+        let all = WATCHES.lock().unwrap_or_else(|p| p.into_inner());
+        let mine = all.iter().find(|(start, _)| *start == self.0);
+        mine.map(|(_, events)| events.clone()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let mut all = WATCHES.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|(start, _)| *start != self.0);
+    }
+}
+
+#[cfg(test)]
+fn watched(e: &Event) {
+    let mut all = WATCHES.lock().unwrap_or_else(|p| p.into_inner());
+    for (start, events) in all.iter_mut() {
+        if e.message.starts_with(&**start) {
+            events.push(e.clone());
+        }
+    }
 }
 
 /// The events [`tap`] kept on this thread; the tap is off again.
@@ -384,7 +438,8 @@ pub fn peek_events() -> Vec<Event> {
         .unwrap_or_default()
 }
 
-/// Takes the pending warn/error events (for the Turso reporter).
+/// Takes the pending warn/error events (for the Turso reporter). Not for a test: it takes the events of all others too ([`tap`] and
+/// [`Watch`] hear only the test's own).
 pub fn take_events() -> Vec<Event> {
     LOGGER
         .get()
