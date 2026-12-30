@@ -2994,6 +2994,7 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-crypto",
  "azlin-deliver",
+ "azlin-foreign-folder",
  "azlin-mail-core",
  "azlin-mesh-requests",
  "azlin-page-approval",
