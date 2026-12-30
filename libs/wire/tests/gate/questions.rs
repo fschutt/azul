@@ -115,6 +115,25 @@ fn a_client_reads_the_answer_and_the_refusal_that_a_node_wrote() {
     assert_eq!(Refusal::decode(Status::Ok, &[0xa0]), Err(Bad::NoRefusal));
 }
 
+/// Two answers that a client must not take for each other: after `Node` a write may have happened, after `TooFew` it did not.
+#[test]
+fn too_few_servers_is_another_answer_than_a_write_that_may_have_happened() {
+    use azlin_wire::refuse::{RetryAfter, WhyWait};
+    // the header of a `retry_after` with a wait of 1,500 milliseconds
+    let read = |why: u8| -> Result<WhyWait, Bad> {
+        let header = [0xa2, 0x01, 0x19, 0x05, 0xdc, 0x02, why];
+        let refusal = Refusal::decode(Status::RetryAfter, &header)?;
+        assert_eq!(refusal.encode().unwrap(), header);
+        match refusal {
+            Refusal::RetryAfter(RetryAfter { why, .. }) => Ok(why),
+            other => panic!("another refusal: {other:?}"),
+        }
+    };
+    assert_eq!(read(3), Ok(WhyWait::Node));
+    assert_eq!(read(4), Ok(WhyWait::TooFew));
+    assert!(matches!(read(5), Err(Bad::UnknownWord { .. })));
+}
+
 #[test]
 fn bytes_that_are_no_question_get_the_refusal_that_says_why() {
     let why = |bad: Bad| match Refusal::from(bad) {

@@ -959,6 +959,10 @@ timeout counts as **elsewhere**. For the others (`head_set`, `log_append`, `team
 `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or its repeat would
 get a `conflict` that comes from the client's own write.
 
+`retry_after` says why the client waits. Two of its reasons are easy to take for each other. "Too few servers" means that
+the group cannot work now, for example because it has no leader: nothing of the question was done. "The node" means that
+the node could not read or write what it needed: a write may have landed, and the client looks before it repeats one.
+
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:
 - **connections per node**: 100,000. At the limit, new handshakes get Retry[^quic-retry], then `overloaded` (3.5).

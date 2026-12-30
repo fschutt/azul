@@ -448,7 +448,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed) | 72 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes; 2 keep: (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365) | 21 |
 | RetentionSetAnswer | `retention_set` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 Already / 3 NotInThePlan: longest (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365)) | 13 |
-| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node) | 9 |
+| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew) | 9 |
 | Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account) | 3 |
 | SessionRefresh | `session_refresh` question | none | 1 |
 | SessionRefreshAnswer | `session_refresh` answer | none | 1 |
