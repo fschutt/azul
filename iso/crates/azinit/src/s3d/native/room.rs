@@ -139,7 +139,7 @@ pub fn of_entry(
 
 fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
     match entry {
-        RaftRequest::Asked { inner, .. } => look(inner),
+        RaftRequest::Asked { inner, .. } | RaftRequest::PutIfAbsent { inner } => look(inner),
         RaftRequest::Commit {
             bucket, key, meta, ..
         }

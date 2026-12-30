@@ -605,6 +605,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
+ "azlin-chain",
  "azlin-content",
  "azlin-creds",
  "azlin-guest-proof",
@@ -1197,6 +1198,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
