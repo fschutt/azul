@@ -51,6 +51,7 @@ use super::room::Used;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
+use crate::s3d::control::Looked;
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
 use crate::s3d::meta::db::MetaDb;
@@ -110,6 +111,8 @@ pub(crate) struct World {
     pub(crate) late: Vec<Row>,
     /// Whether the node has heard from the control database at all.
     pub(crate) heard: bool,
+    /// Whether the control database answers when the node asks it once more.
+    pub(crate) looks: Looked,
     pub(crate) map: Option<u64>,
     pub(crate) fault: Option<Fault>,
     /// How many bodies may still move at the same time.
@@ -155,6 +158,7 @@ impl Desk {
                 frozen: HashMap::new(),
                 late: Vec::new(),
                 heard: true,
+                looks: Looked::Answered,
                 map: Some(3),
                 fault: None,
                 turns: 8,
@@ -367,12 +371,18 @@ impl Store for Arc<Desk> {
         }
     }
 
-    async fn look_again(&self) {
+    async fn look_again(&self) -> Looked {
         self.silence(CONTROL).await;
         let mut around = Desk::around(self);
-        for row in std::mem::take(&mut around.late) {
-            around.accounts.insert(row.name.clone(), row);
+        match around.looks {
+            Looked::NoAnswer => {}
+            Looked::Answered => {
+                for row in std::mem::take(&mut around.late) {
+                    around.accounts.insert(row.name.clone(), row);
+                }
+            }
         }
+        around.looks
     }
 
     fn standing(&self) -> Standing {

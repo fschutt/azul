@@ -295,6 +295,21 @@ pub struct ImageRow {
     /// The manifest, byte-exact as signed.
     pub manifest: String,
 }
+/// Whether the control database could be asked ([`Control::refresh_now`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Looked {
+    /// What this node has is what stands there now.
+    Answered,
+    /// It gave no answer, so this node has what it had before.
+    NoAnswer,
+}
+
+/// The last poll out of the cycle.
+#[derive(Debug)]
+struct Forced {
+    at: std::time::Instant,
+    looked: Looked,
+}
 
 /// The node's connection to the control plane and what it knows from it.
 pub struct Control {
@@ -320,7 +335,7 @@ pub struct Control {
     /// Last poll error, for `/admin/status`.
     pub last_error: RwLock<Option<String>>,
     /// When the last forced poll ran. Held while one runs, so forced polls go one at a time.
-    last_forced: tokio::sync::Mutex<Option<std::time::Instant>>,
+    last_forced: tokio::sync::Mutex<Option<Forced>>,
     /// Where the trust in the generations starts (anchors, pins, overlap).
     trust_cfg: RwLock<TrustConfig>,
     /// Refusals logged already (each once, not on every poll).
@@ -646,8 +661,9 @@ impl Control {
     }
 
     /// An out-of-cycle poll (a request for a bucket this node does not know yet: a fresh signup), at most
-    /// once every 2 s so unknown bucket names cannot hammer the control plane.
-    pub async fn refresh_now(&self) {
+    /// once every 2 s so unknown bucket names cannot hammer the control plane. The answer says whether the
+    /// control database could be asked: without that, "there is no such bucket" is only the word of an old copy.
+    pub async fn refresh_now(&self) -> Looked {
         let spacing = Duration::from_secs(2);
         // One forced poll at a time. A caller that finds one running waits (3 s at most) for its
         // result. A caller within 2 s of the last one waits out the rest of the 2 s and then
@@ -656,20 +672,37 @@ impl Control {
         let mut last = match self.last_forced.try_lock() {
             Ok(g) => g,
             Err(_) => {
-                let _ = tokio::time::timeout(Duration::from_secs(3), self.last_forced.lock()).await;
-                return;
+                let ended = tokio::time::timeout(Duration::from_secs(3), self.last_forced.lock());
+                let ended = ended.await.ok();
+                return ended
+                    .and_then(|last| last.as_ref().map(|last| last.looked))
+                    .unwrap_or(Looked::NoAnswer);
             }
         };
-        if let Some(t) = *last {
-            let rest = spacing.saturating_sub(t.elapsed());
+        if let Some(before) = last.as_ref() {
+            let rest = spacing.saturating_sub(before.at.elapsed());
             if !rest.is_zero() {
                 tokio::time::sleep(rest).await;
             }
         }
-        *last = Some(std::time::Instant::now());
-        if let Err(e) = self.poll_once().await {
-            log::debug!("control: forced poll failed: {e}");
-        }
+        // written down before the poll: a caller that leaves in the middle of it (its client hung up) does not let the
+        // next one poll at once
+        let at = std::time::Instant::now();
+        *last = Some(Forced {
+            at,
+            looked: Looked::NoAnswer,
+        });
+        let looked = match (&self.client, self.poll_once().await) {
+            (Some(_), Ok(())) => Looked::Answered,
+            // a node without a control database asked nobody
+            (None, _) => Looked::NoAnswer,
+            (Some(_), Err(e)) => {
+                log::debug!("control: forced poll failed: {e}");
+                Looked::NoAnswer
+            }
+        };
+        *last = Some(Forced { at, looked });
+        looked
     }
 
     /// The public half of this node's strong box key, for `/admin/status`.
@@ -1944,6 +1977,16 @@ mod tests {
         assert!(st.epoch_secret(m1.word(f.epoch), f.now + 15).is_some());
     }
 
+    /// RED when a poll that asked nobody, or got no answer, reads as a look at the control database: "there is no such
+    /// account" would then be said on the word of an old copy.
+    #[tokio::test]
+    async fn a_forced_poll_without_an_answer_says_so_to_everyone_who_waited_for_it() {
+        let f = fx();
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS.to_i64());
+        let both = futures::future::join(c.refresh_now(), c.refresh_now()).await;
+        assert_eq!(both, (Looked::NoAnswer, Looked::NoAnswer));
+    }
+
     #[tokio::test]
     async fn a_caller_right_after_a_forced_poll_gets_the_next_one_instead_of_none() {
         // A bucket made a moment after the last forced poll (a signup, then its first request):
@@ -1952,10 +1995,10 @@ mod tests {
         let f = fx();
         let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS.to_i64());
         c.refresh_now().await;
-        let first = (*c.last_forced.lock().await).unwrap();
+        let first = c.last_forced.lock().await.as_ref().unwrap().at;
         let asked = std::time::Instant::now();
         c.refresh_now().await;
-        let second = (*c.last_forced.lock().await).unwrap();
+        let second = c.last_forced.lock().await.as_ref().unwrap().at;
         assert!(
             second > first && second >= asked,
             "the second caller got a poll of its own"
