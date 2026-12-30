@@ -616,20 +616,9 @@ fn the_paper_alone_brings_no_key() -> Result<(), Fault> {
 fn the_server_takes_the_time_of_an_order_from_the_guard() -> Result<(), Fault> {
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azinit/src/s3d");
     let mut asks_the_guard = false;
-    let mut by_the_clock_alone = Vec::new();
     for file in sources_in(&server)? {
         let text = std::fs::read_to_string(&file).map_err(Fault::at("reading a source file"))?;
-        for (number, line) in program_of(&text) {
-            asks_the_guard |= line.contains("Stamper::taking_office(");
-            if line.contains("leader_stamp(") {
-                by_the_clock_alone.push(format!("{}:{number}", file.display()));
-            }
-        }
-    }
-    if !by_the_clock_alone.is_empty() {
-        return Err(Fault(format!(
-            "a time that comes from the clock of the leader alone: {by_the_clock_alone:?}"
-        )));
+        asks_the_guard |= program_of(&text).any(|line| line.contains("Stamper::taking_office("));
     }
     check(
         "a server that takes office makes an `azlin_timeguard::Stamper`",
@@ -663,11 +652,9 @@ fn sources_in(folder: &Path) -> Result<Vec<PathBuf>, Fault> {
     Ok(found)
 }
 
-/// The lines of a file up to the tests at its end, each with its number, and without the comments.
-fn program_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
+/// The lines of a file up to the tests at its end, without the comments.
+fn program_of(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
-        .zip(1..)
-        .map(|(line, number)| (number, line))
-        .take_while(|(_, line)| !line.starts_with("mod tests {"))
-        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .take_while(|line| !line.starts_with("mod tests {"))
+        .filter(|line| !line.trim_start().starts_with("//"))
 }

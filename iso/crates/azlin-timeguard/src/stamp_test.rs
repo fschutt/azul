@@ -1,7 +1,5 @@
 //! The time that a leader writes.
 
-use azlin_proto::raft::leader_stamp;
-
 use super::*;
 use crate::sources::{assess_sources, NoTime};
 use crate::testing::{
@@ -265,7 +263,7 @@ fn after_an_outage_the_group_has_the_right_time_at_once() {
 }
 
 #[test]
-fn it_is_the_rule_of_today_for_a_leader_that_is_a_little_behind() {
+fn a_leader_that_is_a_little_behind_writes_the_time_of_the_log() {
     let mut dice = Dice::new(3);
     for _ in 0..1_000 {
         // The log is up to ten minutes ahead of the clock, or up to a day behind it.
@@ -274,8 +272,7 @@ fn it_is_the_rule_of_today_for_a_leader_that_is_a_little_behind() {
             .whole_secs();
         let mut leader = Alone::after(WallTime::from_leader(log));
         let stamp = leader.at(NOON, 0);
-        let today = leader_stamp(NOON.whole_secs().as_secs() as i64, log.as_secs() as i64);
-        assert_eq!(stamp.time.as_secs() as i64, today);
+        assert_eq!(stamp.time, log.max(NOON.whole_secs()));
         assert_eq!(
             stamp.tells(&RULES),
             if log == after_noon(600_000).whole_secs() {
@@ -289,7 +286,7 @@ fn it_is_the_rule_of_today_for_a_leader_that_is_a_little_behind() {
 
 #[test]
 fn the_time_of_the_log_never_goes_back() {
-    // Some leader before this one wrote a time that is a day ahead. The rule of today would go back a day here.
+    // Some leader before this one wrote a time that is a day ahead. This one does not go back to its own.
     let mut leader = Alone::after(NOON.later(DAY));
     let stamp = leader.at(NOON, 0);
     assert_eq!(stamp.time, NOON.later(DAY).whole_secs());
