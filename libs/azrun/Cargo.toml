@@ -27,9 +27,9 @@ rustix = { version = "1", default-features = false, features = ["std", "fs", "ne
 azlin-service-parent = { path = "../service-parent", optional = true }
 # A panic in the work for one visitor or one site is an error of that work and not the end of the runner.
 azlin-contain = { path = "../contain", optional = true }
-# The list of the system calls that an engine may make, and the watch over what it is refused. azci has it for its native jobs.
+# The list of the system calls that an engine may make, the watch over what it is refused, and the beginning of each sandbox profile on a Mac. azci has it
+# for its native jobs.
 azlin-syscalls = { path = "../syscalls", optional = true }
-
 # The folders of the apps, step by step from an open folder and never through a link (`beneath::theirs`). The proxy beside the runner has this crate too.
 azlin-storage = { path = "../storage", optional = true }
 
@@ -40,13 +40,17 @@ azlin-testroom = { path = "../testroom" }
 [features]
 default = ["runner"]
 # The runner itself, for a server (Unix only). Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
-runner = ["dep:libc", "dep:rustix", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain", "dep:azlin-syscalls", "dep:azlin-storage"]
+runner = ["dep:libc", "dep:rustix", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain", "dep:azlin-syscalls", "dep:azlin-storage", "dep:azlin-run-program"]
 # The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
 real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.
 # Without it a site with server functions is refused with a sentence. The release has it; the tests of this crate need it only for the ones
 # that are marked `ignore`.
 sandbox = ["runner", "dep:wasmer", "dep:wasmer-types", "dep:wasmer-package", "dep:wasmer-wasix", "dep:virtual-net", "dep:virtual-fs", "dep:virtual-mio", "dep:webc", "dep:tokio", "dep:async-trait", "dep:anyhow"]
+
+# The try of the walls when the runner starts (src/walls_mac.rs): programs with a time limit.
+[target.'cfg(target_os = "macos")'.dependencies]
+azlin-run-program = { path = "../run-program", optional = true }
 
 # The fork of Wasmer, at the commit of the engine file of the release (libs/azci-tools/install/SERVER-FILES.md, licences/engine-commit): both
 # change together. Only the server functions run on this one; an app runs under the file. azci's `embedded` (libs/azci/Cargo.toml) names its own.

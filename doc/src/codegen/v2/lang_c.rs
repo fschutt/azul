@@ -1926,10 +1926,10 @@ impl CGenerator {
         builder
             .line("#define AZ_REFLECT_FULL(structName, destructor, serializeFn, deserializeFn) \\");
         builder.line(
-            "    /* in C all statics are guaranteed to have a unique address, use that address as \
-             a TypeId */ \\",
+            "    /* the address of this static is the TypeId. It is not const: a linker may give \
+             equal read-only data one address (/OPT:ICF), and then two types have one number */ \\",
         );
-        builder.line("    static uint64_t const structName##_RttiTypePtrId = 0; \\");
+        builder.line("    static uint64_t structName##_RttiTypePtrId = 0; \\");
         builder.line(
             "    static uint64_t const structName##_RttiTypeId = \
              (uint64_t)(&structName##_RttiTypePtrId); \\",
@@ -1985,10 +1985,9 @@ impl CGenerator {
              else { \\",
         );
         builder.line(
-            "            if (!AzRefCount_canBeShared(&refany->sharing_info)) { return false; } \
-             else {\\",
+            "            if (AzRefCount_tryBorrow(&refany->sharing_info) != AzBorrowAnswer_Taken) \
+             { return false; } else {\\",
         );
-        builder.line("                AzRefCount_increaseRef(&refany->sharing_info); \\");
         builder.line(
             "                result->ptr = (structName* const)(AzRefAny_getDataPtr(refany)); \\",
         );
@@ -2006,8 +2005,10 @@ impl CGenerator {
             "        if (!AzRefAny_isType(refany, structName##_RttiTypeId)) { return false; } \
              else { \\",
         );
-        builder.line("            if (!AzRefCount_canBeSharedMut(&refany->sharing_info)) { return false; }  else {\\");
-        builder.line("                AzRefCount_increaseRefmut(&refany->sharing_info); \\");
+        builder.line(
+            "            if (AzRefCount_tryBorrowMut(&refany->sharing_info) != \
+             AzBorrowAnswer_Taken) { return false; } else {\\",
+        );
         builder.line(
             "                result->ptr = (structName* AZ_RESTRICT)(AzRefAny_getDataPtr(refany)); \\",
         );
@@ -2169,3 +2170,7 @@ pub(crate) fn c_doc_escape(line: &str) -> String {
 #[cfg(test)]
 #[path = "lang_c_doc_test.rs"]
 mod lang_c_doc_test;
+
+#[cfg(test)]
+#[path = "lang_c_reflect_test.rs"]
+mod lang_c_reflect_test;

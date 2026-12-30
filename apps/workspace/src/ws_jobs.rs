@@ -79,6 +79,8 @@ pub(crate) enum WsJob {
     /// Check a key at the company that keeps the names (`company`: another one than Cloudflare): it works, and the
     /// domain is in its account. The key is in this job and nowhere else; the job prints no more than its name.
     CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, services: Services },
+    /// Check the typed key once more and save it in the keychain.
+    CfKeep { domain: String, company: crate::ws_cloudflare::Company, typed: Secret, services: Services },
     /// Write the lines at that company.
     CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, records: Vec<Expected>, in_the_way: InTheWay, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
@@ -205,6 +207,7 @@ impl WsJob {
             WsJob::Available { .. } => "available",
             WsJob::Wait { .. } => "wait",
             WsJob::CfCheck { .. } => "cf-check",
+            WsJob::CfKeep { .. } => "cf-keep",
             WsJob::CfWrite { .. } => "cf-write",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
@@ -291,6 +294,8 @@ pub(crate) enum WsResult {
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     /// What the check of the key at Cloudflare found.
     CfChecked { domain: String, company: crate::ws_cloudflare::Company, key: crate::ws_cloudflare::KeyFrom, result: Result<crate::ws_cloudflare::Works, Words> },
+    /// Whether the typed key is in the keychain now.
+    CfKept { domain: String, company: crate::ws_cloudflare::Company, typed: Secret, result: Result<(), Words> },
     /// What was written at Cloudflare.
     CfWritten { domain: String, company: crate::ws_cloudflare::Company, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
@@ -386,8 +391,8 @@ pub(crate) struct Next {
     pub(crate) jobs: Vec<WsJob>,
     /// Links to open in the system browser after the window state lock is dropped.
     pub(crate) open_urls: Vec<String>,
-    /// Texts for the clipboard.
-    pub(crate) copy: Vec<String>,
+    /// Texts for the clipboard, with what is said when they are there.
+    pub(crate) copy: Vec<(String, crate::ws_copying::Copied)>,
     /// What the person wanted next when he logged in: it is done like a press.
     pub(crate) act: Option<crate::ws_actions::Act>,
     /// The dialog of the system is opened with this reason: one of the jobs waits for its answer.
@@ -687,8 +692,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             WsResult::Waited { result, at }
         }
         WsJob::CfCheck { domain, company, token, services } => {
-            let result = token.clone().read(services.keyring.as_ref(), &domain).and_then(|key| crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, key));
+            let result = token.clone().read(services.keyring.as_ref(), &domain, company).and_then(|key| crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, &key));
             WsResult::CfChecked { domain, company, key: token, result }
+        }
+        WsJob::CfKeep { domain, company, typed, services } => {
+            let result = crate::ws_cloudflare::keep(services.http.as_ref(), services.keyring.as_ref(), limits, &domain, company, &typed);
+            WsResult::CfKept { domain, company, typed, result }
         }
         WsJob::CfWrite { domain, company, token, records, in_the_way, services } => {
             let wanted = Wanted { zone: domain.clone(), records, template: None };
@@ -820,7 +829,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::OldKeys(job) => WsResult::OldKeys(crate::ws_old_keys::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
         WsJob::Password(job) => {
-            crate::ws_person::check_password(&job);
+            crate::ws_person::check_password(&job, &mut || emit(WsResult::PasswordChecked));
             WsResult::PasswordChecked
         }
         WsJob::Proof(job) => WsResult::Proof(crate::ws_proof::run(&job)),
@@ -888,6 +897,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             crate::ws_cloudflare::check_ended(ws, &domain, company, &key, crate::ws_cloudflare::checked(result));
             Next::nothing()
         }
+        WsResult::CfKept { domain, company, typed, result } => {
+            crate::ws_cloudflare::kept(ws, &domain, company, &typed, result);
+            Next::nothing()
+        }
         WsResult::CfWritten { domain, company, result } => {
             let wrote = result.is_ok();
             crate::ws_cloudflare::said(ws, &domain, company, crate::ws_cloudflare::written(result));
@@ -916,8 +929,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let provider = found.provider_name();
                     view.discovery = Some(found);
                     if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                        // the company the user chose on page 4 stays when the provider's page says nothing
-                        if provider.is_some() {
+                        // the company the user chose on page 1 stays when the provider's page says nothing, and when the page calls itself
+                        // something else ("IONOS (domainconnect.ionos.com)"): the field for its key goes by the name that the app knows
+                        let known = |name: &Option<String>| name.as_deref().is_some_and(|name| crate::ws_cloudflare::known(name).is_some());
+                        if provider.is_some() && (known(&provider) || !known(&entry.provider)) {
                             entry.provider = provider;
                         }
                         entry.path = match route {
@@ -1466,6 +1481,9 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     let next = heard(&mut m.ws, said);
+    if let Some((_, copied)) = next.copy.last() {
+        m.copies(copied.clone());
+    }
     let _counted = m.ws.recount(&next.jobs);
     let save = if next.save { m.ws.take_save() } else { None };
     let limits = m.ws.limits.clone();
@@ -1481,7 +1499,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     for url in &next.open_urls {
         crate::ws_actions::open_url(&app, url);
     }
-    for text in &next.copy {
+    for (text, _) in &next.copy {
         crate::ws_look::copy_text(&mut info, text);
     }
     if let Some(why) = &next.ask {

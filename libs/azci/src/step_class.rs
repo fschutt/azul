@@ -761,8 +761,10 @@ fn execute_edge(command: &Command, cx: &Context<'_>) -> Judgement {
 /// The class of one command. `None`: it starts a script of the checkout (read in turn) or has no
 /// class of its own (a shell function, a builtin).
 pub fn judge(command: &Command, cx: &Context<'_>) -> Option<Judgement> {
+    if let Some(why) = command.unknown() {
+        return Some(Judgement::unknown(why));
+    }
     match command.kind {
-        Kind::Dynamic => return Some(Judgement::unknown("the program is made up when the script runs")),
         // `command cargo test` starts cargo, `command -v cargo` only asks where it is
         Kind::Builtin => {
             let starts = matches!(command.program.as_str(), "command" | "builtin") && command.args.first().is_some_and(|word| !word.starts_with('-'));

@@ -495,22 +495,14 @@ fn az_w16_a_key_or_secret_with_a_nul_is_an_error_on_every_backend_and_is_never_k
     assert!(!has_nul("s", &get("k")));
 }
 
-/// AZ-W16: `CredWriteW` refuses a blob over 2560 bytes with a bare error; the sentence says both
-/// sizes, and the limit is the Credential Manager's (the callers' lists are bounded by it).
+/// AZ-W16: `CredWriteW` refuses a blob that is too long with a bare error; the sentence says both sizes.
 #[test]
-fn az_w16_a_secret_over_what_one_credential_holds_is_refused_with_both_sizes() {
+fn az_w16_a_secret_over_what_its_credentials_hold_is_refused_with_both_sizes() {
     assert_eq!(CREDENTIAL_BLOB_MAX, 5 * 512);
-    assert_eq!(blob_refusal(0), None);
-    assert_eq!(
-        blob_refusal(CREDENTIAL_BLOB_MAX),
-        None,
-        "exactly the most fits"
-    );
-    let over = blob_refusal(CREDENTIAL_BLOB_MAX + 1).expect("one byte too many");
-    assert!(over.contains("2560") && over.contains("2561"), "{over}");
-    assert!(blob_refusal(100_000)
-        .expect("far too many")
-        .contains("100000"));
+    assert_eq!(blob_refusal(0, 5000), None);
+    assert_eq!(blob_refusal(5000, 5000), None, "exactly the most fits");
+    let over = blob_refusal(5001, 5000).expect("one byte too many");
+    assert!(over.contains("5000") && over.contains("5001"), "{over}");
 }
 
 /// Verifies quiet operations return `WouldPrompt` when the default collection is locked instead of prompting.

@@ -293,7 +293,7 @@ CASES = [
     ("a package that was checked before is sent off", HEAD + "  a:\n    environment: release\n    steps:\n      - env:\n          T: ${{ secrets.CRATES }}\n        run: cargo publish --no-verify\n", set()),
     ("a package that is compiled beside the pass", HEAD + "  a:\n    environment: release\n    steps:\n      - env:\n          T: ${{ secrets.CRATES }}\n        run: cargo publish\n", {("key-beside-a-build", "a")}),
     ("a secret that every branch can read", HEAD + "  ask:\n    environment: release\n    steps:\n      - run: ls\n  a:\n    needs: [ask]\n    steps:\n      - run: sign ${{ secrets.KEY }}\n", {("key-without-environment", "a")}),
-    ("GitHub's own token is no key", HEAD + "  a:\n    steps:\n      - env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: gh run list\n", set()),
+    ("GitHub's own token is no key", HEAD + "  a:\n    steps:\n      - env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: gh run download 1\n", set()),
     ("nobody is asked", HEAD + "  a:\n    steps:\n      - run: gh release upload 1.0 a.zip\n", {("published-without-the-owner", "a")}),
     ("an environment that only names branches asks nobody", HEAD + "  a:\n    environment:\n      name: publish\n    steps:\n      - run: gh release upload 1.0 a.zip\n", {("published-without-the-owner", "a")}),
     ("the owner is asked two jobs earlier", HEAD + "  ask:\n    environment: release\n    steps:\n      - run: ls\n  b:\n    needs: ask\n    steps:\n      - run: ls\n  a:\n    needs:\n      - b\n    environment: publish\n    steps:\n      - run: npm publish ${{ secrets.NPM }}\n", set()),

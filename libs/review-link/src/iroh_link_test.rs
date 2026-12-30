@@ -53,6 +53,8 @@ fn a_message_is_reliable_and_a_frame_is_newest_wins_on_its_track() {
 #[test]
 fn an_error_is_a_failure_and_one_the_system_caused_says_so() {
     assert_eq!(link_event(&event(IrohEventKind::Error, 0, "no answer from abcd", &[], 0)), Some(LinkEvent::Failed { text: "no answer from abcd".into() }));
+    let of_a_dial = event(IrohEventKind::Error, 0, "could not connect: no answer", b"the-ticket", 0);
+    assert_eq!(link_event(&of_a_dial), Some(LinkEvent::DialFailed { ticket: "the-ticket".into(), text: "could not connect: no answer".into() }));
     for text in [
         "Operation not permitted (os error 1)",
         "bind: Permission denied",
@@ -238,14 +240,14 @@ fn connected_pair() -> Option<Pair> {
         for event in host.poll(now) {
             match event {
                 LinkEvent::Connected { peer, id } => host_sees = Some((peer, id)),
-                LinkEvent::Failed { text } => failures.push(text),
+                LinkEvent::Failed { text } | LinkEvent::DialFailed { text, .. } => failures.push(text),
                 _ => {}
             }
         }
         for event in phone.poll(now) {
             match event {
                 LinkEvent::Connected { peer, id } => phone_sees = Some((peer, id)),
-                LinkEvent::Failed { text } => failures.push(text),
+                LinkEvent::Failed { text } | LinkEvent::DialFailed { text, .. } => failures.push(text),
                 _ => {}
             }
         }

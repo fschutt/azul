@@ -705,13 +705,18 @@ extern "C" fn on_output_event(
     event: TerminalViewEvent,
 ) -> Update {
     let copied = {
-        let Some(mut s) = data.downcast_mut::<DriveState>() else {
+        let Some(mut guard) = data.downcast_mut::<DriveState>() else {
             return Update::DoNothing;
         };
+        let s = &mut *guard;
         let Some(run) = s.command_bar.run.as_mut() else {
             return Update::DoNothing;
         };
-        pane::apply_event(&mut run.session, &event)
+        let copied = pane::apply_event(&mut run.session, &event);
+        if copied.is_some() {
+            s.copying.asked(crate::copying::Copied::Quietly);
+        }
+        copied
     };
     if let Some(text) = copied {
         info.set_clipboard_content(ClipboardContent {

@@ -28,7 +28,7 @@ fn the_files_of_a_job_are_the_checkout_and_what_it_was_given() {
     std::fs::write(src.join("a/x"), "x").unwrap();
     std::fs::write(given.join("out/bin"), "bin").unwrap();
     let index = dir.join("index");
-    write_index(&src, &["a/x".to_string()], &index).unwrap();
+    write_index(crate::file_worker::Worker::locked(), &src, &["a/x".to_string()], &index).unwrap();
     let parts = Parts { src: src.clone(), index: index.clone(), given: vec![given.clone()] };
     let (manifest, paths) = files_of(&parts).unwrap();
     let names: Vec<&str> = manifest.entries.iter().map(|e| e.path.as_str()).collect();

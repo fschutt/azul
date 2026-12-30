@@ -610,7 +610,7 @@ pub(crate) fn run(job: Job) -> Answer {
             }
             if go {
                 answer.from = match source {
-                    DeploySource::Folder(folder) | DeploySource::Project { folder, .. } => Some(folder),
+                    DeploySource::Folder(folder) | DeploySource::Project { folder, .. } | DeploySource::Php(folder) => Some(folder),
                     DeploySource::Sdt(_) => None,
                 };
             }
@@ -1028,6 +1028,7 @@ type Planned = Result<(Call, Vec<String>), Words>;
 fn source_of(st: &DeployUi, path: &str) -> DeploySource {
     match (st.source, st.framework()) {
         (SourceKind::Folder, Some(framework)) => DeploySource::Project { folder: path.to_string(), framework, output: OutputFolder::typed(&st.drafts.output) },
+        (SourceKind::Folder, None) if matches!(st.look(), Some(FolderLook::Php(_))) => DeploySource::Php(path.to_string()),
         (SourceKind::Folder, None) => DeploySource::Folder(path.to_string()),
         (SourceKind::Sdt, _) => DeploySource::Sdt(path.to_string()),
     }
@@ -1037,15 +1038,14 @@ fn source_of(st: &DeployUi, path: &str) -> DeploySource {
 fn smaller_in(st: &DeployUi, source: &DeploySource) -> Option<Vec<Smaller>> {
     match source {
         DeploySource::Folder(folder) => st.advanced.changed(folder),
-        DeploySource::Project { .. } | DeploySource::Sdt(_) => None,
+        DeploySource::Project { .. } | DeploySource::Php(_) | DeploySource::Sdt(_) => None,
     }
 }
 
 /// Why the folder of the form cannot be deployed as it stands there.
 fn folder_not_ready(st: &DeployUi) -> Option<Words> {
     match (st.look()?, st.framework()) {
-        (FolderLook::HasSiteFile { .. }, _) => None,
-        (FolderLook::Php(name), _) => Some(Words::new("azworkspace-pages-deploy-php").arg("name", name)),
+        (FolderLook::HasSiteFile { .. } | FolderLook::Php(_), _) => None,
         (FolderLook::Sites(_) | FolderLook::NoneKnown, None) => Some(Words::new("azworkspace-pages-deploy-framework-empty")),
         (FolderLook::Sites(_) | FolderLook::NoneKnown, Some(framework)) if framework.template().is_none() => Some(Words::new("azworkspace-pages-deploy-framework-none").arg("name", framework.name())),
         (FolderLook::Sites(_) | FolderLook::NoneKnown, Some(_)) => st.drafts.output.trim().is_empty().then(|| Words::new("azworkspace-pages-deploy-output-empty")),
@@ -1216,7 +1216,7 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
             let source = source_of(st, if typed.is_empty() { empty } else { typed });
             let (Some(found), Ok(mut plans)) = (model.page(page), model.plan_page_deploy(&c, page)) else { return Vec::new() };
             plans.iter_mut().for_each(|plan| as_chosen(st, found, &source, plan));
-            plans.iter().map(|plan| plan.command(&source)).collect()
+            plans.iter().flat_map(|plan| plan.commands(&source)).collect()
         }
         DeploySheet::Rollout { .. } => version()
             .and_then(|label| model.plan_page_rollout(&c, page, &label, st.percent).ok())

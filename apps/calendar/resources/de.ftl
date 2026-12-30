@@ -205,6 +205,7 @@ azcalendar-program-missing = { $path } existiert nicht
 azcalendar-program-folder-unknown = der Ordner des AzCalendar-Programms ist unbekannt
 azcalendar-opening-azmeet = AzMeet wird für „{ $title }“ geöffnet…
 azcalendar-azmeet-not-started = AzMeet konnte nicht gestartet werden ({ $why }), daher wurde der Link der Besprechung kopiert: { $link }
+azcalendar-azmeet-not-started-link = AzMeet konnte nicht gestartet werden ({ $why }). Der Link der Besprechung: { $link }
 azcalendar-azmeet-no-handler = keine App auf diesem Gerät öffnet den Link
 azcalendar-join-other-server = Diese Besprechung ist auf { $host }, nicht auf Ihrem Besprechungsserver. Dort beitreten?
 azcalendar-join-open-server = { $host } hat keine verschlüsselte Verbindung. AzMeet tritt dort nicht bei.

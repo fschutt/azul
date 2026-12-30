@@ -3938,6 +3938,9 @@ pub fn start() {
         &args::APP_CATEGORIES,
         args.kit.clone(),
     );
+    for (what, license) in azlin_lookalike::CREDITS {
+        kit::add_data_credit(&kit_ref, what, license);
+    }
     let endpoints = resolve_endpoints(&kit_ref, &args.endpoints);
     if let Some(url) = &endpoints.token_url {
         eprintln!("[azmail] the Azlin token server of this run: {url}");

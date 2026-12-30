@@ -16,10 +16,20 @@
 //! ([`ways::serve`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
 pub mod kernel;
+/// The beginning of the sandbox profiles on a Mac. It is a text, so it is read and tested on every system.
+pub mod profile_mac;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod ways;
+#[cfg(target_os = "linux")]
+pub mod worker;
+
+mod once;
+#[cfg(target_os = "linux")]
+pub mod once_linux;
+
+pub use once::{compiled_once, Word};
 
 /// One instruction: `struct sock_filter`.
 #[repr(C)]
@@ -113,6 +123,7 @@ const EQUAL: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
 const ABOVE: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
 const ANY_BIT: u16 = 0x45; // BPF_JMP | BPF_JSET | BPF_K
 const AND: u16 = 0x54; // BPF_ALU | BPF_AND | BPF_K
+const JUMP: u16 = 0x05; // BPF_JMP | BPF_JA
 const ANSWER: u16 = 0x06; // BPF_RET | BPF_K
 pub const OPEN: u32 = 0x7FFF_0000;
 pub const END: u32 = 0x8000_0000;
@@ -262,8 +273,14 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
     }
 }
 
+/// `then` for the number `k`, and what stands behind it for every other one. A comparison jumps over 255 steps at most. A longer `then` has a jump of its own
+/// in front, which has 32 bits for the way: cut to 255, the comparison would lead into the middle of the rule of another call.
 fn when(k: u32, then: &[Step]) -> Vec<Step> {
-    let mut out = vec![Step { code: EQUAL, yes: 0, no: u8::try_from(then.len()).unwrap_or(u8::MAX), k }];
+    let mut out = match u8::try_from(then.len()) {
+        Ok(over) => vec![Step { code: EQUAL, yes: 0, no: over, k }],
+        // a length past 32 bits leads behind the end of the filter, and the kernel takes none that does
+        Err(_) => vec![Step { code: EQUAL, yes: 1, no: 0, k }, Step { code: JUMP, yes: 0, no: 0, k: u32::try_from(then.len()).unwrap_or(u32::MAX) }],
+    };
     out.extend_from_slice(then);
     out
 }

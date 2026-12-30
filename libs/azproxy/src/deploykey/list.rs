@@ -497,7 +497,7 @@ pub fn accept(proxy: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
         return Err(refuse("deploy-gone", format!("these deploy keys of {} are from before the site was taken away here: make new ones", keys.site)));
     }
     let site = proxy.site(&keys.site)?;
-    if site.place_file().exists() && !keys.keys.is_empty() {
+    if !keys.keys.is_empty() && Store::is_there(&site.place_file())? {
         return Err(refuse("deploy-follows", format!("{} follows a link, and a deploy key would take turns with it: put a version there yourself first (azproxy deploy FOLDER)", keys.site)));
     }
     let path = file(&site);

@@ -44,7 +44,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         // the first setup and the flow show the key of the server on their page
         Sheet::HostKey { .. } if ws.onboarding_open || crate::ws_vm_page::asks_code(ws) => None,
         Sheet::Question(act) => Some(crate::ws_question::sheet(ws, app, act)),
-        Sheet::Text { title, text, name } => Some((*title, text_sheet(app, title, text, name))),
+        Sheet::Text { title, text, name } => Some((*title, text_sheet(ws, app, title, text, name))),
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
         Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
         Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
@@ -80,8 +80,8 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     }
 }
 
-/// A text of the lines to copy: what was copied, and the text for a look.
-fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
+/// A text of the lines to copy: what became of the copy, and the text for a look.
+fn text_sheet(ws: &Ws, app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
     let zone = title == "azworkspace-adv-sheet-zone";
     let copy = if zone { Act::CopyZone(name.to_string()) } else { Act::CopyAll(name.to_string()) };
     let list = Commands::of("workspace-sheet", name)
@@ -89,15 +89,10 @@ fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
         .with_some(zone.then(|| Command::new("workspace-sheet-save", "azworkspace-adv-save", "save", Act::SaveZone(name.to_string()))))
         .with(again("workspace-sheet-check", "azworkspace-adv-check", Act::CheckLines(name.to_string())));
     let row = vec![page_bar(app, &list), button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)];
-    pieces::column(
-        "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
-        vec![
-            heading(&t(title)),
-            muted(&t("azworkspace-adv-copied")),
-            code_block("workspace-sheet-text", text),
-            controls(row),
-        ],
-    )
+    let mut children = vec![heading(&t(title))];
+    children.extend(ws.copy_answer.map(|answer| muted(&t(azul_appkit::copying::trouble(answer).unwrap_or("azworkspace-adv-copied")))));
+    children.extend([code_block("workspace-sheet-text", text), controls(row)]);
+    pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
 }
 
 /// "Check now" on a phone: whom is asked, what each server said, and the rows that are not green.

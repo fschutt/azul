@@ -615,6 +615,105 @@ impl Drive for Counting {
     }
 }
 
+/// A drive in memory whose files are read in parts: it notes the largest one, and another version of the file is put in place before the
+/// part with the number `changes_at`.
+struct InParts {
+    inner: MemoryDrive,
+    largest: AtomicU64,
+    parts: AtomicUsize,
+    changes_at: usize,
+}
+
+impl Drive for InParts {
+    fn list(&self, request: &ListRequest) -> Result<ListPage, DriveError> {
+        self.inner.list(request)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
+        let bytes = self.inner.get(key)?;
+        self.largest.fetch_max(bytes.len() as u64, Ordering::SeqCst);
+        Ok(bytes)
+    }
+    fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+        let bytes = self.inner.get_range(key, range)?;
+        self.largest.fetch_max(bytes.len() as u64, Ordering::SeqCst);
+        Ok(bytes)
+    }
+    fn get_range_if(&self, key: &str, range: ByteRange, condition: &Precondition) -> Result<Vec<u8>, DriveError> {
+        if self.parts.fetch_add(1, Ordering::SeqCst) == self.changes_at {
+            self.inner.put(key, &[b'?'; 100])?;
+        }
+        match condition {
+            Precondition::Matches(etag) if self.inner.head(key)?.etag.as_ref() != Some(etag) => {
+                Err(DriveError::Conflict { key: key.to_string() })
+            }
+            Precondition::Matches(_) | Precondition::Absent => self.get_range(key, range),
+        }
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), DriveError> {
+        self.inner.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<(), DriveError> {
+        self.inner.delete(key)
+    }
+    fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
+        self.inner.head(key)
+    }
+}
+
+/// Finder reads a film of 40 GB that a colleague put into the drive: the bridge held all of it in memory.
+#[test]
+fn a_get_sends_a_large_file_in_pieces_and_never_holds_it_whole() {
+    let film: Vec<u8> = (0..100).collect();
+    let serve = |changes_at: usize| {
+        let drive = Arc::new(InParts {
+            inner: MemoryDrive::new(),
+            largest: AtomicU64::new(0),
+            parts: AtomicUsize::new(0),
+            changes_at,
+        });
+        drive.inner.put("film.mp4", &film).unwrap();
+        drive.inner.put("note.txt", b"short").unwrap();
+        drive.inner.put("empty.txt", b"").unwrap();
+        let dav = Dav::new(
+            drive.clone(),
+            Credentials::new(USER, PASSWORD),
+            Arc::new(FailureGate::new(100, Duration::from_secs(60), Duration::ZERO)),
+            Limits { get_piece_bytes: 8, ..Limits::default() },
+            0,
+            SwapRecords::in_memory(),
+        );
+        (drive, dav)
+    };
+    let request = |path: &str, more: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: {}\r\n{more}\r\n", basic(USER, PASSWORD))
+    };
+    let (drive, dav) = serve(usize::MAX);
+    assert_eq!(dav.respond(&head("GET", "/film.mp4", &[]), b"").body, film, "the same without a connection");
+    let mut wire = Wire::connect(Arc::new(dav));
+    // all on one connection: each answer ends where it says
+    wire.send(request("/film.mp4", "").as_bytes());
+    let (status, _, body) = wire.response();
+    assert_eq!((status, body), (200, film.clone()));
+    wire.send(request("/film.mp4", "Range: bytes=10-39\r\n").as_bytes());
+    let (status, headers, body) = wire.response();
+    assert_eq!((status, body), (206, film[10..40].to_vec()));
+    assert!(headers.iter().any(|(n, v)| n == "content-range" && v == "bytes 10-39/100"), "{headers:?}");
+    wire.send(request("/empty.txt", "").as_bytes());
+    assert_eq!(wire.response().2, b"");
+    wire.send(request("/note.txt", "").as_bytes());
+    assert_eq!(wire.response().2, b"short");
+    assert_eq!(drive.largest.load(Ordering::SeqCst), 8, "no more than a piece at a time");
+
+    // Somebody saves another version meanwhile: no mixture of both, and not the end of a whole file.
+    let mut wire = Wire::connect(Arc::new(serve(3).1));
+    wire.send(request("/film.mp4", "").as_bytes());
+    let mut all = Vec::new();
+    wire.stream.read_to_end(&mut all).unwrap();
+    let text = String::from_utf8_lossy(&all).into_owned();
+    assert!(text.starts_with("HTTP/1.1 200") && text.contains("Content-Length: 100\r\n"), "{text}");
+    assert!(all.ends_with(&film[..24]), "three pieces, and the connection ends: {text}");
+}
+
 /// A PUT goes into the drive as a stream (`Drive::put_from`: an encrypted drive spools a big
 /// file to a temporary file, a bucket sends it in parts), so the bridge never holds a file of
 /// Finder's whole in memory - with a length and chunked.

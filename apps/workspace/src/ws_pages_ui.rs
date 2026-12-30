@@ -92,16 +92,9 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
 /// The tab of the pages: the list, and the open page beside it (a phone shows it as a sheet).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, beside: &[(String, Vec<String>)], f: &Facts<'_>, app: &RefAny) -> Dom {
-    let add = if f.may_manage_servers(model) {
-        button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)))
-    } else {
-        idle_button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)), "azworkspace-pages-not-allowed")
-    };
-    let open = Act::File(crate::ws_openfile::FileAct::Pick);
-    let open = if f.may_manage_servers(model) { button(app, "azworkspace-file-open", "workspace-page-open-file", open) } else { idle_button(app, "azworkspace-file-open", "workspace-page-open-file", open, "azworkspace-pages-not-allowed") };
-    let new = Act::NewSite(crate::ws_newsite::NewAct::Open);
-    let new = if f.may_manage_servers(model) { primary(app, "azworkspace-newsite-new", "workspace-newsite-open", new) } else { idle_button(app, "azworkspace-newsite-new", "workspace-newsite-open", new, "azworkspace-pages-not-allowed") };
-    let mut children = vec![controls(vec![new, open, add])];
+    let new = Act::NewSite(crate::ws_newsite::NewAct::Ask);
+    let new = if f.may_manage_servers(model) { primary(app, "azworkspace-newsite-new", "workspace-website-new", new) } else { idle_button(app, "azworkspace-newsite-new", "workspace-website-new", new, "azworkspace-pages-not-allowed") };
+    let mut children = vec![controls(vec![new])];
     let rows = model.page_rows(f.today);
     if rows.is_empty() && beside.is_empty() {
         children.push(muted(&t("azworkspace-pages-empty")).with_id("workspace-pages-empty"));
@@ -151,6 +144,10 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
         code(&page.file),
         pieces::flex_row("gap: 8px; align-items: center;", vec![dot(row.level), plain(&ws_look::say(&row.state))]),
     ];
+    // what its servers count and keep: only a page that servers serve has it
+    if crate::ws_site::sites(model).iter().any(|site| site.page == id) {
+        rows.push(crate::ws_site_ui::ways(app, id));
+    }
     if !may {
         rows.push(muted(&t("azworkspace-pages-not-allowed")).with_id("workspace-page-not-allowed"));
     }

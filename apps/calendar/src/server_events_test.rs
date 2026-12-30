@@ -78,6 +78,7 @@ pub(crate) fn state(dir: &Path) -> CalState {
         backstage: None,
         join_asked: None,
         notice: azul_appkit::l10n::Text::default(),
+        copying: azul_appkit::copying::Copying::default(),
         bar: azul_appkit::command_bar::BarState::default(),
         queued_commands: Vec::new(),
         search_hits: Vec::new(),

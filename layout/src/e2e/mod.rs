@@ -52,6 +52,11 @@ pub use callback_api::{CallbackApiOp, CALLBACK_API_OPS, NOT_AN_OP};
 // template components, palette thumbnails) behind the `builder_*` ops.
 mod builder;
 
+// What a component library and a component may be called, for every way in.
+mod names;
+#[cfg(test)]
+mod names_test;
+
 // AzBuilder projects: a folder on disk the builder browses, edits and saves
 // into (the `project_*` ops), every path confined to the project root.
 mod project;

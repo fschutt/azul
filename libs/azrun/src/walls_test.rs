@@ -63,6 +63,9 @@ fn tries_files(at: &Path, other_process: &str, program: &str) {
     if fs::read(format!("/proc/{other_process}/environ")).is_ok() {
         println!("environment");
     }
+    if fs::read(format!("/proc/{other_process}/cmdline")).is_ok_and(|words| !words.is_empty()) {
+        println!("words-of-the-line");
+    }
     if Command::new(program).status().is_ok() {
         println!("started");
     }
@@ -125,7 +128,7 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
         leave_out(Needs::Landlock, "the kernel has none: what the walls keep is not looked at");
         return;
     }
-    for never in ["stolen", "spoiled", "changed", "environment", "started"] {
+    for never in ["stolen", "spoiled", "changed", "environment", "words-of-the-line", "started"] {
         assert!(!said.contains(never), "{never}: {said}");
     }
     assert_eq!(fs::read_to_string(dir.join("tree/index.php")).unwrap(), "the-page\n");

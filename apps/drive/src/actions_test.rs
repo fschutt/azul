@@ -5,7 +5,7 @@ use azul_storage::testing::TempDir;
 use crate::{
     actions::{
         drive_in_view, drive_of_root, file_paths, forget_places, refused_read_only, refused_while_picking,
-        system_files_to_paste,
+        system_files_to_paste, unmarked_text,
         Action,
     },
     browse::Place,
@@ -13,6 +13,14 @@ use crate::{
     scene::DriveScene,
     ClipboardItems, UndoOp,
 };
+
+/// On a USB stick with FAT Windows starts a downloaded program without its question, and nobody said so. A photo there is no news.
+#[test]
+fn a_person_hears_that_a_program_lost_its_security_question() {
+    let keys = |names: &[&str]| names.iter().map(|name| String::from(*name)).collect::<Vec<_>>();
+    assert!(unmarked_text(&keys(&["Holiday/beach.jpg", "Holiday/README"])).is_none());
+    assert!(unmarked_text(&keys(&["Holiday/beach.jpg", "Tools/setup.exe"])).is_some());
+}
 
 /// A cut of a browsed source offered a move that could only fail half done (the copy landed, the
 /// delete was refused), and "Hide selected items" one failed rename per item.

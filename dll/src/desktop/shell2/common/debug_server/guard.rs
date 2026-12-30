@@ -15,8 +15,10 @@
 //! * The request carries the key of this run, as the cookie the first visit set, or as the `X-Azul-Key`
 //!   header (a script, which gave the key in `AZ_DEBUG_KEY`). The key is in no address: the address the
 //!   app opens carries the word of a link ([`Links`]), which works once and for a minute. A `GET` with
-//!   such a word is answered with the cookie and a redirect to the same address without the word. A
-//!   program that is known to be of another account ([`Caller`]) gets no cookie for a word.
+//!   such a word is answered with the cookie and a redirect to the same address without the word. The
+//!   word stands in the list of programs while the browser starts (`open http://127.0.0.1:41000/?enter=...`),
+//!   where another account can read it first. So the system is asked whose program holds the connection
+//!   ([`Owner`]): only one of the person's own account gets the cookie. When the system does not say it, nobody does.
 //!
 //! A cookie does not keep ports apart: a browser has one jar for `127.0.0.1` and sends what is in it to
 //! every port, so also to a server that another account runs there. Two things follow. The name of the
@@ -26,9 +28,10 @@
 
 use std::{sync::Arc, time::Instant};
 
+use azul_core::local_host::names_this_computer;
 use azul_layout::e2e::links::{Links, Secret, Trade, LINK_PARAMETER};
 
-use super::caller::Caller;
+use azlin_run_program::peer::Owner;
 
 /// What the server does with one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,8 +93,10 @@ pub const REFUSED_KEY: &str = "Refused: this address opens only with a link of t
                                app with a key of its own in AZ_DEBUG_KEY (32 digits 0-9 a-f) and sends it as the header X-Azul-Key.";
 /// The words of a refusal for a link that a program of another account sends.
 pub const REFUSED_ACCOUNT: &str = "Refused: this link belongs to another account of this computer.";
-/// The words of a refusal while the system cannot be asked which account a program has.
-pub const REFUSED_NOT_READ: &str = "Refused: the account of the browser could not be read just now. Load this page again.";
+/// The words of a refusal when the system does not say which account the browser belongs to.
+pub const REFUSED_UNKNOWN: &str = "Refused: the system does not say whose program this browser is. Open the link in a browser of this account, on the \
+                                    computer that the app runs on. A script needs no link: it starts the app with a key of its own in \
+                                    AZ_DEBUG_KEY and sends it as the header X-Azul-Key.";
 /// [`Opener::App`]'s page.
 pub const OPEN_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>AzBuilder</title></head>\n\
                               <body style=\"font-family: sans-serif; margin: 40px;\"><h1>This link does not work any more</h1>\n\
@@ -145,10 +150,10 @@ impl Guard {
     /// (its head is read up to the first empty line, never its body), at the time `now`. `caller` finds out
     /// who asks; only a request with the word of a link needs to know.
     #[must_use]
-    pub fn judge(&self, method: &str, target: &str, request: &str, caller: &dyn Fn() -> Caller, now: Instant) -> Access {
+    pub fn judge(&self, method: &str, target: &str, request: &str, caller: &dyn Fn() -> Owner, now: Instant) -> Access {
         let target = self.inside(target);
         if let Some(host) = header(request, "host") {
-            if !is_local_host(host_of(host)) {
+            if !names_this_computer(host) {
                 return Access::Refuse(REFUSED_HOST);
             }
         }
@@ -166,9 +171,9 @@ impl Guard {
             if let Some(word) = query_value(target, LINK_PARAMETER) {
                 match caller() {
                     // (the word is not spent: the browser it was made for may still be on its way)
-                    Caller::OtherAccount => return Access::Refuse(REFUSED_ACCOUNT),
-                    Caller::NotRead => return Access::Refuse(REFUSED_NOT_READ),
-                    Caller::OwnAccount | Caller::NotTold => {}
+                    Owner::Other | Owner::FilesService => return Access::Refuse(REFUSED_ACCOUNT),
+                    Owner::Unknown(_) => return Access::Refuse(REFUSED_UNKNOWN),
+                    Owner::Same => {}
                 }
                 return match self.links.trade(word, now) {
                     Trade::Entered => Access::Enter { to: format!("/{}{}", self.place.digits(), without_word(target)) },
@@ -226,24 +231,6 @@ fn without_word(target: &str) -> String {
     } else {
         format!("{path}?{}", kept.join("&"))
     }
-}
-
-/// The host of an authority (`host`, `host:port`, `[::1]:port`), without its port.
-fn host_of(authority: &str) -> &str {
-    if let Some(rest) = authority.strip_prefix('[') {
-        return rest.split_once(']').map_or(authority, |(host, _)| host);
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
-        _ => authority,
-    }
-}
-
-/// Whether a host names this computer: `localhost`, a name under it, or an IP address (a name
-/// on the internet is the only way a rebound address reaches the server).
-fn is_local_host(host: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok()
 }
 
 /// The authority of an `Origin` of a web page (`http://host:port`), without the scheme.

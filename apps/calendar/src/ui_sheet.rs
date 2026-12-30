@@ -124,7 +124,7 @@ pub(crate) fn run_event_action(
                 return Update::DoNothing;
             };
             crate::copy_text(info, &link);
-            s.notice = azul_appkit::l10n::Text::key("azcalendar-link-copied");
+            s.copying.asked(crate::Copied::Link);
             Update::RefreshDom
         }
         EventAction::DeleteOccurrence => {

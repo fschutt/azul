@@ -20,6 +20,33 @@ fn colour_and_cursor_sequences_are_dropped() {
     assert_eq!(plain("\u{1b}[31mred\u{1b}[0m \u{1b}[2J\u{1b}[10;5Hhome \u{1b}[?25l"), "red home ");
 }
 
+/// The log of a job at a terminal: a sequence that writes the clipboard, moves the cursor or hides a line does not reach it, also when it comes in pieces.
+#[test]
+fn a_log_keeps_its_colours_and_nothing_else() {
+    let mut out = Vec::new();
+    let mut shown = Shown { out: &mut out, line: Vec::new() };
+    for piece in ["\u{1b}[1;31mred\u{1b}[0m\n10%\r20%\r\na\u{1b}]52;", "c;aGVsbG8=\u{7}b\u{1b}[2K\u{1b}[1A\u{1b}[?7m\nend\u{1b}[3", "2m"] {
+        shown.write_all(piece.as_bytes()).unwrap();
+    }
+    drop(shown);
+    assert_eq!(String::from_utf8(out).unwrap(), "\u{1b}[1;31mred\u{1b}[0m\n10%\n20%\nab\nend\u{1b}[32m\u{1b}[0m");
+    assert_eq!(without(&format!("a\u{1b}[{}mb", "1;".repeat(100)), Keep::Colours), "ab");
+}
+
+/// The macro of `lib.rs` stands in for the one of the standard library in each file.
+#[test]
+fn a_line_on_the_error_output_is_plain_text() {
+    if std::env::var_os("AZCI_TEST_SAYS").is_some() {
+        let name = "main\u{1b}]52;c;aGVsbG8=\u{7}\u{1b}[2A";
+        eprintln!("said {name}: {}", 3);
+        return;
+    }
+    let own = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(own).args(["--exact", "terminal::tests::a_line_on_the_error_output_is_plain_text", "--nocapture"]).env("AZCI_TEST_SAYS", "1").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("said main: 3\n") && !said.contains('\u{1b}'), "{said:?}");
+}
+
 #[test]
 fn short_escape_forms_are_dropped() {
     assert_eq!(plain("a\u{1b}cb\u{1b}(Bc\u{1b}=d"), "abcd");

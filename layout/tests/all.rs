@@ -138,6 +138,8 @@ mod a_family_behind_a_matched_one_is_not_reported_missing;
 mod a_drag_selection_owns_the_scroll_of_its_field;
 #[path = "a_drag_shows_its_states_and_hands_their_colour_down.rs"]
 mod a_drag_shows_its_states_and_hands_their_colour_down;
+#[path = "a_grid_aligns_its_items_and_scrolls_its_rows.rs"]
+mod a_grid_aligns_its_items_and_scrolls_its_rows;
 #[path = "a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread.rs"]
 mod a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread;
 #[path = "a_numeric_font_weight_draws_the_variable_font_at_exactly_that_weight.rs"]
@@ -1524,6 +1526,8 @@ mod a_paragraph_hyphenates_again_when_its_language_changes;
 mod an_anonymous_block_around_other_words_is_laid_out_anew;
 #[path = "a_row_of_words_that_gets_a_block_becomes_a_stack.rs"]
 mod a_row_of_words_that_gets_a_block_becomes_a_stack;
+#[path = "the_words_beside_a_check_box_stay_when_the_page_above_them_changes.rs"]
+mod the_words_beside_a_check_box_stay_when_the_page_above_them_changes;
 #[path = "an_svg_with_absurd_geometry_renders_in_bounded_time.rs"]
 mod an_svg_with_absurd_geometry_renders_in_bounded_time;
 #[path = "an_arabic_letter_keeps_its_dots_and_marks.rs"]

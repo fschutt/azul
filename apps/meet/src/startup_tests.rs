@@ -50,3 +50,12 @@ fn an_emptied_field_takes_the_service_out_for_good() {
     assert_eq!(rooms::server_prefill(saved.as_deref(), Some("https://meet.azlin.io"), "").1, rooms::ServerSource::Unset, "{saved:?}");
     assert!(!without_server(&mut s), "nothing left to take out");
 }
+
+/// The list that tells which part of a domain somebody registered, and the pictures of the letters, were made by others.
+#[test]
+fn the_about_names_the_lists_of_others_and_their_licences() {
+    let kit_ref = make_kit();
+    let mut kit = kit_ref.clone();
+    let credits = kit.downcast_ref::<kit::Kit>().map(|k| k.data_credits.clone()).expect("the kit");
+    assert_eq!(credits.iter().map(|(_, license)| license.as_str()).collect::<Vec<_>>(), ["MPL-2.0", "Unicode-3.0"]);
+}

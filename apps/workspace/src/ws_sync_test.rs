@@ -30,7 +30,7 @@ fn window() -> Ws {
         key_id: None,
         generated: false,
     });
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
     ws
 }
 
@@ -142,7 +142,7 @@ fn the_default_is_to_delete_after_a_day_when_a_storage_is_linked_and_not_to_dele
     assert!(setting.delete_after_sync);
     assert_eq!(setting.delay_seconds, 24 * 3600);
     assert_eq!(setting.backlog, Backlog::Copy, "old mail is part of the copy and is never deleted unasked");
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: true, ..StorageAnswer::default() };
+    ws.workspace.onboarding.storage = StorageAnswer::default();
     assert!(!linked(&ws));
     assert!(!setting_of(&ws, ANNA).delete_after_sync);
 }
@@ -250,7 +250,7 @@ fn the_tab_looks_by_itself_only_for_a_real_run_that_is_idle_with_a_storage_and_t
     ws.running = 0;
     ws.workspace.onboarding.storage = StorageAnswer::default();
     assert!(!due(&ws, 5_000), "not without a storage");
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "s".to_string(), drive: "d".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "s".to_string(), drive: "d".to_string() };
     ws.tab = 0;
     assert!(!due(&ws, 5_000), "not on another tab");
 }
@@ -295,7 +295,7 @@ fn the_exported_log_has_the_time_the_hash_and_the_state_and_nothing_else() {
     }
     assert!(!text.contains('@'), "no address");
     let effects = reduce(&mut ws, Act::Sync(SyncAct::Export));
-    assert!(effects.iter().any(|e| matches!(e, Effect::Copy(copied) if *copied == text)));
+    assert!(effects.iter().any(|e| matches!(e, Effect::CopySays(copied, _) if *copied == text)));
 }
 
 #[test]

@@ -12,12 +12,13 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+use azul_appkit::phrase::Text;
 use azul_storage::{Drive, DriveError};
 
 use crate::{
-    limits::MAX_TEMPLATE_BYTES,
+    limits::{MAX_TEMPLATE_BYTES, MAX_TITLE_CHARS},
     model::{Deck, SlideSize},
-    storage::{export_key, good_media_key, media_key, APP_FOLDER},
+    storage::{export_key, good_media_key, media_key, read_picked, APP_FOLDER},
     template::{builtins, read_file, slug, write_file, Template, TemplateFile, TEMPLATE_EXTENSION},
 };
 
@@ -169,17 +170,43 @@ pub fn load_template(drive: &dyn Drive, id: &str) -> Result<TemplateFile, String
     Ok(file)
 }
 
-/// Reads a `.azshowtpl` file from outside the data tree and stores it in the folder (a template of the same id is
-/// replaced).
+/// Reads a `.azshowtpl` file from outside the data tree and stores it in the folder. Whoever made the file chose its id, so a template that
+/// is there under it stays: the new one gets an id and a name of its own beside it (`brand-2`, "Brand (2)"). The same file added a second time
+/// is there already and is not stored again.
 ///
 /// # Errors
 /// The file cannot be read, is no template file, is of a newer version, or the drive fails.
-pub fn import_template_file(drive: &dyn Drive, path: &Path) -> Result<TemplateFile, String> {
-    let bytes = azul_appkit::files::read_outside(path)?;
+pub fn import_template_file(drive: &dyn Drive, path: &Path) -> Result<TemplateFile, Text> {
+    let bytes = read_picked(path, MAX_TEMPLATE_BYTES)?;
     let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file = read_file(&text)?;
+    let mut file = read_file(&text)?;
+    let (id, name) = (file.template.id.clone(), file.template.name.clone());
+    // (each round but the last meets another template of the folder, so it ends)
+    for number in 1_usize.. {
+        if number > 1 {
+            file.template.id = numbered(&id, &format!("-{number}"));
+            file.template.name = numbered(&name, &format!(" ({number})"));
+        }
+        match drive.get(&template_key(&file.template.id)) {
+            Err(DriveError::NotFound { .. }) => break,
+            Err(e) => return Err(why(e).into()),
+            Ok(_) => {}
+        }
+        // (one that is there and is no template any more stays too: it may be a newer version's)
+        if load_template(drive, &file.template.id).is_ok_and(|there| there.template == file.template && there.media == file.media) {
+            return Ok(file);
+        }
+    }
     save_template(drive, &file.template, &file.media)?;
     Ok(file)
+}
+
+/// `text` with `end` behind it, cut so that both are no longer than an id or a name may be.
+fn numbered(text: &str, end: &str) -> String {
+    let room = MAX_TITLE_CHARS.saturating_sub(end.chars().count());
+    let start: String = text.chars().take(room).collect();
+    // (an id has no two dashes in a row, and a name no blank before the next one)
+    format!("{}{end}", start.trim_end_matches(['-', ' ']))
 }
 
 /// Writes template `id` and its pictures as one `.azshowtpl` file to `show/exports/`; returns the file's key.

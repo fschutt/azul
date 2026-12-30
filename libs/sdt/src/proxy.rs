@@ -24,10 +24,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azul_crypto::rng::Rng;
+use azul_crypto::rng::{OsRng, Rng};
 
 use crate::{
     error::{Result, SdtError},
+    partfile::PartFile,
     suite::KEY_BYTES,
     text::{hex, unhex},
 };
@@ -42,6 +43,8 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024;
 pub const HOST_MAX: usize = 253;
 /// The most proxies this module lists.
 pub const MAX_PROXIES: usize = 256;
+/// The longest `NAME@HOST` without its `@`: a file name has 255 bytes at most, and the part file it is written to first ([`PartFile`]) has 24 more.
+pub(crate) const SITE_FILE_BYTES: usize = 230;
 /// The longest name of an object of a drive.
 pub const OBJECT_MAX: usize = 1024;
 /// The longest name of an instance of a proxy on its server: the user `azproxy-NAME` must fit the 32 characters of a user name.
@@ -324,20 +327,6 @@ pub fn proxies(home: &Path) -> Vec<String> {
     names
 }
 
-/// The most characters of `NAME@HOST` as the name of a file. A file system takes 255, and while the file is written its name has a dot before it and `.part-` with
-/// 16 digits behind it.
-const NAME_AT_HOST: usize = 232;
-
-/// `NAME@HOST`, the file with the id of the site of `host` for a proxy or a network (`what`) with the name `name`.
-pub(crate) fn name_at_host(name: &str, host: &str, what: &str) -> Result<String> {
-    let file = format!("{name}@{host}");
-    if valid_host(host) && file.len() <= NAME_AT_HOST {
-        return Ok(file);
-    }
-    let most = NAME_AT_HOST.saturating_sub(name.len() + 1);
-    Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), at most {most} characters for this {what}")))
-}
-
 /// The id of the site `site` of the proxy `name` (the only site of it when `site` is `None`): made at the first
 /// page that is packaged for it and kept, so that every version is of one site.
 ///
@@ -352,7 +341,8 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
     }
     let file = match site {
         None => name.to_string(),
-        Some(host) => name_at_host(name, host, "proxy")?,
+        Some(host) if valid_host(host) && host.len() + name.len() <= SITE_FILE_BYTES => format!("{name}@{host}"),
+        Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", SITE_FILE_BYTES.saturating_sub(name.len())))),
     };
     site_id_in(&home.join("sites"), &file, rng)
 }
@@ -450,29 +440,9 @@ fn private_dir(dir: &Path) -> Result<()> {
 /// to it, which is renamed, so a reader sees the whole file or none. An existing file is not replaced.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
-    let name = path.file_name().map_or_else(|| "file".to_string(), |name| name.to_string_lossy().to_string());
-    let temp = path.with_file_name(format!(".{name}.part-{}", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&temp).map_err(|error| io(&temp, &error))?;
-        file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|error| io(&temp, &error))?;
-        drop(file);
-        if path.exists() {
-            return Err(SdtError::io(format!("{} is there already", path.display())));
-        }
-        fs::rename(&temp, path).map_err(|error| io(path, &error))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    let mut part = PartFile::create_private(path, &mut OsRng)?;
+    part.write_all(bytes).map_err(|error| SdtError::io(format!("{}: {error}", part.part_path().display())))?;
+    part.commit_new()
 }
 
 #[cfg(test)]

@@ -113,7 +113,7 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
         }
         IrohEventKind::PeerDisconnected => {
             if let Some(room) = s.net.peer_disconnected(event.peer) {
-                println!("AZCHAT_PEER_DISCONNECTED {room} {}", event.text.as_str());
+                println!("AZCHAT_PEER_DISCONNECTED {room} {}", azul_appkit::said::one_line(event.text.as_str()));
                 return true;
             }
             false
@@ -151,7 +151,7 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
             changed
         }
         IrohEventKind::Error => {
-            eprintln!("[azchat] iroh: {}", event.text.as_str());
+            eprintln!("[azchat] iroh: {}", azul_appkit::said::one_line(event.text.as_str()));
             false
         }
         _ => false,

@@ -1,8 +1,8 @@
 //! The programs azctl still starts but does not ship: git, for what a secrets store exchanges
 //! with its remote (clone, pull, push) and for the release work in a checkout of the source;
 //! OpenSSH, which copies a disk image to a server's rescue system and runs the provisioning
-//! script there; and the local stack's optional parts: wrangler (or Node.js's npx fetching it)
-//! for the Workers, sqld, the relay program and QEMU. Everything else azctl does in-process.
+//! script there; and the local stack's optional parts: wrangler (or Node.js's npm, which
+//! installs the one of our lock file) for the Workers, sqld, the relay program and QEMU. Everything else azctl does in-process.
 //!
 //! A program is looked for on the run's PATH, then in its usual places: AzCtl started from the
 //! Finder or the Start menu gets a short PATH that misses Homebrew and Git for Windows. One that
@@ -28,8 +28,8 @@ pub enum Program {
     Scp,
     /// Cloudflare's wrangler, which runs the local stack's Workers.
     Wrangler,
-    /// Node.js's npx, which fetches the pinned wrangler when none is installed.
-    Npx,
+    /// Node.js's npm, which installs the wrangler of our lock file when the pinned one is not there.
+    Npm,
     /// The external sqld, closest to Turso (the stack's built-in database is the default).
     Sqld,
     /// The local relay program.
@@ -52,7 +52,7 @@ impl Program {
             Program::Ssh => "ssh",
             Program::Scp => "scp",
             Program::Wrangler => "wrangler",
-            Program::Npx => "npx",
+            Program::Npm => "npm",
             Program::Sqld => "sqld",
             Program::IrohRelay => "iroh-relay",
             Program::Qemu => "qemu",
@@ -62,13 +62,13 @@ impl Program {
     /// Its file name on this system (`git.exe` on Windows; Node.js's are `.cmd` scripts there).
     pub fn file_name(self) -> String {
         match self {
-            Program::Wrangler | Program::Npx if cfg!(windows) => format!("{}.cmd", self.name()),
+            Program::Wrangler | Program::Npm if cfg!(windows) => format!("{}.cmd", self.name()),
             _ if cfg!(windows) => format!("{}.exe", self.name()),
             _ => self.name().to_string(),
         }
     }
 
-    /// The program a started file is (`/opt/homebrew/bin/qemu-system-aarch64`, `npx.cmd`), when
+    /// The program a started file is (`/opt/homebrew/bin/qemu-system-aarch64`, `npm.cmd`), when
     /// azctl knows it.
     pub fn of_file(name: &str) -> Option<Program> {
         let stem = name
@@ -80,7 +80,7 @@ impl Program {
             "ssh" => Program::Ssh,
             "scp" => Program::Scp,
             "wrangler" => Program::Wrangler,
-            "npx" => Program::Npx,
+            "npm" => Program::Npm,
             "sqld" => Program::Sqld,
             "iroh-relay" => Program::IrohRelay,
             s if s.starts_with("qemu-system") => Program::Qemu,
@@ -100,7 +100,7 @@ impl Program {
                     vec![Path::new(&root).join("System32").join("OpenSSH")]
                 }
                 Program::Git => vec![Path::new(&programs).join("Git").join("cmd")],
-                Program::Wrangler | Program::Npx => {
+                Program::Wrangler | Program::Npm => {
                     let mut d = vec![Path::new(&programs).join("nodejs")];
                     d.extend(
                         crate::ctx::var("APPDATA")
@@ -128,7 +128,7 @@ impl Program {
             }
             (Program::Git, "windows") => "install Git for Windows from git-scm.com",
             (Program::Git, _) => "install git with the system's package manager (apt install git, dnf install git)",
-            (Program::Wrangler | Program::Npx, _) => {
+            (Program::Wrangler | Program::Npm, _) => {
                 "get Node.js from nodejs.org or with Homebrew (brew install node)"
             }
             (Program::Sqld, _) => {
@@ -146,7 +146,7 @@ impl Program {
     fn title(self) -> String {
         match self {
             Program::Ssh | Program::Scp => format!("{} (OpenSSH)", self.name()),
-            Program::Wrangler | Program::Npx => format!("{} (Node.js)", self.name()),
+            Program::Wrangler | Program::Npm => format!("{} (Node.js)", self.name()),
             Program::IrohRelay => "the relay program (iroh-relay)".to_string(),
             Program::Qemu => "QEMU".to_string(),
             Program::Git | Program::Sqld => self.name().to_string(),
@@ -157,7 +157,7 @@ impl Program {
     fn missing_words(self) -> String {
         match self {
             Program::Qemu => QEMU_MISSING.to_string(),
-            Program::Wrangler | Program::Npx => NODE_MISSING.to_string(),
+            Program::Wrangler | Program::Npm => NODE_MISSING.to_string(),
             Program::Sqld => {
                 "sqld is not installed: install it, or keep the stack's built-in database (Local testing)".to_string()
             }

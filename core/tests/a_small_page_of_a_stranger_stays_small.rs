@@ -37,9 +37,7 @@ fn a_style_of_unclosed_urls_does_not_become_gigabytes() {
     for opening in ["url(", "@import url(", "url( ", "@import url( "] {
         let page = format!("<style>{})</style>", opening.repeat(25_000));
         let found = within(SOON, 60 * MB, move || {
-            let page = Xml {
-                root: parse_html_nodes(&page).into(),
-            };
+            let page = Xml::create_from_html(page.into());
             page.scan_external_resources().len()
         });
         assert!(found <= 25_000, "{found} addresses");
@@ -52,9 +50,7 @@ fn a_style_of_urls_that_never_end_has_no_address() {
     for opening in ["url(", "@import url("] {
         let page = format!("<style>{}</style>", opening.repeat(500_000));
         let found = within(SOON, 200 * MB, move || {
-            let page = Xml {
-                root: parse_html_nodes(&page).into(),
-            };
+            let page = Xml::create_from_html(page.into());
             page.scan_external_resources().len()
         });
         assert_eq!(found, 0);

@@ -12,7 +12,7 @@
 //!
 //! On stdout, for scripts (`scripts/workspace_e2e.py`): `AZWORKSPACE_SCREEN <screen>`,
 //! `AZWORKSPACE_STEP <index> <step>`, `AZWORKSPACE_TOTAL <bytes>`, `AZWORKSPACE_PATH <path>`,
-//! `AZWORKSPACE_CHANNEL <channel> autoupdate=<bool>`, `AZWORKSPACE_COPIED <command>`,
+//! `AZWORKSPACE_CHANNEL <channel> autoupdate=<bool>`, `AZWORKSPACE_COPIED <command>` (the clipboard was asked),
 //! `AZWORKSPACE_INSTALLED <key> <version>`, `AZWORKSPACE_INSTALL_FAILED <key> <why>`,
 //! `AZWORKSPACE_PROGRESS <percent>`, `AZWORKSPACE_DONE installed=<n> failed=<n>`,
 //! `AZWORKSPACE_STORAGE server=<address or -> drive=<id or ->`, `AZWORKSPACE_FINISHED show_apps=<bool>`, `AZWORKSPACE_ROW <key> <installed> <available>
@@ -50,6 +50,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_copying;
 mod ws_claims;
 mod ws_close;
 mod ws_commands;
@@ -100,6 +101,7 @@ mod ws_fleet;
 mod ws_fleet_real;
 mod ws_fleet_ui;
 mod ws_flow;
+mod ws_folder;
 mod ws_foot;
 mod ws_frame;
 mod ws_group_sheets;
@@ -334,6 +336,8 @@ const LOGIN_ITEM: Names = Names { label: "io.azlin.workspace", entry: "io.azlin.
 const POLL_MS: u64 = 3_000;
 /// How long the periodic check waits after the last one, with auto-update on.
 const CHECK_EVERY_SECS: u64 = 6 * 3600;
+/// The same while the updates are on the screen, or while an app was not looked at yet.
+const CHECK_SOON_SECS: u64 = 600;
 
 /// Where a start opens the frame: a section and its tab.
 ///
@@ -494,6 +498,8 @@ pub(crate) struct Manager {
     pub(crate) did_not_open: Vec<(String, update::opened::DidNotOpen)>,
     /// The last thing to tell the user, under the table (empty: nothing).
     pub(crate) notice: String,
+    /// The copy that the clipboard has not answered yet.
+    pub(crate) copying: azul_appkit::copying::Copying<ws_copying::Copied>,
     /// Why the update source last typed was not kept (not a web address), shown under its
     /// field on the settings screen and the wizard's Updates page; empty: nothing to say.
     pub(crate) source_problem: String,
@@ -558,6 +564,7 @@ impl Manager {
             polling: false,
             did_not_open: Vec::new(),
             notice: String::new(),
+            copying: azul_appkit::copying::Copying::default(),
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
             storage_wrong: None,
@@ -703,7 +710,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
 /// `root`, and the window locks when the person was not at it for more than `seconds`. A secret he copied does not outlast the window.
 fn locks_after(root: Dom, seconds: u64, app: &RefAny) -> Dom {
-    let root = root.with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested);
+    let root = root
+        .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), app.clone(), ws_copying::on_answer);
     let root = azul_appkit::suspend::after(root, seconds, app.clone(), on_suspended);
     azul_appkit::away::after(root, seconds, app.clone(), on_away)
 }
@@ -746,7 +755,7 @@ pub(crate) extern "C" fn on_progress(
                 println!("{}", model::row_line(a));
             }
             m.apps = apps;
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Requested { key, result } => {
             match &result {
@@ -754,23 +763,23 @@ pub(crate) extern "C" fn on_progress(
                 Err(why) => println!("AZWORKSPACE_REQUESTED {key} error: {why}"),
             }
             apps::updated(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Checked { key, status } => {
             apps::checked(m, &key, status);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Configured { result } => settings::configured(m, result),
         Progress::StorageSaved { result } => storage::saved(m, result),
         Progress::Updated { key, result } => {
             m.apps_failed |= result.is_err();
             apps::updated(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
-        Progress::Reverted { key, result } => {
+        Progress::Reverted { key, result, hole } => {
             m.apps_failed |= result.is_err();
-            apps::reverted(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            apps::reverted(m, &key, result, hole);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::DidNotOpen { apps } => {
             // It comes with every poll.
@@ -782,12 +791,12 @@ pub(crate) extern "C" fn on_progress(
         Progress::WentBack { key, result } => {
             m.apps_failed |= result.is_err();
             apps::went_back(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Uninstalled { key, result } => {
             m.apps_failed |= result.is_err();
             apps::uninstalled(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::RanManager { command, result } => wizard::ran_manager(&mut m.wizard, &command, &result),
         Progress::Finished { kind } => match job_finished(m, kind) {
@@ -835,8 +844,8 @@ fn job_finished(m: &mut Manager, kind: JobKind) -> After {
     if installed { After::Load } else { After::Redraw }
 }
 
-/// Every few seconds: the apps' "Update now" requests; with auto-update on for any app, every
-/// app is checked (and what is found staged) once the last check is old enough.
+/// Every few seconds: the apps' "Update now" requests; every app is checked once the last check is old enough. What is found is staged only
+/// for an app with auto-update on.
 extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<Manager>() else {
@@ -852,10 +861,8 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         let fetching = m.fetching();
         jobs::spawn(&mut info.callback_info, &app, Job::Requests, fetching);
     }
-    // with auto-update on for any app every app is checked once the last check is old enough, whatever page is open
-    let due = update::unix_now().saturating_sub(m.last_check_unix) >= CHECK_EVERY_SECS;
-    let wanted = m.apps.iter().any(|a| a.autoupdate && a.is_managed());
-    let checks = due && wanted && !m.busy;
+    // Also with auto-update off everywhere: the person is told of a security fix then, and nothing is installed.
+    let checks = apps::has_one_to_check(m) && apps::look_is_due(m, update::unix_now());
     if checks {
         apps::check_all(m, &mut info.callback_info, &app);
     }
@@ -1198,6 +1205,7 @@ pub fn start() {
         polling: false,
         did_not_open: Vec::new(),
         notice: String::new(),
+        copying: azul_appkit::copying::Copying::default(),
         source_problem: String::new(),
         storage,
         storage_wrong: None,

@@ -345,7 +345,7 @@ fn a_password_copied_on_ios_stays_on_the_phone_and_ends() {
 #[test]
 fn a_copy_on_ios_does_not_claim_more_than_ios_says() {
     let write = code_of(body(IOS_CLIPBOARD_RS, "pub fn write_copy("));
-    at(&write, "Published::NotKnown", "write_copy");
+    at(&write, "Published::NotYet(", "write_copy");
     for wrong in [
         "Published::Done",
         "changeCount",
@@ -353,6 +353,15 @@ fn a_copy_on_ios_does_not_claim_more_than_ios_says() {
         "[pb, items]",
     ] {
         assert!(!write.contains(wrong), "write_copy must not use {wrong}");
+    }
+    // The receipt is taken before the copy, or the number would never be another one.
+    let receipt = write.find("change_count(").expect("write_copy takes a receipt");
+    let handed_over = write.find("setItems:").expect("write_copy hands the items over");
+    assert!(receipt < handed_over, "the receipt is from before the copy");
+    // A later pass compares, and it reads no content either.
+    let later = code_of(body(IOS_CLIPBOARD_RS, "pub fn copy_outcome("));
+    for wrong in ["read_payload", "items", "string"] {
+        assert!(!later.contains(wrong), "copy_outcome must not use {wrong}");
     }
 }
 

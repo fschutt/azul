@@ -5,8 +5,9 @@
 //! `Cargo.toml` beside `src/`), or a directory of packages (`examples`: each package in it). A
 //! package's files are the module trees of its targets (`lib.rs`, `main.rs`, `bin/*.rs`,
 //! `bin/*/main.rs`, `build.rs`, `examples/*.rs`, and the `path` of a `[lib]` or a `[[bin]]` of its
-//! `Cargo.toml` that stands elsewhere: `src/tray_main.rs`); a file only a test build compiles is a
-//! test file and is not read. A root that holds too few files was read in the wrong place and
+//! `Cargo.toml` that stands elsewhere: `src/tray_main.rs`). In a package with a `build.rs` the files
+//! outside of the folders of cargo are read too, for example `programs/child.rs`, which the build
+//! script gives to a compiler. A file only a test build compiles is a test file and is not read. A root that holds too few files was read in the wrong place and
 //! fails.
 
 use std::{
@@ -138,6 +139,34 @@ fn declared_targets(package: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The folders of a package that hold targets of cargo. What stands in them is found by its target.
+static OF_CARGO: &[&str] = &["src", "tests", "benches", "examples"];
+
+/// The `.rs` files of a package that stand in no folder of cargo. Only its build script can use them: it takes one in with
+/// `include!("build_link.rs")`, or gives it to a compiler. A folder with a `Cargo.toml` is another package.
+fn of_the_build_script(package: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    let mut folders = vec![package.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let wrong = |e: std::io::Error| format!("{}: {e}", folder.display());
+        for entry in std::fs::read_dir(&folder).map_err(wrong)? {
+            let entry = entry.map_err(wrong)?;
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            if entry.file_type().map_err(wrong)?.is_dir() {
+                let of_cargo = folder == package && OF_CARGO.contains(&name.as_str());
+                let made = name == "target" || name == "node_modules" || path.join("CACHEDIR.TAG").is_file();
+                if !of_cargo && !made && !name.starts_with('.') && !path.join("Cargo.toml").is_file() {
+                    folders.push(path);
+                }
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// What a root holds: each crate as (the directory whose `.rs` files must all be compiled, the
 /// targets its module trees start from).
 fn crates_of(dir: &Path) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
@@ -171,12 +200,13 @@ fn crates_of(dir: &Path) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
             dir.display()
         ));
     }
-    Ok(packages
+    packages
         .into_iter()
-        .map(|p| {
+        .map(|p| -> Result<(PathBuf, Vec<PathBuf>), String> {
             let mut t = targets(&p.join("src"));
             if p.join("build.rs").is_file() {
-                t.push(p.join("build.rs"));
+                // the script itself is one of them
+                t.extend(of_the_build_script(&p)?);
             }
             t.extend(entry_files(&p.join("examples")));
             for declared in declared_targets(&p) {
@@ -184,9 +214,9 @@ fn crates_of(dir: &Path) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
                     t.push(declared);
                 }
             }
-            (p.join("src"), t)
+            Ok((p.join("src"), t))
         })
-        .collect())
+        .collect()
 }
 
 /// The programs and libraries of ours outside the engine, for a gate that goes through all of them.

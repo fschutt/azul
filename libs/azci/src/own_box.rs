@@ -33,7 +33,7 @@ use crate::{
     own_jail::{self, Plan, Request, Under, Without},
     own_limits::{self, Limits},
     own_leave::Leave,
-    own_sources::{self, ForMember, How, Mount, OfMachine, OwnFolder, Private, Rustup, Shared, Source, Sources, SourcesOfMember, Whose},
+    own_sources::{self, ForMember, How, Mount, OfMachine, OfSystem, OwnFolder, Private, Rustup, Shared, Source, Sources, SourcesOfMember, Whose},
     private,
     system::{self, Ended},
 };
@@ -64,6 +64,8 @@ pub const TEMPORARY: &str = "/home/runner/work/_temp";
 pub const SEEN: &str = "/var/lib/azci";
 const CACHE: &str = "/var/cache/azci-rustc";
 const PROGRAMS: &str = "/usr/local/lib/azci";
+/// The folder of the image in which each box of a job stands.
+const IN_THE_IMAGE: Shape = Shape { programs: PROGRAMS, handlers: own_jail::Handlers::Empty, kvm: own_jail::Kvm::Closed };
 const NODE: &str = "/opt/azci-node";
 const SOCKET: &str = "door.sock";
 
@@ -130,6 +132,21 @@ pub struct Needs {
     pub node: Option<PathBuf>,
     /// Whether its steps run programs of other processors by an emulator of the machine.
     pub emulation: crate::processor::Emulation,
+    pub rust: Rust,
+}
+
+/// Whether a step calls cargo, rustc or rustup. A Mac asks for it: the box on Linux has them always.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rust {
+    Asked,
+    NotAsked,
+}
+
+impl Rust {
+    /// Whether the text of a step names one of the three.
+    pub fn in_script(script: &str) -> Rust {
+        if ["cargo", "rustc", "rustup"].iter().any(|word| script.contains(word)) { Rust::Asked } else { Rust::NotAsked }
+    }
 }
 
 /// What a job of the person leaves for the next jobs of its repository.
@@ -227,8 +244,8 @@ impl Stands for Sealed {
     fn command(&self, job: &crate::job::Job, script: &str, variables: &[(String, String)], limit: Duration, leave: &Leave) -> Result<BoxEnd, NotStarted> {
         let open = || private::append(&job.log_path()).map_err(|e| fsio::io_error(&job.log_path(), &e));
         let mut step = self.step(script, variables);
-        step.command.stdout(open()?).stderr(open()?);
-        private::like_the_user(&mut step.command);
+        step.prints(open()?, open()?);
+        step.like_the_user();
         Ok(crate::own_lane::run_noted(job, self, step, limit, leave))
     }
 }
@@ -295,13 +312,47 @@ struct Raised {
     under: Under,
 }
 
+/// The words of a step: bash runs the script of the workflow, as on a machine of GitHub.
+pub const fn in_bash(script: &str) -> [&str; 3] {
+    ["/bin/bash", "-c", script]
+}
+
+/// The step that finds out whether a box has `program`. The name is a value of the environment, so bash reads no command in it.
+pub fn looks_for(program: &str) -> (&'static str, [(String, String); 1]) {
+    ("command -v \"$AZCI_LOOKS_FOR\" > /dev/null", [("AZCI_LOOKS_FOR".to_string(), program.to_string())])
+}
+
 /// A step that no box has heard of yet: the program that asks for it, and the file where that says how it ended.
 pub struct Step {
-    pub command: Command,
+    /// The program, or why there is none.
+    command: Result<Command, String>,
     told: PathBuf,
 }
 
 impl Step {
+    /// A step that is its command, in a box that needs nobody to ask.
+    pub fn of(command: Result<Command, String>) -> Step {
+        Step { command, told: PathBuf::new() }
+    }
+
+    pub fn asked(self) -> Result<Command, String> {
+        self.command
+    }
+
+    /// Gives both outputs of the step their place.
+    pub fn prints(&mut self, out: impl Into<Stdio>, errors: impl Into<Stdio>) {
+        if let Ok(command) = &mut self.command {
+            command.stdout(out).stderr(errors);
+        }
+    }
+
+    /// The step makes its files as the programs of the user do ([`private::like_the_user`]).
+    pub fn like_the_user(&mut self) {
+        if let Ok(command) = &mut self.command {
+            private::like_the_user(command);
+        }
+    }
+
     /// How it ended, when the program that asked for it came to its end by itself.
     fn answer(&self, asker: Ended) -> BoxEnd {
         let told = fsio::read_text_capped(&self.told, 64 << 10);
@@ -315,9 +366,19 @@ impl Step {
     }
 }
 
+/// What sets one kind of box apart from another.
+#[derive(Clone, Copy)]
+struct Shape {
+    /// Where azci itself is inside.
+    programs: &'static str,
+    handlers: own_jail::Handlers,
+    kvm: own_jail::Kvm,
+}
+
 impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
-    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, handlers: own_jail::Handlers, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
+    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, shape: Shape, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
+        let Shape { programs, handlers, kvm } = shape;
         let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
         let upper = made(own.join("box"))?;
         for part in ["up", "work", "root", "up/etc"] {
@@ -329,7 +390,7 @@ impl Raised {
             fs::write(&path, text).map_err(|e| fsio::io_error(&path, &e))?;
         }
         open_to_read(&[upper.join("up"), upper.join("up/etc")])?;
-        mounts.push(Mount::own(own, "programs", PROGRAMS, How::Read)?);
+        mounts.push(Mount::own(own, "programs", programs, How::Read)?);
         for (at, one) in mounts.iter_mut().enumerate() {
             match one.how() {
                 How::Write | How::Read => {}
@@ -345,13 +406,21 @@ impl Raised {
         }
         let sockets = made(run_folder().join("azci-box"))?;
         let socket = sockets.join(format!("{name}.sock"));
-        let mut first = vec![format!("{PROGRAMS}/rustc"), HOLD.to_string(), limits.text(), Without::here()?.word().to_string()];
+        // with the loader and the libraries that came with it, as the script `rustc` of a box starts it
+        let azci = format!("{programs}/azci");
+        let mut first = match fs::symlink_metadata(own.join("programs/loader")) {
+            Ok(_) => vec![format!("{programs}/loader"), "--library-path".to_string(), programs.to_string(), azci],
+            // it is a whole program without libraries
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => vec![azci],
+            Err(why) => return Err(fsio::io_error(&own.join("programs/loader"), &why).into()),
+        };
+        first.extend([HOLD.to_string(), limits.text(), Without::here()?.word().to_string()]);
         if let Some((socket, door)) = door {
             let port = door.rsplit(':').next().unwrap_or(door).to_string();
             pass_on(&socket.join(SOCKET), door)?;
             first.extend([format!("{SEEN}/{SOCKET}"), port]);
         }
-        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, handlers, socket: socket.clone(), first };
+        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, handlers, kvm, socket: socket.clone(), first };
         let file = own.join("plan.json");
         private::write(&file, serde_json::to_string(&plan).map_err(|e| e.to_string())?).map_err(|e| fsio::io_error(&file, &e))?;
         let mut command = Command::new("systemd-run");
@@ -375,7 +444,7 @@ impl Raised {
         command.arg(own_jail::STEP).arg(&self.socket).arg(file).arg(&told).stdin(Stdio::null());
         // a step that cannot be asked for has no answer, whatever lies there. This says why
         let told = asked.map_or_else(|why| { eprintln!("AzCI: {why}"); PathBuf::new() }, |()| told);
-        Step { command, told }
+        Step { command: Ok(command), told }
     }
 
     /// Runs a step in the box, which is awake, and says how it ended. `time`: how long it may take, and the limit that this is. `started` gets the process
@@ -383,7 +452,10 @@ impl Raised {
     /// rests after it, or it is ended: azci reads the files of the job next.
     fn run(&self, mut step: Step, time: (Duration, Limit), watch: &std::cell::RefCell<own_limits::Watch>, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
         let killed = self.killed_for_memory();
-        let ended = system::run_watched(&mut step.command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
+        let ended = match &mut step.command {
+            Ok(command) => system::run_watched(command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some()),
+            Err(why) => Err(std::io::Error::other(why.clone())),
+        };
         let end = match ended {
             Err(e) => BoxEnd::NotStarted(NotStarted::NotAsked(e.to_string())),
             Ok(Ended::Limit) if cancelled() => BoxEnd::Cancelled,
@@ -606,17 +678,17 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &'static str, p
             own_programs(&own.join("programs"), None).map_err(|why| why.to_string())?;
             let seen = own.join("seen");
             private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
-            let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
+            let (door, variables) = crate::door_guest::for_hosts("the image of the boxes", &ARCHIVES, IMAGE_SECONDS)?;
             let own = canonical(&own)?;
             let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
-            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, own_jail::Handlers::Empty, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
+            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, IN_THE_IMAGE, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
             let log = own.join("made.txt");
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
                 let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
-                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
+                let request = own_jail::Step { words: in_bash(script).map(str::to_string).to_vec(), name: None, variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
                 let mut step = raised.step(request);
-                step.command.stdout(out).stderr(errors);
+                step.prints(out, errors);
                 // the packages are the words of a job: what they put into the box counts as what a job writes
                 let writes = own_limits::Writes { boxes: folder.to_path_buf(), own: raised.writes(), ..own_limits::Writes::default() };
                 let watch = std::cell::RefCell::new(own_limits::Watch::new(IMAGE_LIMITS, writes, log.clone()));
@@ -645,16 +717,18 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &'static str, p
 
 /// The rustup of a machine that has none, for each kind of processor: the installer of the Rust project, which is rustup itself when it has that
 /// name. The digests are those that the project publishes beside the files of version 1.29.3.
-static RUSTUP: [(&str, &str); 2] = [
-    ("x86_64", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"),
-    ("aarch64", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
+static RUSTUP: [(&str, &str, &str); 3] = [
+    ("linux", "x86_64-unknown-linux-gnu", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"),
+    ("linux", "aarch64-unknown-linux-gnu", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
+    ("macos", "aarch64-apple-darwin", "63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f"),
 ];
 
 /// Fetches it once, and looks at its digest before every box that gets it. It runs in boxes only, and its folders are in the one that azci keeps for
 /// the cargo of the repository: nothing of the person's is written.
-fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
-    let (machine, sha256) = RUSTUP.iter().find(|(machine, _)| *machine == std::env::consts::ARCH).ok_or("azci knows no rustup for this kind of processor")?;
-    let url = format!("https://static.rust-lang.org/rustup/archive/1.29.3/{machine}-unknown-linux-gnu/rustup-init");
+pub fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
+    let here = |system: &str, machine: &str| system == std::env::consts::OS && machine.starts_with(std::env::consts::ARCH);
+    let (_, machine, sha256) = RUSTUP.iter().find(|(system, machine, _)| here(system, machine)).ok_or("azci knows no rustup for this kind of processor")?;
+    let url = format!("https://static.rust-lang.org/rustup/archive/1.29.3/{machine}/rustup-init");
     let file = folder.join("rustup-1.29.3");
     if crate::runtime::sha256(&file).is_ok_and(|digest| digest == *sha256) {
         return Ok(file);
@@ -768,6 +842,10 @@ pub fn name_of(job: &Path) -> String {
 
 /// Takes the box `name` of an earlier job away when it still stands, and says what is left of it.
 pub fn gone_from(name: &str) -> Left {
+    // a job on a Mac writes in a copy, never in the place that it came from, and the next job there ends what an earlier one left
+    if cfg!(target_os = "macos") {
+        return Left::Nothing;
+    }
     // no box has another name
     let plain = name.strip_prefix("azci-").is_some_and(|code| code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     if plain { gone(name) } else { Left::Nothing }
@@ -829,7 +907,7 @@ fn away(own: &Path) {
 fn sweep(folder: &Path) {
     for entry in fs::read_dir(folder.join("run")).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
         let lock = entry.path().with_extension("lock");
-        if fsio::lock_file(&lock).is_ok_and(|held| held.is_some()) {
+        if let Ok(Some(_held)) = fsio::lock_file(&lock) {
             // a job can hold its first process, and then the box outlives an azci that was killed
             if gone(&entry.file_name().to_string_lossy()) == Left::Nothing {
                 if let (Some(store), Some(code)) = (folder.parent(), entry.file_name().to_str().and_then(|name| name.strip_prefix("azci-"))) {
@@ -842,16 +920,22 @@ fn sweep(folder: &Path) {
     // a layer that no job took for some days, while no box stands that could lie on it
     let stands = fs::read_dir(folder.join("run")).into_iter().flatten().flatten().any(|entry| entry.path().is_dir());
     for used in fs::read_dir(folder.join(LAYERS)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !stands && path.extension().is_some_and(|end| end == "used")) {
-        let old = fs::metadata(&used).and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() > LAYER_S);
-        let free = old && fsio::lock_file(&used.with_extension("lock")).is_ok_and(|held| held.is_some());
-        if free {
-            drop_layer(&used.with_extension(""));
-        }
+        drop_free_layer(&used.with_extension(""), Duration::from_secs(LAYER_S), drop_layer);
     }
     let most = folder.parent().map_or(u64::MAX, |store| crate::own_lane::Room::here(store).layers);
     for layer in over_share(package_layers(folder), most).iter().filter(|_| !stands) {
-        if fsio::lock_file(&layer.with_extension("lock")).is_ok_and(|held| held.is_some()) {
-            drop_layer(layer);
+        drop_free_layer(layer, IMAGE_WAIT, drop_layer);
+    }
+}
+
+/// Gives a layer to `drop_it` that no job holds and none took for `free` long: one that took it a moment ago has no box yet. The lock is held until that
+/// is done: a job that wants the layer waits, and makes it anew.
+fn drop_free_layer(layer: &Path, free: Duration, drop_it: impl FnOnce(&Path)) {
+    if let Ok(Some(_held)) = fsio::lock_file(&layer.with_extension("lock")) {
+        // looked at under the lock: a job writes this file when it takes the layer
+        let taken = fs::metadata(layer.with_extension("used")).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if taken.elapsed().is_ok_and(|age| age > free) {
+            drop_it(layer);
         }
     }
 }
@@ -1104,17 +1188,10 @@ impl Sealed {
     ///
     /// # Errors
     ///
-    /// The box cannot be made, or the last test on this machine found a way out of it.
+    /// The box cannot be made, or this machine could not test it, or the test found a way out of it.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
-        crate::lock_try::when_due(outside.store, &needs.label, outside.stop, say);
-        if (outside.stop)() {
-            return Err(NoBox::Cancelled);
-        }
-        let faults = crate::lock_told::faults(outside.store);
-        if !faults.is_empty() {
-            return Err(NoBox::LetThrough(faults));
-        }
+        crate::lock_try::before_a_job(outside.store, &needs.label, outside.stop, say)?;
         let made = Sealed::start_to_try(outside, needs, door, say)?;
         match made.raised.under {
             Under::Landlock { .. } => {}
@@ -1221,7 +1298,8 @@ impl Sealed {
             let file = own.join(own_limits::WRITER);
             private::write(&file, writes.name()).map_err(|e| fsio::io_error(&file, &e))?;
         }
-        let raised = Raised::up(&name, &own, image, mounts, limits, if needs.emulation.box_is_closed() { own_jail::Handlers::Empty } else { own_jail::Handlers::OfTheMachine }, door.map(|door| (seen.as_path(), door)))?;
+        let handlers = if needs.emulation.box_is_closed() { own_jail::Handlers::Empty } else { own_jail::Handlers::OfTheMachine };
+        let raised = Raised::up(&name, &own, image, mounts, limits, Shape { handlers, ..IN_THE_IMAGE }, door.map(|door| (seen.as_path(), door)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
@@ -1265,14 +1343,15 @@ impl Sealed {
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
         let variables = in_guest_zone(translated(variables, &self.names, self.node)).into_iter().chain([memory]).collect();
-        self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), most: most_printed(self.limits) })
+        self.raised.step(own_jail::Step { words: in_bash(script).map(str::to_string).to_vec(), name: None, variables, folder: self.begin.clone(), most: most_printed(self.limits) })
     }
 
     /// Whether the box has the program.
     pub fn has(&self, program: &str) -> Has {
         // bash is a file of the job by now, and what it does counts as what a step does
-        let mut step = self.step("command -v \"$AZCI_LOOKS_FOR\" > /dev/null", &[("AZCI_LOOKS_FOR".to_string(), program.to_string())]);
-        step.command.stdout(Stdio::null()).stderr(Stdio::null());
+        let (script, variables) = looks_for(program);
+        let mut step = self.step(script, &variables);
+        step.prints(Stdio::null(), Stdio::null());
         match self.run(step, HAS_WAIT, &mut |_| {}, &|| false) {
             BoxEnd::Passed => Has::Yes,
             // what bash says of a program that it does not find
@@ -1283,9 +1362,9 @@ impl Sealed {
 
     /// The text of a file that the steps wrote for azci. A link there is none of theirs.
     pub fn told(&self, name: &str, most: u64) -> String {
-        let file = self.seen.join(name);
-        let own = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
-        own.then(|| fsio::read_text_capped(&file, most).ok()).flatten().unwrap_or_default()
+        // a program of the job can still run and put a link there: what is looked at is held open, and that is what is read
+        // drop: whoever asks takes a text that is not there and one that cannot be read for the same: the steps told azci nothing
+        crate::step_read::file(&self.seen, name).and_then(|open| open.text(most)).unwrap_or_default()
     }
 
     /// The folder outside of the files that azci and the steps hand each other.
@@ -1322,7 +1401,7 @@ impl Drop for Sealed {
 
 /// The folders with git objects that a job of the person reads beside its checkout. `repository` is the one that azci found when it let the job in, or
 /// the copy of the commit for a place. What the `.git` of a place says is not asked, because a job can have written it.
-fn objects_of(repository: &Path, whose: Whose) -> Vec<PathBuf> {
+pub fn objects_of(repository: &Path, whose: Whose) -> Vec<PathBuf> {
     let named = match whose {
         // the repository is in the box itself, and can take some of its objects from others
         Whose::Persons => {
@@ -1551,6 +1630,9 @@ pub fn packages_in<'a>(scripts: impl Iterator<Item = &'a str>) -> Vec<String> {
         .collect();
     found.into_iter().collect()
 }
+
+#[path = "own_box_listed.rs"]
+pub mod listed;
 
 #[cfg(test)]
 #[path = "own_box_test.rs"]

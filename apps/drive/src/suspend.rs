@@ -46,6 +46,8 @@ pub(crate) struct Before {
     /// What there is to say of those: a file that was copied, and kept where it was. What failed
     /// is tried again and says so itself.
     failed: Vec<(String, azul_appkit::l10n::Text)>,
+    /// The files whose disk did not take the mark "downloaded".
+    unmarked: Vec<String>,
 }
 
 impl Before {
@@ -57,6 +59,7 @@ impl Before {
         self.failed
             .extend(report.failed.into_iter().filter(|(key, _)| copied.contains(key)));
         self.copied.extend(report.copied);
+        self.unmarked.extend(report.unmarked);
     }
 
     /// The whole transfer, `last` its last run.
@@ -65,6 +68,7 @@ impl Before {
         last.moved = self.moved.into_iter().chain(last.moved).collect();
         last.copied = self.copied.into_iter().chain(last.copied).collect();
         last.failed = self.failed.into_iter().chain(last.failed).collect();
+        last.unmarked = self.unmarked.into_iter().chain(last.unmarked).collect();
         last
     }
 }

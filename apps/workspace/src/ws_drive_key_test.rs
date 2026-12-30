@@ -46,7 +46,7 @@ fn window(steps: bool) -> (Ws, Arc<Writing>) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
     let ssh = Arc::new(Writing { inner: SampleSsh::default(), scripts: Mutex::new(Vec::new()) });
     ws.services.ssh = ssh.clone();
     ws.open_section(Section::Mail);
@@ -158,7 +158,7 @@ fn the_card_asks_for_the_key_after_the_steps_and_names_it_then() {
 fn the_rights_are_copied_for_the_bucket_of_the_form() {
     let (mut ws, _ssh) = window(true);
     let effects = ws_actions::reduce(&mut ws, act(DriveAct::CopyRights));
-    assert!(matches!(&effects[..], [Effect::Copy(text)] if text.contains("arn:aws:s3:::mail-drops/.azlin/drop/*")), "{effects:?}");
+    assert!(matches!(&effects[..], [Effect::CopySays(text, _)] if text.contains("arn:aws:s3:::mail-drops/.azlin/drop/*")), "{effects:?}");
 }
 
 /// The act is one of the window's.

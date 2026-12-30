@@ -132,7 +132,7 @@ fn word_of(plan: &RestorePlan, target: &str) -> String {
 }
 
 pub(super) fn run_probe(cx: &Ctx<'_, '_>, spec: &ProcSpec, state: &str) -> Result<Vec<u8>, Failure> {
-    let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
+    let captured = cx.parts.runner.work(spec).map_err(|e| tool_missing(&spec.program, &e))?;
     if !captured.exit.success() {
         return Err(restore_failed(&spec.program, &captured.exit, state));
     }
@@ -320,7 +320,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         (Target::Path(path), Sink::Sqlite) => {
             let part = perm::PartFile::create(path, 0o600, false)?;
             let ran = run_sql(part.path(), limits, "restore db", &mut |out| checked.read(drive, out, &secret, &Control::none()))?;
-            health = Some(ran.health);
+            health = Some(in_words(ran.health, "restore db", "No file was made")?);
             remove_empty(path)?;
             part.commit()?;
             ran.got
@@ -591,7 +591,7 @@ pub(super) fn check_file(file: &Path, allowance: &mut sqlite::Allowance, what: &
 /// # Errors
 ///
 /// For a damaged file. `left`: what is on the disk now.
-pub(super) fn in_words(health: sqlite::Health, what: &str, left: &str) -> Result<String, Failure> {
+fn in_words(health: sqlite::Health, what: &str, left: &str) -> Result<String, Failure> {
     match health {
         sqlite::Health::Whole => Ok("ok".to_string()),
         sqlite::Health::RowsBreakRules(rows) => Ok(rows),
@@ -617,7 +617,7 @@ fn not_checked(what: &str, why: &str, old: &Path, kept: &Path) -> Failure {
 }
 
 /// The backup came back as it was made, and the database in it is damaged. `left`: what is on the disk now.
-fn damaged(what: &str, why: &str, left: &str) -> Failure {
+pub(super) fn damaged(what: &str, why: &str, left: &str) -> Failure {
     let why: String = why.chars().take(200).collect();
     Failure::new(
         exit::INTEGRITY,
@@ -674,8 +674,8 @@ pub(super) fn sqlite_limits(cx: &Ctx<'_, '_>, what: &str, engine: &str, bytes: u
 /// A dump that ran into a file.
 pub(super) struct Ran {
     got: Opened,
-    /// What the check of the file said.
-    health: String,
+    /// What the check of the file said. The caller refuses a damaged one.
+    pub health: sqlite::Health,
     /// What is left of the limits, for whoever reads the file next.
     pub allowance: sqlite::Allowance,
 }
@@ -697,7 +697,7 @@ pub(super) fn run_sql(
     }
     let got = got.map_err(|e| from_ops(&e, what))?;
     let mut allowance = restore.finish().map_err(failed)?;
-    let health = in_words(check_file(file, &mut allowance, what)?, what, "No file was made")?;
+    let health = check_file(file, &mut allowance, what)?;
     Ok(Ran { got, health, allowance })
 }
 

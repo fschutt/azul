@@ -80,6 +80,8 @@ pub(crate) struct Window {
     pub right: f32,
     /// How much of the bottom an on-screen keyboard covers.
     pub keyboard: f32,
+    /// How many times its normal size the system wants text; 1 at least.
+    pub text: f32,
 }
 
 impl Window {

@@ -426,6 +426,19 @@ fn keep(keyring: &dyn KeyringStore, zone: String, token: Secret, before: Option<
     Ok(Kept { zone, token })
 }
 
+/// Saves `token` for `zone`, in the place of the one that is saved for `domain` now.
+///
+/// # Errors
+///
+/// The keychain does not answer.
+pub(crate) fn replace(keyring: &dyn KeyringStore, domain: &str, zone: String, token: Secret) -> Result<(), Words> {
+    let before = match load(keyring, domain)? {
+        LoadEnd::Found(kept) => Some(kept.zone),
+        LoadEnd::Nothing => None,
+    };
+    keep(keyring, zone, token, before).map(|_| ())
+}
+
 /// Runs `job`. Blocking: a worker calls it.
 pub(crate) fn run(job: Job) -> Answer {
     let world = &job.world;

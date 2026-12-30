@@ -617,6 +617,16 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the file or folder is there. `Path::exists` says no also when the disk does not answer: then a site whose approval file cannot be looked at
+    /// would take versions without an approval.
+    ///
+    /// # Errors
+    ///
+    /// A failure of the disk (74).
+    pub fn is_there(path: &Path) -> Result<bool, Failure> {
+        path.try_exists().map_err(|error| Failure::io(&path.display().to_string(), &error))
+    }
+
     /// Reads a small text file of the store.
     ///
     /// # Errors
