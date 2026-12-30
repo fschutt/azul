@@ -404,6 +404,7 @@ dependencies = [
  "azlin-pay-sandbox",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
@@ -461,6 +462,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
+ "azlin-chain",
  "azlin-content",
  "azlin-creds",
  "azlin-keys",
@@ -476,8 +478,10 @@ dependencies = [
  "azlin-registry",
  "azlin-requests",
  "azlin-seams",
+ "azlin-spaces",
  "azlin-sync-node",
  "azlin-syscalls",
+ "azlin-teamlog",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -597,18 +601,25 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
+ "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-spaces",
  "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-webauthn",
  "azlin-wire",
  "bytes",
  "noq",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -736,6 +747,17 @@ name = "azlin-drr"
 version = "0.1.0"
 dependencies = [
  "azlin-proto",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-enroll"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "base64 0.22.1",
  "thiserror 2.0.21",
 ]
 

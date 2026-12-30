@@ -62,8 +62,11 @@ pub enum BoundError {
         /// The length the suite gives.
         want: usize,
     },
-    /// A suite that is unknown or cannot both seal and sign.
-    #[error("{what}: suite {suite} is not a suite of the registry that seals and signs")]
+    /// A suite that is unknown, that is weaker than the one for our documents, that is for root keys only, or that
+    /// cannot both seal and sign.
+    #[error(
+        "{what}: suite {suite} is not a suite of the registry that seals and signs our documents"
+    )]
     UnknownSuite {
         /// Which type refused.
         what: &'static str,

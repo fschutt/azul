@@ -27,5 +27,5 @@ pub(super) fn group_rekey(
     c.state
         .check_next_group_key(group, key)
         .map_err(|why| args(why.words()))?;
-    require(c, row(OpName::GroupRekey), QuorumFacts::default(), false)
+    require(c, row(OpName::GroupRekey), QuorumFacts::default())
 }
