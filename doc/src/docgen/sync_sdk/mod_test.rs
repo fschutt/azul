@@ -2,6 +2,10 @@ use super::*;
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+use leave_out::{leave_out, Needs};
+
 /// A folder of its own below the system folder for temporary files.
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sync-sdk-{name}-{}", std::process::id()));
@@ -168,22 +172,25 @@ fn a_changed_api_changes_every_language() {
 }
 
 /// The parse-only commands: a program that fails here is not valid in its language. The file
-/// name is the last argument. A tool that is not installed is skipped and named.
-fn parse_commands() -> Vec<(&'static str, &'static [&'static str], &'static str)> {
-    // The last column is a tiny valid program. A tool that cannot parse it is broken and skipped.
+/// name is the last argument. The third column is a tiny valid program: a tool that cannot parse
+/// it is broken and counts as missing. The fourth is what the test asks for then: without
+/// `luac5.4` it ends red and says `lua`. The three languages with `None` have no tool in the list
+/// of the tests yet, so they are checked where the tool is and only named where it is missing.
+fn parse_commands() -> Vec<(&'static str, &'static [&'static str], &'static str, Option<Needs>)> {
     vec![
-        ("python", &["python3", "-m", "py_compile"], "x = 1\n"),
-        ("node", &["node", "--check"], "const x = 1;\n"),
-        ("ruby", &["ruby", "-c"], "x = 1\n"),
-        ("lua", &["luac", "-p"], "local x = 1\n"),
-        ("rust", &["rustfmt", "--edition", "2021", "--emit", "stdout"], "fn main() {}\n"),
-        ("go", &["gofmt", "-e"], "package main\n"),
-        ("zig", &["zig", "ast-check"], "const x = 1;\n"),
-        ("swift", &["swiftc", "-parse"], "let x = 1\n"),
+        ("python", &["python3", "-m", "py_compile"], "x = 1\n", Some(Needs::Python)),
+        ("node", &["node", "--check"], "const x = 1;\n", Some(Needs::Node)),
+        ("ruby", &["ruby", "-c"], "x = 1\n", Some(Needs::Ruby)),
+        ("lua", &["luac5.4", "-p"], "local x = 1\n", Some(Needs::Lua)),
+        ("rust", &["rustfmt", "--edition", "2021", "--emit", "stdout"], "fn main() {}\n", Some(Needs::Rustfmt)),
+        ("go", &["gofmt", "-e"], "package main\n", Some(Needs::Go)),
+        ("zig", &["zig", "ast-check"], "const x = 1;\n", None),
+        ("swift", &["swiftc", "-parse"], "let x = 1\n", None),
         (
             "ocaml",
             &["ocamlfind", "ocamlc", "-stop-after", "parsing", "-c"],
             "let x = 1\n",
+            None,
         ),
     ]
 }
@@ -200,18 +207,22 @@ fn run_tool(cmd: &[&str], file: &std::path::Path) -> Option<(bool, String)> {
 }
 
 #[test]
-fn the_examples_parse_where_a_parser_is_installed() {
+fn the_examples_parse_with_the_tool_of_their_language() {
     let snippets = embedded().unwrap();
     let dir = scratch("parse");
     let mut checked = Vec::new();
     let mut skipped = Vec::new();
+    let mut missing: Vec<(Needs, String)> = Vec::new();
     let mut failed = Vec::new();
-    for (id, cmd, probe) in parse_commands() {
+    for (id, cmd, probe, need) in parse_commands() {
         let (_, ext, programs) = snippets.rows.iter().find(|r| r.0 == id).unwrap();
         let probe_file = dir.join(format!("probe-{id}.{ext}"));
         std::fs::write(&probe_file, probe).unwrap();
         if !matches!(run_tool(cmd, &probe_file), Some((true, _))) {
-            skipped.push(id);
+            match need {
+                Some(need) => missing.push((need, format!("no `{}` for the examples in {id}", cmd[0]))),
+                None => skipped.push(id),
+            }
             continue;
         }
         for (case, text) in snippets.cases.iter().zip(programs) {
@@ -226,6 +237,13 @@ fn the_examples_parse_where_a_parser_is_installed() {
     let _ = std::fs::remove_dir_all(&dir);
     eprintln!("parsed with a real parser: {checked:?}; no parser installed for: {skipped:?}");
     assert!(failed.is_empty(), "examples that do not parse:\n{}", failed.join("\n"));
+    // The first one ends the test, so all of them are printed before.
+    for (_, why) in &missing {
+        eprintln!("{why}");
+    }
+    for (need, why) in &missing {
+        leave_out(*need, why);
+    }
 }
 
 /// With `SYNC_SDK_DUMP=<folder>` the test writes every example to `<folder>/<language>/`, so
