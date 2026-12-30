@@ -5,6 +5,7 @@
 //! - Surfaces and desktop integration: `xdg_toplevel`, `xdg_popup` menus/tooltips, clipboard/primary selection, KDE blur, and D-Bus inhibit.
 //! - Protocol constraints: client-side key repeat, compositor-controlled placement, and explicit `wl_buffer.release` ownership tracking.
 
+use crate::desktop::shell2::common::gpu_trial::Verdict;
 use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMenu, WindowMove};
 use crate::impl_platform_window_getters;
 
@@ -2453,7 +2454,8 @@ impl WaylandWindow {
                 .map(|r| r.hw_accel)
                 .or(Some(options.window_state.renderer_options.hw_accel)),
         );
-        let force_cpu = matches!(backend, AzBackend::Cpu | AzBackend::Headless);
+        let force_cpu = matches!(backend, AzBackend::Cpu | AzBackend::Headless)
+            || resources.app_shared.may_try_the_gpu() == Verdict::DrawOnTheCpu;
         let force_gpu = matches!(backend, AzBackend::Gpu);
 
         let render_mode = if force_cpu {
@@ -7307,6 +7309,7 @@ impl WaylandWindow {
 
         // The startup timeline (`AZ_STARTUP=1`): a buffer reached the compositor, the first present.
         self.common.app.startup().mark_first_present(|| String::from("wayland"));
+        self.common.app.gpu_did_not_end_the_app();
 
         // `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1`: request exit once a buffer has
         // actually been attached, damaged, and committed.

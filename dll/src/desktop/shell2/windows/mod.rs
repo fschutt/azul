@@ -10,6 +10,7 @@
 //! - Win32 sizing APIs operate on physical outer-frame coordinates, while layout uses logical
 //!   client-area dimensions.
 
+use crate::desktop::shell2::common::gpu_trial::Verdict;
 use crate::desktop::shell2::common::window_top::{WindowMenu, WindowMove};
 use crate::desktop::shell2::common::debug_server::LogCategory;
 
@@ -431,7 +432,7 @@ impl Win32Window {
             !matches!(
                 AzBackend::resolve(app_shared.settings().shell.backend.as_deref(), hw_accel),
                 AzBackend::Cpu | AzBackend::Headless
-            )
+            ) && app_shared.may_try_the_gpu() == Verdict::TryTheGpu
         };
 
         // Get window size
@@ -1554,6 +1555,7 @@ impl Win32Window {
 
             // The startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen.
             self.common.app.startup().mark_first_present(|| String::from("windows"));
+            self.common.app.gpu_did_not_end_the_app();
 
             // CI testing
             if self.common.app.settings().shell.exit_after_first_frame {
@@ -1783,6 +1785,7 @@ impl Win32Window {
 
             // The startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen.
             self.common.app.startup().mark_first_present(|| String::from("windows"));
+            self.common.app.gpu_did_not_end_the_app();
 
             // CI testing
             if self.common.app.settings().shell.exit_after_first_frame {

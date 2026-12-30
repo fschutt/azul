@@ -6,6 +6,7 @@
 //! AppKit calls must run on the main thread, and global screen/window coordinates use
 //! a bottom-left origin anchored to the primary screen.
 
+use crate::desktop::shell2::common::gpu_trial::Verdict;
 use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMove};
 use std::{
     cell::{Cell, RefCell},
@@ -6367,7 +6368,14 @@ impl MacOSWindow {
             LogCategory::Window,
             "[MacOSWindow::new] Determining rendering backend..."
         );
-        let requested_backend = Self::determine_backend(&options, &app_shared.settings().shell);
+        let requested_backend =
+            match Self::determine_backend(&options, &app_shared.settings().shell) {
+                RenderBackend::OpenGL => match app_shared.may_try_the_gpu() {
+                    Verdict::TryTheGpu => RenderBackend::OpenGL,
+                    Verdict::DrawOnTheCpu => RenderBackend::CPU,
+                },
+                RenderBackend::CPU => RenderBackend::CPU,
+            };
         log_debug!(
             LogCategory::Window,
             "[MacOSWindow::new] Backend: {:?}",
@@ -7299,6 +7307,8 @@ impl MacOSWindow {
                 LogCategory::Window,
                 "[Window Init] Window created hidden (is_visible=false)"
             );
+            // Its first picture may come in an hour, and the renderer is made.
+            window.common.app.gpu_did_not_end_the_app();
         }
 
         // Read back the actual window position from the OS and store it
@@ -9282,6 +9292,7 @@ impl MacOSWindow {
         self.common.app.startup().mark_first_present(|| {
             format!("shows_document={shows_document} blank_draws_before={}", self.blank_first_draws)
         });
+        self.common.app.gpu_did_not_end_the_app();
     }
 
     /// Whether the GPU renderer's current frame holds this window's

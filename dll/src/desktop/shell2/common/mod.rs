@@ -37,6 +37,8 @@ pub(crate) mod window_target;
 pub mod frame_stats;
 /// Pure state reducer for mobile GL context, surface, and renderer lifecycle.
 pub mod gpu_lifecycle;
+/// The mark that a start of the app leaves while a graphics driver is tried.
+pub mod gpu_trial;
 /// Which renderer a phone window gets: `AZ_BACKEND` and `hw_accel`, what the GPU bring-up said stage by
 /// stage, the one decision, the failure plan of a test run (`AZ_GPU_FAIL`) and the one line the QA harness reads.
 pub mod gpu_select;

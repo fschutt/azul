@@ -15,6 +15,7 @@
 )]
 
 
+use crate::desktop::shell2::common::gpu_trial::Verdict;
 use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMenu, WindowMove};
 use crate::impl_platform_window_getters;
 
@@ -3036,7 +3037,7 @@ impl X11Window {
             ),
             crate::desktop::shell2::common::compositor::AzBackend::Cpu
                 | crate::desktop::shell2::common::compositor::AzBackend::Headless
-        );
+        ) || resources.app_shared.may_try_the_gpu() == Verdict::DrawOnTheCpu;
         // EGL is optional; without it windows fall back to the CPU renderer.
         let egl = if force_cpu {
             None
@@ -5929,6 +5930,7 @@ impl X11Window {
 
             // The startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen.
             self.common.app.startup().mark_first_present(|| String::from("x11 cpu"));
+            self.common.app.gpu_did_not_end_the_app();
 
             // CI testing: Exit successfully after first frame render if env var is set
             if self.common.app.settings().shell.exit_after_first_frame {
@@ -6164,6 +6166,7 @@ impl X11Window {
 
         // The startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen.
         self.common.app.startup().mark_first_present(|| String::from("x11 gpu"));
+        self.common.app.gpu_did_not_end_the_app();
 
         // CI testing: Exit successfully after first frame render if env var is set
         if self.common.app.settings().shell.exit_after_first_frame {
