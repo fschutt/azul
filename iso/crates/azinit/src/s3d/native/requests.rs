@@ -104,13 +104,18 @@ pub(super) async fn request_upload<S: Store>(
     let said = match before {
         Before::Comes => comes_in(allowed, file, hears, body).await,
         Before::LiesThere => is_there(&allowed, &file, hears, Again::Already).await,
-        Before::WasTakenOut => {
-            // Nothing of it is here any more, so there is nothing that a server could lose, and no receipt.
-            let pieces = Pieces::Home {
-                may_lose: MayLose::NoServer,
-            };
-            dropped(Dropped::Already { pieces }, Vec::new())
-        }
+        Before::WasTakenOut => match hears {
+            Hears::All => Reply::header(RequestUploadAnswer {
+                outcome: Dropped::TakenOut,
+            }),
+            Hears::OnlyThatItIsThere => {
+                // Nothing of it is here any more, so there is nothing that a server could lose, and no receipt.
+                let pieces = Pieces::Home {
+                    may_lose: MayLose::NoServer,
+                };
+                dropped(Dropped::Already { pieces }, Vec::new())
+            }
+        },
         Before::Refused(why) => not_taken(why),
     };
     said.or_else(|why| told(why, hears))
