@@ -267,7 +267,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     limits.check().map_err(|why| format!("azrun serve: {why}"))?;
     let engine = if flags.switch("--no-sandbox-for-tests") {
-        Engine::Direct
+        without_a_sandbox(crate::unit::began(&|name| std::env::var(name).ok()))?
     } else {
         let program = PathBuf::from(flags.one("--engine").ok_or("azrun serve: --engine PATH is needed (the wasmer of the tools store). Run azrun help serve.")?);
         if !program.is_file() {
@@ -455,6 +455,14 @@ fn call_target(command: &str, args: &[String], out: &mut dyn Write) -> Result<()
     let flags = Flags::parse(command, args, &["--socket", "--site", "--version"], &[])?;
     let body = serde_json::json!({ "site": site_of(command, &flags)?, "version": version_of(command, &flags)? }).to_string();
     show(&client::post_json(&socket_of(command, &flags)?, &format!("/v1/{command}"), &body)?, out)
+}
+
+/// A test starts the commands of an app as plain programs. A service has the sites of strangers, so a line in its unit cannot take their walls away.
+fn without_a_sandbox(began: crate::unit::Began) -> Result<Engine, String> {
+    match began {
+        crate::unit::Began::ByHand => Ok(Engine::Direct),
+        crate::unit::Began::Service => Err("azrun serve: --no-sandbox-for-tests is for a test that a person starts, and a service manager started this one. Take it out of the unit".to_string()),
+    }
 }
 
 #[cfg(test)]

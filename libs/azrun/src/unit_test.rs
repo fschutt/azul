@@ -28,6 +28,7 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "ProtectKernelTunables=yes",
         "ProtectKernelModules=yes",
         "ProtectKernelLogs=yes",
+        "ProtectProc=invisible",
         "SystemCallErrorNumber=ENOSYS",
         "MemoryDenyWriteExecute=no",
         "NoNewPrivileges=yes",
