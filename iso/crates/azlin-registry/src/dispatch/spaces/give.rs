@@ -25,7 +25,7 @@ use azlin_wire::verbs::{
     KeyOf, KeysOf, MissingWrap, Rest, SpaceKeyGet, WrapKind, WrapPlace, WrappedKey,
 };
 
-use super::fetch::{self, may_fetch, Begin, Part, Reader, KEYS_PART};
+use super::fetch::{self, may_fetch, Begin, Bringer, MayFetch, Part, Reader, KEYS_PART};
 use super::keys::id_of;
 use super::list_now;
 use crate::check::Who;
@@ -419,13 +419,19 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                     account: self.by.account,
                     member: self.by.member,
                 };
-                let may = may_fetch(&by, &list, self.team, self.now);
-                if !may.is_ok_and(|may| may.has_the_key()) {
-                    return Err(NotGiven::NoRight.into());
-                }
+                let may = may_fetch(&by, &list, self.team, self.now).ok();
+                let may = may.filter(MayFetch::has_the_key);
+                let may = may.ok_or(NotGiven::NoRight)?;
                 is_newest(from.oldest, list.key_epoch())?;
                 let keys = self.keys_now()?;
-                fetch::missing(self.rows, &list, &keys, after.as_ref(), MISSING_PART)?
+                let asks = self.by.device.map(|device| Bringer {
+                    team: self.team,
+                    device,
+                    may: &may,
+                    now: self.now,
+                });
+                let after = after.as_ref();
+                fetch::missing(self.rows, &list, &keys, asks.as_ref(), after, MISSING_PART)?
             }
             KeyOf::Member { member } => {
                 let should = self.should_have_the_key_of(&member, from.oldest)?;
