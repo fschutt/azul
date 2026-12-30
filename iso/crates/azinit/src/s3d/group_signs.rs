@@ -200,7 +200,7 @@ impl GroupSigns {
     ///
     /// Everybody who reads in a space may ask for it, a guest too, and an account gets only so many signatures in an hour. So
     /// the same table is given out again: otherwise one guest could ask until the owner gets no signature any more.
-    pub async fn sign_ends(&self, table: SignedEnds) -> Read<Signed<SignedEnds>> {
+    pub async fn log_ends(&self, table: SignedEnds) -> Read<Signed<SignedEnds>> {
         if let Some(signed) = self.ends.find(&table) {
             return Read::Known(signed);
         }

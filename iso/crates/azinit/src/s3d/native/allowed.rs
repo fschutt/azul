@@ -63,6 +63,7 @@ use azlin_chain::{
 };
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
@@ -344,8 +345,14 @@ impl<S: Store> Free<S> {
     }
 
     /// The same for the ends of the logs of a space.
-    pub async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
-        self.store.sign_ends(table).await
+    pub async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.store.log_ends(table).await
+    }
+
+    /// The keys whose signature this server believes when it is about the map. The operator signs a restore with one of them.
+    #[must_use]
+    pub fn map_keys(&self) -> MapTrust {
+        self.store.map_keys()
     }
 
     /// What an account costs here.

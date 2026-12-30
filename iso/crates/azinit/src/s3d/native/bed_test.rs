@@ -26,6 +26,7 @@ use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
@@ -49,8 +50,8 @@ use azlin_wire::values::{
 };
 use azlin_wire::verbs::{
     Caller, HasMap, Hello, HelloBody, HowMuch, Load, MayLose, NewHead, ObjectClass, ObjectGet,
-    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
-    ReceiptText, Record, WhichObjects,
+    ObjectHealth, PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces,
+    Platform, Proof, ReceiptText, Record, WhichObjects,
 };
 use bytes::Bytes;
 use futures::Stream;
@@ -192,6 +193,8 @@ pub(crate) struct World {
     pub(crate) ended: Option<Ended>,
     /// What the servers say about the pieces of an object.
     pub(crate) pieces: Pieces,
+    /// What they say when somebody asks whether an object is whole.
+    pub(crate) health: ObjectHealth,
 }
 
 /// A node of its own.
@@ -258,6 +261,7 @@ impl Desk {
                 pieces: Pieces::Home {
                     may_lose: MayLose::OneServer,
                 },
+                health: ObjectHealth::Lost,
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
@@ -659,8 +663,12 @@ impl Store for Arc<Desk> {
         Read::Known(self.signs.sign(head))
     }
 
-    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+    async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
         Read::Known(self.signs.sign(table))
+    }
+
+    fn map_keys(&self) -> MapTrust {
+        MapTrust::default()
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -803,6 +811,11 @@ impl Store for Arc<Desk> {
             pieces: around.pieces,
             receipts: vec![receipt],
         })
+    }
+
+    async fn health(&self, _object: &Wanted) -> Result<ObjectHealth, NodeError> {
+        self.unread()?;
+        Ok(Desk::around(self).health)
     }
 
     async fn forget(&self, written: &BodyWritten) {

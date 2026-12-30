@@ -12,6 +12,7 @@ use azlin_chain::{
 };
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
@@ -21,7 +22,7 @@ use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
-use azlin_wire::verbs::{Load, WhichObjects};
+use azlin_wire::verbs::{Load, ObjectHealth, WhichObjects};
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
@@ -161,10 +162,13 @@ pub trait Store: Send + Sync + 'static {
         -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
 
     /// The same for the ends of the logs of a space.
-    fn sign_ends(
+    fn log_ends(
         &self,
         table: SignedEnds,
     ) -> impl Future<Output = Read<SignedPaper<SignedEnds>>> + Send;
+
+    /// The keys whose signature this server believes when it is about the map.
+    fn map_keys(&self) -> MapTrust;
 
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
@@ -233,6 +237,12 @@ pub trait Store: Send + Sync + 'static {
 
     /// Asks the servers which pieces of an object they have.
     fn stored(&self, object: &Wanted) -> impl Future<Output = Result<Stored, NodeError>> + Send;
+
+    /// Asks the servers whether an object is whole. None of them signs for what it says.
+    fn health(
+        &self,
+        object: &Wanted,
+    ) -> impl Future<Output = Result<ObjectHealth, NodeError>> + Send;
 
     /// Gives up what was written and not committed.
     fn forget(&self, written: &BodyWritten) -> impl Future<Output = ()> + Send;
@@ -422,8 +432,14 @@ impl Store for NodeStore {
         self.signs.team_head(head).await
     }
 
-    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
-        self.signs.sign_ends(table).await
+    async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.signs.log_ends(table).await
+    }
+
+    fn map_keys(&self) -> MapTrust {
+        let map = self.node.control.map();
+        // without a map no key counts
+        map.map_or_else(MapTrust::default, |map| map.trust(&[]))
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -575,6 +591,10 @@ impl Store for NodeStore {
 
     async fn stored(&self, object: &Wanted) -> Result<Stored, NodeError> {
         stored::ask(&self.node, object).await
+    }
+
+    async fn health(&self, object: &Wanted) -> Result<ObjectHealth, NodeError> {
+        stored::health(&self.node, object).await
     }
 
     async fn forget(&self, written: &BodyWritten) {
