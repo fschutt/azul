@@ -911,7 +911,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
     key of one member is due. An hour later her phone makes her new key, and then any member of the group leaves her a
-    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`.
+    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`. Older keys of a person or a
+    space can be sealed to the newest one again, by an own device or a manager. A bad wrap of an old key therefore costs
+    nobody the past.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.
@@ -1373,7 +1375,8 @@ servers × 12 disks is about 15 KB and always travels whole.
 - The map key (suite 3: Ed25519[^ed25519] and ML-DSA-87, and both signatures must hold; in AzCtl's Keychain[^keychain]) signs the
   text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
   generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
-  add a server.
+  add a server. When it is ended, nothing that it signed from that second on counts, and neither does the number of such a
+  paper: the next good entitlement is taken whatever its number. Until it comes, an account keeps what it has.
 - **Nobody signs a change that he has not read.** Before the operator signs, `azctl map plan` and the map editor of AzCtl show the same
   list with a line for each value that is another one than in the published map; of a new key it has the name, of a new server the keys
   and the addresses. Only the epoch, `prev` and the time of the map, which change every time, are left out.
@@ -3448,7 +3451,9 @@ also on a connection that was open before.
 - **Whoever copies the key file of a computer is that computer until it is taken out.** Only a key in a security chip
   prevents that. A copy is noticed, though: a device names the credential that it got last, and the row keeps the newest
   one and the one before it. When a device names one that is older, or one whose answer had been held for lost, two
-  computers have its key. That is a line for the person and no lock.
+  computers have its key. That is a line for the person and no lock. A credential whose answer counts as lost opens
+  nothing any more, so a copy has to ask again. Each question also says which attempt it is, and the device signs both
+  numbers. So a question that arrives late, or that somebody sends a second time, changes nothing.
 - With each new credential a device hears about the person's other devices: the day on which each signed in last, and
   the day of such a line. **App principals[^principal]** sign
 with a scoped key pair that ends on a day. Many instances of an app, such as Worker isolates[^worker-isolate], can use it
@@ -4137,7 +4142,9 @@ The link options, by group; each option names its values and its strength (full 
 - **The URL** is `https://drive.azlin.io/l/<link id or slug>#<share key>`. The link id has ~60 random bits. The key is
   in the URL fragment[^url-fragment], which never reaches a server. **AZS2** is AZS1 plus the chunk tables with chunk
   keys, so the share key opens exactly the shared files. Every link carries its own key, separate from any account key,
-  and Azlin never holds it.
+  and Azlin never holds it. For copying a link again on another device, `reg_link` keeps this key sealed with the key of
+  the space, and gives it only to those who may change the link. When a manager is taken out, the app asks whether the
+  links get new addresses.
   - **A link from another cluster** (self-hosted, a region) also carries a cluster hint in the fragment after the key:
     the cluster's anchor hash and one connection string (2.3), so the recipient's app finds the cluster. Such links
     open in the apps or in that cluster's own browser front end (8.7). The bridge of `drive.azlin.io` serves only
@@ -4379,9 +4386,11 @@ and a duplicate is recognized by its index.
     many they are. The node runs the hash over the records in the pack before it hides the old ones.
   - **The same text twice counts once**, at its first place. Two messages with the same words differ, because each names
     what stood before it.
-  - **The numbers have no gap.** Only after a restore of the whole storage does a log go on with the number of its last
-    record in the copy plus 2^32, and the signed record of the restore says that there was one. Every other gap is an
-    alarm.
+  - **The number of a record** is the number of the newest restore of the whole storage times 2^32, plus the place in the
+    log. The places have no gap, also over a restore. Example: the log has 100 records in the copy, and the restore of
+    Friday is F, so the next record is F·2^32 + 101. The same copy brought back on Saturday goes on with S·2^32 + 101, so
+    two records never have one number. A reader asks for the signed record of the restore that a number names. It says
+    how far he goes back and what was lost. Every other gap is an alarm.
   - **An order is never refused for lack of room** (5.8), and neither is tidying up. The limit counts messages.
   - **What stays open**: a server can hold back the newest message, because nobody has named it yet. So a message shows
     "arrived" only when a signed record of another device stands on it.
@@ -4587,12 +4596,15 @@ under the data-processing agreement (5.15).
 3. Then the metadata group purges it: retention ends early for this account, except legal holds[^legal-hold] and
    compliance locks, which a legal obligation keeps (Art. 17(3)(b), (e)); those spaces are purged when the hold or lock
    ends.
-4. The registry rows go. The team log is append-only and hash-chained[^hash-chain], so its entries stay, but their
+4. The registry rows go, and the ids of the spaces, links and requests name no account any more. The team log is
+   append-only and hash-chained[^hash-chain], so its entries stay, but their
    `sealed` fields (names, emails) become unreadable everywhere, on devices and in the off-site copy: they are encrypted
    under the account's seal key (`reg_wrap` kind `seal`), and deleting that key shreds them[^crypto-shredding].
 5. Backups: Raft[^raft] snapshots[^snapshot] and the off-site copy age out within 30 days (est.). A deletion journal,
-   kept in the metadata group and in every snapshot, is replayed after any restore, so a restore never brings an erased
-   account back.
+   kept in the metadata group and in every snapshot, is replayed after any restore, before a server answers anybody. An
+   erased account that the copy still has is closed at once. When its signed deletion is younger than the copy, the
+   operator says it again with a signed order, which counts only for an account in the journal. So a restore never brings
+   an erased account back.
 6. `biz` keeps payment and invoice records for the statutory retention (8-10 years, AO §147 and HGB §257[^ao-hgb];
    check); they cannot be linked to the account.
 

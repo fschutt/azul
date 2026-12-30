@@ -823,6 +823,7 @@ impl World {
             Alarm::Withheld { .. } => "withheld",
             Alarm::UnsignedHead { .. } => "unsigned",
             Alarm::BelowRestoreEpoch { .. } => "below-epoch",
+            Alarm::RestoreOfAnotherList { .. } => "restore-of-another-list",
         };
         self.trace.decide(&format!("alarm {node} {kind}"));
         self.trace.push(format!("node {node} alarm: {alarm}"));

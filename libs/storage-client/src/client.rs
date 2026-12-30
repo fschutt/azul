@@ -414,6 +414,7 @@ impl Client {
                 Ok((Err(why), body)) => {
                     self.nodes.has_answered(node);
                     self.learn(why.to_ask_next());
+                    self.pool.ends().hears(why.to_ask_next(), &body);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
                             let from = node.id;
