@@ -163,8 +163,8 @@ impl<S: Store> Inner<S> {
         };
         let bytes: Result<Bytes, NodeError> = Ok(Bytes::copy_from_slice(value.as_bytes()));
         let body = futures::stream::iter([bytes]);
-        let line = room.proposed();
-        let written = self.store.write(&entered.bucket, line, length, body).await;
+        let quota = room.proposed();
+        let written = self.store.write(&entered.bucket, quota, length, body).await;
         let written = match written {
             Ok(written) => written,
             Err(NodeError::QuotaExceeded) => return Err(self.full(&entered.bucket, room).await),

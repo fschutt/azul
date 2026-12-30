@@ -194,8 +194,8 @@ impl<S: Store> Inner<S> {
             Some((piece, coming))
         });
         let stream = Box::pin(stream.fuse());
-        let line = room.proposed();
-        let written = self.store.write(bucket, line, length, stream).await;
+        let quota = room.proposed();
+        let written = self.store.write(bucket, quota, length, stream).await;
         let Coming { hasher, ends, .. } = coming;
         let written = match (written, ends) {
             // the store gave up because the body broke off, and nobody waits for this answer
@@ -351,15 +351,23 @@ impl<S: Store> Inner<S> {
         }
     }
 
+    /// The cancel is a task of its own and holds the upload until it is through, also when its client waits no longer.
+    /// A server without sessions gives the pieces up one by one. If that stopped after 3 of 40 and the upload were
+    /// open again, a commit could count whose object has lost 3 pieces.
     pub(super) async fn pack_cancel(
-        &self,
+        self: &Arc<Self>,
         guest: &Guest,
         ask: PackCancel,
     ) -> Result<Reply<S>, Refused> {
         let session = self.caller(guest)?;
         let outcome = match self.uploads.find(&ask.upload, &session.who) {
             None => Cancelled::NotThere,
-            Some(upload) => self.cancelled(&upload).await?,
+            Some(upload) => {
+                let inner = Arc::clone(self);
+                let work = async move { inner.cancelled(&upload).await };
+                let (line, limit) = (Line::behind(), self.rules.answer);
+                answer_of(tokio::spawn(work), &line, limit, BehindTheLine::MayBeDone).await?
+            }
         };
         Reply::header(PackCancelAnswer { outcome })
     }

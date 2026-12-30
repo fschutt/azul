@@ -3,12 +3,12 @@
 use azlin_creds::AppPerms;
 use azlin_seams::Epoch;
 use azlin_wire::ids::ObjectName;
-use azlin_wire::refuse::WhyWait;
+use azlin_wire::refuse::{Missing, NotFound, Refusal, WhyWait};
 use azlin_wire::values::{List, WhyNotKnown};
 use azlin_wire::verbs::{
     Caller, Condition, Deleted, Deletions, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet,
-    HeadSetAnswer, Newest, ObjectDelete, ObjectDeleteAnswer, ObjectDeleteBody, PackCommit,
-    PackCommitAnswer,
+    HeadSetAnswer, Newest, ObjectDelete, ObjectDeleteAnswer, ObjectDeleteBody, PackCancel,
+    PackCommit, PackCommitAnswer,
 };
 
 use super::session::Guest;
@@ -193,6 +193,38 @@ async fn a_commit_that_was_not_asked_for_leaves_the_upload_as_it_was() {
     bed.ask(&alice, ask, b"").await.done::<PackCommitAnswer>();
     let since = bed.desk.entries().split_off(before.len());
     assert_eq!(since, ["Commit"]);
+}
+
+/// A cancel does not end in time, once for an upload without a commit and once for one whose commit got lost. The client
+/// hears that it may have been done, and asks for a commit after all. RED when the cancel stops where the client stops
+/// waiting: the upload is open again then, and the commit counts although some of its pieces may be given up already.
+#[tokio::test]
+async fn a_cancel_that_nobody_waits_for_still_ends_the_upload() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    for lost_commit in [false, true] {
+        let bytes = pack(1_000);
+        let upload = bed.upload(&alice, HERS, &bytes).await;
+        let ask = commit(HERS, upload, name_of(&bytes));
+        if lost_commit {
+            bed.desk.around().fault = Some(Fault::LostBefore("Commit"));
+            let got = bed.ask(&alice, ask.clone(), b"").await;
+            assert_eq!(got.waits(), WhyWait::Node);
+        }
+        silent(&bed, "SessionAbort");
+        let got = bed.ask_late(&alice, PackCancel { upload }, b"").await;
+        assert_eq!(got.waits(), WhyWait::Node);
+
+        // the group speaks again while the commit waits for the end of the cancel
+        let speaks = async {
+            tokio::task::yield_now().await;
+            bed.desk.speak();
+        };
+        let (got, ()) = tokio::join!(bed.ask(&alice, ask, b""), speaks);
+        let what = Missing::Upload;
+        let over = Refusal::from(NotFound { what });
+        assert_eq!(got.refused(), over, "{lost_commit}");
+    }
 }
 
 /// RED when a delete waits as long as the group does, or says "gone" or "not there" of what nobody knows.

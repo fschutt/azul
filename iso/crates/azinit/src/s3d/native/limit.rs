@@ -51,6 +51,11 @@ pub(super) enum Closing {
 }
 
 impl Line {
+    /// For work that may have done something from its first moment on.
+    pub fn behind() -> Line {
+        Line(Arc::new(Mutex::new(At::Behind)))
+    }
+
     /// The work gets to the line.
     pub fn cross(&self) -> Crossing {
         let mut at = self.held();

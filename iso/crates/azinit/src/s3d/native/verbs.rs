@@ -171,10 +171,7 @@ impl<S: Store> Behind for Verbs<S> {
                 in_time(limit, Refused::TooFew, inner.object_get(guest, ask)).await
             }
             Question::ObjectDelete(ask) => inner.object_delete(guest, ask, body).await,
-            // it can be asked again at any point, and the end of the upload may be on its way
-            Question::PackCancel(ask) => {
-                in_time(limit, Refused::NotNow, inner.pack_cancel(guest, ask)).await
-            }
+            Question::PackCancel(ask) => inner.pack_cancel(guest, ask).await,
             Question::ObjectList(ask) => {
                 in_time(limit, Refused::TooFew, inner.object_list(guest, ask)).await
             }
