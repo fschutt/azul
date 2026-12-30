@@ -1,13 +1,16 @@
 //! The devices of a person.
 
 use azlin_regbase::{written::group, Written};
+use azlin_seams::RestoreEpoch;
 use azlin_wire::{
     ids::{ChipPublic, DeskSalt, HardwareSignature, PeerAddress, PeerId},
     values::*,
     verbs::*,
 };
 
-use super::{account, chain, device, list, member, signature_set, signatures, time, Rows, NOW};
+use super::{
+    account, chain, device, list, member, restore, signature_set, signatures, time, Rows, NOW,
+};
 
 /// Where a device can be reached for the next ten minutes.
 pub fn address() -> PeerAddress {
@@ -70,6 +73,7 @@ pub(super) fn rows(rows: &mut Rows) {
     });
     rows.answer::<PushRegister>("", &PushRegisterAnswer {});
     ordering(rows);
+    restored(rows);
 }
 
 /// What the operator says to one server.
@@ -103,4 +107,32 @@ fn ordering(rows: &mut Rows) {
             says: DeskSays::Salt,
         },
     );
+}
+
+/// The record of a restore, for a member and for somebody without an account.
+fn restored(rows: &mut Rows) {
+    rows.ask(RestoreGet {
+        number: Setting::Is(RestoreEpoch::new(1)),
+    });
+    rows.ask_too(
+        " for the newest one",
+        RestoreGet {
+            number: Setting::Unset,
+        },
+    );
+    let found = RestoreFound::Here;
+    rows.answer::<RestoreGet>("", &RestoreGetAnswer { found });
+    let found = RestoreFound::NotThere;
+    rows.answer::<RestoreGet>(" when there was none", &RestoreGetAnswer { found });
+    let shown = restore().shown.into_vec().into_iter().take(1).collect();
+    let record = SignedRestore {
+        shown: list(shown),
+        ..restore()
+    };
+    rows.add("restore_get", "body of the answer", &record);
+    let record = SignedRestore {
+        shown: list(vec![]),
+        ..record
+    };
+    rows.add("restore_get", "body of the answer to a stranger", &record);
 }

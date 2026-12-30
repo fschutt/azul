@@ -51,6 +51,7 @@ fn shown(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
             restores: epoch(restores),
         },
         state: hash_of_fill(7),
+        times: hash_of_fill(6),
         signed: at(9_000 + n),
     })
 }
