@@ -29,6 +29,7 @@ use crate::{
     ci_vouch::{self, Signature, Voucher},
     clock::now_ms,
     disk_names::{self, DiskNames},
+    file_worker::Worker,
     fsio::io_error,
     job::{Code, Job, Store},
     kept_places::{self, Kept},
@@ -393,7 +394,7 @@ enum Source {
     /// The folder of the run on this machine.
     Here(PathBuf),
     /// The places the run sent them to: the logs and the artifacts.
-    Places { logs: Option<Folder>, files: Option<Folder>, scratch: PathBuf, run: String },
+    Places { logs: Option<Folder>, files: Option<Folder>, scratch: PathBuf, run: String, worker: Worker },
 }
 
 /// The place that the files of a run go to.
@@ -449,7 +450,7 @@ impl Source {
         let name = artifact["name"].as_str().filter(|n| ci_ask::is_folder_name(n)).ok_or("an artifact of the list has no name")?;
         let rows = artifact["files"].as_array().ok_or("an artifact of the list has no files")?.iter().map(row_of).collect::<Result<Vec<_>, _>>()?;
         let unpacked = match self {
-            Source::Places { files, scratch, .. } if artifact["tar"].is_object() => {
+            Source::Places { files, scratch, worker, .. } if artifact["tar"].is_object() => {
                 let tar = self.fetch(files.as_ref(), &format!("{folder}/{name}.tar"))?;
                 if Some(sha384_of(&tar)?.as_str()) != artifact["tar"]["h"].as_str() {
                     return Err(format!("{name}.tar: the file is not the one the run sent (its digest differs)"));
@@ -458,7 +459,7 @@ impl Source {
                 let _ = fs::remove_dir_all(&into);
                 fs::create_dir_all(&into).map_err(|e| io_error(&into, &e))?;
                 let file = fs::File::open(&tar).map_err(|e| io_error(&tar, &e))?;
-                crate::safe_tar::unpack(BufReader::new(file), &into, 0o077, crate::safe_tar::Limits::default()).map_err(|why| format!("{name}.tar: {why}"))?;
+                worker.unpack(file, &into, 0o077, crate::safe_tar::Limits::default(), crate::safe_tar::Rule::Files).map_err(|why| format!("{name}.tar: {why}"))?;
                 Some(into)
             }
             _ => None,
@@ -505,12 +506,12 @@ fn command_by(store: &Store, args: &[String], voucher: &Voucher) -> Result<u8, S
     };
     let dir = store.root.join("ci").join(run.to_string());
     let scratch = store.root.join("fetch").join(std::process::id().to_string());
-    let result = with_run(&asked, run, &dir, &scratch, voucher);
+    let result = with_run(store, &asked, run, &dir, &scratch, voucher);
     let _ = fs::remove_dir_all(&scratch);
     result
 }
 
-fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &Voucher) -> Result<u8, String> {
+fn with_run(store: &Store, asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &Voucher) -> Result<u8, String> {
     let list = match &asked.from {
         Some(from) => list_in(&place_of(from)?, run, scratch, voucher, asked.unsigned)?,
         None if dir.join(LIST).is_file() => read_list(&dir.join(LIST), run)?,
@@ -541,6 +542,7 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &
         files: if asked.from.is_some() { asked.from.as_deref().map(place_of).transpose()? } else { place("files_at")? },
         scratch: scratch.to_path_buf(),
         run: run.to_string(),
+        worker: Worker::of(store)?,
     };
     let here = asked.from.is_none().then(|| Source::Here(dir.to_path_buf()));
     let mut target = Target::new(to);

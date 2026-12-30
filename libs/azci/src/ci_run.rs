@@ -2352,7 +2352,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut hidden: Vec<String> = held.iter().flat_map(ci_secrets::Held::hidden).collect();
     let mut held = held.into_iter();
     spawner.secrets = held.next().unwrap_or_default();
-    let snapshot = if mesh.members().is_empty() { None } else { Some(Rc::new(Snapshot::new(root, dir, options.reference.is_some())?)) };
+    let snapshot = if mesh.members().is_empty() { None } else { Some(Rc::new(Snapshot::new(crate::file_worker::Worker::of(store)?, root, dir, options.reference.is_some())?)) };
     let (attempts, tools) = (Rc::default(), Rc::default());
     let sent = Rc::new(sent_of);
     let mut away: Vec<Away> = snapshot

@@ -79,10 +79,10 @@ use crate::{atoms, job::Store, mesh::settings};
 
 #[cfg(target_os = "linux")]
 #[path = "engine_lock_linux.rs"]
-mod system;
+pub(crate) mod system;
 #[cfg(target_os = "macos")]
 #[path = "engine_lock_mac.rs"]
-mod system;
+pub(crate) mod system;
 
 /// What the `ci.toml` of this machine says (`[jobs] engine_lock`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,8 +164,8 @@ impl Lock {
     pub fn warning(self) -> Option<&'static str> {
         match self {
             Lock::Linux { .. } | Lock::Mac => None,
-            Lock::Off => Some("the engine runs WITHOUT its lock: engine_lock = \"off\" stands in the ci.toml of this machine"),
-            Lock::NotBuilt => Some("the engine runs WITHOUT a lock: AzCI has none for this system"),
+            Lock::Off => Some("the engine runs WITHOUT its lock, and so does the copying of files: engine_lock = \"off\" stands in the ci.toml of this machine"),
+            Lock::NotBuilt => Some("the engine runs WITHOUT a lock, and so does the copying of files: AzCI has none for this system"),
         }
     }
 }

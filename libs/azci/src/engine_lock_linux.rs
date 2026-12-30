@@ -64,10 +64,12 @@ struct Beneath {
 
 const EXECUTE: u64 = 1;
 const READ_FILE: u64 = 1 << 2;
-const READ: u64 = READ_FILE | 1 << 3;
+/// The names in a folder.
+pub(crate) const LIST: u64 = 1 << 3;
+pub(crate) const READ: u64 = READ_FILE | LIST;
 const RUN: u64 = EXECUTE | READ_FILE;
 /// All but devices (6 and 11) and starting a program.
-const WRITE: u64 = READ | 1 << 1 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15;
+pub(crate) const WRITE: u64 = READ | 1 << 1 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15;
 /// What a rule for one file can hold: start, write, read, cut, and the calls of a device.
 const OF_A_FILE: u64 = EXECUTE | 1 << 1 | READ_FILE | 1 << 14 | 1 << 15;
 /// Listening on a TCP port and connecting to one.
@@ -89,7 +91,7 @@ fn rights(version: u32) -> u64 {
 
 /// An empty rule set, which refuses all files, from version 4 on also TCP, and from version 6 on signals to processes outside. `allow` opens single
 /// folders in it.
-fn begun(version: u32) -> io::Result<OwnedFd> {
+pub(crate) fn begun(version: u32) -> io::Result<OwnedFd> {
     let handled = Handled { files: rights(version), net: TCP, scoped: 0b11 };
     let size = match version {
         0..=3 => 8usize,
@@ -104,7 +106,7 @@ fn begun(version: u32) -> io::Result<OwnedFd> {
 }
 
 /// The file or folder at a path, links followed, held open without the right to read it.
-fn opened(path: &Path) -> io::Result<File> {
+pub(crate) fn opened(path: &Path) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: the name lives until the call returns, and the descriptor is new and nobody else's.
     unsafe {
@@ -119,7 +121,7 @@ fn name_of(place: &File) -> PathBuf {
 }
 
 /// Makes the rule for a place that is open.
-fn allow(rules: &OwnedFd, version: u32, place: &File, wanted: u64) -> io::Result<()> {
+pub(crate) fn allow(rules: &OwnedFd, version: u32, place: &File, wanted: u64) -> io::Result<()> {
     let of_it = if place.metadata()?.is_dir() { u64::MAX } else { OF_A_FILE };
     let rule = Beneath { allowed: wanted & of_it & rights(version), parent: place.as_raw_fd() };
     // SAFETY: the call reads one rule for files (kind 1); `place` is open until it returns.
@@ -170,7 +172,7 @@ const AT_EXEC: u32 = 4;
 
 /// Closes every open file from the number `first` on, in the moment in which this process becomes another program. With 3 the engine keeps its input, its
 /// output and the errors, and gets none of the files that azci has open, for example the log of another job.
-fn close_the_rest(first: u32) -> io::Result<()> {
+pub(crate) fn close_the_rest(first: u32) -> io::Result<()> {
     // SAFETY: plain numbers; the files are marked, and no memory is touched.
     if unsafe { libc::syscall(libc::SYS_close_range, first, u32::MAX, AT_EXEC) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }

@@ -50,7 +50,7 @@
 1 libs/azci/src/repo_steps.rs | a new file for what git prints
 8 libs/azci/src/runner.rs | notes and logs beside the job; the files of the job are put down by `Fill`
 7 libs/azci/src/rustc_cache.rs | the names must be the ones that this compile writes, in the folder that the compiler was asked for
-1 libs/azci/src/safe_tar.rs | one folder, after the disk was asked what stands there
+2 libs/azci/src/safe_tar.rs | one folder, after the disk was asked what stands there, and the same folder opened for its mode, never through a link
 2 libs/azci/src/speculate.rs | the root of a copy, and the log of a job; the files are put down by `step_place`
 1 libs/azci/src/step_plan.rs | a new folder named by a step, whose name was checked
 1 libs/azci/src/trace_cmd.rs | the folder that the person names with `--out`

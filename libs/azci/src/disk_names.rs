@@ -54,7 +54,7 @@ fn here(path: &Path) -> io::Result<Option<Here>> {
 }
 
 /// The folders on the way to `name`, the outer one first, and `name` itself.
-fn parts_of(name: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn parts_of(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('/').map(move |(at, _)| &name[..at]).chain([name])
 }
 

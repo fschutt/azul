@@ -32,6 +32,7 @@ use crate::{
     export::{self, Unknown},
     metrics_cmd, metrics_flow,
     expr::Tri,
+    file_worker::Worker,
     follow::{self, StepLine},
     clock::seconds,
     job_scripts::Scripts,
@@ -652,6 +653,10 @@ impl Ran {
 /// Where the steps run.
 pub trait Exec {
     fn place(&self) -> Place;
+    /// Who unpacks the files of an action for the steps. A native job gets none.
+    fn worker(&self) -> Result<Worker, String> {
+        Err("this place gets no files of an action".to_string())
+    }
     /// Whether the steps had what the line in azci.json asks for.
     fn size(&self) -> Size {
         Size::AsAsked
@@ -792,6 +797,10 @@ pub struct GuestExec<'a> {
 impl Exec for GuestExec<'_> {
     fn place(&self) -> Place {
         Place::Guest
+    }
+
+    fn worker(&self) -> Result<Worker, String> {
+        Worker::of(self.store)
     }
 
     fn give(&mut self, names: &std::collections::BTreeSet<String>) -> Result<(), String> {
@@ -1882,7 +1891,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let mut told_x_bit = std::collections::BTreeSet::new();
     // the folder of this run below `options.seed_out`; it is removed unread when the steps are done
     let mut seed_folder: Option<PathBuf> = None;
-    let mut live = action_live::Live::new(plan, job, options, place, exec.places(), &work, actions);
+    let mut live = action_live::Live::new(plan, job, options, (place, exec.worker()), exec.places(), &work, actions);
     exec.begin(live.count());
     let mut asked = false;
     while let Some(mut planned) = live.next(&work) {

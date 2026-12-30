@@ -197,6 +197,8 @@ mod ssh_kex;
 pub mod environment;
 mod args;
 mod fsio;
+pub mod file_worker;
+mod known_files;
 mod textfmt;
 #[cfg(test)]
 mod scratch;
@@ -534,7 +536,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 }
                 tool_use::judge_handed(&store, &spec.tools)?;
             }
-            let job = runner::start_from(&store, &spec, &secrets, rights::Origin::Ssh, runner::unpack_stdin)?;
+            let worker = file_worker::Worker::of(&store)?;
+            let job = runner::start_from(&store, &spec, &secrets, rights::Origin::Ssh, |work| runner::unpack_stdin(worker, work))?;
             say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller(), None),
@@ -587,7 +590,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         "__outputs" => {
             let back = profile::Back::parse(rest.get(1).map_or("", String::as_str));
-            runner::pack_outputs(&job_named(&store, rest)?, &back)?;
+            runner::pack_outputs(file_worker::Worker::of(&store)?, &job_named(&store, rest)?, &back)?;
         }
         // what a lost node is asked about the step it had
         "__state" => say(job_named(&store, rest)?.state().status.name()),
@@ -904,7 +907,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     }
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
     let secrets = secrets_of(&run.wanted, &run.spec.command, node)?;
-    let copy = |work: &Path| runner::copy_checkout(&checkout, work);
+    let copy = |work: &Path| runner::copy_checkout(file_worker::Worker::of(store)?, &checkout, work);
     let job = match goes {
         None if run.native => {
             let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), |_| Ok(()))?;
@@ -1166,7 +1169,7 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             let secrets = secrets_of(&run.wanted, &run.spec.command, Some(&node.name))?;
             update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
-            let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
+            let code = node::run(node, &run.spec, &secrets, file_worker::Worker::of(store)?).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
         }
         Some("get") => say(&node::get(node, &args[1..])?.display().to_string()),
@@ -1371,7 +1374,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
-    let files = runner::checkout_files(&checkout)?;
+    let known = known_files::Known::of(&checkout)?;
     // what the steps write comes into the work folder of one job here
     let place = if names.is_empty() {
         "this machine".to_string()
@@ -1382,7 +1385,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
         command: format!("split over {place}"),
         ..Spec::default()
     };
-    let result = runner::prepare(store, &record, rights::Asked::Judged, |work| runner::copy_checkout(&checkout, work))?;
+    let result = runner::prepare(store, &record, rights::Asked::Judged, |work| runner::copy_checkout(file_worker::Worker::of(store)?, &checkout, work))?;
     let results = result.work();
     if names.is_empty() {
         runner::announced(store)?;
@@ -1430,7 +1433,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
             like: &like,
             secrets,
             checkout: &checkout,
-            files: &files,
+            known: &known,
             results: &results,
             before: OnceLock::new(),
             has: std::sync::Mutex::new(Vec::new()),
@@ -1550,7 +1553,7 @@ impl split::Jobs for Detached<'_> {
         // the splitter starts the steps in the order of the file, one call for each
         self.started += 1;
         let code = runner::start_in(self.store, &spec, &self.secrets, rights::Origin::Here, Some(&self.checkout), |work| {
-            runner::copy_checkout(&self.checkout, work)
+            runner::copy_checkout(file_worker::Worker::of(self.store)?, &self.checkout, work)
         })
         .map(|job| job.code)?;
         if let Some(recorder) = self.recorder {

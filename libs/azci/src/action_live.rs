@@ -28,6 +28,7 @@ use crate::{
     job_scripts::Scripts,
     end::{Cause, StepEnd},
     export::{self, Unknown},
+    file_worker::Worker,
     expr::{self, Context, Tri, Value},
     github::Facts,
     job_run::{self, Act, Exec, Options, Place, Plan, Planned, StepReport},
@@ -209,6 +210,8 @@ pub struct Live<'a> {
     plan: &'a Plan,
     options: &'a Options,
     place: Place,
+    /// Who unpacks an action, or why nobody does here.
+    worker: Result<Worker, String>,
     facts: Facts,
     places: Places,
     base: Context,
@@ -250,7 +253,7 @@ pub struct Live<'a> {
 
 impl<'a> Live<'a> {
     /// `actions` is `None` where no action of the marketplace is run.
-    pub fn new(plan: &'a Plan, job: &'a Job, options: &'a Options, place: Place, places: Places, work: &Path, actions: Option<&dyn Actions>) -> Live<'a> {
+    pub fn new(plan: &'a Plan, job: &'a Job, options: &'a Options, (place, worker): (Place, Result<Worker, String>), places: Places, work: &Path, actions: Option<&dyn Actions>) -> Live<'a> {
         let facts = options.facts.clone();
         let mut base = ctx::of_job(job, &facts, &places, &options.secret_names);
         for name in options.own_token.iter().flat_map(|_| ctx::TOKEN_NAMES) {
@@ -262,6 +265,7 @@ impl<'a> Live<'a> {
             plan,
             options,
             place,
+            worker,
             facts,
             places,
             base,
@@ -791,7 +795,7 @@ impl<'a> Live<'a> {
                 if self.opened > MOST_STEPS {
                     return Err(format!("{}: the job has more than {MOST_STEPS} steps with its actions opened", prepared.title));
                 }
-                let relative = action_js::unpack(work, &prepared.home, number)?;
+                let relative = action_js::unpack(&self.worker, work, &prepared.home, number)?;
                 let inside = match &prepared.home {
                     Home::Kept(kept) if !kept.named.path.is_empty() => format!("{relative}/{}", kept.named.path),
                     _ => relative,
