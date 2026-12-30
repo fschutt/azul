@@ -1,12 +1,15 @@
-//! The journal of deletions (planning/architecture.md section 5.17 step 5, storage protocol 8.10).
+//! What the servers must still know after they were set back to an older copy (planning/architecture.md section 5.17 step 5, storage protocol
+//! 8.10): which accounts were erased, and who was taken out of an account.
+//!
+//! # Erased accounts
 //!
 //! One line stays for each erased account: its number, the version of its last paper about the payment, and the day. The line has no name,
 //! no address and no key.
 //!
-//! The lines are rows of the registry, so every snapshot has them. They also lie as a file on each server and beside the snapshots off-site,
-//! because a snapshot from before the deletion does not have the line. Whoever sets the servers back puts all journals together that he
-//! finds ([`Journal::add`]) and writes their lines into the restored registry **before** it answers anybody. That is the whole replay: an
-//! account that has a line and rows is [`Standing::SetAside`].
+//! The lines are rows of the registry, so every snapshot has them. They also lie beside the snapshots off-site, because a snapshot from before
+//! the deletion does not have the line. Whoever sets the servers back puts all journals together that he finds ([`Journal::add`]) and writes
+//! their lines into the restored registry **before** it answers anybody. That is the whole replay: an account that has a line and rows is
+//! [`Standing::SetAside`].
 //!
 //! Example: Anna's account was erased on Tuesday. On Friday all servers burn, and the only copy is from Monday. In this copy the account is
 //! there, with its order that had waited 13 days. The journal has the line from Tuesday, so nobody can open the account in the meantime. The
@@ -16,28 +19,46 @@
 //! takes a good one; but it can destroy no files. Only the order in the team log does that. When the copy is older than the order, the
 //! devices of the account send the missing entries again, as after every restore, and the 14 days run once more. Until then it stays closed.
 //!
+//! # Who was taken out
+//!
+//! The same file says who was taken out of an account: each device and each person ([`Out`]). Example: at noon somebody makes a copy, and at one
+//! o'clock Anna throws her stolen phone out. At three all servers burn. In the copy the phone is one of her devices, and only her laptop knows
+//! better, which sleeps until Monday. The line from one o'clock keeps the phone out until then. It changes nothing in the team log: only the
+//! people of the account can sign there.
+//!
+//! An account that is erased needs no such lines any more, so they go with its own line.
+//!
 //! # The file
 //!
 //! ```text
-//! "azlin-erased-v1\n"          16 bytes
+//! "azlin-journal-2\n"          16 bytes
 //! number of lines              8 bytes, the big end first
-//! for each line, by account    32 bytes: account 16, version 8, day 8 (its first second since 1970)
+//! for each line, in order      49 bytes: kind 1, account 16, who 16, number 8, day 8 (its first second since 1970)
+//!   kind 1, erased account       who: zeros. number: the version of its last paper
+//!   kind 2, device taken out     who: the device. number: its entry in the team log, or 0 without one
+//!   kind 3, person taken out     who: the person. number: the same
 //! hash over all of this        48 bytes
 //! ```
 
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
-use azlin_regbase::{AccountId, DayStart, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId};
 use azlin_seams::hash48;
 use azlin_teamlog::EntitlementVersion;
 
 use crate::steps::Erasing;
 
-const HEAD: &[u8; 16] = b"azlin-erased-v1\n";
-const HASH_DOMAIN: &str = "azlin-erased-journal-v1";
-const LINE_LEN: usize = 32;
+const HEAD: &[u8; 16] = b"azlin-journal-2\n";
+const HASH_DOMAIN: &str = "azlin-journal-v2";
+/// Kind, account, who: the lines of a file rise by these bytes, and no two have the same.
+const KEY_LEN: usize = 33;
+const LINE_LEN: usize = KEY_LEN + 16;
 const HASH_LEN: usize = 48;
+
+const ERASED: u8 = 1;
+const DEVICE: u8 = 2;
+const MEMBER: u8 = 3;
 
 /// The line of one erased account.
 ///
@@ -65,15 +86,54 @@ impl Erased {
     }
 }
 
+/// Who was taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Who {
+    /// A device. Its number is never used again: a phone that comes back is a new device.
+    Device(DeviceId),
+    /// A person or an app, with all devices.
+    Member(MemberId),
+}
+
+/// The line of a device or a person that was taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Out {
+    /// The account.
+    pub account: AccountId,
+    /// Who.
+    pub who: Who,
+    /// The number of the entry in the team log that did it. `None`: there is no such entry, for example after "lock everything but this
+    /// laptop".
+    pub entry: Option<u64>,
+    /// The day.
+    pub day: DayStart,
+}
+
+impl Out {
+    /// Two lines about the same one as one: the entry when one of them knows it, and the first day.
+    fn with(self, other: Out) -> Out {
+        Out {
+            account: self.account,
+            who: self.who,
+            entry: self.entry.max(other.entry),
+            day: self.day.min(other.day),
+        }
+    }
+}
+
 /// All lines, for the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Journal(BTreeMap<AccountId, Erased>);
+pub struct Journal {
+    erased: BTreeMap<AccountId, Erased>,
+    /// None of them is of an erased account.
+    out: BTreeMap<(AccountId, Who), Out>,
+}
 
 /// Why a file is no journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum JournalFault {
     /// It begins with other words, or it was written by a later release.
-    #[error("not a journal of deletions, or one of a later release")]
+    #[error("not a journal of this release")]
     OtherHead,
     /// It is shorter or longer than its number of lines says.
     #[error("the journal has another length than it says")]
@@ -84,15 +144,41 @@ pub enum JournalFault {
     /// A line does not come behind the one before it.
     #[error("line {0} of the journal is not in order")]
     Order(u64),
+    /// A line says something that no line says.
+    #[error("line {0} of the journal is of no known kind")]
+    Kind(u64),
     /// A day does not begin at midnight.
     #[error("line {0} of the journal has a time that is no day")]
     Day(u64),
 }
 
+/// One line as it is read.
+enum Line {
+    Erased(Erased),
+    Out(Out),
+}
+
 impl Journal {
     /// Puts a line in. A second one for the same account makes one line of both.
     pub fn add_line(&mut self, line: Erased) {
-        match self.0.entry(line.account) {
+        match self.erased.entry(line.account) {
+            Entry::Vacant(place) => {
+                place.insert(line);
+                self.out.retain(|(account, _), _| *account != line.account);
+            }
+            Entry::Occupied(mut place) => {
+                let both = place.get().with(line);
+                place.insert(both);
+            }
+        }
+    }
+
+    /// Puts the line of somebody in who was taken out. An erased account has none.
+    pub fn add_out(&mut self, line: Out) {
+        if self.erased.contains_key(&line.account) {
+            return;
+        }
+        match self.out.entry((line.account, line.who)) {
             Entry::Vacant(place) => {
                 place.insert(line);
             }
@@ -108,29 +194,39 @@ impl Journal {
         for line in other.lines() {
             self.add_line(*line);
         }
+        for line in other.outs() {
+            self.add_out(*line);
+        }
     }
 
     /// The line of an account.
     #[must_use]
     pub fn line(&self, account: &AccountId) -> Option<&Erased> {
-        self.0.get(account)
+        self.erased.get(account)
     }
 
-    /// The lines in the order of their accounts.
+    /// The lines of the erased accounts, in the order of their accounts.
     pub fn lines(&self) -> impl Iterator<Item = &Erased> {
-        self.0.values()
+        self.erased.values()
+    }
+
+    /// The lines of those who were taken out, account by account.
+    pub fn outs(&self) -> impl Iterator<Item = &Out> {
+        self.out.values()
     }
 
     /// The bytes of the file. Equal journals have equal bytes.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEAD.len() + 8 + self.0.len() * LINE_LEN + HASH_LEN);
+        let mut lines: Vec<[u8; LINE_LEN]> = Vec::with_capacity(self.erased.len() + self.out.len());
+        lines.extend(self.erased.values().map(erased_line));
+        lines.extend(self.out.values().map(out_line));
+        lines.sort_unstable();
+        let mut out = Vec::with_capacity(HEAD.len() + 8 + lines.len() * LINE_LEN + HASH_LEN);
         out.extend_from_slice(HEAD);
-        out.extend_from_slice(&(self.0.len() as u64).to_be_bytes());
-        for line in self.0.values() {
-            out.extend_from_slice(line.account.as_bytes());
-            out.extend_from_slice(&line.paper.0.to_be_bytes());
-            out.extend_from_slice(&line.day.start().as_secs().to_be_bytes());
+        out.extend_from_slice(&(lines.len() as u64).to_be_bytes());
+        for line in &lines {
+            out.extend_from_slice(line);
         }
         let hash = hash48(HASH_DOMAIN, &[&out]);
         out.extend_from_slice(hash.as_bytes());
@@ -141,7 +237,7 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// [`JournalFault`]. A journal with a fault is not used at all: with half of the lines, accounts would come back.
+    /// [`JournalFault`]. A journal with a fault is not used at all: with half of the lines, accounts and stolen devices would come back.
     pub fn from_bytes(bytes: &[u8]) -> Result<Journal, JournalFault> {
         let (text, hash) = bytes
             .split_last_chunk::<HASH_LEN>()
@@ -158,30 +254,86 @@ impl Journal {
         if hash48(HASH_DOMAIN, &[text]).as_bytes() != hash {
             return Err(JournalFault::Hash);
         }
-        let mut all = BTreeMap::new();
-        let mut before: Option<AccountId> = None;
+        let mut all = Journal::default();
+        let mut before: Option<&[u8; KEY_LEN]> = None;
         for (number, line) in (1u64..).zip(lines.chunks_exact(LINE_LEN)) {
-            let line = read_line(line, number)?;
-            if before.is_some_and(|before| before >= line.account) {
+            let (key, _) = line
+                .split_first_chunk::<KEY_LEN>()
+                .ok_or(JournalFault::Length)?;
+            if before.is_some_and(|before| before >= key) {
                 return Err(JournalFault::Order(number));
             }
-            before = Some(line.account);
-            all.insert(line.account, line);
+            before = Some(key);
+            match read_line(line, number)? {
+                Line::Erased(line) => all.add_line(line),
+                Line::Out(line) => all.add_out(line),
+            }
         }
-        Ok(Journal(all))
+        Ok(all)
     }
 }
 
-fn read_line(line: &[u8], number: u64) -> Result<Erased, JournalFault> {
-    let (account, rest) = line.split_first_chunk::<16>().ok_or(JournalFault::Length)?;
-    let (paper, rest) = rest.split_first_chunk::<8>().ok_or(JournalFault::Length)?;
+fn line_of(
+    kind: u8,
+    account: &AccountId,
+    who: &[u8; 16],
+    number: u64,
+    day: DayStart,
+) -> [u8; LINE_LEN] {
+    let mut line = [0; LINE_LEN];
+    let parts: [&[u8]; 5] = [
+        &[kind],
+        account.as_bytes(),
+        who,
+        &number.to_be_bytes(),
+        &day.start().as_secs().to_be_bytes(),
+    ];
+    for (place, byte) in line.iter_mut().zip(parts.into_iter().flatten()) {
+        *place = *byte;
+    }
+    line
+}
+
+fn erased_line(line: &Erased) -> [u8; LINE_LEN] {
+    line_of(ERASED, &line.account, &[0; 16], line.paper.0, line.day)
+}
+
+fn out_line(line: &Out) -> [u8; LINE_LEN] {
+    let (kind, who) = match &line.who {
+        Who::Device(device) => (DEVICE, device.as_bytes()),
+        Who::Member(member) => (MEMBER, member.as_bytes()),
+    };
+    line_of(kind, &line.account, who, line.entry.unwrap_or(0), line.day)
+}
+
+fn read_line(line: &[u8], number: u64) -> Result<Line, JournalFault> {
+    let (kind, rest) = line.split_first().ok_or(JournalFault::Length)?;
+    let (account, rest) = rest.split_first_chunk::<16>().ok_or(JournalFault::Length)?;
+    let (who, rest) = rest.split_first_chunk::<16>().ok_or(JournalFault::Length)?;
+    let (count, rest) = rest.split_first_chunk::<8>().ok_or(JournalFault::Length)?;
     let day = rest.first_chunk::<8>().ok_or(JournalFault::Length)?;
+    let account = AccountId::from_bytes(*account);
+    let count = u64::from_be_bytes(*count);
     let day = LeaderTime::from_secs(u64::from_be_bytes(*day));
-    Ok(Erased {
-        account: AccountId::from_bytes(*account),
-        paper: EntitlementVersion(u64::from_be_bytes(*paper)),
-        day: DayStart::from_start(day).ok_or(JournalFault::Day(number))?,
-    })
+    let day = DayStart::from_start(day).ok_or(JournalFault::Day(number))?;
+    let who = match *kind {
+        ERASED if *who == [0; 16] => {
+            return Ok(Line::Erased(Erased {
+                account,
+                paper: EntitlementVersion(count),
+                day,
+            }))
+        }
+        DEVICE => Who::Device(DeviceId::from_bytes(*who)),
+        MEMBER => Who::Member(MemberId::from_bytes(*who)),
+        _ => return Err(JournalFault::Kind(number)),
+    };
+    Ok(Line::Out(Out {
+        account,
+        who,
+        entry: (count > 0).then_some(count),
+        day,
+    }))
 }
 
 /// Whether the registry has a row of the account.
