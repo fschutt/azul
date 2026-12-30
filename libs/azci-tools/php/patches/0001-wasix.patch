@@ -909,8 +909,8 @@ two extensions, which come from PECL.
 +#ifdef ZTS
 +	tsrm_mutex_lock(zend_shared_alloc_wasi_mutex);
 +#else
-+	while (zend_atomic_bool_exchange_ex(&zend_shared_alloc_wasi_lock, true)) {
-+	}
++	/* One process with one thread: a lock that is taken is our own, left by work that a fatal error ended. Waiting for it would never end. */
++	zend_atomic_bool_store_ex(&zend_shared_alloc_wasi_lock, true);
 +#endif
 +#else
  	struct flock mem_write_lock;
