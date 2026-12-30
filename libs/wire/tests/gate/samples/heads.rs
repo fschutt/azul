@@ -14,6 +14,7 @@ pub fn set_back() -> SignedRestore {
     SignedRestore {
         number: RestoreEpoch::new(2),
         time: time(NOW),
+        of: RestoreOf::Space { space: space() },
         rows: TreeRows::new(1).unwrap(),
         root: TreeHash::from_bytes([0x50; 48]),
         signed: list(vec![RestoreSigned {

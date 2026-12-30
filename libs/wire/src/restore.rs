@@ -16,7 +16,7 @@ use crate::{
     ids::{HeadNumber, TreeHash},
     limits::TIME_MOST,
     values::{List, Signatures, TreePlace, TreeRows},
-    verbs::{RestoreSigned, RestoredRow, SignedRestore, Survived},
+    verbs::{RestoreOf, RestoreSigned, RestoredRow, SignedRestore, Survived},
 };
 
 /// Why a restore cannot be sent. Each of them is a fault of the program that made it, and no device would take such a restore.
@@ -48,11 +48,21 @@ impl From<SignedRestore> for RestoreNotice {
             record: RestoreRecord {
                 epoch: sent.number,
                 at: Stamp::from_secs(sent.time.as_secs()),
+                of: sent.of.into(),
                 rows: TreeSize(sent.rows.get()),
                 root: sent.root.into(),
                 signatures: signed.into_iter().map(RestoreSig::from).collect(),
             },
             rows: shown.into_iter().map(ShownRow::from).collect(),
+        }
+    }
+}
+
+impl From<RestoreOf> for azlin_chain::RestoreOf {
+    fn from(sent: RestoreOf) -> azlin_chain::RestoreOf {
+        match sent {
+            RestoreOf::Storage => azlin_chain::RestoreOf::Storage,
+            RestoreOf::Space { space } => azlin_chain::RestoreOf::Space { space },
         }
     }
 }
@@ -151,11 +161,21 @@ impl TryFrom<RestoreNotice> for SignedRestore {
         Ok(SignedRestore {
             number: record.epoch,
             time: LeaderTime::from_secs(record.at.as_secs()),
+            of: record.of.into(),
             rows: TreeRows::new(record.rows.0).ok_or(NotSendable::Proof)?,
             root: record.root.try_into()?,
             signed: List::new(signed).ok_or(NotSendable::TooManySigners)?,
             shown: List::new(shown).ok_or(NotSendable::TooManyRows)?,
         })
+    }
+}
+
+impl From<azlin_chain::RestoreOf> for RestoreOf {
+    fn from(of: azlin_chain::RestoreOf) -> RestoreOf {
+        match of {
+            azlin_chain::RestoreOf::Storage => RestoreOf::Storage,
+            azlin_chain::RestoreOf::Space { space } => RestoreOf::Space { space },
+        }
     }
 }
 

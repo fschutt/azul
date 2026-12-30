@@ -220,7 +220,7 @@ taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stan
 | `azlin-time-v1` | the time for whoever asked with a random number, in the answer to `ping`, signed by the metadata group | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-ends-v1` | how far each log of a space goes, for a new key of the space (5.13), signed by the metadata group | proposed (X-DELTA-W1S5-9) |
 | `azlin-pack-receipt-v1` | a server says which parts of an object are on its disks, in the answer to `pack_commit` | proposed (X-DELTA-W1S5-9) |
-| `azlin-restore-record-v1` | the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-restore-record-v2` | the record of a restore: its number, the time, what was set back and the root over its rows (2.17), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-meta-skip-v1` | every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-endpoints-v1` | where a server finds the databases of the operator, and with which token (4.1, 4.2), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-promote-order-v2` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |

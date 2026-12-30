@@ -192,8 +192,8 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "a server says which parts of an object are on its disks, in the answer to `pack_commit`",
     ),
     proposed(
-        "azlin-restore-record-v1",
-        "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
+        "azlin-restore-record-v2",
+        "the record of a restore: its number, the time, what was set back and the root over its rows (2.17), signed by the operator with the map key",
     ),
     proposed(
         "azlin-meta-skip-v1",
