@@ -119,6 +119,22 @@ async fn the_operator_hears_of_a_key_that_failed_its_trial() {
     assert_eq!(state_of(&leader, 3), KeyState::Probed);
 }
 
+/// The next key is due on day 24. With a clock that is wrong its certificate would have the wrong days, so nobody makes one until the clock is
+/// right. The operator hears of the clock from the clock, and not from here.
+#[tokio::test]
+async fn a_leader_that_does_not_know_the_time_makes_no_key() {
+    let leader = Leader::founded().await;
+    leader.days_later(24);
+    leader.knows_the_time(false);
+    let entries = leader.entries();
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_eq!(do_what_is_due(&leader).await, Vec::<String>::new());
+    assert_eq!(leader.entries(), entries, "it logs nothing");
+    leader.knows_the_time(true);
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_eq!(state_of(&leader, 2), KeyState::Probed);
+}
+
 /// Server 2 made the key that the map names, and server 1 leads. Server 1 has no such key, so server 2 sends it.
 #[tokio::test]
 async fn an_identity_key_of_another_server_comes_in_when_the_map_names_it() {

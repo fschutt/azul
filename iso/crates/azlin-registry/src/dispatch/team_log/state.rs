@@ -10,7 +10,8 @@ use azlin_policy::Policy;
 use azlin_regbase::{AccountId, LeaderTime, MemberId};
 use azlin_seams::Span;
 use azlin_teamlog::{
-    apply_stored, read_entry, settle, settle_and_hold, NotAnEntry, RawEntry, SentEntry, TeamState,
+    apply_stored, next_end, read_entry, settle, settle_and_hold, NotAnEntry, RawEntry, SentEntry,
+    TeamState,
 };
 use azlin_wire::head::Header;
 use azlin_wire::values::Setting;
@@ -65,16 +66,11 @@ impl Refusal for NoTeam {
     }
 }
 
-/// When the first of the orders that wait in this state begins to count. `None`: none waits.
-pub(super) fn first_end(state: &TeamState) -> Option<LeaderTime> {
-    state.waiting().map(|waiting| waiting.counts_from).min()
-}
-
 /// The team of `account` with its newest entry, and the latest time up to `now` for which this state is right.
 ///
-/// As a rule that is `now`. It is earlier while the servers cannot agree how late it is and the end of an order that waits lies between: then
-/// it is the last second before that end. Example: a phone waits until noon, the servers lost the time at eleven, and somebody asks at three.
-/// The phone still waits, and that is right up to 11:59:59.
+/// As a rule that is `now`. It is earlier while the servers cannot agree how late it is and the end of a wait lies between: then it is the last
+/// second before that end. Example: a phone waits until noon, the servers lost the time at eleven, and somebody asks at three. The phone still
+/// waits, and that is right up to 11:59:59. The next entry of the log gets this time too.
 ///
 /// # Errors
 ///
@@ -91,15 +87,19 @@ pub fn team_as_it_stands(
     let mark = rows
         .log_mark(account, &LogOf::Team)?
         .ok_or(NoTeam::NotBegun)?;
-    let state = team_at(rows, teams, &mark)?;
-    if mark.due.is_none_or(|due| now < due) {
+    let mut state = team_at(rows, teams, &mark)?;
+    let until = settles_to(rows, now)?;
+    if mark.due.is_some_and(|due| due <= until) {
+        let mut later = TeamState::clone(&state);
+        settle(&mut later, until);
+        state = Arc::new(later);
+    }
+    if until == now {
         return Ok((state, now));
     }
-    let mut later = TeamState::clone(&state);
-    settle(&mut later, settles_to(rows, now)?);
-    let before_the_end = first_end(&later).and_then(|end| end.checked_sub(Span::secs(1)));
+    let before_the_end = next_end(&state, until).and_then(|end| end.checked_sub(Span::secs(1)));
     let right_until = before_the_end.map_or(now, |last| now.min(last));
-    Ok((Arc::new(later), right_until))
+    Ok((state, right_until))
 }
 
 /// The state of the team of `account` at `now`: after the newest entry, with every order that waited and counts since then.

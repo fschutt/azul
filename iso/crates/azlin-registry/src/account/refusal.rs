@@ -42,7 +42,7 @@ pub enum AccountRefusal {
     /// The signed facts name another account than the command: `bad_request`, `wrong_account`.
     WrongAccount,
     /// The entitlement was issued on a day that has not begun (more than one day ahead of the
-    /// leader's stamp): `bad_request`, `issued_in_the_future`.
+    /// leader's stamp), or an order of the operator has such a day or such a number: `bad_request`, `issued_in_the_future`.
     IssuedInTheFuture,
     /// Two entitlements of one version that say different things: `conflict`, `entitlement_conflict`. The
     /// payments service answers it with the next version.
@@ -51,7 +51,7 @@ pub enum AccountRefusal {
     BadOperatorRow,
     /// A ban's grace is longer than the longest grace: `bad_request`, `grace_too_long`.
     GraceTooLong,
-    /// A ban's grace ends at or before the leader's stamp: `bad_request`, `ban_in_the_past`.
+    /// A ban's grace ends no later than on the day on which it was signed: `bad_request`, `ban_in_the_past`.
     BanInThePast,
     /// There is no such account: `not_found`, `no_such_account`.
     NoSuchAccount,

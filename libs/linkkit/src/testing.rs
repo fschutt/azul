@@ -34,7 +34,7 @@ use azlin_wire::{
     head::Header as _,
     ids::{DeviceToken, LoginId, ObjectName},
     question::{Answer, Answered, Question as Any},
-    refuse::{Forbidden, Refusal, WhyForbidden},
+    refuse::{Forbidden, Missing, NotFound, Refusal, WhyForbidden},
     values::{CredentialBytes, Envelope, GuessesLeft, ReadBytes, ReadLength, Setting, Switch},
     verbs::{
         AskedLink, Audience, Caller, HelloAnswer, HelloBody, HowMuch, LinkCreate, LinkFace,
@@ -313,6 +313,8 @@ pub struct Storage {
     pub packs: Packs,
     /// Whether it counts devices and asks each one for its number.
     pub counts_devices: bool,
+    /// Whether the link is in this storage. Example: the page of Azlin gets a link of a company that has servers of its own.
+    pub knows_link: bool,
     /// What it says to the next `link_resolve` in place of what it should.
     pub says: VecDeque<LinkOpened>,
     /// The same for `link_login`.
@@ -417,6 +419,7 @@ impl Storage {
             list,
             packs,
             counts_devices: false,
+            knows_link: true,
             says: VecDeque::new(),
             login_says: VecDeque::new(),
             verbs: Vec::new(),
@@ -497,6 +500,10 @@ impl Storage {
         let link = self.open.link;
         assert_eq!(asked.asked, AskedLink::Id { link });
         self.steps.push(asked.step);
+        if !self.knows_link {
+            let what = Missing::Link;
+            return refused(NotFound { what }.into());
+        }
         let plain = |outcome| done(LinkResolveAnswer { outcome }, &[]);
         if let Some(outcome) = self.says.pop_front() {
             return plain(outcome);
