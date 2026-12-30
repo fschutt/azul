@@ -54,7 +54,7 @@ pub use anew::NotAnew;
 pub use answer::{Answer, NoAnswer, Welcome};
 pub use app::{take_app_out, NewApp};
 pub use cards::{Cards, NewCards, NoCards};
-pub(crate) use entry::Signed;
+pub(crate) use entry::{Order, Signed};
 pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, WithKey, IN_TIME};
 pub use for_another::{take_out_for, NoHelp, Theirs};
 pub use invite::{
