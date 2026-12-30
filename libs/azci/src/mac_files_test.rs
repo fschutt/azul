@@ -9,8 +9,19 @@ fn scratch(name: &str) -> Scratch {
 
 #[test]
 fn a_link_that_leaves_is_seen_by_its_words() {
-    for (rel, target, stays) in [("a", "b", true), ("a/b", "../c", true), ("a", "../c", false), ("a/b", "../../c", false), ("a", "/etc", false), ("a/b", "x/../../../y", false), ("a", ".", true)] {
-        assert_eq!(stays_inside(Path::new(rel), Path::new(target)), stays, "{rel} -> {target}");
+    for (rel, target, stays) in [
+        ("a", "b", true),
+        ("a/b", "../c", true),
+        (".git/hooks/pre-push", "../../tools/check", true),
+        ("a", "../c", false),
+        ("a/b", "../../c", false),
+        ("a", "/etc", false),
+        ("a/b", "x/../../../y", false),
+        // `x` can be a link itself
+        ("a/b", "x/../y", false),
+        ("a", ".", true),
+    ] {
+        assert_eq!(inner_link(Path::new(rel), Path::new(target)).is_ok(), stays, "{rel} -> {target}");
     }
 }
 
@@ -68,6 +79,47 @@ mod files {
         assert_eq!(told.len(), 3, "{told:?}");
         assert!(fs::symlink_metadata(out.join("soft")).is_err() && fs::symlink_metadata(out.join("hard")).is_err());
         assert_eq!(fs::read(out.join("kept")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn two_links_that_only_together_lead_out_do_not_come_back_together() {
+        let (_base, out, inside, before) = begun("two-links");
+        fs::create_dir(inside.join("d")).unwrap();
+        symlink("..", inside.join("d/up")).unwrap();
+        symlink("d/up/../key", inside.join("note")).unwrap();
+        // in the box the second one reads the file beside the folder
+        assert_eq!(fs::read(inside.join("note")).unwrap(), b"secret");
+        let told = taken_out(&inside, &out, &before, MOST).unwrap();
+        assert!(told.len() == 1 && told[0].contains("note"), "{told:?}");
+        assert!(out.join("d/up").exists() && fs::symlink_metadata(out.join("note")).is_err());
+    }
+
+    #[test]
+    fn a_link_of_the_job_does_not_use_one_of_the_person_that_leads_out() {
+        let base = scratch("through-persons");
+        let (out, inside, notes) = (base.join("out"), base.join("in"), base.join("notes"));
+        for folder in [&out, &inside, &notes, &out.join("sub")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(notes.join("diary"), "secret").unwrap();
+        symlink(&notes, out.join("docs")).unwrap();
+        symlink("../../notes", out.join("sub/docs")).unwrap();
+        let before = copied_in(&out, &inside, Opens::No).unwrap();
+        symlink("docs/diary", inside.join("straight")).unwrap();
+        // a file that is not there yet: whoever writes to it would make it in the folder of the person
+        symlink("docs/new", inside.join("new")).unwrap();
+        // `a` comes before `y` in the list, and only `y` says where it goes
+        symlink("y/docs/diary", inside.join("a")).unwrap();
+        symlink("sub", inside.join("y")).unwrap();
+        symlink("round", inside.join("round")).unwrap();
+        symlink("sub/made", inside.join("good")).unwrap();
+        let told = taken_out(&inside, &out, &before, MOST).unwrap();
+        assert_eq!(told.len(), 4, "{told:?}");
+        for name in ["straight", "new", "a", "round"] {
+            assert!(fs::symlink_metadata(out.join(name)).is_err(), "{name}");
+        }
+        assert_eq!((fs::read_link(out.join("good")).unwrap(), fs::read_link(out.join("y")).unwrap()), ("sub/made".into(), "sub".into()));
+        assert_eq!(fs::read_link(out.join("docs")).unwrap(), notes, "the link of the person stays");
     }
 
     #[test]

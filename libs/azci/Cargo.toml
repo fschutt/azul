@@ -63,6 +63,8 @@ azlin-metrics = { path = "../../libs/metrics" }
 azlin-lookalike = { path = "../../libs/lookalike" }
 # Starts another program: a time limit, both outputs read, its environment by name. The first user is `cache_pull_rust.rs`.
 azlin-run-program = { path = "../../libs/run-program" }
+# The rule for a link that somebody else made: it stays in its folder, whatever other links lie there (`mac_files.rs`).
+azlin-beneath = { path = "../../libs/beneath" }
 # Is the person of the local account there (`person.rs`): the dialog of macOS, the password of Linux.
 azlin-local-account = { path = "../../libs/local-account" }
 # Read<T>: known, not there, or not known. For example, a file without read permission is "not known".
