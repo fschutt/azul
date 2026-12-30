@@ -320,6 +320,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
  "azlin-links",

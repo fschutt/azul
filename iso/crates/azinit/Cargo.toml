@@ -43,6 +43,8 @@ noq = { workspace = true }
 azlin-wire = { workspace = true }
 # The accounts, devices and sessions of the metadata group.
 azlin-registry = { workspace = true }
+# the leader draws the numbers of a credential
+azlin-keys = { workspace = true }
 azlin-teamlog = { workspace = true }
 # The queue of the metadata group's leader, and what keeps one entry from stopping the group.
 azlin-metabatch = { workspace = true }
@@ -114,6 +116,9 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+# the rows of a space in a test
+azlin-chain = { workspace = true }
+azlin-spaces = { workspace = true }
 # made-up accounts, devices and keys for the tests of the registry in the database of a server
 azlin-registry = { workspace = true, features = ["testkit"] }
 # Writes what the node reads at its first start.
