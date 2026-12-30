@@ -35,7 +35,7 @@ use azlin_proto::placement::map::{
     ServerState, VoterCount,
 };
 use azlin_proto::placement::mark::MapMark;
-use azlin_proto::placement::names::{LinkId, MapHash};
+use azlin_proto::placement::names::{BoxId, LinkId, MapHash};
 use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{self, Dispute, Issuer, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
@@ -301,7 +301,7 @@ pub fn put_server(map: &mut ClusterMap, s: Server) -> anyhow::Result<()> {
                 was.name, was.id
             ));
         }
-        Some(was) if was.link != s.link || was.sign_pubkey != s.sign_pubkey => {
+        Some(was) if !was.same_keys(&s) => {
             return refuse(format!(
                 "server {} ({}) has other keys in the map: `azctl server add` takes a machine with new keys in as a new server, and `azctl server remove {}` lets the old one go",
                 was.name, was.id, was.id
@@ -309,8 +309,7 @@ pub fn put_server(map: &mut ClusterMap, s: Server) -> anyhow::Result<()> {
         }
         Some(was) => *was = s,
         None => {
-            let same_key = |x: &&Server| x.link == s.link || x.sign_pubkey == s.sign_pubkey;
-            if let Some(other) = map.servers.iter().find(same_key) {
+            if let Some(other) = map.servers.iter().find(|x| x.shares_a_key(&s)) {
                 return refuse(format!(
                     "server {} ({}) has the key of server {} ({}) already: every server makes its own",
                     other.name, other.id, s.name, s.id
@@ -2484,14 +2483,24 @@ pub fn udp_of(n: &Node) -> Vec<SocketAddr> {
         .collect()
 }
 
-/// The server of row `n` as the map lists it, in datacenter `dc`. Apps reach it at `udp`.
+/// The server of row `n` as the map lists it, in datacenter `dc`. Apps reach it at `udp`. Its three keys were made by the `azctl` that
+/// took the machine in, and this row has the signature of that operator: whoever can write into the database cannot put another key
+/// into it.
 ///
 /// # Errors
-/// The row names no key for the links between the servers: the others could not tell who dials them.
-pub fn server_from_node(n: &Node, dc: DcId, udp: Vec<SocketAddr>) -> anyhow::Result<Server> {
+/// The row names no key for the links between the servers: the others could not tell who dials them. Or it names no key of suite 3 that
+/// secrets are sealed to: the server could be given no key of the metadata group.
+pub fn server_from_node(
+    n: &super::signed::Signed<Node>,
+    dc: DcId,
+    udp: Vec<SocketAddr>,
+) -> anyhow::Result<Server> {
     let refuse = |why: &str| out::err(out::REFUSED, format!("server {} ({}): {why}", n.name, n.id));
     let link = LinkId::parse(n.mesh_id.trim())
         .map_err(|_| refuse("its row names no key for the links between the servers"))?;
+    let seal = azlin_proto::keys::strong_public_of(&n.box_pubkey).map_err(|_| {
+        refuse("its row names no strong key that secrets are sealed to: `azctl server add` makes one for a new server")
+    })?;
     let id = u32::try_from(n.id).map_err(|_| refuse("its number is too large for the map"))?;
     Ok(Server {
         id,
@@ -2499,6 +2508,7 @@ pub fn server_from_node(n: &Node, dc: DcId, udp: Vec<SocketAddr>) -> anyhow::Res
         name: n.name.clone(),
         sign_pubkey: n.sign_pubkey.clone(),
         link,
+        seal: BoxId::of(&seal),
         state: ServerState::Member,
         cluster_addr: n.cluster_addr.clone(),
         udp,
