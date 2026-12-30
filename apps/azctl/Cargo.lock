@@ -540,6 +540,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-drr",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -977,6 +978,15 @@ name = "azlin-icons-haiku"
 version = "0.1.0"
 dependencies = [
  "azul-dll",
+]
+
+[[package]]
+name = "azlin-keycert"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
