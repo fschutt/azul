@@ -32,6 +32,8 @@ use zeroize::Zeroizing;
 
 use crate::{secret::Expose, Secret};
 
+/// Where the file lies on the boot partition. The set-up program writes it there, and the node looks for it there.
+pub const FILE: &str = "azlin/node.json";
 /// The length of the file on a disk, and the most that any `node.json` may have.
 pub const MOST: usize = 4096;
 

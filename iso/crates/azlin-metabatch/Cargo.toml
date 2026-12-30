@@ -11,6 +11,10 @@ rust-version.workspace = true
 description = "Metadata group growth: batching into one entry and one transaction, round robin over accounts, reads from replicas, several groups, moves and the union Bloom sweep"
 
 [dependencies]
+# The hash of what the move of an account carries.
+azlin-keys = { workspace = true }
+# The spans of days.
+azlin-seams = { workspace = true }
 azlin-proto = { workspace = true }
 azlin-regbase = { workspace = true }
 azlin-registry = { workspace = true }

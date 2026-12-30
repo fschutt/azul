@@ -1,10 +1,13 @@
 use super::*;
-use crate::fixture::{map_key, map_key_of, root, root_of, vouched, vouched_by};
+use crate::fixture::{
+    issuer, issuer_for, map_key, map_key_for, map_key_of, root, root_of, vouched, vouched_by,
+    CLUSTER,
+};
 
 const T0: i64 = 1_760_000_000;
 
 fn trust(rows: &[KeyRow]) -> MapTrust {
-    key_trust(Some(&root().id()), &[], rows)
+    key_trust(Some(&issuer()), &[], rows)
 }
 
 fn faults(trust: &MapTrust) -> Vec<(u32, KeyFault)> {
@@ -52,13 +55,13 @@ fn a_stored_map_key_reads_back_and_is_never_printed() {
     let entry = key.entry();
     let back = MapKey::from_entry(&entry).expect("reads");
     assert_eq!(back.gen, 3);
-    assert_eq!(back.root(), root().id());
+    assert_eq!(back.issuer(), issuer());
     assert_eq!(back.public(), key.public());
     let secret = entry.split(':').nth(1).expect("the secret");
     assert!(!format!("{key:?}").contains(secret));
     assert!(!format!("{:?}", root()).contains(secret));
-    // without the name of the root, or with a cut secret, it is no entry
-    let (cut, _) = entry.rsplit_once(':').expect("the root");
+    // without the name of the cluster, or with a cut secret, it is no entry
+    let (cut, _) = entry.rsplit_once(':').expect("the cluster");
     assert!(MapKey::from_entry(cut).is_err());
     assert!(MapKey::from_entry(&entry.replacen(secret, "AAAA", 1)).is_err());
 }
@@ -80,7 +83,7 @@ fn the_open_half_of_a_map_key_finds_its_row() {
 fn a_root_key_and_a_map_key_of_one_secret_are_two_keys() {
     let seed = [7; SEED_BYTES];
     let root = RootKey::from_seed(&seed).expect("a root key");
-    let map = MapKey::from_seed(0, root.id(), &seed).expect("a map key");
+    let map = MapKey::from_seed(0, issuer_for(&root, CLUSTER), &seed).expect("a map key");
     assert_ne!(root.id(), map.public().root_id());
 }
 
@@ -120,10 +123,7 @@ fn a_stolen_map_key_cannot_name_its_successor() {
             root().0.public,
             map_key(0)
                 .secret
-                .sign(
-                    Purpose::Vouch,
-                    vouch_message(1, &borrowed.pubkey, T0).as_bytes()
-                )
+                .sign(Purpose::Vouch, borrowed.vouched_text().as_bytes())
                 .expect("signs")
         ),
         ..borrowed.clone()
@@ -148,15 +148,11 @@ fn a_reader_keeps_the_keys_it_has_seen() {
     let (row0, row1) = (vouched(&map_key(0), T0), vouched(&map_key(1), T0 + 1));
     let first = trust(&[row1.clone(), row0.clone()]);
     assert_eq!(first.rows(), [row0.clone(), row1.clone()]);
-    let later = key_trust(
-        Some(&root().id()),
-        first.rows(),
-        std::slice::from_ref(&row0),
-    );
+    let later = key_trust(Some(&issuer()), first.rows(), std::slice::from_ref(&row0));
     assert_eq!(later.rows(), [row0.clone(), row1.clone()]);
     assert!(faults(&later).is_empty());
     let second = vouched(&map_key_of(&root(), 1, 2), T0 + 1);
-    let later = key_trust(Some(&root().id()), first.rows(), &[row0, second]);
+    let later = key_trust(Some(&issuer()), first.rows(), &[row0, second]);
     assert_eq!(later.pin(1).map(|p| p.key.to_string()), Some(row1.pubkey));
     assert_eq!(faults(&later), [(1, KeyFault::Taken)]);
 }
@@ -166,7 +162,7 @@ fn a_reader_without_a_root_believes_no_key() {
     let row = vouched(&map_key(0), T0);
     let none = key_trust(None, &[], std::slice::from_ref(&row));
     assert!(none.trusted().is_empty());
-    assert_eq!(row.claimed_root(), Some(root().id()));
+    assert_eq!(row.claimed_issuer(), Some(issuer()));
 }
 
 /// What a restore signs here; the real bytes come from the crate that writes the record.
@@ -187,7 +183,7 @@ fn the_signature_of_a_price_list_is_no_restore() {
     assert_eq!(trust.check_restore(&name, RECORD, &good, T0), Ok(()));
 
     let bad = Err(RestoreSigRefusal::BadSignature { key_gen: 0 });
-    let price_list = key.sign_document(RECORD).expect("signs");
+    let price_list = key.sign_prices(RECORD).expect("signs");
     let price_list = STANDARD.decode(price_list).expect("base64");
     assert_eq!(trust.check_restore(&name, RECORD, &price_list, T0), bad);
     let other = b"restore 3: the team log goes to 5";
@@ -195,7 +191,7 @@ fn the_signature_of_a_price_list_is_no_restore() {
     // and the other way round
     let as_text = STANDARD.encode(&good);
     assert_eq!(
-        key.public().verify(Purpose::Document, RECORD, &as_text),
+        key.public().verify(Purpose::Prices, RECORD, &as_text),
         Err(BadSignature)
     );
 }
@@ -274,5 +270,149 @@ fn a_restore_by_the_root_key_or_a_strange_key_is_refused() {
     assert_eq!(
         nobody.check_restore(&name, RECORD, &signed_restore(&key), T0),
         unknown(name)
+    );
+}
+
+/// The word of the root key as another program would write it: six lines, and the name of what is signed. Whoever changes one of the two
+/// makes every key that a root vouched for a stranger.
+#[test]
+fn the_word_of_the_root_key_is_the_written_one() {
+    let key = map_key(2);
+    let row = root()
+        .vouch(&key, Uses::of(&[Use::Prices, Use::Map]), 1, T0)
+        .expect("a vouch");
+    let written = format!("2\n1\n1760000000\neu1\nmap,prices\n{}", key.public());
+    let (voucher, signature) = row.vouch.split_once('.').expect("two parts");
+    assert_eq!(voucher, root().public().to_string());
+    let signature = STANDARD.decode(signature).expect("base64");
+    let policy = Policy::strongest();
+    let set = SigSet::from_bytes(&signature, &policy.limits).expect("a set");
+    let holds = |domain: &str, text: &str| {
+        sig::verify(&policy, &root().public().0, domain, text.as_bytes(), &set).is_verified()
+    };
+    assert!(holds("azlin-root-vouch-v2", &written));
+    assert!(!holds("azlin-root-vouch-v1", &written));
+    assert!(!holds(
+        "azlin-root-vouch-v2",
+        &written.replace("prices", "seeds")
+    ));
+}
+
+#[test]
+fn what_a_key_may_sign_has_one_spelling() {
+    assert_eq!(Uses::ALL.to_string(), "map,seeds,prices,restores,skips");
+    let two = Uses::of(&[Use::Restores, Use::Seeds]);
+    assert_eq!(two.to_string(), "seeds,restores");
+    assert_eq!(Uses::parse("seeds,restores"), Ok(two));
+    assert!(two.holds(Use::Seeds) && !two.holds(Use::Map));
+    for other in [
+        "",
+        "restores,seeds",
+        "map,map",
+        "map, seeds",
+        "Map",
+        "map,",
+        "all",
+    ] {
+        assert_eq!(Uses::parse(other), Err(NotUses), "{other}");
+    }
+}
+
+/// The operator has a cluster for trials and one for customers under one root key. The key of the trials counts for nobody who is about
+/// the customers' cluster, and no other name can be written over the root's word.
+#[test]
+fn a_key_of_another_cluster_of_the_same_root_is_refused() {
+    let trials = map_key_for(issuer_for(&root(), "trials"), 0, 1);
+    let row = vouched(&trials, T0);
+    assert_eq!(
+        faults(&trust(std::slice::from_ref(&row))),
+        [(0, KeyFault::OtherCluster)]
+    );
+    let own = issuer_for(&root(), "trials");
+    assert_eq!(
+        key_trust(Some(&own), &[], std::slice::from_ref(&row)).newest(),
+        Some(0)
+    );
+    let renamed = KeyRow {
+        cluster: CLUSTER.into(),
+        ..row
+    };
+    assert_eq!(faults(&trust(&[renamed])), [(0, KeyFault::BadVouch)]);
+}
+
+/// Key 0 was stolen. The word for key 1 says "from 1 on", and key 0 ends for whoever has it: on a computer whose clock is a year behind
+/// as well, and without the day of overlap.
+#[test]
+fn the_word_for_the_next_key_ends_a_stolen_one_at_once() {
+    let (stolen, next) = (map_key(0), map_key(1));
+    let word = |lowest: u32| {
+        root()
+            .vouch(&next, Uses::ALL, lowest, T0 + 3600)
+            .expect("a vouch")
+    };
+    let after_a_theft = trust(&[vouched(&stolen, T0), word(1)]);
+    assert_eq!(after_a_theft.lowest(), 1);
+    assert_eq!(after_a_theft.retires_at(0), Some(T0 + 3600));
+    for now in [0, T0, T0 + 3600] {
+        assert!(!after_a_theft.accepts(0, now), "{now}");
+        assert!(after_a_theft.accepts(1, now), "{now}");
+    }
+    let without_one = trust(&[vouched(&stolen, T0), word(0)]);
+    assert!(without_one.accepts(0, T0 + 3600));
+
+    // whoever writes the database cannot take the end out of the word, and a word that ends its own key is none
+    let softer = KeyRow {
+        lowest: 0,
+        ..word(1)
+    };
+    assert_eq!(faults(&trust(&[softer])), [(1, KeyFault::BadVouch)]);
+    assert_eq!(faults(&trust(&[word(2)])), [(1, KeyFault::EndsItself)]);
+}
+
+/// The root lets the key sign prices alone. A restore by it counts for nobody, although the signature holds.
+#[test]
+fn a_restore_by_a_key_for_prices_is_refused() {
+    let key = map_key(0);
+    let row = root()
+        .vouch(&key, Uses::of(&[Use::Prices]), 0, T0)
+        .expect("a vouch");
+    let name = key.public().map_key_id();
+    assert_eq!(
+        trust(&[row]).check_restore(&name, RECORD, &signed_restore(&key), T0),
+        Err(RestoreSigRefusal::NotItsUse { key_gen: 0 })
+    );
+}
+
+/// The word that the group passes over an entry is a purpose of its own: the signature of a restore is none, a key for prices cannot give
+/// it, and neither can a key that was replaced.
+#[test]
+fn only_a_key_that_may_skip_makes_the_group_pass_over_an_entry() {
+    let (key, next) = (map_key(0), map_key(1));
+    let name = key.public().map_key_id();
+    let word = b"group 0, entry 7";
+    let signature = key.sign_skip(word).expect("signs");
+    let judge = |rows: &[KeyRow], signature: &[u8]| {
+        trust(rows).check_skip(&name, word, signature, T0 + 3600)
+    };
+    let row = vouched(&key, T0);
+    assert_eq!(judge(std::slice::from_ref(&row), &signature), Ok(()));
+    let of_a_restore = key.sign_restore(word).expect("signs");
+    assert_eq!(
+        judge(std::slice::from_ref(&row), &of_a_restore),
+        Err(RestoreSigRefusal::BadSignature { key_gen: 0 })
+    );
+    let for_prices = root()
+        .vouch(&key, Uses::of(&[Use::Prices]), 0, T0)
+        .expect("a vouch");
+    assert_eq!(
+        judge(&[for_prices], &signature),
+        Err(RestoreSigRefusal::NotItsUse { key_gen: 0 })
+    );
+    let ends_it = root()
+        .vouch(&next, Uses::ALL, 1, T0 + 3600)
+        .expect("a vouch");
+    assert_eq!(
+        judge(&[row, ends_it], &signature),
+        Err(RestoreSigRefusal::RetiredKey { key_gen: 0 })
     );
 }

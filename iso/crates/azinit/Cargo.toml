@@ -41,6 +41,11 @@ azlin-proto = { workspace = true, features = ["approvals"] }
 # The door for azlin/1: QUIC, the fields of the protocol, the credential that a client shows, and what is stored
 noq = { workspace = true }
 azlin-wire = { workspace = true }
+# The accounts, devices and sessions of the metadata group.
+azlin-registry = { workspace = true }
+# The queue of the metadata group's leader, and what keeps one entry from stopping the group.
+azlin-metabatch = { workspace = true }
+azlin-metasafety = { workspace = true }
 azlin-creds = { workspace = true }
 azlin-content = { workspace = true }
 azlin-sync-node = { workspace = true }
@@ -104,6 +109,8 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+# Writes what the node reads at its first start.
+azlin-node-setup = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # randomness for the credentials that the tests of the door make
 azlin-keys = { workspace = true }

@@ -72,7 +72,7 @@ const LONGEST_WAIT: Millis = Millis::new(60);
 
 /// The number from `least` to `most`, both included, that the run `seed` draws for `what` of its kill
 /// `number`. A hash of the three, so one kill can be repeated without those before it.
-fn draw(seed: u64, number: u32, what: &str, (least, most): (u64, u64)) -> u64 {
+pub fn draw(seed: u64, number: u32, what: &str, (least, most): (u64, u64)) -> u64 {
     let hash = blake3::Hasher::new_derive_key("azctl test native, plan of the kills")
         .update(&seed.to_le_bytes())
         .update(&number.to_le_bytes())

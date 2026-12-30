@@ -107,7 +107,6 @@ pub mod certainty;
 pub mod git;
 #[cfg(feature = "encryption")]
 pub mod index;
-#[cfg(feature = "encryption")]
 pub mod join;
 #[cfg(feature = "encryption")]
 pub mod leaving;

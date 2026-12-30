@@ -14,7 +14,8 @@
 //! | `validate` | `validate`: the rules between options | S16c1 |
 //! | [`bounds`] | `apply_policy`: the account's `link_policy` refuses some options and forces others | S16c1 |
 //! | [`record`] | `LinkRecord` (`reg_link`), `LinkRow`, the counters, the wraps, the grants | S16c1 |
-//! | `update` | `update`, `rotate`, `pause`, `unpause`, `revoke`, `repoint`: changing a link | S16c1 |
+//! | [`changed`] | `Changed`: the number of a link, a change from somebody who has not seen the newest state, a change that comes twice | |
+//! | `update` | `update_all`, `rotate_to`, `pause`, `unpause`, `revoke`, `repoint`: changing a link | S16c1 |
 //! | [`id`] | `PublicLinkId` (60 random bits, 12 base32 characters) and `Slug` | S16c1 |
 //! | `resolve`, `counters`, `credential`, `misses`, `open_log`, `notify` | `link_resolve`, the human step, the 15-minute credential, the miss budget, the open log | S16c2 |
 //!
@@ -27,8 +28,8 @@
 //! against. The two witnesses have private fields and no `Clone`, so a record cannot be made from
 //! options nobody checked.
 //!
-//! **How a link changes**: `update` for the server options (any time), pairings and added wraps;
-//! `rotate` for what changes who can decrypt (a new id and key: "the old URL stops at once");
+//! **How a link changes**: `update_all` for the server options (any time), pairings and added wraps;
+//! `rotate_to` for what changes who can decrypt (a new id and key: "the old URL stops at once");
 //! `pause`, `unpause` and `revoke`; `repoint` for a live folder. Every change is judged whole and a
 //! refused change leaves the record as it was.
 //!
@@ -47,7 +48,7 @@
 //!
 //! | unit | calls |
 //! |---|---|
-//! | LINKS-NODE (`link_create`, `link_update`, `link_revoke`) | `new_id`, `validate`, `apply_policy`, `LinkRecord::create`, `update`, `rotate`, `pause`, `unpause`, `revoke`, `repoint`; it builds `Actor::Member` from the credential and the space's capabilities |
+//! | LINKS-NODE (`link_create`, `link_update`, `link_revoke`) | `validate`, `apply_policy`, `LinkRecord::create`, `Changed`, `update_all`, `rotate_to`, `pause`, `unpause`, `revoke`, `repoint`; it builds `Actor::Member` from the credential and the space's capabilities |
 //! | S9 (the registry stores `reg_link`) | `LinkRecord::row`, `into_row`, `from_row`, `LinkRow`; the node's unique indexes of ids and slugs are S9's |
 //! | S16c2 (the resolver) | the accessors of `LinkRecord` (`options`, `counters`, `pauses`, `is_paused`, `revoked_at`, `created_at`, `keyed_at`, `grants`, `request_id`, `comment_log`, `wrap_for`, `opaque_record`), the in-crate `counters_mut` and `mark_revoked`, `DeviceToken::seen_by` |
 //! | S16d (URL, share dialog) | `PublicLinkId`, `Slug`, `has_link_id_shape`, `STRENGTH`, `LinkOptions::strengths`, `OptionError::option`, `PolicyViolation::options` |
@@ -158,6 +159,7 @@ macro_rules! words {
 
 pub mod audience;
 pub mod bounds;
+pub mod changed;
 pub mod id;
 pub mod kind;
 pub mod options;
@@ -177,6 +179,7 @@ pub mod resolve;
 
 pub use audience::{Audience, MAX_GROUPS, MAX_PEOPLE};
 pub use bounds::{apply_policy, Bounded, PolicyViolation};
+pub use changed::{ChangeMark, Changed, ChangedError, Made, Turn, CHANGES_KEPT};
 pub use id::{
     has_link_id_shape, new_id, PublicLinkId, Slug, SlugError, ID_BITS, ID_CHARS, SLUG_MAX_LEN,
     SLUG_MIN_LEN,
@@ -188,13 +191,13 @@ pub use options::{
 };
 pub use record::{
     ByteRange, Counters, DeviceToken, Grant, GrantError, Grants, LinkEnded, LinkRecord, LinkRow,
-    LogId, NewLink, ObjectRef, OpaqueRecord, OpaqueRecordError, PausedBy, Pauses, RecordError,
-    RequestId, SeenDevice, Wrap, DEVICE_SEEN_DOMAIN, MAX_GRANTS, MAX_WRAPS, OPAQUE_RECORD_MAX_LEN,
-    WRAP_MAX_LEN,
+    LogId, NewLink, ObjectRef, ObjectRefError, OpaqueRecord, OpaqueRecordError, PausedBy, Pauses,
+    RecordError, RequestId, SeenDevice, Wrap, DEVICE_SEEN_DOMAIN, MAX_GRANTS, MAX_WRAPS,
+    OBJECT_REF_MAX_LEN, OPAQUE_RECORD_MAX_LEN, WRAP_MAX_LEN,
 };
 pub use strength::{Group, OptionName, Strength, STRENGTH};
 pub use update::{
-    pause, repoint, revoke, rotate, unpause, update, Actor, Change, KeyBound, Rotated,
+    pause, repoint, revoke, rotate, rotate_to, unpause, update, update_all, Actor, Change, KeyBound, Rotated,
     RotationReason, UpdateRefusal,
 };
 pub use validate::{validate, Facts, OptionError, Validated};
@@ -232,12 +235,14 @@ pub use validate::{validate, Facts, OptionError, Validated};
 /// | `links_wraps_may_name_strangers` | "the wraps of a people link are the named people" | `the_wraps_of_a_people_link_are_the_named_people` |
 /// | `links_frozen_link_changes` | "a link the operator or the reports paused is frozen for its owner" | `a_link_the_operator_or_the_reports_paused_is_frozen_for_its_owner` |
 /// | `links_rotate_reuses_request` | "a rotation brings a new paired request" | `a_rotation_needs_a_new_paired_request` |
+/// | `links_change_twice_refused` | "a change that comes twice was done already" | `a_change_whose_answer_was_lost_is_done_once` |
+/// | `links_change_over_a_newer_one` | "whoever has not seen the newest state is told so" | `two_people_change_one_link_and_the_second_one_hears_it` |
 ///
 /// Implements planning/architecture.md section 12 (E5) and section 1.4 rule 1 (the guard reads its
 /// switch as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16c1; S47d (the escalation lane attacks the same rules).
-pub const MUTANT_GUARDS: [(&str, &str); 25] = [
+pub const MUTANT_GUARDS: [(&str, &str); 27] = [
     (
         "links_slug_without_password_or_name",
         "slug_needs_a_password_or_a_named_audience",
@@ -331,5 +336,13 @@ pub const MUTANT_GUARDS: [(&str, &str); 25] = [
     (
         "links_rotate_reuses_request",
         "a_rotation_needs_a_new_paired_request",
+    ),
+    (
+        "links_change_twice_refused",
+        "a_change_whose_answer_was_lost_is_done_once",
+    ),
+    (
+        "links_change_over_a_newer_one",
+        "two_people_change_one_link_and_the_second_one_hears_it",
     ),
 ];

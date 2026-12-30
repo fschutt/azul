@@ -9,8 +9,10 @@ use std::{
 
 use azlin_chain::VerifiedRestore;
 use azlin_client::{
-    Base, Client, ClientSettings, Found, HeadStep, History, Moved, NotDone, Ours, Survivor, Uploads,
+    Base, Client, ClientSettings, Found, HeadStep, History, Moved, Named, NewHead, NotDone, Ours,
+    Survivor, Uploads,
 };
+use azlin_content::pack::pack_name;
 use azlin_known::{Read, Why};
 use azlin_seams::{Epoch, SpaceId, UnixTime};
 use azlin_space_log::{
@@ -67,6 +69,8 @@ struct Kept {
     taken: Files,
     /// The entries and the lists that it has read or made already.
     objects: BTreeMap<String, Vec<u8>>,
+    /// What this device has stored or found there: the name of each object and the hash of its bytes.
+    named: BTreeMap<String, Named>,
     /// An entry that cannot be read here now.
     unreadable: Option<EntryRef>,
     /// An entry for which no answer comes.
@@ -151,6 +155,7 @@ impl Device {
             files: Files::new(),
             taken: Files::new(),
             objects: BTreeMap::new(),
+            named: BTreeMap::new(),
             unreadable: None,
             hangs: None,
             key: Epoch::FIRST,
@@ -275,6 +280,14 @@ impl Device {
             .unwrap()
     }
 
+    /// The head on which this device stands. It has nothing that was not sent.
+    pub async fn stands(&self) -> Base {
+        match self.look(None).await {
+            HeadStep::Same(base) => base,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The list of files with this id.
     async fn list(&self, root: &FilesRoot) -> Files {
         let bytes = match self.log().read(&name_of_list(root)).await {
@@ -333,14 +346,34 @@ impl Device {
     }
 
     async fn write(&self, name: &str, plain: &[u8]) -> Result<(), NotDone> {
-        let name = RepositoryName::parse(name).unwrap();
-        let has = ObjectName::Repository { name: name.clone() };
-        if let Found::Here(_) = self.client.part(self.space, has, 0, 1).await? {
-            return Ok(());
-        }
-        let pack = self.shared.seals.seal(self.space, plain);
-        self.client.store_object(self.space, name, pack).await?;
+        let object = RepositoryName::parse(name).unwrap();
+        let has = ObjectName::Repository {
+            name: object.clone(),
+        };
+        let there = self.client.part(self.space, has.clone(), 0, 1 << 20);
+        let named = match there.await? {
+            Found::Here(part) => Named {
+                name: has,
+                hash: pack_name(&part.bytes),
+            },
+            Found::NotThere => {
+                let pack = self.shared.seals.seal(self.space, plain);
+                let stored = self.client.store_object(self.space, object, pack).await?;
+                stored.object
+            }
+        };
+        self.kept().named.insert(name.to_string(), named);
         Ok(())
+    }
+
+    /// The head that names this entry. Its files are in no pack here, so it needs only the entry.
+    pub fn head_of(&self, entry: &EntryRef) -> NewHead {
+        let object = self.kept().named.get(&entry.object()).cloned();
+        NewHead {
+            entry: *entry,
+            needs: vec![object.expect("the entry was stored before")],
+            freed: Vec::new(),
+        }
     }
 
     /// The space has got a new key, and this device reads that in the list of the members.
@@ -353,7 +386,7 @@ impl Device {
     async fn send(&self, base: &Base, restore: Option<&VerifiedRestore>) -> Result<Moved, NotDone> {
         let entry = self.make_entry(base).await?;
         self.client
-            .move_head(base, &entry, restore, &self.log())
+            .move_head(base, &self.head_of(&entry), restore, &self.log())
             .await
     }
 
