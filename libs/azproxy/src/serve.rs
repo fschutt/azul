@@ -635,6 +635,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             move || {
                 crate::fault::again("the files for azproxy status", &|| flag.load(Ordering::SeqCst), &mut || {
                     write_what_was_seen(store, &seen, &mut telemetry, &mut |line| {
+                        // drop: nobody reads the log only when the program ends
                         let _ = tx.send(line.to_string());
                     });
                 });

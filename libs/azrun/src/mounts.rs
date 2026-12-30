@@ -202,10 +202,13 @@ pub fn drop_preview(home: &Path, site: &str, version: u64) {
 pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let dir = given(run_dir).join("secrets");
-    if let Ok(given) = theirs::Folder::open(&given(run_dir)) {
-        // drop: a new version has none, and what cannot be taken away is said when the files are written. On a system without Landlock the app may
-        // have put anything there, so it goes as the folder of a stranger ([`crate::gone`]).
-        let _ = given.clear("secrets", usize::MAX);
+    // On a system without Landlock the app may have put anything there, so it goes as the folder of a stranger ([`crate::gone`]). When it cannot go, the
+    // version does not start: a secret that is written into what is left there could go through a link of the app.
+    match theirs::Folder::open(&given(run_dir)).and_then(|given| given.clear("secrets", usize::MAX)) {
+        // A new version has none.
+        Ok(theirs::Cleared::All) | Err(Refused::Missing) => {}
+        Ok(theirs::Cleared::Rest) => return Err(format!("{}: a part of the old folder is still there", dir.display())),
+        Err(refused) => return Err(format!("{}: {refused}", dir.display())),
     }
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for (name, value) in &plan.secrets {
