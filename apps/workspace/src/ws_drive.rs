@@ -7,9 +7,8 @@
 //! the one the repository pins (`azlin-deliver/server-binaries.json`), built into the app. The
 //! rules are the ones of the Sync tab.
 //!
-//! The four steps run in one job: the programs, the lines of the domain (read back from the zone,
-//! not written), the link to the drive, the rules. When the lines are not all in the zone yet, the
-//! job stops there and says so. The user adds them on the Names page and runs the steps again.
+//! The four steps run in one job: the program, the lines of the domain (read back from the zone, not written), where the drive is, the rules. All but the
+//! second are orders to the server ([`crate::ws_orders`]). When the lines are not all in the zone yet, the job stops there and says so. The user adds them on the Names page and runs the steps again.
 //!
 //! The key of the form is the public half. The upload key has a sheet of its own and goes straight to the
 //! server ([`crate::ws_drive_key`]): this computer keeps only the last characters of its id.
@@ -21,13 +20,14 @@ use azworkspace_core::{
     advanced::{self, AdvancedRequest},
     dns_records::Expected,
     drive_setup::{self, DriveSetup},
-    limits::{cap_text, Limits},
-    server_files::{DriveLink, DropFile, Rules, ServerBinary},
+    limits::cap_text,
+    mail_setup::triple_of,
+    server_files::{chosen_binary, ServerBinary},
     server_key,
-    ssh::Target,
-    stalwart_flow::{Flow, StorageInputs, StorageRun},
-    stalwart_plan::{Spec, StepId, StepState},
-    stalwart_ssh::{self, Event},
+    server_orders::drive::{Brought, Drive, Rules},
+    stalwart_flow::{run_storage, AppSteps, StorageRun},
+    stalwart_plan::{StepId, StepState},
+    stalwart_ssh::Event,
     words::{Outcome, Words},
     zone_net::CheckSource,
 };
@@ -37,6 +37,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_jobs::{self, Next, WsJob, WsResult},
     ws_nav::Section,
+    ws_orders::Way,
     ws_sign_out::Kind,
 };
 
@@ -208,7 +209,7 @@ pub(crate) fn pinned_list() -> Outcome<Vec<ServerBinary>> {
 /// What the form holds as the inputs: the key is read when one was pasted, else the saved one stays.
 fn setup_of(ws: &Ws) -> Outcome<DriveSetup> {
     let form = &ws.drafts.drive;
-    let drop = if form.key.trim().is_empty() { ws.workspace.drive.drop.clone() } else { Some(drive_setup::parse_drop_key(&form.key, &ws.workspace.onboarding.storage.drive, &ws.limits)?) };
+    let drop = if form.key.trim().is_empty() { ws.workspace.drive.drop.clone() } else { Some(drive_setup::parse_drop_key(&form.key, &ws.workspace.onboarding.storage.drive)?) };
     let region = if form.region.trim().is_empty() { "auto" } else { form.region.trim() };
     let bucket = form.bucket.trim().to_string();
     // another bucket has not been told the mailboxes
@@ -252,7 +253,7 @@ fn save(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
     };
-    if let Err(words) = setup.files(&ws.workspace.onboarding.storage, &ws.limits) {
+    if let Err(words) = setup.drive(&ws.workspace.onboarding.storage) {
         ws.notice = Some(words);
         return;
     }
@@ -294,22 +295,25 @@ fn open_names(ws: &mut Ws) {
 /// Everything the four steps need, checked here so that a refusal costs no connection.
 fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     let server = mail_server_id(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
-    let target = crate::ws_sync::server_target(ws).map(|(_, target)| target).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
+    let no_server = || Words::new("azworkspace-sync-needs-server");
+    // a server whose key nobody confirmed has no target
+    crate::ws_sync::server_target(ws).ok_or_else(no_server)?;
+    let (_, way) = crate::ws_sync::server_way(ws).ok_or_else(no_server)?;
     if !ws.workspace.server(&server).is_some_and(|s| s.install.finished()) {
         return Err(Words::new("azworkspace-drive-needs-mail"));
     }
-    let (link, drop) = ws.workspace.drive.files(&ws.workspace.onboarding.storage, &ws.limits)?;
+    let drive = ws.workspace.drive.drive(&ws.workspace.onboarding.storage)?;
     let binaries = pinned_list()?;
     let domain = ws_jobs::mail_domain_of(ws, &server).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
     let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
-    let rules = crate::ws_sync::rules_of(ws, &ws.sync.settings);
+    let rules = crate::ws_sync::rules_of(ws, &ws.sync.settings)?;
     let services = ws.services_for(&server);
     let entry = ws.workspace.server_mut(&server).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
     entry.install.set_storage(true);
     entry.install.reset_unfinished();
     entry.install.storage_again();
     let install = entry.install.clone();
-    Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, target, domain, install, link, drop, rules, binaries, records, services })))))
+    Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, way, domain, install, drive, rules, binaries, records, services })))))
 }
 
 /// `act` on the state.
@@ -352,11 +356,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: DriveAct, out: &mut Vec<Effect>) {
 #[derive(Clone)]
 pub(crate) struct Steps {
     pub(crate) server: String,
-    pub(crate) target: Target,
+    pub(crate) way: Way,
     pub(crate) domain: String,
     pub(crate) install: Install,
-    pub(crate) link: DriveLink,
-    pub(crate) drop: DropFile,
+    pub(crate) drive: Drive,
     pub(crate) rules: Rules,
     pub(crate) binaries: Vec<ServerBinary>,
     pub(crate) records: Vec<Expected>,
@@ -412,29 +415,59 @@ fn names_there(services: &Services, domain: &str, records: &[Expected]) -> Outco
     Ok(advanced::advanced(net.as_ref(), &request, at).ready.then_some(StepState::Unchanged))
 }
 
+/// The steps: a look at the zone, and three orders.
+struct Own<'a> {
+    way: &'a Way,
+    binaries: &'a [ServerBinary],
+    domain: &'a str,
+    records: &'a [Expected],
+    drive: &'a Drive,
+    rules: &'a Rules,
+    services: &'a Services,
+}
+
+impl AppSteps for Own<'_> {
+    fn deliver(&mut self) -> Outcome<StepState> {
+        let binary = chosen_binary(self.binaries, triple_of(self.way)?)?;
+        self.way.give(|door, at| door.bring_drive(at, binary, self.services.http.as_ref())).map(|brought| match brought {
+            Brought::New => StepState::Changed,
+            Brought::AsItWas => StepState::Unchanged,
+        })
+    }
+
+    fn names(&mut self) -> Outcome<Option<StepState>> {
+        names_there(self.services, self.domain, self.records)
+    }
+
+    fn drive(&mut self) -> Outcome<StepState> {
+        // whether the copying starts now or waits for the key of the storage is a line of its own on the card
+        self.way.give(|door, at| door.set_drive(at, self.drive)).map(|_| StepState::Changed)
+    }
+
+    fn rules(&mut self) -> Outcome<StepState> {
+        self.way.give(|door, at| door.set_rules(at, self.rules)).map(|()| StepState::Changed)
+    }
+}
+
 /// Runs `job`. Blocking. Each step tells the window when it begins and when it ends.
-pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> Answer {
+pub(crate) fn run(job: Job, emit: &mut dyn FnMut(WsResult)) -> Answer {
     let job = match job {
         Job::Steps(job) => job,
-        Job::Key(job) => return Answer::Key(crate::ws_drive_key::run(*job, limits)),
+        Job::Key(job) => return Answer::Key(crate::ws_drive_key::run(*job, emit)),
         Job::Tell(job) => return Answer::Told(crate::ws_team_mail::run(*job)),
-        Job::Back(job) => return Answer::Back(crate::ws_mail_back::run(*job, limits, &mut |answer| emit(WsResult::Drive(Box::new(Answer::Back(answer)))))),
+        Job::Back(job) => return Answer::Back(crate::ws_mail_back::run(*job, emit)),
     };
-    let Steps { server, target, domain, mut install, link, drop: drop_file, rules, binaries, records, services } = *job;
-    let result = (|| {
-        let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
-        let spec = Spec::approved(&domain, &services.approved, limits)?;
-        let storage = StorageInputs { binaries: &binaries, list_dir: Path::new("."), link: &link, drop: &drop_file, rules: &rules, now: azul_appkit::update::unix_now() };
-        let flow = Flow { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, storage: &storage, limits };
-        flow.run_storage(&mut install, &mut || names_there(&services, &domain, &records), &mut |step, event| {
-            let status = match event {
-                Event::Started => StepStatus::Running,
-                Event::Done(state) => StepStatus::Done(*state),
-                Event::Failed(words) => StepStatus::Failed(words.clone()),
-            };
-            emit(WsResult::InstallStep { server: server.clone(), step, status });
-        })
-    })();
+    let Steps { server, way, domain, mut install, drive, rules, binaries, records, services } = *job;
+    let mut own = Own { way: &way, binaries: &binaries, domain: &domain, records: &records, drive: &drive, rules: &rules, services: &services };
+    let result = run_storage(&mut install, &mut own, &mut |step, event| {
+        let status = match event {
+            Event::Started => StepStatus::Running,
+            Event::Done(state) => StepStatus::Done(*state),
+            Event::Failed(words) => StepStatus::Failed(words.clone()),
+        };
+        emit(WsResult::InstallStep { server: server.clone(), step, status });
+    });
+    way.tell(emit);
     Answer::Stepped { server, install: Box::new(install), result }
 }
 

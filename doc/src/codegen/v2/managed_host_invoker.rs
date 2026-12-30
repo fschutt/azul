@@ -724,27 +724,6 @@ pub fn emit_cdef_block(out: &mut String, ir: &CodegenIR) {
     }
 }
 
-/// Convenience: each callback arg's `(name, c_type_with_pointer)` pair,
-/// suitable for splatting into a function-signature emitter. Pointer
-/// args: every callback arg in the host invoker is passed by pointer
-/// (this is the libffi-friendly convention; the static thunk on the
-/// Rust side does the by-value plumbing).
-pub fn invoker_arg_pairs(cb: &CallbackTypedefDef) -> Vec<(String, String)> {
-    cb.args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let nm = if a.name.is_empty() {
-                format!("_arg{}", i)
-            } else {
-                a.name.clone()
-            };
-            let ty = format!("const {}*", c_typename(&a.type_name));
-            (nm, ty)
-        })
-        .collect()
-}
-
 /// CamelCase → snake_case (e.g. `"VirtualViewCallback"` →
 /// `"virtual_view_callback"`). Adapters whose host language uses
 /// snake_case identifiers (Ruby, Python, CFFI hyphen-case) call this on

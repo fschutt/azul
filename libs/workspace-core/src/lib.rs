@@ -22,7 +22,6 @@
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
 //! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
 //! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
-//! | [`upgrade_run`] | the upgrade itself: look, pause port 25, copy, replace, start, compare with the baseline, and go back by itself when it fails |
 //! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
 //! | [`advanced`] | the Advanced page: rows, Copy all, the zone-file text, Check now, the reverse name |
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
@@ -36,15 +35,16 @@
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
 //! | [`mail_relay`] | sending the mail of a domain through a relay: eight services with cited facts and "My own relay", the choice per domain, the secret in the key store, the plan for Stalwart, the SPF include as a check |
 //! | [`mail_relay_probe`] | "Test the relay": a look from the server (connect, greeting, protection, login) without sending mail, and what a reply of the relay means |
-//! | [`mail_relay_apply`] | "Switch on" and "Send directly again": the look first, the plan on the server only when the relay is ready, the secrets in the script text and nowhere else, one call and no repeat |
 //! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
-//! | [`mail_back`] | a mailbox out of the storage and back onto the mail server |
-//! | [`server_key`] | the upload key of the drive on the mail server: sealed, tested, changed, taken away |
-//! | [`server_files`] | the programs and files of the mail to the drive: the units, `drive.json`, `rules.json` |
-//! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`server_key`] | which key of the storage the mail server has, and the rights that such a key needs |
+//! | [`server_files`] | the program that copies the mail to the drive, and how the app gets it for a server |
+//! | [`stalwart_plan`] | what a set-up of Stalwart is told, its steps, and the look at a computer before the first one |
 //! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
 //! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
-//! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
+//! | [`mail_setup`] | the set-up of the mail server by orders, step by step, and the look at one that runs |
+//! | [`mail_upgrade`] | the upgrade of the mail server: the app begins it and looks how far it is, and the server does it |
+//! | [`mail_setup_fake`] | a mail server that is not there, for the sample run and the tests |
+//! | [`stalwart_ssh`] | the look at a computer that takes no orders yet |
 //! | [`access`] | who can still get in where: the look at every system, the plan, the jobs that take access away and what is still open, the log |
 //! | [`account`] | the account of the login: one signing key pair of the default suite, the private half in the key store, the public half in `account.json` |
 //! | [`account_passkey`] | the account's key sealed to a passkey's PRF output: the key store of the web build |
@@ -69,10 +69,9 @@
 //! | [`secret_stores_fake`] | the stores in memory for the tests and the sample run, with the same kinds of refusal as the library, and the stand-ins of a build without it |
 //! | [`secrets_flow`] | what the window does with them: connect with the checks of what was typed, the user check before a value, Edit with its conflict, Rotate, and the delete that takes a name out of the list and puts it back when the library does not delete |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
-//! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
-//! | [`rep_dmarc_server`] | the DMARC reports that the mail server has read itself: the script that asks for them and the reader of what the tool prints |
+//! | [`rep_dmarc`] | the DMARC aggregate reports: the findings of the sum that the server made of them |
 //! | [`rep_dnsbl`] | the block lists (Spamhaus ZEN and DBL, SpamCop, Barracuda) asked by DNS with each list's test entry first, and what the return codes mean |
-//! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one call |
+//! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one order |
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`signed_doc`] | a document signed by the key of the workspace, as a file: the shape, the signature, and the key that lives in the key store only |
 //! | [`vm`] | "Add server": the vendors, their pages, prices and networks; ending a server that an earlier version ordered |
@@ -112,7 +111,6 @@ pub mod account_remove;
 pub mod accounts_here;
 pub mod account_passkey;
 pub mod admin_model;
-mod as_user;
 pub mod advanced;
 pub mod cf_access;
 pub mod cf_records;
@@ -128,6 +126,7 @@ pub mod dns_records;
 pub mod dns_writer;
 pub mod domain_connect;
 pub mod domain_facts;
+mod download;
 pub mod drift;
 pub mod drive_setup;
 pub mod group_policy;
@@ -176,12 +175,12 @@ pub mod provider_ovh;
 pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
-mod mail_admin;
-pub mod mail_back;
 pub mod mail_relay;
-pub mod mail_relay_apply;
 pub mod mail_relay_probe;
 pub mod mail_settings;
+pub mod mail_setup;
+pub mod mail_setup_fake;
+pub mod mail_upgrade;
 pub mod port25_probe;
 pub mod port25_ticket;
 pub mod presets;
@@ -192,7 +191,6 @@ pub mod recovery_copy;
 pub mod registrar;
 pub mod registrar_epik;
 pub mod rep_dmarc;
-pub mod rep_dmarc_server;
 pub mod rep_dnsbl;
 pub mod rep_look;
 pub mod reputation;
@@ -210,6 +208,7 @@ pub mod server_files;
 pub mod server_key;
 pub mod server_orders;
 pub mod signer_client;
+pub mod signing_change;
 pub mod site_day;
 pub mod site_numbers;
 pub mod ssh;
@@ -236,15 +235,12 @@ pub mod stalwart_files;
 pub mod stalwart_flow;
 pub mod stalwart_holes;
 pub mod stalwart_plan;
-mod stalwart_postmaster;
-mod stalwart_doors;
 pub mod stalwart_ssh;
 pub mod team;
 pub mod team_file;
 pub mod timing;
 pub mod test_mail;
 pub mod upgrade;
-pub mod upgrade_run;
 pub mod vm;
 pub mod wants;
 pub mod words;
@@ -280,8 +276,6 @@ mod key_store_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
-mod mailbox_secret_tests;
-#[cfg(test)]
 mod mail_settings_tests;
 #[cfg(test)]
 mod policy_tests;
@@ -294,8 +288,6 @@ mod record_tests;
 #[cfg(test)]
 mod server_files_tests;
 #[cfg(test)]
-mod deliver_local_tests;
-#[cfg(test)]
 mod ssh_keys_memory_tests;
 #[cfg(all(test, feature = "russh"))]
 mod ssh_russh_tests;
@@ -306,23 +298,13 @@ mod ssh_keys_pq_test;
 #[cfg(test)]
 mod ssh_tests;
 #[cfg(test)]
-mod stalwart_apply_tests;
-#[cfg(test)]
-mod stalwart_check_tests;
-#[cfg(test)]
 mod signer_client_tests;
-#[cfg(test)]
-mod stalwart_flow_tests;
 #[cfg(test)]
 mod stalwart_flow_storage_tests;
 #[cfg(test)]
 mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
-#[cfg(test)]
-mod stalwart_unit_tests;
-#[cfg(test)]
-mod test_mail_tests;
 #[cfg(test)]
 mod upgrade_tests;
 #[cfg(test)]

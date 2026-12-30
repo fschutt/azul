@@ -6,8 +6,8 @@
 //! * Each entry goes through the judgement of a lookup (`ChainStore::find`: signature, signer in the pool list, quorum, the digest of
 //!   every file), so a pull believes an entry by the rules a build does; the entry is asked for at the route of its ecosystem. The files are written first and the entry last, so a pull that
 //!   stops leaves whole entries behind, and the next call goes on from what is kept here.
-//! * Requests ride the pooled connections of the helper, at most [`PER_SECOND`] a second for the whole pull, and [`WORKERS`] entries
-//!   are fetched at a time (one by default). An answer of 429 ends the pull with a line; the next call goes on.
+//! * A request that gets no answer is sent again, [`TRIES`] times in all. At most [`PER_SECOND`] requests a second go out for the whole pull,
+//!   and [`WORKERS`] entries are fetched at a time. An answer of 429 ends the pull with a line; the next call goes on.
 //! * The pull stops before the folder passes 90 percent of its limit, before the disk has less free space than `--keep-free-mb`, and
 //!   when `--max-mb` stored mebibytes were fetched. The entries of the largest compile time come first.
 //! * At the end the entries of this folder whose signer left the pool list are removed (the entries of this machine's own key stay),
@@ -27,8 +27,7 @@ use serde_json::Value;
 
 use crate::{
     cache::{self, CacheStore, ChainStore, Entry, LocalStore, POOL_SCOPE},
-    cache_helper,
-    cache_http::{self, Direct, HttpStore, Remote, Sender},
+    cache_http::{self, Asker, Direct, HttpStore, Sender},
     cache_pull_rust::Rust,
     cache_pull_target,
     cache_trust::{self, Trust},
@@ -52,6 +51,10 @@ const MOST_ROWS: usize = 200_000;
 const FOLDER_PERCENT: u64 = 90;
 /// Free space that stays on the disk, in mebibytes, unless `--keep-free-mb` says another number.
 pub const DEFAULT_KEEP_FREE_MB: u64 = 6144;
+/// How often one request is sent when no answer comes, for example because a page of the list took too long.
+const TRIES: usize = 3;
+/// The wait before a request is sent again.
+const PAUSE: Duration = Duration::from_secs(1);
 /// Requests in a row that fail before the pull gives up.
 const MOST_FAILED_IN_A_ROW: usize = 3;
 /// What the document of an entry takes on the disk, about.
@@ -142,7 +145,7 @@ pub fn read_index(source: &dyn IndexSource) -> Result<Vec<IndexRow>, String> {
     let mut rows = Vec::new();
     let mut after: Option<String> = None;
     for _ in 0..MOST_PAGES {
-        let page = source.page(after.as_deref())?;
+        let page = source.page(after.as_deref()).map_err(|why| format!("the list of the shared cache was read up to entry {}, then: {why}", rows.len()))?;
         rows.extend(page.rows);
         if rows.len() > MOST_ROWS {
             return Err(format!("the list holds more than {MOST_ROWS} rows"));
@@ -295,29 +298,43 @@ impl Pace {
     }
 }
 
-/// The sender of a store of the pull: it keeps the pace, counts the requests, and notes an answer of 429.
+/// The sender of a store of the pull: it keeps the pace, counts the requests, notes an answer of 429, and sends a request again that got no
+/// answer.
 pub struct Paced {
     inner: Box<dyn Sender>,
     pace: Arc<Pace>,
     started: Instant,
     limited: Arc<AtomicBool>,
     requests: Arc<AtomicU64>,
+    pause: Duration,
 }
 
 impl Paced {
     pub fn new(inner: Box<dyn Sender>, pace: Arc<Pace>, started: Instant, limited: Arc<AtomicBool>, requests: Arc<AtomicU64>) -> Paced {
-        Paced { inner, pace, started, limited, requests }
+        Paced { inner, pace, started, limited, requests, pause: PAUSE }
     }
-}
 
-impl Sender for Paced {
-    fn send(&self, call: &Call) -> Result<Reply, String> {
+    /// Sends the request once, when its turn in the pace has come.
+    fn once(&self, call: &Call) -> Result<Reply, String> {
         let wait = self.pace.slot(self.started.elapsed());
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
         self.requests.fetch_add(1, Ordering::Relaxed);
-        let reply = self.inner.send(call);
+        self.inner.send(call)
+    }
+}
+
+impl Sender for Paced {
+    fn send(&self, call: &Call) -> Result<Reply, String> {
+        let mut reply = self.once(call);
+        for _ in 1..TRIES {
+            if reply.is_ok() {
+                break;
+            }
+            std::thread::sleep(self.pause);
+            reply = self.once(call);
+        }
         if reply.as_ref().is_ok_and(|r| r.status == 429) {
             self.limited.store(true, Ordering::SeqCst);
         }
@@ -382,6 +399,35 @@ pub struct Report {
     /// Why the pull ended before every entry was copied.
     pub stopped: Option<String>,
     pub seconds: u64,
+}
+
+/// How a pull ended, for a script that calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Entries were copied or were here already, or the host has none that was asked for.
+    Done,
+    /// The host has entries that were asked for, and this folder has none of them: each was refused, or the pull stopped before the first.
+    CameEmpty,
+}
+
+impl End {
+    pub fn code(self) -> u8 {
+        match self {
+            End::Done => 0,
+            End::CameEmpty => 1,
+        }
+    }
+}
+
+impl Report {
+    pub fn end(&self) -> End {
+        let wanted = self.refused + self.failed + self.missing > 0 || self.stopped.is_some();
+        if self.fetched + self.here == 0 && wanted {
+            End::CameEmpty
+        } else {
+            End::Done
+        }
+    }
 }
 
 #[derive(Default)]
@@ -609,6 +655,9 @@ pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, fr
     if let Some(why) = &report.stopped {
         lines.push(format!("pull: stopped after {} new entries: {why}", report.fetched));
     }
+    if report.end() == End::CameEmpty && report.refused > 0 {
+        lines.push(format!("pull: nothing was copied: {} entries were refused, a build on this machine refuses them too and compiles these crates itself", report.refused));
+    }
     lines
 }
 
@@ -774,21 +823,19 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         None => (wanted_of(&asked, &rust)?, None),
     };
     let release = cache_trust::release_key().ok();
-    let Some(remote) = cache_http::remote_from(&get, release.is_some()) else {
+    let Some(remote) = cache_http::remote_for(Asker::Pull, &get, release.is_some()) else {
         return Err("the shared cache is off: AZCI_CACHE_REMOTE names the address that pull copies from".to_string());
     };
     let local = LocalStore::open(dir, limit_bytes)?;
     let (pace, limited, requests, started) = (Arc::new(Pace::new(PER_SECOND)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Instant::now());
-    let paced = |remote: &Remote| -> Box<dyn Sender> {
-        let inner: Box<dyn Sender> = match cache_helper::sender_for(&get, dir, remote) {
-            Some(via) => Box::new(via),
-            None => Box::new(Direct::new(https::Client::new(0).logged(dir.join("http.log")))),
-        };
+    let paced = || -> Box<dyn Sender> {
+        // not over the helper: after one failure it answers nobody for a minute, so that a compile does not wait, and a pull would end there
+        let inner = Box::new(Direct::new(https::Client::new(0).logged(dir.join("http.log"))));
         Box::new(Paced::new(inner, pace.clone(), started, limited.clone(), requests.clone()))
     };
     // the list, and the pool list that the entries are judged by
     let own_list = get("AZCI_CACHE_POOL_LIST").is_some_and(|v| !v.is_empty());
-    let lister = HttpStore::new(remote.clone(), dir, true, release.clone(), !own_list).for_pull().with_sender(paced(&remote));
+    let lister = HttpStore::new(remote.clone(), dir, true, release.clone(), !own_list).for_pull().with_sender(paced());
     lister.pool_ready();
     let pool = Trust::from_get(&get, dir).pool().map_err(|why| format!("no pool list to judge the entries by: {why}"))?;
     let own = cache_trust::sign_key_path(&get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.key_id().to_string());
@@ -806,7 +853,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     };
     let make_chain = |ecosystem: &str| -> Result<ChainStore, String> {
         let chain_local = LocalStore::open(dir, limit_bytes)?;
-        let http = HttpStore::new(remote.clone(), dir, true, release.clone(), false).for_pull().for_ecosystem(ecosystem).with_sender(paced(&remote));
+        let http = HttpStore::new(remote.clone(), dir, true, release.clone(), false).for_pull().for_ecosystem(ecosystem).with_sender(paced());
         let peers: Vec<Box<dyn CacheStore>> = vec![Box::new(http)];
         Ok(ChainStore::new(chain_local, peers, true).with_trust(Trust::from_get(&get, dir)))
     };
@@ -824,7 +871,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         crate::say(&toolchain_line(&rust, dir));
     }
     crate::say(&format!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed)));
-    let Some(needs) = needs else { return Ok(0) };
+    let Some(needs) = needs else { return Ok(report.end().code()) };
     let bring = |names: &[String]| -> Result<usize, String> {
         let store = crate::job::Store::open_default()?;
         crate::tool_use::fetch_for_job(&store, names, &mut crate::secrets::Wanted::default()).map(|tools| tools.len())
@@ -833,7 +880,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     for line in tools.line().iter().chain(needs.steps.iter()) {
         crate::say(line);
     }
-    Ok(tools.code())
+    Ok(tools.code().max(report.end().code()))
 }
 
 #[cfg(test)]

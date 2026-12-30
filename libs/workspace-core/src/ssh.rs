@@ -20,7 +20,7 @@ use std::{
 };
 
 use azlin_run_program::{self as run, Cap, End, Env, Input, NotStarted, Program, Rest, Run, Time, Zeroizing, NETWORK, SSH, SYSTEM};
-pub use azlin_orders::send::{Command, Reached};
+pub use azlin_orders::send::{Account, Command, Door, Reached};
 use serde::{Deserialize, Serialize};
 
 use crate::{

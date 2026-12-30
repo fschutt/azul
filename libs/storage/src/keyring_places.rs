@@ -156,13 +156,18 @@ impl Row {
 }
 
 /// The entries, the longer name before the shorter one it starts with.
-static ROWS: [Row; 29] = [
+static ROWS: [Row; 30] = [
     row(Name::Is(ACCOUNT_KEY), Purpose::Workspace, "Azlin: account key").steady().never_twice(),
     row(Name::Starts(ACCOUNT_KEY_OF), Purpose::Workspace, "Azlin: account key {id}").steady().never_twice(),
     row(Name::Is("azworkspace.recovery.newest"), Purpose::Workspace, "Azlin: date of your recovery code"),
     row(Name::Starts("azworkspace.recovery.newest-"), Purpose::Workspace, "Azlin: date of the recovery code of account {id}"),
     row(Name::Is("azworkspace.somebody"), Purpose::Workspace, "Azlin: somebody signed in on this computer"),
     row(Name::Is("azlin-workspace-runner-settings-signing"), Purpose::Workspace, "Azlin: key that signs the settings of your servers").steady().never_twice().of_an_account(AccountKey::Signing),
+    // the keys that a computer had before it made the one of today
+    row(Name::Starts("azlin-workspace-runner-settings-signing-before-"), Purpose::Workspace, "Azlin: earlier key that signed the settings of your servers")
+        .steady()
+        .never_twice()
+        .of_an_account(AccountKey::Signing),
     row(Name::Starts("azlin-workspace-ssh-"), Purpose::Ssh, "Azlin: SSH key {key}").steady().of_an_account(AccountKey::Ssh),
     row(Name::Starts("azlin-workspace-page-"), Purpose::Hosting, "Azlin: key of the private link of a page").of_an_account(AccountKey::PageLink),
     row(Name::Starts("azworkspace.relay."), Purpose::Mail, "Azlin: password for sending mail of {}").of_an_account(AccountKey::MailRelay),

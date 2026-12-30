@@ -87,6 +87,23 @@ fn a_server_that_was_off_stays_on_the_people_page() {
 }
 
 #[test]
+fn stopped_programs_have_a_button_until_somebody_pressed_it() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window("people");
+    let shown = |ws: &Ws| column(cards(ws, &RefAny::new(())));
+    assert!(!has_id(&shown(&ws), "workspace-access-stopped-card"));
+    let of = |server: &str| Stopped { server: server.to_string(), account: "deploy".to_string(), programs: Names::Of(vec!["site.service".to_string()]), person: String::new(), state: StoppedState::Rests };
+    // a server that is not in the workspace any more cannot be asked
+    let server = ws.workspace.servers[0].id.clone();
+    ws.workspace.access.stopped = vec![of("srv-gone"), of(&server)];
+    let dom = shown(&ws);
+    assert!(has_id(&dom, "workspace-access-stopped-0-start") && !has_id(&dom, "workspace-access-stopped-1"));
+    assert!(format!("{dom:?}").contains("site.service"));
+    ws.workspace.access.stopped[1].state = StoppedState::Starts;
+    assert!(!has_id(&shown(&ws), "workspace-access-stopped-0-start"));
+}
+
+#[test]
 fn the_sheet_of_a_job_offers_done_only_where_a_person_has_to_do_it() {
     let _words = crate::l10n::in_english();
     let ws = window("sheet-access");

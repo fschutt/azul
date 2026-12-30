@@ -15,7 +15,7 @@ Written 2026-12-09, changed the same day to one program. Everything here is agre
 | What | Where | Owner and mode |
 |---|---|---|
 | the program | `/usr/local/bin/azdrive` | root, 0755 |
-| two units, installed, not started | `/etc/systemd/system/azlin-deliver.service`, `azlin-sync.service` | root, 0644 |
+| two units, written, not started | `/etc/systemd/system/azlin-deliver.service`, `azlin-sync.service` | root, 0644 |
 | the users | system users `azlin-deliver` and `azlin-sync`, no login, and the group `azlin` that both are members of | |
 | the folders | `/etc/azlin` (0755, root), `/etc/azlin/mailboxes` (0711, root), `/var/lib/azlin` (0755, root), `/var/lib/azlin/spool` (2770, `azlin-deliver:azlin`), `/var/lib/azlin/state` (0700, `azlin-deliver`), `/var/lib/azlin/sync` (0700, `azlin-sync`) | |
 | the mailbox secrets | `/etc/azlin/mailboxes/<address>.secret` (the `Mailbox` step) | `azlin-deliver`, 0600 |
@@ -25,7 +25,7 @@ Written 2026-12-09, changed the same day to one program. Everything here is agre
 | the upload key | `/etc/azlin/drive.credentials.json`: the key, SEALED with `systemd-creds` (never plain) | root, 0600 |
 | the lines that open it | `/etc/systemd/system/azlin-sync.service.d/azlin-key.conf`: `LoadCredentialEncrypted=` for the sync unit | root, 0644 |
 
-The text of each unit is `azdrive deliver print-unit` and `azdrive sync print-unit` (and `azlin_deliver::units::DELIVER`, `azdrive_cli::units::SYNC` in Rust). The `Deliver` check compares the file with that text.
+The step `Deliver` is one signed order to `azlin-root` (`drive-bring`), with the program as its file. The server compares the hash, asks the new program for its version with an account that owns nothing, makes the accounts and folders of this table, and writes the units. A newer `azdrive` that is there already stays. Given again, the order changes nothing. The text of each unit is `azlin_metrics::units::DELIVER` and `SYNC`; `azdrive deliver print-unit` and `azdrive sync print-unit` print the same.
 `azlin-deliver.service` starts only when `/etc/azlin/drop.json` is there, `azlin-sync.service` only when `/etc/azlin/drive.json` is there. The `Drive` step writes both files together, and starts the units only when the server has its upload key, so a server without storage never starts either unit. Without storage the program and the units are installed and nothing runs.
 Every flag below has a default that is the path in this table; tests pass their own.
 
@@ -36,7 +36,7 @@ The sandbox of the two units (the units say it; a test in `azlin-drive-cli` pins
 | user | `azlin-deliver`, group `azlin-deliver`, supplementary group `azlin` | `azlin-sync`, group `azlin-sync`, supplementary group `azlin` |
 | network | `IPAddressDeny=any`, `IPAddressAllow=localhost`, `RestrictAddressFamilies=AF_INET AF_INET6` | `RestrictAddressFamilies=AF_INET AF_INET6` (the storage) |
 | writes | `/var/lib/azlin/spool`, `/var/lib/azlin/state` | `/var/lib/azlin/spool`, `/var/lib/azlin/sync` |
-| cannot see | `/etc/azlin/drive.json`, `/etc/azlin/drive.credentials.json`, `/var/lib/azlin/sync` (`InaccessiblePaths`) | `/etc/azlin/mailboxes`, `/etc/azlin/rules.json`, `/var/lib/azlin/state`, and the data of Stalwart if it is in `/var/lib/stalwart-mail` or `/opt/stalwart-mail` |
+| cannot see | `/etc/azlin/drive.json`, `/etc/azlin/drive.credentials.json`, `/var/lib/azlin/sync` (`InaccessiblePaths`) | `/etc/azlin/mailboxes`, `/etc/azlin/rules.json`, `/var/lib/azlin/state`, and the settings and data of Stalwart (`/etc/stalwart`, `/var/lib/stalwart`) |
 | both | `NoNewPrivileges`, empty `CapabilityBoundingSet` and `AmbientCapabilities`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, the `ProtectKernel*`, `ProtectControlGroups`, `ProtectClock`, `RestrictNamespaces`, `RestrictSUIDSGID`, `LockPersonality`, `UMask=0027`, `/etc/azlin` read-only | |
 
 The CI job `server-tools` prints `systemd-analyze security` for both unit files (its summary shows the exposure level). The units are not started there.
@@ -59,7 +59,7 @@ azdrive sync status             [--state D] [--json]
 azdrive sync print-unit
 
 azdrive monitor sample          [--state D] [--spool D] [--mail] [--unit NAME]...  one look at this server into the ring file (the timer runs it once a minute)
-azdrive monitor dump            [--state D] [--since SECONDS]                      the points since a time, one JSON line each (the app reads them over SSH)
+azdrive monitor dump            [--state D] [--since SECONDS] [--bytes N]          the points since a time, one JSON line each (azlin-root reads them for the app)
 azdrive monitor check           [--state D]                                        STATE=ok, stale or none; exit 2 when the timer is not alive
 azdrive monitor print-unit | print-timer
 
@@ -210,18 +210,10 @@ A new version is published in these steps:
 
 There is no signature: the app pins the SHA-256 of each file and refuses a file that differs. The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/azdrive-<target>`.
 
-The workflow `.github/workflows/server-tools.yml` tries the program on a machine with systemd: the two unit files as `systemd-analyze verify` and `systemd-analyze security` read them, and the timer of `azdrive monitor` with the steps of the app's button "Install the history timer". The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself.
+The workflow `.github/workflows/server-tools.yml` tries the program on a machine with systemd: the two unit files as `systemd-analyze verify` and `systemd-analyze security` read them, and the timer of `azdrive monitor` with the steps of `azlin-root` for the order `SetTimer`. The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself.
 
-A server that has a newer `azdrive` than the list of an AzWorkspace keeps it: the step ends with `AZ-ERROR=program-newer:<version>`, and AzWorkspace says that it has to be updated first. An older one is replaced, and the side that runs is started again with the new program. An `azdrive` before 0.5.0 does not say how far an upload key reaches (`KEY_REACH`); AzWorkspace does not leave a key on such a server and asks for the steps to be run again.
+A server that has a newer `azdrive` than the list of an AzWorkspace keeps it: the answer to the order is `newer` with its version, and AzWorkspace says that it has to be updated first. An older one is replaced, and the side that runs is started again with the new program. An `azdrive` before 0.5.0 does not say how far an upload key reaches (`KEY_REACH`); AzWorkspace does not leave a key on such a server and asks for the steps to be run again.
 
 ### 9.2 The local path mode (no publication)
 
-For a test on a local VM, the file need not be published. An entry with `local_path` and no `url` is installed like this:
-
-1. `local_path` is a file on the machine of the app. A relative path is read from the folder of the list. `server_binaries.py local <out-dir>` writes such a list, with the file name as `local_path`.
-2. The app reads the file and compares its size and its sha256 with the entry. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent.
-3. The app copies the file with `scp` to a new folder on the server (`/tmp/azlin-stage.<random>`, mode 0700, owned by the login user).
-4. The `Deliver` script gets `file:<that path on the server>` where it gets the https address otherwise. Its `fetch_program` copies that file instead of calling curl, and then compares the sha256 again with the pinned one before it installs. A file that differs ends the script with `AZ-ERROR=checksum:<name>` (exit 21), as for a download.
-5. The folder is removed at the end of the step, also when the step fails.
-
-When an entry has both `local_path` and `url`, the local path wins. The check mode of the step needs no file: it compares the installed binary with the pinned sha256, as before.
+For a test on a local VM, the file need not be published. An entry with `local_path` and no `url` is a file on the machine of the app; a relative path is read from the folder of the list. `server_binaries.py local <out-dir>` writes such a list. The app compares the size and the SHA-256 with the entry, as it does with a download, and sends the file with the same order. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent. When an entry has both, the local path wins.

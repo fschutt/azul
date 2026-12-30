@@ -11,14 +11,13 @@ use azul_storage::{
 };
 use azworkspace_core::{
     admin_model::sample,
-    stalwart_plan::Secret,
     vm::{model::ProviderId as VmProvider, token::{entry_name, TokenVault}},
 };
 
 use super::*;
 use crate::{
     ws_e2e::made_key,
-    ws_fakes::{Offline, SampleHttp, SampleSsh},
+    ws_fakes::{Offline, SampleDoor, SampleHttp},
     ws_mail_fakes::{Port25Sample, SAMPLE_TICKET},
 };
 
@@ -35,7 +34,7 @@ fn window() -> Ws {
 
 fn window_saying(what: Port25Sample) -> Ws {
     let mut ws = window();
-    ws.services.ssh = Arc::new(SampleSsh::with_port25(what));
+    ws.services.door = Arc::new(SampleDoor::with_port25(what));
     ws
 }
 
@@ -146,7 +145,7 @@ fn an_open_port_and_an_unclear_look_leave_no_line() {
 fn a_look_that_cannot_tell_does_not_replace_one_that_could() {
     let mut ws = window_saying(Port25Sample::Shut);
     press(&mut ws, Port25Act::Probe);
-    ws.services.ssh = Arc::new(SampleSsh::with_port25(Port25Sample::Unclear));
+    ws.services.door = Arc::new(SampleDoor::with_port25(Port25Sample::Unclear));
     press(&mut ws, Port25Act::Probe);
     assert_eq!(shown(&ws), Shown::Shut, "the earlier answer stands");
 }
@@ -348,7 +347,7 @@ fn the_look_gives_up_after_thirty_days_and_stops_when_the_port_is_open() {
     let day = 86_400;
     assert!(due(&ws, filed + 29 * day));
     assert!(!due(&ws, filed + 31 * day));
-    ws.services.ssh = Arc::new(SampleSsh::with_port25(Port25Sample::Open));
+    ws.services.door = Arc::new(SampleDoor::with_port25(Port25Sample::Open));
     press(&mut ws, Port25Act::Probe);
     assert_eq!(shown(&ws), Shown::Open);
     assert!(!due(&ws, filed + 5 * 3600));
@@ -732,7 +731,7 @@ fn the_port25_note_is_0600_in_a_folder_of_0700_under_umask_002() {
         "the_port25_note_is_0600_in_a_folder_of_0700_under_umask_002",
         |base| {
             let path = base.join("state").join("port25.json");
-            run(Job::Keep { path: path.clone(), text: "{}".to_string() }, &Limits::default());
+            run(Job::Keep { path: path.clone(), text: "{}".to_string() }, &Limits::default(), &mut |_| {});
             assert_eq!(mode_bits(&path), 0o600, "the note");
             assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
         },

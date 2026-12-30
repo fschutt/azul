@@ -48,6 +48,9 @@ pub(crate) fn person(n: u8) -> Person {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Members {
     pub entries: Vec<BTreeMap<Person, Role>>,
+    /// How many lines stay before a snapshot. 0 in most worlds: a test about text that goes would need hundreds of lines else.
+    pub history: u64,
+    pub released_level: u16,
 }
 
 impl Rights for Members {
@@ -58,11 +61,19 @@ impl Rights for Members {
     fn role(&self, who: Person, at: u64) -> Option<Role> {
         self.entries.get(at as usize).map(|e| e.get(&who).copied().unwrap_or(Role::None))
     }
+
+    fn released_level(&self) -> u16 {
+        self.released_level
+    }
+
+    fn history(&self) -> u64 {
+        self.history
+    }
 }
 
 pub(crate) fn members(n: u8) -> Members {
     let all = (0..n).map(|i| (person(i), if i == 0 { Role::Manage } else { Role::Edit })).collect();
-    Members { entries: vec![all] }
+    Members { entries: vec![all], history: 0, released_level: 0 }
 }
 
 #[derive(Default)]
@@ -83,6 +94,9 @@ pub(crate) struct Shared {
     /// So many of the next lines of each site say nothing to anybody.
     pub void: Vec<u64>,
     pub became: Vec<Added>,
+    /// How many lines were handed out, and which files were opened.
+    pub lines_read: usize,
+    pub opened: Vec<String>,
 }
 
 impl Shared {
@@ -111,7 +125,9 @@ impl Log for Wire {
         if !s.log_up[self.site] || s.chance(faults) {
             return Err(LinkError("no log".into()));
         }
-        Ok(s.log.iter().skip(from as usize - 1).take(most).cloned().collect())
+        let page: Vec<Entry> = s.log.iter().skip(from as usize - 1).take(most).cloned().collect();
+        s.lines_read += page.len();
+        Ok(page)
     }
 
     fn add(&mut self, line: &[u8]) -> Result<(), LinkError> {
@@ -170,7 +186,9 @@ impl Store for Wire {
     }
 
     fn get(&mut self, name: &str) -> Result<Option<Vec<u8>>, LinkError> {
-        Ok(self.shared.borrow().store.get(name).cloned())
+        let mut s = self.shared.borrow_mut();
+        s.opened.push(name.to_string());
+        Ok(s.store.get(name).cloned())
     }
 
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), LinkError> {

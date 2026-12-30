@@ -2,6 +2,7 @@
 //! does with what the screen asks.
 
 use azul::prelude::*;
+use azworkspace_core::server_orders::accounts::Opens;
 
 use crate::{
     ws::{Sheet, Ws},
@@ -13,6 +14,7 @@ use crate::{
     ws_lines::Line,
     ws_mesh::MeshAct,
     ws_nav::{Section, View},
+    ws_orders::{opens_noted, with_scripts, Then},
     Manager,
 };
 
@@ -49,6 +51,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
     if ws.vm.ending.is_some() && matches!(act, FleetAct::Update(_) | FleetAct::UpdateThese { .. } | FleetAct::Back(_) | FleetAct::Adopt(_) | FleetAct::Publish(_)) {
         ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-busy"));
         return;
+    }
+    // the look reads the folder of azproxy with a script
+    if let FleetAct::Adopt(server) = &act {
+        if opens_noted(ws, server) == Opens::OnlyOrders {
+            with_scripts(ws, server, Then::Adopt, out);
+            return;
+        }
     }
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Fleet;

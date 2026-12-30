@@ -4,19 +4,19 @@ use azul_crypto::{rng::OsRng, sig::SigningKeys};
 
 use super::*;
 use crate::{
-    frame::Facts,
+    frame::{BuiltFor, Facts},
     send::Login,
     server::Fails,
     testing::keys,
-    testkit::{wire, Line, Program, Toy, Wire},
-    ClaimNo, Unsure,
+    testkit::{wire, Line, Opens, Program, Toy, Wire},
+    ClaimNo, Release, Unsure,
 };
 
 /// Why the app has no program.
 type NoFile = &'static str;
 
 fn run(wire: &Wire, keys: &SigningKeys, kept: Option<Known>) -> Ready<(), NoFile> {
-    let sender = Sender { way: wire, login: Login::Root, keys };
+    let sender = Sender { way: wire, login: Login::Root, keys, name: "Anna, laptop" };
     let file = |processor| match processor {
         Processor::X86_64 => Ok(b"the new program".to_vec()),
         Processor::Aarch64 => Err("not released"),
@@ -26,14 +26,14 @@ fn run(wire: &Wire, keys: &SigningKeys, kept: Option<Known>) -> Ready<(), NoFile
 
 fn takes(ready: Ready<(), NoFile>) -> (Known, Came) {
     match ready {
-        Ready::Takes { known, came } => (known, came),
+        Ready::Takes { known, came, .. } => (known, came),
         other => panic!("{other:?}"),
     }
 }
 
 fn takes_old(ready: Ready<(), NoFile>) -> (Known, Stays<NoFile>) {
     match ready {
-        Ready::TakesOld { known, version, why } if version == Release::read("0.0.1").unwrap() => (known, why),
+        Ready::TakesOld { known, looked, why } if looked.program.version == Release::read("0.0.1").unwrap() => (known, why),
         other => panic!("{other:?}"),
     }
 }
@@ -84,7 +84,7 @@ fn an_older_program_is_replaced_and_a_newer_one_stays() {
 }
 
 fn facts(file: &[u8]) -> Facts {
-    Facts { name: "toy".into(), orders: Toy::VERSION, version: Toy::RELEASE, sha384: Digest::of(file) }
+    Facts { name: "toy".into(), orders: Toy::VERSION, version: Toy::RELEASE, sha384: Digest::of(file), built_for: BuiltFor::THIS }
 }
 
 /// A correction in the program that changes no order.
@@ -102,24 +102,24 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     };
     put("an old program");
     let (known, came) = takes(run(&wire, &keys, Some(known)));
-    assert_eq!((came, wire.used()), (Came::Replaced, ["order", "-sm", "order"].map(str::to_string).to_vec()));
+    assert_eq!((came, wire.used()), (Came::Replaced, ["order", "order"].map(str::to_string).to_vec()));
     assert_eq!(wire.bed.text("/usr/local/bin/toy"), "the new program");
 
     // the source has nothing newer yet: the same file does not go over the line again, and the machine takes orders
     put("the new program");
     let (known, why) = takes_old(run(&wire, &keys, Some(known)));
-    assert_eq!((why, wire.used()), (Stays::NoNewer, ["order", "-sm"].map(str::to_string).to_vec()));
+    assert_eq!((why, wire.used()), (Stays::NoNewer, vec!["order".to_string()]));
 
     // the machine does not take it, because it does not start there
     put("an old program");
     *wire.bed.machine.says.borrow_mut() = Err(Fails::NotStarted);
     let (known, why) = takes_old(run(&wire, &keys, Some(known)));
-    assert_eq!((why, wire.used()), (Stays::NotTaken(frame::No::ProgramFails), ["order", "-sm", "order"].map(str::to_string).to_vec()));
+    assert_eq!((why, wire.used()), (Stays::NotTaken(frame::No::ProgramFails), ["order", "order"].map(str::to_string).to_vec()));
     assert_eq!(wire.bed.text("/usr/local/bin/toy"), "an old program");
 
     // the source cannot be reached
     put("an old program");
-    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna, laptop" };
     let none = |_| Err::<Vec<u8>, NoFile>("no network");
     let (known, why) = takes_old(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng));
     assert_eq!(why, Stays::NoFile("no network"));
@@ -137,11 +137,41 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     assert_eq!(run(&wire, &keys, Some(known)), Ready::NotReplaced(Sent::Ended(Ended::No(frame::No::ProgramFails))));
 }
 
+/// The key of the app opens only orders, as on each server after its lock down. Such a server gets the next program too.
+#[test]
+fn a_key_that_opens_only_orders_brings_the_next_program() {
+    let (wire, keys) = (wire("ready-only-orders"), keys());
+    let (known, _) = takes(run(&wire, &keys, None));
+    wire.opens.set(Opens::OnlyOrders);
+    for orders in [Toy::VERSION, Toy::VERSION - 1] {
+        wire.version.set(orders);
+        wire.release.set(Release::read("0.0.1").unwrap());
+        *wire.bed.machine.file.borrow_mut() = b"an old program".to_vec();
+        *wire.bed.machine.says.borrow_mut() = Ok(facts(b"the new program"));
+        wire.bed.put("/usr/local/bin/toy", "an old program");
+        wire.used();
+        match run(&wire, &keys, Some(known)) {
+            Ready::Takes { came: Came::Replaced, .. } if orders == Toy::VERSION => {}
+            // the answer about the new program goes through the same wire, so here it is as old as the one before
+            Ready::FileOlder { have } if have == orders => {}
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(wire.bed.text("/usr/local/bin/toy"), "the new program");
+        assert!(wire.used().iter().all(|door| door == "order"));
+    }
+
+    // there is no program for its processor yet: it still takes the orders that both know
+    wire.version.set(Toy::VERSION);
+    wire.built_for.set(BuiltFor::Linux(Processor::Aarch64));
+    let (_, why) = takes_old(run(&wire, &keys, Some(known)));
+    assert_eq!(why, Stays::NoFile("not released"));
+}
+
 /// Somebody who signs in as another user than root starts the program through `sudo`, and `sudo` ends with 1 when there is none.
 #[test]
 fn a_machine_without_the_program_gets_it_also_through_sudo() {
     let (wire, keys) = (wire("ready-sudo"), keys());
-    let sender = Sender { way: &wire, login: Login::Sudo, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Sudo, keys: &keys, name: "Anna, laptop" };
     let file = |_| Ok::<_, NoFile>(b"the new program".to_vec());
     let (known, _) = takes(ready::<Toy, _, _>(&sender, None, &file, &mut OsRng));
     wire.used();
@@ -171,9 +201,9 @@ fn a_version_is_three_numbers() {
 fn a_machine_of_somebody_else_stays_as_it_is() {
     let (wire, keys, other) = (wire("ready-other"), keys(), keys());
     takes(run(&wire, &keys, None));
-    let owner = wire.bed.text("/var/lib/toy/owner");
+    let list = wire.bed.text("/var/lib/toy/keys");
     assert_eq!(run(&wire, &other, None), Ready::NotBrought(Brought::Claim(Ended::No(ClaimNo::OtherOwner))));
-    assert_eq!(wire.bed.text("/var/lib/toy/owner"), owner);
+    assert_eq!(wire.bed.text("/var/lib/toy/keys"), list);
 }
 
 #[test]
@@ -200,9 +230,35 @@ fn a_program_that_can_be_had_again_is_asked_for_only_when_it_is_needed() {
         asked.set(asked.get() + 1);
         Ok::<_, NoFile>(b"the new program".to_vec())
     };
-    let sender = Sender { way: &wire, login: Login::Sudo, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Sudo, keys: &keys, name: "Anna, laptop" };
     let (known, _) = takes(ready::<Toy, _, _>(&sender, None, &file, &mut OsRng));
     takes(ready::<Toy, _, _>(&sender, Some(known), &file, &mut OsRng));
     assert_eq!(asked.get(), 1);
     assert!(wire.commands.borrow().iter().all(|text| text == "uname -sm" || text.starts_with("sudo -n ")));
+}
+
+/// Clara has a machine in her app that Anna set up, and her app is newer than the program there.
+#[test]
+fn an_admin_uses_the_old_program_and_does_not_send_another() {
+    let (wire, anna, clara) = (wire("ready-admin"), keys(), keys());
+    let (known, _) = takes(run(&wire, &anna, None));
+    let mut access = wire.bed.home.access().unwrap();
+    let mut lines: Vec<crate::Line> = access.keys.entries().iter().map(|entry| crate::Line { entry: entry.clone(), proof: crate::Proof::WasThere }).collect();
+    lines.push(crate::testing::line(known.server, "Clara", Role::Admin, &clara));
+    access.keys = access.keys.changed(known.server, &lines).unwrap();
+    wire.bed.home.set_access(&access).unwrap();
+
+    // she finds it although her computer never saw it, and is no owner by that
+    let (hers, came) = takes(run(&wire, &clara, None));
+    assert_eq!((hers.server, came), (known.server, Came::WasThere));
+    assert_eq!(wire.bed.home.access().unwrap(), access);
+    wire.used();
+
+    wire.release.set(Release::read("0.0.1").unwrap());
+    let (hers, why) = takes_old(run(&wire, &clara, Some(hers)));
+    assert_eq!((why, wire.used()), (Stays::Refused(Refusal::NotAllowed { needs: Role::Owner }), vec!["order".to_string()]));
+    // with other orders she has to wait for an owner
+    wire.version.set(Toy::VERSION - 1);
+    assert_eq!(run(&wire, &clara, Some(hers)), Ready::NotReplaced(Sent::Ended(Ended::Refused(Refusal::NotAllowed { needs: Role::Owner }))));
+    assert_eq!(wire.used(), ["order"]);
 }

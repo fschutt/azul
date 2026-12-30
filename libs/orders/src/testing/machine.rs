@@ -7,6 +7,7 @@ use std::{
     io,
     os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -25,7 +26,7 @@ use crate::{
         kernel::{self, Limit, Moment, Right},
         order, put_back, Answer, Attachment, Boot, CameBy, Content, Fails, Home, Machine, NoTimer, Place, Work,
     },
-    Act, Claim, ClaimEnded, Claimed, Digest, Ended, Number, OrderSet, OwnerKey, Refusal, ServerId,
+    prove, Act, Claim, ClaimEnded, Claimed, Digest, Ended, Entry, Line, Number, OrderSet, Proof, PublicKey, Refusal, Role, ServerId,
 };
 
 /// A server that is a folder. The clock and the connection are what the test says.
@@ -162,7 +163,7 @@ pub fn unreadable() -> Read<Moment> {
 pub const PROGRAM: &[u8] = b"the program";
 
 pub fn claim_with(bed: &Bed, keys: &SigningKeys, program: &[u8]) -> ClaimEnded {
-    let bytes = Claim { program: Digest::of(program), owner: OwnerKey::of(&keys.verify_keys()) }.to_bytes().unwrap();
+    let bytes = Claim { program: Digest::of(program), name: "Anna, laptop".into(), key: PublicKey::of(&keys.verify_keys()) }.to_bytes().unwrap();
     claim(&bed.home, &bed.machine, &mut OsRng, &mut &bytes[..])
 }
 
@@ -171,7 +172,8 @@ type OwnEnded<W> = Ended<<<W as Work>::Orders as OrderSet>::Done, <<W as Work>::
 /// A machine with an owner, and the app of that owner. An order goes the whole way: it is sealed, checked, carried out, and its answer is read.
 pub struct Owned<W> {
     pub bed: Bed,
-    pub keys: SigningKeys,
+    /// The computer that gives the orders. A test that needs another one puts its keys here.
+    pub keys: Rc<SigningKeys>,
     pub server: ServerId,
     pub number: Cell<u64>,
     pub work: RefCell<W>,
@@ -182,7 +184,7 @@ impl<W: Work> Owned<W> {
     ///
     /// The machine did not take the owner.
     pub fn new(name: &str, work: W) -> Owned<W> {
-        let (bed, keys) = (Bed::new(name, W::Orders::NAME), keys());
+        let (bed, keys) = (Bed::new(name, W::Orders::NAME), Rc::new(keys()));
         let Ended::Done(Claimed::New { server }) = claim_with(&bed, &keys, PROGRAM) else { panic!("not claimed") };
         Owned { bed, keys, server, number: Cell::new(0), work: RefCell::new(work) }
     }
@@ -203,6 +205,39 @@ impl<W: Work> Owned<W> {
 
     pub fn frame(&self, order: frame::Order) -> Ended<frame::Done, frame::No> {
         read(&self.take(&self.bytes(&Act::Frame(order))))
+    }
+
+    /// The lines of the list that the machine has now, for a new one.
+    ///
+    /// # Panics
+    ///
+    /// The machine has no list.
+    pub fn lines(&self) -> Vec<Line> {
+        let keys = self.bed.home.access().unwrap().keys;
+        keys.entries().iter().map(|entry| Line { entry: entry.clone(), proof: Proof::WasThere }).collect()
+    }
+
+    /// Gives the order for a list with these lines, based on the one that is there.
+    ///
+    /// # Panics
+    ///
+    /// The machine has no list.
+    pub fn set_keys(&self, keys: Vec<Line>) -> Ended<frame::Done, frame::No> {
+        let was = self.bed.home.access().unwrap().keys.digest();
+        self.frame(frame::Order::SetKeys { was, keys })
+    }
+
+    /// Lets one more computer in, and gives its keys.
+    ///
+    /// # Panics
+    ///
+    /// The computer whose turn it is may not do that.
+    pub fn let_in(&self, name: &str, role: Role) -> Rc<SigningKeys> {
+        let new = Rc::new(keys());
+        let mut lines = self.lines();
+        lines.push(line(self.server, name, role, &new));
+        assert_eq!(self.set_keys(lines), Ended::Done(frame::Done::KeysSet));
+        new
     }
 
     /// The file behind an order, as the program gets it.
@@ -234,6 +269,16 @@ impl<W: Work> Owned<W> {
     pub fn called(&self, call: &str) -> bool {
         self.bed.machine.calls.borrow().iter().any(|found| found == call)
     }
+}
+
+/// A line for a new key, with its proof.
+///
+/// # Panics
+///
+/// The computer gives no random numbers.
+pub fn line(server: ServerId, name: &str, role: Role, keys: &SigningKeys) -> Line {
+    let entry = Entry { name: name.into(), role, key: PublicKey::of(&keys.verify_keys()) };
+    Line { entry, proof: Proof::Signed(prove(server, role, keys, &mut OsRng).unwrap()) }
 }
 
 /// As the app reads the line.

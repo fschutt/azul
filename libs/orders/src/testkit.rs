@@ -2,10 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, OrderSet, Release, SecretText};
+use crate::{Attached, Digest, Does, OrderSet, Release, Role, SecretText};
 #[cfg(unix)]
 pub use {
-    wire::{wire, Line, Program, Wire},
+    wire::{wire, Line, Opens, Program, Wire},
     work::{owned, ToyWork, LIMIT, RULE},
 };
 
@@ -24,6 +24,8 @@ pub enum Toy {
     /// Changes a rule that can go back, and ends in this way.
     Rule { rule: String, way: Way },
     Package { sha384: Digest, bytes: u64 },
+    /// Only looks.
+    Look,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,13 +67,28 @@ impl OrderSet for Toy {
             Toy::Password { .. } => "password",
             Toy::Rule { .. } => "rule",
             Toy::Package { .. } => "package",
+            Toy::Look => "toy-look",
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            Toy::Name { .. } | Toy::Password { .. } | Toy::Rule { .. } | Toy::Look => Role::Admin,
+            Toy::Package { .. } => Role::Owner,
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Toy::Name { .. } | Toy::Password { .. } | Toy::Rule { .. } | Toy::Package { .. } => Does::Changes,
+            Toy::Look => Does::Looks,
         }
     }
 
     fn attached(&self) -> Attached {
         match self {
             Toy::Package { sha384, bytes } => Attached::File { sha384: *sha384, bytes: *bytes },
-            Toy::Name { .. } | Toy::Password { .. } | Toy::Rule { .. } => Attached::Nothing,
+            Toy::Name { .. } | Toy::Password { .. } | Toy::Rule { .. } | Toy::Look => Attached::Nothing,
         }
     }
 }
@@ -129,7 +146,7 @@ mod work {
 
         fn rights(order: &Toy) -> &'static [Right] {
             match order {
-                Toy::Name { .. } | Toy::Password { .. } | Toy::Package { .. } => &[],
+                Toy::Name { .. } | Toy::Password { .. } | Toy::Package { .. } | Toy::Look => &[],
                 Toy::Rule { .. } => &[Right::Network],
             }
         }
@@ -137,6 +154,7 @@ mod work {
         fn carry_out(&mut self, order: Toy, desk: &mut Desk<'_, ToyWork>) -> CarriedBy<ToyWork> {
             match order {
                 Toy::Name { name } => Carried::Done(ToyDone::Named(name)),
+                Toy::Look => Carried::Done(ToyDone::Named("looked".to_string())),
                 Toy::Password { password } => Carried::Done(ToyDone::Named(password.expose().len().to_string())),
                 Toy::Package { .. } => match desk.file() {
                     FileOf::Here(file) => match file.whole() {

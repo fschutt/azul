@@ -43,20 +43,18 @@ fn manifest(serial: &str, program: &[u8]) -> String {
 }
 
 /// The files of our own build of the mail server, by the target of their rows.
-static MAIL_FILES: [(&str, &[u8]); 3] =
-    [("server-x86_64-unknown-linux-musl", b"our server"), ("tool-x86_64-unknown-linux-musl", b"the tool"), ("source", b"the source of our server")];
+static MAIL_FILES: [(&str, &[u8]); 2] = [("server-x86_64-unknown-linux-musl", b"our server"), ("source", b"the source of our server")];
 
-/// The list of the mail server as `libs/azci-tools/stalwart/make-list.sh` writes it, with the lines for one CPU. The server is there twice:
-/// the download of the Stalwart project, then our own build.
+/// The list of the mail server as `libs/azci-tools/stalwart/make-list.sh` writes it, with the lines for one CPU. A list may also name
+/// a download of the Stalwart project, so there is one before our own build.
 fn mail_list(serial: &str) -> String {
     let named = |data: &[u8]| format!("{} {}", encode_hex(&azul_crypto::hash::sha256_parts(&[data])), data.len());
-    let [(_, server), (_, tool), (_, source)] = MAIL_FILES;
+    let [(_, server), (_, source)] = MAIL_FILES;
     let (project, store) = ("https://github.com/stalwartlabs", "https://tools.azlin.io/install/stalwart/stalwart");
     let lines = [
-        format!("azlin-mail-server 1\nprogram stalwart\nserial {serial}\nissued 1\nversion v1.4.0\ntool v2.0.1"),
+        format!("azlin-mail-server 1\nprogram stalwart\nserial {serial}\nissued 1\nversion v1.4.0"),
         format!("file server {TARGET} {} {project}/stalwart/releases/download/v1.4.0/x.tar.gz", named(b"the server of the project")),
         format!("file server {TARGET} {} {store}-server-x86_64-linux", named(server)),
-        format!("file tool {TARGET} {} {project}/cli/releases/download/v2.0.1/x.tar.xz {store}-tool-x86_64-linux", named(tool)),
         format!("source {} {store}-source", named(source)),
         "hole GHSA-aaaa-bbbb-cccc high - 1.4.1\n".to_string(),
     ];

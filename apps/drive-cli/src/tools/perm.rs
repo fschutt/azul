@@ -101,6 +101,7 @@ impl<'a> OpenFile<'a> {
         }
         #[cfg(not(windows))]
         {
+            // drop: only Windows looks at the path, it is no answer of a call
             let _ = folder;
             Ok(())
         }
@@ -122,6 +123,7 @@ impl<'a> OpenFile<'a> {
         }
         #[cfg(not(windows))]
         {
+            // drop: only Windows looks at the path, it is no answer of a call
             let _ = folder;
             Ok(())
         }
@@ -434,6 +436,7 @@ pub fn check_the_computers(folder: &Path, path: &Path) -> Result<(), Failure> {
     }
     #[cfg(not(windows))]
     {
+        // drop: only Windows looks at the two paths, they are no answer of a call
         let _ = (folder, path);
         Ok(())
     }
@@ -702,6 +705,7 @@ fn open_new(path: &Path, mode: u32) -> std::io::Result<fs::File> {
     #[cfg(windows)]
     if let Err(why) = win::give_to_the_computer(path) {
         drop(file);
+        // drop: the caller hears why the write failed; a file that stays is an empty one with a temporary name, which nobody reads
         let _ = fs::remove_file(path);
         return Err(why);
     }

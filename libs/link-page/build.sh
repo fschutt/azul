@@ -11,6 +11,7 @@
 # Needs Rust with the target wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown) and a clang that knows
 # wasm32 (the zstd of libs/compress is written in C).
 set -eu
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 
 out=${1:?usage: build.sh OUT [HOST [STORAGE]]}
 host=${2:-open.azlin.io}

@@ -5,23 +5,18 @@
 //! server is deleted once the storage has it, and how long the server waits first. The mail that was on the
 //! server before is copied and stays; the user may have it deleted after the copy, like new mail.
 //!
-//! The server is asked with one read-only script (the status of the program and the last lines of
-//! its log). The rule file `/etc/azlin/rules.json` is written whole from the saved settings, so
-//! the file on the server equals what the user chose. The setting is saved in the workspace folder
-//! only after the server took the rule.
+//! The server is asked and told with orders ([`crate::ws_orders`]). It gets the rules of all mailboxes at once, made from the saved settings, so what it
+//! does equals what the user chose. The setting is saved in the workspace folder only after the server took the rules.
 //!
 //! The log holds the time, the first 8 characters of a hash and a state. It never holds a subject
 //! or an address.
 
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use azlin_deliver::{
     journal::{Counts, Event, Step},
     rules::mailbox_id,
-    status::{self, MailboxStatus, Status},
+    status::{MailboxStatus, Status},
 };
 use azul::prelude::*;
 use azul_appkit::{
@@ -32,30 +27,26 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Mailbox,
     checks::Level,
-    limits::Limits,
-    server_files::{self, Backlog, MailboxRule, Rules, BIN_DIR, DELIVER_UNIT, MAX_DELAY_SECONDS, SYNC_UNIT},
+    server_orders::{
+        drive::{rules, Looked, OldMail, Rules, Runs, Seconds, Then},
+        Seen,
+    },
     ssh::Target,
-    stalwart_plan::Mode,
-    words::Words,
+    words::{Outcome, Words},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ws::{Services, Ws},
+    ws::Ws,
     ws_actions::{work, Act, Effect},
     ws_commands::{card_bar, choice, switch},
-    ws_jobs::{self, Next, WsJob},
+    ws_jobs::{self, Next, WsJob, WsResult},
     ws_lines::{Line, Place},
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, idle_button, muted, plain, primary},
     ws_nav::Section,
+    ws_orders::{Deleting, Way},
     Manager,
 };
-
-/// The one program on the server, and the two users its two sides run as (see CONTRACT.md of the
-/// program). The state of each side is private to its user, so the script runs the program as it.
-const PROGRAM: &str = "azdrive";
-const DELIVER_USER: &str = "azlin-deliver";
-const SYNC_USER: &str = "azlin-sync";
 
 /// The file of the saved settings, in the workspace folder.
 pub(crate) const SETTINGS_FILE: &str = "mail_sync.json";
@@ -69,9 +60,6 @@ const SETTINGS_MAX: usize = 1000;
 /// How many lines of the log the page shows.
 const LOG_SHOWN: usize = 50;
 
-/// How many bytes of each part of the answer are read.
-const PART_MAX: usize = status::MAX_FILE_BYTES;
-
 /// A side that has written no status for this many seconds does not run any more, whatever systemd says. One pass
 /// over many big messages may take minutes.
 const STILL_AFTER: u64 = 3600;
@@ -80,7 +68,7 @@ const STILL_AFTER: u64 = 3600;
 pub(crate) const LOOK_EVERY_SECS: u64 = 60;
 
 /// The waits the page offers before a copy is deleted, in seconds (the program's cap is 30 days).
-pub(crate) const DELAYS: [u64; 5] = [0, 3600, 24 * 3600, 7 * 24 * 3600, MAX_DELAY_SECONDS];
+pub(crate) const DELAYS: [u64; 5] = [0, 3600, 24 * 3600, 7 * 24 * 3600, Seconds::MOST];
 
 /// What the user chose for one mailbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,18 +76,17 @@ pub(crate) struct Setting {
     pub(crate) address: String,
     pub(crate) delete_after_sync: bool,
     pub(crate) delay_seconds: u64,
-    pub(crate) backlog: Backlog,
+    /// The mail that was there before the copying began.
+    pub(crate) backlog: OldMail,
 }
 
 impl Setting {
-    /// The rule the program reads for this setting. A mailbox that does not delete does not delete
-    /// its old mail either.
-    pub(crate) fn rule(&self) -> MailboxRule {
-        let mut rule = MailboxRule::new(&self.address);
-        rule.delete_after_sync = self.delete_after_sync;
-        rule.delay_seconds = self.delay_seconds.min(MAX_DELAY_SECONDS);
-        rule.backlog = if !self.delete_after_sync && self.backlog == Backlog::CopyDelete { Backlog::Copy } else { self.backlog };
-        rule
+    /// The rule for the server. A mailbox that does not delete does not delete its old mail either.
+    pub(crate) fn rule(&self) -> Then {
+        match Seconds::try_from(self.delay_seconds.min(Seconds::MOST)) {
+            Ok(after) if self.delete_after_sync => Then::Goes { after, old: self.backlog },
+            Ok(_) | Err(_) => Then::Stays,
+        }
     }
 }
 
@@ -169,7 +156,7 @@ impl SyncState {
     }
 }
 
-/// An address that may be written into a script: one `@`, then letters, digits and `. _ + -`.
+/// An address that a rule can name: one `@`, then letters, digits and `. _ + -`.
 fn plain_address(address: &str) -> bool {
     let mut parts = address.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else { return false };
@@ -188,7 +175,7 @@ pub(crate) fn load_settings(dir: &Path) -> Vec<Setting> {
     settings.retain(|s| plain_address(&s.address));
     settings.truncate(SETTINGS_MAX);
     for setting in &mut settings {
-        setting.delay_seconds = setting.delay_seconds.min(MAX_DELAY_SECONDS);
+        setting.delay_seconds = setting.delay_seconds.min(Seconds::MOST);
     }
     settings
 }
@@ -244,7 +231,7 @@ pub(crate) fn setting_of(ws: &Ws, address: &str) -> Setting {
         address: address.to_string(),
         delete_after_sync: linked(ws),
         delay_seconds: DELAYS[2],
-        backlog: Backlog::Copy,
+        backlog: OldMail::Stays,
     })
 }
 
@@ -261,39 +248,43 @@ fn status_of<'a>(ws: &'a Ws, address: &str) -> Option<&'a MailboxStatus> {
 fn on_server(ws: &Ws, address: &str) -> Option<Setting> {
     let own = status_of(ws, address)?;
     let backlog = match own.backlog {
-        azlin_deliver::rules::Backlog::CopyDelete => Backlog::CopyDelete,
-        _ => Backlog::Copy,
+        azlin_deliver::rules::Backlog::CopyDelete => OldMail::Goes,
+        azlin_deliver::rules::Backlog::Undecided | azlin_deliver::rules::Backlog::Copy => OldMail::Stays,
     };
     Some(Setting { address: address.to_string(), delete_after_sync: own.delete_after_sync, delay_seconds: own.delay_seconds, backlog })
 }
 
-/// The rule file again when a mailbox was made since it was written: without a rule its mail is not copied. Each
+/// The rules again when a mailbox was made since the server got them: without a rule its mail is not copied. Each
 /// mailbox asks once in a run: the program needs a moment until its status names it.
 fn missing_rules(ws: &mut Ws) -> Option<WsJob> {
     if !ws.may_change_drive() || crate::ws_drive_key::note_of(ws).is_none() {
         return None;
     }
-    let (server, target) = server_target(ws)?;
+    let (_, way) = server_way(ws)?;
     whole_status(ws)?;
     let new: Vec<String> = addresses(ws).into_iter().filter(|a| status_of(ws, a).is_none() && !ws.sync.ruled.contains(a)).collect();
     if new.is_empty() {
         return None;
     }
     let settings = ws.sync.settings.clone();
-    let rules = Box::new(rules_of(ws, &settings));
     ws.sync.ruled.extend(new);
-    let services = ws.services_for(&server);
-    Some(WsJob::Sync(Box::new(Job::Rules { target, rules, previous: settings.clone(), settings, store: None, services })))
+    match rules_of(ws, &settings) {
+        Ok(rules) => Some(job_of(way, What::Rules { rules, previous: settings.clone(), settings, store: None })),
+        Err(words) => {
+            ws.notice = Some(words);
+            None
+        }
+    }
 }
 
-/// The rule file for the mailboxes there are.
-pub(crate) fn rules_of(ws: &Ws, settings: &[Setting]) -> Rules {
-    let mut rules = Rules::default();
-    for address in addresses(ws) {
-        let setting = settings.iter().find(|s| s.address == address).cloned().unwrap_or_else(|| setting_of(ws, &address));
-        rules.mailboxes.push(setting.rule());
-    }
-    rules
+/// The rules for the mailboxes there are.
+///
+/// # Errors
+///
+/// An address that no rule can name, or too many of them.
+pub(crate) fn rules_of(ws: &Ws, settings: &[Setting]) -> Outcome<Rules> {
+    let all: Vec<Setting> = addresses(ws).iter().map(|address| settings.iter().find(|s| s.address == *address).cloned().unwrap_or_else(|| setting_of(ws, address))).collect();
+    rules(all.iter().map(|setting| (setting.address.as_str(), setting.rule())))
 }
 
 /// The last look at `server`.
@@ -303,137 +294,115 @@ pub(crate) fn look_of<'a>(ws: &'a Ws, server: &str) -> Option<&'a SyncLook> {
 
 // ---- the server ----
 
-/// The script that reads the status of both sides of the copy program and the last lines of the
-/// log of the first. It changes nothing. Each side is run as its own user, which owns its state.
-pub(crate) fn read_script() -> String {
-    let bin = format!("{BIN_DIR}/{PROGRAM}");
-    let run = |user: &str| format!("$SUDO runuser -u {user} -- {bin}");
-    let (deliver, sync) = (run(DELIVER_USER), run(SYNC_USER));
-    format!(
-        "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nif [ ! -x {bin} ]; then echo AZ-SYNC=missing; exit 0; fi\necho AZ-SYNC=ok\necho AZ-STATUS-BEGIN\n{deliver} deliver status --json 2>/dev/null || true\necho AZ-STATUS-END\necho AZ-UPLOAD-BEGIN\n{sync} sync status --json 2>/dev/null || true\necho AZ-UPLOAD-END\necho AZ-JOURNAL-BEGIN\n{deliver} deliver journal --tail {LOG_SHOWN} 2>/dev/null || true\necho AZ-JOURNAL-END\necho AZ-UNITS-BEGIN\nfor u in {DELIVER_UNIT} {SYNC_UNIT}; do systemctl is-active \"$u.service\" 2>/dev/null || true; done\necho AZ-UNITS-END\necho \"AZ-NOW=$(date +%s)\"\n"
-    )
-}
-
-/// The script that stops (`on`) or goes on with the deleting of one mailbox.
-pub(crate) fn hold_script(address: &str, on: bool) -> Option<String> {
-    if !plain_address(address) {
-        return None;
-    }
-    let bin = format!("{BIN_DIR}/{PROGRAM}");
-    let verb = if on { "hold" } else { "release" };
-    Some(format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO runuser -u {DELIVER_USER} -- {bin} deliver {verb} --mailbox '{address}'\n"))
-}
-
-/// The text between two marker lines.
-fn between<'a>(text: &'a str, begin: &str, end: &str) -> &'a str {
-    let Some(start) = text.find(begin).map(|i| i + begin.len()) else { return "" };
-    let rest = &text[start..];
-    let stop = rest.find(end).unwrap_or(rest.len());
-    &rest[..stop]
-}
-
-/// A part of the answer, cut at the cap (at a character).
-fn capped(text: &str) -> &str {
-    match text.char_indices().find(|(at, _)| *at >= PART_MAX) {
-        Some((at, _)) => &text[..at],
-        None => text,
-    }
-}
-
-/// Reads what [`read_script`] printed. A status that cannot be read is no status: the program
-/// has not written one yet.
-pub(crate) fn parse(stdout: &str) -> Look {
-    if stdout.lines().any(|l| l.trim() == "AZ-SYNC=missing") {
-        return Look { program: Program::Missing, upload: None, journal: Vec::new(), stopped: false };
-    }
-    let status_text = capped(between(stdout, "AZ-STATUS-BEGIN", "AZ-STATUS-END")).trim();
-    // `null` is what a side prints before its first pass
-    let status: Option<Status> = serde_json::from_str(status_text).ok();
+/// What the page shows of the two services. A status that cannot be read is none: the program has not written one yet.
+pub(crate) fn look_at(looked: Looked) -> Look {
+    let services = match looked {
+        Looked::NoProgram => return Look { program: Program::Missing, upload: None, journal: Vec::new(), stopped: false },
+        Looked::There(services) => services,
+    };
+    // `null` is the status of a service before its first pass
+    let status: Option<Status> = json_of(&services.reads.status);
     // the clock of the server: ours may be another one
-    let now = stdout.lines().find_map(|l| l.trim().strip_prefix("AZ-NOW=")?.parse::<u64>().ok());
-    let still = status.as_ref().zip(now).is_some_and(|(s, now)| now.saturating_sub(s.updated) > STILL_AFTER);
-    let stopped = still || capped(between(stdout, "AZ-UNITS-BEGIN", "AZ-UNITS-END")).split_whitespace().any(|state| state != "active");
-    let program = status.map_or(Program::Idle, |s| Program::Running(Box::new(s)));
-    let upload: Option<UploadSide> = serde_json::from_str(capped(between(stdout, "AZ-UPLOAD-BEGIN", "AZ-UPLOAD-END")).trim()).ok();
-    let mut journal: Vec<Event> = capped(between(stdout, "AZ-JOURNAL-BEGIN", "AZ-JOURNAL-END"))
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Event>(line.trim()).ok())
-        .filter(|event| event.s.is_message())
-        .collect();
+    let still = match (&status, &services.now) {
+        (Some(status), Seen::Known(now)) => now.saturating_sub(status.updated) > STILL_AFTER,
+        (Some(_), Seen::NotKnown) | (None, _) => false,
+    };
+    let ended = [&services.reads, &services.sends].iter().any(|service| service.runs == Seen::Known(Runs::No));
+    let mut journal: Vec<Event> = match &services.record {
+        Seen::Known(lines) => lines.lines().filter_map(|line| serde_json::from_str::<Event>(line.trim()).ok()).filter(|event| event.s.is_message()).collect(),
+        Seen::NotKnown => Vec::new(),
+    };
     journal.reverse();
     journal.truncate(LOG_SHOWN);
-    Look { program, upload, journal, stopped }
+    Look { program: status.map_or(Program::Idle, |s| Program::Running(Box::new(s))), upload: json_of(&services.sends.status), journal, stopped: still || ended }
+}
+
+fn json_of<T: serde::de::DeserializeOwned>(text: &Seen<String>) -> Option<T> {
+    match text {
+        Seen::Known(text) => serde_json::from_str(text).ok(),
+        Seen::NotKnown => None,
+    }
 }
 
 // ---- jobs ----
 
 /// One piece of work on the server.
 #[derive(Clone)]
-pub(crate) enum Job {
+pub(crate) struct Job {
+    way: Way,
+    what: What,
+}
+
+#[derive(Clone)]
+enum What {
     /// Read the status and the log.
-    Look { server: String, target: Target, services: Services },
-    /// Write the rule file. When the server took it, the settings go to `store`.
-    Rules { target: Target, rules: Box<Rules>, settings: Vec<Setting>, previous: Vec<Setting>, store: Option<PathBuf>, services: Services },
-    /// Stop (`on`) or go on with the deleting of a mailbox.
-    Hold { target: Target, address: String, on: bool, services: Services },
+    Look { server: String },
+    /// Give the server the rules. When it took them, the settings go to `store`.
+    Rules { rules: Rules, settings: Vec<Setting>, previous: Vec<Setting>, store: Option<PathBuf> },
+    /// Stop or go on with the deleting of a mailbox.
+    Hold { address: String, deleting: Deleting },
 }
 
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     Looked { server: String, result: Result<Box<Look>, Words>, at: u64 },
-    /// The rule file was written, or why not; `previous` are the settings from before.
+    /// The server took the rules, or why not; `previous` are the settings from before.
     Written { result: Result<(), Words>, previous: Vec<Setting> },
-    Held { on: bool, result: Result<(), Words> },
-}
-
-/// Runs a script that has to end well.
-fn run_script(services: &Services, target: &Target, script: &str, failed: &str) -> Result<String, Words> {
-    let output = services.ssh.run(target, script, Duration::from_secs(60))?;
-    if output.code != 0 {
-        return Err(Words::new(failed));
-    }
-    Ok(output.stdout)
+    Held { deleting: Deleting, result: Result<(), Words> },
 }
 
 /// Runs `job`. Blocking.
-pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
-    match job {
-        Job::Look { server, target, services } => {
-            let result = run_script(&services, &target, &read_script(), "azworkspace-sync-read-failed").map(|text| Box::new(parse(&text)));
+pub(crate) fn run(job: Job, emit: &mut dyn FnMut(WsResult)) -> Answer {
+    let Job { way, what } = job;
+    let answer = match what {
+        What::Look { server } => {
+            let result = way.give(|door, at| door.look_drive(at)).map(|looked| Box::new(look_at(looked)));
             Answer::Looked { server, result, at: azul_appkit::update::unix_now() }
         }
-        Job::Rules { target, rules, settings, previous, store, services } => {
-            let result = server_files::rules_script(&rules, Mode::Apply, limits)
-                .and_then(|step| run_script(&services, &target, &step.script, "azworkspace-sync-write-failed"))
-                .map(|_| {
-                    if let Some(path) = store {
-                        keep_settings(&path, &settings);
-                    }
-                });
+        What::Rules { rules, settings, previous, store } => {
+            let result = way.give(|door, at| door.set_rules(at, &rules)).map(|()| {
+                if let Some(path) = store {
+                    keep_settings(&path, &settings);
+                }
+            });
             Answer::Written { result, previous }
         }
-        Job::Hold { target, address, on, services } => {
-            let result = hold_script(&address, on).ok_or_else(|| Words::new("azworkspace-sync-write-failed")).and_then(|script| run_script(&services, &target, &script, "azworkspace-sync-write-failed")).map(|_| ());
-            Answer::Held { on, result }
-        }
-    }
+        What::Hold { address, deleting } => Answer::Held { deleting, result: way.give(|door, at| door.deleting(at, &address, deleting)) },
+    };
+    way.tell(emit);
+    answer
 }
 
 /// The server the mail copy runs on, and its way in.
 pub(crate) fn server_target(ws: &Ws) -> Option<(String, Target)> {
-    let server = crate::ws_lines::mail_server(&ws.workspace)?;
-    server.host_key.as_ref()?;
-    let id = server.id.clone();
+    let id = copy_server(ws)?;
     let target = ws_jobs::target_of(ws, &id)?;
     Some((id, target))
 }
 
+/// The server the mail copy runs on, when a person said that it is the right one.
+fn copy_server(ws: &Ws) -> Option<String> {
+    let server = crate::ws_lines::mail_server(&ws.workspace)?;
+    server.host_key.as_ref()?;
+    Some(server.id.clone())
+}
+
+/// The way for orders to the server the mail copy runs on.
+pub(crate) fn server_way(ws: &Ws) -> Option<(String, Way)> {
+    let id = copy_server(ws)?;
+    let way = Way::to(ws, &id)?;
+    Some((id, way))
+}
+
+fn job_of(way: Way, what: What) -> WsJob {
+    WsJob::Sync(Box::new(Job { way, what }))
+}
+
 /// The job that looks at the copy on the mail server.
 pub(crate) fn look_job(ws: &Ws) -> Option<WsJob> {
-    let (server, target) = server_target(ws)?;
-    let services = ws.services_for(&server);
-    Some(WsJob::Sync(Box::new(Job::Look { server, target, services })))
+    let (server, way) = server_way(ws)?;
+    Some(job_of(way, What::Look { server }))
 }
 
 /// Puts an answer into the state. A look follows a change.
@@ -460,9 +429,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 ws.notice = Some(words);
             }
         },
-        Answer::Held { on, result } => match result {
+        Answer::Held { deleting, result } => match result {
             Ok(()) => {
-                ws.notice = Some(Words::new(if on { "azworkspace-sync-held-now" } else { "azworkspace-sync-released-now" }));
+                ws.notice = Some(Words::new(match deleting {
+                    Deleting::Stops => "azworkspace-sync-held-now",
+                    Deleting::GoesOn => "azworkspace-sync-released-now",
+                }));
                 next.jobs.extend(look_job(ws));
             }
             Err(words) => ws.notice = Some(words),
@@ -483,28 +455,27 @@ pub(crate) enum SyncAct {
     /// Wait this many seconds before deleting.
     Delay(String, u64),
     /// What to do with the old mail of this mailbox.
-    Backlog(String, Backlog),
-    /// Stop (`true`) or go on with deleting.
-    Hold(String, bool),
+    Backlog(String, OldMail),
+    /// Stop or go on with deleting.
+    Hold(String, Deleting),
     /// Copies the log as text.
     Export,
     /// Goes to the page where a storage is chosen.
     AddStorage,
 }
 
-/// Changes the setting of `address` and has the server take the new rule file.
+/// Changes the setting of `address` and has the server take the new rules.
 fn change(ws: &mut Ws, address: &str, edit: impl FnOnce(&mut Setting), out: &mut Vec<Effect>) {
-    let Some((server, target)) = server_target(ws) else {
+    let Some((_, way)) = server_way(ws) else {
         ws.notice = Some(Words::new("azworkspace-sync-needs-server"));
         return;
     };
-    let services = ws.services_for(&server);
     let previous = ws.sync.settings.clone();
     let mut setting = setting_of(ws, address);
     edit(&mut setting);
     // a mailbox that does not delete does not delete its old mail either
-    if !setting.delete_after_sync && setting.backlog == Backlog::CopyDelete {
-        setting.backlog = Backlog::Copy;
+    if !setting.delete_after_sync {
+        setting.backlog = OldMail::Stays;
     }
     let mut settings = previous.clone();
     match settings.iter_mut().find(|s| s.address == address) {
@@ -512,11 +483,16 @@ fn change(ws: &mut Ws, address: &str, edit: impl FnOnce(&mut Setting), out: &mut
         None => settings.push(setting),
     }
     settings.truncate(SETTINGS_MAX);
-    let rules = Box::new(rules_of(ws, &settings));
+    let rules = match rules_of(ws, &settings) {
+        Ok(rules) => rules,
+        Err(words) => {
+            ws.notice = Some(words);
+            return;
+        }
+    };
     ws.sync.settings = settings.clone();
     let store = ws.services.sample_dns.is_none().then(|| ws.dir.join(SETTINGS_FILE));
-    let job = WsJob::Sync(Box::new(Job::Rules { target, rules, settings, previous, store, services }));
-    work(ws, "azworkspace-busy-sync-write", job, out);
+    work(ws, "azworkspace-busy-sync-write", job_of(way, What::Rules { rules, settings, previous, store }), out);
 }
 
 /// `act` on the state.
@@ -529,19 +505,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
             }
         }
         SyncAct::Delete(address, on) => change(ws, &address, |s| s.delete_after_sync = on, out),
-        SyncAct::Delay(address, seconds) => change(ws, &address, |s| s.delay_seconds = seconds.min(MAX_DELAY_SECONDS), out),
+        SyncAct::Delay(address, seconds) => change(ws, &address, |s| s.delay_seconds = seconds.min(Seconds::MOST), out),
         SyncAct::Backlog(address, backlog) => change(ws, &address, |s| s.backlog = backlog, out),
-        SyncAct::Hold(address, on) => {
-            let Some((server, target)) = server_target(ws) else {
-                ws.notice = Some(Words::new("azworkspace-sync-needs-server"));
-                return;
-            };
-            let services = ws.services_for(&server);
-            let job = WsJob::Sync(Box::new(Job::Hold { target, address, on, services }));
-            work(ws, "azworkspace-busy-sync-write", job, out);
-        }
+        SyncAct::Hold(address, deleting) => match server_way(ws) {
+            Some((_, way)) => work(ws, "azworkspace-busy-sync-write", job_of(way, What::Hold { address, deleting }), out),
+            None => ws.notice = Some(Words::new("azworkspace-sync-needs-server")),
+        },
         SyncAct::Export => {
-            let text = server_target(ws).and_then(|(server, _)| look_of(ws, &server)).and_then(|l| l.result.as_ref().ok()).map(|l| log_text(&l.journal)).unwrap_or_default();
+            let text = copy_server(ws).and_then(|server| look_of(ws, &server)).and_then(|l| l.result.as_ref().ok()).map(|l| log_text(&l.journal)).unwrap_or_default();
             if text.is_empty() {
                 ws.notice = Some(Words::new("azworkspace-sync-log-empty"));
             } else {
@@ -598,7 +569,8 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
 /// Whether the tab looks now: it is open, a storage is linked, nothing runs, and the last look is
 /// old (or there was none in this run).
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
+    // the key that signs the orders is in the key store
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || !ws.services.keys_ready() {
         return false;
     }
     if ws.section != Section::Mail || ws.view() != crate::ws_nav::View::Sync || !linked(ws) {
@@ -732,7 +704,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
         Some(look) => match &look.result {
             Err(words) => children.push(card(
                 "workspace-sync-failed",
-                vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-sync-read-failed"))]), muted(&ws_look::say(words))],
+                vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&ws_look::say(words))])],
             )),
             Ok(found) => match &found.program {
                 Program::Missing => children.push(card("workspace-sync-missing", vec![heading(&t("azworkspace-sync-missing-title"))])),
@@ -807,12 +779,12 @@ fn asked(act: SyncAct) -> Act {
 
 /// What can be done with the backup of one mailbox.
 fn mailbox_commands(ws: &Ws, id: &str, address: &str, own: &MailboxStatus) -> Commands<Act> {
-    let hold = |on: bool| Act::Sync(SyncAct::Hold(address.to_string(), on));
+    let hold = |deleting: Deleting| Act::Sync(SyncAct::Hold(address.to_string(), deleting));
     let list = Commands::of(id, address);
     let list = if own.held {
-        list.main(Command::new(format!("{id}-go-on"), "azworkspace-sync-go-on", "play_arrow", hold(false)))
+        list.main(Command::new(format!("{id}-go-on"), "azworkspace-sync-go-on", "play_arrow", hold(Deleting::GoesOn)))
     } else {
-        list.with_some(setting_of(ws, address).delete_after_sync.then(|| Command::new(format!("{id}-stop"), "azworkspace-sync-stop", "pause", hold(true))))
+        list.with_some(setting_of(ws, address).delete_after_sync.then(|| Command::new(format!("{id}-stop"), "azworkspace-sync-stop", "pause", hold(Deleting::Stops))))
     };
     list.with(crate::ws_mail_back::ask(ws, address, &format!("{id}-back")))
 }
@@ -861,26 +833,15 @@ fn backlog_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: &Mailbo
     let count = Arg::from(own.backlog_total);
     let mut rows = vec![heading(&t("azworkspace-sync-old-title"))];
     match setting.backlog {
-        Backlog::Undecided => {
-            rows.push(plain(&t_args("azworkspace-sync-old-lead", &[("count", count)])));
-            rows.push(controls(vec![
-                primary(app, "azworkspace-sync-old-keep", &format!("{id}-keep"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::Copy))),
-                if setting.delete_after_sync {
-                    button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))
-                } else {
-                    idle_button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)), "azworkspace-sync-old-needs-delete")
-                },
-            ]));
-        }
-        Backlog::Copy => {
+        OldMail::Stays => {
             rows.push(plain(&t_args("azworkspace-sync-old-kept", &[("count", count)])));
             if setting.delete_after_sync {
-                rows.push(controls(vec![button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))]));
+                rows.push(controls(vec![button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), asked(SyncAct::Backlog(address.to_string(), OldMail::Goes)))]));
             }
         }
-        Backlog::CopyDelete => {
+        OldMail::Goes => {
             rows.push(plain(&t_args("azworkspace-sync-old-deleted", &[("count", count)])));
-            rows.push(controls(vec![button(app, "azworkspace-sync-old-keep", &format!("{id}-keep"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::Copy)))]));
+            rows.push(controls(vec![button(app, "azworkspace-sync-old-keep", &format!("{id}-keep"), Act::Sync(SyncAct::Backlog(address.to_string(), OldMail::Stays)))]));
         }
     }
     Some(card(&id, rows))

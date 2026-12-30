@@ -159,7 +159,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   line="${line%"${line##*[![:space:]]}"}"
   [ -n "$line" ] || continue
   case "$line" in
-    *[!a-z0-9_]*)
+    *[!abcdefghijklmnopqrstuvwxyz0123456789_]*)
       echo "error: $LEDGER_FILE: '$line' is not a language name (one lower-case name per line)" >&2
       exit 2 ;;
   esac

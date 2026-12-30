@@ -6,7 +6,8 @@ use azul_crypto::rng::OsRng;
 
 use super::{Toy, ToyWork};
 use crate::{
-    send::{Command, Door, Input, Reached, Way},
+    frame::BuiltFor,
+    send::{Command, Door, Input, Processor, Reached, Way},
     server,
     testing::Bed,
     OrderSet, Release,
@@ -31,6 +32,14 @@ pub enum Program {
     Mute,
 }
 
+/// What the key of the app opens there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Opens {
+    Shell,
+    /// `command="..."` stands before the key: whatever the app starts, the program for orders starts instead.
+    OnlyOrders,
+}
+
 pub struct Wire {
     pub bed: Bed,
     pub line: Cell<Line>,
@@ -42,6 +51,9 @@ pub struct Wire {
     pub release: Cell<Release>,
     /// Whether it is there. `sudo` ends with 1 when it is not.
     pub program: Cell<Program>,
+    /// What that program was built for.
+    pub built_for: Cell<BuiltFor>,
+    pub opens: Cell<Opens>,
     pub commands: RefCell<Vec<String>>,
 }
 
@@ -63,7 +75,11 @@ impl Way for Wire {
         let input = input.whole().unwrap();
         self.commands.borrow_mut().push(command.text());
         let (home, machine) = (&self.bed.home, &self.bed.machine);
-        let printed = match command.door() {
+        let door = match self.opens.get() {
+            Opens::Shell => command.door(),
+            Opens::OnlyOrders => Door::Order,
+        };
+        let printed = match door {
             Door::Machine => format!("Welcome to Debian!\n{}\n", self.is.get()).into_bytes(),
             Door::Place => {
                 let end = if line == Line::Cuts { input.len() / 2 } else { input.len() };
@@ -78,12 +94,18 @@ impl Way for Wire {
                 Program::There | Program::Mute => b"there\n".to_vec(),
                 Program::Missing => b"missing\n".to_vec(),
             },
+            Door::LetKeyIn(_) | Door::TakeKeyOut | Door::Fixed(_) => panic!("this app sends orders only"),
             Door::Order if self.program.get() != Program::There => return Reached::Ran { code: 1, printed: Vec::new() },
             Door::Order => {
                 let answer = server::order(&mut ToyWork::default(), home, machine, &mut &input[..]).line().unwrap();
                 let version = |number: u32| format!("\"orders\":{number},");
                 let release = |release: Release| format!("\"version\":\"{release}\"");
-                answer.replace(&version(Toy::VERSION), &version(self.version.get())).replace(&release(Toy::RELEASE), &release(self.release.get())).into_bytes()
+                let built_for = |built_for: BuiltFor| format!("\"built_for\":{}", serde_json::to_string(&built_for).unwrap());
+                answer
+                    .replace(&version(Toy::VERSION), &version(self.version.get()))
+                    .replace(&release(Toy::RELEASE), &release(self.release.get()))
+                    .replace(&built_for(BuiltFor::THIS), &built_for(self.built_for.get()))
+                    .into_bytes()
             }
         };
         if line == Line::LosesTheAnswer { Reached::Broke(()) } else { Reached::Ran { code: 0, printed } }
@@ -98,6 +120,8 @@ pub fn wire(name: &str) -> Wire {
         version: Cell::new(Toy::VERSION),
         release: Cell::new(Toy::RELEASE),
         program: Cell::new(Program::There),
+        built_for: Cell::new(BuiltFor::Linux(Processor::X86_64)),
+        opens: Cell::new(Opens::Shell),
         commands: RefCell::default(),
     }
 }

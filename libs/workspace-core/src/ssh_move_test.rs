@@ -42,6 +42,9 @@ impl MoveFs for MemFs {
     fn wipe(&self, path: &Path) -> std::io::Result<()> {
         self.files.borrow_mut().remove(path).map(|_| ()).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
     }
+    fn meant(&self, path: &Path) -> std::io::Result<PathBuf> {
+        Ok(path.to_path_buf())
+    }
     fn exists(&self, path: &Path) -> bool {
         self.files.borrow().contains_key(path)
     }

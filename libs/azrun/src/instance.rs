@@ -51,6 +51,7 @@ use crate::{
     stands::Stands,
     words::LastRun,
     workers::{Closed, Crews, Hold, WhileItStays, Workers},
+    works::Works,
 };
 
 /// What every instance of a runner shares.
@@ -169,19 +170,21 @@ pub struct SiteShared {
     connections: Arc<AtomicUsize>,
     /// The bodies of its visitors that still come.
     pub bodies: Arc<Bodies>,
+    /// What works on its folders beside its app.
+    pub works: Arc<Works>,
     versions: Arc<Mutex<Vec<Weak<Instance>>>>,
 }
 
 impl SiteShared {
     #[must_use]
     pub fn new(logs: Arc<Logs>, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs, gate, connections: Arc::default(), bodies: Arc::default(), versions: Arc::default() }
+        SiteShared { logs, gate, connections: Arc::default(), bodies: Arc::default(), works: Arc::default(), versions: Arc::default() }
     }
 
     /// The same site with another gate.
     #[must_use]
     pub fn with_gate(&self, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), bodies: Arc::clone(&self.bodies), versions: Arc::clone(&self.versions) }
+        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), bodies: Arc::clone(&self.bodies), works: Arc::clone(&self.works), versions: Arc::clone(&self.versions) }
     }
 
     /// One more connection of a visitor; `None` when the site has `most` already.

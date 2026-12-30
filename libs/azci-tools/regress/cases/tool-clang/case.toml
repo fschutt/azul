@@ -10,7 +10,7 @@ tools = ["clang"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_CLANG\" --entrypoint clang -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_CLANG\" --entrypoint clang -- --version"
 timeout = 180
 
 [pass]

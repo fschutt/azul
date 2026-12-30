@@ -10,7 +10,7 @@ tools = ["ruby"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_RUBY\" --entrypoint ruby -- -e 'puts RUBY_VERSION'"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_RUBY\" --entrypoint ruby -- -e 'puts RUBY_VERSION'"
 timeout = 180
 
 [pass]

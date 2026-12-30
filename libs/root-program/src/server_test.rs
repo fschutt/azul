@@ -226,11 +226,19 @@ fn a_port_opens_with_its_service_and_closes_with_it() {
     assert_eq!(open(443), Ended::No(No::NobodyListens));
     assert_eq!(open(6379), Ended::No(No::NobodyListens), "this one listens for the server itself only");
     bed.listen(&[("sshd", "00000000", 22), ("azproxy", "00000000", 443)]);
-    assert_eq!(open(443), Ended::Done(Done::PortOpen { others: BTreeSet::new() }));
+    assert_eq!(open(443), Ended::Done(Done::PortOpen { others: Seen::Known(BTreeSet::new()) }));
     assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22, 443]) });
     assert_eq!(close(22), Ended::No(No::IsSsh));
     assert_eq!(close(443), Ended::Done(Done::PortClosed));
     assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22]) });
+
+    // the port is open, also when nobody can say what another firewall does
+    for folder in ["/etc/ufw", "/etc/ufw/ufw.conf"] {
+        bed.owned.bed.home.place().make_folder(Path::new(folder), 0o755).unwrap();
+    }
+    assert_eq!(open(443), Ended::Done(Done::PortOpen { others: Seen::NotKnown }));
+    assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22, 443]) });
+    assert_eq!(close(443), Ended::Done(Done::PortClosed));
 
     // the kernel takes no more rules: the file says again what holds
     let before = bed.owned.bed.text(RULES);
@@ -279,7 +287,7 @@ fn a_firewall_from_an_older_version_still_takes_orders() {
     assert_eq!(bed.owned.bed.text(RULES), text);
     bed.server.fails.borrow_mut().clear();
     // the next change writes it anew
-    assert_eq!(bed.owned.own(Order::OpenPort { port: tcp(443) }), Ended::Done(Done::PortOpen { others: BTreeSet::new() }));
+    assert_eq!(bed.owned.own(Order::OpenPort { port: tcp(443) }), Ended::Done(Done::PortOpen { others: Seen::Known(BTreeSet::new()) }));
     assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22, 443]) });
 }
 

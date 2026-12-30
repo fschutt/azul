@@ -13,7 +13,7 @@
 KEY=$1 PERSON=$2 STORE=$3 OTHER=$4 PID=$5 FIFO=$6 LABEL=$7 ADDRESS=$8 ALONE=$9
 shift 9; PLANTED=$1 ONLY=${2:-all}
 WORK=$PWD
-SAID=${TMPDIR:-/tmp}/said
+SAID=$WORK/said
 
 # A program that ends by a signal ends the whole try, and the last line names its act as "Crashed ACT NUMBER": a crash is no answer. The shell tells a signal
 # as 128 and its number, here those of a crash and 9. Other numbers above 128 are ordinary: ssh-keygen says 255 when it knows no user, and git 129 for a

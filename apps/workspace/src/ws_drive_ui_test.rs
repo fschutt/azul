@@ -88,7 +88,7 @@ fn the_card_is_shown_when_something_was_given_or_the_program_is_not_on_the_serve
     assert!(!shown(&ws), "no look yet and nothing given");
     press(&mut ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     assert!(!shown(&ws), "the program runs, set up another way: no question");
-    ws.services.ssh = std::sync::Arc::new(crate::ws_fakes::SampleSsh::with_sync(crate::ws_fakes::SyncSample::Missing));
+    ws.services.door = std::sync::Arc::new(crate::ws_fakes::SampleDoor::with_sync(crate::ws_fakes::SyncSample::Missing));
     press(&mut ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     assert!(shown(&ws), "the program is not there");
     let mut ws = window();
@@ -100,7 +100,7 @@ fn the_card_is_shown_when_something_was_given_or_the_program_is_not_on_the_serve
 fn the_sync_tab_has_the_card_where_the_program_is_missing() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
-    ws.services.ssh = std::sync::Arc::new(crate::ws_fakes::SampleSsh::with_sync(crate::ws_fakes::SyncSample::Missing));
+    ws.services.door = std::sync::Arc::new(crate::ws_fakes::SampleDoor::with_sync(crate::ws_fakes::SyncSample::Missing));
     press(&mut ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     let mut m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     m.ws = ws;

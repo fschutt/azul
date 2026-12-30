@@ -292,5 +292,16 @@ fn hold_and_release_make_and_remove_the_flags() {
     );
     assert_eq!(s.run("release").stdout, "HOLD=off\n");
     assert!(!state.join("hold").exists());
+    // twice is fine
+    assert_eq!(s.run("release").stdout, "HOLD=off\n");
+
+    // a flag that cannot be removed still holds the mail, and the answer says so
+    let one = state.join(format!("hold.{}", mailbox_id("anna@example.org")));
+    std::fs::create_dir(&one).unwrap();
+    for command in ["release", "release --mailbox anna@example.org"] {
+        let said = s.run(command);
+        assert_eq!(said.code, 1, "{command}");
+        assert!(said.stdout.contains("state-unusable") && !said.stdout.contains("HOLD"));
+    }
     drop(s.dir);
 }

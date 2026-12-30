@@ -155,21 +155,6 @@ fn the_password_of_a_server_is_gone_as_soon_as_the_work_has_it() {
     assert_eq!(ws.ssh_ui.drafts.get(SshField::Password), "");
 }
 
-#[test]
-fn passwords_are_turned_off_and_on() {
-    let mut ws = window(Services::sample());
-    let server = ws.workspace.servers[0].id.clone();
-    // passwords can only be turned off if the app has an SSH key for the server
-    ws.workspace.servers[0].key = Some(made());
-    let mut out = Vec::new();
-    for (act, to, said) in [(KeyAct::PasswordOff(server.clone()), Passwords::Off, "azworkspace-password-off-done"), (KeyAct::PasswordOn(server.clone()), Passwords::On, "azworkspace-password-on-done")] {
-        reduce(&mut ws, act, &mut out);
-        assert!(matches!(job(&mut out), Some(KeyJob::Passwords { to: wanted, .. }) if wanted == to));
-        let _next = apply(&mut ws, KeyAnswer::Passwords { server: server.clone(), to, result: Ok(()) });
-        assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some(said));
-    }
-}
-
 /// Every key that the app makes is in the list, whichever page asked for it, and it is there after the window closed.
 #[test]
 fn a_key_is_in_the_list_from_whichever_page_it_was_made() {
@@ -386,6 +371,25 @@ fn a_server_with_the_same_login_as_one_that_moves_moves_too() {
     assert!(logins_without(&ws, &[first.as_str()]).is_empty(), "it is one machine");
 }
 
+/// azci signs in to the account `azci` of a server with the key that root had there. Root gets a new key, and azci still needs the old one.
+#[test]
+fn a_key_that_azci_signs_in_with_is_not_deleted() {
+    let dir = azul_storage::testing::TempDir::new("workspace-key-of-azci");
+    let nodes = dir.path().join("nodes");
+    std::fs::create_dir_all(&nodes).unwrap();
+    let (key, free, file) = (made(), made(), dir.path().join("k"));
+    std::fs::write(&file, "a key").unwrap();
+    std::fs::write(nodes.join("vm"), format!("login=azci@203.0.113.7\nport=22\nkey=store:{}\n", key.store_name().unwrap())).unwrap();
+    std::fs::write(nodes.join("by-file"), format!("login=azci@203.0.113.8\nport=22\nkey={}\n", file.display())).unwrap();
+    let records = Records { azproxy: None, azci: Some(dir.path().to_path_buf()) };
+    let words = delete(None, Some(&key), &[], &[], &records, None).unwrap_err();
+    assert_eq!((words.key.as_str(), words.get("names")), ("azworkspace-key-delete-records", Some("vm")));
+    let words = delete(None, None, &[file.display().to_string()], &[], &records, None).unwrap_err();
+    assert!(words.get("names") == Some("by-file") && file.exists());
+    delete(None, Some(&free), &[], &[], &records, None).unwrap();
+    assert!(others_sign_in(&records, &key) && !others_sign_in(&records, &free));
+}
+
 /// A server names its key by a path that the list does not know for the same file. It is found out before the file is touched.
 #[cfg(unix)]
 #[test]
@@ -395,7 +399,7 @@ fn a_file_that_a_server_needs_is_not_deleted_under_another_name() {
     std::fs::write(&real, "a key").unwrap();
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let needed = [KeyFile { server: "web".to_string(), path: link.display().to_string() }];
-    let words = delete(None, None, &[real.display().to_string()], &needed, None).unwrap_err();
+    let words = delete(None, None, &[real.display().to_string()], &needed, &Records::default(), None).unwrap_err();
     assert_eq!((words.key.as_str(), words.get("servers")), ("azworkspace-key-delete-signs-in", Some("web")));
     assert!(real.exists());
 }

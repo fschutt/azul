@@ -21,7 +21,7 @@ gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
 # For tests: AZ_KEYRING=file keeps the keyring in a file. Never in a released build.
-test-hooks = ["azul?/test-hooks"]
+test-hooks = ["azul?/test-hooks", "dep:azlin-build-marker"]
 # The mesh of the owner's own machines (src/mesh/net): a laptop offloads a job to a PC over the local network, with iroh (QUIC to a
 # node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
@@ -44,6 +44,8 @@ embedded = ["dep:wasmer-cli"]
 install = ["dep:azlin-workspace-core"]
 
 [dependencies]
+# The mark of a build whose features weaken a check. Only such a feature brings it.
+azlin-build-marker = { path = "../build-marker", optional = true }
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
 azlin-secrets = { path = "../../libs/azlin-secrets" }
 # The process above the listener and the watcher, which starts them again after a crash (nothing under systemd and launchd), and the names of the signals.

@@ -2,10 +2,7 @@ use super::*;
 
 use azul_storage::keyring::MemoryKeyring;
 
-use crate::{
-    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
-    stalwart_plan::mailbox_script,
-};
+use crate::dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec};
 
 fn limits() -> Limits {
     Limits::default()
@@ -23,10 +20,6 @@ fn field(result: Outcome<RelayEntry>) -> String {
     let words = result.unwrap_err();
     assert_eq!(words.key, "azworkspace-relay-setup-invalid");
     words.get("field").unwrap().to_string()
-}
-
-fn json_lines(text: &str) -> Vec<serde_json::Value> {
-    text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
 #[test]
@@ -115,13 +108,6 @@ fn the_fields_have_their_caps_and_refuse_control_characters() {
 }
 
 #[test]
-fn the_name_of_the_route_follows_the_domain() {
-    assert_eq!(mailgun().route_name(), "relay-example-org");
-    let e = RelayEntry::new("mail.a_b.org", None, "relay.example.org", 587, "u", &limits()).unwrap();
-    assert_eq!(e.route_name(), "relay-mail-a-b-org");
-}
-
-#[test]
 fn a_domain_has_one_relay_and_the_default_is_none() {
     let mut s = RelaySettings::default();
     assert!(s.for_domain("example.org").is_none(), "the default is to send directly");
@@ -207,73 +193,8 @@ fn a_debug_print_never_shows_a_secret() {
     let keyring = MemoryKeyring::new();
     RelaySecret::save(&keyring, "example.org", &Secret::new("s3cret-one")).unwrap();
     let record: RelaySecret = serde_json::from_str(&keyring.get("azworkspace.relay.example.org").unwrap().unwrap()).unwrap();
-    let (a, secret) = (mailgun(), Secret::new("s3cret-two"));
-    let plan = relay_plan(&[RelayPair { entry: &a, secret: &secret }]);
-    let shown = format!("{record:?} {plan:?} {secret:?}");
+    let shown = format!("{record:?} {:?}", Secret::new("s3cret-two"));
     assert!(!shown.contains("s3cret"), "{shown}");
-}
-
-#[test]
-fn the_plan_makes_a_route_per_domain_and_picks_it_by_the_sender() {
-    let (a, b) = (mailgun(), own());
-    let (s1, s2) = (Secret::new("s3cret-one"), Secret::new("s3cret-two"));
-    let plan = relay_plan(&[RelayPair { entry: &a, secret: &s1 }, RelayPair { entry: &b, secret: &s2 }]);
-    let lines = json_lines(&plan.text);
-    assert_eq!(lines.len(), 5, "two TLS strategies, two routes, the strategy");
-    assert!(lines.iter().all(|l| matches!(l["@type"].as_str(), Some("upsert" | "update"))));
-    // the TLS strategies: STARTTLS is required, the certificate is always checked
-    assert_eq!(lines[0]["object"], "MtaTlsStrategy");
-    assert_eq!(lines[0]["value"]["relay-tls"]["startTls"], "require");
-    assert_eq!(lines[1]["value"]["relay-implicit"]["startTls"], "optional");
-    assert!(lines[..2].iter().all(|l| l["value"].as_object().unwrap().values().all(|v| v["allowInvalidCerts"] == false)));
-    // the routes
-    let route_a = &lines[2]["value"]["relay-example-org"];
-    assert_eq!((route_a["@type"].as_str(), route_a["host"].as_str(), route_a["port"].as_u64()), (Some("Relay"), Some("smtp.mailgun.org"), Some(587)));
-    assert_eq!((route_a["implicitTls"].as_bool(), route_a["allowInvalidCerts"].as_bool()), (Some(false), Some(false)));
-    assert_eq!(route_a["auth"]["@type"], "Basic");
-    assert_eq!(route_a["auth"]["username"], "postmaster@example.org");
-    assert_eq!(route_a["auth"]["secret"]["secret"], "s3cret-one");
-    let route_b = &lines[3]["value"]["relay-example-net"];
-    assert_eq!(route_b["implicitTls"], true);
-    assert_eq!(route_b["auth"]["secret"]["secret"], "s3cret-two");
-    // the strategy: local mail stays local, the relayed senders go to their routes, the rest direct
-    assert_eq!(lines[4]["object"], "MtaOutboundStrategy");
-    let route = &lines[4]["value"]["route"];
-    assert_eq!(route["match"]["0"]["if"], "is_local_domain(rcpt_domain)");
-    assert_eq!(route["match"]["0"]["then"], "'local'");
-    assert_eq!(route["match"]["1"]["if"], "!is_local_domain(rcpt_domain) && sender_domain == 'example.org'");
-    assert_eq!(route["match"]["1"]["then"], "'relay-example-org'");
-    assert_eq!(route["match"]["2"]["then"], "'relay-example-net'");
-    assert_eq!(route["else"], "'mx'");
-    let tls = &lines[4]["value"]["tls"];
-    assert_eq!(tls["match"]["0"]["then"], "'relay-tls'");
-    assert_eq!(tls["match"]["1"]["then"], "'relay-implicit'");
-    assert_eq!(tls["match"]["2"]["then"], "'invalid-tls'");
-    assert_eq!(tls["match"]["2"]["if"], "retry_num > 0 && last_error == 'tls' && sender_domain != 'example.org' && sender_domain != 'example.net'");
-    assert_eq!(tls["else"], "'default'");
-}
-
-#[test]
-fn the_shown_plan_has_no_secret_and_the_plan_is_what_the_mailbox_script_takes() {
-    let a = mailgun();
-    let secret = Secret::new("it's-a-s3cret");
-    let plan = relay_plan(&[RelayPair { entry: &a, secret: &secret }]);
-    assert!(plan.text.contains("it's-a-s3cret"));
-    assert!(!plan.shown.contains("s3cret") && plan.shown.contains("***"));
-    assert_eq!(json_lines(&plan.shown).len(), json_lines(&plan.text).len());
-    let script = mailbox_script(&plan.text).unwrap();
-    assert!(script.contains("cli apply --file"));
-    assert!(!script.contains("***"));
-}
-
-#[test]
-fn with_no_relay_the_plan_puts_the_default_route_back() {
-    let lines = json_lines(&relay_plan(&[]).text);
-    assert_eq!(lines.len(), 1);
-    let strategy = &lines[0]["value"];
-    assert_eq!(strategy["route"]["match"].as_object().unwrap().len(), 1);
-    assert_eq!(strategy["route"]["else"], "'mx'");
-    assert_eq!(strategy["tls"]["match"]["0"]["if"], "retry_num > 0 && last_error == 'tls'");
 }
 
 #[test]

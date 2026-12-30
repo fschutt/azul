@@ -30,6 +30,7 @@ use crate::{
     ws_fleet::FleetAct,
     ws_jobs::{Next, WsJob},
     ws_key_work::KeyAct,
+    ws_new_key::NewKeyAct,
     ws_mail_relay::RelayAct,
     ws_mail_work::MailAct,
     ws_move_dns::MoveAct,
@@ -386,7 +387,7 @@ fn of_secrets(act: &SecretsAct) -> Wants {
 
 fn of_ssh(act: &SshAct) -> Wants {
     match act {
-        SshAct::Key(KeyAct::Delete(_) | KeyAct::WriteBack(_) | KeyAct::Replace(_)) | SshAct::RemoveClassical(_) => touches(),
+        SshAct::Key(KeyAct::Delete(_) | KeyAct::WriteBack(_) | KeyAct::Replace(_) | KeyAct::NewKey(NewKeyAct::Make | NewKeyAct::Again)) | SshAct::RemoveClassical(_) => touches(),
         SshAct::Key(
             KeyAct::NewAsk
             | KeyAct::New
@@ -399,9 +400,8 @@ fn of_ssh(act: &SshAct) -> Wants {
             | KeyAct::ReplaceAsk(_)
             | KeyAct::FirstLoginAsk(_)
             | KeyAct::FirstLogin(_)
-            | KeyAct::PasswordOffAsk(_)
-            | KeyAct::PasswordOff(_)
-            | KeyAct::PasswordOn(_),
+            | KeyAct::Lock(_)
+            | KeyAct::NewKey(NewKeyAct::Open),
         )
         | SshAct::PickProvider(_)
         | SshAct::OpenKey(_)
@@ -643,6 +643,7 @@ fn of_access(act: &AccessAct) -> Wants {
         | AccessAct::Lost { .. }
         | AccessAct::AskRelease(_)
         | AccessAct::Release(_)
+        | AccessAct::StartAgain { .. }
         | AccessAct::ShowLog
         | AccessAct::DayIsRight
         | AccessAct::Tick => Wants::Nothing,

@@ -17,6 +17,20 @@ GREEN = "running 2 tests\ntest a ... ok\ntest b ... ok\n\ntest result: ok. 2 pas
 RED = "test b::c ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured\nerror: test failed, to rerun pass `-p x`\n"
 
 
+class Gates(unittest.TestCase):
+    def test_each_gate_has_a_folder_of_its_own_that_goes_away(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seen, rows = pathlib.Path(folder), pathlib.Path(folder) / "gates.txt"
+            rows.write_text("".join(f'{name} | touch "$RUNNER_TEMP/mine" && ls "$RUNNER_TEMP" | wc -l >> {seen}/{name} && echo "$RUNNER_TEMP" >> {seen}/{name}\n' for name in ("a", "b")))
+            options = unittest.mock.Mock(words=[], jobs=2)
+            with unittest.mock.patch.object(own_ci, "GATES", rows), unittest.mock.patch.object(own_ci, "side_by_side", lambda _: 2):
+                own_ci.gates(options)
+            (count_a, place_a), (count_b, place_b) = ((seen / name).read_text().split() for name in ("a", "b"))
+        self.assertEqual((count_a, count_b), ("1", "1"))
+        self.assertNotEqual(place_a, place_b)
+        self.assertFalse(pathlib.Path(place_a).exists() or pathlib.Path(place_b).exists())
+
+
 class Judge(unittest.TestCase):
     def setUp(self):
         self.unit = own_ci.Unit(["-p", "x"], 2)
@@ -197,6 +211,15 @@ class Commands(unittest.TestCase):
         lines = [line for line in own_ci.GATES.read_text().splitlines() if line.strip() and not line.startswith("#")]
         self.assertTrue(all(" | " in line for line in lines))
         self.assertEqual(len({line.split(" | ")[0] for line in lines}), len(lines))
+
+    def test_a_package_of_the_third_list_has_a_command_too(self):
+        # rust.yml does not name this one, and its command stands in apart_tests.txt
+        self.assertNotIn("azlin-build-marker", {name for unit in own_ci.units() for name in unit.packages})
+        named = own_ci.named_here()
+        self.assertIn("azlin-build-marker", named)
+        self.assertIn("azlin-storage", named)
+        # a package of another workspace is no member here
+        self.assertNotIn("azctl", named)
 
     def test_a_known_red_without_a_reason_is_refused(self):
         with self.assertRaises(SystemExit):

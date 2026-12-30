@@ -6,7 +6,8 @@ use crate::{
     access::{
         audit::{Act, Event, MAX_WAITING},
         model::{
-            Account, Book, Cause, Gone, Hand, Holding, Job, Kept, LeftAccount, Phase, Place, Ref, RefKind, Seen, Step, StepState, Work, MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS,
+            Account, Aside, Book, Cause, Gone, Hand, Holding, Job, Kept, LeftAccount, Names, Phase, Place, Ref, RefKind, Seen, Step, StepState, Stopped, StoppedState, Work,
+            MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS, MAX_STOPPED,
         },
         plan::{self, Choice, Looks},
         seam::{Off, Take, Taken},
@@ -115,7 +116,7 @@ impl Book {
             !drop
         });
         let id = self.next_job_id();
-        let steps = works.into_iter().take(MAX_STEPS).zip(1u32..).map(|(work, id)| Step { id, work, state: StepState::Waiting, tries: 0, more: false, kept: Vec::new() }).collect();
+        let steps = works.into_iter().take(MAX_STEPS).zip(1u32..).map(|(work, id)| Step { id, work, state: StepState::Waiting, tries: 0, more: false }).collect();
         self.note(now, by, &who.id, Act::Started, None, Vec::new(), Some(plan::cause_words(&cause)));
         self.jobs.push(Job { id: id.clone(), cause, person: who.id.clone(), address: who.address.clone(), name: name.to_string(), successor, admin, by: by.to_string(), made_at: now, steps });
         Ok(Some(id))
@@ -142,7 +143,9 @@ impl Book {
     pub fn next(&mut self, now: u64) -> Vec<Start> {
         self.run_out(now);
         let mut free = MAX_RUNNING.saturating_sub(self.running());
-        let mut busy: Vec<Place> = self.jobs.iter().flat_map(|j| &j.steps).filter(|s| s.state == StepState::Running).filter_map(|s| s.work.place()).map(bench).collect();
+        let starting = self.stopped.iter().filter(|one| one.state == StoppedState::Starts).map(|one| Place::Shell { server: one.server.clone() });
+        let running = self.jobs.iter().flat_map(|j| &j.steps).filter(|s| s.state == StepState::Running).filter_map(|s| s.work.place()).map(bench);
+        let mut busy: Vec<Place> = starting.chain(running).collect();
         let mut out = Vec::new();
         for job in &mut self.jobs {
             let phase = job.steps.iter().filter(|s| !matches!(s.work, Work::Hand(_)) && !s.is_done() && s.tries == 0).map(|s| s.work.phase()).min();
@@ -243,13 +246,14 @@ impl Book {
     /// Takes in what a worker brought back. A step that is not running any more (a person said it is
     /// done, the job went) is left alone. A step is done only when nothing is left and no machine
     /// missed it.
-    pub fn finish(&mut self, job: &str, step: u32, came: Came, now: u64) {
+    pub fn finish(&mut self, job: &str, step: u32, mut came: Came, now: u64) {
         let Some(found) = self.jobs.iter().find(|j| j.id == job) else { return };
         let (by, person, name, lost) = (found.by.clone(), found.who(), found.name.clone(), matches!(found.cause, Cause::Device(_)));
-        let Some(entry) = self.step_mut(job, step) else { return };
-        if entry.state != StepState::Running {
-            return;
+        let Some(entry) = found.steps.iter().find(|s| s.id == step && s.state == StepState::Running) else { return };
+        if let (Came::Take(Ok(taken)), Some(Place::Shell { server })) = (&mut came, entry.work.place().cloned()) {
+            self.remember_stopped(&server, std::mem::take(&mut taken.kept), &person.id);
         }
+        let Some(entry) = self.step_mut(job, step) else { return };
         entry.tries = entry.tries.saturating_add(1);
         // more was added while it ran: this answer does not speak of it
         let more = std::mem::take(&mut entry.more);
@@ -271,9 +275,6 @@ impl Book {
             Came::Take(Ok(taken)) => {
                 gone = taken.gone;
                 marks = taken.marks;
-                if !taken.kept.is_empty() {
-                    entry.kept = taken.kept;
-                }
                 if !taken.missed.is_empty() {
                     Some((missed_words(&taken.missed), retry, false))
                 } else if !taken.left.is_empty() {
@@ -302,8 +303,8 @@ impl Book {
             None if more => entry.state = StepState::Waiting,
             None => {
                 entry.state = StepState::Done { at: now, proven: true };
-                let kept = entry.kept_words();
-                self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), kept);
+                let stopped = self.stopped_words(place.as_ref(), &person.id);
+                self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), stopped);
             }
             Some((why, next_at, hand)) => {
                 let new = !matches!(&entry.state, StepState::Open { why: old, .. } if *old == why);
@@ -466,6 +467,74 @@ impl Book {
         self.note(now, by, &address, Act::HandedOver, Some(Place::Mail { server }), Vec::new(), None);
     }
 
+    /// The answer of a server names everything it has stopped for the account so far, so it takes the place of an earlier one.
+    fn remember_stopped(&mut self, server: &str, asides: Vec<Aside>, person: &str) {
+        for Aside { account, programs } in asides {
+            self.stopped.retain(|one| one.server != server || one.account != account);
+            self.stopped.push(Stopped { server: server.to_string(), account, programs, person: person.to_string(), state: StoppedState::Rests });
+        }
+        let over = self.stopped.len().saturating_sub(MAX_STOPPED);
+        self.stopped.drain(..over);
+    }
+
+    /// What was stopped at `place` with the access of the person. `None` when nothing was.
+    #[must_use]
+    pub fn stopped_words(&self, place: Option<&Place>, person: &str) -> Option<Words> {
+        let Some(Place::Shell { server }) = place else { return None };
+        let of_them = self.stopped.iter().filter(|one| one.server == *server && one.person == person);
+        let names: Vec<&str> = of_them
+            .flat_map(|one| match &one.programs {
+                Names::Of(names) => names.iter().map(String::as_str).collect::<Vec<_>>(),
+                Names::NotKnown => vec![one.account.as_str()],
+            })
+            .collect();
+        (!names.is_empty()).then(|| Words::new("azworkspace-access-stopped").arg("names", names.join(", ")))
+    }
+
+    /// The stopped programs that a person may start again. A server where somebody's access is still open is not among them: the next try there stops
+    /// the programs once more.
+    #[must_use]
+    pub fn may_start(&self) -> Vec<&Stopped> {
+        let is_open = |server: &str| {
+            self.jobs.iter().flat_map(|j| &j.steps).filter(|s| !s.is_done()).any(|s| match &s.work {
+                Work::Take { place, .. } | Work::Look { place, .. } | Work::Hand(Hand::WroteBack { place, .. }) => matches!(place, Place::Shell { server: at } if at == server),
+                Work::Hours { .. } | Work::Hand(_) => false,
+            })
+        };
+        self.stopped.iter().filter(|one| !is_open(&one.server)).collect()
+    }
+
+    /// "Start again" was pressed. A step at this server waits until [`Self::started_again`]: what it stops would be taken for something that runs again.
+    ///
+    /// # Errors
+    ///
+    /// Access is still open at this server, it is being asked already, or nothing is stopped there for the account.
+    pub fn start_again(&mut self, server: &str, account: &str) -> Outcome<()> {
+        if !self.may_start().iter().any(|one| one.server == server && one.account == account && one.state == StoppedState::Rests) {
+            return Err(Words::new("azworkspace-access-start-not-now").arg("name", account));
+        }
+        for one in self.stopped.iter_mut().filter(|one| one.server == server && one.account == account) {
+            one.state = StoppedState::Starts;
+        }
+        Ok(())
+    }
+
+    /// Takes in what came of [`Self::start_again`]: the names of the programs that did not start, or why the server did nothing. They can be started
+    /// again later.
+    pub fn started_again(&mut self, server: &str, account: &str, came: Result<Vec<String>, Off>, by: &str, now: u64) {
+        let Some(at) = self.stopped.iter().position(|one| one.server == server && one.account == account) else { return };
+        let one = &mut self.stopped[at];
+        one.state = StoppedState::Rests;
+        let Ok(left) = came else { return };
+        let (person, why) = (one.person.clone(), (!left.is_empty()).then(|| Words::new("azworkspace-access-start-left").arg("names", left.join(", "))));
+        if left.is_empty() {
+            self.stopped.remove(at);
+        } else {
+            one.programs = Names::Of(left);
+        }
+        self.note(now, by, &person, Act::StartedAgain, Some(Place::Shell { server: server.to_string() }), vec![Ref::new(RefKind::ServerAccount, account, "")], why);
+    }
+
     /// Lets a kept mailbox go: its address may be given to a person again, with the mail in it.
     pub fn release(&mut self, address: &str, by: &str, now: u64) {
         if let Some(at) = self.kept.iter().position(|k| same(&k.address, address)) {
@@ -491,7 +560,7 @@ fn add_items(job: &mut Job, place: &Place, new: Vec<Ref>) {
         }
     }
     let id = job.steps.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-    job.steps.push(Step { id, work: Work::Take { place: place.clone(), items: new, whole: true }, state: StepState::Waiting, tries: 0, more: false, kept: Vec::new() });
+    job.steps.push(Step { id, work: Work::Take { place: place.clone(), items: new, whole: true }, state: StepState::Waiting, tries: 0, more: false });
 }
 
 /// What the sheet of a removal says.
@@ -720,7 +789,7 @@ impl Workspace {
         let mut next = found.steps.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let take = works.iter().position(|w| matches!(w, Work::Take { .. })).map(|at| works.remove(at));
         for work in works {
-            found.steps.push(Step { id: next, work, state: StepState::Waiting, tries: 0, more: false, kept: Vec::new() });
+            found.steps.push(Step { id: next, work, state: StepState::Waiting, tries: 0, more: false });
             next += 1;
         }
         let nothing = take.is_none();

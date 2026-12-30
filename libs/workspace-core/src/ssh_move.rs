@@ -83,6 +83,12 @@ pub trait MoveFs {
     ///
     /// The error of the file system.
     fn wipe(&self, path: &Path) -> std::io::Result<()>;
+    /// The file that is meant by `path`: for a link the one it leads to in the end.
+    ///
+    /// # Errors
+    ///
+    /// The error of the file system, also for a link to nowhere.
+    fn meant(&self, path: &Path) -> std::io::Result<PathBuf>;
     fn exists(&self, path: &Path) -> bool;
 }
 
@@ -125,8 +131,13 @@ impl MoveFs for RealFs {
 
     fn write_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut file = new_private_file(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        if written.is_err() {
+            drop(file);
+            // drop: the error above is the answer; a file that is not whole, for example on a full disk, would be in the way of the next try
+            let _ = std::fs::remove_file(path);
+        }
+        written
     }
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -151,6 +162,10 @@ impl MoveFs for RealFs {
             file.sync_all()?;
         }
         std::fs::remove_file(path)
+    }
+
+    fn meant(&self, path: &Path) -> std::io::Result<PathBuf> {
+        std::fs::canonicalize(path)
     }
 
     fn exists(&self, path: &Path) -> bool {

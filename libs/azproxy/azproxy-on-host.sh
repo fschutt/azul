@@ -16,6 +16,7 @@
 #   MODE=user       a service of the login without root. The app runner needs root, so the app and the function are left out
 #   INSTANCE=NAME   an instance with names of its own: azproxy-NAME.service, the users azproxy-NAME and azrun-NAME, /var/lib/azproxy-NAME
 set -euo pipefail
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
   sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'

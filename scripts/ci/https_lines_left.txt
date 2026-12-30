@@ -15,7 +15,6 @@ doc/src/dllgen/bundles.rs | packages-unsigned | * | our own package lists have n
 scripts/build_registry_mirrors.sh | packages-unsigned | * | our own package lists have no signature until their keys are made, and the line has to work until then
 scripts/build_registry_mirrors.sh | download-uncompared | landing | the text of a page: the line that adds our own list to dnf
 scripts/verify_install_commands.sh | packages-unsigned | * | it runs the lines of our own pages as they are, in a container
-scripts/ios/sideload.sh | download-uncompared | curl | an app of our own release for the owner's phone; its SHA-256 is in no file beside it yet
 scripts/e2e_language_matrix.sh | download-uncompared | cpanm | cpanmin.us always gives the newest cpanm; it runs on a machine that is thrown away after the test
 libs/localai/bench/run.sh | pip-uncompared | python3 | a measurement that a person starts on a machine that is thrown away; torch takes the index of its own project
 libs/azci-tools/experiments/*.sh | cargo-uncompared | * | tries that a person starts; the compiler is the pinned one of get_wasix_rust, and cargo-wasix itself has a version and its lock file

@@ -6,7 +6,7 @@ owner = "tools"
 engine_patch = true
 
 [run]
-command = 'python3 -I "{case}/run.py"'
+command = 'python3 -I "$AZCI_CASE/run.py"'
 timeout = 300
 
 [pass]

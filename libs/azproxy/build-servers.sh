@@ -9,7 +9,7 @@
 #   OUT_DIR/azproxy-root-x86_64-linux      azlin-root, which carries out the signed orders of the owner of a server as root
 #   OUT_DIR/azproxy-root-aarch64-linux
 #   OUT_DIR/azproxy-licences               the notice for these programs, the engine and the PHP package: what is inside, and each licence
-#   OUT_DIR/built.txt                      the commit, the version, the client level, the compilers, and the SHA-256 and size of each file
+#   OUT_DIR/built.txt                      the commit, the version, the client level, the version of azlin-root, the compilers, and the SHA-256 and size of each file
 # All six are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
@@ -33,15 +33,14 @@ mkdir -p "$2"
 OUT="$(cd "$2" && pwd)"
 WORK="${WORK:-$HOME/warm/azproxy-release}"
 JOBS="${JOBS:-4}"
-CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
-case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
+case "$WORK" in *[[:space:]=]*) die "WORK must have no space and no = in its path" ;; esac
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 for tool in cargo rustup git cc curl dpkg-deb sha256sum readelf od flock python3 tar xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
-[ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
+[ "$FREE" -ge 9000 ] || die "$FREE MiB are free; the build needs 9000"
 exec 9> "$WORK/lock"
 flock -n 9 || die "another build runs in $WORK"
 
@@ -59,11 +58,12 @@ pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 [ -n "$pinned" ] && [ "$(rustc --version | cut -d' ' -f2)" = "$pinned" ] || die "the compiler is $(rustc --version), and rust-toolchain.toml names ${pinned:-none}"
 
 # these programs run as root on servers: nothing that another build left goes into them, so no compiler cache of the host (it may be
-# shared) and a new, empty folder for every build
+# shared) and new, empty folders for every build, one for the crates and one for what is compiled
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 CARGO_TARGET_DIR="$(mktemp -d "$WORK/target.XXXXXXXX")"
 export CARGO_TARGET_DIR
-trap 'rm -rf -- "${CARGO_TARGET_DIR:?}"' EXIT
+own_cargo_folder
+trap 'rm -rf -- "${CARGO_TARGET_DIR:?}" "${CARGO_FILES:?}"' EXIT
 # a panic unwinds: it costs one request, and not the program with every site (libs/azrun/src/fault.rs)
 export CARGO_PROFILE_RELEASE_PANIC=unwind CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
 # C code that says when it was compiled (mimalloc does) says the time of the commit, on every host and whenever it is built
@@ -124,11 +124,14 @@ ended=0
 said="$("$OUT/azproxy-root-$HOST-linux" 2>&1)" || ended=$?
 case "$ended $said" in "2 azlin-root "*) ;; *) die "azlin-root does not run (it ended with $ended)" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
-[ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
+# servers replace azlin-root by this version, which is not the one of azproxy
+root_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' libs/root-program/Cargo.toml)"
+[ -n "$version" ] && [ -n "$level" ] && [ -n "$root_version" ] || die "the build says no version, no client level or no version of azlin-root"
 {
   echo "commit $SHA"
   echo "version $version"
   echo "client-level $level"
+  echo "root-version $root_version"
   rustc --version
   echo "clang $CC_NAME"
   for file in "$OUT"/azproxy-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done

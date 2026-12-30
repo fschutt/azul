@@ -121,6 +121,22 @@ fn link(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// The names under which the card `name` has its addresses: its own, that of the cards that work together with it, and that of the bridge that these are in.
+fn names_of(cards: &Path, name: &str) -> io::Result<Vec<String>> {
+    /// The kernel itself allows no more steps.
+    const MOST: usize = 8;
+    let mut names = vec![name.to_string()];
+    let mut last = name.to_string();
+    while let Some(over) = link(&cards.join(&last).join("master"))? {
+        if names.len() > MOST {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        names.push(over.clone());
+        last = over;
+    }
+    Ok(names)
+}
+
 /// Whether this folder of the kernel is a controller for disks (class 01) or a network card (class 02) on the PCI bus. The image names its drivers for
 /// exactly those.
 fn is_controller(folder: &Path) -> io::Result<bool> {
@@ -301,21 +317,18 @@ impl Machine<'_> {
         let routes = seen(routes, Part::Addresses, problems);
         let mut cards = Vec::new();
         for name in names {
+            let its_names = names_of(&folder, &name);
             let folder = folder.join(&name);
             let mac = match mac(&folder) {
                 Read::NotThere => continue,
                 read => read,
             };
-            // in a bridge, or together with another card, it has its addresses under the name of both
-            let (Read::Known(mac), Read::Known(drivers), Ok(over)) = (
-                mac,
-                self.drivers(&folder.join("device")),
-                link(&folder.join("master")),
-            ) else {
+            let (Read::Known(mac), Read::Known(drivers), Ok(its_names)) =
+                (mac, self.drivers(&folder.join("device")), its_names)
+            else {
                 problems.insert(Problem::NotKnown(Part::Cards));
                 continue;
             };
-            let its_names: Vec<String> = [name.clone()].into_iter().chain(over).collect();
             // a card that is switched off does not say it
             let cable = match known(attribute(&folder.join("carrier"))).as_deref() {
                 Some("1") => Seen::Known(Cable::Connected),

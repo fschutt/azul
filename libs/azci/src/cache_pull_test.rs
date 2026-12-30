@@ -10,6 +10,7 @@ use super::*;
 use crate::scratch::Scratch;
 use crate::{
     cache::{blob_id, id_of, Meta, Output, Place, Producer, Signer},
+    cache_http::Remote,
     cache_trust::{sign_entry, Pool, Signing},
 };
 
@@ -627,6 +628,65 @@ fn the_sender_of_a_pull_counts_its_requests_and_notes_a_429() {
     let busy = Paced::new(Box::new(Canned(429)), Arc::new(Pace::new(1000)), Instant::now(), limited.clone(), requests.clone());
     assert_eq!(busy.send(&get_call("https://cache.test/b")).unwrap().status, 429);
     assert_eq!((requests.load(Ordering::SeqCst), limited.load(Ordering::SeqCst)), (2, true));
+}
+
+/// A sender that gives no answer to the first requests, as many as `silent` says, and 200 to the next ones.
+struct Late {
+    silent: AtomicUsize,
+}
+
+impl Sender for Late {
+    fn send(&self, _call: &Call) -> Result<Reply, String> {
+        match self.silent.load(Ordering::SeqCst) {
+            0 => Ok(Reply { status: 200, retry_after: None, headers: Vec::new(), body: b"[]".to_vec() }),
+            left => {
+                self.silent.store(left - 1, Ordering::SeqCst);
+                Err("timeout: global".to_string())
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pull_that_copies_nothing_of_what_it_was_asked_for_does_not_end_well() {
+    let stopped = Some("the disk is full".to_string());
+    for report in [Report { refused: 593, ..Report::default() }, Report { failed: 3, ..Report::default() }, Report { stopped: stopped.clone(), ..Report::default() }] {
+        assert_eq!((report.end(), report.end().code()), (End::CameEmpty, 1), "{report:?}");
+    }
+    for report in [Report::default(), Report { other_host: 7, ..Report::default() }, Report { fetched: 1, refused: 592, ..Report::default() }, Report { here: 4, stopped, ..Report::default() }] {
+        assert_eq!((report.end(), report.end().code()), (End::Done, 0), "{report:?}");
+    }
+    let lines = summary_lines(&Report { refused: 593, ..Report::default() }, &settings(), 0, None);
+    assert!(lines.last().is_some_and(|line| line.contains("nothing was copied: 593 entries were refused")), "{lines:?}");
+}
+
+#[test]
+fn one_late_answer_does_not_end_a_pull() {
+    let asked = |silent: usize| {
+        let requests = Arc::new(AtomicU64::new(0));
+        let late = Box::new(Late { silent: AtomicUsize::new(silent) });
+        let mut sender = Paced::new(late, Arc::new(Pace::new(1000)), Instant::now(), Arc::new(AtomicBool::new(false)), requests.clone());
+        sender.pause = Duration::ZERO;
+        let answered = sender.send(&get_call("https://cache.test/v2/index")).is_ok();
+        (answered, requests.load(Ordering::SeqCst))
+    };
+    assert_eq!(asked(0), (true, 1));
+    assert_eq!(asked(TRIES - 1), (true, TRIES as u64));
+    assert_eq!(asked(TRIES), (false, TRIES as u64), "a host that is down is not asked for ever");
+}
+
+#[test]
+fn a_store_of_a_pull_asks_again_after_a_failure() {
+    let (held, key) = (folder("again"), key_of("k"));
+    let remote = Remote { url: "https://cache.test".to_string(), seconds: 4 };
+    let store = |pull: bool| {
+        let store = HttpStore::new(remote.clone(), &held, true, None, false).with_sender(Box::new(Late { silent: AtomicUsize::new(1) }));
+        if pull { store.for_pull() } else { store }
+    };
+    let (pulling, compiling) = (store(true), store(false));
+    assert!(pulling.entries(&key).is_err() && compiling.entries(&key).is_err());
+    assert!(pulling.entries(&key).unwrap().is_empty());
+    assert!(compiling.entries(&key).is_err(), "a compile leaves the host alone");
 }
 
 /// A sender that records the addresses it was asked for and answers 200 with a fixed body.

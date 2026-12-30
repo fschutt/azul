@@ -53,10 +53,9 @@
 1 libs/srcgate/Cargo.toml#tests-by-hand | tools that a person starts: they write lower numbers into a register, or print one
 1 libs/storage/Cargo.toml#release-gate | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/syscalls/Cargo.toml#tests-by-hand | a measurement that a person starts on a quiet machine
-1 libs/workspace-core/Cargo.toml#real-sshd-tests | tests that a person starts: they need a machine, an account or a program that no job has
-1 libs/workspace-core/Cargo.toml#real-stalwart-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/workspace-core/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/workspace-testbeds/Cargo.toml#mailcopy
+1 libs/workspace-testbeds/Cargo.toml#real-sshd-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 webrender/api/Cargo.toml#deserialize
 1 webrender/api/Cargo.toml#display_list_stats
 1 webrender/api/Cargo.toml#serialize

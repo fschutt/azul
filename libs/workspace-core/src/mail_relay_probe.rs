@@ -40,8 +40,10 @@ use crate::{
     limits::Limits,
     mail_relay::RelayEntry,
     mail_settings::Security,
+    ssh::{SshTransport, Target},
     stalwart_plan::{sh_quote, values, Secret},
-    words::Words,
+    stalwart_ssh::timeout,
+    words::{Outcome, Words},
 };
 
 /// How the script talks to the relay.
@@ -364,6 +366,18 @@ pub fn explain_reply(code: u16, text: &str) -> Words {
         _ => "azworkspace-relay-reply-unknown",
     };
     Words::new(key).arg("code", code)
+}
+
+/// The look at the relay from the server. No mail is sent.
+///
+/// # Errors
+///
+/// The connection to the server fails (the words of [`crate::ssh`]), or the entry or the secret is not one that a script may hold
+/// (`azworkspace-relay-setup-invalid`).
+pub fn look_at_relay(ssh: &dyn SshTransport, target: &Target, entry: &RelayEntry, secret: &Secret, limits: &Limits) -> Outcome<RelayVerdict> {
+    let script = probe_entry_script(entry, secret).ok_or_else(|| Words::new("azworkspace-relay-setup-invalid").arg("field", "secret"))?;
+    let output = ssh.run(target, &script, timeout(limits, u64::from(PROBE_SECONDS) + 30))?;
+    Ok(parse_probe(&output.stdout, limits).verdict(ProbeMode::of(entry)))
 }
 
 /// The look for an entry, with its secret: the script to send over SSH.

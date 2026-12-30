@@ -14,7 +14,7 @@ use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_half::HalfAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
-    ws_rule_editor::RuleAct, ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+    ws_rule_editor::RuleAct, ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_new_key::NewKeyAct, ws_orders::LockAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
 /// What an action needs.
@@ -89,7 +89,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Drive(DriveAct::Back | DriveAct::OpenNames | DriveAct::CopyRights) => Need::Person,
         Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell) => servers(DRIVE),
         Act::Vm(act) => vm(act),
-        Act::Upgrade(UpAct::Ask(_) | UpAct::Go) => servers(ANY),
+        Act::Upgrade(UpAct::Ask | UpAct::Go | UpAct::AskDelete | UpAct::Delete) => servers(ANY),
         Act::Upgrade(UpAct::Open(_) | UpAct::Show | UpAct::Look | UpAct::Tick | UpAct::BackToList | UpAct::Close) => Need::Person,
         Act::Move(MoveAct::Close | MoveAct::CancelBack | MoveAct::BackToReview | MoveAct::Look) => Need::Person,
         Act::Move(_) => servers(ANY),
@@ -141,6 +141,7 @@ fn access(act: &AccessAct) -> Need {
     match act {
         AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::EndsAt { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
         AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } | AccessAct::DayIsRight => people(),
+        AccessAct::StartAgain { .. } => servers(ANY),
         AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
     }
 }
@@ -205,9 +206,9 @@ fn ssh(act: &SshAct) -> Need {
     match act {
         SshAct::PickProvider(_) | SshAct::OpenKey(_) | SshAct::CloseKey | SshAct::OpenServer(_) | SshAct::ConfigNotes | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
         SshAct::RemoveClassical(_) => servers(ANY),
-        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::PasswordOff(_) | KeyAct::PasswordOn(_)) => servers(ANY),
+        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::Lock(LockAct::Ask(_) | LockAct::Bring(_) | LockAct::Down(_) | LockAct::Without(_) | LockAct::TakeOut { .. } | LockAct::KeyOpens { .. }) | KeyAct::NewKey(NewKeyAct::Make | NewKeyAct::Again)) => servers(ANY),
         SshAct::Key(KeyAct::NewAsk | KeyAct::New | KeyAct::PutAsk(_) | KeyAct::DeleteAsk(_) | KeyAct::Delete(_) | KeyAct::Protect(_) | KeyAct::ProtectFolder(_) | KeyAct::UseForServer(_)) => Need::Person,
-        SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::PasswordOffAsk(_)) => Need::Person,
+        SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::Lock(LockAct::Turn(_)) | KeyAct::NewKey(NewKeyAct::Open)) => Need::Person,
     }
 }
 

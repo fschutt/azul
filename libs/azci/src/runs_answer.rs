@@ -1,9 +1,12 @@
-//! The runs of this machine for a window on another one: `azci __runs look N | steps CODE | log CODE BYTES | stop CODE`.
+//! The runs of this machine for a window on another one: `azci __runs`, with a [`Question`] as JSON on the standard input.
 //!
-//! The answer is one JSON object on stdout with `"v": 2`. Exit 0: the answer. Exit 4: this machine has no such run or job, and `error` says so. Any
-//! other exit, or an answer without `v`: the program is too old for the question, or it could not read its folder. How much one answer holds
-//! is limited here, whatever is asked for.
+//! The question is no word of the command, because ssh hands a command to a shell. The answer is one JSON object on stdout with `"v": 2`, or with
+//! `"v": 2` and an `error` that says why there is none. Anything else comes from a program that does not know the question. How much one answer holds is
+//! limited here, whatever is asked for.
 
+use std::io::Read;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
@@ -24,7 +27,29 @@ const MOST_SEARCHED_BYTES: u64 = 4 << 20;
 /// The exit code when there is no such run or job.
 pub const NOT_THERE: u8 = 4;
 
-const USAGE: &str = "usage: azci __runs look N | steps CODE | log CODE BYTES | stop CODE";
+/// The most bytes of a question.
+const LONGEST_QUESTION: u64 = 4096;
+
+/// What a window on another machine can ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Question {
+    /// The newest runs, this many at the most.
+    Look { most: usize },
+    /// The steps of a job and the tests that failed in it.
+    Steps { code: Code },
+    /// The end of the log of a job, this many bytes at the most.
+    Log { code: Code, most: u64 },
+    /// Stops a run or a job.
+    Stop { code: Code },
+}
+
+impl Question {
+    /// What goes to the standard input of `azci __runs`.
+    pub fn text(&self) -> String {
+        json!(self).to_string()
+    }
+}
 
 /// The steps of a job, and the tests that failed in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,45 +92,48 @@ pub fn job_steps(store: &Store, code: &str) -> JobSteps {
     JobSteps { steps, failed: names, failed_more: more, locks }
 }
 
-/// The answer to the words after `__runs`, and the exit code.
+/// The answer to a question, and the exit code.
 ///
 /// # Errors
 ///
-/// The words are none of this command, or the run could not be stopped.
-pub fn answer(store: &Store, words: &[&str]) -> Result<(Value, u8), String> {
+/// The run could not be stopped.
+pub fn answer(store: &Store, question: Question) -> Result<(Value, u8), String> {
     // what is not here is told apart from what went wrong
-    let there = |code: &str| Code::parse(code).is_some_and(|found| store.look(found).is_some() || store.root.join("ci").join(found.to_string()).is_dir());
-    let gone = |code: &str| (json!({"v": VERSION, "error": format!("there is no run or job {}", crate::short(code))}), NOT_THERE);
-    Ok(match words {
-        ["look", most] => {
-            let most: usize = most.parse().map_err(|_| USAGE)?;
+    let there = |code: Code| store.look(code).is_some() || store.root.join("ci").join(code.to_string()).is_dir();
+    Ok(match question {
+        Question::Look { most } => {
             let runs: Vec<Value> = runs_view::runs(store, most.min(MOST_RUNS)).iter().map(run_json).collect();
             (json!({"v": VERSION, "now_ms": crate::clock::now_ms(), "runs": runs}), 0)
         }
-        ["steps", code] if there(code) => {
-            let found = job_steps(store, code);
+        Question::Steps { code } | Question::Log { code, .. } | Question::Stop { code } if !there(code) => {
+            (json!({"v": VERSION, "error": format!("there is no run or job {code}")}), NOT_THERE)
+        }
+        Question::Steps { code } => {
+            let found = job_steps(store, &code.to_string());
             let steps: Vec<Value> = found.steps.iter().map(|s| json!({"number": s.number, "label": s.label, "state": s.standing.word(), "ms": s.ms, "code": s.code, "reason": s.reason})).collect();
             (json!({"v": VERSION, "steps": steps, "failed": found.failed, "failed_more": found.failed_more, "locks": found.locks}), 0)
         }
-        ["log", code, most] if there(code) => {
-            let most: u64 = most.parse().map_err(|_| USAGE)?;
-            match runs_view::log(store, code, most) {
-                Ok(text) => (json!({"v": VERSION, "log": text}), 0),
-                Err(why) => (json!({"v": VERSION, "error": why}), NOT_THERE),
-            }
-        }
-        ["stop", code] if there(code) => {
-            runs_view::stop(store, code)?;
+        Question::Log { code, most } => match runs_view::log(store, &code.to_string(), most) {
+            Ok(text) => (json!({"v": VERSION, "log": text}), 0),
+            Err(why) => (json!({"v": VERSION, "error": why}), NOT_THERE),
+        },
+        Question::Stop { code } => {
+            runs_view::stop(store, &code.to_string())?;
             (json!({"v": VERSION}), 0)
         }
-        ["steps" | "stop", code] | ["log", code, _] => gone(code),
-        _ => return Err(USAGE.to_string()),
     })
 }
 
-/// `azci __runs ...`
-pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
-    let (value, exit) = answer(store, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+/// The question in `from`.
+fn question(from: impl Read) -> Result<Question, String> {
+    let mut text = String::new();
+    from.take(LONGEST_QUESTION).read_to_string(&mut text).map_err(|why| format!("standard input: {why}"))?;
+    serde_json::from_str(&text).map_err(|why| format!("the question cannot be read: {why}"))
+}
+
+/// `azci __runs`: a window that asks gets every refusal as an answer too, because it does not see what this machine prints beside it.
+pub fn command(store: &Store) -> Result<u8, String> {
+    let (value, exit) = question(std::io::stdin()).and_then(|question| answer(store, question)).unwrap_or_else(|why| (json!({"v": VERSION, "error": why}), NOT_THERE));
     crate::say(&value.to_string());
     Ok(exit)
 }
@@ -132,7 +160,7 @@ fn read(answer: &str) -> Result<Value, String> {
     }
 }
 
-/// The runs in the answer to `__runs look N`.
+/// The runs in the answer to [`Question::Look`].
 ///
 /// # Errors
 ///
@@ -171,7 +199,7 @@ pub fn parse_runs(answer: &str) -> Result<Vec<RunRow>, String> {
         .collect())
 }
 
-/// The steps and the failed tests in the answer to `__runs steps CODE`.
+/// The steps and the failed tests in the answer to [`Question::Steps`].
 ///
 /// # Errors
 ///
@@ -198,7 +226,7 @@ pub fn parse_steps(answer: &str) -> Result<JobSteps, String> {
     })
 }
 
-/// The text in the answer to `__runs log CODE BYTES`, as plain text.
+/// The text in the answer to [`Question::Log`], as plain text.
 ///
 /// # Errors
 ///
@@ -208,7 +236,7 @@ pub fn parse_log(answer: &str) -> Result<String, String> {
     value["log"].as_str().map(crate::terminal::plain).ok_or_else(|| "the answer has no log".to_string())
 }
 
-/// Whether the answer to `__runs stop CODE` says that it stopped.
+/// Whether the answer to [`Question::Stop`] says that it stopped.
 ///
 /// # Errors
 ///

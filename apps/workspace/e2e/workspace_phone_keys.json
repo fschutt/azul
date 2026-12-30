@@ -175,7 +175,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT One server: its key, Add key with password and Turn off passwords"
+        "text": "SHOT One server: its key, Add key with password and Lock down"
       },
       {
         "op": "take_screenshot"

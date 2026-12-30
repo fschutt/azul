@@ -12,25 +12,23 @@ fn storage() -> StorageAnswer {
 }
 
 fn complete() -> DriveSetup {
-    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "", &Limits::default()).ok(), upload: None, mail_told: String::new() }
+    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "").ok(), upload: None, mail_told: String::new() }
 }
 
 #[test]
 fn a_record_and_the_text_of_the_drop_file_both_give_the_key() {
-    let limits = Limits::default();
-    let key = parse_drop_key(&record(), "d_1234", &limits).expect("the record");
+    let key = parse_drop_key(&record(), "d_1234").expect("the record");
     assert_eq!((key.suite, key.key_id.as_str(), key.public.as_str()), (5, KEY_ID, PUBLIC));
     let file = format!(r#"{{"version":1,"drive":"team-drive","drop":{}}}"#, record());
-    assert_eq!(parse_drop_key(&file, " team-drive ", &limits).expect("the file"), key);
+    assert_eq!(parse_drop_key(&file, " team-drive ").expect("the file"), key);
     // the record of another drive: nobody of this one could open the copies
-    assert_eq!(parse_drop_key(&file, "d_1234", &limits).unwrap_err().get("why"), Some("other-drive"));
-    assert_eq!(parse_drop_key(&format!("\n  {}  \n", record()), "d_1234", &limits).expect("with blanks"), key);
+    assert_eq!(parse_drop_key(&file, "d_1234").unwrap_err().get("why"), Some("other-drive"));
+    assert_eq!(parse_drop_key(&format!("\n  {}  \n", record()), "d_1234").expect("with blanks"), key);
 }
 
 #[test]
 fn a_text_that_is_no_drop_key_is_refused_with_its_reason() {
-    let limits = Limits::default();
-    let why = |text: &str| parse_drop_key(text, "d_1234", &limits).expect_err("refused").args.iter().find(|(name, _)| name == "why").map(|(_, value)| value.clone());
+    let why = |text: &str| parse_drop_key(text, "d_1234").expect_err("refused").args.iter().find(|(name, _)| name == "why").map(|(_, value)| value.clone());
     assert_eq!(why("   "), Some("empty".to_string()));
     assert_eq!(why("hello"), Some("not-json".to_string()));
     assert_eq!(why(r#"{"suite":5}"#), Some("no-key".to_string()));
@@ -39,30 +37,26 @@ fn a_text_that_is_no_drop_key_is_refused_with_its_reason() {
 
 #[test]
 fn a_key_with_a_wrong_id_or_a_public_part_that_is_no_base64_is_refused_with_its_field() {
-    let limits = Limits::default();
-    let field = |text: String| parse_drop_key(&text, "d_1234", &limits).expect_err("refused").args.iter().find(|(name, _)| name == "field").map(|(_, value)| value.clone());
+    let field = |text: String| parse_drop_key(&text, "d_1234").expect_err("refused").args.iter().find(|(name, _)| name == "field").map(|(_, value)| value.clone());
     assert_eq!(field(format!(r#"{{"suite":5,"key_id":"abc","public":"{PUBLIC}"}}"#)), Some("drop.key_id".to_string()));
     assert_eq!(field(format!(r#"{{"suite":5,"key_id":"{KEY_ID}","public":"not base64 !"}}"#)), Some("drop.public".to_string()));
 }
 
 #[test]
-fn the_files_of_a_complete_setup_are_the_ones_the_steps_write() {
-    let limits = Limits::default();
-    let (link, drop) = complete().files(&storage(), &limits).expect("the files");
-    assert_eq!((link.drive.as_str(), link.endpoint.as_str(), link.region.as_str(), link.bucket.as_str()), ("team-drive", "https://storage.example.org", "auto", "mail-drops"));
-    assert_eq!(drop.drive, "team-drive");
-    assert!(link.text(&limits).is_ok() && drop.text(&limits).is_ok());
+fn a_complete_setup_says_where_the_drive_is() {
+    let drive = complete().drive(&storage()).expect("the drive");
+    assert_eq!((drive.name.as_str(), drive.endpoint.as_str(), drive.region.as_str(), drive.bucket.as_str()), ("team-drive", "https://storage.example.org", "auto", "mail-drops"));
+    assert_eq!((drive.seal_to.suite, drive.seal_to.key_id.as_str(), drive.seal_to.public.as_str()), (5, KEY_ID, PUBLIC));
 }
 
 #[test]
 fn what_is_missing_is_named_before_anything_is_written() {
-    let limits = Limits::default();
-    let key = |setup: &DriveSetup, storage: &StorageAnswer| setup.files(storage, &limits).expect_err("refused").key;
+    let key = |setup: &DriveSetup, storage: &StorageAnswer| setup.drive(storage).expect_err("refused").key;
     assert_eq!(key(&complete(), &StorageAnswer::default()), "azworkspace-drive-needs-storage");
     assert_eq!(key(&complete(), &StorageAnswer { drive: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
     assert_eq!(key(&complete(), &StorageAnswer { server: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
     assert_eq!(key(&DriveSetup { drop: None, ..complete() }, &storage()), "azworkspace-drive-needs-key");
-    let bad_bucket = DriveSetup { bucket: "no spaces here".to_string(), ..complete() }.files(&storage(), &limits).expect_err("refused");
+    let bad_bucket = DriveSetup { bucket: "no spaces here".to_string(), ..complete() }.drive(&storage()).expect_err("refused");
     assert_eq!((bad_bucket.key.as_str(), bad_bucket.args.iter().any(|(_, v)| v == "bucket")), ("azworkspace-drive-link-bad", true));
 }
 

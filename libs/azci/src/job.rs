@@ -106,6 +106,14 @@ impl serde::Serialize for Code {
     }
 }
 
+/// Only a text that [`Code::parse`] takes.
+impl<'de> serde::Deserialize<'de> for Code {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Code, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(from)?;
+        Code::parse(&text).ok_or_else(|| serde::de::Error::custom("no code of a job"))
+    }
+}
+
 impl FromStr for Code {
     type Err = String;
 

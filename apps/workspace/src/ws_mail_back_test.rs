@@ -1,7 +1,10 @@
 use std::{path::PathBuf, sync::Mutex};
 
 use azul_storage::{config::keyring_key, keyring::MemoryKeyring};
-use azworkspace_core::admin_model::{self, StorageAnswer};
+use azworkspace_core::{
+    admin_model::{self, StorageAnswer},
+    limits::Limits,
+};
 
 use super::*;
 use crate::{

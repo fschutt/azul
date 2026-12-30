@@ -33,12 +33,14 @@ use azworkspace_core::{
 };
 
 use crate::{
+    alert::Announced,
     config::{check_bind, valid_bind, Config, Https, DEFAULT_BIND, DEFAULT_PORT},
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX, NAME_RULE},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
     remote::{link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
     proxy_protocol::Trusted,
+    server_program::Part,
     tls::Policy,
     unit::{Instance, Mode},
 };
@@ -683,13 +685,29 @@ echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
 if $SUDO find {root}/networks -maxdepth 5 -name bundle.pem -path '*/sites/*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
-if command -v ufw > /dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then
-  FIREWALL=ufw
+SAID=''
+if command -v ufw > /dev/null 2>&1; then
+  # in English, whatever the language of the server is
+  if SAID=$($SUDO env LC_ALL=C ufw status 2>/dev/null); then
+    case "$SAID" in "Status: active"*) FIREWALL=ufw ;; esac
+  else
+    FIREWALL=not-known
+  fi
+fi
+if [ "$FIREWALL" != ufw ] && command -v firewall-cmd > /dev/null 2>&1; then
+  if STATE=$($SUDO env LC_ALL=C firewall-cmd --state 2>&1); then
+    if [ "$STATE" = running ]; then FIREWALL=firewalld; else FIREWALL=not-known; fi
+  elif [ "$STATE" != 'not running' ]; then
+    FIREWALL=not-known
+  fi
+fi
+if [ "$FIREWALL" = not-known ]; then
+  CLOSED=' 443 80'
+elif [ "$FIREWALL" = ufw ]; then
   for P in 443 80; do
-    $SUDO ufw status 2>/dev/null | grep -Eq "^$P(/tcp)?[[:space:]]+ALLOW" || CLOSED="$CLOSED $P"
+    printf '%s\n' "$SAID" | grep -Eq "^$P(/tcp)?[[:space:]]+ALLOW" || CLOSED="$CLOSED $P"
   done
-elif command -v firewall-cmd > /dev/null 2>&1 && [ "$($SUDO firewall-cmd --state 2>/dev/null || true)" = running ]; then
-  FIREWALL=firewalld
+elif [ "$FIREWALL" = firewalld ]; then
   PORTS=$($SUDO firewall-cmd --list-ports 2>/dev/null || true)
   SERVICES=$($SUDO firewall-cmd --list-services 2>/dev/null || true)
   for P in 443 80; do
@@ -709,7 +727,7 @@ fi
 }
 
 /// The sentence about the firewall of the server: `ufw` or `firewalld` is on and does not list the port of HTTPS (443) or of the
-/// redirect (80). `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
+/// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
 /// not named for them (an application profile), so the sentence says what to do if visitors cannot connect.
 fn firewall_sentence(which: Option<&str>, closed: Option<&str>) -> Option<String> {
     let ports: Vec<&str> = closed?.split_whitespace().filter(|port| matches!(*port, "443" | "80")).collect();
@@ -718,6 +736,7 @@ fn firewall_sentence(which: Option<&str>, closed: Option<&str>) -> Option<String
     }
     let list = ports.join(" and ");
     let allow = match which? {
+        "not-known" => return Some(format!("the server did not say whether its firewall lets port {list} in: if visitors cannot connect, look at the firewall")),
         "ufw" => ports.iter().map(|port| format!("sudo ufw allow {port}/tcp")).collect::<Vec<_>>().join(" && "),
         "firewalld" => format!("{} && sudo firewall-cmd --reload", ports.iter().map(|port| format!("sudo firewall-cmd --permanent --add-port={port}/tcp")).collect::<Vec<_>>().join(" && ")),
         _ => return None,
@@ -894,6 +913,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let sha256 = hex(&Suite::V1.digest(&[&bytes]));
     on(&Event::step(2, format!("copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0))));
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
+    // Only a server that this computer knew before can have a watch that takes the word of its owner. It is told what comes, as before an update.
+    let was_known = home.record(&name).is_ok();
+    let announced = if was_known { crate::alert::before_update(ssh, home, &name, &[(Part::Proxy.bin(), binary.as_path())]) } else { Announced::NoWatch };
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
     staged.is_taken();
@@ -915,7 +937,18 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, link, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
     home.save_record(&configured)?;
+    match announced {
+        Announced::Told(1..) | Announced::NotTold if changed => {
+            // drop: a watch that does not start again goes silent, and the other servers say so
+            let _ = remote.run(&crate::alert::restart_words(&instance), SCRIPT_SECONDS);
+        }
+        // the watch that runs is of the same program, or there is none
+        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+    }
     if let Some(prepared) = &runner_files {
+        if was_known {
+            crate::app_install::announce(ssh, home, &name, &instance, prepared);
+        }
         crate::app_install::run(&remote, &instance, prepared, rng, on)?;
     }
 

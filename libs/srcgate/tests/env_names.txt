@@ -61,7 +61,7 @@
 1 apps/mail/src/ui_frame.rs
 4 apps/maps/src/args.rs
 3 apps/maps/src/drive_ui.rs
-4 apps/maps/src/lib.rs
+3 apps/maps/src/lib.rs
 1 apps/maps/src/lists_ui.rs
 1 apps/maps/src/offline_ui.rs
 25 apps/meet/src/args.rs
@@ -98,7 +98,6 @@
 1 apps/workspace/src/lib.rs
 1 apps/workspace/src/ws_ci_ask.rs
 1 apps/workspace/src/ws_connect_real.rs
-4 apps/workspace/src/ws_fakes.rs
 1 apps/workspace/src/ws_install_real.rs
 1 apps/workspace/src/ws_look.rs
 1 apps/workspace/src/ws_secrets.rs
@@ -272,4 +271,3 @@
 4 libs/together-ui/src/program.rs
 1 libs/trust/src/lib.rs
 1 libs/trust/src/testing.rs
-3 libs/workspace-core/src/server_files.rs

@@ -13,10 +13,7 @@
 //! the user filed the ticket, the provider the user picked and the ticket that was sent. It holds no
 //! key and no text of a ticket.
 
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -30,7 +27,6 @@ use azworkspace_core::{
     limits::Limits,
     port25_probe::{self, Port25, Port25State, Port25Verdict},
     port25_ticket::{self, KeyKind, Sent, Source, TicketKey, Way},
-    ssh::Target,
     vm::unblock::{self, Ticket, TicketFields, Unblock},
     words::Words,
 };
@@ -40,10 +36,11 @@ use crate::{
     ws::{Field, Services, Sheet, Ws},
     ws_actions::{work, Act, Effect},
     ws_commands::{card_bar, choice, copy},
-    ws_jobs::{self, Next, WsJob},
+    ws_jobs::{self, Next, WsJob, WsResult},
     ws_lines::{self, Line, Place},
     ws_look::{self, button, card, code, code_block, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
     ws_mail_work::{MailAct, MailField, MailSheet},
+    ws_orders,
     Manager,
 };
 
@@ -62,9 +59,6 @@ pub(crate) const DEFAULT_PURPOSE: &str = "Small business mail server";
 
 /// The most messages a day the page accepts.
 const VOLUME_DIGITS: usize = 6;
-
-/// How long a probe may take, in seconds (four hosts of ten seconds each, and the connection).
-const PROBE_SECONDS: u64 = 90;
 
 /// What is saved between runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,13 +168,13 @@ fn text_of(saved: &Saved) -> String {
 
 // ---- what the window knows about the server ----
 
-/// The mail server and its way in.
-fn server_target(ws: &Ws) -> Option<(String, Target)> {
+/// The mail server and the way to it.
+fn server_way(ws: &Ws) -> Option<(String, ws_orders::Way)> {
     let server = ws_lines::mail_server(&ws.workspace)?;
     server.host_key.as_ref()?;
     let id = server.id.clone();
-    let target = ws_jobs::target_of(ws, &id)?;
-    Some((id, target))
+    let way = ws_orders::Way::to(ws, &id)?;
+    Some((id, way))
 }
 
 /// The saved state when it is about the mail server, else a new one.
@@ -275,7 +269,7 @@ pub(crate) fn compose(ws: &Ws, entry: &Unblock) -> Result<Ticket, Words> {
 #[derive(Clone)]
 pub(crate) enum Job {
     /// Look from the server at port 25 of a few public mail hosts.
-    Probe { server: String, target: Target, services: Services },
+    Probe { server: String, way: ws_orders::Way },
     /// Ask the key store which key there is for tickets of this provider.
     KeyLook { provider: String, services: Services },
     /// Keep a key in the key store.
@@ -300,10 +294,11 @@ pub(crate) enum Answer {
 }
 
 /// Runs `job`. Blocking.
-pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
+pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> Answer {
     match job {
-        Job::Probe { server, target, services } => {
-            let result = probe(&services, &target, limits);
+        Job::Probe { server, way } => {
+            let result = port25_probe::probe(&way);
+            way.tell(emit);
             Answer::Probed { server, result, at: azul_appkit::update::unix_now() }
         }
         Job::KeyLook { provider, services } => {
@@ -337,16 +332,6 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             Answer::Kept(result)
         }
     }
-}
-
-/// The look from the server.
-fn probe(services: &Services, target: &Target, limits: &Limits) -> Result<Port25, Words> {
-    let script = port25_probe::port25_script(&port25_probe::HOSTS, port25_probe::SMTP_PORT).ok_or_else(|| Words::new("azworkspace-port25-failed"))?;
-    let output = services.ssh.run(target, &script, Duration::from_secs(PROBE_SECONDS))?;
-    if output.code != 0 {
-        return Err(Words::new("azworkspace-port25-failed"));
-    }
-    Ok(port25_probe::parse_port25(&output.stdout, limits))
 }
 
 /// The call of the ticket: the key is read from the key store here, on the worker, and goes into the
@@ -472,9 +457,9 @@ pub(crate) fn act(act: Port25Act) -> Act {
     Act::Mail(MailAct::Port25(act))
 }
 
-/// The mail server's id and way in, or the words that say there is none.
-fn need_server(ws: &mut Ws) -> Option<(String, Target)> {
-    let found = server_target(ws);
+/// The mail server's id and the way to it, or the words that say there is none.
+fn need_server(ws: &mut Ws) -> Option<(String, ws_orders::Way)> {
+    let found = server_way(ws);
     if found.is_none() {
         ws.notice = Some(Words::new("azworkspace-port25-needs-server"));
     }
@@ -494,10 +479,9 @@ fn clear_key_drafts(ws: &mut Ws) {
 pub(crate) fn reduce(ws: &mut Ws, what: Port25Act, out: &mut Vec<Effect>) {
     match what {
         Port25Act::Probe => {
-            let Some((server, target)) = need_server(ws) else { return };
+            let Some((server, way)) = need_server(ws) else { return };
             ws.mail_ui.port25.at = azul_appkit::update::unix_now();
-            let services = ws.services.clone();
-            work(ws, "azworkspace-busy-port25", job(Job::Probe { server, target, services }), out);
+            work(ws, "azworkspace-busy-port25", job(Job::Probe { server, way }), out);
         }
         Port25Act::Provider(id) => {
             let id = id.filter(|id| unblock::of(id).is_some());
@@ -622,7 +606,7 @@ fn send_now(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// Whether the probe runs now by itself: a ticket was filed, the way is not open, the last look is
 /// four hours old, and nothing else runs.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || server_target(ws).is_none() {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || server_way(ws).is_none() {
         return false;
     }
     let ui = &ws.mail_ui.port25;
@@ -709,7 +693,7 @@ pub(crate) fn card_of(m: &Manager, app: &RefAny) -> Vec<Dom> {
         heading(&t("azworkspace-port25-title")),
         pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", vec![mark, pieces::block("flex-grow: 1; font-size: 14px; min-width: 200px;", pieces::text(words)).with_id("workspace-port25-status"), look]),
     ];
-    if server_target(ws).is_none() {
+    if server_way(ws).is_none() {
         children.push(muted(&t("azworkspace-port25-needs-server")));
         out.push(card("workspace-port25", children));
         return out;
