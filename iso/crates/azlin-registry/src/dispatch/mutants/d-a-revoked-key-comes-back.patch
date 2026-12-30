@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
 --- a/iso/crates/azlin-registry/src/dispatch/map.rs
 +++ b/iso/crates/azlin-registry/src/dispatch/map.rs
-@@ -375,7 +375,6 @@
+@@ -380,7 +380,6 @@
      let named = keys_of(map, mark, stored)?;
      let mut anchors = carry_revocations(stored, named);
      // a key that a map in between has left out is not in `stored`
