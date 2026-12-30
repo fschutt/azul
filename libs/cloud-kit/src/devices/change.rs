@@ -153,7 +153,8 @@ impl ThisDevice {
             Err(Fault::NotOpened(NoEntry::LogOld)) => {
                 self.changes_by(Sends::Away, |team| {
                     let inside = Inside::of(team, self.own(), self.now()?)?;
-                    Ok(lock_without_new_key(&inside, whom, &mut OsEntropy)?)
+                    let locks = lock_without_new_key(&inside, whom, &mut OsEntropy)?;
+                    Ok(Some(locks))
                 })?;
                 NewKey::Later
             }
@@ -194,7 +195,7 @@ impl ThisDevice {
         Ok(())
     }
 
-    fn inside<'a>(
+    pub(super) fn inside<'a>(
         &'a self,
         team: &TeamLog,
         person: &'a [KeyBundle],
@@ -268,15 +269,16 @@ impl ThisDevice {
                 Sends::Away => Names::default(),
             };
             let inside = self.inside(team, &person, &stored, now)?;
-            make(&inside.with_names(&names), team)
+            make(&inside.with_names(&names), team).map(Some)
         })
     }
 
-    /// The core of it: signs behind what was just read, sends, and reads back. `signs` is called again when somebody else was faster.
-    fn changes_by(
+    /// The core of it: signs behind what was just read, sends, and reads back. `signs` is called again when somebody else was faster. `None`: there is
+    /// nothing left to do, for example because the other one has done the same.
+    pub(super) fn changes_by(
         &self,
         sends: Sends,
-        signs: impl Fn(&TeamLog) -> Result<TeamChange, Fault>,
+        signs: impl Fn(&TeamLog) -> Result<Option<TeamChange>, Fault>,
     ) -> Result<(), Fault> {
         // Every entry that went out. The answer to one can be lost, and the server that is read next can be behind the one that has it.
         let mut sent = Vec::with_capacity(TRIES);
@@ -287,7 +289,9 @@ impl ThisDevice {
             if is_in(&team, &sent) {
                 return Ok(());
             }
-            let change = signs(&team)?;
+            let Some(change) = signs(&team)? else {
+                return Ok(());
+            };
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
             sent.push(mine);
             match self.send(sends, &change) {
