@@ -230,6 +230,8 @@ pub struct Short {
     pub long_away: u64,
     /// Those of which nobody can say it yet, because a disk that is there did not answer ([`Healed::not_asked`]).
     pub not_asked: u64,
+    /// Those of which nobody can say whether a saved file has them ([`Healed::behind`]).
+    pub behind: u64,
 }
 
 /// How long a group may go on without an answer of all its disks.
@@ -260,6 +262,7 @@ impl Short {
         self.all = self.all.saturating_add(healed.lost);
         self.away = self.away.saturating_add(healed.away);
         self.long_away = self.long_away.saturating_add(healed.long_away);
+        self.behind = self.behind.saturating_add(healed.behind);
         match patience {
             Patience::Waits => self.not_asked = self.not_asked.saturating_add(healed.not_asked),
             Patience::Over => {}
@@ -268,9 +271,9 @@ impl Short {
 
     /// Those that nobody has any more.
     fn lost(self) -> u64 {
-        let others = self.away.saturating_add(self.long_away);
-        self.all
-            .saturating_sub(others.saturating_add(self.not_asked))
+        let others = [self.away, self.long_away, self.not_asked, self.behind];
+        let others = others.into_iter().fold(0, u64::saturating_add);
+        self.all.saturating_sub(others)
     }
 
     /// The worse of two looks at the same groups. One example: the first finds 10 that are all only away, the second
@@ -319,6 +322,11 @@ impl Short {
         part(
             self.not_asked,
             "are not known yet: a disk did not say what it has, and the next pass asks again"
+                .into(),
+        );
+        part(
+            self.behind,
+            "are not known yet: this server's copy of the metadata is behind, and what a killed write left looks the same"
                 .into(),
         );
         format!(

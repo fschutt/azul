@@ -49,6 +49,7 @@ use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
 use super::map::{MapState, MayDelete};
+use super::pg::check::Known;
 use super::pg::unsaved::Freshness;
 use super::pg::ClusterView;
 use super::raft::ProposeError;
@@ -1823,6 +1824,9 @@ pub struct MetaCatalog {
     me: u64,
 }
 
+/// Why something that is missing in this server's copy is not called missing.
+const COPY_BEHIND: &str = "this server's copy of the metadata is not up to date";
+
 /// So long the other members of the group may take to say how far they are. A pass of the repair waits for it.
 const HOW_FAR_WAIT: Duration = Duration::from_secs(1);
 /// So long this server may then take to get there.
@@ -1852,15 +1856,12 @@ impl MetaCatalog {
         }
     }
 
-    /// What was `read` from this server's copy. "Not there" counts only while the copy moves with the group: a server that
-    /// was taken out of it does not know what was saved since.
-    fn checked<T>(&self, read: Read<T>) -> Read<T> {
-        use super::raft::OwnCopy;
-        match (read, self.raft.own_copy()) {
-            (Read::Absent, OwnCopy::Behind | OwnCopy::NotKnown) => {
-                Read::Failed("this server's copy of the metadata is not up to date".into())
-            }
-            (read, OwnCopy::UpToDate | OwnCopy::Behind | OwnCopy::NotKnown) => read,
+    /// Whether "not there" in this server's copy counts: only while the copy moves with the group. A server that was taken
+    /// out of it does not know what was saved since.
+    fn moves(&self) -> bool {
+        match self.raft.own_copy() {
+            super::raft::OwnCopy::UpToDate => true,
+            super::raft::OwnCopy::Behind | super::raft::OwnCopy::NotKnown => false,
         }
     }
 
@@ -1913,18 +1914,31 @@ impl super::pg::check::Catalog for MetaCatalog {
     fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
         let chunk = *chunk;
         Box::pin(async move {
-            let read = match self.sm.read(move |db| db.chunk(&chunk)).await {
-                Read::Found(c) if c.is_placed() => Read::Found((c.len, c.blake3)),
+            match self.known(&chunk).await {
+                Known::Is(read) => read,
+                Known::NotYet => Read::Failed(COPY_BEHIND.into()),
+            }
+        })
+    }
+
+    fn known<'a>(&'a self, chunk: &'a [u8; 16]) -> futures::future::BoxFuture<'a, Known> {
+        let chunk = *chunk;
+        Box::pin(async move {
+            // asked before the read: a copy that gets there after it says nothing about what was read
+            let moves = self.moves();
+            match self.sm.read(move |db| db.chunk(&chunk)).await {
+                Read::Found(c) if c.is_placed() => Known::Is(Read::Found((c.len, c.blake3))),
+                Read::Failed(e) => Known::Is(Read::Failed(e)),
                 // a row of the block store is no commit of a placement group
-                Read::Found(_) | Read::Absent => Read::Absent,
-                Read::Failed(e) => Read::Failed(e),
-            };
-            self.checked(read)
+                Read::Found(_) | Read::Absent if moves => Known::Is(Read::Absent),
+                Read::Found(_) | Read::Absent => Known::NotYet,
+            }
         })
     }
 
     fn receipts(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
         let chunk = *chunk;
+        let moves = self.moves();
         let read = self.sm.read(move |db| {
             db.chunk(&chunk).and_then(|c| {
                 db.chunk_shards(&chunk).map(|shards| {
@@ -1944,7 +1958,12 @@ impl super::pg::check::Catalog for MetaCatalog {
                 })
             })
         });
-        Box::pin(async move { self.checked(read.await) })
+        Box::pin(async move {
+            match read.await {
+                Read::Absent if !moves => Read::Failed(COPY_BEHIND.into()),
+                read => read,
+            }
+        })
     }
 }
 

@@ -27,7 +27,7 @@ use azlin_proto::units::UnixSecs;
 use bytes::Bytes;
 
 use super::budget::Budgets;
-use super::check::Catalog;
+use super::check::{Catalog, Known};
 use super::members::{Members, ReadFail};
 use super::plan::{Behind, View};
 use super::stray::Refusing;
@@ -89,6 +89,10 @@ pub struct Healed {
     pub long_away: u64,
     /// Of `lost`, the ones of which nobody can say it, because a disk that is there did not answer a question.
     pub not_asked: u64,
+    /// Of `lost`, the ones of which nobody can say whether a saved file has them, because this server's copy of the metadata
+    /// is behind ([`Known::NotYet`]). They hold an update and ring for nobody, however long it takes: the server is not
+    /// ready for that time, and says why. Not in `lost_chunks`.
+    pub behind: u64,
     /// The first [`LOST_NAMED`] of `lost`, for the off-site repair.
     pub lost_chunks: Vec<[u8; 16]>,
     /// Shards left for later: their copy is on another disk (it goes home from there), their
@@ -526,16 +530,23 @@ async fn run_batch(
             continue;
         }
         if let (true, Some(cat)) = (n.short, cx.catalog) {
-            match cat.chunk(&n.chunk).await {
+            match cat.known(&n.chunk).await {
                 // no commit references it: the leftovers of a write that failed
-                outcome::Read::Absent => {
+                Known::Is(outcome::Read::Absent) => {
                     out.orphans = out.orphans.saturating_add(1);
                     continue;
                 }
-                outcome::Read::Found(_) => {}
+                // the same, or a saved file that this server has not heard of yet: a later pass knows
+                Known::NotYet => {
+                    out.count_worst(Counts::Yes, n.have);
+                    out.lost = out.lost.saturating_add(1);
+                    out.behind = out.behind.saturating_add(1);
+                    continue;
+                }
+                Known::Is(outcome::Read::Found(_)) => {}
                 // K5-3: metadata that does not read is no proof of "no commit": the chunk counts
                 // as lost below (named for the off-site repair, paged), never as an orphan
-                outcome::Read::Failed(e) => out.error(format!(
+                Known::Is(outcome::Read::Failed(e)) => out.error(format!(
                     "chunk {}: the metadata does not read, so it counts as lost: {e}",
                     azlin_proto::hex(&n.chunk)
                 )),

@@ -8,7 +8,7 @@ use std::time::Duration;
 use azlin_proto::raft::RaftResponse;
 use openraft::{BasicNode, CommittedLeaderId, LogId};
 
-use super::tests::{put, test_net};
+use super::tests::{group_of, put, test_net};
 use super::{all_hold, Earlier, Group, Membership, Metrics, RaftNode, Voters, VotersStay};
 use crate::s3d::meta::{LogStore, StateMachine};
 
@@ -106,6 +106,29 @@ fn members(node: &RaftNode) -> BTreeMap<u64, String> {
         Membership::Read(members) => members,
         Membership::Unread(why) => panic!("the leader knows its group: {why:?}"),
     }
+}
+
+/// Server 2 votes, and this server still has its word from before the last release. Server 3 runs that old one. RED when it
+/// comes in because of the old word: the log holds entries that it cannot read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_word_of_a_voter_lets_nobody_in() {
+    use azlin_proto::raft::{PROPOSED_PROTOCOL, PROTOCOL};
+    let dir = tempfile::tempdir().unwrap();
+    let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+    let old = PROPOSED_PROTOCOL - 1;
+    node.set_asker(move |_| Some(old));
+    assert!(node.ask_members().await);
+    assert_eq!(node.words.word(2, "127.0.0.1:2"), Some(old), "setup");
+    let want = Group::new([1, 2].into(), servers(&[1, 2, 3])).unwrap();
+    // the silent one first: an answer replaces the old word
+    for voter in [None, Some(PROTOCOL)] {
+        node.set_asker(move |id| if id == 2 { voter } else { Some(old) });
+        // nobody comes in, so nothing is written, and this needs no majority
+        let change = node.change_membership(&want);
+        let done = tokio::time::timeout(Duration::from_secs(20), change).await;
+        assert_eq!(done, Ok(Err(VotersStay::TooOld(vec![3]))), "{voter:?}");
+    }
+    node.shutdown().await;
 }
 
 /// Server 2 has no vote. RED when it comes in with a release that cannot read the log, when it is asked at an address that

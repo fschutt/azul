@@ -186,7 +186,7 @@ pub struct RaftNode {
     /// ([`RaftNode::protocol`], X-DELTA-NODE2-4).
     upgrade_pending: AtomicBool,
     /// What a leader last said to this server ([`RaftNode::append`]).
-    heard: std::sync::Mutex<Option<group::Heard>>,
+    heard: std::sync::Mutex<group::Heard>,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -838,7 +838,7 @@ impl RaftNode {
             stopping: AtomicBool::new(false),
             full_told: AtomicBool::new(false),
             upgrade_pending: AtomicBool::new(false),
-            heard: std::sync::Mutex::new(None),
+            heard: std::sync::Mutex::default(),
             words,
             asker,
             no_votes_until,
@@ -1359,12 +1359,20 @@ impl RaftNode {
                 }
             }
         }
-        let said = self.ask(&ask).await;
-        let voters = nodes_now.iter().filter(|(id, _)| vote_now.contains(id));
-        let others = voters.filter(|(id, _)| **id != self.id);
+        let others = nodes_now
+            .iter()
+            .filter(|(id, _)| vote_now.contains(id) && **id != self.id);
+        let others: BTreeMap<u64, BasicNode> =
+            others.map(|(id, node)| (*id, node.clone())).collect();
+        let mut all = ask.clone();
+        if ask.iter().any(|(id, node)| nodes_now.get(id) != Some(node)) {
+            // somebody is to come in: what the voters read now decides what it has to read
+            all.extend(others.clone());
+        }
+        let said = self.ask(&all).await;
         let needed = group::needed(
             azlin_proto::raft::PROTOCOL,
-            others.map(|(id, node)| word(id, node)),
+            others.keys().map(|id| said.get(id).copied()),
         );
         for (id, node) in &ask {
             let said = said.get(id).copied();
@@ -1528,10 +1536,8 @@ impl RaftNode {
             AppendEntriesResponse::Success
             | AppendEntriesResponse::PartialSuccess(_)
             | AppendEntriesResponse::Conflict => {
-                *self.heard.lock().unwrap_or_else(|p| p.into_inner()) = Some(group::Heard {
-                    committed,
-                    at: tokio::time::Instant::now(),
-                });
+                let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+                heard.word(committed, tokio::time::Instant::now());
             }
             // a leader of an earlier term: what it says does not count any more
             AppendEntriesResponse::HigherVote(_) => {}
@@ -1541,12 +1547,13 @@ impl RaftNode {
 
     /// How far this server's copy of the metadata is.
     pub fn own_copy(&self) -> OwnCopy {
-        let heard = *self.heard.lock().unwrap_or_else(|p| p.into_inner());
         // longer than a server that votes waits before it stands for election, so a change of the leader alone does not
         // make a copy unknown
         let for_long = Duration::from_millis(self.config.election_timeout_max.saturating_mul(4));
         let now = tokio::time::Instant::now();
-        group::own_copy(&self.metrics(), heard, now, for_long)
+        let m = self.metrics();
+        let heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+        group::own_copy(&m, &heard, now, for_long)
     }
 
     /// A candidate's vote request (`/raft/vote`). A node that started without a vote in its log
@@ -1962,7 +1969,7 @@ mod tests {
     /// pin, so the real ping fails and the tests script the answers. Returns once the node
     /// sees the members and has asked them once (the real ping, which fails): the loop's next
     /// round is then [`MIN_ROUND_GAP`] away at the soonest.
-    async fn group_of(dir: &std::path::Path, members: &[(u64, &str)]) -> Arc<RaftNode> {
+    pub(super) async fn group_of(dir: &std::path::Path, members: &[(u64, &str)]) -> Arc<RaftNode> {
         let log = LogStore::open(&dir.join("raft.db")).unwrap();
         let sm = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
         let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm)

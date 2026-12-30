@@ -1239,7 +1239,7 @@ impl Readiness {
             raft::OwnCopy::Behind => (false, "raft log not caught up".into()),
             raft::OwnCopy::NotKnown => (
                 false,
-                "no word from the raft leader: how far this server's metadata is, is not known"
+                "no word from the other servers of the metadata group: how far this server's copy is, is not known"
                     .into(),
             ),
         }

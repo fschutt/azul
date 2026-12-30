@@ -31,6 +31,16 @@ pub const MAX_CHUNKS: usize = 10_000;
 /// The sample when the operator names none.
 pub const DEFAULT_SAMPLE: u32 = 20;
 
+/// What a server knows of a chunk ([`Catalog::known`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Known {
+    /// What the metadata says, or that it cannot be read because something is wrong with it.
+    Is(outcome::Read<(u32, [u8; 32])>),
+    /// The copy has no commit of it, and the copy is behind the others or nobody knows how far it is: the server has just
+    /// started, or no leader speaks to it. A later look tells.
+    NotYet,
+}
+
 /// What the metadata group knows about a chunk. It implements this once it runs here; until
 /// then the check compares nothing with the metadata and says so (`catalog_ok: null`).
 ///
@@ -40,6 +50,11 @@ pub const DEFAULT_SAMPLE: u32 = 20;
 pub trait Catalog: Send + Sync {
     /// The chunk's length and BLAKE3 as the object's chunk list has them.
     fn chunk(&self, chunk: &[u8; 16]) -> BoxFuture<'_, outcome::Read<(u32, [u8; 32])>>;
+    /// [`Catalog::chunk`], and apart from it whether this server's copy of the metadata may simply not have the commit yet.
+    /// A catalog that has no copy of its own never says that.
+    fn known<'a>(&'a self, chunk: &'a [u8; 16]) -> BoxFuture<'a, Known> {
+        Box::pin(async move { Known::Is(self.chunk(chunk).await) })
+    }
     /// The receipts the commit checked for the chunk.
     fn receipts(&self, chunk: &[u8; 16]) -> BoxFuture<'_, outcome::Read<Vec<Receipt>>>;
     /// Whether the two have every commit from before this question. A catalog that cannot say it may be behind.

@@ -39,39 +39,123 @@ fn a_server_comes_in_when_it_reads_what_the_log_may_hold() {
     assert_eq!(Follower::stays(None), Follower::Silent);
 }
 
+/// A leader's word is good for so long.
+const LONG: Duration = Duration::from_secs(12);
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+fn at(term: u64, index: u64) -> Option<LogId<u64>> {
+    Some(LogId::new(CommittedLeaderId::new(term, 1), index))
+}
+
+/// A server without a vote that has `applied` so much, and holds the log up to `end`.
+fn follower(applied: u64, end: u64) -> Metrics {
+    let mut m = Metrics::new_initial(4);
+    m.state = ServerState::Learner;
+    m.last_log_index = Some(end);
+    m.last_applied = at(1, applied);
+    m
+}
+
 /// RED when a server goes by its own log alone: one that was taken out of the group is at the end of that for ever.
 /// iso/mutants/COPY-OWN-LOG.patch brings that back.
 #[tokio::test]
 async fn a_copy_is_up_to_date_only_as_long_as_a_leader_says_how_far_the_group_is() {
     let now = Instant::now();
-    let long = Duration::from_secs(12);
-    let at = |index| Some(LogId::new(CommittedLeaderId::new(1, 1), index));
-    let heard = |committed, at| Some(Heard { committed, at });
-    let mut m = Metrics::new_initial(4);
-    m.state = ServerState::Learner;
-    assert_eq!(own_copy(&m, None, now, long), OwnCopy::NotKnown);
+    let m = follower(1_000, 1_000);
+    let mut heard = Heard::default();
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::NotKnown);
+    heard.word(1_000, now);
+    assert_eq!(own_copy(&m, &heard, now + LONG, LONG), OwnCopy::UpToDate);
+    let too_late = now + LONG + ms(1);
+    assert_eq!(own_copy(&m, &heard, too_late, LONG), OwnCopy::NotKnown);
 
-    m.last_log_index = Some(1_000);
-    m.last_applied = at(1_000);
-    let later = now + long;
-    assert_eq!(own_copy(&m, None, now, long), OwnCopy::NotKnown);
-    assert_eq!(
-        own_copy(&m, heard(1_000, now), later, long),
-        OwnCopy::UpToDate
-    );
-    let too_late = later + Duration::from_millis(1);
-    assert_eq!(
-        own_copy(&m, heard(1_000, now), too_late, long),
-        OwnCopy::NotKnown
-    );
     // it holds the first piece of a long log, and has applied all of that
-    assert_eq!(own_copy(&m, heard(9_000, now), now, long), OwnCopy::Behind);
+    let mut heard = Heard::default();
+    heard.word(9_000, now);
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::Behind);
     // it holds everything and has not applied it yet
-    m.last_log_index = Some(9_000);
-    assert_eq!(own_copy(&m, heard(1_000, now), now, long), OwnCopy::Behind);
-    // a leader has nobody to hear it from
+    let m = follower(1_000, 9_000);
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::Behind);
+    // a new leader that does not know yet how far the group is takes nothing back
+    heard.word(1_000, now + ms(500));
+    assert_eq!(own_copy(&m, &heard, now + ms(500), LONG), OwnCopy::Behind);
+}
+
+/// People write a thousand times a second. RED when a server that has every entry a fifth of a second later says again and
+/// again that it is behind, or when one that has stopped goes on saying that it is up to date.
+#[tokio::test]
+async fn a_server_that_keeps_up_is_up_to_date_and_one_that_has_stopped_is_not() {
+    let start = Instant::now();
+    let mut heard = Heard::default();
+    // it takes some seconds until its steady pace shows
+    for t in (0..20_000).step_by(20) {
+        let now = start + ms(t);
+        heard.word(t, now);
+        let m = follower(t.saturating_sub(200), t);
+        if t > 3_100 {
+            assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::UpToDate, "{t}");
+        }
+        assert!(
+            heard.earlier.len() < 40,
+            "{} words are kept",
+            heard.earlier.len()
+        );
+    }
+    // now it applies nothing more
+    let stopped = follower(19_800, 20_000);
+    for t in (20_000..30_000).step_by(20) {
+        let now = start + ms(t);
+        heard.word(t, now);
+        if t > 23_000 {
+            assert_eq!(
+                own_copy(&stopped, &heard, now, LONG),
+                OwnCopy::Behind,
+                "{t}"
+            );
+        }
+    }
+}
+
+/// A server was cut off for an hour. RED when it is measured by what the leader said before that.
+#[tokio::test]
+async fn after_a_pause_the_earlier_words_say_nothing() {
+    let start = Instant::now();
+    let mut heard = Heard::default();
+    for t in (0..10_000).step_by(500) {
+        heard.word(1_000, start + ms(t));
+    }
+    let back = start + Duration::from_secs(3_600);
+    for t in (0..5_000).step_by(500) {
+        let now = back + ms(t);
+        heard.word(9_000 + t, now);
+        let away = follower(1_000, 1_000);
+        assert_eq!(own_copy(&away, &heard, now, LONG), OwnCopy::Behind, "{t}");
+    }
+    let now = back + ms(5_000);
+    let there = follower(13_950, 14_000);
+    assert_eq!(own_copy(&there, &heard, now, LONG), OwnCopy::UpToDate);
+}
+
+/// RED when a leader that is cut off from the others still counts as up to date, when a new one does before it has applied
+/// what the one before it saved, or when entries that wait for a majority make it look behind.
+#[tokio::test]
+async fn a_leader_is_up_to_date_as_long_as_a_majority_answers_it() {
+    let (now, heard) = (Instant::now(), Heard::default());
+    let mut m = Metrics::new_initial(1);
     m.state = ServerState::Leader;
-    assert_eq!(own_copy(&m, None, now, long), OwnCopy::Behind);
-    m.last_applied = at(9_000);
-    assert_eq!(own_copy(&m, None, now, long), OwnCopy::UpToDate);
+    m.current_term = 4;
+    m.last_log_index = Some(9_000);
+    m.last_applied = at(4, 8_000);
+    m.millis_since_quorum_ack = Some(12_000);
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::UpToDate);
+    for ago in [Some(12_001), None] {
+        m.millis_since_quorum_ack = ago;
+        assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::NotKnown);
+    }
+    m.millis_since_quorum_ack = Some(0);
+    m.last_applied = at(3, 8_999);
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::Behind);
 }

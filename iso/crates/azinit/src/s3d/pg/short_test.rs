@@ -293,6 +293,24 @@ fn a_disk_that_does_not_answer_delays_the_alarm_only_for_some_passes() {
     assert_eq!(asks(7), Ring::Warning, "it answered, so it begins anew");
 }
 
+/// The server's copy of the metadata is behind, for as long as it takes. RED when that becomes an alarm after some
+/// passes, as with a disk that does not answer, or when it hides a loss.
+#[test]
+fn a_copy_that_is_behind_rings_for_nobody_and_hides_no_loss() {
+    let behind = Healed {
+        behind: 2,
+        ..found(2, 0, 0)
+    };
+    for patience in [Patience::Waits, Patience::Over] {
+        let mut short = Short::default();
+        short.add(&behind, patience);
+        assert_eq!((short.ring(), short.lost()), (Ring::Warning, 0));
+        assert!(short.words().contains("copy of the metadata is behind"));
+        short.add(&found(1, 0, 0), patience);
+        assert_eq!((short.ring(), short.lost()), (Ring::Alarm, 1));
+    }
+}
+
 /// Metadata that does not read is no reason to wait: the chunk counts as lost at once, as before.
 #[test]
 fn only_a_disk_without_an_answer_delays_the_alarm() {
