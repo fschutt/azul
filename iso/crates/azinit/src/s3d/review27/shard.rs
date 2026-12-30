@@ -66,6 +66,7 @@ async fn r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_e
         job,
         faults: Arc::new(Faults::default()),
         label: "d".into(),
+        ask: AskDelete::always(),
     };
     let mut file = JobFile {
         v: 1,
@@ -223,6 +224,7 @@ async fn r27_store_serves_open_disks_while_one_is_still_opening() {
             key(),
             Arc::new(Faults::default()),
             cfg(),
+            AskDelete::always(),
             Duration::from_secs(1),
         )
     })
@@ -272,6 +274,7 @@ async fn r27_one_disk_slow_to_open_does_not_keep_the_others_closed() {
             key(),
             Arc::new(Faults::default()),
             cfg(),
+            AskDelete::always(),
         )
     });
     // disk 2's open writes its id file and makes its index first thing

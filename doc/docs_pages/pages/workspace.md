@@ -97,7 +97,7 @@ Commands behind the buttons:
 
 - Deploy: `azproxy deploy FOLDER-OR-FILE --network NAME`.
 - Roll out: `azproxy deploy --percent N`.
-- Preview: `azproxy preview --minutes M`.
+- Preview: `azproxy site preview HOST --minutes M`.
 - Roll back: `azproxy rollback`.
 - Check now: `azproxy status` and `azproxy site list`.
 - Pause and Resume: `azproxy site pause HOST --network NAME` and `azproxy site go-on HOST --network NAME`.

@@ -205,6 +205,7 @@ taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stan
 | `azlin-map-v1` | the map of a cluster, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-seeds-v1` | the list of the first servers that a program asks, made from a map and signed by the same map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-root-vouch-v1` | the root key says which map key has a generation, and from when | proposed (X-DELTA-W1S5-9) |
+| `azlin-map-settle-v1` | the root key says which of two maps with one number counts, in a new map; signed by the root key | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-v1` | the certificate of a key below the map keys, such as the payments key, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-revoke-v1` | takes such a certificate back, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |

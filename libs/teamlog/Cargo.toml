@@ -15,6 +15,8 @@ azlin-seams = { path = "../seams" }
 azlin-chain = { path = "../chain" }
 azlin-policy = { path = "../policy" }
 azlin-directory = { path = "../directory" }
+# The place of an entry, and the numbers that every document of a log uses.
+azlin-regbase = { path = "../regbase" }
 azlin-crypto = { path = "../crypto", default-features = false }
 zeroize = "1.8"
 thiserror = "2"

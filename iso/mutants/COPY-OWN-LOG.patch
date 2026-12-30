@@ -1,0 +1,15 @@
+# row: S1139
+# why: a server that was taken out of the metadata group, or that nobody speaks to, says that its copy is up to date
+# killers: azinit:s3d::raft::group::tests::a_copy_is_up_to_date_only_as_long_as_a_leader_says_how_far_the_group_is, azinit:s3d::raft::members_test::every_server_of_the_map_has_its_own_copy_whether_it_votes_or_not
+# replay: iso/scripts/mutants.sh --patch iso/mutants/COPY-OWN-LOG.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/group.rs
++++ b/iso/crates/azinit/src/s3d/raft/group.rs
+@@ -178,7 +178,7 @@
+     fn copy(&self, applied: u64, now: Instant, for_long: Duration) -> OwnCopy {
+         let since = |mark: &Mark| now.saturating_duration_since(mark.at);
+         let Some(newest) = self.newest.filter(|last| since(last) <= for_long) else {
+-            return OwnCopy::NotKnown;
++            return OwnCopy::UpToDate;
+         };
+         let steady = self.earlier.iter().rev().find(|mark| since(mark) >= STEADY);
+         if within_slack(newest.committed, applied)

@@ -106,7 +106,7 @@ fn a_program_of_another_processor_does_not_start_although_a_handler_would_run_it
     // a pipe that nobody writes to does not hold the look at it
     #[cfg(unix)]
     {
-        assert!(std::process::Command::new("mkfifo").arg(at("pipe")).status().unwrap().success());
+        azul_testroom::named_pipe(&at("pipe"));
         assert_eq!(intel.check(&at("pipe")), Ok(()));
     }
     // a script that an emulated program reads

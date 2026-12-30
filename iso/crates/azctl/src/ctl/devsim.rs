@@ -20,16 +20,19 @@
 //! its disks, the v1 store burns the disk in and publishes the next map epoch, and its servers move
 //! the shards to where that epoch places them. `dev disk evacuate` empties a disk the same ways.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azinit::util::human_bytes;
+use azlin_proto::admin_doc::Route;
 use azlin_proto::placement::map::{
-    ClusterMap, DcId, DiskId, DiskState, Founding, Server, ServerId,
+    ClusterMap, DcId, DiskId, DiskState, Founding, Rule, Server, ServerId,
 };
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::placement::SHARDS;
+use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1179,6 +1182,28 @@ pub fn node_add_check(dev: &DevJson, total_mb: Option<u64>) -> anyhow::Result<Fi
 /// What [`node_add_check`] refuses, a server that does not come up, an epoch that cannot be
 /// published.
 pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
+    node_add_as(dc, &Joins::default()).await
+}
+
+/// What the caller of [`node_add_as`] decides about the epoch that takes the server in.
+#[derive(Debug, Clone, Default)]
+pub struct Joins {
+    /// Where the signed map says that apps reach the new server; none: where it listens. As
+    /// [`dev::NativeOpts::in_the_map`] for the first servers.
+    pub in_the_map: Option<SocketAddr>,
+    /// The rule from this epoch on, as `azctl map rule` sets it; none: the rule stays. Example: two servers hold
+    /// three pieces of a chunk each. With a third one two each are enough, and only then may one be lost.
+    pub rule: Option<Rule>,
+    /// For how long the new server moves no pieces, as after `azctl repair pause`. It gets the order before it is in
+    /// the map, so it has moved none until then either; none: it begins as soon as it is in the map.
+    pub repair_paused_for: Option<Secs>,
+}
+
+/// [`node_add`] with the caller's own `joins`.
+///
+/// # Errors
+/// As [`node_add`].
+pub async fn node_add_as(dc: Option<&str>, joins: &Joins) -> anyhow::Result<NodeAdded> {
     let dev = dev::load_dev()?;
     node_add_check(&dev, host_memory_mb())?;
     let ctl = dev::dev_ctl(&dev);
@@ -1190,11 +1215,24 @@ pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
         .unwrap_or(DEV_DC);
     let (nd, disks) = dev::add_server_disks(dc).await?;
     say!("{}: started, {} disks burned in", nd.name, disks.len());
+    if let Some(pause) = joins.repair_paused_for {
+        let body = json!({"action": "pause", "for_secs": pause});
+        let paused = dh::admin_post(&nd, Route::PgRepair.path(), body).await;
+        paused.map_err(|e| {
+            out::err(
+                out::FAILED,
+                format!("{}: the pause of its repair: {e}", nd.name),
+            )
+        })?;
+    }
     let row = ctl.node_by_name(&nd.name).await?;
     let (key, published) = next_epoch_base(&ctl).await?;
     let tags: Vec<String> = disks.into_iter().map(|(_, tag)| tag).collect();
-    let udp = dev::udp_of(&nd, &row);
-    let next = with_server(
+    let udp = match joins.in_the_map {
+        Some(address) => vec![address],
+        None => dev::udp_of(&nd, &row),
+    };
+    let mut next = with_server(
         &published,
         dc,
         |dc_id| super::map::server_from_node(&row, dc_id, udp),
@@ -1202,6 +1240,9 @@ pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
         dev::STAGE0_DISK_GB,
         azinit::util::now(),
     )?;
+    if let Some(rule) = joins.rule {
+        next.set_rule(rule);
+    }
     let epoch = publish_next(&ctl, &key, &next).await?;
     // the balancer's pool: the new server serves S3 once its epoch places it
     dev::lb_follow(&dev::load_dev()?).await;
@@ -1240,15 +1281,16 @@ fn take_in(m: &mut ClusterMap, id: DiskId) -> anyhow::Result<()> {
     super::map::set_disk_state(m, id, DiskState::In)
 }
 
-/// The first epoch of a cluster map: one datacenter named `dc`, every server of `servers` in it
-/// (its `dc` field is set here) with its disks' tags, every disk `In` at full weight, under
-/// `rule`. `root` is the key that vouches for it. Every server may vote.
+/// The first epoch of a cluster map: the datacenters named `dcs`, and the servers of `servers` in them
+/// in turn (the `dc` field is set here) with their disks' tags, every disk `In` at full weight, under
+/// `rule`. With one name all servers are in it; with three names and three servers each is alone in its
+/// own. `root` is the key that vouches for it. Every server may vote.
 ///
 /// # Errors
-/// A server or a disk the map refuses (a server twice, a tag twice).
+/// No datacenter is named, or a server or a disk the map refuses (a server twice, a tag twice).
 pub fn first_map_of(
     cluster: &str,
-    dc: &str,
+    dcs: &[&str],
     root: RootId,
     rule: azlin_proto::placement::map::Rule,
     now: i64,
@@ -1262,9 +1304,9 @@ pub fn first_map_of(
         rule,
         created_at: now,
     });
-    let dc_id = super::map::ensure_dc(&mut m, dc, "dev");
-    for (mut server, tags) in servers {
-        server.dc = dc_id;
+    anyhow::ensure!(!dcs.is_empty(), "the first map names no datacenter");
+    for ((mut server, tags), dc) in servers.into_iter().zip(dcs.iter().cycle()) {
+        server.dc = super::map::ensure_dc(&mut m, dc, "dev");
         let id = server.id;
         super::map::put_server(&mut m, server)?;
         for tag in &tags {

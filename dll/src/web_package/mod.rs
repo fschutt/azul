@@ -1,6 +1,6 @@
 //! `AZ_BACKEND=target/MyApp.sdt ./MyApp`: a desktop program packs itself as a web app. No window opens. The program renders each of its
 //! routes to a page, writes them with their styles, pictures and fonts as the folder of a site, and `azproxy package` makes one signed file
-//! of it. `azproxy serve --file target/MyApp.sdt` shows it, `azproxy deploy target/MyApp.sdt` puts it online.
+//! of it. `azproxy preview target/MyApp.sdt` shows it, `azproxy deploy target/MyApp.sdt` puts it online.
 //!
 //! - `target`: the value of `AZ_BACKEND`, the name and the host
 //! - `package_settings`: what the environment says about the lifter and the search path
@@ -584,7 +584,7 @@ pub fn lines(target: &Target, report: &Report, signed: bool, site_file: Option<&
         text.push_str(&format!("In the package and not in {SITE_FILE}: {}\n", report.added.join(", ")));
     }
     if signed {
-        text.push_str(&format!("See it: azproxy serve --file {file}\nPut it online: azproxy deploy {file}\n"));
+        text.push_str(&format!("See it: azproxy preview {file}\nPut it online: azproxy deploy {file}\n"));
     } else {
         text.push_str(&format!("Not signed yet, azproxy is not on this computer. Where it is: azproxy package {made} {file}\n"));
     }

@@ -117,6 +117,29 @@ async fn a_body_that_breaks_off_leaves_nothing() {
     }
 }
 
+/// So many disks take nothing that a pack finds fewer than 5 of them, or nobody leads the group. The client hears
+/// that nothing was done, and the same upload counts later. RED when it hears "it may have been done".
+#[tokio::test]
+async fn a_pack_that_finds_too_few_disks_or_no_leader_is_not_done() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let bytes = pack(1_000);
+    let upload = bed.upload(&alice, HERS, &bytes).await;
+    let ask = commit(HERS, upload, name_of(&bytes));
+    bed.desk.around().fault = Some(Fault::NoLeaderFor("Commit"));
+    let got = bed.ask(&alice, ask.clone(), b"").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+    bed.desk.around().fault = None;
+    bed.ask(&alice, ask, b"").await.done::<PackCommitAnswer>();
+
+    bed.desk.fill_disks(8);
+    let bytes = pack(2_000);
+    let got = bed.ask(&alice, bed.put(HERS, &bytes), &bytes).await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+    let last = bed.desk.entries().pop();
+    assert_eq!(last, Some("SessionAbort"), "the bytes keep their room");
+}
+
 /// The client did not hear whether its commit counted, and asks once more. RED when the condition is judged again:
 /// "there is one already" is the client's own.
 #[tokio::test]
@@ -130,7 +153,7 @@ async fn a_commit_whose_answer_got_lost_counts_once() {
         let ask = commit(HERS, upload, name.clone());
         bed.desk.around().fault = Some(fault);
         let got = bed.ask(&alice, ask.clone(), b"").await;
-        assert_eq!(got.status(), Status::RetryAfter, "{fault:?}");
+        assert_eq!(got.waits(), WhyWait::Node, "{fault:?}");
 
         // it may stand there already, so the upload cannot get another name
         let other = commit(HERS, upload, part("index/1"));

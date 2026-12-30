@@ -28,6 +28,7 @@ pub mod marks;
 pub mod package;
 pub mod pins;
 pub mod refusal;
+pub mod safe_from;
 #[cfg(feature = "sign")]
 pub mod sign;
 pub mod source;

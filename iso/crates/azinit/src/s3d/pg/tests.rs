@@ -9,7 +9,10 @@ use crate::s3d::ec::{self, Layout};
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
-use crate::s3d::store::shard::{BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore};
+use crate::s3d::store::shard::{
+    AskDelete, BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore,
+};
+use crate::s3d::turns_test::Turns;
 use azlin_proto::pghealth::DiskSpeed;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
@@ -51,6 +54,15 @@ pub(crate) fn map12() -> ClusterMap {
 /// Twelve disks of `volume_bytes` volumes, `threads` reader threads per disk (a node's default
 /// is 4).
 pub(crate) fn store12_readers(dir: &Path, volume_bytes: u64, threads: usize) -> Arc<ShardStore> {
+    store12_asking(dir, volume_bytes, threads, AskDelete::always())
+}
+
+fn store12_asking(
+    dir: &Path,
+    volume_bytes: u64,
+    threads: usize,
+    ask: AskDelete,
+) -> Arc<ShardStore> {
     let cfg = ShardConfig {
         volume_bytes,
         preallocate: false,
@@ -75,7 +87,8 @@ pub(crate) fn store12_readers(dir: &Path, volume_bytes: u64, threads: usize) -> 
         })
         .collect();
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
-    Arc::new(ShardStore::open(specs, key, Arc::new(Faults::default()), cfg).unwrap())
+    let faults = Arc::new(Faults::default());
+    Arc::new(ShardStore::open_asking(specs, key, faults, cfg, ask).unwrap())
 }
 
 pub(crate) struct Stage0 {
@@ -101,8 +114,13 @@ impl Stage0 {
     }
 
     fn with(bytes: u64, threads: usize) -> Stage0 {
+        Stage0::asking(bytes, threads, AskDelete::always())
+    }
+
+    /// A stage that asks `ask` before it removes something.
+    pub fn asking(bytes: u64, threads: usize, ask: AskDelete) -> Stage0 {
         let dir = tempfile::tempdir().unwrap();
-        let store = store12_readers(dir.path(), bytes, threads);
+        let store = store12_asking(dir.path(), bytes, threads, ask);
         Stage0 {
             _dir: dir,
             store,
@@ -117,7 +135,7 @@ impl Stage0 {
 
     pub async fn pass(&self, now: i64) -> PassReport {
         self.engine
-            .pass(&self.members(), self.map.clone(), now)
+            .pass(&self.members(), self.map.clone(), now, self.engine.seen())
             .await
     }
 
@@ -135,9 +153,7 @@ impl Stage0 {
             life: crate::s3d::disklife::DiskLife::default(),
             clock: std::sync::atomic::AtomicI64::new(at),
             step,
-            go: tokio::sync::Semaphore::new(0),
-            waits: AtomicU64::new(0),
-            asked: AtomicU64::new(0),
+            turns: Turns::default(),
             audits: AtomicU64::new(0),
             // the steps of a stage end in a moment: a pass waits for them as the loop did before the bound was
             // there, however long a loaded machine takes (a test that holds a step sets a short one)
@@ -159,11 +175,7 @@ pub(crate) struct StageHost {
     clock: std::sync::atomic::AtomicI64,
     /// Seconds the clock moves each time the loop is let through.
     step: i64,
-    go: tokio::sync::Semaphore,
-    /// How many times the loop reached its wait.
-    waits: AtomicU64,
-    /// How many passes the test asked for.
-    asked: AtomicU64,
+    turns: Turns,
     /// The hour's codeword audits the loop asked for.
     pub audits: AtomicU64,
     /// How long one pass of the scrub's loop waits for the steps it started ([`PgHost::scrub_bound`]).
@@ -190,16 +202,7 @@ impl StageHost {
     /// Lets the loop make ONE pass - its clock moves `step` seconds first - and returns when it waits
     /// again, so what the pass did is done (a compaction it started is a task of its own that runs on).
     pub async fn pass(&self) {
-        let k = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        self.go.add_permits(1);
-        let back = async {
-            while self.waits.load(Ordering::SeqCst) < k + 1 {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(300), back)
-            .await
-            .expect("the loop did not come back to its wait");
+        self.turns.one().await;
     }
 }
 
@@ -230,10 +233,7 @@ impl PgHost for StageHost {
     }
 
     async fn wait(&self, _base: Duration) {
-        self.waits.fetch_add(1, Ordering::SeqCst);
-        if let Ok(permit) = self.go.acquire().await {
-            permit.forget();
-        }
+        self.turns.wait().await;
         self.advance(self.step);
     }
 
@@ -1341,7 +1341,7 @@ fn b6_11_the_unreadable_strays_of_a_pass_are_kept_to_a_cap_and_counted_beyond_it
 }
 
 /// A chunk of the same group as `of`: the store and the engine take the group they are given.
-fn sibling(of: &Chunk, n: u32) -> Chunk {
+pub(super) fn sibling(of: &Chunk, n: u32) -> Chunk {
     Chunk {
         pg: of.pg,
         ..chunk(n)
@@ -1560,6 +1560,221 @@ async fn a_chunk_below_four_of_six_is_named_for_the_off_site_repair() {
     assert_eq!(r.lost, vec![(c.pg, c.id)]);
     s.engine.pause(NOW + 3600);
     assert_eq!(s.pass(NOW).await.lost, vec![(c.pg, c.id)]);
+}
+
+/// A chunk that was written while the home of its shard 5 was away, so that shard lies on a substitute. Its home and
+/// the substitute.
+pub(crate) async fn written_around(s: &Stage0, c: &Chunk) -> (DiskId, DiskId) {
+    write(s, c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    put_on(s, c, 5, sub, &c.shards[5]).await;
+    (p.disks[5], sub)
+}
+
+/// Whether somebody woke the loop. The wake-up is taken by this look.
+async fn woken(s: &Stage0) -> bool {
+    let kick = s.engine.kick.notified();
+    tokio::time::timeout(Duration::from_millis(50), kick)
+        .await
+        .is_ok()
+}
+
+fn moved(r: &PassReport) -> (u64, u64) {
+    let later = r.pushed.iter().map(|(_, p)| p.copied);
+    (r.came_home.pushed.copied, later.sum())
+}
+
+/// A server is back. The pass begins at once, and what was written meanwhile goes home before anything else is
+/// repaired. In the red gate it waited 32 seconds, a second server was stopped, and the head could not be read. RED
+/// when nothing wakes the loop, or when these shards wait behind the rebuilds.
+#[tokio::test]
+async fn when_a_disk_serves_again_what_was_written_around_it_goes_home_first() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    let (home, sub) = written_around(&s, &c).await;
+    s.engine.saw_away(BTreeSet::from([home]), &s.map);
+    assert!(!woken(&s).await, "the first look is no change");
+    s.engine.saw_away(BTreeSet::from([home]), &s.map);
+    assert!(!woken(&s).await, "nothing changed");
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+    assert!(woken(&s).await, "the loop sleeps up to 30 seconds");
+
+    let r = s.pass(NOW).await;
+    assert_eq!(moved(&r), (1, 0));
+    assert_eq!(
+        read(&s, home, &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+    let held = s.store.peek(sub, vec![skey(&c, 5)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent);
+
+    // a disk that goes wakes nobody, and without a return a pass has its usual order
+    written_around(&s, &chunk(7)).await;
+    s.engine.saw_away(BTreeSet::from([home]), &s.map);
+    assert!(!woken(&s).await);
+    let r = s.pass(NOW).await;
+    assert_eq!(r.came_home, Homecoming::default());
+    assert_eq!(moved(&r), (0, 1));
+}
+
+/// The metadata of every chunk, and of one chunk only when the test says so.
+struct Gate {
+    slow: [u8; 16],
+    open: tokio::sync::Semaphore,
+}
+
+impl check::Catalog for Gate {
+    fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        let slow = *chunk == self.slow;
+        Box::pin(async move {
+            if slow {
+                let _open = self.open.acquire().await.unwrap();
+            }
+            Read::Found((CHUNK as u32, [0; 32]))
+        })
+    }
+
+    fn receipts(
+        &self,
+        _chunk: &[u8; 16],
+    ) -> futures::future::BoxFuture<'_, Read<Vec<azlin_proto::receipt::Receipt>>> {
+        Box::pin(async { Read::Absent })
+    }
+}
+
+/// A server is back, and it takes long to bring home what was written around it. Another disk is dead, and a group is
+/// at 4 of 6. That group is rebuilt meanwhile. RED when one of the two waits for the end of the other: here the way
+/// home ends only after the test has seen the rebuilt shard.
+#[tokio::test]
+async fn a_group_at_four_of_six_does_not_wait_for_what_goes_home() {
+    let s = Stage0::new();
+    let two = chunks(2);
+    let (slow, urgent) = (&two[0], &two[1]);
+    let (home, _) = written_around(&s, slow).await;
+    write(&s, urgent, &[0, 1]).await;
+    let gate = Arc::new(Gate {
+        slow: slow.id,
+        open: tokio::sync::Semaphore::new(0),
+    });
+    s.engine.set_catalog(gate.clone());
+    s.engine.saw_away(BTreeSet::from([home]), &s.map);
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+
+    let seat = s.placement(urgent.pg).disks[0];
+    let rebuilt = async {
+        while read(&s, seat, urgent, 0).await.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        gate.open.add_permits(1);
+    };
+    let rebuilt = tokio::time::timeout(Duration::from_secs(60), rebuilt);
+    let watch = async { rebuilt.await.expect("the group waits for what goes home") };
+    let (r, ()) = tokio::join!(s.pass(NOW), watch);
+    assert_eq!(healed(&r, urgent.pg).rebuilt, 2);
+    assert_eq!(moved(&r), (1, 0));
+}
+
+/// A server comes back twice in a short time. The first return stops the pass that runs, the second one leaves it
+/// alone and only sees to it that another one follows. RED when both stop it.
+#[tokio::test]
+async fn the_second_of_two_returns_does_not_stop_the_pass() {
+    let s = Stage0::new();
+    let blink = || {
+        s.engine.saw_away(BTreeSet::from([3]), &s.map);
+        s.engine.saw_away(BTreeSet::new(), &s.map);
+        s.engine.stop.swap(false, Ordering::Relaxed)
+    };
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+    assert!(blink());
+    assert!(woken(&s).await);
+    assert!(!blink());
+    assert!(woken(&s).await);
+    // a pass that went to its end owes nothing any more
+    s.pass(NOW).await;
+    assert!(blink());
+}
+
+/// What a change of the map left on its old disk can be a whole disk full. It does not go before the rebuilds. RED
+/// when every shard in the wrong place counts as written around a disk.
+#[tokio::test]
+async fn what_an_older_map_left_behind_does_not_go_home_first() {
+    let mut s = Stage0::new();
+    let c = chunk(6);
+    written_around(&s, &c).await;
+    let mut newer = (*s.map).clone();
+    newer.epoch += 1;
+    s.map = Arc::new(newer);
+    s.engine.saw_away(BTreeSet::from([1]), &s.map);
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+    let r = s.pass(NOW).await;
+    assert_eq!(moved(&r), (0, 1));
+}
+
+/// The operator holds the repair back. A server that comes back must not start it, and `resume` begins with what was
+/// written meanwhile. RED when the shards that go home first do not ask for the pause.
+#[tokio::test]
+async fn a_return_moves_nothing_while_the_repair_is_paused() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    let (home, sub) = written_around(&s, &c).await;
+    s.engine.pause(NOW + 3600);
+    s.engine.saw_away(BTreeSet::from([home]), &s.map);
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+    for at in [NOW, NOW + 30] {
+        let r = s.pass(at).await;
+        assert_eq!(r.came_home, Homecoming::default());
+        assert!(r.pushed.is_empty() && r.healed.is_empty());
+    }
+    assert_eq!(read(&s, home, &c, 5).await, None);
+    assert!(read(&s, sub, &c, 5).await.is_some());
+
+    s.engine.resume();
+    let r = s.pass(NOW + 60).await;
+    assert_eq!(moved(&r), (1, 0));
+}
+
+/// A home that is back and takes nothing yet, as a server that starts: the next passes come soon and try again, and
+/// not for ever. RED when one look has to be enough, or when a home that stays full keeps the engine busy.
+#[tokio::test]
+async fn a_home_that_takes_nothing_yet_is_asked_again_for_a_while() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    let (home, _) = written_around(&s, &c).await;
+    s.engine.saw_away(BTreeSet::from([home]), &s.map);
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+    // it answers, and other bytes lie in the place of the shard: the copy stays where it is
+    put_on(&s, &c, 5, home, &c.shards[4]).await;
+    for look in 1..=returns::LOOKS {
+        let r = s.pass(NOW).await;
+        assert_eq!(r.came_home.pushed.left, 1, "look {look}");
+        assert_eq!(r.busy, look < returns::LOOKS, "look {look}");
+    }
+    assert_eq!(s.pass(NOW).await.came_home, Homecoming::default());
+}
+
+/// A server went and came back between two passes. What the last pass said of the groups is from before that, and an
+/// operator who believes it stops the next server too early. RED when `settled` outlives a change of who is away.
+#[tokio::test]
+async fn nothing_is_settled_until_a_pass_has_looked_after_a_return() {
+    let s = Stage0::new();
+    write(&s, &chunk(6), &[]).await;
+    s.engine.saw_away(BTreeSet::new(), &s.map);
+    s.pass(NOW).await;
+    assert!(s.engine.health().settled);
+    for away in [BTreeSet::from([3]), BTreeSet::new()] {
+        s.engine.saw_away(away, &s.map);
+        assert!(!s.engine.health().settled);
+    }
+    // a pass that took its view before the last change does not count
+    let before = s.engine.seen();
+    s.engine.saw_away(BTreeSet::from([4]), &s.map);
+    let (members, map) = (s.members(), s.map.clone());
+    s.engine.pass(&members, map, NOW, before).await;
+    assert!(!s.engine.health().settled);
+
+    s.pass(NOW).await;
+    assert!(s.engine.health().settled);
 }
 
 /// A failed disk is out: the passes do not look for strays on it and the scrub does not step

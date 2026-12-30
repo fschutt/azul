@@ -1,0 +1,15 @@
+# row: S1139
+# why: a leader that is cut off from the others still says that its copy is up to date
+# killers: azinit:s3d::raft::group::tests::a_leader_is_up_to_date_as_long_as_a_majority_answers_it
+# replay: iso/scripts/mutants.sh --patch iso/mutants/CUT-OFF-LEADER.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/group.rs
++++ b/iso/crates/azinit/src/s3d/raft/group.rs
+@@ -215,7 +215,7 @@
+ /// may have chosen another one.
+ fn leading(m: &Metrics, for_long: Duration) -> OwnCopy {
+     let answered = m.millis_since_quorum_ack.map(Duration::from_millis);
+-    if answered.is_none_or(|ago| ago > for_long) {
++    if answered.is_none_or(|ago| ago > for_long) && m.current_term == 0 {
+         return OwnCopy::NotKnown;
+     }
+     match m.last_applied {

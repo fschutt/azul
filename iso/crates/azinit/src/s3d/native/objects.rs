@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use super::answer::Refused;
 use super::between::Body;
 use super::commit::version_of;
+use super::limit::End;
 use super::mark::Mark;
 use super::names::{Place, Shelf};
 use super::reply::{ours, whole, Object, Reply};
@@ -115,7 +116,12 @@ impl<S: Store> Inner<S> {
                 let places = places.map(|name| Place::object(&account, &ask.space, name));
                 // made before the first one runs, so that nothing borrows from the list while they do
                 let places: Vec<Place> = places.collect();
-                let deletes = places.into_iter().map(|place| self.delete_one(place));
+                let end = End::after(self.rules.answer);
+                let deletes = places.into_iter().map(|place| async move {
+                    let why = WhyNotKnown::NoAnswer;
+                    let late = Deleted::NotKnown { why };
+                    end.or(late, self.delete_one(place)).await
+                });
                 futures::stream::iter(deletes)
                     .buffered(AT_A_TIME)
                     .collect()

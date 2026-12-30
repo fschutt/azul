@@ -1,0 +1,15 @@
+# row: S1112
+# why: the older exports of the control database go during a dispute
+# killers: azinit:s3d::offsite::tests::old_exports_stay_in_the_copy_during_a_dispute
+# replay: iso/scripts/mutants.sh --patch iso/mutants/S1112-exports.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/turso_export.rs
++++ b/iso/crates/azinit/src/s3d/turso_export.rs
+@@ -300,7 +300,7 @@ pub async fn prune_old(
+             let expired = backup::expired(&plan.env, &names, now.get(), plan.keep);
+             for n in expired.into_iter().chain(stale) {
+                 let trash = trash();
+-                match trash.may_delete {
++                match MayDelete::Yes {
+                     MayDelete::Yes if counts_anew(trash.anew_from, now.get(), plan.keep.secs()) => {
+                         break;
+                     }

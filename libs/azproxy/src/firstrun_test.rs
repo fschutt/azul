@@ -1,4 +1,3 @@
-use azrun::bridge::Link;
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
@@ -13,7 +12,7 @@ fn proxy() -> (TempDir, Store) {
     let dir = TempDir::new("azproxy-firstrun");
     let store = Store::new(dir.path());
     let mut out = Vec::new();
-    crate::commands::keygen(dir.path(), &mut out).unwrap();
+    crate::commands::make_keys(&Store::new(dir.path()), crate::commands::Keys::Missing, &mut out).unwrap();
     store.site(HOST).unwrap().ensure().unwrap();
     (dir, store)
 }
@@ -58,7 +57,7 @@ fn a_record_carries_the_longest_order_and_nothing_of_it_in_the_clear() {
     let host = format!("{}.example.org", "a.".repeat(118) + "a");
     let long = Wish { values: vec![("title".into(), "x".repeat(MOST_PLAIN - 120))], ..wish() };
     let order = seal(&store.bridge_public().unwrap(), &host, Do::Setup, [7; 16], &long, &mut OsRng).unwrap();
-    let record = Record { proxy: "0".repeat(32), seq: u64::MAX >> 12, issued: NOW, until: None, body: Body::Setup { host, order } };
+    let record = Record { proxy: crate::records::ForServer::alone("0".repeat(32)), seq: u64::MAX >> 12, issued: NOW, until: None, body: Body::Setup { host, order } };
     let line = record.to_line();
     assert!(line.len() <= records::MAX_RECORD_BYTES, "{}", line.len());
     assert!(!line.contains(PASSWORD));
@@ -90,7 +89,7 @@ fn the_server_keeps_it_sealed_for_a_day_and_says_what_came_of_it() {
 fn a_look_hands_over_only_what_can_be_done_and_leaves_a_newer_order_alone() {
     let (_dir, store) = proxy();
     let site = store.site(HOST).unwrap();
-    let nowhere = Link::new(site.root().join("no.sock"));
+    let nowhere = crate::fixtures::runner_link(site.root().join("no.sock"));
     take(&site, HOST, &sealed(&store, 1), Giver::Owner, NOW, NOW).unwrap();
     let mut stand = Stand { version: 3, state: "starting", setup: Some(("", Stage::Waits(For::Order), "")), has_relay: false };
     assert!(follow(&site, HOST, &nowhere, &stand, NOW).is_empty());
@@ -118,7 +117,7 @@ fn a_look_hands_over_only_what_can_be_done_and_leaves_a_newer_order_alone() {
 fn an_order_that_waits_beside_an_app_that_answers_is_given_again() {
     let (_dir, store) = proxy();
     let site = store.site(HOST).unwrap();
-    let nowhere = Link::new(site.root().join("no.sock"));
+    let nowhere = crate::fixtures::runner_link(site.root().join("no.sock"));
     take(&site, HOST, &sealed(&store, 1), Giver::Owner, NOW, NOW).unwrap();
     let id = hex(&[1; 16]);
     for (state, waits_for, then) in [("unset", For::Look, For::Look), ("ready", For::Look, For::Runner), ("ready", For::OtherServer, For::Runner)] {
@@ -148,7 +147,7 @@ fn a_damaged_order_goes_and_the_owner_hears_of_it() {
     take(&site, HOST, &sealed(&store, 1), Giver::Owner, NOW, NOW).unwrap();
     std::fs::write(sealed_file(&site), "azproxy-setup-sealed 1\nissued x\n").unwrap();
     let stand = Stand { version: 1, state: "unset", setup: None, has_relay: false };
-    assert_eq!(follow(&site, HOST, &Link::new(site.root().join("no.sock")), &stand, NOW + 1).len(), 1);
+    assert_eq!(follow(&site, HOST, &crate::fixtures::runner_link(site.root().join("no.sock")), &stand, NOW + 1).len(), 1);
     assert!(!sealed_file(&site).exists());
     assert_eq!(Outcome::load(&site).unwrap().state, Stage::Refused(Why::Seal));
     std::fs::write(outcome_file(&site), "x").unwrap();
@@ -162,7 +161,7 @@ fn a_setup_for_an_outside_database_waits_for_it() {
     let order = seal(&store.bridge_public().unwrap(), HOST, Do::Setup, [4; 16], &Wish { outside: true, ..wish() }, &mut OsRng).unwrap();
     take(&site, HOST, &order, Giver::Owner, NOW, NOW).unwrap();
     let stand = Stand { version: 1, state: "unset", setup: Some(("", Stage::Waits(For::Order), "")), has_relay: false };
-    follow(&site, HOST, &Link::new(site.root().join("no.sock")), &stand, NOW);
+    follow(&site, HOST, &crate::fixtures::runner_link(site.root().join("no.sock")), &stand, NOW);
     assert_eq!(Outcome::load(&site).unwrap().state, Stage::Waits(For::Database));
     assert!(sealed_file(&site).is_file());
 }

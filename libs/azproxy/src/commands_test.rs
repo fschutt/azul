@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::unit::Instance;
+use crate::{store::rooms, unit::Instance};
 
 fn lines(bytes: Vec<u8>) -> Vec<String> {
     String::from_utf8(bytes).unwrap().lines().map(str::to_string).collect()
@@ -14,18 +14,18 @@ fn keygen_makes_the_key_once_and_prints_the_same_public_half_after() {
     let dir = TempDir::new("azproxy-commands");
     let root = dir.path().join("lib");
     let mut first = Vec::new();
-    keygen(&root, &mut first).unwrap();
+    keygen(&root, Keys::Missing, &mut first).unwrap();
     let first = lines(first);
     assert_eq!(first.len(), 3);
     assert!(first[0].starts_with("BRIDGE_PUBLIC=") && first[0].len() == "BRIDGE_PUBLIC=".len() + 2 * Suite::DEFAULT.slot_public_bytes(), "{} characters", first[0].len());
-    assert_eq!(first[1], format!("LINK_ID={}", crate::fixtures::link_of(&Store::new(&root))), "the key of the links is another one, and stays as well");
+    assert_eq!(first[1], format!("LINK_ID={}", crate::fixtures::link_of(&rooms::open(&root).unwrap())), "the key of the links is another one, and stays as well");
     assert_eq!(first[2], "AZ-STATE=changed");
     let mut second = Vec::new();
-    keygen(&root, &mut second).unwrap();
+    keygen(&root, Keys::Missing, &mut second).unwrap();
     let second = lines(second);
     assert_eq!(second, [first[0].clone(), first[1].clone(), "AZ-STATE=unchanged".to_string()]);
     assert!(!first.join("\n").contains("slot") && !first.join("\n").contains("seed"), "the secret is never printed");
-    let key = Store::new(&root).bridge_key().unwrap();
+    let key = rooms::open(&root).unwrap().bridge_key().unwrap();
     assert_eq!(key.suite, Suite::DEFAULT, "a new key is made under the newest suite");
     assert_eq!(format!("BRIDGE_PUBLIC={}", hex(&key.slot_public())), first[0]);
 }
@@ -40,7 +40,7 @@ fn a_key_of_suite_one_is_announced_under_suite_three_and_nothing_else_changes() 
     perm::write_file(&store.bridge_key_file(), old.to_text().as_bytes(), 0o600, false).unwrap();
     store.link_key().unwrap();
     let mut out = Vec::new();
-    keygen(&root, &mut out).unwrap();
+    make_keys(&store, Keys::Missing, &mut out).unwrap();
     let out = lines(out);
     assert_eq!(out[2], "AZ-STATE=unchanged", "the key file stays what it was");
     let expected = Suite::DEFAULT.slot_public(&old.slot_secret).unwrap();
@@ -138,7 +138,7 @@ fn status_prints_what_is_known_and_no_secret() {
     std::fs::write(store.place_file(), "azproxy-place 1\nlink /home/me/drive.json\nobject site.sdt\nfollow latest\n").unwrap();
     Status { checked: 940, state: State::Serving, version: 3, root: Some([5; 32]), note: "version 3 is live (4 files)".to_string() }.save(&store).unwrap();
     crate::status::save_publisher(&store, &[8; 32]).unwrap();
-    keygen(dir.path(), &mut Vec::new()).unwrap();
+    make_keys(&Store::new(dir.path()), Keys::Missing, &mut Vec::new()).unwrap();
     let text = show(&proxy, &config, 1000, None);
     assert!(text.contains("connected to  site.sdt on a drive link"), "{text}");
     assert!(text.contains("state         serving, version 3, looked 1 min ago"), "{text}");

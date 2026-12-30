@@ -22,9 +22,10 @@ use crate::{
     leftover,
     limits::Limits,
     mounts,
+    network::Network,
+    networks::Networks,
     plan::{Announce, Mode},
     ports::PortPool,
-    runner::Runner,
     server, sys, unit, VERSION,
 };
 
@@ -92,13 +93,13 @@ const HELP: &str = "azrun runs the apps of an azproxy: it starts each app under 
 
 Start here
   azrun serve --home DIR --engine PATH  run the runner: it listens on a unix socket and starts the apps the proxy announces
-  azrun state --socket PATH             the sites, their versions, their ports and their health
-  azrun logs --socket PATH --site HOST  the last lines of the log of a site
+  azrun state --socket PATH             the networks of the server, their sites with the versions, the ports and the health
+  azrun logs --socket PATH --network NAME --site HOST  the last lines of the log of a site
   azrun health --socket PATH            one line that says whether the runner takes calls
-  azrun announce --socket PATH --site HOST --version N --dir DIR   start a version by hand
-  azrun switch --socket PATH --site HOST --version N               make a ready version the live one
-  azrun stop --socket PATH --site HOST --version N                 stop a version
-  azrun restart --socket PATH --site HOST --version N              end the process of a version and start it again
+  azrun announce --socket PATH --network NAME --site HOST --version N --dir DIR   start a version by hand
+  azrun switch --socket PATH --network NAME --site HOST --version N               make a ready version the live one
+  azrun stop --socket PATH --network NAME --site HOST --version N                 stop a version
+  azrun restart --socket PATH --network NAME --site HOST --version N              end the process of a version and start it again
   azrun print-unit                      the systemd unit of the runner, as the install of azproxy writes it
   azrun version                         the version of this build
   azrun help COMMAND                    the sentence, the usage, the examples and the flags of one command
@@ -118,7 +119,7 @@ examples
   azrun serve --home /var/lib/azrun --engine /opt/wasmer/bin/wasmer --set instances=2
 
 flags
-  --home DIR            the folder of the runner: mounts, run folders, secrets, logs and the spool of bodies
+  --home DIR            the folder of the runner: for each network the mounts, run folders, secrets, logs and the spool of bodies
   --engine PATH         the wasmer of the tools store
   --socket PATH         where to listen; HOME/azrun.sock by default
   --tools DIR           the folder with the packages of the tools store, one file for each digest; HOME/tools by default
@@ -135,22 +136,25 @@ flags
                         Landlock): only for a machine whose websites are all your own. The state says so
   --author-files        reads the azproxy.json of a folder that is not packaged
 ",
-        "state" => "Prints the state of the runner as JSON: the sites, their live version, every version with its state, port, restarts and memory.
+        "state" => "Prints the state of the runner as JSON: the networks, and for each its sites, their live version, every version with its state, port, restarts and memory.
 
 usage
-  azrun state --socket PATH [--site HOST]
+  azrun state --socket PATH [--network NAME [--site HOST]]
 
 examples
   azrun state --socket /run/azrun/azrun.sock
-  azrun state --socket /run/azrun/azrun.sock --site blog.example.org
+  azrun state --socket /run/azrun/azrun.sock --network 3f9a0c1122334455667788990011aabb.2 --site blog.example.org
+
+A server that went from one network to another can have the same host in both. NAME is the name of the folder of the network, as this command prints it
+without --network: the id and a number, or local-ID.NUMBER for a server that is in no network.
 ",
         "logs" => "Prints the last lines of the log of a site: its app, its requests and the notes of the runner.
 
 usage
-  azrun logs --socket PATH --site HOST [--lines N]
+  azrun logs --socket PATH --network NAME --site HOST [--lines N]
 
 examples
-  azrun logs --socket /run/azrun/azrun.sock --site blog.example.org --lines 50
+  azrun logs --socket /run/azrun/azrun.sock --network 3f9a0c1122334455667788990011aabb.2 --site blog.example.org --lines 50
 ",
         "health" => "Prints one line that says whether the runner takes calls.
 
@@ -160,20 +164,20 @@ usage
         "announce" => "Starts a version of a site from a version folder (sdt.toml and tree/). A secret is read from a file, never from the command line.
 
 usage
-  azrun announce --socket PATH --site HOST --version N --dir DIR [--mode live|candidate|preview] [--secret-file NAME=FILE]
+  azrun announce --socket PATH --network NAME --site HOST --version N --dir DIR [--mode live|candidate|preview] [--secret-file NAME=FILE]
 
 examples
-  azrun announce --socket /run/azrun/azrun.sock --site blog.example.org --version 3 --dir /var/lib/azproxy/versions/3-ab12 --secret-file WP_SECRET=/etc/azproxy/wp_secret
+  azrun announce --socket /run/azrun/azrun.sock --network 3f9a0c1122334455667788990011aabb.2 --site blog.example.org --version 3 --dir /var/lib/azproxy/networks/3f9a0c1122334455667788990011aabb.2/sites/blog.example.org/versions/3-ab12 --secret-file WP_SECRET=/etc/azproxy/wp_secret
 ",
         "switch" | "stop" | "restart" => "switch makes a version that is ready the live one of its site (its before-switch jobs run first and the old version drains). stop ends a version. restart ends the process of a version and starts it again.
 
 usage
-  azrun switch --socket PATH --site HOST --version N
-  azrun stop --socket PATH --site HOST --version N
-  azrun restart --socket PATH --site HOST --version N
+  azrun switch --socket PATH --network NAME --site HOST --version N
+  azrun stop --socket PATH --network NAME --site HOST --version N
+  azrun restart --socket PATH --network NAME --site HOST --version N
 
 examples
-  azrun switch --socket /run/azrun/azrun.sock --site blog.example.org --version 4
+  azrun switch --socket /run/azrun/azrun.sock --network 3f9a0c1122334455667788990011aabb.2 --site blog.example.org --version 4
 ",
         "print-unit" => "Prints the systemd unit of the runner: its own user, only the loopback network for the apps, the folders it may write, and the socket the proxy connects to.
 
@@ -303,9 +307,10 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default() });
-    let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
-    let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
+    let walls = crate::engine::kept(&engine);
+    let context = Context { home: home.clone(), engine, limits, ports, callers: Arc::new(callers), compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default(), versions: Default::default(), sandboxes: Default::default() };
+    let networks = Networks::new(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
+    let server = Arc::new(server::Server::spawn(Arc::clone(&networks), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
         let socket = socket.clone();
         // It ends with the process: systemd asks no more once the service stops.
@@ -319,15 +324,15 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             .map_err(|error| format!("azrun serve: the thread for the watchdog of systemd: {error}"))?;
     }
     // drop: a runner whose log is closed still runs its apps, and `azrun state` says the walls too
-    let _ = writeln!(out, "azrun: walls of the apps: {}", runner.walls().sentence());
+    let _ = writeln!(out, "azrun: walls of the apps: {}", walls.sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
     let _ = out.flush();
     let ending = {
-        let (runner, server) = (Arc::clone(&runner), Arc::clone(&server));
+        let (networks, server) = (Arc::clone(&networks), Arc::clone(&server));
         move |why: &str| {
             let _ = writeln!(std::io::stderr(), "azrun: {why}; the apps stop now");
             server.stop();
-            runner.shutdown();
+            networks.shutdown();
         }
     };
     let signal_end = ending.clone();
@@ -346,7 +351,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     server.wait();
     // The accept loop ended: the thread that ended it stops the apps. This call waits for the same end, so the process ends after the apps do.
-    runner.shutdown();
+    networks.shutdown();
     Ok(())
 }
 
@@ -381,6 +386,11 @@ fn socket_of(command: &str, flags: &Flags) -> Result<PathBuf, String> {
     flags.one("--socket").map(PathBuf::from).ok_or_else(|| format!("azrun {command}: --socket PATH is needed (the socket of the runner). Run azrun help {command}."))
 }
 
+fn network_of(command: &str, flags: &Flags) -> Result<Network, String> {
+    let name = flags.one("--network").ok_or_else(|| format!("azrun {command}: --network NAME is needed: azrun state shows the networks of this server. Run azrun help {command}."))?;
+    Network::parse(name).ok_or_else(|| format!("azrun {command}: --network {name} is no name of a network: azrun state shows them"))
+}
+
 fn site_of(command: &str, flags: &Flags) -> Result<String, String> {
     flags.one("--site").map(str::to_string).ok_or_else(|| format!("azrun {command}: --site HOST is needed. Run azrun help {command}."))
 }
@@ -403,19 +413,23 @@ fn call_state(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     if wants_help("state", args, out) {
         return Ok(());
     }
-    let flags = Flags::parse("state", args, &["--socket", "--site"], &[])?;
-    let target = flags.one("--site").map_or_else(|| "/v1/state".to_string(), |site| format!("/v1/state?site={site}"));
-    show(&client::get(&socket_of("state", &flags)?, &target)?, out)
+    let flags = Flags::parse("state", args, &["--socket", "--network", "--site"], &[])?;
+    let socket = socket_of("state", &flags)?;
+    let reply = match (flags.one("--network"), flags.one("--site")) {
+        (None, None) => client::get_of_all(&socket, "/v1/state")?,
+        (_, site) => client::get(&socket, &network_of("state", &flags)?, &site.map_or_else(|| "/v1/state".to_string(), |site| format!("/v1/state?site={site}")))?,
+    };
+    show(&reply, out)
 }
 
 fn call_logs(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     if wants_help("logs", args, out) {
         return Ok(());
     }
-    let flags = Flags::parse("logs", args, &["--socket", "--site", "--lines"], &[])?;
+    let flags = Flags::parse("logs", args, &["--socket", "--network", "--site", "--lines"], &[])?;
     let site = site_of("logs", &flags)?;
     let lines = flags.one("--lines").unwrap_or("100");
-    show(&client::get(&socket_of("logs", &flags)?, &format!("/v1/logs?site={site}&lines={lines}"))?, out)
+    show(&client::get(&socket_of("logs", &flags)?, &network_of("logs", &flags)?, &format!("/v1/logs?site={site}&lines={lines}"))?, out)
 }
 
 fn call_health(args: &[String], out: &mut dyn Write) -> Result<(), String> {
@@ -423,14 +437,14 @@ fn call_health(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         return Ok(());
     }
     let flags = Flags::parse("health", args, &["--socket"], &[])?;
-    show(&client::get(&socket_of("health", &flags)?, "/v1/health")?, out)
+    show(&client::get_of_all(&socket_of("health", &flags)?, "/v1/health")?, out)
 }
 
 fn call_announce(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     if wants_help("announce", args, out) {
         return Ok(());
     }
-    let flags = Flags::parse("announce", args, &["--socket", "--site", "--version", "--dir", "--mode", "--secret-file"], &[])?;
+    let flags = Flags::parse("announce", args, &["--socket", "--network", "--site", "--version", "--dir", "--mode", "--secret-file"], &[])?;
     let mode = match flags.one("--mode") {
         None | Some("live") => Mode::Live,
         Some("candidate") => Mode::Candidate,
@@ -445,16 +459,16 @@ fn call_announce(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     let dir = std::fs::canonicalize(flags.one("--dir").ok_or("azrun announce: --dir DIR is needed, the folder of the version. Run azrun help announce.")?).map_err(|error| format!("azrun announce: --dir: {error}"))?;
     let call = Announce { site: site_of("announce", &flags)?, version: version_of("announce", &flags)?, dir, mode, secrets, relay: None, outside: None, apart: false };
-    show(&client::post_json(&socket_of("announce", &flags)?, "/v1/version", &call.to_json())?, out)
+    show(&client::post_json(&socket_of("announce", &flags)?, &network_of("announce", &flags)?, "/v1/version", &call.to_json())?, out)
 }
 
 fn call_target(command: &str, args: &[String], out: &mut dyn Write) -> Result<(), String> {
     if wants_help(command, args, out) {
         return Ok(());
     }
-    let flags = Flags::parse(command, args, &["--socket", "--site", "--version"], &[])?;
+    let flags = Flags::parse(command, args, &["--socket", "--network", "--site", "--version"], &[])?;
     let body = serde_json::json!({ "site": site_of(command, &flags)?, "version": version_of(command, &flags)? }).to_string();
-    show(&client::post_json(&socket_of(command, &flags)?, &format!("/v1/{command}"), &body)?, out)
+    show(&client::post_json(&socket_of(command, &flags)?, &network_of(command, &flags)?, &format!("/v1/{command}"), &body)?, out)
 }
 
 #[cfg(test)]

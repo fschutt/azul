@@ -8,6 +8,11 @@ fn a_node_s_id_comes_from_its_seed_and_is_the_one_it_proves() {
     let net = Net::new(&one).unwrap();
     assert_eq!(*net.me().id(), id_of(&one));
     assert_eq!(
+        net.members.kind(),
+        NetworkKind::Storage,
+        "no proxy and no machine of a CI network gets a link"
+    );
+    assert_eq!(
         Id::parse(&id_of(&one).to_string()),
         Some(id_of(&one)),
         "as its row has it"

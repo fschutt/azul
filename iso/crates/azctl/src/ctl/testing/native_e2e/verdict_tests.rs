@@ -7,6 +7,7 @@ fn head(number: u64) -> Head {
     Head {
         number,
         hash: format!("{number:096x}"),
+        object: format!("log/{number}"),
     }
 }
 
@@ -76,7 +77,7 @@ fn what_was_seen_once_may_not_be_gone_the_next_time() {
     let mut judge = |found: Option<&Head>| ledger.judge_head(read(found), Up::All);
     assert_eq!(judge(None), Ok(HeadIs::Right));
     assert_eq!(judge(Some(&head(1))), Ok(HeadIs::Right));
-    assert_eq!(judge(None), Ok(HeadIs::Late));
+    assert!(matches!(judge(None), Err(Wrong::Head(_))));
 }
 
 #[test]
@@ -93,6 +94,7 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
     let same_number = Head {
         number: 2,
         hash: "00".to_string(),
+        object: "log/2".to_string(),
     };
     for never in [head(3), same_number] {
         let judged = after(&moved).judge_head(read(Some(&never)), Up::All);
@@ -108,12 +110,16 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
         .unwrap();
     let mut judge = |found: Option<&Head>| ledger.judge_head(read(found), Up::All);
     for past in [None, Some(&head(1))] {
-        assert_eq!(judge(past), Ok(HeadIs::Late), "{past:?}");
+        let judged = judge(past);
+        assert!(
+            matches!(judged, Err(Wrong::Head(_))),
+            "{past:?}: {judged:?}"
+        );
     }
     assert_eq!(judge(Some(&head(2))), Ok(HeadIs::Right));
 }
 
-/// While a node is down the entry of a head may wait for it. The number may not: it is right, late or wrong as
+/// While a node is down the entry of a head may wait for it. The number may not: it is right or wrong as
 /// ever. And once all nodes run, the entry has to be there.
 #[test]
 fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_not() {
@@ -122,7 +128,13 @@ fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_
         Told::HeadMoved { head: head(1) },
         Told::HeadAsked { head: head(2) },
     ];
-    let judge = |number, up| after(&moved).judge_head(Shown::Unread { number }, up);
+    let one_down = |head| {
+        let mut ledger = after(&moved);
+        let packs = BTreeSet::new();
+        ledger.one_is_down(MayWait { packs, head });
+        ledger
+    };
+    let judge = |number, up| one_down(true).judge_head(Shown::Unread { number }, up);
     for may in [1, 2] {
         assert_eq!(judge(may, Up::AllButOne), Ok(HeadIs::Right));
         let judged = judge(may, Up::All);
@@ -131,11 +143,26 @@ fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_
     let judged = judge(3, Up::AllButOne);
     assert!(matches!(judged, Err(Wrong::Head(_))), "{judged:?}");
 
-    // the second one was seen, so the first one is the past from then on
-    let mut ledger = after(&moved);
-    let mut judge = |number| ledger.judge_head(Shown::Unread { number }, Up::AllButOne);
-    assert_eq!(judge(2), Ok(HeadIs::Right));
-    assert_eq!(judge(1), Ok(HeadIs::Late));
+    // the second one was seen, so the first one is the past from then on, and nobody may show it as the newest
+    let mut ledger = one_down(true);
+    let mut judge = |shown| ledger.judge_head(shown, Up::AllButOne);
+    assert_eq!(judge(Shown::Unread { number: 2 }), Ok(HeadIs::Right));
+    assert_eq!(judge(Shown::NotNow), Ok(HeadIs::Waits));
+    for past in [Shown::Unread { number: 1 }, read(Some(&head(1)))] {
+        let judged = judge(past);
+        assert!(matches!(judged, Err(Wrong::Head(_))), "{judged:?}");
+    }
+
+    // the two nodes that run have enough pieces of the head and its entry: nothing excuses a reader who gets
+    // neither, and nothing an older one
+    for missing in [Shown::Unread { number: 1 }, Shown::NotNow] {
+        let judged = one_down(false).judge_head(missing, Up::AllButOne);
+        assert!(matches!(judged, Err(Wrong::Waits(_))), "{judged:?}");
+    }
+    let judged = one_down(false).judge_head(read(None), Up::AllButOne);
+    assert!(matches!(judged, Err(Wrong::Head(_))), "{judged:?}");
+    let judged = one_down(true).judge_head(Shown::NotNow, Up::All);
+    assert!(matches!(judged, Err(Wrong::Lost(_))), "{judged:?}");
 }
 
 /// The client library says nothing of an older entry that it cannot open, so the line of the client is all that
@@ -156,8 +183,17 @@ fn other_bytes_for_an_entry_of_the_log_are_a_loss() {
 fn a_node_that_is_down_excuses_a_pause_and_no_loss() {
     let unreadable = Found::Unreadable("retry_after".to_string());
     for told in [&[COMMITTED][..], &[]] {
-        let judged = after(told).judge_pack(1, &unreadable, Up::AllButOne);
-        assert_eq!(judged, Ok(Outcome::WaitsForItsNode));
+        // the two nodes that run have three pieces of it, or four
+        for (packs, waits) in [(BTreeSet::from([1]), true), (BTreeSet::from([2]), false)] {
+            let mut ledger = after(told);
+            ledger.one_is_down(MayWait { packs, head: false });
+            let judged = ledger.judge_pack(1, &unreadable, Up::AllButOne);
+            match judged {
+                Ok(Outcome::WaitsForItsNode) => assert!(waits),
+                Err(Wrong::Waits(_)) => assert!(!waits),
+                other => panic!("{other:?}"),
+            }
+        }
     }
     let cut = Found::Differs {
         at: 1,
@@ -218,4 +254,44 @@ fn two_files_are_compared_to_the_last_byte() {
     };
     assert_eq!(with("longer", b"0123456789a"), longer);
     assert!(Found::compare(&sent, &dir.path().join("none")).is_err());
+}
+
+/// The answer "it may have been done" belongs to a write whose reply was lost. The first run with 50 kills got it
+/// for a read.
+#[test]
+fn a_read_that_hears_of_something_done_is_wrong() {
+    let told = Told::ReadUnclear {
+        why: "whether it was done is not known".to_string(),
+    };
+    let judged = after(&[]).hear(&told, Path::new("/kept"));
+    assert!(matches!(judged, Err(Wrong::Unclear(_))), "{judged:?}");
+}
+
+#[test]
+fn the_names_of_all_that_was_confirmed_are_asked_for_and_no_others() {
+    let mut ledger = after(&[
+        COMMITTED,
+        Told::HeadAsked { head: head(1) },
+        Told::HeadMoved { head: head(1) },
+        Told::HeadAsked { head: head(2) },
+        Told::HeadMoved { head: head(2) },
+        Told::HeadAsked { head: head(3) },
+    ]);
+    let second = Told::Sealed {
+        pack: 2,
+        id: "cd".to_string(),
+        bytes: 4,
+    };
+    ledger.hear(&second, Path::new("/kept")).unwrap();
+    let pack = |number, id: &str| Thing::Pack {
+        number,
+        id: id.to_string(),
+    };
+    let entry = |number| Thing::Entry {
+        number,
+        object: format!("log/{number}"),
+    };
+    let confirmed = [pack(1, "ab"), entry(1), entry(2), Thing::Head];
+    assert_eq!(ledger.confirmed(), confirmed);
+    assert_eq!(ledger.open(), [pack(2, "cd")]);
 }

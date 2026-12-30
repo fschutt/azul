@@ -63,6 +63,19 @@ impl Voice {
     }
 }
 
+impl Voice {
+    /// Passes on why a question that only reads has failed, and says it when the answer speaks of
+    /// something that may have been done.
+    fn of_a_read(self, why: NotDone) -> NotDone {
+        if let NotDone::Unknown(_) = &why {
+            self.say(Told::ReadUnclear {
+                why: why.to_string(),
+            });
+        }
+        why
+    }
+}
+
 /// Runs the orders in the file at `path`; the answer is the exit code.
 ///
 /// # Errors
@@ -165,7 +178,8 @@ impl Process {
 
     /// Does one step, and tries it again while that may help and the patience lasts.
     async fn does(&self, step: &Step) -> Result<(), Failure> {
-        let deadline = Instant::now() + self.orders.patience_secs.to_duration();
+        let began = Instant::now();
+        let deadline = began + self.orders.patience_secs.to_duration();
         loop {
             let tried = match step {
                 Step::Store {
@@ -176,7 +190,15 @@ impl Process {
                 Step::Read { id, into } => self.read(id, into).await,
             };
             match tried {
-                Try::Done(()) => return Ok(()),
+                Try::Done(()) => {
+                    match step {
+                        Step::ReadHead | Step::Read { .. } => self.voice.say(Told::Took {
+                            after_ms: Millis::from_duration(began.elapsed()),
+                        }),
+                        Step::Store { .. } | Step::MoveHead { .. } => {}
+                    }
+                    return Ok(());
+                }
                 Try::Never(why) => return Err(why),
                 Try::Again(why) if Instant::now() >= deadline => return self.gives_up(step, why),
                 Try::Again(why) => self.voice.say(Told::TriesAgain { why }),
@@ -185,16 +207,22 @@ impl Process {
         }
     }
 
-    /// The patience with a step is over. What the storage said of the head until then is an answer too, and
-    /// the next step may work.
+    /// The patience with a step is over. For a step that only reads this is said, and the next one has its
+    /// turn: while the newest pack cannot be read, an older one has to come. A write ends the process.
     fn gives_up(&self, step: &Step, why: Failure) -> Result<(), Failure> {
-        match (step, &why.kind) {
+        let said = match (step, &why.kind) {
             (Step::ReadHead, FailureKind::HeadUnread { number }) => {
-                self.voice.say(Told::HeadUnread { number: *number });
-                Ok(())
+                Told::HeadUnread { number: *number }
             }
-            _ => Err(why),
-        }
+            (Step::ReadHead, _) => Told::HeadNotNow { why },
+            (Step::Read { id, .. }, _) => Told::NotNow {
+                id: id.clone(),
+                why,
+            },
+            (Step::Store { .. } | Step::MoveHead { .. }, _) => return Err(why),
+        };
+        self.voice.say(said);
+        Ok(())
     }
 
     async fn store(&self, number: u32, bytes: ByteSize, kept: &Path) -> Try<()> {
@@ -223,7 +251,7 @@ impl Process {
     async fn move_head(&self, mark: u32) -> Try<()> {
         let step = match self.client.look(self.space, None, &self.log()).await {
             Ok(step) => step,
-            Err(why) => return tried(&why),
+            Err(why) => return tried(&self.voice.of_a_read(why)),
         };
         let unsent = match self.newest.stands() {
             Some(Stands::Unsent(work)) if work.mark == mark => Some(work),
@@ -338,7 +366,7 @@ impl Process {
     async fn read_head(&self) -> Try<()> {
         let step = match self.client.look(self.space, None, &self.log()).await {
             Ok(step) => step,
-            Err(why) => return tried(&why),
+            Err(why) => return tried(&self.voice.of_a_read(why)),
         };
         let entry = match step {
             HeadStep::NoneYet(_) => None,
@@ -390,7 +418,7 @@ impl Process {
                 self.voice.say(Told::NotThere { id: id.to_string() });
                 Try::Done(())
             }
-            Err(why) => tried(&why),
+            Err(why) => tried(&self.voice.of_a_read(why)),
         }
     }
 }
@@ -423,7 +451,7 @@ impl History for Log<'_> {
         let part = match read {
             Ok(Found::Here(part)) => part,
             Ok(Found::NotThere) => return Read::NotThere,
-            Err(why) => return no_entry(&why),
+            Err(why) => return no_entry(&self.voice.of_a_read(why)),
         };
         if part.whole > ENTRY_MOST {
             return Read::NotKnown(Why::TooLong { most: ENTRY_MOST });
@@ -506,11 +534,10 @@ fn tried<T>(why: &NotDone) -> Try<T> {
             Try::Never(failure(FailureKind::Refused(status)))
         }
         NotDone::NoRightAnyMore => Try::Never(failure(FailureKind::NoRightAnyMore)),
-        NotDone::NoNode(_)
-        | NotDone::Later { .. }
-        | NotDone::NoAnswer(_)
-        | NotDone::Unknown(_)
-        | NotDone::NoMapYet => Try::Again(failure(FailureKind::NoAnswer)),
+        NotDone::Later { .. } => Try::Again(failure(FailureKind::NotNow)),
+        NotDone::NoNode(_) | NotDone::NoAnswer(_) | NotDone::Unknown(_) | NotDone::NoMapYet => {
+            Try::Again(failure(FailureKind::NoAnswer))
+        }
         NotDone::Map(_) | NotDone::Stopped | NotDone::Disk(_) => {
             Try::Never(failure(FailureKind::Other))
         }

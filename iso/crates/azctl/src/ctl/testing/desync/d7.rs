@@ -86,7 +86,7 @@ fn held(state: &MapState) -> u64 {
 /// D7, the map (4.1 `ctl`: "every signed map epoch"; 2.4: signed items "never expire; only a newer signed
 /// epoch replaces them"): a node that took epoch E keeps it when the database goes back to an epoch below
 /// E, refuses a forked history that climbs above E from the rolled-back chain, and takes the operator's own
-/// history when it is published again, one epoch past E. The snapshot point and the number of epochs come
+/// history again once the root key has said that it counts: until then two maps have the number E. The snapshot point and the number of epochs come
 /// from a seeded plan, printed with every assertion.
 #[test]
 fn d7_a_node_keeps_the_newest_map_it_took_when_the_database_goes_back_to_an_older_snapshot() {
@@ -145,7 +145,7 @@ fn d7_a_node_keeps_the_newest_map_it_took_when_the_database_goes_back_to_an_olde
             assert_eq!(report.took, None, "{plan}: a fork is not taken");
             assert_eq!(held(&state), total, "{plan}: the fork changed nothing");
 
-            // the operator's own signed history, published again over a restore, is the way forward
+            // the operator's own history, published again over a restore, is not enough: the map key has signed both
             t.restore(&snap);
             for row in &ours[kept as usize..] {
                 crate::ctl::map::publish(&ctl, row)
@@ -154,8 +154,25 @@ fn d7_a_node_keeps_the_newest_map_it_took_when_the_database_goes_back_to_an_olde
             }
             assert_eq!(
                 state.poll(&node, T0 + 10).await.took,
-                Some(total + 1),
-                "{plan}: the next epoch of the node's own history is taken"
+                None,
+                "{plan}: nobody has said which history counts"
+            );
+            let last = ours.last().expect("a last epoch").parse().expect("a map");
+            let next = key.sign(&last.successor(T0 + 10)).expect("signs");
+            let counts = ours[kept as usize..]
+                .iter()
+                .map(|row| (row.epoch, row.hash_of_body()))
+                .collect();
+            let settled = fixture::root()
+                .settle(&next, counts)
+                .expect("the root key settles it");
+            crate::ctl::map::publish(&ctl, &settled)
+                .await
+                .expect("the next epoch");
+            assert_eq!(
+                state.poll(&node, T0 + 10).await.took,
+                Some(total + 2),
+                "{plan}: the map with the word of the root key is taken"
             );
         }
     });

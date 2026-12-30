@@ -993,6 +993,10 @@ pub struct HeldMap {
     pub usable: bool,
     /// node.toml anchors the map keys.
     pub anchored: bool,
+    /// Two valid maps with one number were seen, and the root key has not said which one counts: the node takes no later map and deletes
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispute: Option<crate::placement::sign::Dispute>,
     pub last_poll: MapPoll,
 }
 

@@ -333,15 +333,15 @@ fn a_member_of_a_network_is_not_removed_and_forget_asks_no_server() {
 }
 
 #[test]
-fn a_server_that_is_alone_in_its_network_goes_in_one_step_and_the_next_one_takes_its_place() {
+fn a_server_that_is_alone_in_its_network_goes_in_one_step_and_the_next_one_joins_the_network_that_is_left() {
     let (_dir, home) = home_with(&[("one", "u@example.org")]);
-    let mut network = Network::new("main").unwrap();
+    let mut network = Network::new("default").unwrap();
     network.add("one").unwrap();
     home.save_network(&network).unwrap();
     let _removed = remove(&Scripted::new(1), &home, "one", How::Forget, None, 1).unwrap();
-    assert!(home.names().is_empty() && home.network("main").unwrap().members.is_empty());
+    assert!(home.names().is_empty() && home.network("default").unwrap().members.is_empty());
     let install = crate::args::parse(crate::help::find("install").unwrap(), &["root@example.org".to_string()]).unwrap();
-    assert_eq!(crate::mesh::Request::read(&install, &home).unwrap().or_the_first_network(&home).network.as_deref(), Some("main"));
+    assert_eq!(crate::mesh::Request::read(&install, &home).unwrap().or_default(&home, "two").unwrap().network.as_deref(), Some("default"));
 }
 
 #[test]

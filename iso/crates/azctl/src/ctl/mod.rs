@@ -2904,6 +2904,24 @@ pub enum MapCmd {
         #[arg(long)]
         draft_hash: Option<String>,
     },
+    /// Two signed maps have one number: say with the root key which one counts. Until then the servers save nothing new.
+    Settle {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        /// The beginning of the hash of the newest map that is right (without it the command lists the maps)
+        #[arg(long, value_name = "HASH")]
+        counts: Option<String>,
+        #[command(flatten)]
+        root: map::RootArgs,
+        /// Replace the map key as well, which has signed both maps
+        #[arg(long)]
+        new_key: bool,
+        /// Go on although files that were saved under the other map can become unreadable
+        #[arg(long)]
+        lose_files: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// How far the newest epoch has spread over the nodes.
     Progress {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
@@ -3900,18 +3918,21 @@ pub enum TestCmd {
         keep: bool,
     },
     /// Real storage servers and the real client, each in a process of its own: what the client was told is
-    /// there after a server was killed, and a wrong key gets nothing.
+    /// there after a server was killed, also with a second one before the repair, and a wrong key gets nothing.
     #[cfg(feature = "dev")]
     Native {
-        /// Only this test (it may be given more than once); without it all three.
+        /// Only this test (it may be given more than once); without it all of them.
         #[arg(long, value_enum)]
         only: Vec<testing::native_e2e::Which>,
         /// How often each test runs.
-        #[arg(long, default_value_t = 3)]
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
         rounds: u32,
         /// How often a server is killed in each round.
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
         kills: u32,
+        /// How often in each round a second server is killed before the pieces are at home.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
+        second_kills: u32,
         /// The number from which the plan of the kills is made. Each round takes the next one.
         #[arg(long, default_value_t = 1)]
         seed: u64,
@@ -6187,6 +6208,7 @@ async fn run(
                 only,
                 rounds,
                 kills,
+                second_kills,
                 seed,
                 folder,
             } => {
@@ -6194,6 +6216,7 @@ async fn run(
                     only,
                     rounds,
                     kills,
+                    second_kills,
                     seed,
                     folder,
                 };
@@ -8447,6 +8470,26 @@ async fn run(
                             )
                         })
                     })?;
+                }
+                MapCmd::Settle {
+                    cluster,
+                    counts,
+                    root,
+                    new_key,
+                    lose_files,
+                    dry_run,
+                } => {
+                    let file = root.file();
+                    let root = map::Root::of(file.as_ref());
+                    let answers = map::Answers {
+                        counts: counts.as_deref(),
+                        new_key,
+                        lose_files,
+                        yes,
+                        dry_run,
+                    };
+                    let a = map::settle(&ctl, &e, &cluster, root, answers).await?;
+                    out::emit(&a, |a| action_text(a, map::settle::settle_text))?;
                 }
                 MapCmd::Progress { cluster } => {
                     let p = map::progress(&ctl, &e, &cluster).await?;

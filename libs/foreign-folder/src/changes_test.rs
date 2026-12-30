@@ -330,7 +330,7 @@ fn a_repository_with_other_names_for_its_objects_says_so() {
 fn a_pipe_in_the_checkout_keeps_nobody_waiting() {
     let bed = Bed::new();
     let top = bed.repository("shop", &[("a", "")]);
-    assert!(std::process::Command::new("mkfifo").arg(top.join(".gitignore")).status().unwrap().success());
+    azul_testroom::named_pipe(&top.join(".gitignore"));
     let start = Instant::now();
     let _ = open(&top).changes(&Limits { time: Duration::from_secs(2), ..LONG }, New::ByFolder, Renames::Found);
     assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());

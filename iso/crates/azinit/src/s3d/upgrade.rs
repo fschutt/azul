@@ -265,6 +265,11 @@ pub fn placed_gate(
         reason = "X-ARCH30-1: settled_under still takes an unnamed-clock time (PgHealth::at is a raw stamp of the node's own clock): type it and this goes"
     )]
     if !alone && !settled_under(Some(h), map_epoch, now.on(), SETTLED_FRESH) {
+        if h.paused {
+            return Err(
+                "the repair is paused, so nobody knows whether every shard is at home".into(),
+            );
+        }
         return Err("the placement-group engine has not settled under the current map".into());
     }
     Ok(())

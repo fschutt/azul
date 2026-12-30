@@ -95,7 +95,7 @@ impl Unproven {
 fn check(proof: &[u8], wanted: &NodeId, exporter: &Exporter) -> Result<(), NoLink> {
     let claim = Claim::read(proof).map_err(|why| match why {
         NoProof::OtherForm => NoLink::OtherVersion,
-        NoProof::Malformed | NoProof::NotSigned => NoLink::NoProof(why),
+        NoProof::Malformed | NoProof::OtherKind(_) | NoProof::NotSigned => NoLink::NoProof(why),
     })?;
     claim
         .check_for_client(wanted, exporter)

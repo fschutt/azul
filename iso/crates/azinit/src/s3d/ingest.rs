@@ -11,7 +11,8 @@
 //!
 //! A read asks for the four data shards and one parity shard at once and uses the first four
 //! that arrive; a shard is asked of the servers of its position's candidates in order, each
-//! looking on all of its disks, so a shard on a substitute is found too. The result is checked
+//! looking on all of its disks, so a shard on a substitute is found too. When four do not come this
+//! way, all other servers are asked for the ones that are missing. The result is checked
 //! against the chunk's BLAKE3; a mismatch tries the other shards before it gives up. A small
 //! range is read from the data shards that hold it, without decoding.
 #![cfg_attr(
@@ -35,7 +36,8 @@ use std::time::Duration;
 
 use azlin_proto::ingest::{bucket_id, chunk_id, AckCheck, ACK_RECEIPTS};
 use azlin_proto::placement::liveness::OutSet;
-use azlin_proto::placement::map::{ClusterMap, DiskState, ServerId};
+use azlin_proto::placement::map::{ClusterMap, DiskState, ServerId, ServerState};
+use azlin_proto::placement::sign::Dispute;
 use azlin_proto::placement::{
     pg_of, DiskId, Placement, Placer, DATA_SHARDS, PARITY_SHARDS, SHARDS,
 };
@@ -45,6 +47,7 @@ use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutShard, ShardKey};
 use bytes::Bytes;
 use futures::stream::{FuturesUnordered, StreamExt};
 
+use self::plan::{Heard, Patience, Question, ReadPlan, Seat, Step};
 use super::cluster::shards::{get_reply, put_reply};
 use super::cluster::wrote::Again;
 use super::cluster::{Client as ClusterClient, NotStored, Wrote};
@@ -89,6 +92,14 @@ pub trait Views: Send + Sync + 'static {
     /// A peer holds map epoch `epoch`, newer than the view's: fetch it now. False where nothing
     /// fetches (a fixed view): the write then does not wait for it.
     fn saw_newer(&self, epoch: u64) -> bool;
+    /// The two maps of one number that this server knows of and that wait for the owner's word. A
+    /// chunk is not written meanwhile: where its shards belong is not known.
+    fn dispute(&self) -> Option<Dispute>;
+}
+
+/// What a writer hears during a dispute. It is an error and never an answer that something was saved.
+pub fn writes_wait(dispute: &Dispute) -> String {
+    format!("nothing is written now, try again later: {dispute}")
 }
 
 impl Views for Arc<Placed> {
@@ -98,6 +109,10 @@ impl Views for Arc<Placed> {
 
     fn saw_newer(&self, _epoch: u64) -> bool {
         false
+    }
+
+    fn dispute(&self) -> Option<Dispute> {
+        None
     }
 }
 
@@ -187,6 +202,8 @@ pub struct Placed {
     /// The disks the map has draining, and the placement they still hold shards under (the map
     /// with them in): a reader asks the positions on them last. None when no disk drains.
     draining: Option<(Placer, BTreeSet<DiskId>)>,
+    /// The members of the map, each with its datacenter.
+    members: Vec<(ServerId, u32)>,
 }
 
 impl Placed {
@@ -211,7 +228,12 @@ impl Placed {
             }
             (Placer::new(&held), leaving)
         });
+        let members = map
+            .servers
+            .iter()
+            .filter(|s| s.state == ServerState::Member);
         Placed {
+            members: members.map(|s| (s.id, s.dc)).collect(),
             epoch: map.epoch,
             check: AckCheck::with_skip(&map, out, skip.clone()),
             skip,
@@ -281,6 +303,31 @@ impl Placed {
         self.check.placer().location(disk).map(|(s, _)| s)
     }
 
+    /// The servers that a read asks first for position `pos` of group `pg`: those of the first candidates, and of
+    /// these the ones that are down last.
+    fn first_servers(&self, pg: u32, placement: &Placement, pos: u8) -> Vec<ServerId> {
+        let placer = self.check.placer();
+        let mut servers: Vec<(ServerId, bool)> = Vec::new();
+        for d in placer.candidates(pg, placement, pos, READ_CANDIDATES) {
+            if let Some((s, dc)) = placer.location(d) {
+                if !servers.iter().any(|(x, _)| *x == s) {
+                    servers.push((s, self.skips_server(s, dc)));
+                }
+            }
+        }
+        servers.sort_by_key(|(_, skipped)| *skipped);
+        servers.into_iter().map(|(s, _)| s).collect()
+    }
+
+    /// The members that are not among [`Placed::first_servers`], each with whether it is down.
+    fn other_servers(&self, pg: u32, placement: &Placement, pos: u8) -> Vec<(bool, ServerId)> {
+        let first = self.first_servers(pg, placement, pos);
+        let others = self.members.iter().filter(|(s, _)| !first.contains(s));
+        others
+            .map(|(s, dc)| (self.skips_server(*s, *dc), *s))
+            .collect()
+    }
+
     fn placement(&self, chunk: &[u8; 16]) -> Result<(u32, Placement), NodeError> {
         let pg = pg_of(chunk);
         let p =
@@ -341,6 +388,10 @@ where
                     NodeError::Body("the body is longer than its declared length".into())
                 })?;
             let id = chunk_id(&nonce, 0, index);
+            // asked for each chunk: a dispute can come up in the middle of a long upload
+            if let Some(dispute) = views.dispute() {
+                return Err(NodeError::Unavailable(writes_wait(&dispute)));
+            }
             let view = views.view().ok_or_else(|| {
                 NodeError::Unavailable("this server has no cluster map yet".into())
             })?;
@@ -717,8 +768,30 @@ fn mark_dead(dead: &Mutex<OutSet>, disk: u32) {
         .insert(disk);
 }
 
-/// One shard (or a range of it) from the first server of its position's candidates that has
-/// it intact.
+/// One shard, or `range` of it, from any disk of `server`.
+async fn ask<T: Shards>(
+    t: &T,
+    server: ServerId,
+    key: ShardKey,
+    range: Option<(u32, u32)>,
+) -> Result<Bytes, String> {
+    let req = GetShard {
+        from: 0,
+        disk: None,
+        key,
+        range,
+    };
+    match t.get(server, req).await {
+        Ok((GetReply::Found(_), bytes)) => Ok(bytes),
+        Ok((GetReply::Missing, _)) => Err(format!("server {server}: missing")),
+        Ok((GetReply::Corrupt, _)) => Err(format!("server {server}: corrupt")),
+        Ok((GetReply::Busy(b), _)) => Err(format!("server {server}: busy ({b})")),
+        Err(e) => Err(format!("server {server}: {e}")),
+    }
+}
+
+/// A range of one shard from the first server of its position's candidates that has
+/// it intact. A server that is silent for [`HEDGE_AFTER`] does not hold up the next one.
 async fn get_position<T: Shards>(
     t: &T,
     view: &Placed,
@@ -726,47 +799,121 @@ async fn get_position<T: Shards>(
     placement: &Placement,
     chunk: &[u8; 16],
     pos: u8,
-    range: Option<(u32, u32)>,
+    range: (u32, u32),
 ) -> (u8, Result<Bytes, String>) {
-    // (server, skipped by the overlay): a server that is down is asked last
-    let mut servers: Vec<(ServerId, bool)> = Vec::new();
-    for d in view
-        .check
-        .placer()
-        .candidates(pg, placement, pos, READ_CANDIDATES)
-    {
-        if let Some((s, dc)) = view.check.placer().location(d) {
-            if !servers.iter().any(|(x, _)| *x == s) {
-                servers.push((s, view.skips_server(s, dc)));
-            }
-        }
-    }
-    servers.sort_by_key(|(_, skipped)| *skipped);
-    let req = GetShard {
-        from: 0,
-        disk: None,
-        key: ShardKey {
-            pg,
-            chunk: *chunk,
-            pos,
-        },
-        range,
+    let key = ShardKey {
+        pg,
+        chunk: *chunk,
+        pos,
     };
+    let start = |server| ask(t, server, key, Some(range));
+    let mut servers = view.first_servers(pg, placement, pos).into_iter();
+    let mut inflight = FuturesUnordered::new();
+    inflight.extend(servers.next().map(start));
     let mut why = Vec::new();
-    for (s, _) in servers {
-        match t.get(s, req.clone()).await {
-            Ok((GetReply::Found(_), bytes)) => return (pos, Ok(bytes)),
-            Ok((GetReply::Missing, _)) => why.push(format!("server {s}: missing")),
-            Ok((GetReply::Corrupt, _)) => why.push(format!("server {s}: corrupt")),
-            Ok((GetReply::Busy(b), _)) => why.push(format!("server {s}: busy ({b})")),
-            Err(e) => why.push(format!("server {s}: {e}")),
+    loop {
+        let answered = if servers.len() == 0 {
+            inflight.next().await
+        } else {
+            match tokio::time::timeout(HEDGE_AFTER, inflight.next()).await {
+                Ok(answered) => answered,
+                Err(_) => {
+                    inflight.extend(servers.next().map(start));
+                    continue;
+                }
+            }
+        };
+        match answered {
+            Some(Ok(bytes)) => return (pos, Ok(bytes)),
+            Some(Err(e)) => {
+                why.push(e);
+                inflight.extend(servers.next().map(start));
+            }
+            None => return (pos, Err(why.join("; "))),
         }
     }
-    (pos, Err(why.join("; ")))
 }
 
-/// Reads a whole chunk: the first four of five shards asked at once, the sixth when one fails,
-/// checked against the chunk's BLAKE3.
+/// What [`gather`] found.
+#[derive(Debug, Default)]
+struct Gathered {
+    /// The shards with their positions, each position once.
+    have: Vec<(usize, Vec<u8>)>,
+    /// Why the first servers of a position did not give it.
+    failed: Vec<String>,
+    /// How many questions went to other servers.
+    elsewhere: usize,
+}
+
+impl Gathered {
+    fn has(&self, pos: u8) -> bool {
+        self.have.iter().any(|(p, _)| *p == usize::from(pos))
+    }
+}
+
+/// Shards of a chunk, until there are `enough`: sends the questions of a [`ReadPlan`] and tells it what came.
+async fn gather<T: Shards>(
+    t: &T,
+    view: &Placed,
+    pg: u32,
+    placement: &Placement,
+    chunk: &[u8; 16],
+    enough: usize,
+) -> Gathered {
+    let send = |question: Question| async move {
+        let key = ShardKey {
+            pg,
+            chunk: *chunk,
+            pos: question.pos,
+        };
+        (question, ask(t, question.server, key, None).await)
+    };
+    let mut plan = ReadPlan::new(view, pg, placement, enough);
+    let mut inflight = FuturesUnordered::new();
+    let mut out = Gathered::default();
+    loop {
+        let came = match plan.step() {
+            Step::Ask(questions) => {
+                inflight.extend(questions.into_iter().map(send));
+                continue;
+            }
+            Step::Wait(Patience::Answer) => inflight.next().await,
+            Step::Wait(Patience::Silence) => {
+                match tokio::time::timeout(HEDGE_AFTER, inflight.next()).await {
+                    Ok(came) => came,
+                    Err(_) => {
+                        plan.silent();
+                        continue;
+                    }
+                }
+            }
+            Step::Enough | Step::GivenUp => break,
+        };
+        let Some((question, answer)) = came else {
+            break;
+        };
+        let heard = match answer {
+            Ok(bytes) => {
+                if !out.has(question.pos) {
+                    out.have.push((usize::from(question.pos), bytes.to_vec()));
+                }
+                Heard::Found
+            }
+            Err(why) => {
+                match question.seat {
+                    Seat::First => out.failed.push(format!("shard {}: {why}", question.pos)),
+                    Seat::Elsewhere => {}
+                }
+                Heard::NotThere
+            }
+        };
+        plan.answered(question, heard);
+    }
+    out.elsewhere = plan.asked_elsewhere();
+    out
+}
+
+/// Reads a whole chunk: any four of its shards ([`gather`]), checked against the chunk's BLAKE3.
 pub async fn read_chunk<T: Shards>(
     t: &Arc<T>,
     view: &Placed,
@@ -775,79 +922,27 @@ pub async fn read_chunk<T: Shards>(
     let (pg, placement) = view.placement(&chunk.id)?;
     let layout = Layout::new(DATA_SHARDS as u32, PARITY_SHARDS as u32);
     let len = chunk.len as usize;
-    let mut have: Vec<(usize, Vec<u8>)> = Vec::with_capacity(SHARDS);
-    let mut failed: Vec<String> = Vec::new();
-    let order = view.read_order(pg);
-    let mut next = order.iter().copied();
-    let mut inflight = FuturesUnordered::new();
-    for pos in next.by_ref().take(DATA_SHARDS + 1) {
-        inflight.push(get_position(
-            &**t, view, pg, &placement, &chunk.id, pos, None,
-        ));
-    }
-    let mut hedged = false;
-    loop {
-        let answered = if hedged {
-            inflight.next().await
-        } else {
-            match tokio::time::timeout(HEDGE_AFTER, inflight.next()).await {
-                Ok(a) => a,
-                Err(_) => {
-                    // the ones asked are slow: one more position, once
-                    hedged = true;
-                    if let Some(pos) = next.next() {
-                        inflight.push(get_position(
-                            &**t, view, pg, &placement, &chunk.id, pos, None,
-                        ));
-                    }
-                    continue;
-                }
-            }
-        };
-        let Some((pos, res)) = answered else {
-            break;
-        };
-        match res {
-            Ok(b) => have.push((usize::from(pos), b.to_vec())),
-            Err(e) => {
-                failed.push(format!("shard {pos}: {e}"));
-                if let Some(pos) = next.next() {
-                    inflight.push(get_position(
-                        &**t, view, pg, &placement, &chunk.id, pos, None,
-                    ));
-                }
-            }
-        }
-        if have.len() >= DATA_SHARDS {
-            break;
-        }
-    }
-    drop(inflight);
-    if have.len() < DATA_SHARDS {
+    let found = gather(&**t, view, pg, &placement, &chunk.id, DATA_SHARDS).await;
+    if found.have.len() < DATA_SHARDS {
         return Err(NodeError::Unavailable(format!(
-            "chunk {}: {} of {SHARDS} shards readable ({})",
+            "chunk {}: {} of {SHARDS} shards readable ({}; {} questions to other servers)",
             azlin_proto::hex(&chunk.id),
-            have.len(),
-            failed.join("; ")
+            found.have.len(),
+            found.failed.join("; "),
+            found.elsewhere
         )));
     }
+    if found.elsewhere > 0 {
+        log::debug!(target: "azlin::ingest", "chunk {}: {} questions went to other servers too, since the first ones were slow or did not have enough shards", azlin_proto::hex(&chunk.id), found.elsewhere);
+    }
+    let have = found.have;
     if let Some(data) = decode_checked(layout, len, chunk, &have)? {
         return Ok(Bytes::from(data));
     }
     // the four did not give the chunk back: one of them is wrong although it matched its own
     // hash (a bad writer's parity). Ask for every shard and try each four of them.
-    let mut all: Vec<(usize, Vec<u8>)> = Vec::with_capacity(SHARDS);
-    let mut rest = FuturesUnordered::new();
-    for pos in 0..SHARDS as u8 {
-        rest.push(get_position(
-            &**t, view, pg, &placement, &chunk.id, pos, None,
-        ));
-    }
-    while let Some((pos, res)) = rest.next().await {
-        if let Ok(b) = res {
-            all.push((usize::from(pos), b.to_vec()));
-        }
-    }
+    let all = gather(&**t, view, pg, &placement, &chunk.id, SHARDS).await;
+    let mut all = all.have;
     all.sort_by_key(|(p, _)| *p);
     for skip in subsets(all.len()) {
         let pick: Vec<(usize, Vec<u8>)> = all
@@ -958,7 +1053,7 @@ pub async fn read_part<T: Shards>(
             &placement,
             &chunk.id,
             r.pos,
-            Some((r.offset, r.len)),
+            (r.offset, r.len),
         );
         parts.push(async move { (i, get.await) });
     }
@@ -1013,9 +1108,16 @@ async fn whole_then_slice<T: Shards>(
     Ok(all.slice(from..end))
 }
 
+#[path = "read_plan.rs"]
+pub mod plan;
+
 #[cfg(test)]
 #[path = "ingest_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "ingest_elsewhere_test.rs"]
+mod elsewhere;
 
 #[cfg(test)]
 #[path = "review27/ingest.rs"]

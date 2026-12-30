@@ -54,7 +54,7 @@ impl<'a> Root<'a> {
     }
 
     /// The root key that is there.
-    fn open(&self, env: &str) -> anyhow::Result<RootKey> {
+    pub(super) fn open(&self, env: &str) -> anyhow::Result<RootKey> {
         match self {
             Root::Open(key) => Ok((*key).clone()),
             Root::File(file) => root::open(file),
@@ -77,6 +77,7 @@ impl<'a> Root<'a> {
 /// The commands that take the file of the root key.
 pub const INIT: &str = "azctl map key init --root-file FILE";
 pub const ROTATE: &str = "azctl map key rotate --root-file FILE";
+pub const SETTLE: &str = "azctl map settle --root-file FILE";
 
 fn not_named(env: &str, command: &str) -> anyhow::Error {
     out::err(

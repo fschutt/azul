@@ -913,7 +913,7 @@ impl Server {
             // drop: an address that is not kept is found on the local network again
             let _ = client::note_seen(&self.home, &id, seen);
         }
-        let session = Arc::new(Session { giving: Giving::new(link.network(), &self.blobs), link });
+        let session = Arc::new(Session { giving: Giving::new(link.network(), *link.peer(), &self.blobs), link });
         let streams = Arc::new(Semaphore::new(MAX_STREAMS));
         loop {
             let talk = tokio::select! {
@@ -957,7 +957,7 @@ impl Server {
             Err(_) => return,
             Ok(Question::Mesh(words)) => match self.answer_list(&member, words.clone()).await {
                 Ok(Some((first, body))) => talk.reply_mesh(first, &body).await.map_err(s),
-                Ok(None) => session.giving.pieces(&mut talk, words).await,
+                Ok(None) => session.giving.pieces(*session.link.peer(), &mut talk, words).await,
                 Err(why) => Err(why),
             },
             Ok(Question::Ask(ask, body)) => self.answer(&session, &member, &mut talk, ask, body).await,

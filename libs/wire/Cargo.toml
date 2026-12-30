@@ -7,7 +7,8 @@ authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     The fields of every question and every answer of the storage protocol azlin/1, once for both sides: the storage server
-    and the client read and write the same types. No socket, no file, no setting; builds for wasm32.
+    and the client read and write the same types. No socket, no file, no setting; builds for wasm32,
+    alone only with the feature `wasm-js` of azlin-crypto.
 """
 publish = false
 
@@ -18,6 +19,8 @@ path = "src/lib.rs"
 [dependencies]
 # The one codec of the headers.
 azlin-cbor = { path = "../cbor" }
+# Which map somebody means: its number and its hash.
+azlin-cluster-map = { path = "../cluster-map" }
 # A restore is made and checked there, and sent from here.
 azlin-chain = { path = "../chain" }
 azlin-merkle = { path = "../merkle" }

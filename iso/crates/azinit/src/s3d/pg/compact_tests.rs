@@ -319,6 +319,7 @@ async fn an_aborted_compaction_leaves_the_disk_as_it_was() {
         job: job(true),
         faults: Arc::new(Faults::default()),
         label: "d".into(),
+        ask: AskDelete::always(),
     };
     let stop = before.iter().map(|v| v.id).max().unwrap();
     let mut f = file(stop, None);
@@ -420,6 +421,7 @@ async fn c4_1_a_disks_latency_fault_slows_its_compaction() {
         job: job(false),
         faults: s.store.faults().clone(),
         label: label.clone(),
+        ask: AskDelete::always(),
     };
     let stop = before.iter().map(|v| v.id).max().unwrap();
     let mut f = file(stop, None);
@@ -472,6 +474,7 @@ async fn c4_1_an_abort_cuts_the_pause_of_a_slowed_compaction_short() {
         job: j.clone(),
         faults: s.store.faults().clone(),
         label,
+        ask: AskDelete::always(),
     };
     let stop = before.iter().map(|v| v.id).max().unwrap();
     let aborter = std::thread::spawn(move || {
@@ -512,6 +515,7 @@ async fn a_restart_in_the_middle_of_a_window_removes_its_half_written_volume_and
         job: job(false),
         faults: Arc::new(Faults::default()),
         label: "d".into(),
+        ask: AskDelete::always(),
     };
     let window = Window {
         lo: first,
@@ -769,6 +773,7 @@ async fn a_restart_after_a_window_relocated_settles_it_and_every_shard_reads() {
         job: job(false),
         faults: Arc::new(Faults::default()),
         label: "d".into(),
+        ask: AskDelete::always(),
     };
     let window = Window {
         lo,
@@ -1667,6 +1672,7 @@ async fn x_node3_l_3_a_window_with_more_unreadable_needles_than_the_take_out_cap
             job: job(false),
             faults: Arc::new(Faults::default()),
             label: "d".into(),
+            ask: AskDelete::always(),
         };
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);
@@ -2280,6 +2286,7 @@ async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the
             job: job(false),
             faults: Arc::new(Faults::default()),
             label: "d".into(),
+            ask: AskDelete::always(),
         };
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);
@@ -2450,6 +2457,7 @@ async fn x_delta_node5_4_the_next_compaction_keeps_the_fresh_needle_of_a_shard_w
             job: job(false),
             faults: Arc::new(Faults::default()),
             label: "d".into(),
+            ask: AskDelete::always(),
         };
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);
@@ -2758,4 +2766,74 @@ async fn x_delta_node6_4_a_window_given_up_on_two_nights_in_a_row_is_counted_for
         "a finished job ends the nights"
     );
     assert_eq!(paged(&events), 0);
+}
+
+/// A job is asked for, and one runs already, when a dispute comes up. RED when old volumes go in either case. `yes` is how
+/// many times the job hears that it may delete before it hears that it may not: the first time is before the copying,
+/// the second time after it.
+#[tokio::test]
+async fn during_a_dispute_no_compaction_removes_a_volume() {
+    for yes in [0, 1] {
+        let s = Stage0::with_volume(64 * 1024);
+        let live = half_deleted(&s).await;
+        let disk = busiest(&s).await;
+        let before = s.store.volumes(disk).await.unwrap();
+        let spec = s.store.spec(disk).unwrap();
+        let (dir, ix) = s.store.paths(disk).unwrap();
+        let cfg = s.store.config();
+        drop(s.store.detach(disk));
+        let files = volume_numbers(&dir).unwrap();
+        let asked = Arc::new(AtomicU64::new(0));
+        let seen = asked.clone();
+        let w = Work {
+            disk,
+            shard_dir: dir.clone(),
+            index_path: ix,
+            cfg,
+            job: job(false),
+            faults: Arc::new(Faults::default()),
+            label: "d".into(),
+            ask: AskDelete::of(move || {
+                if seen.fetch_add(1, Ordering::Relaxed) < yes {
+                    MayDelete::Yes
+                } else {
+                    MayDelete::No(crate::s3d::store::shard::a_dispute())
+                }
+            }),
+        };
+        let stop = before.iter().map(|v| v.id).max().unwrap();
+        let why = compact(&w, &mut file(stop, None)).unwrap_err();
+        assert!(why.contains("no old volume is removed now"), "{why}");
+        assert_eq!(asked.load(Ordering::Relaxed), yes + 1);
+        assert_eq!(volume_numbers(&dir).unwrap(), files);
+        s.store.attach(&spec).unwrap();
+        assert_eq!(s.store.volumes(disk).await.unwrap(), before);
+        for c in &live {
+            let homes = s.placement(c.pg).disks;
+            for pos in (0..6u8).filter(|pos| homes[usize::from(*pos)] == disk) {
+                let got = read(&s, disk, c, pos).await;
+                assert_eq!(got.as_deref(), Some(&c.shards[usize::from(pos)][..]));
+            }
+        }
+    }
+}
+
+/// RED when a job starts during a dispute: it takes the disk out of service and can then do nothing.
+#[tokio::test]
+async fn no_compaction_starts_during_a_dispute() {
+    let switch = crate::s3d::store::shard::Switch::default();
+    let s = Stage0::asking(64 * 1024, 1, switch.ask());
+    let _live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    s.pass(NOW).await;
+    switch.begin();
+    let start = || {
+        s.engine
+            .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+    };
+    let why = start().unwrap_err();
+    assert!(why.contains("nothing is deleted now"), "{why}");
+    switch.settle();
+    start().unwrap();
+    assert_eq!(wait_end(&s, disk).await.status, "done");
 }

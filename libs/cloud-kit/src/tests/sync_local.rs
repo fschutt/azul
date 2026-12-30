@@ -888,15 +888,22 @@ fn chain(
     azul_storage::testing::make_folder_chain(top, name, levels, each);
 }
 
-/// Removes a tree `std::fs::remove_dir_all` would meet with a recursion of its own, and a test that
-/// made one waits for.
+/// Removes a tree that is too deep for `std::fs::remove_dir_all`, which keeps a folder open for every
+/// level. Before a folder of the tree goes, the folders in it move up beside it: `a/b/c` becomes
+/// `up-0/c` and then `up-1`. No path gets longer than two names.
 #[cfg(unix)]
 fn remove_tree(path: &Path) {
-    let removed = std::process::Command::new("rm")
-        .arg("-rf")
-        .arg(path)
-        .status();
-    assert!(removed.is_ok_and(|s| s.success()), "the tree is removed");
+    let is_folder = |entry: &std::fs::DirEntry| entry.file_type().unwrap().is_dir();
+    let list = |at: &Path| std::fs::read_dir(at).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let mut moved = 0;
+    while let Some(folder) = list(path).into_iter().find(is_folder) {
+        for entry in list(&folder.path()).into_iter().filter(is_folder) {
+            std::fs::rename(entry.path(), path.join(format!("up-{moved}"))).unwrap();
+            moved += 1;
+        }
+        std::fs::remove_dir_all(folder.path()).unwrap();
+    }
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 /// X-DELTA-EDGE-2 and -3 (E15a, T10, the depth half). The scan walks with an explicit stack, so a deep

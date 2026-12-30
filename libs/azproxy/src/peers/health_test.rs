@@ -7,7 +7,7 @@ fn report() -> Report {
         boot: 7,
         cores: 8,
         running: 5,
-        lists: vec![("main".to_string(), 9)],
+        list: Some(("main".to_string(), 9)),
         seats: BTreeMap::from([("blog.example.org".to_string(), Seat { number: 3, server: "ab".repeat(16), said: Said::Alone })]),
         odd_seats: std::collections::BTreeSet::new(),
         cut: false,
@@ -51,7 +51,7 @@ fn a_seat_that_cannot_be_read_costs_this_seat_and_not_the_report() {
         assert_ne!(text, report().to_text());
         let read = Report::parse(&text).unwrap();
         assert!(read.seats.is_empty() && read.odd_seats.contains("blog.example.org"));
-        assert_eq!((read.sites, read.lists), (report().sites, report().lists));
+        assert_eq!((read.sites, read.list), (report().sites, report().list));
     }
 }
 

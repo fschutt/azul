@@ -880,8 +880,8 @@ fn is_file_flag(arg: &str) -> Option<(&str, Option<&str>)> {
     (arg == "-r").then_some(("-r", None))
 }
 
-/// The arguments after `--` of an install: a backup command, with absolute paths for files.
-fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
+/// The arguments after `--` of the install of `job`: a backup command, with absolute paths for files.
+fn check_job_args(job: &str, words_of_job: &[String]) -> Result<(), Failure> {
     let ok = words_of_job.first().map(String::as_str) == Some("backup")
         && matches!(words_of_job.get(1).map(String::as_str), Some("db" | "dir" | "command" | "prune" | "verify"));
     if !ok {
@@ -940,8 +940,10 @@ fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
     if engine == "sqlite" && database.is_some_and(|p| !Path::new(p).is_absolute()) {
         return Err(Failure::usage("the job runs from another folder than this one, so the sqlite file takes an absolute path"));
     }
-    engines::check_extra(engine, &parsed.rest)?;
-    Ok(())
+    engines::check_extra(engine, &parsed.rest).map_err(|mut failure| {
+        failure.message = format!("the job {job}: {}", failure.message);
+        failure
+    })
 }
 
 /// `azdrive hook install <job> [-- backup ...]`
@@ -957,7 +959,7 @@ pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     // The arguments first: to find the scheduler of a user, `systemctl` is started.
     let job_args = (!cx.parsed.rest.is_empty()).then(|| cx.parsed.rest.clone());
     if let Some(args) = &job_args {
-        check_job_args(args)?;
+        check_job_args(&job, args)?;
         units::job_file(&job, args)?;
     }
     let mut t = target(cx, &job, scope)?;
@@ -1056,7 +1058,7 @@ fn print_snippet(cx: &mut Ctx<'_, '_>, kind: &str, job: &str) -> Result<(), Fail
             "--{kind} needs the backup after --, for example: azdrive hook print {job} --{kind} -- backup db postgres shop --set shop"
         )));
     }
-    check_job_args(&cx.parsed.rest)?;
+    check_job_args(job, &cx.parsed.rest)?;
     let args = &cx.parsed.rest;
     let word = args.get(1).map(String::as_str);
     let named = args.iter().take_while(|a| *a != "--").any(|a| a == "--set" || a.starts_with("--set="));
@@ -1142,7 +1144,7 @@ pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     };
     let job_args = (!cx.parsed.rest.is_empty()).then(|| cx.parsed.rest.clone());
     if let Some(args) = &job_args {
-        check_job_args(args)?;
+        check_job_args(&t.job, args)?;
     }
     let steps = install_steps(&t, job_args.as_deref())?;
     if cx.settings.json {
