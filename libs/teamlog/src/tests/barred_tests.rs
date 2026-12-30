@@ -11,7 +11,7 @@ use azlin_regbase::Way;
 use azlin_seams::{Span, Stamp};
 
 use super::kit::{device, device_add_op, device_remove_op, member, way_keys, ways_op};
-use super::signed::{sign_as, SignedKit};
+use super::signed::{sign_as, unseen, SignedKit};
 use super::waits_tests::{asked, ends, everybody_reads_the_same, is_in, team, waits};
 use crate::admit::Refusal;
 use crate::effects::RegistryDelta;
@@ -200,9 +200,20 @@ fn a_barred_paper_still_ends_a_new_set_of_one_device() {
 #[test]
 fn a_set_with_a_second_owner_beside_counts_at_once_while_the_paper_is_barred() {
     let (mut kit, _) = the_admin_has_stopped_the_paper();
+    let nobody_at_the_keyboard = kit.clone();
     let effects = kit.send_with(PHONE, &[2], new_paper()).expect("admitted");
     assert_eq!(waits(&effects), None);
     assert_eq!(number_of_the_set(&kit), Some(2));
+    // Without the passkey of the owner it waits for a day, and in that day the barred paper can say no.
+    let mut kit = nobody_at_the_keyboard;
+    let set = unseen(kit.entry_by(PHONE, &[2], new_paper()));
+    let effects = kit.must_push(set);
+    assert_eq!(waits(&effects), Some(Span::hours(24)));
+    let entry = asked(&effects);
+    let no = kit.entry_by_way(ANNA, Way::Code, Op::Stop { entry });
+    assert_eq!(ends(&kit.must_push(no)), [WaitEnd::Stopped]);
+    kit.wait(Span::days(3));
+    assert_eq!(number_of_the_set(&kit), Some(1));
 }
 
 /// Anna made a new set with her phone and her paper, and a thief has a copy of the paper. Nobody can tell her order from one of

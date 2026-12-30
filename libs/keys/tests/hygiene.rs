@@ -56,6 +56,25 @@ fn section_value(manifest: &str, section: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Every module of the library as a path under `src/` without `.rs`, for example `ids` and `strong/space`. The crate root
+/// and the test files are left out.
+fn modules() -> Vec<String> {
+    let mut names = Vec::new();
+    for folder in ["", "strong/"] {
+        for entry in fs::read_dir(root().join("src").join(folder)).expect("a folder of the library") {
+            let file = entry.expect("a file").file_name().into_string().expect("a name");
+            match file.strip_suffix(".rs") {
+                Some(name) if name != "lib" && !name.ends_with("_test") => names.push(format!("{folder}{name}")),
+                Some(_) | None => {}
+            }
+        }
+    }
+    for known in ["sign", "secret", "strong/mod", "strong/recovery", "strong/space_key"] {
+        assert!(names.iter().any(|name| name == known), "the scan does not find {known} in {names:?}");
+    }
+    names
+}
+
 #[test]
 fn c10_crate_hygiene() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
@@ -64,16 +83,10 @@ fn c10_crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = [
-        "azlin-cbor",
-        "azlin-crypto",
-        "subtle",
-        "zeroize",
-        "getrandom",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let expected: BTreeSet<String> = ["azlin-crypto", "subtle", "zeroize", "getrandom"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(
         dependencies, expected,
         "the dependencies of the crate are the brief's section 3"
@@ -115,14 +128,12 @@ fn c10_crate_hygiene() {
     let value = section_value(&manifest, "[dependencies]", optional).expect("a dependency line");
     assert!(value.contains("optional = true"), "{optional} is optional");
 
-    // The features of the brief; `pq` is NOT a default feature (ARCH29 9.13 decision 3, DRIFT
-    // X-DELTA-W1SCAF-4: ml-kem stays behind a feature the owner turns on after reviewing it).
+    // The features: the random source of the operating system, and the test doubles, which are never a default.
     let features: BTreeSet<String> = section_keys(&manifest, "[features]").into_iter().collect();
-    let expected_features: BTreeSet<String> =
-        ["default", "os-rng", "pq", "binding", "test-support"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+    let expected_features: BTreeSet<String> = ["default", "os-rng", "test-support"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(features, expected_features);
     assert_eq!(
         section_value(&manifest, "[features]", "default").as_deref(),
@@ -131,14 +142,6 @@ fn c10_crate_hygiene() {
     assert_eq!(
         section_value(&manifest, "[features]", "os-rng").as_deref(),
         Some("[\"dep:getrandom\"]")
-    );
-    assert_eq!(
-        section_value(&manifest, "[features]", "pq").as_deref(),
-        Some("[]")
-    );
-    assert_eq!(
-        section_value(&manifest, "[features]", "binding").as_deref(),
-        Some("[]")
     );
     assert_eq!(
         section_value(&manifest, "[features]", "test-support").as_deref(),
@@ -208,7 +211,7 @@ fn c10_crate_hygiene() {
         ".ok()",
         "let _ =",
     ];
-    for name in ["lib", "error", "ids", "secret", "seam", "derive", "sign"] {
+    for name in ["lib".to_string()].into_iter().chain(modules()) {
         let text = fs::read_to_string(root().join(format!("src/{name}.rs"))).expect("source file");
         let code = text.split("#[cfg(test)]").next().expect("a first part");
         let code = if name == "lib" {
@@ -240,7 +243,7 @@ fn c10_crate_hygiene() {
 #[test]
 fn c10_every_public_item_names_its_caller_or_its_seam() {
     let mut checked = 0usize;
-    for name in ["error", "ids", "secret", "seam", "derive", "sign"] {
+    for name in modules() {
         let text = fs::read_to_string(root().join(format!("src/{name}.rs"))).expect("source file");
         let lines: Vec<&str> = text.lines().collect();
         let mut in_id16 = false;

@@ -534,7 +534,9 @@ impl<'a> Host<'a> {
     fn facts(&self, signer: &Signer, device: DeviceId) -> Result<SignerFacts, NotTaken> {
         let Actor { account, member } = signer.actor;
         let mut facts = self.known.facts_of_a_guest(signer, device, self.time)?;
-        if account != self.here() {
+        // Whoever was out at the time of the entry has no right, whatever place he names. So an entry that a suspended
+        // person signed is refused at once, and nobody has to ask first where he was at that place.
+        if account != self.here() || !facts.device_active {
             return Ok(facts);
         }
         let not_known = || ask(ToAsk::Device { account, device });

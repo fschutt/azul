@@ -7,6 +7,7 @@
 //! | `account/people.json` | for which people that this person has invited the six words were compared. No secret. |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
+//! | `account/months/` | the orders and the months of the account, sealed with a key in the keychain ([`months`](super::months)) |
 //! | `account-left/` | the same after somebody has signed out here, until it is deleted |
 //! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account or a new person until the servers have it |
 
@@ -23,7 +24,11 @@ use azlin_client::{
     Client, ClientSettings, NoStart, NotDone, Trouble,
 };
 use azlin_seams::{MemberId, SpaceId};
-use azul_storage::{keyring::KeyringStore, runtime::block_on};
+use azul_storage::{
+    footprint::KeyEntry,
+    keyring::{KeyringNamespace, KeyringStore},
+    runtime::block_on,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -31,7 +36,9 @@ use zeroize::Zeroizing;
 use super::fault::Fault;
 use crate::{
     lock::{HeldLock, LockDir},
+    shared::SharedKeyring,
     state::{create_private_dir, read_json, write_json, StateDir},
+    vault::{LocalVault, VaultSeal},
 };
 
 const DIR: &str = "account";
@@ -42,12 +49,16 @@ const PEOPLE: &str = "people.json";
 const CLIENT: &str = "client";
 const SPACES: &str = "spaces";
 const LOCKS: &str = "locks";
+const MONTHS: &str = "months";
 
 /// The form of `account.json`.
 const FORM: u32 = 1;
 
 /// How long a program waits for another one that writes `account.json`.
 const OTHER_WRITES: Duration = Duration::from_secs(10);
+
+/// How long one waits for another one that asks the site which takes the money.
+const SITE_ASKED: Duration = Duration::from_secs(120);
 
 /// What a program starts its client with: its version, its system, its limits and its cryptography. The folder is handed to it, and the root
 /// key and the first servers out of the line of the storage.
@@ -355,6 +366,37 @@ impl AccountFolder {
         self.dir().join(PEOPLE)
     }
 
+    /// What was paid for `address`, as this computer has it, and its name.
+    pub(super) fn months(&self, address: &AccountAddress) -> (String, LocalVault) {
+        let id = self.months_name(address);
+        let dir = self.dir().join(MONTHS);
+        let keys = SharedKeyring::with_lock_root(
+            Arc::clone(&self.keys),
+            KeyringNamespace::azlin_shared(),
+            &dir.join(LOCKS),
+        );
+        let vault = LocalVault::new(&dir, dir.join(format!("{id}.json")), &id);
+        (id, vault.sealed(VaultSeal::new(keys)))
+    }
+
+    /// Two programs with one keychain have a file each, and so a key each.
+    fn months_name(&self, address: &AccountAddress) -> String {
+        match self.program {
+            Some(program) => format!("{}-{program}", address.account),
+            None => address.account.to_string(),
+        }
+    }
+
+    /// Whoever asks the site about the orders and the months of this account holds this.
+    pub(super) fn alone_with_months(&self) -> Result<HeldLock, Fault> {
+        self.held(MONTHS, SITE_ASKED)
+    }
+
+    /// Where this account keeps the names of the map keys that signed prices.
+    pub(super) fn keys(&self) -> &Arc<dyn KeyringStore> {
+        &self.keys
+    }
+
     pub(super) fn space(&self, space: SpaceId) -> PathBuf {
         self.dir().join(SPACES).join(space.to_string())
     }
@@ -365,8 +407,11 @@ impl AccountFolder {
 
     /// Whoever changes the record, the keys or the file of the people holds this.
     pub(super) fn alone(&self) -> Result<HeldLock, Fault> {
-        let held = self.locks().lock(RECORD, OTHER_WRITES);
-        held.map_err(|why| {
+        self.held(RECORD, OTHER_WRITES)
+    }
+
+    fn held(&self, what: &str, wait: Duration) -> Result<HeldLock, Fault> {
+        self.locks().lock(what, wait).map_err(|why| {
             if why.is_busy() {
                 Fault::Busy
             } else {
@@ -589,6 +634,8 @@ impl AccountFolder {
                 let gone = self.keys.delete(&self.entry(named, &record.address));
                 gone.map_err(Fault::Keychain)?;
             }
+            let months = KeyEntry::VaultKey.name(&self.months_name(&record.address));
+            self.keys.delete(&months).map_err(Fault::Keychain)?;
         }
         match std::fs::remove_dir_all(&left) {
             Err(why) if why.kind() != ErrorKind::NotFound => Err(Fault::Computer(why.to_string())),

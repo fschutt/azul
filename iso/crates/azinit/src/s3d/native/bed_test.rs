@@ -45,6 +45,7 @@ use azlin_registry::rows::{KeyKind, KeyState};
 use azlin_registry::sync_rows::{FilesBack, ObjectAt, RestoreRow, SyncFact, SyncRow};
 use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_wire::body::BodyLength;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
@@ -1347,7 +1348,13 @@ impl Got {
         let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
-            assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
+            match answered.body() {
+                // no header promises the length of a row of documents: whoever reads them looks at each
+                BodyLength::Frames { .. } => {}
+                body @ (BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_)) => {
+                    assert_eq!(body.fits(length), Ok(()), "{length} bytes");
+                }
+            }
         }
         answered
     }

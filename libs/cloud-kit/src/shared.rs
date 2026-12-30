@@ -144,9 +144,8 @@ impl SharedKeyring {
         }
     }
 
-    /// [`SharedKeyring::new`] with its locks under `root` instead of the user's folder: a test's
-    /// keyring of its own (a map) with locks of its own.
-    #[cfg(any(test, feature = "testing"))]
+    /// [`SharedKeyring::new`] with its locks under `root` instead of the user's folder: for entries that only the programs with this folder
+    /// open, such as those of an account (`devices/folder.rs`), and for a test's keyring (a map) with locks of its own.
     #[must_use]
     pub fn with_lock_root(
         keyring: Arc<dyn KeyringStore>,
