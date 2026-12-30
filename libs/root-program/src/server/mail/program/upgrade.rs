@@ -579,14 +579,28 @@ fn copy(here: Here<'_>, plan: &Plan) -> Result<(), Trouble> {
     copy_to(system, place, &whole)
 }
 
+/// Takes the beginning of a copy away, from a try that did not come to its end.
+fn no_half_copy(place: &Place) -> Result<(), Trouble> {
+    match fs::remove_dir_all(place.at(Path::new(COPYING))) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Trouble::NoCopy),
+    }
+}
+
 /// Copies the data into the folder `whole`, which is there only when the copy is.
 fn copy_to(system: &dyn System, place: &Place, whole: &Path) -> Result<(), Trouble> {
-    // the beginning of a copy, from a try that was cut off
-    match fs::remove_dir_all(place.at(Path::new(COPYING))) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(Trouble::NoCopy),
+    no_half_copy(place)?;
+    let copied = whole_copy(system, place, whole);
+    if copied.is_err() {
+        // The disk may be full by now, and the mail server that runs on needs the room.
+        // drop: the copy did not work, and that is said. What stays here is counted as old data, and the next copy takes it away
+        let _ = no_half_copy(place);
     }
+    copied
+}
+
+fn whole_copy(system: &dyn System, place: &Place, whole: &Path) -> Result<(), Trouble> {
     // with the owner, the rights and the times of every file. A link is copied as a link, so what the mail server's account can put into its folder does
     // not lead this copy elsewhere
     for (program, words) in [("cp", &["--archive", "--reflink=auto", "--no-target-directory", "--", files::DATA, COPYING][..]), ("sync", &["--file-system", "--", COPYING][..])] {
