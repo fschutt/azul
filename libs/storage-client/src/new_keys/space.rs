@@ -343,6 +343,9 @@ enum OneBefore<'k> {
 /// A key that somebody still has to seal to this person is no reason to go on. *Example.* Anna is in "Plans" since the first day and
 /// has new keys since yesterday. If her laptop made key 8 now, the servers would name nobody any more who misses key 7, and the
 /// files of last week would be closed for her.
+///
+/// Somebody else who still waits for key 7 loses it with key 8 as well when no link leads back to it. That is so with every next
+/// key in a space where newcomers do not read what is older, whoever makes it.
 fn one_before<'k>(lists: &JustRead<'_>, keys: &'k SpaceKeys) -> Result<OneBefore<'k>, NoNewKey> {
     let why = match lists.newest(keys) {
         Ok(newest) => return Ok(OneBefore::Here(newest)),
