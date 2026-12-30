@@ -33,7 +33,7 @@ mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
 together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
 tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
-cluster-map | 62 | -       | -p azlin-cluster-map
+cluster-map | 80 | -       | -p azlin-cluster-map
 wire        | 53 | -       | -p azlin-wire --test gate
 storage-client | 118 | -    | -p azlin-client
 fn          | 13 | -      | -p azlin-fn --features https
