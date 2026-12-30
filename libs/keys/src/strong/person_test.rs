@@ -334,6 +334,73 @@ fn after_a_new_code_the_old_one_opens_nothing() {
     }
 }
 
+/// The log after one of two devices went out, and what the phone made of it. This server is hacked: it keeps
+/// every envelope and gives each of them to the device that is out.
+struct OneIsOut {
+    server: Server,
+    dir: MapStrongDirectory,
+    named: [PersonKey; 2],
+    out: Laptop,
+    phone: Laptop,
+}
+
+fn one_is_out() -> OneIsOut {
+    let (out, phone) = (device(1), device(2));
+    let dir = log_of(&[&out, &phone]);
+    let (key_1, named_1) = person_key(1);
+    let (key_2, named_2) = person_key(2);
+    let set = ways(1);
+    let before = person(&named_1, &[&out, &phone], standing(&set, &[]));
+    let after = person(&named_2, &[&phone], standing(&set, &[]));
+    let mut server = Server::default();
+    server.store(make_missing(&policy(), &before, &key_1, Older::First, &server.names(), &out.signer(), &mut ent(1)).expect("sealed"));
+    let older = Older::Held { key: &key_1, named: &named_1 };
+    server.store(make_missing(&policy(), &after, &key_2, older, &server.names(), &phone.signer(), &mut ent(2)).expect("sealed"));
+    OneIsOut { server, dir, named: [named_1, named_2], out, phone }
+}
+
+/// What the device that is out has, with every envelope that it can open and every link from there.
+fn has_only_the_first_key(now: &OneIsOut) {
+    let [named_1, named_2] = &now.named;
+    let mut opened = 0;
+    let mut has = None;
+    for envelope in now.server.0.values() {
+        for named in &now.named {
+            if let Ok(key) = open_on_device(&policy(), envelope, &now.out.keys, &anna(), named, &now.dir, VerifyAt::Now) {
+                assert_eq!(named.epoch, epoch(1));
+                opened += 1;
+                has = Some(key);
+            }
+        }
+    }
+    assert_eq!(opened, 1, "the envelope from before, which it had already");
+    let key_1 = has.expect("key 1");
+    assert!(opens_plans(&plans(named_1, &now.phone), &key_1, &now.dir), "what it could read before");
+    assert!(!opens_plans(&plans(named_2, &now.phone), &key_1, &now.dir), "what is written after the new key");
+    for envelope in now.server.0.values() {
+        for named in &now.named {
+            assert!(open_older(&policy(), envelope, &key_1, &anna(), named, &now.dir, VerifyAt::Now).is_err());
+        }
+    }
+}
+
+#[test]
+fn a_stolen_laptop_opens_no_later_key() {
+    has_only_the_first_key(&one_is_out());
+}
+
+#[test]
+fn a_laptop_that_signed_out_by_itself_opens_no_later_key() {
+    // It took itself out and could not make a new key any more. So the phone did it later. Between the two
+    // entries the key was due, and nobody sealed anything to it.
+    let now = one_is_out();
+    has_only_the_first_key(&now);
+    let [_, named_2] = &now.named;
+    let sealed = now.server.for_device(epoch(2), &now.phone).expect("for the phone");
+    assert!(open_on_device(&policy(), sealed, &now.phone.keys, &anna(), named_2, &now.dir, VerifyAt::Now).is_ok());
+    assert!(now.server.for_device(epoch(2), &now.out).is_none());
+}
+
 #[test]
 fn a_new_key_of_the_person_that_leaves_out_a_way_is_refused() {
     let (laptop, phone) = (device(1), device(2));
