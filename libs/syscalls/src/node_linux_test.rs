@@ -135,11 +135,11 @@ fn a_thread_that_starts_later_has_the_filter_too() {
     assert!(said.contains("refused-call: bpf ("), "{said}");
 }
 
-/// What the two programs do all day still works: files, threads, TCP, UDP, waiting.
+/// What the two programs with a disk do all day still works: files, threads, TCP, UDP, waiting.
 #[test]
 fn what_the_list_names_goes_on() {
     let room = Room::new("node");
-    for node in Node::ALL {
+    for (node, refused_there) in [(Node::Store, &[][..]), (Node::Logs, &["listen"][..])] {
         let place = room.path().to_path_buf();
         let (end, said) = child(move || {
             // logship opens no port, so this one is there before
@@ -166,10 +166,53 @@ fn what_the_list_names_goes_on() {
         });
         assert_eq!(end, End::Exit(0), "{node:?}: {said}");
         let refused: Vec<&str> = said.lines().map(|line| line.split(' ').nth(1).unwrap_or(line)).collect();
-        match node {
-            Node::Store => assert!(refused.is_empty(), "{said}"),
-            Node::Logs => assert_eq!(refused, ["listen"], "{said}"),
-        }
+        assert_eq!(refused, refused_there, "{said}");
+    }
+}
+
+/// The two that ask a service read files and connect. They keep nothing on a disk.
+#[test]
+fn what_only_asks_reads_and_connects() {
+    let room = Room::new("asks");
+    for node in [Node::Rows, Node::Copy] {
+        let file = room.path().join(node.word());
+        std::fs::write(&file, "one").unwrap();
+        let (end, said) = child(move || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            shut(node).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+            TcpStream::connect(listener.local_addr().unwrap()).unwrap().write_all(b"x").unwrap();
+            assert!(std::fs::remove_file(&file).is_err());
+            assert!(std::fs::rename(&file, file.with_extension("new")).is_err());
+            assert!(TcpListener::bind("127.0.0.1:0").is_err());
+        });
+        assert_eq!(end, End::Exit(0), "{node:?}: {said}");
+        assert_eq!(said.lines().count(), 3, "{said}");
+    }
+}
+
+/// The three that open nothing: they work with what they had before, and get no file, no socket and no connection of their own.
+#[test]
+fn what_opens_nothing_works_with_what_it_has() {
+    for node in [Node::Door, Node::Keys, Node::Installer] {
+        let (end, said) = child(move || {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let (mut here, mut there) = std::os::unix::net::UnixStream::pair().unwrap();
+            shut(node).unwrap();
+            socket.send_to(b"x", socket.local_addr().unwrap()).unwrap();
+            assert_eq!(socket.recv(&mut [0; 4]).unwrap(), 1);
+            here.write_all(b"y").unwrap();
+            assert_eq!(there.read(&mut [0; 4]).unwrap(), 1);
+            assert_eq!(std::thread::spawn(|| vec![1u8; 1 << 20].len()).join().unwrap(), 1 << 20);
+            assert!(File::open("/proc/self/status").is_err());
+            assert!(UdpSocket::bind("127.0.0.1:0").is_err());
+            let address = socket.local_addr().unwrap();
+            assert!(TcpStream::connect(address).is_err());
+        });
+        assert_eq!(end, End::Exit(0), "{node:?}: {said}");
+        let refused: Vec<&str> = said.lines().map(|line| line.split(' ').nth(1).unwrap_or(line)).collect();
+        // a file is refused without a line: the standard library asks the kernel's own files too, and goes on without them
+        assert_eq!(refused, ["socket", "socket"], "{node:?}: {said}");
     }
 }
 
