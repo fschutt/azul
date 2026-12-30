@@ -1,5 +1,5 @@
-//! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `lockdown`, `refresh`, `status`,
-//! `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
+//! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `recover --paper`, `lockdown`,
+//! `refresh`, `status`, `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
 //!
 //! The first command of an account names the storage by its `azlin://` line. From then on the state folder says whose it is, and every other
 //! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
@@ -20,8 +20,8 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Fault, Here, Joining, SeenCode, SignUp, StorageAddress,
-        ThisDevice, Voucher, Way, Whom,
+        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, CameBack, ComingBack, Fault, Here, Joining, OldDevices, Paper,
+        PaperNow, Returned, SeenCode, SignUp, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -31,6 +31,7 @@ use azlin_client::{ClientSettings, Limits};
 use azlin_regbase::DayStart;
 use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use super::{account::open_state, args::Args, files, mail_server::mail_server, Output};
 use crate::this_program;
@@ -44,7 +45,7 @@ const MOST_TEXT: u64 = 64 * 1024;
 ///
 /// The state folder cannot be read. Then nobody knows whose it is, and no command runs.
 pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<bool> {
-    if args.value("--storage").is_some() {
+    if args.value("--storage").is_some() || args.value("--paper").is_some() {
         return Ok(true);
     }
     // A code of the older kind comes in a file or by a dash, and one among the arguments is refused there. Here the computer that wants to come
@@ -72,6 +73,7 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "signup" => signup(settings, args),
         "join" => join(settings, args),
         "invite" => with_device(settings, args, |device| invite(device, args)),
+        "recover" => recover(settings, args),
         "lockdown" => with_device(settings, args, |device| lockdown(device, args)),
         "refresh" => with_device(settings, args, refresh),
         "status" => status(settings, args),
@@ -258,6 +260,77 @@ fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress)
 fn stop(client: &azlin_client::Client) {
     // drop: without a runtime there is no client that could be running
     drop(azul_storage::runtime::block_on(client.stop()));
+}
+
+/// Comes back with the paper. The first time this computer is let in and has to wait. When the wait is over, the same command ends it.
+fn recover(settings: &Settings, args: &Args) -> Result<Output> {
+    let file = args.path("--paper").ok_or_else(|| {
+        anyhow!("azdrive cloud recover --paper FILE: the text of the paper that `azdrive cloud signup` wrote, or - for standard input")
+    })?;
+    let old = match (args.on("--lockdown"), args.on("--yes")) {
+        (false, _) => OldDevices::Stay,
+        (true, true) => OldDevices::Out { wipe: Wipe::Keep },
+        (true, false) => bail!("--lockdown takes every other device of yours out at once. Nothing was done; with --yes it is"),
+    };
+    let new_paper = args.path("--recovery-out");
+    if new_paper.as_ref().is_some_and(|new| same_file(&file, new)) {
+        bail!("--recovery-out names the paper that this computer reads. That one counts until the new one does, so give another file. Nothing was done");
+    }
+    let paper = Paper::read(&Zeroizing::new(text_in(&file)?)).with_context(|| format!("{}", file.display()))?;
+    let new_paper = new_paper.map(|new| OutFile::prepare(&new).with_context(|| format!("{}", new.display()))).transpose()?;
+    let folder = folder_of(settings, args)?;
+
+    let client = connect(&folder, &paper.address.storage, &starts)?;
+    let print = |text: &str| match &new_paper {
+        Some(new) => new.write(text.as_bytes()).map_err(|why| Fault::Computer(format!("{}: {why}", new.path().display()))),
+        None => Err(Fault::Computer(String::from(
+            "somebody who is out of the account can have your key, so there is a new one now and a new paper with it. Nothing was changed yet: \
+             run this again with --recovery-out FILE for that paper",
+        ))),
+    };
+    let back = ComingBack::begin(&folder, &paper, Arc::clone(&client), this_program::version());
+    let came = back.and_then(|back| back.comes(old, print));
+    stop(&client);
+    Ok(match came? {
+        CameBack::Waits { until } => {
+            let until = until.map(|until| azul_storage::time::iso8601(until.as_secs()));
+            let when = until.clone().unwrap_or_else(|| String::from("the end of its wait"));
+            (
+                json!({"ok": true, "waits_until": until}),
+                format!(
+                    "this computer is let in, and it counts from {when} on. Run the same command again then. Until that time every other device of \
+                     yours shows it in its list.\n"
+                ),
+            )
+        }
+        CameBack::In(Returned { device, paper }) => {
+            let file = new_paper.as_ref().map(|new| new.path().display().to_string());
+            let new = file.as_deref().unwrap_or("the file of --recovery-out");
+            let (which, says) = match paper {
+                PaperNow::Same => ("same", String::from("Keep the paper: it brings you back the next time too.")),
+                PaperNow::New => ("new", format!("The old paper is worth nothing any more. Print the one in {new}, then delete the file.")),
+                PaperNow::NewFrom(from) => (
+                    "new later",
+                    format!(
+                        "Print the new paper in {new}, then delete the file. It counts from {} on: keep the old one until then.",
+                        azul_storage::time::iso8601(from.as_secs())
+                    ),
+                ),
+            };
+            (
+                json!({"ok": true, "account": device.account().to_string(), "device": device.id().to_string(), "paper": which}),
+                format!("this computer is in the account {}. {says}\n", device.account()),
+            )
+        }
+    })
+}
+
+/// Whether the two paths are one file. A file that is not there yet is no other one.
+fn same_file(one: &Path, other: &Path) -> bool {
+    match (one.canonicalize(), other.canonicalize()) {
+        (Ok(one), Ok(other)) => one == other,
+        (Err(_), _) | (_, Err(_)) => false,
+    }
 }
 
 fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
