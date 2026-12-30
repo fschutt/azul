@@ -1,14 +1,16 @@
 //! The questions that a log asks the servers of the storage.
 //!
-//! What a server answers is a claim. The records are checked by [`super::lines`], and a table with ends by its signature and its name in the member list.
+//! What a server answers is a claim. The records are checked by [`super::lines`], and the table with the ends at a key by its
+//! name in the member list, which a manager has signed.
 
 use std::sync::Arc;
 
-use azlin_chain::{Signed, SignedEnds};
+use azlin_chain::SignedEnds;
 use azlin_client::{Client, Found, LogPart, NotDone, SpaceEnds, Teller};
 use azlin_content::{pack::pack_id, PackName};
 use azlin_regbase::{LogName, RecordNumber};
 use azlin_seams::{AccountId, Epoch, SpaceId, Stamp};
+use azlin_spaces::TableName;
 use azlin_sync_node::SignedRecord;
 use azlin_wire::verbs::{LoggedRecord, RecordsOf, Rest};
 use azul_storage::{runtime::block_on, DriveError};
@@ -109,8 +111,9 @@ pub(crate) trait Way: Send + Sync {
     /// The records from `from` on, by the server that `asked` names.
     fn records(&self, space: SpaceId, log: LogName, from: RecordNumber, asked: &mut Asked) -> Result<Part, NoAnswer>;
 
-    /// The table with the ends of the logs at this key. The signature of the servers under it is checked. `None`: no log had a record then.
-    fn ends(&self, space: SpaceId, epoch: Epoch) -> Result<Option<Signed<SignedEnds>>, NoAnswer>;
+    /// The table with the ends of the logs at this key: the one that `named` names, and no other one. A manager has signed that name in the entry of the key.
+    /// `None`: no server shows it. Up to three of them were asked.
+    fn ends(&self, space: SpaceId, epoch: Epoch, named: &TableName) -> Result<Option<SignedEnds>, NoAnswer>;
 
     /// The table with the ends of the logs as they are now. The signature of the servers under it is checked. `None`: a server says that no log has a record,
     /// and nobody has signed that.
@@ -154,11 +157,9 @@ impl Way for OverClient {
         }
     }
 
-    fn ends(&self, space: SpaceId, epoch: Epoch) -> Result<Option<Signed<SignedEnds>>, NoAnswer> {
-        match OverClient::wait(self.client.log_ends_of_key(self.account, space, epoch))? {
-            SpaceEnds::Signed(table) => Ok(Some(table)),
-            SpaceEnds::NoLog => Ok(None),
-        }
+    fn ends(&self, space: SpaceId, epoch: Epoch, named: &TableName) -> Result<Option<SignedEnds>, NoAnswer> {
+        let table = OverClient::wait(self.client.log_ends_of_key(space, epoch, named))?;
+        Ok(table.map(|table| table.told().clone()))
     }
 
     fn ends_now(&self, space: SpaceId) -> Result<Option<SignedEnds>, NoAnswer> {
