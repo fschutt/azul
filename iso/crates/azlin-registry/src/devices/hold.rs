@@ -117,14 +117,13 @@ fn stale_begins(view: &impl RegistryRead, today: DayStart) -> Result<Vec<DeviceR
     Ok(found)
 }
 
-/// Whether the team log of the device's account has been settled up to the end of the hold. An account without a log has nothing that
-/// could stand against it.
+/// Whether the team log of the device's account has been settled up to the end of the hold. An account whose log has no mark says
+/// nothing about the device yet, so the device goes on waiting.
 fn settled_past_the_hold(view: &impl RegistryRead, row: &DeviceRow) -> Result<bool, StoreError> {
     let mark = view.log_mark(&row.account, &LogOf::Team)?;
     Ok(match (mark, row.hold_until) {
         (Some(mark), Some(until)) => until <= mark.settled,
-        (Some(_), None) => false,
-        (None, Some(_) | None) => true,
+        (Some(_), None) | (None, Some(_) | None) => false,
     })
 }
 

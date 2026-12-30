@@ -876,7 +876,9 @@ registry_tables! {
     ///
     /// Caller: `RegistryRead::invitation`, `Change::PutInvitation`; the order of the first entry.
     table "reg_invitation", pub struct InvitationRow {
-        /// `secret_hash`: the hash of the secret. The secret itself never comes into a log.
+        /// `secret_hash`: the hash of the secret. Who knows only the hash opens nothing. So the order of the
+        /// first entry brings the secret itself, and every server sees that somebody knew it. It stands in
+        /// the log from then on, where it is worth nothing any more: the invitation is used.
         pub secret_hash: Hash48 => ["secret_hash" NotATime Hash],
         /// `signed`: the paper of the payments service. Whoever uses the row checks its signature again, so
         /// one that was signed with a key that was revoked since then gives no plan.
