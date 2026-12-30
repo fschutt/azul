@@ -16,9 +16,9 @@
 //! - the entries about the space and its keys, about the log of this document and the links to it;
 //! - the entries `never`, because they say which lines count for nothing.
 //!
-//! **What this keeps.** An entry names the hash of what lies before it, and a line names the hash of both lists as its writer had read them. With a hidden entry
-//! comes the hash that the list has after it. When that is another one than the list really has there, the next entry that is shown does not follow, and the
-//! guest's program takes nothing.
+//! **What this keeps.** With a hidden entry comes the hash that the list has after it. An entry that is shown names the hash of what lies before it, and a
+//! line names the hash of both lists as its writer had read them. So nobody can leave out how many entries are hidden, show an entry at another place, or show
+//! one that nobody signed: what comes next does not follow then, and the guest's program takes nothing.
 //!
 //! **What it does not keep.** That a hidden entry does not concern the guest is the word of the device that serves the document, and so of the person whose
 //! link the guest has. This device could hide that somebody was put out. Whoever reads the folder itself ([`crate::Document::open_link`]) takes no hidden
