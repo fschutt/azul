@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use azul_core::{
@@ -36,6 +36,7 @@ pub mod apply_midlevel;
 pub mod autodebug;
 pub mod autodoc;
 pub mod autoreview;
+mod chrome;
 pub mod comment_context;
 pub mod style_guard;
 pub mod debug;
@@ -799,41 +800,39 @@ fn get_git_hash() -> String {
 /// JavaScript to extract layout information from Chrome
 const CHROME_LAYOUT_EXTRACTOR_JS: &str = include_str!("./chrome_layout_extractor.js");
 
+/// How long Chrome has for one page.
+const ONE_PAGE: Duration = Duration::from_secs(60);
+
 pub fn generate_chrome_screenshot(
     chrome_path: &str,
     test_file: &Path,
     output_file: &Path,
     width: u32,
     height: u32,
+    temp_dir: &Path,
 ) -> anyhow::Result<()> {
     let canonical_path = test_file.canonicalize()?;
-
-    let status = Command::new(chrome_path)
-        .arg("--headless")
-        // A page taller than the window grows a scrollbar in the shot
-        // otherwise — a 15px x full-height strip azul never paints
-        // (16,200 diff px on grid-alignment-001, the whole margin).
-        .arg("--hide-scrollbars")
-        // Pin the RASTERISER, not just the engine version and the fonts.
-        // Left to itself Chrome picks a text backend from what the machine
-        // offers, so a box with a GPU draws LCD-subpixel glyphs while a bare
-        // CI runner draws grayscale ones. Measured on cascade-specificity-001:
-        // these two flags alone move 11,201 px — against a 10,368 px (0.5%)
-        // threshold, with the CI-only failures landing at 10,439-14,613. That
-        // is the whole "regression": the oracle rendered differently, and the
-        // marginal text tests tipped over. Both flags must stay for the
-        // recorded baseline to mean anything on another machine.
-        .arg("--disable-gpu")
-        .arg("--disable-lcd-text")
-        .arg(format!("--screenshot={}", output_file.display()))
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", canonical_path.display()))
-        .status()?;
-
-    if !status.success() {
-        return Err(anyhow::anyhow!("Chrome exited with status {}", status));
-    }
-
+    chrome::once(
+        chrome_path,
+        &[
+            // Pin the RASTERISER, not just the engine version and the fonts (`--disable-gpu`, which every start has, and this one).
+            // Left to itself Chrome picks a text backend from what the machine
+            // offers, so a box with a GPU draws LCD-subpixel glyphs while a bare
+            // CI runner draws grayscale ones. Measured on cascade-specificity-001:
+            // these two flags alone move 11,201 px — against a 10,368 px (0.5%)
+            // threshold, with the CI-only failures landing at 10,439-14,613. That
+            // is the whole "regression": the oracle rendered differently, and the
+            // marginal text tests tipped over. Both flags must stay for the
+            // recorded baseline to mean anything on another machine.
+            "--disable-lcd-text",
+            &format!("--screenshot={}", output_file.display()),
+            &format!("--window-size={},{}", width, height),
+            &format!("file://{}", canonical_path.display()),
+        ],
+        ONE_PAGE,
+        temp_dir,
+    )
+    .map_err(|e| anyhow::anyhow!("Chrome screenshot: {}", e))?;
     Ok(())
 }
 
@@ -847,41 +846,8 @@ pub fn generate_chrome_screenshot_with_debug(
     height: u32,
     temp_dir: &Path,
 ) -> anyhow::Result<String> {
-    let canonical_path = test_file.canonicalize()?;
-
     // First, take the screenshot
-    let status = Command::new(chrome_path)
-        .arg("--headless")
-        .arg("--no-sandbox")
-        .arg("--disable-dev-shm-usage")
-        .arg("--disable-dbus")
-        .arg("--disable-features=dbus")
-        // A page taller than the window grows a scrollbar in the shot
-        // otherwise — a 15px x full-height strip azul never paints
-        // (16,200 diff px on grid-alignment-001, the whole margin).
-        .arg("--hide-scrollbars")
-        // Pin the RASTERISER, not just the engine version and the fonts.
-        // Left to itself Chrome picks a text backend from what the machine
-        // offers, so a box with a GPU draws LCD-subpixel glyphs while a bare
-        // CI runner draws grayscale ones. Measured on cascade-specificity-001:
-        // these two flags alone move 11,201 px — against a 10,368 px (0.5%)
-        // threshold, with the CI-only failures landing at 10,439-14,613. That
-        // is the whole "regression": the oracle rendered differently, and the
-        // marginal text tests tipped over. Both flags must stay for the
-        // recorded baseline to mean anything on another machine.
-        .arg("--disable-gpu")
-        .arg("--disable-lcd-text")
-        .arg(format!("--screenshot={}", output_file.display()))
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", canonical_path.display()))
-        .status()?;
-
-    if !status.success() {
-        return Err(anyhow::anyhow!(
-            "Chrome screenshot exited with status {}",
-            status
-        ));
-    }
+    generate_chrome_screenshot(chrome_path, test_file, output_file, width, height, temp_dir)?;
 
     // Extract layout information using dump-dom with inline script
     // The script must execute synchronously during HTML parsing
@@ -935,7 +901,6 @@ fn generate_simple_layout_info(
 })()"#;
 
     // Create temp HTML with the script embedded
-    let temp_html = temp_dir.join("chrome_simple_layout.html");
     let original_content = fs::read_to_string(test_file)?;
 
     // Inject script that writes to a pre element SYNCHRONOUSLY
@@ -960,30 +925,22 @@ fn generate_simple_layout_info(
         )
     };
 
-    fs::write(&temp_html, &extraction_html)?;
+    let folder = chrome::own_folder(temp_dir).map_err(|e| anyhow::anyhow!(e))?;
+    let page = folder.path().join("page.html");
+    fs::write(&page, &extraction_html)?;
 
     // Use dump-dom - the script runs synchronously during parsing
-    let output = Command::new(chrome_path)
-        .arg("--headless")
-        .arg("--no-sandbox")
-        .arg("--disable-dev-shm-usage")
-        .arg("--disable-dbus")
-        .arg("--disable-features=dbus")
-        .arg("--hide-scrollbars")
-        .arg("--disable-gpu")
-        .arg("--dump-dom")
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", temp_html.display()))
-        .output()?;
-
-    let _ = fs::remove_file(&temp_html);
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(anyhow::anyhow!("Chrome dump-dom failed: {}", stderr));
-    }
-
-    let dom_output = String::from_utf8_lossy(&output.stdout);
+    let dom_output = chrome::once(
+        chrome_path,
+        &[
+            "--dump-dom",
+            &format!("--window-size={},{}", width, height),
+            &format!("file://{}", page.display()),
+        ],
+        ONE_PAGE,
+        temp_dir,
+    )
+    .map_err(|e| anyhow::anyhow!("Chrome dump-dom failed: {}", e))?;
 
     // Extract from pre element
     if let Some(start) = dom_output.find("<pre id=\"azul-layout-data\"") {
