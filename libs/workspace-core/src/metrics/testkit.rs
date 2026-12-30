@@ -69,7 +69,7 @@ impl Asks for Server {
 /// The two services of the copy, with what each writes about itself.
 pub fn services(sends: &str, reads: &str) -> Looked {
     let service = |status: &str| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status.to_string()) };
-    Looked::There(Box::new(Services { reads: service(reads), sends: service(sends), record: Seen::NotKnown, now: Seen::Known(NOW) }))
+    Looked::There(Box::new(Services { reads: service(reads), sends: service(sends), record: Seen::NotKnown, now: Seen::Known(NOW), version: Seen::NotKnown }))
 }
 
 pub struct Ports(pub Vec<u16>);

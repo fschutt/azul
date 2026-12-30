@@ -142,6 +142,17 @@ pub struct Machine {
     pub address: Seen<Ipv4Addr>,
     /// The version of its OpenSSH as its package calls it, `1:10.0p1-7`.
     pub openssh: Seen<Shown>,
+    pub waiting: Seen<Waiting>,
+    /// The mail server that is there already.
+    pub program: Program,
+}
+
+/// How many packages have a newer version that is not installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub all: u64,
+    /// Those among them that close a hole.
+    pub security: u64,
 }
 
 /// How the mail server stands.

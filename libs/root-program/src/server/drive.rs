@@ -28,7 +28,7 @@ use azlin_run_program::Input;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::system::{Answered, Said, System};
+use super::system::{as_nobody, Answered, Said, System};
 use crate::{
     drive::{Again, Back, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then},
     mail::Address,
@@ -280,6 +280,11 @@ fn look(system: &dyn System, place: &Place) -> Looked {
         sends: SENDS.look(system),
         record: READS.says(system, &["journal", "--tail", RECORD_LINES]),
         now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(Seen::NotKnown, |since| Seen::Known(since.as_secs())),
+        version: match as_nobody(system, &[PROGRAM, "version"], Input::Closed, TO_ANSWER) {
+            // the lines below the first one are about its files
+            Said::Code { code: 0, printed } => printed.lines().next().map_or(Seen::NotKnown, |line| Seen::Known(line.into())),
+            Said::Code { .. } | Said::NotThere | Said::NoAnswer => Seen::NotKnown,
+        },
     }))
 }
 

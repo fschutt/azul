@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{
-    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey, Upgrade},
+    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey, Upgrade, Waiting},
     server::bed::Bed,
     No as RootNo, Order as RootOrder,
 };
@@ -285,11 +285,16 @@ fn the_machine_says_what_it_is_made_of() {
     let found = machine();
     assert_eq!((found.system, found.memory, found.free), (Seen::NotKnown, Seen::NotKnown, Seen::Known(3_000_000 * 1024)));
     assert_eq!((found.address, found.openssh), (Seen::Known(std::net::Ipv4Addr::new(192, 0, 2, 7)), Seen::Known("1:10.0p1-7".into())));
+    // without the lists of its packages it would say that none is waiting
+    assert_eq!((found.waiting, found.program), (Seen::NotKnown, Program::None));
+    fs::create_dir_all(bed.owned.bed.at("/var/lib/apt/lists")).unwrap();
+    bed.owned.bed.put("/var/lib/apt/lists/deb.debian.org_debian_dists_stable_InRelease", "");
     fs::write(bed.owned.bed.at("/proc/meminfo"), "MemTotal:        2030412 kB\nMemFree:          100000 kB\n").unwrap();
     fs::create_dir_all(bed.owned.bed.at("/usr/lib")).unwrap();
     bed.owned.bed.put("/usr/lib/os-release", "NAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n");
     let found = machine();
     assert_eq!((found.system, found.memory), (Seen::Known("Debian GNU/Linux 13 (trixie)".into()), Seen::Known(2_030_412 * 1024)));
+    assert_eq!(found.waiting, Seen::Known(Waiting { all: 2, security: 1 }));
 }
 
 /// No name of an order becomes a word of a command, except the version, which is numbers and dots.

@@ -218,6 +218,10 @@ impl World {
                 assert!(properties.contains(&"--property=DynamicUser=yes"), "never as root: {properties:?}");
                 well(&self.says.borrow())
             }
+            ["apt", "list", "--upgradable"] => {
+                assert!(properties.contains(&"--property=DynamicUser=yes"), "never as root: {properties:?}");
+                well("Listing...\nlibssl3/stable-security 3.5.4-1 amd64 [upgradable from: 3.5.1-1]\nnano/stable 8.4-1 amd64 [upgradable from: 8.3-1]\n")
+            }
             ["useradd", .., account] => {
                 let accounts = self.place.at(Path::new(PASSWD));
                 fs::write(&accounts, format!("{}{account}:x:{MAIL}:{MAIL}::/var/lib/stalwart:/usr/sbin/nologin\n", fs::read_to_string(&accounts).unwrap())).unwrap();

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use azlin_orders::{Attached, Digest, Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
-use crate::{mail::Address, Seen};
+use crate::{mail::Address, Seen, Shown};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -362,6 +362,8 @@ pub struct Services {
     pub record: Seen<String>,
     /// The clock of the server, in seconds since 1970.
     pub now: Seen<u64>,
+    /// What `azdrive` says of its version, `azdrive 0.5.0`.
+    pub version: Seen<Shown>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

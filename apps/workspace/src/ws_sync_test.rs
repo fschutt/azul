@@ -49,7 +49,7 @@ fn rules_given(door: &SampleDoor) -> BTreeMap<String, Then> {
 /// What a server answers whose reading service wrote `status`.
 fn there(status: &str) -> Services {
     let service = |status: &str| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status.to_string()) };
-    Services { reads: service(status), sends: service("null"), record: Seen::Known(String::new()), now: Seen::NotKnown }
+    Services { reads: service(status), sends: service("null"), record: Seen::Known(String::new()), now: Seen::NotKnown, version: Seen::NotKnown }
 }
 
 fn seen(services: Services) -> Look {

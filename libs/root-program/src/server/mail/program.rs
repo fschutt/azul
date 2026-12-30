@@ -110,6 +110,8 @@ fn look_at_machine(here: Here<'_>) -> Machine {
         free: seen(disk(here.system).map(|(free, _)| free)),
         address: seen(here.system.own_address()),
         openssh: packages::version(here.system, "openssh-server"),
+        waiting: packages::waiting(here.system, here.place),
+        program: files::program(here.place),
     }
 }
 

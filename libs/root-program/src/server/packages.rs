@@ -3,15 +3,17 @@
 //! The package manager runs as a service of systemd (`systemd-run`) and not below this program. It then has the rights that the scripts in the packages
 //! need, this program does not have them, and a connection that breaks does not stop it in the middle.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use azlin_orders::Shown;
+use azlin_orders::{server::Place, Shown};
+use azlin_run_program::Input;
 
-use super::system::{Answered, System};
-use crate::Seen;
+use super::system::{as_nobody, Answered, Said, System};
+use crate::{mail::program::Waiting, Seen};
 
 /// A slow server with a slow mirror. The packages are small.
 const TIME: Duration = Duration::from_secs(20 * 60);
+const TO_COUNT: Duration = Duration::from_secs(30);
 
 /// Whether a package is on the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,23 @@ pub fn version(system: &dyn System, name: &str) -> Seen<Shown> {
     match system.ask("dpkg-query", &["-W", "-f", "${Version}", name]) {
         Answered::Well(text) if !text.trim().is_empty() => Seen::Known(text.trim().into()),
         Answered::Well(_) | Answered::Badly | Answered::NotThere | Answered::NoAnswer => Seen::NotKnown,
+    }
+}
+
+/// The packages that have a newer version. Without the lists of the packages apt says that there is none, so they have to be there.
+pub fn waiting(system: &dyn System, place: &Place) -> Seen<Waiting> {
+    let Ok(lists) = std::fs::read_dir(place.at(Path::new("/var/lib/apt/lists"))) else { return Seen::NotKnown };
+    if !lists.flatten().any(|list| list.file_name().as_encoded_bytes().ends_with(b"Release")) {
+        return Seen::NotKnown;
+    }
+    match as_nobody(system, &["apt", "list", "--upgradable"], Input::Closed, TO_COUNT) {
+        Said::Code { code: 0, printed } => {
+            // openssl/stable-security 3.5.4-1 amd64 [upgradable from: 3.5.1-1]
+            let suites = || printed.lines().filter_map(|line| line.split_whitespace().next()?.split_once('/'));
+            let (all, security) = (suites().count(), suites().filter(|(_, suite)| suite.contains("security")).count());
+            Seen::Known(Waiting { all: all as u64, security: security as u64 })
+        }
+        Said::Code { .. } | Said::NotThere | Said::NoAnswer => Seen::NotKnown,
     }
 }
 

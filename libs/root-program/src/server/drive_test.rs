@@ -109,6 +109,10 @@ impl Server {
     }
 
     fn azdrive(&self, properties: &[&str], words: &[&str], input: Input) -> Said {
+        if words == ["version"] {
+            assert!(properties.contains(&"--property=DynamicUser=yes"), "never as root: {properties:?}");
+            return Said::Code { code: 0, printed: "azdrive 0.5.0\ndrive link 1\n".to_string() };
+        }
         let side = if words[0] == "sync" { &SENDS } else { &READS };
         assert!(properties.contains(&format!("--property=User={}", side.account).as_str()), "{properties:?}");
         match (words, input) {
@@ -384,6 +388,7 @@ fn a_look_changes_nothing_and_says_what_it_does_not_know() {
     assert_eq!(services.sends, Service { runs: Seen::Known(Runs::No), status: status.clone() });
     assert_eq!(services.record, status);
     assert!(matches!(services.now, Seen::Known(1..)));
+    assert_eq!(services.version, Seen::Known("azdrive 0.5.0".into()));
     for says in [Said::Code { code: 1, printed: "half".to_string() }, Said::NoAnswer] {
         *server.says.borrow_mut() = says;
         let services = look();

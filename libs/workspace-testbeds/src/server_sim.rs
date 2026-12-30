@@ -468,6 +468,6 @@ impl Asks for ServerSim {
             "mailboxes": [{"address": "anna@example.org", "counts": {"seen": 0, "sealed": 0, "verified": g.drive.verified, "deleted": g.drive.deleted, "kept": g.drive.kept, "skipped": 0, "failed": g.drive.failed}}]
         });
         let service = |status: String| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status) };
-        Ok(Looked::There(Box::new(Services { reads: service(reads.to_string()), sends: service(sends), record: Seen::NotKnown, now: Seen::Known(g.machine.now) })))
+        Ok(Looked::There(Box::new(Services { reads: service(reads.to_string()), sends: service(sends), record: Seen::NotKnown, now: Seen::Known(g.machine.now), version: Seen::Known("azdrive 0.5.0".into()) })))
     }
 }
