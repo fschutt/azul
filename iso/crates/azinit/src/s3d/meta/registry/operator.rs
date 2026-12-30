@@ -193,8 +193,16 @@ enum Sent {
 impl Operator {
     /// Brings in what is not done yet. The answer is what the operator has to hear and has not heard yet.
     pub async fn look(&mut self, leader: &impl Leads, tables: &impl Tables) -> Vec<Notice> {
+        let now = match leader.now() {
+            Ok(now) => now,
+            // With a wrong clock an order of today looks like one of next year. The next look tries again, and by then another server may lead.
+            Err(why) => {
+                log::warn!(target: "azlin::registry", "the orders of the operator wait: {why}");
+                return Vec::new();
+            }
+        };
         let mut news = News {
-            now: leader.now(),
+            now,
             notices: Vec::new(),
         };
         for table in [Table::KeyEnds, Table::AccountOrders] {
