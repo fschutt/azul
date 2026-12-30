@@ -61,7 +61,7 @@ fn a_bundle_is_signed_with_the_control_key_and_every_record_opens_with_the_publi
     let bundle = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org"), Body::Proxy { limits: vec![("sites".to_string(), 4)] }], 1_800_000_000, &mut OsRng).unwrap();
     let records = opened(&owner, &bundle, 1_800_000_000);
     assert_eq!(records.len(), 2);
-    assert!(records.iter().all(|record| record.proxy == PROXY && record.issued == 1_800_000_000 && record.seq == 1_800_000_000));
+    assert!(records.iter().all(|record| record.proxy.id == PROXY && record.issued == 1_800_000_000 && record.seq == 1_800_000_000));
     let (other, _) = keys();
     for entry in parse_bundle(&bundle).unwrap() {
         assert_eq!(open(&other, 1_800_000_000, &entry).unwrap_err().code, "record-signature", "another key does not open it");

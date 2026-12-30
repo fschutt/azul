@@ -285,7 +285,7 @@ impl Bed {
         if self.kind == "wasix" && !socket.exists() {
             runner(&socket, Arc::clone(&self.app));
         }
-        let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
+        let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
         sites.add(HOST, Arc::clone(&shared));
         let time = Arc::clone(&self.clock);
         let clock: Clock = Arc::new(move || time.load(Ordering::SeqCst));

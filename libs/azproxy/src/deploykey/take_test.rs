@@ -374,7 +374,7 @@ fn a_preview_beside_a_sign_in_or_an_app_takes_a_key_that_may_go_live() {
     let bed = Bed::new();
     let (preview, live) = (bed.key("previews", May::Preview), bed.key("live", May::Live));
     assert_eq!(bed.upload(&preview, Do::Preview, 2, CLOSED), Ok(Done::Preview), "a site for everybody, without a program");
-    let own = crate::control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let change = visitors::Change::Settings(serde_json::json!({"mode": "passkeys"}));
     let settings = visitors::next(HOST, &[own], None, &change, NOW, &mut azul_crypto::rng::OsRng).unwrap();
     let text = access::sign(&settings, &bed.owner, NOW, &mut azul_crypto::rng::OsRng).unwrap();

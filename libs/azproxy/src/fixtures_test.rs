@@ -27,7 +27,7 @@ pub const HOST: &str = "site.example.org";
 
 /// The way to a runner that listens on `socket`, for the network of the one folder of a test.
 #[cfg(feature = "server")]
-pub fn link(socket: impl Into<std::path::PathBuf>) -> azrun::bridge::Link {
+pub fn runner_link(socket: impl Into<std::path::PathBuf>) -> azrun::bridge::Link {
     azrun::bridge::Link::new(socket, crate::runner_says::network_of(&Store::new("/")))
 }
 
