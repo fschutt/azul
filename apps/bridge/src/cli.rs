@@ -1131,12 +1131,13 @@ fn end(options: &Options, state: &Path) -> Result<(), String> {
         use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
         let launchctl = |word: &str| {
             let limit = Time::AtMost(std::time::Duration::from_secs(20));
-            Run::new(Program::file("/bin/launchctl"), [word, autostart::LABEL], Env::ours(&[SYSTEM]), limit).run().map(|ran| ran.went_well()).map_err(|e| e.to_string())
+            Run::new(Program::file("/bin/launchctl"), [word, autostart::LABEL], Env::ours(&[SYSTEM]), limit).run().map(|ran| ran.end).map_err(|e| e.to_string())
         };
-        // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
-        if launchctl("list")? {
+        let loaded = || launchctl("list").and_then(autostart::loaded);
+        // `remove` ends a job a moment after it returned.
+        if loaded()? == autostart::Loaded::Yes {
             launchctl("remove")?;
-            if !single::until(|| launchctl("list") == Ok(false)) {
+            if !single::until(|| loaded() == Ok(autostart::Loaded::No)) {
                 return Err(String::from("macOS keeps the login item until the next login"));
             }
         }
