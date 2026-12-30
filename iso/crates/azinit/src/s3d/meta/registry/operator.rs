@@ -154,7 +154,7 @@ async fn page_of(client: &ControlClient, table: Table, after: i64) -> Result<Vec
         Table::AccountOrders => "select rowid as at, substr(account, 1, 8) || ' ' || substr(number, 1, 20) as about, substr(text, 1, 16385) as text from account_orders where rowid > ? order by rowid limit 500",
     };
     let found = client.query(sql, args![after]).await?;
-    let rows = found.iter().map(|row| {
+    let rows = found.iter().map(|row| -> Result<Row, Stopped> {
         Ok(Row {
             at: row.int("at")?,
             about: row.str("about"),
