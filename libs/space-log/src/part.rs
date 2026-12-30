@@ -17,6 +17,10 @@
 //!
 //! In a shared folder two entries can follow the same one. There this is the base of an ordinary merge.
 //!
+//! **An entry that somebody has set the files back over is no common one when it is bad** ([`crate::links`]). Example: this computer had taken
+//! Eve's entry 101. Then the space got a new key, which says that Eve could not write any more, and Anna's entry 102 sets the files back to
+//! 100. The storage has 101 and this computer has it too, and the common entry is 100.
+//!
 //! **After an announced restore** the entries of this device can be gone from the storage, so it cannot read its way back. It has noted their
 //! hashes ([`crate::Remembered`]). The common entry is the newest one in the storage's history whose hash is in the note.
 
@@ -25,16 +29,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_known::{Read, Why};
 use azlin_seams::{Hash48, RestoreEpoch};
 
-use crate::body::Kind;
+use crate::body::{Body, Kind};
 use crate::check::{
-    check_named, history_is_named, judge_ours, judge_said, Checked, NotTaken, Refusal, Unknown,
+    check_named, history_is_named, judge_ours, judge_said, read_ours, Ahead, Checked, NotTaken,
+    Refusal, Unknown,
 };
 use crate::cuts::Cuts;
 use crate::guests::GuestPlaces;
 use crate::history::{History, KEPT_IN_A_ROW};
+use crate::links::{
+    ahead, all_aside, named_by, only_as_a_state, read_named_as, LeftOut, Link, OnTheWay,
+};
 use crate::names::{EntryRef, LogPoint};
 use crate::space::{Place, Space};
-use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
+use crate::walk::{Entries, Remembered, Step, MOST_OPENED};
 
 /// Where two histories part.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,18 +102,20 @@ impl PassedOver {
                 Unknown::Unreadable | Unknown::Flaw(_) => Some(PassedOver::NoEntry(entry)),
                 Unknown::Missing
                 | Unknown::Newer { .. }
-                | Unknown::NotYet { .. }
                 | Unknown::Author { .. }
                 | Unknown::TooFar
                 | Unknown::NotRead(Why::Unreadable | Why::TooLong { .. })
                 // The false entry was judged a moment ago with the same lists. So they can be read, and the entry names a place that is not
                 // in them. For a guest it can also be that the log of his account is not here yet. An account that somebody has made up
                 // looks just like that, so nobody waits for it.
+                | Unknown::NotReadYet { .. }
+                | Unknown::ListNotRead { .. }
                 | Unknown::Members(Why::NoAnswer) => not_shown,
                 Unknown::NotRead(_)
                 | Unknown::Members(_)
                 | Unknown::Waiting { .. }
                 | Unknown::HeadValue
+                | Unknown::Rows(_)
                 | Unknown::Note => None,
             },
         }
@@ -237,6 +247,10 @@ pub struct Parting<'a> {
     theirs: BTreeSet<Hash48>,
     /// Those of them that were read, the newest first, without what only stands in such a list.
     way: Vec<Checked>,
+    /// Those of them that somebody has set the files back over.
+    set_back_over: BTreeSet<LogPoint>,
+    /// The entries of the storage's history that are no part of the log, the newest first.
+    left_out: Vec<LeftOut>,
     /// The note of this device about its last entry.
     note: Remembered,
     /// The restores after this entry, as long as one of them can be the reason why the storage does not have it.
@@ -267,6 +281,8 @@ impl<'a> Parting<'a> {
             asked: None,
             theirs: BTreeSet::new(),
             way: Vec::new(),
+            set_back_over: BTreeSet::new(),
+            left_out: Vec::new(),
             note: ours.clone(),
             cuts: Cuts::after(&space, ours.entry().point, ours.restore_epoch),
             aside: None,
@@ -441,8 +457,19 @@ impl<'a> Parting<'a> {
             // A checkpoint of the storage lists it, and a prune has deleted it. An older one that both have does as well.
             return Ok(None);
         }
-        let entry = match check_named(opened, &self.space, &wanted.entry) {
-            Ok(entry) => entry,
+        let entry = match self.read_theirs(wanted, opened) {
+            Ok(OnTheWay::Taken(entry)) => entry,
+            Ok(OnTheWay::LeftOut(why)) => {
+                self.theirs.insert(hash);
+                if wanted.theirs {
+                    let entry = wanted.entry;
+                    self.left_out.push(LeftOut { entry, why });
+                }
+                return self.ours_is_left_out(wanted, opened, why);
+            }
+            Err(NotTaken::NotKnown(Unknown::Missing)) if only_as_a_state(&wanted.links) => {
+                return Ok(None);
+            }
             Err(why) if !wanted.theirs && wanted.ours == HadIt::IsSaid => {
                 // The storage has it in a list and does not ask for it. Only the false entry does, and it can have given the object of the
                 // entry another name.
@@ -450,9 +477,6 @@ impl<'a> Parting<'a> {
             }
             Err(why) => return Err(why),
         };
-        for link in &wanted.links {
-            link.fits(&Facts::of(entry.body()))?;
-        }
         self.theirs.insert(hash);
         match self.had(wanted) {
             HadIt::Yes => return Ok(Some(entry)),
@@ -465,14 +489,55 @@ impl<'a> Parting<'a> {
             // A checkpoint of the storage lists it. The way back goes on at the start of that list and leaves out what lies in between.
             return Ok(None);
         }
-        for (earlier, link) in named_by(entry.body(), &self.space) {
+        for (earlier, link) in named_by(&entry, &self.space, &wanted.links) {
             self.want_theirs(earlier, Some(link));
+        }
+        if all_aside(&wanted.links) {
+            self.set_back_over.insert(entry.entry().point);
         }
         if let Kind::Checkpoint { listed, .. } = &entry.body().kind {
             self.theirs.extend(listed);
         }
         self.way.push(entry);
         Ok(None)
+    }
+
+    /// Checks an entry of the storage's history. One that is only in the list of a checkpoint may be a bad one: somebody had set the files back
+    /// over it before the checkpoint was made, and the list has it all the same.
+    fn read_theirs(&self, wanted: &Wanted, opened: Read<&[u8]>) -> Result<OnTheWay, NotTaken> {
+        let (entry, links) = (&wanted.entry, wanted.links.as_slice());
+        let known = ahead(links);
+        let ahead = Ahead {
+            vouched: known.vouched || wanted.ours == HadIt::Yes,
+            ..known
+        };
+        if wanted.theirs {
+            return read_named_as(opened, &self.space, entry, links, ahead);
+        }
+        match (check_named(opened, &self.space, entry, ahead), wanted.ours) {
+            (Ok(entry), _) => Ok(OnTheWay::Taken(entry)),
+            (Err(why @ NotTaken::Refused(_)), HadIt::Yes) => Ok(OnTheWay::LeftOut(why)),
+            (Err(why), _) => Err(why),
+        }
+    }
+
+    /// An entry of the storage's history is bad, and somebody has set the files back over it. When this device had taken it, it goes on from
+    /// an earlier one.
+    fn ours_is_left_out(
+        &mut self,
+        wanted: &Wanted,
+        opened: Read<&[u8]>,
+        why: NotTaken,
+    ) -> Result<Option<Checked>, NotTaken> {
+        match (wanted.ours, why) {
+            (HadIt::No | HadIt::IsSaid, _) => Ok(None),
+            (HadIt::Yes, NotTaken::Refused(why)) => {
+                let body = read_ours(opened, &self.space, &wanted.entry)?;
+                self.note_ours(&wanted.entry, &body, Err(why), wanted.ours);
+                Ok(None)
+            }
+            (HadIt::Yes, NotTaken::NotKnown(_)) => Err(why),
+        }
     }
 
     /// Whether this device came past an entry of the storage's history. While it is open whether a restore has taken its last entry away,
@@ -515,9 +580,21 @@ impl<'a> Parting<'a> {
                 }
             }
         };
+        self.note_ours(entry, &body, counts, wanted.ours);
+        Ok(())
+    }
+
+    /// Notes an entry that this device had and that is no common one, and asks for the ones before it.
+    fn note_ours(
+        &mut self,
+        entry: &EntryRef,
+        body: &Body,
+        counts: Result<(), Refusal>,
+        ours: HadIt,
+    ) {
         // Bob can name a true entry of Anna that this device has never seen. What lies before that one is his word too.
         let had = match counts {
-            Ok(()) => wanted.ours,
+            Ok(()) => ours,
             Err(_) => HadIt::IsSaid,
         };
         self.only_ours.push(OnlyOurs {
@@ -528,7 +605,6 @@ impl<'a> Parting<'a> {
         for earlier in body.before.entries() {
             self.want(*earlier, had);
         }
-        Ok(())
     }
 
     /// Goes on without an entry that only a false one names. See [`PassedOver`].
@@ -595,6 +671,13 @@ impl<'a> Parting<'a> {
         Some(last)
     }
 
+    /// The entries of the storage's history that are no part of the log, the newest first, as far as the way went
+    /// ([`crate::Walk::left_out`]).
+    #[must_use]
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
     /// The entries of the storage after the common one, the oldest first.
     fn after<'s>(&'s self, common: Option<&Checked>) -> impl Iterator<Item = &'s Checked> + 's {
         let end = common.map(|common| common.entry().number());
@@ -608,14 +691,16 @@ impl<'a> Parting<'a> {
         let mut places = self.note.guests.up_to(end);
         // A device that came past the common entry through the list of a checkpoint has not read it before.
         if let Some(common) = common {
-            places.note_entry(common.body());
+            places.note_entry(common.body(), &self.space);
         }
-        for entry in self.after(common) {
+        let is_aside = |entry: &&Checked| self.set_back_over.contains(&entry.entry().point);
+        for entry in self.after(common).filter(|entry| !is_aside(entry)) {
+            places.set_back_by(entry.body());
             match self.space.place {
-                Place::OneAfterTheOther => places.check(entry.body())?,
+                Place::OneAfterTheOther => places.check(entry.body(), &self.space)?,
                 Place::AtTheSameTime => {}
             }
-            places.note_entry(entry.body());
+            places.note_entry(entry.body(), &self.space);
         }
         Ok(places)
     }

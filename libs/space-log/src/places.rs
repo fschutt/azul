@@ -134,12 +134,7 @@ pub(crate) fn look(
 }
 
 /// Whether the newest head of the list says that there never was such a place.
-fn is_over(
-    space: &Space<'_>,
-    list: WhichList,
-    place: &Place,
-    since: Option<LeaderTime>,
-) -> bool {
+fn is_over(space: &Space<'_>, list: WhichList, place: &Place, since: Option<LeaderTime>) -> bool {
     match (since, space.members.end(list)) {
         (Some(since), Some(end)) => match place.waiting(FirstHad::At(since), &end) {
             Waiting::OtherHash => true,

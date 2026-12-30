@@ -11,13 +11,17 @@
 //!
 //! The account of the guest can be set back itself. Then some places are gone from its log and the numbers are given out again, so a place is
 //! compared only when it is in the log of today ([`crate::Members::fits`]).
+//!
+//! An entry that somebody has set the files back over names no place either. Example: entry 104 of a guest names place 25, and entry 105 sets
+//! the files back to 103. A device that comes later reads 104 only in passing, and one that cannot open it leaves it out. So a device that
+//! stood on 104 forgets the 25 with entry 105, and all of them take the same entries afterwards.
 
 use std::collections::BTreeMap;
 
 use azlin_regbase::Place;
 use azlin_seams::AccountId;
 
-use crate::body::{Author, Body, Home};
+use crate::body::{Author, Body, Home, Kind};
 use crate::check::Refusal;
 use crate::names::EntryNumber;
 use crate::places::{is_there, Fits, WhichList};
@@ -63,13 +67,26 @@ impl GuestPlaces {
             return;
         }
         if let Some(places) = self.0.get_mut(&account) {
-            places.retain(|it| match space.members.fits(WhichList::Guest(account), &it.log) {
-                Fits::Same | Fits::NotReadYet | Fits::NotKnown => true,
-                Fits::OtherHash | Fits::LostWithRestore => false,
-            });
+            places.retain(
+                |it| match space.members.fits(WhichList::Guest(account), &it.log) {
+                    Fits::Same | Fits::NotReadYet | Fits::NotKnown => true,
+                    Fits::OtherHash | Fits::LostWithRestore => false,
+                },
+            );
         }
         let named_by = body.number;
         self.note(account, GuestPlace { log, named_by });
+    }
+
+    /// Forgets what the entries have named that this one sets the files back over.
+    pub(crate) fn set_back_by(&mut self, body: &Body) {
+        match &body.kind {
+            Kind::SetBack { to, .. } => *self = self.up_to(Some(to.number())),
+            Kind::Change { .. }
+            | Kind::Compaction { .. }
+            | Kind::Checkpoint { .. }
+            | Kind::Yes { .. } => {}
+        }
     }
 
     /// Notes a place that comes after all those that are here, or is no later one than the last of them.

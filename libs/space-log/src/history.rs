@@ -74,9 +74,7 @@ impl History {
         for entry in way {
             let mut stays = false;
             let mut comes = match self.passed.last().and_then(|last| last.read) {
-                Some(last) if entry.body().before.highest() > last.number.get() => {
-                    Comes::AfterAGap
-                }
+                Some(last) if entry.body().before.highest() > last.number.get() => Comes::AfterAGap,
                 Some(_) | None => Comes::Next,
             };
             if let Kind::Checkpoint { start, listed, .. } = &entry.body().kind {

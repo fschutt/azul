@@ -4,7 +4,7 @@
 //! storage would have nothing in common. So it reads back to the newest checkpoint once, and notes the entries on the way and those that the
 //! checkpoint lists.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::Read;
 
@@ -12,7 +12,7 @@ use crate::body::Kind;
 use crate::check::Checked;
 use crate::guests::GuestPlaces;
 use crate::history::History;
-use crate::links::{named_by, read_named, Link, OnTheWay};
+use crate::links::{all_aside, named_by, read_named, Link, OnTheWay};
 use crate::names::{EntryRef, LogPoint};
 use crate::space::Space;
 use crate::walk::{Remembered, Step, MOST_OPENED};
@@ -27,6 +27,8 @@ pub struct LookBack<'a> {
     note: Remembered,
     /// Every entry that was read, the newest first.
     way: Vec<Checked>,
+    /// Those of them that somebody has set the files back over.
+    aside: BTreeSet<LogPoint>,
     /// What is still to be read, and what the later ones say about it. The highest number comes first. It is one entry, or some more where
     /// the files were set back.
     open: BTreeMap<LogPoint, (EntryRef, Vec<Link>)>,
@@ -43,6 +45,7 @@ impl<'a> LookBack<'a> {
             space,
             note,
             way: Vec::new(),
+            aside: BTreeSet::new(),
             open: BTreeMap::new(),
         };
         look.enter(newest.clone(), &[]);
@@ -73,7 +76,7 @@ impl<'a> LookBack<'a> {
     #[must_use]
     pub fn remember(&self) -> Remembered {
         let mut note = self.note.clone();
-        note.go_on(self.way.iter().rev(), &self.space);
+        note.go_on(self.way.iter().rev(), &self.aside, &self.space);
         note
     }
 
@@ -89,6 +92,9 @@ impl<'a> LookBack<'a> {
                 let (_, links) = open.or_insert_with(|| (earlier, Vec::new()));
                 links.push(link);
             }
+        }
+        if all_aside(links) {
+            self.aside.insert(entry.entry().point);
         }
         self.way.push(entry);
     }

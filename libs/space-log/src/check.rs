@@ -38,6 +38,7 @@ use crate::entry::{hash_of, signed_input};
 use crate::names::{EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 use crate::places::{self, Stand, WhichList};
 use crate::space::{KeyChange, Place, Space, Writer};
+use crate::versions::ListFault;
 
 /// The most numbers that a head or an entry leaves out after a restore. The storage goes on above the highest number that it ever gave out,
 /// and the copy is at most some weeks older than that. Without a limit one false number near the highest one there is would be the last
@@ -184,6 +185,8 @@ impl NotTaken {
                 | Refusal::NotTheRestored { .. }
                 | Refusal::Behind { .. }
                 | Refusal::OtherHistory { .. }
+                // Either the author of the entry has named a false one before it, or the server has shown two histories.
+                | Refusal::WithoutOurs { .. }
                 // The record that names the entry can be one that this device has not read.
                 | Refusal::LostPlace { .. }
                 // The bytes are not the ones that are meant, and the storage may have those too.
@@ -213,6 +216,8 @@ impl NotTaken {
             },
             NotTaken::NotKnown(why) => match why {
                 Unknown::Unreadable | Unknown::Flaw(_) | Unknown::Author { .. } => true,
+                // The signed entry names the bytes by their sum, so these are the ones that its author has stored.
+                Unknown::Rows(why) => matches!(why, ListFault::TooLong | ListFault::Unreadable),
                 Unknown::HeadValue
                 | Unknown::Missing
                 | Unknown::NotRead(_)
@@ -223,6 +228,44 @@ impl NotTaken {
                 | Unknown::ListNotRead { .. }
                 | Unknown::Note
                 | Unknown::TooFar => false,
+            },
+        }
+    }
+
+    /// Whether the device asks again, and does nothing before it has another answer. That is so when something could not be read, and when the
+    /// fault is not one of the entry. Example: the head is one from before a restore, so the storage has to show another one.
+    pub(crate) const fn asks_again(&self) -> bool {
+        match self {
+            NotTaken::Refused(why) => matches!(
+                why,
+                Refusal::NotAnnounced { .. }
+                    | Refusal::BeforeTheRestore { .. }
+                    | Refusal::NotTheRestored { .. }
+                    | Refusal::Behind { .. }
+                    | Refusal::OtherHistory { .. }
+            ),
+            NotTaken::NotKnown(why) => match why {
+                Unknown::NotRead(why) => !stays_unread(why),
+                Unknown::Members(_)
+                | Unknown::NotReadYet { .. }
+                | Unknown::ListNotRead { .. }
+                | Unknown::HeadValue
+                | Unknown::Note
+                | Unknown::TooFar => true,
+                Unknown::Missing
+                | Unknown::Unreadable
+                | Unknown::Flaw(_)
+                | Unknown::Newer { .. }
+                | Unknown::Author { .. }
+                | Unknown::Waiting { .. }
+                | Unknown::Rows(
+                    ListFault::OtherBytes
+                    | ListFault::TooLong
+                    | ListFault::Missing
+                    | ListFault::Unreadable
+                    | ListFault::Newer { .. },
+                ) => false,
+                Unknown::Rows(ListFault::NotRead(why)) => !stays_unread(why),
             },
         }
     }
@@ -451,13 +494,13 @@ pub enum Refusal {
     },
     /// The rows of the entry do not name what it did to the files ([`Checked::names_the_difference`]). No program of ours makes such an
     /// entry, because it makes the rows from the same difference.
-    #[error("entry {number} says that it takes away {says} files, and {gone} of them are missing")]
+    #[error("entry {number} does not say what it did to the files: by its own words {says} are gone, and {gone} are")]
     OtherRows {
         /// The number of the entry.
         number: EntryNumber,
-        /// How many files it says that it takes away.
+        /// How many files are gone by its own words.
         says: u64,
-        /// How many are gone.
+        /// How many are gone. When this is the same number, it leaves out another change.
         gone: u64,
     },
     /// The entry sets the files back to one that is not in its own history.
@@ -479,6 +522,52 @@ pub enum Refusal {
         /// The number of the entry of this device.
         ours: EntryNumber,
     },
+    /// The entry says what was before it, and the last entry of this device is not in there. This is the word of [`crate::last_good`] for
+    /// [`crate::GoesOn::No`]. A person decides which of the two goes on.
+    #[error(
+        "the log before entry {number} does not have entry {ours}, which this device had taken"
+    )]
+    WithoutOurs {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The number of the entry of this device.
+        ours: EntryNumber,
+    },
+}
+
+impl Refusal {
+    /// The number of the entry that is at fault, when the refusal says it.
+    pub(crate) const fn number(&self) -> Option<EntryNumber> {
+        match self {
+            Refusal::NotOnTheRestored { number, .. }
+            | Refusal::Numbers { number, .. }
+            | Refusal::TooManyLeftOut { number, .. }
+            | Refusal::OtherHistory { number }
+            | Refusal::NoSuchPlace { number, .. }
+            | Refusal::LostPlace { number, .. }
+            | Refusal::PositionFell { number, .. }
+            | Refusal::GuestFell { number, .. }
+            | Refusal::RestoreEpochFell { number, .. }
+            | Refusal::OtherFiles { number, .. }
+            | Refusal::OtherRows { number, .. }
+            | Refusal::NotInItsHistory { number, .. }
+            | Refusal::OverOurs { number, .. }
+            | Refusal::WithoutOurs { number, .. } => Some(*number),
+            Refusal::Contradiction(_)
+            | Refusal::OtherSpace { .. }
+            | Refusal::NotAnnounced { .. }
+            | Refusal::BeforeTheRestore { .. }
+            | Refusal::NotTheRestored { .. }
+            | Refusal::MergedHere
+            | Refusal::Behind { .. }
+            | Refusal::NoRight { .. }
+            | Refusal::NoRightAtTheNewKey { .. }
+            | Refusal::OldKey { .. }
+            | Refusal::KeyNotThereYet { .. }
+            | Refusal::Signatures(_)
+            | Refusal::BadSignature(_) => None,
+        }
+    }
 }
 
 /// What a head, or the entry after it, says about an entry, and what the entry says itself.
@@ -576,6 +665,9 @@ pub enum Unknown {
         /// The list.
         list: WhichList,
     },
+    /// The sealed list of the files that the entry touched cannot be used. So nobody can say whether the entry names what it did.
+    #[error("the list of the files that it touched cannot be used: {0}")]
+    Rows(ListFault),
     /// The note about the last entry that this device took cannot be read.
     #[error("the note about the last entry of this space cannot be read")]
     Note,
@@ -1034,7 +1126,7 @@ fn comes_after(
 }
 
 /// This device took the entry itself. When a restore has taken away the places that it names, it still counts.
-const TAKEN_BY_US: Ahead = Ahead {
+pub(crate) const TAKEN_BY_US: Ahead = Ahead {
     vouched: true,
     since: None,
 };

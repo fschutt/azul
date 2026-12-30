@@ -41,12 +41,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_seams::{DeviceId, Hash48};
 
 use crate::body::{Kind, Sealed};
-use crate::check::{check_named, counts_in_no_history, Checked, NotTaken, Unknown};
+use crate::check::{check_named, counts_in_no_history, Ahead, Checked, NotTaken, Refusal, Unknown};
 use crate::codec;
+use crate::links::{all_aside, each_before, named_by, only_as_a_state, read_named, Link, OnTheWay};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::space::Space;
 use crate::versions::{opened, FileVersion, ListFault, Lists, RowList, VersionId, MOST_VERSIONS};
-use crate::walk::{goes_on, named_by, GoesOn, MOST_OPENED};
+use crate::walk::{to_the_end, GoesOn, Walk, MOST_OPENED};
 
 /// The most pages of one table. That is room for more than thirty million versions.
 pub const MOST_PAGES: usize = 4_096;
@@ -196,7 +197,9 @@ impl Doubt {
                 NotTaken::NotKnown(why) => match why {
                     Unknown::NotRead(_)
                     | Unknown::Newer { .. }
-                    | Unknown::NotYet { .. }
+                    // The program reads on in the list, or gives this to `Waits::heard`.
+                    | Unknown::NotReadYet { .. }
+                    | Unknown::ListNotRead { .. }
                     | Unknown::Waiting { .. }
                     | Unknown::Members(_) => true,
                     Unknown::HeadValue
@@ -204,6 +207,7 @@ impl Doubt {
                     | Unknown::Unreadable
                     | Unknown::Flaw(_)
                     | Unknown::Author { .. }
+                    | Unknown::Rows(_)
                     | Unknown::Note
                     | Unknown::TooFar => false,
                 },
@@ -241,7 +245,10 @@ impl Origins {
             in_the_log: BTreeSet::new(),
             newest_table: None,
         };
-        way_back(newest, space, lists, |entry| read.take(entry, lists))?;
+        way_back(newest, space, lists, |entry| match entry {
+            Passed::Taken(entry, links) => read.take(entry, all_aside(links), lists),
+            Passed::LeftOut(_) => Ok(Way::GoesOn),
+        })?;
         if !read.met {
             // This is not the log that the device has read before, or that log lies too far back to say so.
             self.in_the_log.clear();
@@ -326,7 +333,24 @@ impl Origins {
     ) -> Result<Checked, Doubt> {
         let number = line.entry.number();
         let not_judged = |why| Doubt::Entry { entry: number, why };
-        let entry = open(&line.entry, space, lists).map_err(not_judged)?;
+        let in_the_log = self.in_the_log.contains(&line.entry.point);
+        let known = Ahead {
+            vouched: in_the_log,
+            since: None,
+        };
+        // A restore can have taken away the places that it names. Then it counts when something signed names it, or an entry after it.
+        let (entry, lost) = match open(&line.entry, space, lists, known) {
+            Ok(entry) => (entry, None),
+            Err(NotTaken::Refused(why @ Refusal::LostPlace { .. })) => {
+                let known = Ahead {
+                    vouched: true,
+                    ..known
+                };
+                let entry = open(&line.entry, space, lists, known).map_err(not_judged)?;
+                (entry, Some(why))
+            }
+            Err(why) => return Err(not_judged(why)),
+        };
         let made_by = entry.body().author.device;
         if made_by != line.version.author_device {
             return Err(Doubt::SomebodyElse {
@@ -338,17 +362,23 @@ impl Origins {
         if !list.has_brought(&line.version.id) {
             return Err(Doubt::NotInItsList { entry: number });
         }
-        if self.in_the_log.contains(&line.entry.point) {
+        if in_the_log {
             return Ok(entry);
         }
         let from = entry.remember();
-        match counts_in_no_history(space, &from.claim()) {
-            Ok(()) => return Ok(entry),
-            Err(NotTaken::Refused(_)) => {}
-            Err(why @ NotTaken::NotKnown(_)) => return Err(not_judged(why)),
+        if lost.is_none() {
+            match counts_in_no_history(space, &from.claim()) {
+                Ok(()) => return Ok(entry),
+                Err(NotTaken::Refused(_)) => {}
+                Err(why @ NotTaken::NotKnown(_)) => return Err(not_judged(why)),
+            }
         }
-        match goes_on(*space, &from, newest, lists) {
-            GoesOn::Yes => Ok(entry),
+        let mut walk = Walk::new(*space, &from, newest);
+        match to_the_end(&mut walk, lists) {
+            GoesOn::Yes => match lost {
+                Some(why) if !walk.has_ours_by_a_name() => Err(not_judged(why.into())),
+                Some(_) | None => Ok(entry),
+            },
             GoesOn::No | GoesOn::OursFell(_) | GoesOn::SetBack { .. } => {
                 Err(Doubt::NotInTheLog { entry: number })
             }
@@ -368,7 +398,8 @@ impl Origins {
     /// Every object of the log that has to stay in the storage, by name. A prune deletes none of these:
     ///
     /// - for each version that is kept, the entry that brought it and the list of that entry;
-    /// - all entries back to the last checkpoint, with their lists and tables. A device that was away for a day reads them;
+    /// - all entries back to the last checkpoint, with their lists and tables. A device that was away for a day reads them. Those that somebody
+    ///   has set the files back over are among them, also bad ones, so that every device can say what was wrong with them;
     /// - the checkpoints before that one. A device that was away for a year reads them;
     /// - the entries before the first checkpoint, when its list does not begin at the first entry of the space. No list has them, so a device
     ///   that stands on one of them would never find it again.
@@ -394,30 +425,39 @@ impl Origins {
             .into_iter()
             .flat_map(|entry| [entry.object(), entry.rows_object()])
             .collect();
-        let mut starts: Vec<EntryRef> = Vec::new();
+        let mut starts = Wanted::default();
         way_back(newest, space, lists, |entry| {
+            let (entry, links) = match entry {
+                Passed::Taken(entry, links) => (entry, links),
+                Passed::LeftOut(entry) => {
+                    names.insert(entry.object());
+                    return Ok(Way::GoesOn);
+                }
+            };
             names.insert(entry.entry().object());
-            names.extend(named_objects(entry, lists)?);
+            names.extend(named_objects(entry, all_aside(links), lists)?);
             Ok(match &entry.body().kind {
                 Kind::Change { .. }
                 | Kind::Compaction { .. }
                 | Kind::SetBack { .. }
                 | Kind::Yes { .. } => Way::GoesOn,
-                Kind::Checkpoint { start, .. } => {
-                    starts.push(*start);
+                Kind::Checkpoint { .. } => {
+                    starts.extend(named_by(entry, space, links));
                     Way::Ends
                 }
             })
         })?;
-        let mut seen: BTreeSet<LogPoint> = BTreeSet::new();
-        while let Some(start) = starts.pop() {
-            if !seen.insert(start.point) {
-                continue;
-            }
-            let earlier = match open(&start, space, lists) {
-                Ok(earlier) => earlier,
+        while let Some((start, links)) = starts.next() {
+            let bytes = lists.opened(&start);
+            let earlier = match read_named(bytes.as_ref().map(Vec::as_slice), space, &start, &links)
+            {
+                Ok(OnTheWay::Taken(earlier)) => earlier,
                 // What is not there does not have to stay.
                 Err(NotTaken::NotKnown(Unknown::Missing)) => continue,
+                Ok(OnTheWay::LeftOut(_)) => {
+                    names.insert(start.object());
+                    continue;
+                }
                 Err(why) => {
                     return Err(NotReadOn::Entry {
                         entry: start.number(),
@@ -426,8 +466,7 @@ impl Origins {
                 }
             };
             names.insert(start.object());
-            let earlier = named_by(earlier.body(), space);
-            starts.extend(earlier.into_iter().map(|(entry, _)| entry));
+            starts.extend(named_by(&earlier, space, &links));
         }
         Ok(names)
     }
@@ -545,6 +584,7 @@ pub enum NoTable<E> {
 }
 
 /// What comes after an entry on a way back.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
     /// The entries before it.
     GoesOn,
@@ -552,41 +592,83 @@ enum Way {
     Ends,
 }
 
+/// An entry on a way back.
+enum Passed<'e> {
+    /// It belongs to the log. With it comes what the later ones say about it.
+    Taken(&'e Checked, &'e [Link]),
+    /// It is a bad one, and somebody has set the files back over it.
+    LeftOut(&'e EntryRef),
+}
+
+/// The entries that are still to be read, each with what the later ones say about it.
+#[derive(Default)]
+struct Wanted(BTreeMap<LogPoint, (EntryRef, Vec<Link>)>);
+
+impl Wanted {
+    fn extend(&mut self, earlier: impl IntoIterator<Item = (EntryRef, Link)>) {
+        for (entry, link) in earlier {
+            let known = self.0.entry(entry.point);
+            let (_, links) = known.or_insert_with(|| (entry, Vec::new()));
+            links.push(link);
+        }
+    }
+
+    /// The one with the highest number: whatever names an entry has a higher one.
+    fn next(&mut self) -> Option<(EntryRef, Vec<Link>)> {
+        self.0.pop_last().map(|(_, wanted)| wanted)
+    }
+}
+
 /// Goes back from an entry and gives each one, checked, to `take`. An entry that two later ones name is given once.
 fn way_back(
     newest: &Checked,
     space: &Space<'_>,
     lists: &dyn Lists,
-    mut take: impl FnMut(&Checked) -> Result<Way, NotReadOn>,
+    mut take: impl FnMut(Passed<'_>) -> Result<Way, NotReadOn>,
 ) -> Result<(), NotReadOn> {
-    let mut entry = newest.clone();
-    let mut wanted: BTreeMap<LogPoint, EntryRef> = BTreeMap::new();
+    let mut wanted = Wanted::default();
+    let mut read = Some((newest.clone(), Vec::new()));
+    let mut has_ended = false;
     for _ in 0..MOST_OPENED {
-        match take(&entry)? {
-            Way::GoesOn => {
-                let before = entry.body().before.entries();
-                wanted.extend(before.map(|earlier| (earlier.point, *earlier)));
+        if let Some((entry, links)) = read.take() {
+            match take(Passed::Taken(&entry, &links))? {
+                Way::GoesOn => wanted.extend(each_before(&entry, space, &links)),
+                Way::Ends => has_ended = true,
             }
-            Way::Ends => {}
         }
-        // The highest number first: whatever names an entry has a higher one.
-        let Some((_, next)) = wanted.pop_last() else {
+        let Some((next, links)) = wanted.next() else {
             return Ok(());
         };
-        entry = open(&next, space, lists).map_err(|why| NotReadOn::Entry {
-            entry: next.number(),
-            why,
-        })?;
+        if has_ended && only_as_a_state(&links) {
+            // The files were set back to an entry behind the end.
+            continue;
+        }
+        let bytes = lists.opened(&next);
+        match read_named(bytes.as_ref().map(Vec::as_slice), space, &next, &links) {
+            Ok(OnTheWay::Taken(entry)) => read = Some((entry, links)),
+            Ok(OnTheWay::LeftOut(_)) => {
+                take(Passed::LeftOut(&next))?;
+            }
+            Err(why) => {
+                let entry = next.number();
+                return Err(NotReadOn::Entry { entry, why });
+            }
+        }
     }
     Err(NotReadOn::Entry {
-        entry: entry.entry().number(),
+        entry: newest.entry().number(),
         why: Unknown::TooFar.into(),
     })
 }
 
-fn open(entry: &EntryRef, space: &Space<'_>, lists: &dyn Lists) -> Result<Checked, NotTaken> {
+fn open(
+    entry: &EntryRef,
+    space: &Space<'_>,
+    lists: &dyn Lists,
+    known: Ahead,
+) -> Result<Checked, NotTaken> {
     let bytes = lists.opened(entry);
-    check_named(bytes.as_ref().map(Vec::as_slice), space, entry)
+    check_named(bytes.as_ref().map(Vec::as_slice), space, entry, known)
 }
 
 /// What [`Origins::read_on`] has found on the way back.
@@ -601,7 +683,13 @@ struct ReadOn {
 }
 
 impl ReadOn {
-    fn take(&mut self, entry: &Checked, lists: &dyn Lists) -> Result<Way, NotReadOn> {
+    /// Reads the list of an entry. When somebody has set the files back over it (`is_aside`), nobody needs a list that is damaged for good.
+    fn take(
+        &mut self,
+        entry: &Checked,
+        is_aside: bool,
+        lists: &dyn Lists,
+    ) -> Result<Way, NotReadOn> {
         let (at, body) = (*entry.entry(), entry.body());
         if self.ours == Some(at.point) {
             self.met = true;
@@ -617,28 +705,31 @@ impl ReadOn {
             Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => Some(origins),
         };
         if let Some(named) = origins {
-            self.newest_table.get_or_insert(TableAt {
-                entry: at,
-                named: *named,
-            });
             // Behind a checkpoint entries may be gone. Behind a compaction they are not, so a device whose own entry lies further back goes
             // on by the lists.
             let ours_lies_behind = self.ours.is_some_and(|ours| ours.number < at.number());
             let is_checkpoint = matches!(body.kind, Kind::Checkpoint { .. });
-            if ours_lies_behind && !is_checkpoint {
-                return Ok(Way::GoesOn);
-            }
-            for named in table(lists, &at, named).map_err(not_read)? {
-                for ((entry, author_device), versions) in page(lists, &named).map_err(not_read)? {
-                    let version = |id| FileVersion { id, author_device };
-                    let line = |id| Line {
-                        version: version(id),
-                        entry,
-                    };
-                    self.lines.extend(versions.into_iter().map(line));
+            let is_needed = is_checkpoint || !ours_lies_behind;
+            let lines = if is_needed {
+                match lines_of(&at, named, lists) {
+                    Ok(lines) => Some(lines),
+                    Err(why) if is_aside && !why.may_pass() => return Ok(Way::GoesOn),
+                    Err(why) => return Err(not_read(why)),
                 }
-            }
-            return Ok(Way::Ends);
+            } else {
+                None
+            };
+            self.newest_table.get_or_insert(TableAt {
+                entry: at,
+                named: *named,
+            });
+            return Ok(match lines {
+                Some(lines) => {
+                    self.lines.extend(lines);
+                    Way::Ends
+                }
+                None => Way::GoesOn,
+            });
         }
         let line = |id: &VersionId| Line {
             version: FileVersion {
@@ -647,11 +738,30 @@ impl ReadOn {
             },
             entry: at,
         };
-        let list = list_of(entry, lists).map_err(not_read)?;
-        self.lines.extend(list.brought().map(line));
+        match list_of(entry, lists) {
+            Ok(list) => self.lines.extend(list.brought().map(line)),
+            Err(why) if is_aside && !why.may_pass() => {}
+            Err(why) => return Err(not_read(why)),
+        }
         self.in_the_log.insert(at.point);
         Ok(Way::GoesOn)
     }
+}
+
+/// Every line of the table that an entry names.
+fn lines_of(entry: &EntryRef, named: &Sealed, lists: &dyn Lists) -> Result<Vec<Line>, ListFault> {
+    let mut lines = Vec::new();
+    for named in table(lists, entry, named)? {
+        for ((entry, author_device), versions) in page(lists, &named)? {
+            let version = |id| FileVersion { id, author_device };
+            let line = |id| Line {
+                version: version(id),
+                entry,
+            };
+            lines.extend(versions.into_iter().map(line));
+        }
+    }
+    Ok(lines)
 }
 
 /// The name of a page in the storage. Several tables name one page, so its name is its own sum and not the number of an entry.
@@ -670,7 +780,7 @@ fn table(lists: &dyn Lists, entry: &EntryRef, named: &Sealed) -> Result<Vec<Seal
 
 /// The list of an entry; empty for one that is no change. An entry that sets the files back brings no version: each one that is there again
 /// was brought by the entry that is named for it already.
-fn list_of(entry: &Checked, lists: &dyn Lists) -> Result<RowList, ListFault> {
+pub(crate) fn list_of(entry: &Checked, lists: &dyn Lists) -> Result<RowList, ListFault> {
     match &entry.body().kind {
         Kind::Change { rows, .. } => {
             RowList::from_bytes(&opened(lists, &entry.entry().rows_object(), rows)?)
@@ -682,17 +792,26 @@ fn list_of(entry: &Checked, lists: &dyn Lists) -> Result<RowList, ListFault> {
     }
 }
 
-/// The names of the lists and of the table with its pages that an entry names.
-fn named_objects(entry: &Checked, lists: &dyn Lists) -> Result<Vec<String>, NotReadOn> {
+/// The names of the lists and of the table with its pages that an entry names. Of a table that is damaged for good, and that nobody needs any
+/// more because the files were set back over its entry (`is_aside`), only the name.
+fn named_objects(
+    entry: &Checked,
+    is_aside: bool,
+    lists: &dyn Lists,
+) -> Result<Vec<String>, NotReadOn> {
     let at = entry.entry();
     match &entry.body().kind {
         Kind::SetBack { .. } | Kind::Yes { .. } => Ok(Vec::new()),
         Kind::Change { .. } => Ok(vec![at.rows_object()]),
         Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => {
-            let pages = table(lists, at, origins).map_err(|why| NotReadOn::List {
-                entry: at.number(),
-                why,
-            })?;
+            let pages = match table(lists, at, origins) {
+                Ok(pages) => pages,
+                Err(why) if is_aside && !why.may_pass() => Vec::new(),
+                Err(why) => {
+                    let entry = at.number();
+                    return Err(NotReadOn::List { entry, why });
+                }
+            };
             let mut names = vec![at.origins_object()];
             names.extend(pages.iter().map(page_object));
             Ok(names)

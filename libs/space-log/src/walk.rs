@@ -20,7 +20,7 @@ use azlin_seams::{AccountId, Hash48, RestoreEpoch};
 
 use crate::body::{Author, Before, Body, FilesRoot, Kind, Position};
 use crate::check::{
-    history_is_named, named_body, still_counts, stays_unread, Checked, Claim, NotTaken, Refusal,
+    history_is_named, named_body, stays_unread, still_counts, Checked, Claim, NotTaken, Refusal,
     Unknown,
 };
 use crate::codec;
@@ -30,9 +30,9 @@ pub use crate::guests::{MOST_GUESTS, MOST_PLACES};
 use crate::history::History;
 pub use crate::history::KEPT_IN_A_ROW;
 use crate::links::{
-    all_aside, all_fit, as_before, named_by, only_as_a_state, read_named, Facts, Link, OnTheWay,
+    ahead, all_aside, all_fit, as_before, named_by, only_as_a_state, read_named, Facts, LeftOut,
+    Link, OnTheWay,
 };
-pub use crate::links::LeftOut;
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
 use crate::places::{is_there, WhichList};
 use crate::space::{Place, Space};
@@ -108,13 +108,16 @@ impl Remembered {
         codec::read_remembered(bytes)
     }
 
-    /// Notes what the entries on the way say, the oldest first.
+    /// Notes what the entries on the way say, the oldest first. `aside` are those of them that somebody has set the files back over.
     pub(crate) fn go_on<'c>(
         &mut self,
         way: impl Iterator<Item = &'c Checked> + Clone,
+        aside: &BTreeSet<LogPoint>,
         space: &Space<'_>,
     ) {
-        for entry in way.clone() {
+        let is_aside = |entry: &&Checked| aside.contains(&entry.entry().point);
+        for entry in way.clone().filter(|entry| !is_aside(entry)) {
+            self.guests.set_back_by(entry.body());
             self.guests.note_entry(entry.body(), space);
         }
         self.history.go_on(way);
@@ -186,7 +189,11 @@ pub trait Entries {
 
 /// Whether `to` goes on from the last entry that this device took.
 pub fn goes_on(space: Space<'_>, from: &Remembered, to: &Checked, entries: &dyn Entries) -> GoesOn {
-    let mut walk = Walk::new(space, from, to);
+    to_the_end(&mut Walk::new(space, from, to), entries)
+}
+
+/// Gives a walk what it asks for, until it has the answer.
+pub(crate) fn to_the_end(walk: &mut Walk<'_>, entries: &dyn Entries) -> GoesOn {
     loop {
         match walk.step() {
             Step::Done(answer) => return answer,
@@ -245,7 +252,10 @@ pub struct Walk<'a> {
     asked: Option<Asked>,
     /// For each account of a guest on the way, the place in the entry that was read last, and the number of that entry.
     guests: BTreeMap<AccountId, (PlaceInAList, EntryNumber)>,
+    /// The last entry of this device was met.
     met: bool,
+    /// And something signed names it or an entry after it ([`Space::is_named`]).
+    is_vouched: bool,
     answer: Option<GoesOn>,
 }
 
@@ -269,6 +279,7 @@ impl<'a> Walk<'a> {
             asked: None,
             guests: BTreeMap::new(),
             met: false,
+            is_vouched: false,
             answer: None,
         };
         // An entry that was lost with a restore is judged by nobody any more. So first it has to be seen whether this one was.
@@ -301,9 +312,13 @@ impl<'a> Walk<'a> {
         match self.space.place {
             Place::AtTheSameTime => GoesOn::Yes,
             Place::OneAfterTheOther => {
-                let mut bodies = self.in_the_log().map(Checked::body);
-                let check = |body| self.from.guests.check(body, &self.space);
-                let falls = bodies.find_map(|body| check(body).err());
+                let mut noted = self.from.guests.clone();
+                let new: Vec<&Body> = self.in_the_log().map(Checked::body).collect();
+                let mut oldest_first = new.into_iter().rev();
+                let falls = oldest_first.find_map(|body| {
+                    noted.set_back_by(body);
+                    noted.check(body, &self.space).err()
+                });
                 falls.map_or(GoesOn::Yes, GoesOn::Refused)
             }
         }
@@ -436,7 +451,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The entries that were read and that nobody has set the files back over, the newest first.
-    fn in_the_log(&self) -> impl Iterator<Item = &Checked> {
+    pub(crate) fn in_the_log(&self) -> impl Iterator<Item = &Checked> {
         let is_aside = |entry: &&Checked| self.aside.contains(&entry.entry().point);
         self.way.iter().filter(move |entry| !is_aside(entry))
     }
@@ -451,6 +466,11 @@ impl<'a> Walk<'a> {
             .any(|entry| entry.entry().point == *point || entry.lists(point))
     }
 
+    /// Whether the last entry of this device was met, and something signed names it or an entry after it.
+    pub(crate) const fn has_ours_by_a_name(&self) -> bool {
+        self.is_vouched
+    }
+
     /// What the device writes down when it takes the new entry; `None` when the answer was not [`GoesOn::Yes`]. Without its last entry in
     /// the history the note comes from [`crate::Parting::remember`].
     #[must_use]
@@ -462,7 +482,7 @@ impl<'a> Walk<'a> {
         last.guests = self.from.guests.clone();
         last.history = self.from.history.clone();
         // The way begins with the newest entry.
-        last.go_on(self.way.iter().rev(), &self.space);
+        last.go_on(self.way.iter().rev(), &self.aside, &self.space);
         Some(last)
     }
 
@@ -534,6 +554,8 @@ impl<'a> Walk<'a> {
     /// Example: Eve writes an entry 101 that nobody can read, and then 102, which sets the files back to entry 50. The computers that have
     /// entry 100 cannot see it any more. That is not the fault of the server, which has shown everybody the same log. So the answer is no
     /// "another history". It is an entry of Eve that does not count, and a device sets the files back over it to entry 100.
+    ///
+    /// The other entry can lie beside ours too. Example: a computer that never saw entry 100 has asked the bad 101 what was before it.
     fn goes_over_ours(&self) -> Option<Refusal> {
         let ours = self.from.entry.number();
         self.in_the_log().find_map(|entry| {
@@ -542,7 +564,7 @@ impl<'a> Walk<'a> {
             };
             let number = entry.entry().number();
             let mut unread = self.left_out.iter().map(|it| it.entry.number());
-            let hides = to.number() < ours && unread.any(|it| it > ours && it < number);
+            let hides = to.number() <= ours && unread.any(|it| it > ours && it < number);
             hides.then_some(Refusal::OverOurs {
                 number,
                 to: to.number(),
@@ -567,8 +589,7 @@ impl<'a> Walk<'a> {
                 return None;
             };
             let (number, to) = (entry.entry().number(), to.point);
-            let in_between =
-                |it: &LeftOut| (to.number..number).contains(&it.entry.number());
+            let in_between = |it: &LeftOut| (to.number..number).contains(&it.entry.number());
             let is_known = if to.number > self.from.entry.number() {
                 is_said(&to) || self.left_out.iter().any(in_between)
             } else {
@@ -618,7 +639,9 @@ impl<'a> Walk<'a> {
     }
 
     fn note_state(&mut self, entry: &EntryRef, links: &[Link]) {
-        let mut says = links.iter().filter(|link| link.sets_back_to_it() && !link.is_aside());
+        let mut says = links
+            .iter()
+            .filter(|link| link.sets_back_to_it() && !link.is_aside());
         if let Some((says, Some(files))) = says.next().map(Link::later) {
             let of = *entry;
             self.states.push(State { of, says, files });
@@ -638,6 +661,7 @@ impl<'a> Walk<'a> {
         let ours = self.from.entry;
         if entry.entry().point == ours.point {
             self.met = true;
+            self.is_vouched = self.space.is_named(&ours.point);
         } else {
             let named = named_by(&entry, &self.space, links_of_it);
             if entry.lists(&ours.point) {
@@ -648,8 +672,9 @@ impl<'a> Walk<'a> {
                 }
                 self.meet(&ours, &links)?;
             } else {
-                let (at_ours, others): (Vec<_>, Vec<_>) =
-                    named.into_iter().partition(|(at, _)| at.point == ours.point);
+                let (at_ours, others): (Vec<_>, Vec<_>) = named
+                    .into_iter()
+                    .partition(|(at, _)| at.point == ours.point);
                 // What ours says is known without a look into the storage.
                 let links: Vec<Link> = at_ours.into_iter().map(|(_, link)| link).collect();
                 if !links.is_empty() {
@@ -705,6 +730,7 @@ impl<'a> Walk<'a> {
             &self.space,
         );
         self.met = true;
+        self.is_vouched |= ahead(links).vouched || self.space.is_named(&ours.point);
         self.note_state(ours, links);
         all_fit(links, &facts)
     }

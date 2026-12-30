@@ -242,8 +242,19 @@ pub(crate) fn read_named(
     entry: &EntryRef,
     links: &[Link],
 ) -> Result<OnTheWay, NotTaken> {
+    read_named_as(opened, space, entry, links, ahead(links))
+}
+
+/// The same for a way that knows more of the entry than the later ones say, for example that this device took it itself.
+pub(crate) fn read_named_as(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+    links: &[Link],
+    ahead: Ahead,
+) -> Result<OnTheWay, NotTaken> {
     let aside = all_aside(links);
-    let checked = match check_named(opened, space, entry, ahead(links)) {
+    let checked = match check_named(opened, space, entry, ahead) {
         Ok(checked) => checked,
         Err(why) if aside && why.leaves_it_out() => return Ok(OnTheWay::LeftOut(why)),
         Err(why) => return Err(why),
@@ -252,9 +263,7 @@ pub(crate) fn read_named(
     match all_fit(links, &facts) {
         Ok(()) => Ok(OnTheWay::Taken(checked)),
         // It is good by itself and does not fit the one that names it. That one was good too, and has set the files back over it.
-        Err(why) if aside && !is_stepped_over(links, &facts) => {
-            Ok(OnTheWay::LeftOut(why.into()))
-        }
+        Err(why) if aside && !is_stepped_over(links, &facts) => Ok(OnTheWay::LeftOut(why.into())),
         Err(why) => Err(why.into()),
     }
 }
@@ -342,6 +351,26 @@ pub(crate) fn named_by(
             before
                 .map(|entry| (*entry, link(named, false, ahead)))
                 .collect()
+        }
+    }
+}
+
+/// The entries before this one, and the one to which it sets the files back. A way that reads every entry goes by this one, also past a
+/// checkpoint.
+pub(crate) fn each_before(
+    entry: &Checked,
+    space: &Space<'_>,
+    links: &[Link],
+) -> Vec<(EntryRef, Link)> {
+    let body = entry.body();
+    match &body.kind {
+        Kind::Checkpoint { .. } => {
+            let link = as_before(entry, space, links);
+            let before = body.before.entries();
+            before.map(|entry| (*entry, link)).collect()
+        }
+        Kind::Change { .. } | Kind::Compaction { .. } | Kind::SetBack { .. } | Kind::Yes { .. } => {
+            named_by(entry, space, links)
         }
     }
 }
