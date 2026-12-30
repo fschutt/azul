@@ -146,7 +146,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_name() {
-    assert_eq!(Verb::ALL.len(), 56);
+    assert_eq!(Verb::ALL.len(), 57);
     let mut per_range: Vec<(u8, u16)> = Vec::new();
     for v in Verb::ALL {
         assert_eq!(Verb::from_number(v.number()), Some(*v), "{}", v.name());
@@ -196,7 +196,7 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
         "the verbs are in the plan's order"
     );
     for n in [
-        0x0000u16, 0x000d, 0x010b, 0x020d, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
+        0x0000u16, 0x000d, 0x010b, 0x020e, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
         0xffff,
     ] {
         assert_eq!(Verb::from_number(n), None, "{n:#06x}");
@@ -1299,6 +1299,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     (
         "azlin-account-move-v1",
         "hash: the rows of an account that moves to another group",
+    ),
+    (
+        "azlin-account-space-rows-v1",
+        "hash: the rows of the spaces of an account",
     ),
     (
         "azlin-account-move-part-v1",
