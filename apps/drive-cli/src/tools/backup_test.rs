@@ -717,11 +717,13 @@ fn a_second_record_does_not_bring_a_damaged_copy_into_a_restore() {
     let bad = object_key("backups/app", NOW + DAY, "sqlite");
     fs::write(w.bucket.join(record_key(&bad, "00000000000000b2").unwrap()), b"{}").unwrap();
     let list = w.run(&["backup", "list", "app"], b"").out();
-    assert!(list.contains(&format!("{bad}  copy of a damaged database")), "{list}");
+    assert!(list.contains(&format!("{bad}  one record calls it a copy of a damaged database")), "{list}");
     let to = w.path("back.db").display().to_string();
     let restored = w.run(&["restore", "db", "sqlite", "app", "--to", &to], b"");
     assert_eq!(restored.code, 65, "{}", restored.stderr);
-    assert!(restored.stderr.contains(&bad), "{}", restored.stderr);
+    for said in ["Nothing was restored", "another record does not say it", &format!("--restore-test {bad}")] {
+        assert!(restored.stderr.contains(said), "{said}: {}", restored.stderr);
+    }
     assert!(!w.path("back.db").exists());
 }
 
