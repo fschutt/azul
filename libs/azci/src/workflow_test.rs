@@ -194,6 +194,17 @@ fn a_matrix_with_too_many_cells_is_cut_with_a_diagnostic() {
     assert!(workflow.diagnostics.iter().any(|d| d.contains("big") && d.contains("400")));
 }
 
+/// Each of 256 cells would get a copy of the text.
+#[test]
+fn a_matrix_whose_cells_take_too_much_memory_is_not_made() {
+    let numbers = (0..MOST_CELLS).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+    let text = |note: usize| format!("jobs:\n  t:\n    runs-on: x\n    strategy:\n      matrix:\n        n: [{numbers}]\n        include:\n          - note: {}\n    steps: []\n", "x".repeat(note));
+    assert_eq!(read_text(&text(10)).jobs.len(), MOST_CELLS);
+    let workflow = read_text(&text(1 << 20));
+    assert_eq!(ids(&workflow), ["t"]);
+    assert!(workflow.diagnostics.iter().any(|d| d.contains("the matrix is too large: 256 cells")), "{:?}", workflow.diagnostics);
+}
+
 #[test]
 fn an_include_that_adds_cells_beyond_the_limit_is_cut() {
     let mut text = String::from("jobs:\n  t:\n    runs-on: x\n    strategy:\n      matrix:\n        include:\n");

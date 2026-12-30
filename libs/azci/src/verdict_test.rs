@@ -26,6 +26,20 @@ fn job<'a>(verdicts: &'a Verdicts, key: &str) -> &'a JobVerdict {
     verdicts.jobs.iter().find(|j| j.job == key).unwrap_or_else(|| panic!("no job {key}"))
 }
 
+/// One command for each line: each is shown with its own line, and the script is not read again for each. With 40,000 lines that would be minutes.
+#[test]
+fn a_script_with_a_finding_on_each_line_names_the_line_of_each() {
+    let script: String = (0..40_000).map(|n| format!("          /opt/none{n} go \\\n            on\n")).collect();
+    let workflow = workflow::read(&format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: |\n{script}"), "t.yml", &Options::default()).unwrap();
+    let mut steps = Steps::new(&workflow);
+    for n in [0, 7, 39_999] {
+        assert_eq!(steps.command("a", Some(0), &format!("none{n}"), None), format!("/opt/none{n} go on"));
+        assert_eq!(steps.command("a", Some(0), &format!("other|/opt/none{n}"), None), format!("/opt/none{n} go on"));
+    }
+    assert!((0..40_000).all(|n| steps.command("a", Some(0), &format!("none{n}"), None).starts_with("/opt/none")));
+    assert_eq!(steps.command("a", Some(0), "none", Some("none7 ")), "/opt/none0 go on");
+}
+
 #[test]
 fn a_cell_of_a_matrix_is_judged_by_what_it_asks_itself() {
     let verdicts = judged("jobs:\n  all:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        ruby: ['4.0', '3.3', '2.7']\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: ${{ matrix.ruby }}\n      - run: ls\n");

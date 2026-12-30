@@ -489,6 +489,12 @@ fn expand_matrix(matrix: &Yaml) -> Matrix {
         ));
         return out;
     }
+    // looked at before a cell is made: each has a copy of its values, and of all that `include` adds to it
+    let of_a_cell = axes.iter().map(|(key, values)| key.len() + values.iter().map(weight).max().unwrap_or(0)).sum::<usize>() + include.iter().map(weight).sum::<usize>();
+    if !axes.is_empty() && size.saturating_mul(of_a_cell) > MOST_BYTES {
+        out.error = Some(format!("the matrix is too large: {size} cells with up to {} each", crate::textfmt::size(of_a_cell as u64)));
+        return out;
+    }
     let mut combos: Vec<Cell> = Vec::new();
     if !axes.is_empty() && axes.iter().all(|(_, values)| !values.is_empty()) {
         combos.push(Vec::new());
