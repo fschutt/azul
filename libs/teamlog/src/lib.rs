@@ -187,6 +187,7 @@ mod tests {
     mod invite_tests;
     mod matrix_tests;
     mod passkeys_tests;
+    mod person_tests;
     mod replay_tests;
     mod sealed_format_tests;
     mod sealed_tests;

@@ -1,8 +1,8 @@
 //! Tests of `verify_signatures` and `admit` through the production functions (checks 5 to 8, 10 and 11
 //! of the brief; lane W1-S17c2): the chain, the signatures, the preconditions of every entry, the
-//! quorum of distinct people, the groups, the roles, the policy, the entitlement and the app ops. The orders about
-//! somebody's own devices, passkeys and ways back, and the waits, are in `person_tests.rs` and `waits_tests.rs`. Every
-//! entry is made and signed by `SignedKit` and checked by `verify_signatures` then `admit`.
+//! quorum of distinct people, the groups, the roles, the policy, the entitlement and the app ops. What each
+//! order asks of a person is in `person_tests.rs`, and the waits and the orders about somebody's devices and ways back
+//! are in `waits_tests.rs`. Every entry is made and signed by `SignedKit` and checked by `verify_signatures` then `admit`.
 
 use azlin_chain::{ChainRefusal, RefusalClass};
 use azlin_policy::{AdminQuorum, Policy, PolicyPatch};

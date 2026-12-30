@@ -94,6 +94,9 @@ impl Introduction {
     }
 }
 
+/// What a device says about itself on the connection with this exporter, with a credential that nobody here has checked yet.
+pub(crate) type Says = Arc<dyn Fn(&Exporter) -> Result<Introduction, NoCredential> + Send + Sync>;
+
 /// The program could not say who it is, for example because the keychain is locked. The client asks
 /// again with the next question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
