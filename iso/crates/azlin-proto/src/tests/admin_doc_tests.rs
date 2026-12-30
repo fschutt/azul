@@ -498,6 +498,7 @@ fn full_status() -> NodeAdminStatus {
             }],
         },
         shape: vec!["dev-poll-interval".into(), "intervals-dev".into()],
+        meta_log: Some(full_meta_log()),
     }
 }
 
@@ -525,6 +526,8 @@ fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
         ("/fault_state/disks/azlin-data1", "touched"),
         ("/heartbeat", "last_beat"),
         ("/heartbeat/signals_failing/0", "since"),
+        ("/meta_log", "voters"),
+        ("/meta_log/stuck", "term"),
     ] {
         let mut extra = wire.clone();
         let at = if path.is_empty() {
@@ -538,6 +541,100 @@ fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
         let read = serde_json::from_value::<NodeAdminStatus>(extra);
         assert!(read.is_err(), "{path}/{field} was taken: {read:?}");
     }
+}
+
+fn log_entry(index: u64) -> LogEntryName {
+    LogEntryName {
+        index,
+        entry: "ab".repeat(48),
+    }
+}
+
+/// How a node stands to its log, with every part filled in.
+fn full_meta_log() -> MetaLog {
+    MetaLog {
+        applied: 49,
+        stuck: Some(log_entry(50)),
+        skips: vec![log_entry(60)],
+        state: Some(GroupState {
+            servers: vec![1, 2, 3],
+            passed_over: vec![log_entry(12)],
+        }),
+        writes: LogWrites {
+            batches: 3,
+            requests: 40,
+            max_queued: 25,
+            peak_per_second: 38,
+            waits: vec![4, 0, 36],
+        },
+    }
+}
+
+/// AzCtl decides by this document whether an entry can be passed over. It reads back whole, and "could not be read" never turns into
+/// "there is none".
+#[test]
+fn how_a_node_stands_to_its_log_reads_back_whole() {
+    let full = full_meta_log();
+    let wire = serde_json::to_value(&full).unwrap();
+    assert_eq!(
+        wire["stuck"],
+        json!({ "index": 50, "entry": "ab".repeat(48) })
+    );
+    assert_eq!(serde_json::from_value::<MetaLog>(wire).unwrap(), full);
+
+    let unread = MetaLog {
+        state: None,
+        ..full
+    };
+    let wire = serde_json::to_value(&unread).unwrap();
+    assert_eq!(wire["state"], json!(null));
+    assert_eq!(serde_json::from_value::<MetaLog>(wire).unwrap(), unread);
+}
+
+/// A node of an older release writes no word about its log. That reads as "not known", so AzCtl does not count it among those that have
+/// not applied an entry.
+#[test]
+fn a_status_without_a_word_about_the_log_reads_as_not_known() {
+    let mut wire = serde_json::to_value(full_status()).unwrap();
+    assert!(wire.as_object_mut().unwrap().remove("meta_log").is_some());
+    let old: NodeAdminStatus = serde_json::from_value(wire).unwrap();
+    assert_eq!(old.meta_log, None);
+}
+
+/// The answers to the operator's orders about an entry, word for word: an AzCtl of another release reads them.
+#[test]
+fn the_answers_about_an_entry_keep_their_words() {
+    for (answer, wire) in [
+        (MetaSkipAnswer::Waits, json!({ "state": "waits" })),
+        (
+            MetaSkipAnswer::WaitedAlready,
+            json!({ "state": "waited_already" }),
+        ),
+        (
+            MetaSkipAnswer::BehindUs { applied: 70 },
+            json!({ "state": "behind_us", "applied": 70 }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(answer).unwrap(), wire);
+        let back: MetaSkipAnswer = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, answer);
+    }
+    for (answer, wire) in [
+        (
+            MetaRetryAnswer::TriesAgain,
+            json!({ "state": "tries_again" }),
+        ),
+        (MetaRetryAnswer::SkipWaits, json!({ "state": "skip_waits" })),
+        (
+            MetaRetryAnswer::NotStuck { applied: 70 },
+            json!({ "state": "not_stuck", "applied": 70 }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(answer).unwrap(), wire);
+        let back: MetaRetryAnswer = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, answer);
+    }
+    assert!(serde_json::from_value::<MetaSkipAnswer>(json!({ "state": "done" })).is_err());
 }
 
 /// ARCH27 K13: a fault with a misspelled key was a no-op the node took, so a scenario passed

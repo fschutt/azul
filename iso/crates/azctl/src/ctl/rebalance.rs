@@ -16,12 +16,14 @@ use azinit::util::{human_bytes, human_secs};
 use azlin_proto::admin_doc::DisksDoc;
 use azlin_proto::pghealth::{eta_secs, PgHealth};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
+use azlin_proto::server_word::PlacedPieces;
 use serde::{Deserialize, Serialize};
 
 use super::dev::{self, DevNode};
 use super::devsim::StoreKind;
 use super::sites::DiskStatusDoc;
 use super::testing::dev_helpers as dh;
+use super::words::{speaker, Speaker};
 
 /// What the data does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -613,8 +615,8 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
 }
 
 /// How the data of a real environment moves: each server of `cluster`'s published map from its
-/// newest heartbeat in the control database (`node_status`: its fill and its PG engine's report).
-/// A server that never reported is left out; so is a node the map does not list.
+/// newest signed report in the control database (`node_status.facts`: its fill and its PG engine's report).
+/// A server that never reported is left out, and so is one whose report it did not sign and a node the map does not list.
 ///
 /// # Errors
 /// The control database does not answer.
@@ -633,49 +635,51 @@ pub async fn of_heartbeats(
         .filter(|d| d.state == DiskState::Draining)
         .map(|d| d.id)
         .collect();
-    let names: std::collections::BTreeMap<i64, String> = ctl
-        .nodes(None)
-        .await?
-        .into_iter()
-        .map(|n| (n.id, n.name.clone()))
-        .collect();
-    // the control database's clock beside each row: a report's age is read on it, never on this
-    // computer's (ARCH27 K8-5); `*`, so a database without `received_at` still answers
-    let sql = format!(
-        "select *, {} as db_now from node_status order by node_id",
-        azlin_proto::control::DB_NOW_SQL
-    );
-    let rows = ctl.rows(&sql, vec![]).await?;
+    let servers = ctl.nodes(None).await?;
+    let names: std::collections::BTreeMap<i64, String> =
+        servers.iter().map(|n| (n.id, n.name.clone())).collect();
+    // the servers of the map, each with the key that the signed map names; without a map those of the signed rows
+    let speakers: Vec<Speaker> = match &published {
+        Some(map) => map
+            .members()
+            .map(|s| Speaker {
+                server: u64::from(s.id),
+                sign_pubkey: s.sign_pubkey.clone(),
+            })
+            .collect(),
+        None => servers.iter().filter_map(|n| speaker(n)).collect(),
+    };
     let mut reports = std::collections::BTreeMap::new();
     let mut nodes = Vec::new();
     let mut db_now: Option<i64> = None;
-    for r in &rows {
-        let Some(id) = r.get("node_id").and_then(|v| v.parse::<i64>().ok()) else {
+    for (server, word) in ctl.words_by(&speakers).await? {
+        // a server without a word of its own has not reported
+        let Ok(word) = word else {
             continue;
         };
-        let num = |k: &str| r.get(k).and_then(|v| v.parse::<i64>().ok());
-        let heard = num("db_now")
-            .map(|t| azlin_proto::control::Heard::new(t, num("received_at"), num("reported_at")));
-        db_now = db_now.or(heard.map(|h| h.db_now.get()));
-        let in_map = published
-            .as_ref()
-            .is_none_or(|m| u32::try_from(id).is_ok_and(|s| m.server(s).is_some()));
-        if !in_map {
-            continue;
+        let heard = word.heard();
+        db_now = db_now.or(Some(heard.db_now.get()));
+        let facts = word.facts();
+        let pg = match &facts.placed {
+            PlacedPieces::Report(health) => Some(health.as_ref()),
+            PlacedPieces::NoneHere => None,
+        };
+        if let (Ok(id), Some(h), true) = (
+            ServerId::try_from(server),
+            pg,
+            word.within(azlin_proto::pghealth::SETTLED_FRESH),
+        ) {
+            reports.insert(id, on_db_clock(h, Some(heard)));
         }
-        let number = |k: &str| r.get(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-        let pg = r
-            .get("pg_health")
-            .and_then(|b| serde_json::from_str::<PgHealth>(b).ok());
-        if let (Ok(server), Some(h)) = (ServerId::try_from(id), pg.as_ref()) {
-            reports.insert(server, on_db_clock(h, heard));
-        }
-        let name = names.get(&id).cloned().unwrap_or_else(|| id.to_string());
+        let name = i64::try_from(server)
+            .ok()
+            .and_then(|id| names.get(&id).cloned())
+            .unwrap_or_else(|| server.to_string());
         nodes.push(node_fill_heartbeat(
             &name,
-            number("disk_used"),
-            number("disk_total"),
-            pg.as_ref(),
+            facts.disk_used,
+            facts.disk_total,
+            pg,
             &draining,
         ));
     }
