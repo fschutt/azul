@@ -6,7 +6,7 @@
 //! | his own keys | his key for the device that asks and for his ways back, his older keys, and the key of the names in the team log |
 //! | the keys of a group | those that are sealed to him, or to a group below it in which he is |
 //! | the note | what the device that let this one in has left for it |
-//! | who has no wrap | everybody who should have the newest key and cannot open it yet, when he has that key himself |
+//! | who has no wrap | everybody who should have the newest key and cannot open it yet, when he has that key himself. An admin hears of each person whether the company can open his files |
 //! | the key of a file request | the word that he may see who made it: he sends files to it, or reads in the space |
 //!
 //! No sealed key says more to somebody else than that it is there, so what is held back is held back for another reason: a company has 10,000
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
-use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, TeamState};
+use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, Role, SealsTo, TeamState};
 use azlin_wire::refuse::Missing;
 use azlin_wire::values::{SealedNote, Setting};
 use azlin_wire::verbs::{
@@ -215,6 +215,10 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             member: self.by.member,
         };
         let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NotGiven::NoRight)?;
+        // Whoever only sends files hears that no key is for them. An empty list would say that one is still to come.
+        if !may.has_the_key() {
+            return Err(NotGiven::NoRight.into());
+        }
         let part = fetch::part(self.rows, &list, &may, from, KEYS_PART)?;
         Ok(Given::Keys(part))
     }
@@ -257,10 +261,7 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             WrapKind::Older => true,
             // The company opens this one.
             WrapKind::Escrow => false,
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => false,
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => false,
         };
         let mut first = First::new(from);
         let of = TeamKeyOf::Member(me);
@@ -434,26 +435,42 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 let should = self.should_have_the_key_of_the_group(&group, from.oldest)?;
                 self.without(TeamKeyOf::Group(group), from.oldest, should, after)?
             }
-            // No envelope says "the key of the names" yet, so nobody misses one.
             KeyOf::Names => {
-                self.own_member()?;
-                (Vec::new(), Rest::End)
+                let should = self.should_have_the_key_of_the_names(from.oldest)?;
+                self.without(TeamKeyOf::Names, from.oldest, should, after)?
             }
         };
         Ok(Given::Missing { wraps, rest })
     }
 
     /// Those to whom the newest key of a person has to be sealed: his devices, his ways back, and his company when it opens his files.
+    ///
+    /// An admin hears about the company alone. Example: it has a new recovery key since Monday, and Bob's app has not sealed his key to it yet.
+    /// On the day on which he leaves it would be too late to notice.
     fn should_have_the_key_of(
         &self,
         member: &MemberId,
         asked: Epoch,
     ) -> Result<BTreeSet<MissingWrap>, No> {
-        if self.own_member()? != *member {
-            return Err(NotGiven::NoRight.into());
+        let me = self.own_member()?;
+        if me != *member {
+            match self.team.member(&me).map(|asks| asks.role) {
+                Some(Role::Owner | Role::Admin) => {}
+                Some(Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest) | None => {
+                    return Err(NotGiven::NoRight.into());
+                }
+            }
         }
         let row = self.team.member(member).ok_or(NotGiven::NoRight)?;
         is_newest(asked, row.keys.as_ref().map(|_| row.key_epoch))?;
+        let company = self.team.escrow_pub().filter(|_| row.managed);
+        let company = company.map(|key| MissingWrap {
+            kind: WrapKind::Escrow,
+            recipient: KeyId::of_sealing(key.suite(), key.keys()),
+        });
+        if me != *member {
+            return Ok(company.into_iter().collect());
+        }
         let mut should = BTreeSet::new();
         for device in self.team.devices_of(member) {
             if self.counts(device)? {
@@ -469,13 +486,29 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             kind: WrapKind::Recovery,
             recipient: KeyId::of_sealing(way.seal.suite(), way.seal.keys()),
         });
-        let company = self.team.escrow_pub().filter(|_| row.managed);
-        let company = company.map(|key| MissingWrap {
-            kind: WrapKind::Escrow,
-            recipient: KeyId::of_sealing(key.suite(), key.keys()),
-        });
         should.extend(ways.chain(company));
         Ok(should)
+    }
+
+    /// Everybody who works here: the names of the colleagues are sealed to his newest key. There is one key of the names, and its number is always 1.
+    fn should_have_the_key_of_the_names(&self, asked: Epoch) -> Result<BTreeSet<MissingWrap>, No> {
+        let me = self.own_member()?;
+        let keys = self.keys_now()?;
+        if keys.claim_to_names(&me) == Claim::No {
+            return Err(NotGiven::NoRight.into());
+        }
+        is_newest(asked, self.team.names_key().map(|_| Epoch::FIRST))?;
+        let ids = keys
+            .receivers_of_names()
+            .filter_map(|id| match keys.of(SealsTo::Member(id)) {
+                NewestKey::Good { id } => Some(id),
+                // Nobody can seal to him now.
+                NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => None,
+            });
+        let kind = WrapKind::Names;
+        Ok(ids
+            .map(|recipient| MissingWrap { kind, recipient })
+            .collect())
     }
 
     fn should_have_the_key_of_the_group(
@@ -520,8 +553,11 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 recipient: wrap.recipient,
             };
             let key = TeamRowKey::Key { of, place };
-            if self.rows.team_row(&self.account, &key)?.is_some() {
-                continue;
+            match self.rows.team_row(&self.account, &key)?.map(|row| row.fact) {
+                // One that somebody calls damaged is given out, and counts as missing.
+                Some(TeamFact::Key(key)) if !key.called.is_missing() => continue,
+                Some(TeamFact::Key(_)) | None => {}
+                Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
             }
             if wraps.len() >= MISSING_PART {
                 return Ok((wraps, Rest::More));

@@ -14,7 +14,7 @@ use azlin_regbase::{document_verifier, Place, RequestId};
 use azlin_seams::{ChainSeq, DeviceId, MemberId, SignatureVerifier, Span};
 use azlin_spaces::{Authority, FileRequest, GrantRole, GrantTo, Grantee, Payer, SpaceOp};
 use azlin_teamlog::{entry_hash, DecodedEntry, GroupRole, Op, Role, Signer, Which, Wipe};
-use azlin_wire::values::{List, Setting};
+use azlin_wire::values::{CertificateBytes, List, Setting};
 use azlin_wire::verbs::{RightProof, SpaceEntry, TeamEntry};
 
 /// Anna and her laptop.
@@ -63,9 +63,14 @@ fn shown(company: &Company, says: RowSays) -> Result<RightEntries, NotShown<NoSu
     )
 }
 
+/// What stands where the certificate of the servers' key belongs. In this crate nobody reads it: whoever calls the check has looked at the heads before.
+fn certificate() -> CertificateBytes {
+    CertificateBytes::new(vec![1]).expect("a short one")
+}
+
 /// The proof with the heads that the servers sign for it.
 fn signed(company: &Company, servers: &Servers, entries: RightEntries) -> RightProof {
-    let proof = entries.with_heads(company.head(servers), None);
+    let proof = entries.with_heads(company.head(servers), None, certificate());
     proof.expect("few entries")
 }
 
@@ -88,19 +93,15 @@ fn with_heads<T>(
     let account = company.account();
     let team = proof.team_head.check(account, servers.documents());
     let team = team.expect("signed").fresh(&time, running).expect("of now");
-    let space = match &proof.space_head {
-        Setting::Unset => None,
-        Setting::Is(head) => {
-            let known = head.check(account, head.told().space, servers.documents());
-            Some(
-                known
-                    .expect("signed")
-                    .fresh(&time, running)
-                    .expect("of now"),
-            )
-        }
+    let Setting::Is(head) = &proof.space_head else {
+        panic!("a proof about a space has two heads");
     };
-    ask(&Heads { team, space })
+    let space = head.check(account, head.told().space, servers.documents());
+    let space = space.expect("signed").fresh(&time, running);
+    ask(&Heads {
+        team,
+        space: space.expect("of now"),
+    })
 }
 
 /// What Anna's laptop says. `read` is the company as it was when the laptop read the log last.
@@ -122,9 +123,10 @@ fn laptop(
         list: None,
         passkeys: None,
     };
-    with_heads(company, servers, proof, |heads| {
-        reader.out_of_the_account(&ANNA, proof, heads)
-    })
+    let head = proof
+        .team_head
+        .check(company.account(), servers.documents());
+    reader.out_of_the_account(&ANNA, proof, head.expect("signed"))
 }
 
 /// An entry behind the end of the log that says it is from device `by`, signed with the key of device `key`, and a head
@@ -155,6 +157,7 @@ fn made_up(company: &Company, servers: &Servers, (by, key): (u8, u8), op: Op) ->
         space: List::new(Vec::new()).expect("none"),
         team_head: servers.sign(head),
         space_head: Setting::Unset,
+        certificate: certificate(),
     }
 }
 
@@ -260,18 +263,19 @@ fn a_server_alone_erases_no_device() {
         assert!(matches!(why, NoProof::AnotherAccount { .. }), "{why:?}");
     }
     // Another head than the one that was checked.
-    let heads = with_heads(&company, &servers, &quiet, |heads| {
-        let signatures = document_verifier();
-        let reader = Reader {
-            account: company.account(),
-            signatures: &signatures,
-            own: None,
-            list: None,
-            passkeys: None,
-        };
-        reader.out_of_the_account(&ANNA, &of_carl, heads)
-    });
-    assert_eq!(heads, Err(NoProof::HeadNotSigned));
+    let signatures = document_verifier();
+    let reader = Reader {
+        account: company.account(),
+        signatures: &signatures,
+        own: None,
+        list: None,
+        passkeys: None,
+    };
+    let head = quiet
+        .team_head
+        .check(company.account(), servers.documents());
+    let why = reader.out_of_the_account(&ANNA, &of_carl, head.expect("signed"));
+    assert_eq!(why, Err(NoProof::HeadNotSigned));
 }
 
 /// Dora is a member like every other one, and works together with the servers. She signs that Anna's laptop is out.
@@ -302,6 +306,7 @@ fn an_order_about_somebody_else_ends_nothing() {
         space: List::new(Vec::new()).expect("none"),
         team_head: company.head(&servers),
         space_head: Setting::Unset,
+        certificate: certificate(),
     };
     let why = laptop(&company, &servers, &proof, None).expect_err("it is about Dora");
     assert_eq!(why, NoProof::NotAsked);
@@ -427,7 +432,7 @@ fn of_space(
     entries: RightEntries,
 ) -> RightProof {
     let heads = (company.head(servers), space.head(company, servers));
-    let proof = entries.with_heads(heads.0, Some(heads.1));
+    let proof = entries.with_heads(heads.0, Some(heads.1), certificate());
     proof.expect("few entries")
 }
 

@@ -29,6 +29,7 @@
 //! ([`people`]). No node trusts a key of the test.
 //!
 //! ```text
+//! cargo build -p azctl --features dev,native-test
 //! azctl test native --folder /tmp/native-1
 //! azctl test native --folder /tmp/native-2 --only a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged --kills 50 --seed 7
 //! azctl test native --folder /tmp/native-3 --only one_device_signs_in_and_syncs_a_folder_on_a_real_node --azdrive target/debug/azdrive

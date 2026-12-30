@@ -10,8 +10,9 @@ use azlin_wire::{
     refuse::Refusal,
     values::{SealedNote, Setting},
     verbs::{
-        KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, RightProof, SpaceKeyGet,
-        SpaceKeyGetAnswer, WrapAdded, WrapPlace, WrappedKey, WrappedKeys, WrapsAdded,
+        CalledDamaged, KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, RightProof,
+        SpaceKeyGet, SpaceKeyGetAnswer, WrapAdded, WrapAt, WrapPlace, WrappedKey, WrappedKeys,
+        WrapsAdded,
     },
 };
 use bytes::Bytes;
@@ -21,11 +22,21 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NotDone},
     nodes::Whom,
+    teller::Teller,
 };
 
 /// How many parts of a list of keys are read. With as many a device would have a million keys, so a longer list is one that a server
 /// makes up.
 const PARTS_MOST: usize = 1_000;
+
+/// What became of the wraps that a device left for others, and of its word that some do not open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrapsLeft {
+    pub added: Vec<(WrappedKey, WrapAdded)>,
+    /// Example: what lies there for Anna as "the key of sales" opens nothing. After [`CalledDamaged::Noted`] another member of the group hears
+    /// that she misses the key ([`Client::missing_keys`]), and leaves her a new wrap.
+    pub damaged: Vec<(WrapAt, CalledDamaged)>,
+}
 
 /// The note for a new device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,33 +155,35 @@ impl Client {
         .await
     }
 
-    /// Leaves wraps of keys that are there already, for people who have none yet. Says for each one what became of it.
+    /// Leaves wraps of keys that are there already, for people who have none yet, and says which of the own ones do not open. The answer has
+    /// what became of each.
     ///
     /// # Errors
     ///
     /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be there, and the same call again is safe: a wrap that
     /// is there stays, and the answer says so.
-    pub async fn add_keys(
-        &self,
-        wraps: &NewWraps,
-    ) -> Result<Claimed<Vec<(WrappedKey, WrapAdded)>>, NotDone> {
+    pub async fn add_keys(&self, wraps: &NewWraps) -> Result<Claimed<WrapsLeft>, NotDone> {
         let body = checked(wraps)?;
         self.until_stopped(Box::pin(async {
             let make = |_| Ok(KeysAdd {});
             let answer = self.ask(make, body, WrapsAdded::MOST, Whom::Leader).await;
             let answer = answer.map_err(Unanswered::into_not_done)?;
             let added = WrapsAdded::decode(&answer.body).map_err(odd_after_a_write)?;
-            let pairs = added.pairs(wraps).map_err(odd_after_a_write)?.into_iter();
-            Ok(Claimed::of(
-                pairs
+            let pairs = added.pairs(wraps).map_err(odd_after_a_write)?;
+            let damaged = added.damaged_pairs(wraps).map_err(odd_after_a_write)?;
+            Ok(Claimed::of(WrapsLeft {
+                added: pairs
+                    .into_iter()
                     .map(|(wrap, became)| (wrap.clone(), *became))
                     .collect(),
-            ))
+                damaged: damaged.into_iter().map(|(at, said)| (*at, *said)).collect(),
+            }))
         }))
         .await
     }
 
-    /// Asks for each part of a list of `space_key_get`. `next` takes a part and says where the next one begins.
+    /// Asks for each part of a list of `space_key_get`. `next` takes a part and says where the next one begins. A part that does not go on from the
+    /// one before it is asked at another server: the wraps have the same order at each.
     async fn parts<B: Body + Send>(
         &self,
         of: KeysOf,
@@ -179,19 +192,21 @@ impl Client {
             + Send,
     ) -> Result<(), NotDone> {
         self.until_stopped(Box::pin(async {
+            let mut teller = Teller::default();
             let mut asked = SpaceKeyGet {
                 of,
                 from,
                 after: Setting::Unset,
             };
             for _ in 0..PARTS_MOST {
-                let make = |_| Ok(asked.clone());
-                let answer = self
-                    .ask(make, Bytes::new(), WrappedKeys::MOST, Whom::Anybody)
-                    .await
-                    .map_err(Unanswered::into_not_done)?;
-                let body = B::read(&answer.body).map_err(odd)?;
-                match next(answer.said.to_ask_next(), &asked, body)? {
+                let last = loop {
+                    let part = self.part_of_keys::<B>(&asked, &mut teller).await;
+                    match part.and_then(|(said, body)| next(&said, &asked, body)) {
+                        Err(why) if teller.asks_another(&why) => {}
+                        last => break last?,
+                    }
+                };
+                match last {
                     Some(last) => asked.after = Setting::Is(last),
                     None => return Ok(()),
                 }
@@ -199,5 +214,20 @@ impl Client {
             Err(NotDone::NoAnswer(Lost::Odd))
         }))
         .await
+    }
+
+    async fn part_of_keys<B: Body + Send>(
+        &self,
+        asked: &SpaceKeyGet,
+        teller: &mut Teller,
+    ) -> Result<(SpaceKeyGetAnswer, B), NotDone> {
+        let make = |_| Ok(asked.clone());
+        let answer = self
+            .ask(make, Bytes::new(), WrappedKeys::MOST, teller.whom())
+            .await
+            .map_err(Unanswered::into_not_done)?;
+        teller.has_answered(answer.from);
+        let body = B::read(&answer.body).map_err(odd)?;
+        Ok((answer.said.to_ask_next().clone(), body))
     }
 }

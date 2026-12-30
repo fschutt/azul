@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::time_doc::{ClockDoubt, ClockState, Deletions};
+use azlin_timeguard::Sure;
 use openraft::BasicNode;
 
+use super::stamps::in_an_entry;
 use super::testing::{keeper, tick, wait_until_certain, Speaks, World, DAY, FAR_AHEAD};
 use super::{ClockWord, TimeKeeper};
 use crate::s3d::meta::{LogStore, StateMachine};
@@ -145,7 +147,7 @@ async fn a_server_whose_clock_runs_ahead_deletes_nothing() {
 }
 
 /// A server knew the time, purged, and was started again. What it knew is gone with the program. RED when it deletes before it has asked, or
-/// when too few answers do (iso/mutants/TIME-KNOWN-AT-START.patch begins with a clock that is trusted).
+/// when too few answers do (iso/mutants/TIME-KNOWN-AT-START.patch holds the first answers against no earlier ones).
 #[tokio::test]
 async fn after_a_restart_the_gate_is_closed_until_the_time_is_known() {
     let world = World::at_noon();
@@ -192,6 +194,38 @@ async fn after_a_restart_the_gate_is_closed_until_the_time_is_known() {
     assert!(why.contains("the first check"), "{why}");
     assert_eq!(purged(node.propose_to_log(tick(now)).await), 1);
     assert!(!can_be_restored(&node));
+    node.shutdown().await;
+}
+
+/// The clock of the server was three seconds ahead when it wrote an entry. It is started again, and by then its clock is right. RED when the
+/// next entry is earlier than the last one: whoever restores the state of a moment would take the older of two files for the newer one.
+#[tokio::test]
+async fn after_a_restart_no_entry_is_earlier_than_the_last_one() {
+    let world = World::at_noon();
+    let clock = world.clock(3);
+    let dir = tempfile::tempdir().unwrap();
+    let node = leads(dir.path(), keeper(1, &clock)).await;
+    node.time().begin(world.clone());
+    wait_until_certain(node.time()).await;
+    let last = node.stamp().await.unwrap();
+    assert_eq!(in_an_entry(last.time), world.secs() + 3);
+    let mut entry = put("k", 0);
+    entry.stamp(in_an_entry(last.time), last.sure);
+    node.propose_to_log(entry).await.unwrap();
+    node.shutdown().await;
+    drop(node);
+
+    clock.set_ahead(0);
+    let node = leads(dir.path(), keeper(1, &clock)).await;
+    node.time().begin(world.clone());
+    wait_until_certain(node.time()).await;
+    let next = node.stamp().await.unwrap();
+    assert_eq!((next.time, next.sure), (last.time, Sure::NotAgreed));
+    // the time goes on when the clock has caught up with the log
+    world.pass(Duration::from_secs(4));
+    let next = node.stamp().await.unwrap();
+    assert_eq!(in_an_entry(next.time), world.secs());
+    assert_eq!(next.sure, Sure::Agreed);
     node.shutdown().await;
 }
 

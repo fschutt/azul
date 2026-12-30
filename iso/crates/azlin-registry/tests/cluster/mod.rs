@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use azlin_chain::{
     verify_record, ChainId, Head, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore,
 };
-use azlin_cluster_map::keys::Uses;
+use azlin_cluster_map::keys::{MapTrust, Uses};
 use azlin_contract::native::Right;
 use azlin_escalate_e2::account::{verifier, Account};
 use azlin_escalate_e2::people::{party, Device, Dice, HasKey as _, Keys, OpenWay};
@@ -49,7 +49,7 @@ use azlin_registry::dispatch::team_log::{
     AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply,
 };
 use azlin_registry::dispatch::tick::TickCmd;
-use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry};
+use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry, Stopped};
 use azlin_registry::restore::{numbers, out, Plan};
 use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{
@@ -58,16 +58,17 @@ use azlin_registry::session::{
 use azlin_registry::testkit::{connection, first_entry, Fixture};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
-    PageLimit, RegistryRead as _, StoreError, TeamKeyOf, TeamRowKey,
+    PageLimit, RegistryRead as _, StoreError, Sure, TeamKeyOf, TeamRowKey,
 };
-use azlin_seams::{Epoch, KeyId, RestoreEpoch, SetVerifier, Span};
+use azlin_seams::{Epoch, Hash48, KeyId, RestoreEpoch, SetVerifier, Span};
 use azlin_teamlog::{
     apply_stored, settle, Op, PasskeyParty, PublicKeys, RawEntry, Signer, TeamState,
 };
 use azlin_timeguard::rules::TimeRules;
+use azlin_timeguard::sources::{SourceId, SourceKind};
 use azlin_timeguard::{
-    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck, SourceId,
-    SourceKind, SourceReading, Stamp, Stamper, SteadyTime, VoterClocks, VoterSays, WallTime,
+    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck,
+    SourceReading, Stamp, Stamper, SteadyTime, Sure as Fits, VoterClocks, VoterSays, WallTime,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, KeysOf, SpaceKeyGet, TeamChange, TeamEntry, WrapKind, WrappedKey};
@@ -109,15 +110,18 @@ enum Runs {
 #[derive(Clone, Copy, Debug)]
 struct Written {
     time: LeaderTime,
-    /// Whether most servers said, by clocks that fit the signed time, that this time has passed. [`context`] hands it over with the time.
-    agreed: Passed,
+    /// Whether the servers agree that this time has passed. It stands in the entry beside the time.
+    sure: Sure,
 }
 
 impl Written {
     const fn by(stamp: &Stamp) -> Written {
         Written {
             time: stamp.time,
-            agreed: stamp.agreed,
+            sure: match stamp.sure {
+                Fits::Agreed => Sure::Agreed,
+                Fits::NotAgreed => Sure::NotAgreed,
+            },
         }
     }
 
@@ -125,7 +129,7 @@ impl Written {
     const fn long_ago(time: LeaderTime) -> Written {
         Written {
             time,
-            agreed: Passed::Yes,
+            sure: Sure::Agreed,
         }
     }
 }
@@ -216,6 +220,11 @@ impl Server {
     ) -> Result<Option<Answer>, Fault> {
         let mut last = None;
         for (number, (written, order)) in log.iter().enumerate().skip(self.read) {
+            // A node writes it down with the entry. A question to this server goes by it, and not by its own clock.
+            match written.sure {
+                Sure::Agreed => self.rows.agree_until(written.time),
+                Sure::NotAgreed => {}
+            }
             let checks = checks_with(&self.teams, signatures, passkeys);
             let entry = Entry {
                 ctx: context(number + 1, *written)?,
@@ -234,7 +243,7 @@ impl Server {
         Ok(last)
     }
 
-    fn digest(&self) -> Result<[u8; 32], Fault> {
+    fn digest(&self) -> Result<Hash48, Fault> {
         registry_digest(&self.rows).map_err(Fault::at("the hash over all rows"))
     }
 
@@ -309,12 +318,13 @@ fn asked_for(order: &Command) -> Option<(Whether, Yes)> {
 
 /// What a server knows about an order beside the order itself.
 fn context(number: usize, written: Written) -> Result<ApplyCtx, Fault> {
-    let Written { time, agreed: _ } = written;
+    let Written { time, sure } = written;
     let number = u64::try_from(number).map_err(Fault::at("the number of an order"))?;
     Ok(ApplyCtx::new(
         MetaGroupId::FIRST,
         LogIndex::new(number),
         time,
+        sure,
     ))
 }
 
@@ -337,7 +347,7 @@ impl OperatorVerifier for SaysNo {
     fn verify(
         &self,
         _: &SignedBytes,
-        _: &AnchorSet,
+        _: &MapTrust,
         _: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -348,7 +358,7 @@ impl KeyRevocationVerifier for SaysNo {
     fn verify(
         &self,
         _: &SignedBytes,
-        _: &AnchorSet,
+        _: &MapTrust,
         _: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -703,7 +713,7 @@ impl Group {
         }
         self.log.push((written, order));
         self.last = written.time;
-        let mut first: Option<(Option<Answer>, [u8; 32])> = None;
+        let mut first: Option<(Option<Answer>, Hash48)> = None;
         for server in &mut self.servers {
             if server.runs == Runs::No {
                 continue;
@@ -721,14 +731,21 @@ impl Group {
             .ok_or_else(|| Fault::new("an order without an answer"))
     }
 
-    /// The regular work: what is due by now counts. It says where the leader had the time from.
+    /// The regular work: what is due by now counts. It says where the leader had the time from. When the servers do not agree on the time, no
+    /// server does anything with the order.
     pub fn regular_work(&mut self) -> Result<How, Fault> {
         let stamp = self.stamp()?;
         let order = Command::Tick(TickCmd {
             limit: PageLimit::MAX,
         });
-        let Answer::Tick(done) = self.commits(Written::by(&stamp), order)? else {
-            return Err(Fault::new("the regular work has another answer"));
+        let done = match self.commits(Written::by(&stamp), order)? {
+            Answer::Tick(done) => done,
+            Answer::Stopped(Stopped::TimeNotAgreed) => return Ok(stamp.how),
+            other => {
+                return Err(Fault(format!(
+                    "the regular work has another answer: {other:?}"
+                )))
+            }
         };
         let teams = done.teams.map_err(Fault::at("the lists of people"))?;
         check(
@@ -780,8 +797,8 @@ impl Group {
         keys.push(self.seals.wrapped(
             &after,
             who_seals(&entries),
-            KeyOfAPerson {
-                member: member.id,
+            OneKey {
+                of: KeyOf::Member { member: member.id },
                 kind: WrapKind::MemberKey,
                 epoch: member.key_epoch,
             },
@@ -973,8 +990,7 @@ impl Group {
             | WrapKind::Recovery
             | WrapKind::Escrow
             | WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::RequestAddress => true,
+            | WrapKind::SpaceKey => true,
         };
         Ok(if part.keys.iter().any(can_be_opened) {
             HandsOut::AKey
@@ -1165,10 +1181,10 @@ fn sent(entry: &RawEntry) -> Result<TeamEntry, Fault> {
     })
 }
 
-/// A key of a person, which somebody seals.
+/// A key of a person, or the key of the names in the log, which somebody seals.
 #[derive(Clone, Copy, Debug)]
-struct KeyOfAPerson {
-    member: MemberId,
+struct OneKey {
+    of: KeyOf,
     kind: WrapKind,
     epoch: Epoch,
 }
@@ -1226,23 +1242,19 @@ impl Seals {
         &mut self,
         team: &TeamState,
         by: Option<DeviceId>,
-        key: KeyOfAPerson,
+        key: OneKey,
         to: &Receiver,
     ) -> Result<WrappedKey, Fault> {
         let by = by.ok_or_else(|| Fault::new("a key that no device can have sealed"))?;
         let envelope = |bytes: Vec<u8>| {
             Envelope::new(bytes).ok_or_else(|| Fault::new("an envelope that is too long"))
         };
-        let KeyOfAPerson {
-            member,
-            kind,
-            epoch,
-        } = key;
+        let OneKey { of, kind, epoch } = key;
         let empty = WrappedKey {
             kind,
             epoch,
             recipient: to.id,
-            of: KeyOf::Member { member },
+            of,
             envelope: envelope(vec![0; 40])?,
         };
         let says = outside_of(team, &empty)
@@ -1268,7 +1280,7 @@ impl Seals {
     }
 
     /// The keys that go with a change: whoever makes it wraps the key of the person to each of her devices that counts, and to each of her
-    /// ways back.
+    /// ways back. Whoever opens the account wraps the key of its names to its owner.
     fn keys_with(
         &mut self,
         entries: &[RawEntry],
@@ -1278,9 +1290,13 @@ impl Seals {
         let by = who_seals(entries);
         let mut persons = BTreeSet::new();
         let mut rekeyed = BTreeSet::new();
+        let mut opens = None;
         for entry in entries {
             if let Op::MemberRekey { member, .. } = &entry.op {
                 rekeyed.insert(*member);
+            }
+            if let Op::Genesis { owner, .. } = &entry.op {
+                opens = Some(*owner);
             }
             if let Op::Genesis { owner: member, .. }
             | Op::MemberJoin { member, .. }
@@ -1304,8 +1320,8 @@ impl Seals {
                 .keys
                 .as_ref()
                 .ok_or_else(|| Fault::new("a person without a key"))?;
-            let of = |kind, epoch| KeyOfAPerson {
-                member: person,
+            let of = |kind, epoch| OneKey {
+                of: KeyOf::Member { member: person },
                 kind,
                 epoch,
             };
@@ -1328,6 +1344,14 @@ impl Seals {
             if let Some(before) = row.key_epoch.prev().filter(|_| rekeyed.contains(&person)) {
                 let to = Receiver::holding(newest);
                 keys.push(self.wrapped(team, by, of(WrapKind::Older, before), &to)?);
+            }
+            if opens == Some(person) {
+                let names = OneKey {
+                    of: KeyOf::Names,
+                    kind: WrapKind::Names,
+                    epoch: Epoch::FIRST,
+                };
+                keys.push(self.wrapped(team, by, names, &Receiver::holding(newest))?);
             }
         }
         Ok(keys)

@@ -10,6 +10,7 @@ use azlin_registry::Change;
 
 use super::super::bed::{at, Bed, Says, GROUP, T0};
 use super::*;
+use crate::s3d::meta::registry::issue::Signs as _;
 
 /// The leader asks the others, which say `says`, and does what the plan says. Gives the reasons of everything that did not go.
 async fn led(bed: &mut Bed, says: &[(ServerId, &Seed)]) -> Vec<String> {

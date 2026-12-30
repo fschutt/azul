@@ -1,5 +1,7 @@
 //! A person as the team log has her, in the form in which `azlin_keys` seals her key.
 
+use std::collections::BTreeSet;
+
 use azlin_keys::strong::{
     person::{make_missing, KeyWrap, Older, Person, PersonKey, WrapName},
     recovery::WayPublic,
@@ -62,9 +64,18 @@ pub(super) fn change_of(
     person: &Person,
     note: Setting<SealedNote>,
 ) -> Result<TeamChange, NoEntry> {
+    change_with(entries, all_wrapped(envelopes, person)?, note)
+}
+
+/// A change with these entries and these keys beside them.
+pub(super) fn change_with(
+    entries: Vec<TeamEntry>,
+    keys: Vec<WrappedKey>,
+    note: Setting<SealedNote>,
+) -> Result<TeamChange, NoEntry> {
     Ok(TeamChange {
         entries: List::new(entries).ok_or(TooLong)?,
-        keys: List::new(all_wrapped(envelopes, person)?).ok_or(TooLong)?,
+        keys: List::new(keys).ok_or(TooLong)?,
         note,
     })
 }
@@ -132,9 +143,10 @@ pub(super) fn older_of(person: &Person) -> Older<'static> {
     }
 }
 
-/// The envelopes that are missing for `person`, sealed and signed by the device that is inside.
+/// The envelopes of `person` that are not in `stored`, sealed and signed by the device that is inside.
 pub(super) fn seal(
     inside: &Inside<'_>,
+    stored: &BTreeSet<WrapName>,
     person: &Person,
     key: &KeyBundle,
     older: Older<'_>,
@@ -147,6 +159,6 @@ pub(super) fn seal(
         device: &device,
         keys: &keys,
     };
-    let made = make_missing(&policy, person, key, older, inside.stored, &signer, ent);
+    let made = make_missing(&policy, person, key, older, stored, &signer, ent);
     Ok(made.map_err(NoKeys::from)?)
 }

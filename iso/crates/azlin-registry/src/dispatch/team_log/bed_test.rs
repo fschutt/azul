@@ -8,6 +8,7 @@ use std::sync::Arc;
 use azlin_cluster_map::fixture::{even, grid, map_key};
 use azlin_cluster_map::map::{Rule, SignUp};
 use azlin_keys::strong::hierarchy::group_ctx;
+use azlin_keys::strong::names::NamesKey;
 use azlin_keys::strong::person::{PersonKey, WrapName};
 use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUITE};
 use azlin_keys::{strong, Epoch, KeyId, Span, UnixTime};
@@ -27,7 +28,10 @@ use azlin_teamlog::{
 };
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
+use azlin_wire::verbs::{
+    CalledDamaged, KeyOf, KeysOf, MissingWrap, SpaceKeyGet, TeamChange, TeamEntry, WrapAdded,
+    WrapKind, WrappedKey,
+};
 use azul_crypto::policy::Policy as SealingRules;
 
 use super::door::{look_at, Stays};
@@ -37,8 +41,10 @@ use super::new_account::lies_under;
 use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
-use crate::apply::Applied;
+use crate::apply::{Applied, ApplyCtx, Sure};
+use crate::check::Who;
 use crate::cluster_rows::{RevokedKeys, TakenMap};
+use crate::dispatch::spaces::give::{given, Given, NotGiven};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::tick::{tick, TickCmd, Ticked};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
@@ -46,7 +52,7 @@ use crate::entries::LogMark;
 use crate::error::ApplyError;
 use crate::rows::InvitationRow;
 use crate::store::{Change, PageLimit, RegistryRead};
-use crate::team_rows::{TeamFact, TeamRowOf};
+use crate::team_rows::{TeamFact, TeamKeyOf, TeamRowKey, TeamRowOf};
 use crate::testkit::{Fixture, SeededEntropy};
 
 /// The owner. A key, a device and a person of the tests are named by a number: Alice has the numbers from 1 to 9.
@@ -70,6 +76,8 @@ pub const MALLORY: u8 = 21;
 pub const COMPANY: u8 = 31;
 /// The key of the group "sales".
 pub const SALES: u8 = 41;
+/// The key of the group "europe".
+pub const EUROPE: u8 = 42;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -230,6 +238,8 @@ pub struct Bed {
     pub end: End,
     /// The newest restore of the storage that the devices know, and that their entries name.
     pub restores: RestoreEpoch,
+    /// Whether the servers agree how late it is.
+    sure: Sure,
     teams: Box<dyn TeamStates>,
     keys: BTreeMap<u8, Keys>,
     signatures: SetVerifier,
@@ -257,6 +267,7 @@ impl Bed {
             MALLORY,
             COMPANY,
             SALES,
+            EUROPE,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -269,6 +280,7 @@ impl Bed {
             account,
             end: None,
             restores: RestoreEpoch::ZERO,
+            sure: Sure::Agreed,
             teams,
             keys,
             signatures: document_verifier(),
@@ -335,6 +347,18 @@ impl Bed {
         self.fx.reg.seed(&[Change::PutTakenMap(taken)]);
     }
 
+    /// From now on the servers cannot agree how late it is. The last time on which they agreed is this one.
+    pub fn loses_the_time(&mut self, last: u64) {
+        self.sure = Sure::NotAgreed;
+        self.fx.reg.agree_until(at(last));
+    }
+
+    /// They agree on every time again.
+    pub fn knows_the_time(&mut self) {
+        self.sure = Sure::Agreed;
+        self.fx.reg.agree_until(at(1_000 * A_DAY));
+    }
+
     // ---- what somebody sends ----
 
     /// Whoever opens the account, which is paid for already.
@@ -360,9 +384,24 @@ impl Bed {
             member_keys: self.public(ALICE),
             device_keys: self.public(first),
             random: RANDOM,
+            names_key: self.names_key().id(),
             policy: Policy::defaults(AccountKind::Team),
-            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         }
+    }
+
+    /// The key of the names in the log of this account. Each call gives the same one.
+    pub fn names_key(&self) -> NamesKey {
+        self.a_names_key(0x6e61_6d65)
+    }
+
+    /// A key of the names that the log does not know. Somebody has drawn it for himself.
+    pub fn wrong_names_key(&self) -> NamesKey {
+        self.a_names_key(0x6261_6465)
+    }
+
+    fn a_names_key(&self, seed: u64) -> NamesKey {
+        let mut numbers = SeededEntropy::new(seed);
+        NamesKey::generate(&self.account, &mut numbers).expect("random numbers of the tests")
     }
 
     /// The first change of this account, signed by this device.
@@ -375,6 +414,7 @@ impl Bed {
             vec![
                 self.wrap(first, ALICE, WrapKind::MemberKey, 1, first),
                 self.wrap(first, ALICE, WrapKind::Recovery, 1, ALICES_PAPER),
+                self.wrap_of_names(first, &self.names_key(), ALICE),
             ],
             now,
         )
@@ -479,6 +519,17 @@ impl Bed {
             recipient: self.id_of(to),
             of: KeyOf::Group { group: of },
             envelope: self.sealed(by, by, &context, inside.expose(), to),
+        }
+    }
+
+    /// A key of the names in the log, sealed by the device `by` to a person.
+    pub fn wrap_of_names(&self, by: u8, key: &NamesKey, to: u8) -> WrappedKey {
+        WrappedKey {
+            kind: WrapKind::Names,
+            epoch: Epoch::FIRST,
+            recipient: self.id_of(to),
+            of: KeyOf::Names,
+            envelope: self.sealed(by, by, &key.ctx(), key.secret().expose(), to),
         }
     }
 
@@ -745,6 +796,72 @@ impl Bed {
         says
     }
 
+    /// What becomes of the word of a device that the wrap at this place does not open. When it is to be noted, it is.
+    pub fn calls_damaged(&mut self, by: u8, wrap: &WrappedKey, now: u64) -> CalledDamaged {
+        let team = self.team(now);
+        let became = later::damaged(
+            &self.fx.reg,
+            &team,
+            &self.account,
+            &device(by),
+            &wrap.at(),
+            at(now),
+        );
+        let (says, row) = became.expect("the store answers");
+        let account = self.account;
+        let row = row.map(|key| {
+            Change::PutTeamRow(TeamRowOf {
+                account,
+                fact: TeamFact::Key(key),
+            })
+        });
+        self.fx.reg.seed(row.as_slice());
+        says
+    }
+
+    /// What lies at the place of this wrap.
+    pub fn envelope_at(&self, wrap: &WrappedKey) -> Option<Envelope> {
+        let key = TeamRowKey::Key {
+            of: TeamKeyOf::try_from(wrap.of).expect("a key of the team"),
+            place: wrap.place(),
+        };
+        let row = self.fx.reg.team_row(&self.account, &key);
+        match row.expect("the store answers").map(|row| row.fact) {
+            Some(TeamFact::Key(there)) => Some(there.envelope),
+            Some(other) => panic!("another row lies there: {other:?}"),
+            None => None,
+        }
+    }
+
+    /// Whom somebody hears of who asks from his device who has no wrap of the first key of this kind.
+    pub fn hears_who_misses(
+        &self,
+        by: u8,
+        from: u8,
+        of: KeyOf,
+        now: u64,
+    ) -> Result<Vec<MissingWrap>, NotGiven> {
+        let ask = SpaceKeyGet {
+            of: KeysOf::Missing { of },
+            from: Epoch::FIRST,
+            after: Setting::Unset,
+        };
+        let by = Who {
+            account: self.account,
+            member: member(by),
+            device: Some(device(from)),
+        };
+        let given = self.at(now, |entry| {
+            let (rows, now) = (&self.fx.reg, entry.ctx.now);
+            given(rows, entry.checks, &by, &self.account, &ask, now)
+        });
+        match given.expect("the store answers") {
+            Given::Missing { wraps, .. } => Ok(wraps),
+            Given::Not(why) => Err(why),
+            other => panic!("an answer to another question: {other:?}"),
+        }
+    }
+
     fn sent(&self, by: AddsAs, change: TeamChange) -> Append {
         Append {
             account: self.account,
@@ -785,7 +902,10 @@ impl Bed {
             ..CHECKS
         };
         does(&Entry {
-            ctx: self.fx.ctx(1, TODAY + now),
+            ctx: ApplyCtx {
+                sure: self.sure,
+                ..self.fx.ctx(1, TODAY + now)
+            },
             checks: &checks,
         })
     }

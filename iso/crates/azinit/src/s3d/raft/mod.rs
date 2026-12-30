@@ -30,7 +30,7 @@ use std::time::Duration;
 use azlin_metabatch::BatchStats;
 use azlin_proto::raft::{RaftRequest, RaftResponse, BATCH_PROTOCOL};
 use azlin_regbase::LeaderTime;
-use azlin_timeguard::{Leadership, MassKind, MassPermit, Stamp};
+use azlin_timeguard::{Leadership, MassKind, MassPermit, Stamp, Sure};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
@@ -39,7 +39,7 @@ use openraft::{BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftMetrics
 use serde::{Deserialize, Serialize};
 
 use self::clock::gate::{deletes, Deletes};
-use self::clock::stamps::NoStamp;
+use self::clock::stamps::{Leads, NoStamp, NotSigned};
 use self::clock::{Ahead, TimeKeeper};
 pub use self::group::{Group, OwnCopy};
 use super::meta::{LogStore, StateMachine};
@@ -230,6 +230,8 @@ pub struct RaftNode {
     time: Arc<TimeKeeper>,
     /// The last entry that was not taken because its time lies in the future. It stands in the log of this program once.
     refused_entry: AtomicU64,
+    /// Whether this server waits for another one to lead ([`Silence`]).
+    silent: AtomicBool,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -946,6 +948,7 @@ impl RaftNode {
             turn: tokio::sync::Mutex::new(()),
             time,
             refused_entry: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
             words,
             asker,
             no_votes_until,
@@ -1102,6 +1105,8 @@ impl RaftNode {
     #[allow(deprecated)]
     pub async fn is_leader(&self) -> bool {
         match self.handle() {
+            // the question itself would keep the lead ([`Silence`])
+            Some(_) if self.silent.load(Ordering::Acquire) => false,
             Some(raft) => raft.is_leader().await.is_ok(),
             None => false,
         }
@@ -1210,6 +1215,45 @@ impl RaftNode {
         }
     }
 
+    /// The latest time on which the servers agree: the one of now, or the last one before it while they are not sure of that.
+    ///
+    /// A wait that ends without an entry of its own ends by this time. Example: after a lockdown no file is deleted for two days. While the
+    /// servers cannot agree on the time the two days are not over.
+    ///
+    /// # Errors
+    ///
+    /// The same as for [`RaftNode::stamp`], or the database does not say it.
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    pub async fn agreed_now(&self) -> Result<LeaderTime, ProposeError> {
+        let stamp = self.stamp().await?;
+        match stamp.sure {
+            Sure::Agreed => Ok(stamp.time),
+            Sure::NotAgreed => {
+                let logged = self.sm.read(|db| db.agreed_time()).await.map_err(|why| {
+                    ProposeError::NotProposed(format!(
+                        "the leader cannot read the last time on which the servers agreed: {why}"
+                    ))
+                })?;
+                Ok(logged.max(self.time.last_agreed()))
+            }
+        }
+    }
+
+    /// The time for a paper that this server signs now, and for no other question ([`TimeKeeper::to_sign`]).
+    ///
+    /// # Errors
+    ///
+    /// This server signs none now, and whoever wants one asks again.
+    pub fn time_to_sign(&self) -> Result<LeaderTime, NotSigned> {
+        match self.term_that_i_lead() {
+            Ok((term, voters)) => self.time.to_sign(Leads::Me {
+                term,
+                voters: &voters,
+            }),
+            Err(_) => self.time.to_sign(Leads::NotMe),
+        }
+    }
+
     /// Looks whether another server should lead, because the clock of this one has been wrong for a minute, and lets one take over.
     ///
     /// While the clock of the leader is wrong the time of the group stands still: every wait ends late. A server with a good clock makes it
@@ -1236,7 +1280,7 @@ impl RaftNode {
             return HandedOver::Not;
         };
         log::warn!(target: "azlin::time", "server {} leads no longer, because of its clock ({why}). Server {to} has a good one", self.id);
-        raft.runtime_config().heartbeat(false);
+        let silence = Silence::begin(&raft, &self.silent);
         // the others stand for election when they have heard no leader for that long
         let long = Duration::from_millis(self.config.election_timeout_max.saturating_mul(4));
         let another = |m: &Metrics| m.current_leader != Some(self.id);
@@ -1244,7 +1288,7 @@ impl RaftNode {
             .wait(Some(long))
             .metrics(another, "another server leads")
             .await;
-        raft.runtime_config().heartbeat(true);
+        drop(silence);
         match led {
             Ok(_) => HandedOver::Done,
             Err(why) => {
@@ -1662,6 +1706,10 @@ impl RaftNode {
         let Some(raft) = self.handle() else {
             return Err(ProposeError::NotLeader(None));
         };
+        if self.silent.load(Ordering::Acquire) {
+            // the reader asks again in a moment, and by then another server leads
+            return Err(ProposeError::NotLeader(None));
+        }
         match raft.ensure_linearizable().await {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(f))) => {
@@ -2045,6 +2093,30 @@ enum HandedOver {
     NobodyCame,
 }
 
+/// While this lives, a leader says no word to the others, so that they elect another one.
+///
+/// It is more than the heartbeats. For each read that has to see the newest state the leader asks the others whether it still leads, and
+/// that keeps the lead as well: nobody stands for election who has just heard the leader. So these reads wait too.
+struct Silence<'a> {
+    raft: &'a Raft<TypeConfig>,
+    word: &'a AtomicBool,
+}
+
+impl<'a> Silence<'a> {
+    fn begin(raft: &'a Raft<TypeConfig>, word: &'a AtomicBool) -> Silence<'a> {
+        word.store(true, Ordering::Release);
+        raft.runtime_config().heartbeat(false);
+        Silence { raft, word }
+    }
+}
+
+impl Drop for Silence<'_> {
+    fn drop(&mut self) {
+        self.raft.runtime_config().heartbeat(true);
+        self.word.store(false, Ordering::Release);
+    }
+}
+
 /// Looks every [`LOOK_EVERY`] at the clock of the leader. Ends with the server.
 async fn watch_the_clock(node: std::sync::Weak<RaftNode>) {
     loop {
@@ -2197,7 +2269,7 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// K6: a proposal handed to the log that got no answer, or whose core stopped meanwhile, may
@@ -2249,7 +2321,7 @@ mod tests {
         })
     }
 
-    pub(super) fn test_net() -> network::Factory {
+    pub(in crate::s3d) fn test_net() -> network::Factory {
         let control = crate::s3d::control::Control::new(
             1,
             None,

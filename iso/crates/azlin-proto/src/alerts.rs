@@ -128,11 +128,12 @@ pub enum Class {
     RestoreAltered,
     RestoreUnreported,
     MemoryUnread,
+    OperatorOrders,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 64] = [
+    pub const ALL: [Class; 65] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -197,6 +198,7 @@ impl Class {
         Class::RestoreAltered,
         Class::RestoreUnreported,
         Class::MemoryUnread,
+        Class::OperatorOrders,
     ];
 
     /// The class's entry in the text table.
@@ -348,7 +350,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 64] = [
+pub static RULES: [Rule; 65] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1181,6 +1183,19 @@ pub static RULES: [Rule; 64] = [
         clear_secs: Secs::mins(5),
         event: false,
     },
+    Rule {
+        class: Class::OperatorOrders,
+        id: "operator-orders",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) found something wrong with the operator's signed orders about accounts and keys",
+        cleared: "",
+        todo: "This node leads the metadata group and reads your signed orders from the tables `account_orders` and `key_ends`. Its log says which of three it is (`azctl logs --node {node} --level error`). A row that does not count: no server obeys it, but if you did not write it, somebody else writes into the control database, so rotate the Turso token and delete the row. More than 20 orders in an hour that lock, ban, archive or erase: if they are not yours, somebody else has your map key, so rotate the map key first and undo the orders with new ones. An order that was not carried out: the log has the reason, for example that only a locked account can be archived.",
+        when: "the node reported in the last 24 hours a row that the operator did not sign, an order that was not carried out, or more than 20 orders in one hour that take something away from accounts",
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1592,6 +1607,9 @@ pub struct NodeFacts {
     /// The node's newest `restore_altered` event: its restore loop found a request row that does not verify,
     /// a node token's write or edit (X-DELTA-OFFSITE4-7). When the control database took it, by its own clock.
     pub restore_altered_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
+    /// The node's newest `operator_orders` event: the leader of the metadata group found a row that the operator did not sign, an order that was
+    /// not carried out, or many that take something away.
+    pub operator_orders_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)
@@ -2572,6 +2590,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
     }
     if within(n.map_refused_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::MapRefused));
+    }
+    if within(n.operator_orders_at, EVENT_WINDOW_SECS.to_i64()) {
+        out.push(alert(Class::OperatorOrders));
     }
     if within(n.disk_attention_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::DiskAttention));

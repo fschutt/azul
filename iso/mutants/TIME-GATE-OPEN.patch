@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: an entry that deletes by the clock gets into the log without a look at the clocks
+# killers: azinit:s3d::raft::clock::node_test::a_server_whose_clock_runs_ahead_deletes_nothing
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-GATE-OPEN.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -1169,7 +1169,7 @@
+             Deletes::NotByTime => return Ok(()),
+             Deletes::ByTime { kind, up_to } => (kind, up_to),
+         };
+-        self.permit(kind, up_to).await?;
++        let _ = (kind, up_to);
+         Ok(())
+     }
+ 

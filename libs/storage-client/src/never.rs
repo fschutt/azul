@@ -49,13 +49,13 @@ pub(crate) struct Measure<'a> {
     pub(crate) now: Option<Now>,
 }
 
-/// Whether the word of a server counts that a space has no head, after `restores` restores. Then this is the number of the first entry
-/// that somebody writes there. It is above 1 in a space that was set back to a copy from before its first entry: there the numbers go on.
+/// Whether the word of a server counts that a space has no head, after `restores` restores. Then the next entry is the first one, with the
+/// number 1. That is so too in a space that was set back to a copy from before its first entry.
 pub(crate) fn counts(
     restores: RestoreEpoch,
     signed: Option<&Signed<SpaceHead>>,
     by: &Measure<'_>,
-) -> Result<EntryNumber, NoWord> {
+) -> Result<(), NoWord> {
     let signed = signed.ok_or(NoWord::NotSigned)?;
     let key = by.key.map_err(NoWord::NoKey)?;
     key.signs_for(by.account).map_err(NoWord::NoKey)?;
@@ -70,10 +70,7 @@ pub(crate) fn counts(
     let now = now.ok_or(NoWord::NoTime)?;
     let head = now.fresh(head).map_err(NoWord::NotFresh)?;
     match head.log {
-        SpaceLog::Never {
-            next,
-            restores: signed,
-        } if restores == signed => EntryNumber::new(next.get()).ok_or(NoWord::Contradicts),
+        SpaceLog::Never { restores: signed } if restores == signed => Ok(()),
         SpaceLog::Never { .. } => Err(NoWord::Contradicts),
         SpaceLog::At {
             entry: LastEntry { number, .. },

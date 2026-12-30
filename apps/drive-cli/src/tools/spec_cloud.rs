@@ -184,23 +184,61 @@ it in the bucket. Use it when azdrive cloud encryption says locked.",
     },
     CommandSpec {
         name: "cloud recover",
-        summary: "get the drive key with the recovery code, or come back with the paper",
-        usage: "cloud recover --code-file FILE | - | --paper FILE [--lockdown --yes] [--recovery-out FILE]",
+        summary: "get the drive key with the recovery code, or come back with the paper or two cards",
+        usage: "cloud recover --code-file FILE | - | --paper FILE | --contacts FILE [--yes] [--recovery-out FILE]",
         details: "This device gets the key of the drive with the recovery code. The code is read \
 from a file, or from standard input with a dash; a code on the command line is refused.\n\n\
-In an account on storage servers the paper brings you back when every computer of yours is lost. The \
-first run lets this computer in. It then waits for two days, so that you hear of it when somebody else \
-has found your paper. Run the same command again after that time. With --lockdown every other device \
-of yours is out from the first run on: use it when one was stolen. There is a new key after the wait \
-then, and a new paper with it, for which --recovery-out names the file.",
+In an account on storage servers the paper brings you back when every computer of yours is lost. So do \
+the cards of two people (azdrive cloud way-back): put the text of both into one file. The first run takes \
+every other device of yours out and lets this computer in, and it needs --yes for that. This computer \
+then waits, two days with the paper and two weeks with the cards, so that somebody can say no when it is \
+not you. Run the same command again after that time. It makes a new key and a new paper, for which \
+--recovery-out names the file. The cards go on to work.",
         flags: &[
             valued("code-file", "FILE", "the file with the recovery code"),
             valued("paper", "FILE", "the file with the text of the paper; - reads standard input"),
-            switch("lockdown", "take every other device of yours out at once"),
-            switch("yes", "do that"),
+            valued("contacts", "FILE", "the file with the texts of two cards; - reads standard input"),
+            switch("yes", "take every other device of yours out"),
             valued("recovery-out", "FILE", "write the new paper into this file"),
         ],
-        examples: &["azdrive cloud recover --code-file ./recovery.txt", "azdrive cloud recover --paper ./paper.txt"],
+        examples: &[
+            "azdrive cloud recover --code-file ./recovery.txt",
+            "azdrive cloud recover --paper ./paper.txt --yes",
+            "azdrive cloud recover --contacts ./two-cards.txt --recovery-out ./new-paper.txt",
+        ],
+    },
+    CommandSpec {
+        name: "cloud way-back",
+        summary: "make a new paper, or cards for three people who can bring you back",
+        usage: "cloud way-back --recovery-out FILE | --cards-out FILE [--yes]",
+        details: "Makes what brings you back when every device of yours is lost, in an account on storage \
+servers. --recovery-out names the file for a new paper. --cards-out makes cards for three people whom you \
+trust: for ./card.txt they are ./card.txt.1, ./card.txt.2 and ./card.txt.3. One card alone is worth \
+nothing. Two together bring you back, and could also take over your account, so give each to another \
+person. Print the files, then delete them. What one device alone has made counts after thirty days, \
+because it could be a stolen one; what you had before counts until then. When something new waits \
+already, --yes puts this in its place.",
+        flags: &[
+            valued("recovery-out", "FILE", "write a new paper into this file"),
+            valued("cards-out", "FILE", "write three cards into files with this name and a number"),
+            switch("yes", "also when others wait that would then never count"),
+        ],
+        examples: &["azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt"],
+    },
+    CommandSpec {
+        name: "cloud sign-out",
+        summary: "sign out on this computer and delete its keys",
+        usage: "cloud sign-out --yes [--leave-uploads]",
+        details: "For a computer that you sell or give away, in an account on storage servers. It takes itself \
+out of the account and deletes its keys and what it has seen of the storage. The files in your folders \
+stay. When some files have not reached the storage yet, nothing is done and it says how many. Another \
+device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud \
+lockdown on another one.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("leave-uploads", "also when some files have not reached the storage; your other devices never get them"),
+        ],
+        examples: &["azdrive cloud sign-out --yes"],
     },
     CommandSpec {
         name: "cloud rotate",

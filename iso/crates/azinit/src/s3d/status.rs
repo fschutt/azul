@@ -439,7 +439,17 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         heartbeat: HeartbeatStatus { signals_failing },
         shape: node.shape.clone(),
         meta_log,
+        time_check: Some(node.raft.time().status()),
     }
+}
+
+/// Lets days go by for this program, or takes them back: the clock of the fault door. A drill waits for the end of a retention with it.
+async fn move_clock(node: &Node, to: i64) {
+    if crate::util::clock_offset() == to {
+        return;
+    }
+    crate::util::set_clock_offset(to);
+    node.raft.time().moved_by_a_test().await;
 }
 
 /// Whether `label` names one of this node's data disks: the block store's or the shard store's,
@@ -1550,6 +1560,7 @@ async fn dispatch(
                 "application/json",
             )
         }
+        Some(Route::OffsiteBegin) => disk_answer(super::restore::order(&node, &body).await),
         Some(Route::Snapshot) => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(
@@ -1612,7 +1623,7 @@ async fn dispatch(
             if v.clear {
                 node.store.faults.clear();
                 node.cluster.blackhole.store(false, Ordering::Relaxed);
-                crate::util::set_clock_offset(node.cfg.dev.clock_offset_secs);
+                move_clock(&node, node.cfg.dev.clock_offset_secs).await;
                 node.control.extra_age.store(0, Ordering::Relaxed);
             }
             if let Some(a) = v.control_age_secs {
@@ -1658,7 +1669,7 @@ async fn dispatch(
                 node.store.faults.corrupt_parity.store(n, Ordering::Relaxed);
             }
             if let Some(off) = v.clock_offset {
-                crate::util::set_clock_offset(off);
+                move_clock(&node, off).await;
             }
             if let Some(r) = v.refuse_writes {
                 node.store.faults.refuse_writes.store(r, Ordering::Relaxed);
@@ -2407,7 +2418,7 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
         // the record is signed with this node's identity (B2-6): the node id and the signature
         // ride with the bytes, so a reader can tell the leader's row from one any node token wrote
         stmts.push(azlin_proto::nodesig::frozen_insert(
-            &node.cfg.seed,
+            &node.store_keys,
             node.node_id,
             &bucket,
             &sealed,
@@ -3394,7 +3405,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 group_key: word::group_key(&node).await,
             };
             let facts = word::facts(&node, &m, counted, now());
-            match azlin_proto::server_word::SignedFacts::sign(&facts, &node.cfg.seed) {
+            match azlin_proto::server_word::SignedFacts::sign(&facts, &node.store_keys) {
                 Ok(word) => {
                     send_signal(client, SIGNAL_WORD, &[word.stmt()], &mut sent).await;
                 }
@@ -4066,7 +4077,7 @@ fn iroh_id(node: &Node) -> Option<String> {
     #[cfg(feature = "iroh")]
     {
         Some(azlin_proto::hex(
-            node.cfg.seed.identity().verifying_key().as_bytes(),
+            node.store_keys.identity().verifying_key().as_bytes(),
         ))
     }
     #[cfg(not(feature = "iroh"))]

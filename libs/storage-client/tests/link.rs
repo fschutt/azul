@@ -10,16 +10,20 @@ use std::{
 
 use azlin_chain::TeamHead;
 use azlin_client::{
+    proof::{Disk, Me, NoProof as NotProven, NotShown, OrderedBy, What},
+    signed_in::TeamLog,
     Client, ClientSettings, EndOf, Found, Limits, Lost, NoLink, NoStart, NodeAt, NodeId, NotDone,
     Trouble,
 };
 use azlin_contract::native::Verb;
 use azlin_creds::RefreshAnswerWire;
+use azlin_guest_proof::testkit::{device, member, Company};
 use azlin_mesh::{
     proof::{self, NoProof},
     NetworkKind, SUITE,
 };
 use azlin_seams::hash48;
+use azlin_teamlog::{Op, Role, TrustedKeys, Which, Wipe};
 use azlin_wire::{
     head::Header,
     refuse::{ProofSent, Refusal, Revoked, WhatRevoked},
@@ -685,11 +689,13 @@ async fn what_a_server_shows_beside_revoked_is_kept() {
         state: hash48("azlin-test-v1", &[b"the team"]),
         signed: NOW,
     };
+    let group = Arc::clone(&storage.state().group);
     let shown = RightProof {
         team: List::new(vec![entry]).unwrap(),
         space: List::new(Vec::new()).unwrap(),
-        team_head: storage.state().group.sign(head),
+        team_head: group.sign(head),
         space_head: Setting::Unset,
+        certificate: group.certificate(),
     };
     let revoked = Refusal::from(Revoked {
         what: WhatRevoked::Device,
@@ -708,6 +714,62 @@ async fn what_a_server_shows_beside_revoked_is_kept() {
     // Another person signs in.
     client.sign_in(Arc::new(storage.person().clone()));
     assert_eq!(client.shown_end(EndOf::Account), None);
+}
+
+/// The laptop of member 4 was taken out, and any question brings the proof. The client checks it with the key of the group that signs for this storage,
+/// and says who it was. Before that answer there is nothing to check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_is_out_says_who_took_it_out() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    let mut company = Company::new(1);
+    company.waits(NOW.as_secs() - company.now().as_secs() - 3_600);
+    company.lets_in(1, 4, Role::Member, &[]);
+    let order = Op::DeviceRemove {
+        which: Which::One { device: device(4) },
+        wipe: Wipe::Keep,
+    };
+    company.adds(1, &[], order);
+    let me = Me {
+        device: device(4),
+        member: member(4),
+    };
+    let log = TeamLog::new(company.account(), TrustedKeys::none());
+
+    client.ping().await.unwrap();
+    let nobody_says_so = client.was_taken_out(me, &log).await;
+    assert_eq!(nobody_says_so, Err(NotShown::OnlyAWord));
+
+    let root = company.settled().rows().unwrap().root();
+    let group = Arc::clone(&storage.state().group);
+    let shown = RightProof {
+        team: List::new(company.entries().cloned().collect()).unwrap(),
+        space: List::new(Vec::new()).unwrap(),
+        team_head: group.sign(company.head_with(root)),
+        space_head: Setting::Unset,
+        certificate: group.certificate(),
+    };
+    let revoked = Refusal::from(Revoked {
+        what: WhatRevoked::Device,
+        proof: ProofSent::Follows,
+    });
+    let fate = Fate::RefusedWith(revoked, shown.encode().unwrap());
+    storage.state().fate(Verb::Ping, fate);
+    client.ping().await.unwrap_err();
+    let out = client.was_taken_out(me, &log).await.unwrap();
+    assert_eq!(out.entry, company.place());
+    assert_eq!(out.by, OrderedBy::Member(member(1)));
+    assert_eq!(out.what, What::Device { disk: Disk::Keep });
+
+    // The same entries, and this one is another device.
+    let other = Me {
+        device: device(5),
+        ..me
+    };
+    let why = client.was_taken_out(other, &log).await;
+    assert_eq!(why, Err(NotShown::Entries(NotProven::NotAsked)));
+    client.stop().await;
 }
 
 /// Five servers are near, and the one that leads is far away. Each of the five would win against it, name

@@ -179,6 +179,7 @@ fn belongs(change: &Change) -> Belongs {
                 ShareFact::Link(link) => Some(link.space()),
                 ShareFact::Request(request) => Some(request.space),
                 ShareFact::Used(..)
+                | ShareFact::Block(_)
                 | ShareFact::Replaced(_)
                 | ShareFact::Name(_)
                 | ShareFact::Here(_)

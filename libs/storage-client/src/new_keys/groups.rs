@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_groupkeys::{
     default_suite, reconcile, unlock, Inputs, KeyRecord, KeyRing, KeyTree, MemberKey, Shape,
-    Stands, TreeError, TreeLimits, Wrap,
+    Stands, TreeError, TreeLimits, Unlocked, Wrap,
 };
 use azlin_keys::strong::{hierarchy::wrap_group_key, Signer, StrongEnvelope};
 use azlin_regbase::SealPublic;
@@ -17,8 +17,8 @@ use azlin_wire::{
     limits::ENVELOPES_MOST,
     values::{Envelope, List, Setting},
     verbs::{
-        Adding, KeyOf, KeysOf, MissingWrap, NewWraps, TeamChange, TeamLogAppend, WrapKind,
-        WrappedKey,
+        Adding, KeyOf, KeysOf, MissingWrap, NewWraps, TeamChange, TeamEntry, TeamLogAppend, WrapAt,
+        WrapKind, WrapPlace, WrappedKey,
     },
 };
 use azul_crypto::{
@@ -26,9 +26,9 @@ use azul_crypto::{
     policy::Policy,
 };
 
-use super::{lists::TeamJustRead, space::in_parts, NoNewKey, Outcome};
+use super::{lists::TeamJustRead, space::in_parts, Damaged, NoNewKey, Outcome};
 use crate::{
-    enroll::{NoEntry, NoKeys, NoPersonKey, Signed},
+    enroll::{NoEntry, NoKeys, NoPersonKey, Order, Signed},
     fault::Lost,
     signed_in::{NotRead, OpensWith, TeamLog},
     Client, NotDone,
@@ -60,8 +60,8 @@ pub async fn read_groups(
             Err(why) => return Err(why.into()),
         }
     }
-    let ring = open_groups(&team, &person.own_secrets(), &wraps, now);
-    let ring = ring.map_err(|why| {
+    let opened = open_groups(&team, &person.own_secrets(), &wraps, now);
+    let Unlocked { ring, failed } = opened.map_err(|why| {
         if let TreeError::Keys(why) = why {
             NotRead::Person(NoPersonKey::NotYours(why))
         } else {
@@ -69,20 +69,32 @@ pub async fn read_groups(
             NotRead::Asked(NotDone::NoAnswer(Lost::Odd))
         }
     })?;
-    Ok(person.with_groups(ring))
+    let ids = person.own_ids();
+    let damaged = failed.iter().filter_map(|failed| {
+        let (group, epoch, to) = failed.slot;
+        let place = WrapPlace {
+            epoch,
+            kind: WrapKind::GroupKey,
+            recipient: to,
+        };
+        let of = KeyOf::Group { group };
+        Damaged::new(WrapAt { of, place }, failed.made_by, &failed.why, &ids)
+    });
+    let damaged = damaged.collect();
+    Ok(person.with_groups(ring, damaged))
 }
 
 /// Opens every key of a group that somebody with the keys `mine` reaches: those of her own groups, and with them those of
 /// the groups above.
 ///
-/// Which key is the right one says the log. An envelope with another key inside is passed over, and so is one that is
-/// none.
+/// Which key is the right one says the log. An envelope with another key inside is no key, and stands in what failed. One
+/// that is none is passed over.
 pub(super) fn open_groups(
     team: &TeamState,
     mine: &[&KemSecret],
     wraps: &[WrappedKey],
     now: Stamp,
-) -> Result<KeyRing, TreeError> {
+) -> Result<Unlocked, TreeError> {
     let policy = Policy::strongest().at(now.as_secs());
     let mut groups = BTreeSet::new();
     let mut stored = Vec::new();
@@ -105,7 +117,7 @@ pub(super) fn open_groups(
         all.map(move |named| record(group, &named.key))
     });
     let tree = KeyTree::read(named.collect(), stored, &TreeLimits::default())?.tree;
-    Ok(unlock(&tree, mine, &policy)?.ring)
+    unlock(&tree, mine, &policy)
 }
 
 /// A key as the log names it, in the form in which `azlin_groupkeys` has it.
@@ -158,74 +170,48 @@ impl NextGroupKeys {
         groups: &[GroupId],
         ent: &mut dyn Entropy,
     ) -> Result<NextGroupKeys, NoNewKey> {
-        let plan = Plan::of(lists, groups)?;
-        let policy = Policy::strongest().at(lists.now.as_secs());
-        let limits = TreeLimits::default();
-        let mut tree = KeyTree::read(plan.named, Vec::new(), &limits)?.tree;
-        // The new keys are gone with this ring.
-        let mut ring = KeyRing::new();
-        let device = lists.me.id();
-        let keys = lists.me.strong()?;
-        let inputs = Inputs {
-            shape: &plan.shape,
-            members: &plan.members,
-            groups: &plan.stands,
-            policy: &policy,
-            limits: &limits,
-            suite: default_suite()?,
-            signer: Signer {
-                device: &device,
-                keys: &keys,
-            },
-        };
-        let report = reconcile(&mut tree, &mut ring, &inputs, ent)?;
-        let parts = report.parts(MOST_ENTRIES_OF_A_CHANGE, ENVELOPES_MOST as usize);
-        let (first, rest) = parts.split_first().ok_or(NoNewKey::NobodyOpens)?;
-        let made: Vec<(GroupId, Epoch)> = first
-            .keys
-            .iter()
-            .map(|key| (key.group, key.epoch))
-            .collect();
-
-        let mut orders = Vec::with_capacity(made.len());
-        for key in &first.keys {
-            let public = SealPublic::new(key.public.suite, key.public.bytes.clone());
-            orders.push(Op::GroupRekey {
-                group: key.group,
-                keys: NextGroupKey {
-                    epoch: key.epoch,
-                    public: public.map_err(NoKeys::from)?,
-                },
-            });
-        }
         let at = lists.team.tip().next_seq().ok_or(NoNewKey::Full)?;
-        let signing = lists.me.signing_key()?;
-        let by = (azlin_teamlog::Signer::Device(device), &signing);
-        // The time in the entry is the one by which the receivers were chosen. Who is out a second later is out of a key
-        // that was made before, and then the group needs another one.
-        let signed = Signed::behind(&lists.team, by, lists.known, orders, ent)?;
-        let last = signed.entries.last().ok_or(NoEntry::Empty)?;
-        let last = entry_hash(last.entry.as_bytes());
+        let made = NewKeys::draw(lists, groups, MOST_ENTRIES_OF_A_CHANGE, ent)?;
+        made.signed_behind(lists, at, Vec::new(), ent)
+    }
 
-        // A key whose entry does not go along now is made again, and these envelopes with it.
-        let rest = rest.iter().flat_map(|part| part.wraps.iter().copied());
-        let rest = rest.filter(|wrap| made.contains(&(wrap.group, wrap.epoch)));
-        let rest = rest.map(wrapped).collect::<Option<_>>();
-        let along = first.wraps.iter().copied().map(wrapped);
-        let along = along.collect::<Option<_>>().and_then(List::new);
-        Ok(NextGroupKeys {
-            keys: made,
-            change: TeamChange {
-                entries: List::new(signed.entries)
-                    .ok_or(TooLong)
-                    .map_err(NoEntry::from)?,
-                keys: along.ok_or(NoNewKey::TooLong)?,
-                note: Setting::Unset,
-            },
-            later: in_parts(rest.ok_or(NoNewKey::TooLong)?)?,
-            at,
-            last,
-        })
+    /// Orders about the groups, and in the same change the keys that a group needs because of them. The servers take both
+    /// together or neither. When no group needs a key because of these orders, the change has the orders alone.
+    ///
+    /// *Example.* Carol makes the group "Berlin" and puts Bob into it. With the entry that lets him in goes the first key
+    /// of "Berlin", sealed to him. So the group can be given a folder a second later.
+    ///
+    /// A change has room for four entries. A group whose key does not fit in gets it afterwards
+    /// ([`TeamJustRead::next_groups`]), and so does one that needs a key for other reasons only.
+    ///
+    /// # Errors
+    ///
+    /// The rules of the log do not take one of the orders, or see [`NoNewKey`]. Then nothing may be sent.
+    pub(crate) fn behind(
+        lists: &TeamJustRead<'_>,
+        orders: Vec<impl Into<Order>>,
+        ent: &mut dyn Entropy,
+    ) -> Result<NextGroupKeys, NoNewKey> {
+        let at = lists.team.tip().next_seq().ok_or(NoNewKey::Full)?;
+        let Signed { entries, after } = lists.signs(orders, ent)?;
+        let after = TeamJustRead {
+            team: after,
+            me: lists.me,
+            known: lists.known,
+            now: lists.now,
+        };
+        let before = lists.groups_for_me(usize::MAX)?;
+        let mut due = after.groups_for_me(usize::MAX)?;
+        // With a reason more than before the orders are one of the reasons.
+        due.retain(|due| !before.contains(due));
+        let room = MOST_ENTRIES_OF_A_CHANGE.saturating_sub(entries.len());
+        let groups: Vec<GroupId> = due.iter().take(room).map(|due| due.group).collect();
+        let made = if groups.is_empty() {
+            NewKeys::none()
+        } else {
+            NewKeys::draw(&after, &groups, room, ent)?
+        };
+        made.signed_behind(&after, at, entries, ent)
     }
 
     /// The question that goes with [`NextGroupKeys::change`].
@@ -264,6 +250,115 @@ impl NextGroupKeys {
         } else {
             Outcome::NotThere
         }
+    }
+}
+
+/// New keys of some groups, sealed to whoever is in them, and not named by the log yet.
+struct NewKeys {
+    /// The orders that name them, the deepest group first.
+    orders: Vec<Op>,
+    keys: Vec<(GroupId, Epoch)>,
+    /// The envelopes that go along with the orders.
+    along: Vec<WrappedKey>,
+    /// Those for which that message has no room.
+    later: Vec<WrappedKey>,
+}
+
+impl NewKeys {
+    const fn none() -> NewKeys {
+        NewKeys {
+            orders: Vec::new(),
+            keys: Vec::new(),
+            along: Vec::new(),
+            later: Vec::new(),
+        }
+    }
+
+    /// Draws a key for each of `groups`, as the team stands in `lists`, and seals it. There are orders for the first `most`
+    /// of them. A key whose order does not go along now is made again, and its envelopes with it.
+    fn draw(
+        lists: &TeamJustRead<'_>,
+        groups: &[GroupId],
+        most: usize,
+        ent: &mut dyn Entropy,
+    ) -> Result<NewKeys, NoNewKey> {
+        let plan = Plan::of(lists, groups)?;
+        let policy = Policy::strongest().at(lists.now.as_secs());
+        let limits = TreeLimits::default();
+        let mut tree = KeyTree::read(plan.named, Vec::new(), &limits)?.tree;
+        // The new keys are gone with this ring.
+        let mut ring = KeyRing::new();
+        let device = lists.me.id();
+        let keys = lists.me.strong()?;
+        let inputs = Inputs {
+            shape: &plan.shape,
+            members: &plan.members,
+            groups: &plan.stands,
+            policy: &policy,
+            limits: &limits,
+            suite: default_suite()?,
+            signer: Signer {
+                device: &device,
+                keys: &keys,
+            },
+        };
+        let report = reconcile(&mut tree, &mut ring, &inputs, ent)?;
+        let parts = report.parts(most, ENVELOPES_MOST as usize);
+        let (first, rest) = parts.split_first().ok_or(NoNewKey::NobodyOpens)?;
+        let made: Vec<(GroupId, Epoch)> = first
+            .keys
+            .iter()
+            .map(|key| (key.group, key.epoch))
+            .collect();
+
+        let mut orders = Vec::with_capacity(made.len());
+        for key in &first.keys {
+            let public = SealPublic::new(key.public.suite, key.public.bytes.clone());
+            orders.push(Op::GroupRekey {
+                group: key.group,
+                keys: NextGroupKey {
+                    epoch: key.epoch,
+                    public: public.map_err(NoKeys::from)?,
+                },
+            });
+        }
+        let rest = rest.iter().flat_map(|part| part.wraps.iter().copied());
+        let rest = rest.filter(|wrap| made.contains(&(wrap.group, wrap.epoch)));
+        let later: Option<Vec<WrappedKey>> = rest.map(wrapped).collect();
+        let along: Option<Vec<WrappedKey>> = first.wraps.iter().copied().map(wrapped).collect();
+        Ok(NewKeys {
+            orders,
+            keys: made,
+            along: along.ok_or(NoNewKey::TooLong)?,
+            later: later.ok_or(NoNewKey::TooLong)?,
+        })
+    }
+
+    /// Signs the orders that name the keys. `entries` go before them in the same change, the first one at the place `at`, and
+    /// `lists` has the team as it stands after them.
+    fn signed_behind(
+        self,
+        lists: &TeamJustRead<'_>,
+        at: ChainSeq,
+        mut entries: Vec<TeamEntry>,
+        ent: &mut dyn Entropy,
+    ) -> Result<NextGroupKeys, NoNewKey> {
+        if !self.orders.is_empty() {
+            entries.extend(lists.signs(self.orders, ent)?.entries);
+        }
+        let last = entries.last().ok_or(NoEntry::Empty)?;
+        let last = entry_hash(last.entry.as_bytes());
+        Ok(NextGroupKeys {
+            keys: self.keys,
+            change: TeamChange {
+                entries: List::new(entries).ok_or(TooLong).map_err(NoEntry::from)?,
+                keys: List::new(self.along).ok_or(NoNewKey::TooLong)?,
+                note: Setting::Unset,
+            },
+            later: in_parts(self.later)?,
+            at,
+            last,
+        })
     }
 }
 
@@ -322,6 +417,20 @@ impl Plan {
 }
 
 impl TeamJustRead<'_> {
+    /// Signs orders behind everything that was read, and asks the rules of the log.
+    ///
+    /// The time in the entries is the one by which the receivers of a key are chosen. Who is out a second later is out of a key
+    /// that was made before, and then the group needs another one.
+    fn signs(
+        &self,
+        orders: Vec<impl Into<Order>>,
+        ent: &mut dyn Entropy,
+    ) -> Result<Signed, NoNewKey> {
+        let key = self.me.signing_key()?;
+        let by = (azlin_teamlog::Signer::Device(self.me.id()), &key);
+        Ok(Signed::behind(&self.team, by, self.known, orders, ent)?)
+    }
+
     /// The groups that need a new key and for which this device can make one now, with the reasons. At most four, because a
     /// change has room for so many. The deepest one comes first. Empty: no group waits for this device.
     ///
@@ -332,11 +441,16 @@ impl TeamJustRead<'_> {
     ///
     /// [`NoNewKey::ListsShort`]: the log does not say. That is no "no".
     pub fn next_groups(&self) -> Result<Vec<GroupKeyDue>, NoNewKey> {
+        self.groups_for_me(MOST_ENTRIES_OF_A_CHANGE)
+    }
+
+    /// The same, and at most `most` of them.
+    fn groups_for_me(&self, most: usize) -> Result<Vec<GroupKeyDue>, NoNewKey> {
         let keys = self.keys()?;
         let due = self.team.group_keys_due(self.known);
         let mut next: Vec<GroupKeyDue> = Vec::new();
         for due in due.map_err(|_| NoNewKey::ListsShort)? {
-            if next.len() == MOST_ENTRIES_OF_A_CHANGE {
+            if next.len() == most {
                 break;
             }
             let is_mine = match self.team.may_rekey(&self.me.id(), &due.group, self.known) {

@@ -3,12 +3,16 @@
 use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::AccountKind;
 use azlin_spaces::{GrantRole, HistoryMode, SpaceOp, WaitEnd};
+use azlin_wire::refuse::{Refusal as WireRefusal, WhyWait};
 use azlin_wire::verbs::{MissingWrap, Rest, WrapKind};
 
 use super::super::bed::*;
-use super::super::fetch::{missing, NoRight};
+use super::super::fetch::{missing, space_head_of, NoRight};
 use super::super::lists::NoMemory;
+use super::super::Refused;
 use super::*;
+use crate::apply::{Sure, TimeNotAgreed};
+use crate::digest::registry_digest;
 use crate::error::StoreError;
 use crate::rows::{AccountState, Holds};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
@@ -152,4 +156,100 @@ fn a_read_that_fails_ends_no_wait() {
         nth += 1;
     }
     assert!(nth > 3, "{nth} reads");
+}
+
+/// The servers have lost the time servers, and the clock of the group stands still. When it is known again it jumps by hours, and a day that began
+/// before would be a short one. So nobody becomes a manager without a passkey now. Whoever counts at once is let in and taken out as always.
+#[test]
+fn no_wait_begins_while_the_time_stands_still() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.sure = Sure::NotAgreed;
+    let before = registry_digest(&bed.reg);
+    let manager = grant(person(CAROL), GrantRole::Manager);
+    let refused = bed.is_refused(ALICE, manager.clone(), Vec::new());
+    assert_eq!(refused, Refused::TimeNotAgreed(TimeNotAgreed));
+    assert_eq!(registry_digest(&bed.reg), before);
+    let WireRefusal::RetryAfter(says) = refused.told().0 else {
+        panic!("she can try again later");
+    };
+    assert_eq!(says.why, WhyWait::Time);
+
+    bed.lets_in(person(BOB), GrantRole::Viewer);
+    assert!(bed.may_fetch(BOB).is_ok());
+    bed.does(ALICE, revoke(person(BOB)), Vec::new());
+    assert!(bed.may_fetch(BOB).is_err());
+
+    bed.sure = Sure::Agreed;
+    bed.does(ALICE, manager, Vec::new());
+    assert_eq!(bed.list().waiting().count(), 1);
+}
+
+/// Carol becomes a manager at noon. The servers have not agreed on the time since the morning, and Anna stops the order at three. It has not begun to
+/// count, and the stop stands before noon in the list. So whoever reads the list later, and a server that starts anew, sees that it was stopped.
+#[test]
+fn a_stop_without_agreed_time_still_stops() {
+    let mut bed = carol_waits();
+    let entry = bed.places().space.expect("a space");
+    let waiting = bed.list();
+    let begins = waiting.waiting().map(|waiting| waiting.counts_from).min();
+    let begins = begins.expect("an order that waits");
+    bed.reg.agree_until(at(begins.as_secs() - 6 * 3_600));
+    bed.sure = Sure::NotAgreed;
+    bed.now = begins.as_secs() + 3 * 3_600;
+    let nothing_ends = bed.ends_waits(&bed.reg, &NoMemory);
+    assert_eq!(nothing_ends, Ok(Applied::nothing(())));
+
+    // Another entry comes first. It does not end the wait either.
+    bed.lets_in(person(BOB), GrantRole::Viewer);
+    assert_eq!((her_right(&bed), how_it_ended(&bed)), (None, None));
+    bed.does(ALICE, SpaceOp::Stop { entry }, Vec::new());
+    assert_eq!(how_it_ended(&bed), Some(WaitEnd::Stopped));
+    let log = LogOf::Space(SPACE);
+    let stop = bed.reg.log_end(&account(), &log).expect("a registry");
+    assert!(stop.expect("the entry").time < begins);
+
+    // The time is known again, and it is far behind the end of the wait.
+    bed.reg.agree_until(at(bed.now + A_DAY));
+    bed.sure = Sure::Agreed;
+    bed.now += A_DAY;
+    let nothing_waits = bed.ends_waits(&bed.reg, &NoMemory);
+    assert_eq!(nothing_waits, Ok(Applied::nothing(())));
+    assert_eq!(bed.list().waiting().count(), 0);
+    assert_eq!(her_right(&bed), None);
+    assert!(bed.may_fetch(CAROL).is_err());
+}
+
+/// The same hours, and a phone reads the list before Anna stops the order. The head that it gets says the last second before noon, and so does the entry
+/// that follows. A head with the time of three o'clock would be newer than an honest entry that it does not know of, and the phone would take the
+/// servers for liars.
+#[test]
+fn a_stop_after_a_head_without_agreed_time_counts() {
+    let mut bed = carol_waits();
+    let entry = bed.places().space.expect("a space");
+    let list = bed.list();
+    let begins = list.waiting().map(|waiting| waiting.counts_from).min();
+    let begins = begins.expect("an order that waits");
+    let head = |bed: &Bed| {
+        let checks = checks(bed.teams, &NoMemory);
+        let head = space_head_of(&bed.reg, &checks, &account(), &SPACE, at(bed.now));
+        let head = head.expect("a registry that answers").expect("a space");
+        head.signed
+    };
+    let last = at(begins.as_secs() - 1);
+    bed.now = begins.as_secs() + 3 * 3_600;
+    assert_eq!(
+        head(&bed),
+        at(bed.now),
+        "the time is known, and the wait is over"
+    );
+
+    bed.reg.agree_until(at(begins.as_secs() - 6 * 3_600));
+    bed.sure = Sure::NotAgreed;
+    assert_eq!(head(&bed), last);
+    bed.does(ALICE, SpaceOp::Stop { entry }, Vec::new());
+    assert_eq!(how_it_ended(&bed), Some(WaitEnd::Stopped));
+    let log = LogOf::Space(SPACE);
+    let stop = bed.reg.log_end(&account(), &log).expect("a registry");
+    assert_eq!(stop.expect("the entry").time, last);
+    assert_eq!(head(&bed), at(bed.now), "nothing waits any more");
 }

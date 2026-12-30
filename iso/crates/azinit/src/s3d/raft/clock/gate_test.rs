@@ -110,7 +110,7 @@ fn the_latest_date_of_an_entry_counts() {
 fn everything_else_goes_on() {
     // the keys of the group go on: only an order of the regular work ends something because its day has come
     let key = order::request(&Command::GroupKey(KeyCmd::Retire {
-        epoch: KeyEpoch::FIRST,
+        epoch: KeyEpoch::new(1),
     }));
     for request in [
         put("k", 0),

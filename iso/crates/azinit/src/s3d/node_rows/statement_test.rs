@@ -14,6 +14,7 @@ const ASKS: &[&str] = &[
     "disklife.rs",
     "inventory.rs",
     "map.rs",
+    "meta/registry/operator.rs",
     "node_token.rs",
     "repair.rs",
     "s3/mod.rs",
@@ -411,7 +412,7 @@ fn only_a_test_build_makes_a_bucket() {
     let texts = Texts::new();
     let bucket = Stmt::new(
         "update buckets set deleted_at = ? where name = ?",
-        args![1, "b"],
+        args![1i64, "b"],
     );
     let step = Step::of(&texts, &bucket).unwrap();
     assert_eq!(

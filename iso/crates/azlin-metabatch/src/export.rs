@@ -1,7 +1,8 @@
 //! What an account takes along when it moves to another group.
 //!
-//! An account is more than one kind of rows: who is in it, the signed log of its team, its spaces, its links, the list of its
-//! files. Whoever keeps such rows gives them as one part, in one canonical form: the same rows always give the same bytes.
+//! An account is more than one kind of rows. The registry has who is in it, the signed logs of its team and its spaces, and its links. The
+//! list of its files is somewhere else. Whoever keeps such rows gives them as one part, in one canonical form: the same rows always give
+//! the same bytes.
 //! [`export_all`] takes all parts and a hash over them, and [`import_all`] writes no part before every one has been checked.
 //!
 //! Example: the list of files of a company arrives with one byte changed. The new group has read the other parts by then, but
@@ -22,36 +23,22 @@ const PART_DOMAIN: &str = "azlin-account-move-part-v1";
 /// The parts of an account, in the order in which they travel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PartName {
-    /// Who is in it: members, devices, sessions, groups, the paid plan.
+    /// What the registry has of it: members, devices, sessions, groups and the paid plan, the signed logs of its team and its spaces with
+    /// the wrapped keys, and its links. They travel together, because the rows are only right together with the logs they come from.
     Registry,
-    /// The signed log of its team.
-    TeamLog,
-    /// The signed lists of its spaces, with the wrapped keys and the newest state of each space.
-    Spaces,
-    /// Its links, and the places where others can put files.
-    Links,
     /// The list of its files, their versions, and the logs that were not put together yet.
     Objects,
 }
 
 impl PartName {
     /// All of them. An account moves with each one or not at all.
-    pub const ALL: [PartName; 5] = [
-        PartName::Registry,
-        PartName::TeamLog,
-        PartName::Spaces,
-        PartName::Links,
-        PartName::Objects,
-    ];
+    pub const ALL: [PartName; 2] = [PartName::Registry, PartName::Objects];
 
     /// The name as it goes into the hash. It never changes.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             PartName::Registry => "registry",
-            PartName::TeamLog => "team-log",
-            PartName::Spaces => "spaces",
-            PartName::Links => "links",
             PartName::Objects => "objects",
         }
     }
@@ -100,6 +87,12 @@ pub enum PartError {
     Foreign,
     #[error("the group already has other rows of this account")]
     Exists,
+    /// It was erased, or its deletion is under way. A move would bring it back.
+    #[error("the account was erased, or its deletion is under way")]
+    Erased,
+    /// It has more rows than fit into one piece.
+    #[error("the account is too large to move in one piece")]
+    TooLarge,
     #[error("store: {0}")]
     Store(#[from] StoreError),
 }
@@ -292,7 +285,7 @@ pub fn import_all(
     Ok(())
 }
 
-/// The registry's part: members, devices, sessions, groups, the paid plan and the log of the account.
+/// The registry's part ([`PartName::Registry`]).
 pub struct RegistryPart<'a, S: RegistryStore> {
     store: &'a mut S,
 }
@@ -307,7 +300,11 @@ fn part_error(why: DumpError) -> PartError {
     match why {
         DumpError::NotFound => PartError::NoSuchAccount,
         DumpError::Exists => PartError::Exists,
-        DumpError::DigestMismatch | DumpError::ForeignRow => PartError::Foreign,
+        DumpError::DigestMismatch | DumpError::ForeignRow | DumpError::BrokenLog => {
+            PartError::Foreign
+        }
+        DumpError::TooManyEntries { .. } | DumpError::TooLong { .. } => PartError::TooLarge,
+        DumpError::Erased => PartError::Erased,
         DumpError::Store(why) => PartError::Store(why),
         DumpError::Malformed(_) => PartError::Malformed,
     }

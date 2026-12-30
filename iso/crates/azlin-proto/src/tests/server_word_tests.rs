@@ -3,6 +3,7 @@ use azlin_cluster_map::names::MapHash;
 
 use super::*;
 use crate::hrana::Value;
+use crate::keys::Seed;
 
 /// What the clock of the database says when azctl reads.
 const NOW: i64 = 1_790_000_000;

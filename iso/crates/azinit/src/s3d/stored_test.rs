@@ -1,6 +1,7 @@
 //! What a cluster says about an object, from the answers of its servers, and the receipt that one of them signs.
 
-use azlin_content::{PackId, PackName};
+use azlin_content::pack::pack_name;
+use azlin_content::PackId;
 use azlin_mesh::Id;
 use azlin_regbase::{
     document_verifier, signing_input, MapEpoch, MapHash, ObjectName, SignatureSet, SignerPublic,
@@ -351,7 +352,7 @@ fn text(node: Id) -> ReceiptText {
         name: ObjectName::Pack {
             id: PackId::from_bytes([5; 16]),
         },
-        hash: PackName::of(b"a pack"),
+        hash: pack_name(b"a pack"),
         parts: List::new(parts.to_vec()).unwrap(),
         map: map(1),
         time: LeaderTime::from_secs(1_760_000_000),

@@ -15,7 +15,7 @@ use azlin_wire::verbs::{NodeLimits, NodeSays, Ping, PingAnswer};
 
 use super::allowed::{hangs_on, Asker, HangsOn, Known, Right, Who};
 use super::answer::Refused;
-use super::between::{Body, Link};
+use super::between::{Body, ComesFrom, Link};
 use super::counts::Counted;
 use super::limit::in_time;
 use super::reply::{read, Reply};
@@ -82,6 +82,12 @@ impl Guest {
         Exporter::from_bytes(self.link.exporter)
     }
 
+    /// The network that the connection comes from.
+    #[must_use]
+    pub const fn comes_from(&self) -> ComesFrom {
+        self.link.from
+    }
+
     /// `None`: nobody has shown a credential yet.
     #[must_use]
     pub fn session(&self) -> Option<Arc<Session>> {
@@ -137,7 +143,8 @@ impl<S: Store> Inner<S> {
         if Holds::of(credential) == Holds::Nothing {
             return Ok(Setting::Unset);
         }
-        let read = self.free.stand(&credential.account());
+        let account = credential.account();
+        let read = self.free.stand(&account);
         let read = in_time(self.rules.answer, Refused::TooFew, async { Ok(read.await) }).await?;
         match read {
             Read::Known(place) => Ok(Setting::Is(place)),

@@ -125,14 +125,7 @@ impl ThisDevice {
             Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
             Here::In(account) => account,
         };
-        let own = folder.own_device(&account.address)?;
-        let settings = starts(
-            client_folder(folder),
-            Way::by_text(&account.address.storage),
-        );
-        let version = settings.version;
-        let client = started(folder, settings)?;
-        let device = ThisDevice::of(folder, account.address, client, version, own)?;
+        let device = ThisDevice::start(folder, &account, starts)?;
         match device.ready() {
             Ok(()) => Ok(device),
             Err(why) => {
@@ -141,6 +134,28 @@ impl ThisDevice {
                 Err(why)
             }
         }
+    }
+
+    /// Starts the client of the account of this folder, and signs in later.
+    pub(super) fn start(
+        folder: &AccountFolder,
+        account: &Account,
+        starts: &Starts,
+    ) -> Result<ThisDevice, Fault> {
+        let own = folder.own_device(&account.address)?;
+        let settings = starts(
+            client_folder(folder),
+            Way::by_text(&account.address.storage),
+        );
+        let version = settings.version;
+        let client = started(folder, settings)?;
+        let device = ThisDevice::of(folder, account.address, Arc::clone(&client), version, own);
+        if device.is_err() {
+            // So that the folder is free again.
+            // drop: without a runtime there is no client that could be running
+            drop(block_on(client.stop()));
+        }
+        device
     }
 
     /// The same with a client that is there already. It asks no server.
@@ -334,6 +349,11 @@ impl ThisDevice {
     fn lists(&self) -> MutexGuard<'_, Lists> {
         // The lists are changed only when a whole one was read and checked, so they are good after a panic too.
         self.0.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The team log as far as it was read. It asks nobody.
+    pub(super) fn team_as_read(&self) -> TeamLog {
+        self.lists().team.clone()
     }
 
     /// The team log, read on to its end.

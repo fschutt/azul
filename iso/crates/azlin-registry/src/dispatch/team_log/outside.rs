@@ -6,8 +6,10 @@
 //! the phone would have nothing that opens key 2.
 
 use azlin_keys::strong::hierarchy::group_ctx;
+use azlin_keys::strong::names::names_ctx;
 use azlin_keys::strong::person::{PersonKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongPublic};
+use azlin_keys::Epoch;
 use azlin_regbase::DeviceId;
 use azlin_teamlog::{Op, RawEntry, Signer, TeamState};
 use azlin_wire::verbs::{KeyOf, WrapKind, WrappedKey};
@@ -30,7 +32,9 @@ pub fn who_seals(entries: &[RawEntry]) -> Option<DeviceId> {
 
 /// What has to stand on the outside of a wrap, by the key that the log names. `None`: the log names none with this number.
 ///
-/// The key of the names in the log has no such text yet, so a wrap of it is refused until there is one.
+/// The key of the names in the log has one id for the life of the account, and the first entry says it. Example: whoever has Anna's stolen
+/// phone draws a key of his own and seals it to Bob as "the key of the names". It has another id, so it does not lie in the place of the
+/// right one.
 #[must_use]
 pub fn context(team: &TeamState, wrap: &WrappedKey) -> Option<Ctx> {
     let (epoch, to) = (wrap.epoch, wrap.recipient);
@@ -41,10 +45,7 @@ pub fn context(team: &TeamState, wrap: &WrappedKey) -> Option<Ctx> {
                     WrapName::Key { epoch, to }
                 }
                 WrapKind::Older => WrapName::Older { epoch, to },
-                WrapKind::GroupKey
-                | WrapKind::SpaceKey
-                | WrapKind::Names
-                | WrapKind::RequestAddress => return None,
+                WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => return None,
             };
             let named = team
                 .keys_of(&member)
@@ -63,6 +64,9 @@ pub fn context(team: &TeamState, wrap: &WrappedKey) -> Option<Ctx> {
                 bytes: named.public.keys().to_vec(),
             };
             Some(group_ctx(&group, epoch, &public))
+        }
+        KeyOf::Names if wrap.kind == WrapKind::Names && epoch == Epoch::FIRST => {
+            Some(names_ctx(&team.account(), &team.names_key()?))
         }
         KeyOf::Group { .. } | KeyOf::Names | KeyOf::Space { .. } => None,
     }

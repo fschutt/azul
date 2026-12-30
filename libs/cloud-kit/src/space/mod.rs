@@ -30,7 +30,7 @@
 //! | `note.rs` | what this device writes down: where it stands, and what it was about to say |
 //! | `log.rs` | the head: looks at it and moves it |
 //! | `bucket.rs` | all of that as a bucket |
-//! | `index.rs` | the index over that bucket |
+//! | `index.rs` | the index over that bucket, which takes no file whose bytes the storage has lost |
 //!
 //! # What does not work yet
 //!
@@ -56,7 +56,7 @@ use azlin_client::Client;
 use azlin_known::Read;
 use azlin_regbase::DocumentKey;
 use azlin_seams::{AccountId, Epoch, SpaceId};
-use azlin_space_log::{Author, Members, Position};
+use azlin_space_log::{Author, Members, Position, UpTo};
 use azul_crypto::kdf::blake3_derive_key;
 use azul_storage::{
     crypto::{device::store_drive_key, DriveKey, Zeroizing},
@@ -149,7 +149,7 @@ pub fn open(parts: SpaceParts) -> Result<SpaceDrive, DriveError> {
     let log = Arc::new(SpaceLog::open(parts, key)?);
     let told = Arc::clone(&log);
     let restores = RestoreSource::new(move || told.asked_for_restores());
-    let provider = index::SpaceIndex::new(name, folder, restores);
+    let provider = index::SpaceIndex::new(name, folder, restores, Arc::clone(&log));
     let bucket = SpaceBucket::new(Arc::clone(&log));
     let gate = AutoEncrypted::new(Arc::new(bucket), &id, Arc::new(held), Some(Arc::new(provider)));
     Ok(SpaceDrive {
@@ -182,6 +182,18 @@ impl SpaceDrive {
     #[must_use]
     pub fn restore_notice(&self) -> Option<RestoreNotice> {
         self.log.restore_notice()
+    }
+
+    /// How far this device has read and checked the log of the space. It looks at the head first.
+    ///
+    /// Example: Bob is taken out of "Plans", and this device makes the next key. The signed entry of that key names the last change of the files
+    /// that it has read, so a change that Bob makes later with the old key counts for nobody.
+    ///
+    /// # Errors
+    ///
+    /// The storage did not answer, or it shows something that is not to be believed.
+    pub fn read_up_to(&self) -> Result<UpTo, DriveError> {
+        self.log.read_up_to()
     }
 
     /// A person has read [`Alarm::NoteLost`] and says that this device begins anew in the space. What lies on it is compared with the

@@ -1,8 +1,8 @@
 //! The next entries of a team log, and what the log says about them afterwards.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Deref};
 
-use azlin_keys::strong::{person::WrapName, KeyBundle};
+use azlin_keys::strong::{names::NamesKey, person::WrapName, KeyBundle};
 use azlin_regbase::{
     document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList, SignatureSet,
 };
@@ -13,12 +13,18 @@ use azlin_teamlog::{
     RawEntry, Refusal, SentEntry, Signer, TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
-    values::{List, Setting, Signatures, TeamEntryBytes},
+    values::{List, SealedNames, Setting, Signatures, TeamEntryBytes},
     verbs::TeamEntry,
 };
 
 use super::own_keys::{NoKeys, OwnDevice};
-use crate::{new_keys::was_just_now, signed_in::TeamLog};
+use crate::{
+    new_keys::{
+        names::{EntryNames, Names, NoNames},
+        was_just_now,
+    },
+    signed_in::TeamLog,
+};
 
 /// Why there is no next entry.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -48,11 +54,53 @@ pub enum NoEntry {
     TooLong(#[from] TooLong),
     #[error(transparent)]
     Keys(#[from] NoKeys),
+    /// The names beside the entry were not sealed. Example: the name of a group was given for a person.
+    #[error(transparent)]
+    Names(#[from] NoNames),
+}
+
+/// What one entry says: the order, and the sealed names of whom it names.
+///
+/// Example: Anna makes the group "Sales". The order has a number for it, and everybody reads that. The name is sealed for
+/// the people of the account and goes beside the entry. The entry signs the hash of it, so nobody can put another name there.
+pub(crate) struct Order {
+    op: Op,
+    names: Option<(SealedNames, Hash48)>,
+}
+
+impl Order {
+    /// An order with the names of whom it names.
+    pub(crate) fn named(
+        op: Op,
+        names: &EntryNames,
+        key: &NamesKey,
+        ent: &mut dyn Entropy,
+    ) -> Result<Order, NoNames> {
+        let names = Some(names.seal(key, &op, ent)?);
+        Ok(Order { op, names })
+    }
+
+    /// An order whose names were sealed before. Sealed once more, the same names would have other bytes, and then the entry
+    /// would be another one.
+    pub(super) const fn sealed(op: Op, names: (SealedNames, Hash48)) -> Order {
+        Order {
+            op,
+            names: Some(names),
+        }
+    }
+}
+
+/// An order without names. Most orders name nobody anew.
+impl From<Op> for Order {
+    fn from(op: Op) -> Order {
+        Order { op, names: None }
+    }
 }
 
 /// A device of the account, with a log that it has read a moment ago.
 ///
-/// Everything that signs an entry or seals the key of the person takes this, and [`Inside::of`] is the only way to it.
+/// Everything that signs an entry takes this, and [`Inside::of`] is the only way to it. What also seals the key of the
+/// person takes a [`WithKey`].
 ///
 /// Example: somebody has found Anna's paper and brings his tablet in with it. The tablet waits for two days. On the second
 /// day Anna stops it on her laptop. Her phone was asleep since the day before. When it wakes up, the two days are over, and
@@ -61,14 +109,12 @@ pub struct Inside<'a> {
     /// The team at [`Inside::now`]: what waited until this morning counts.
     pub(super) log: TeamState,
     pub(super) me: &'a OwnDevice,
-    /// The newest keys of the person.
-    pub(super) person: &'a KeyBundle,
-    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
-    pub(super) stored: &'a BTreeSet<WrapName>,
     /// The time up to which the log is known. No wait ends later than that. It can be some minutes before `signs_at`.
     pub(super) now: Stamp,
     /// The time of this moment. It stands in the entries, and [`arrived`] compares it with the time of the servers.
     signs_at: Stamp,
+    /// The key of the names in this log, when this device has it.
+    pub(super) names: Option<&'a NamesKey>,
 }
 
 impl<'a> Inside<'a> {
@@ -78,13 +124,7 @@ impl<'a> Inside<'a> {
     /// # Errors
     ///
     /// The servers signed the end of the log more than ten minutes ago ([`NoEntry::LogOld`]).
-    pub fn of(
-        read: &TeamLog,
-        me: &'a OwnDevice,
-        person: &'a KeyBundle,
-        stored: &'a BTreeSet<WrapName>,
-        now: Stamp,
-    ) -> Result<Inside<'a>, NoEntry> {
+    pub fn of(read: &TeamLog, me: &'a OwnDevice, now: Stamp) -> Result<Inside<'a>, NoEntry> {
         let signed = read
             .signed()
             .filter(|signed| was_just_now(*signed, now))
@@ -92,11 +132,22 @@ impl<'a> Inside<'a> {
         Ok(Inside {
             log: read.at(now),
             me,
-            person,
-            stored,
             now: signed.min(now),
             signs_at: now,
+            names: None,
         })
+    }
+
+    /// With the names that this device has read, so that new ones can be sealed for the entries.
+    ///
+    /// A device without the key can do everything else. Example: Anna's laptop has been in the account for a minute, and nobody
+    /// has given it the key yet. It lets her tablet in without a name.
+    #[must_use]
+    pub fn with_names(self, names: &'a Names) -> Inside<'a> {
+        // The key of another account would seal a name that nobody here can open.
+        let of_this_log = self.log.names_key();
+        let names = names.key().filter(|key| Some(key.id()) == of_this_log);
+        Inside { names, ..self }
     }
 
     /// The row of this device in the log.
@@ -107,12 +158,45 @@ impl<'a> Inside<'a> {
             .ok_or(NoEntry::NotIn)
     }
 
+    /// The last entry that this device has read.
+    pub(super) fn end(&self) -> Result<Place, NoEntry> {
+        let last = self.log.head().ok_or(NoEntry::Empty)?;
+        Ok(Place {
+            seq: last.seq,
+            hash: last.hash,
+            restores: self.log.tip().epoch(),
+        })
+    }
+
     /// Signs the orders, one entry after the other, behind everything that was read.
-    pub(super) fn sign(&self, orders: Vec<Op>, ent: &mut dyn Entropy) -> Result<Signed, NoEntry> {
+    pub(super) fn sign(
+        &self,
+        orders: Vec<impl Into<Order>>,
+        ent: &mut dyn Entropy,
+    ) -> Result<Signed, NoEntry> {
+        let entries = self.sign_untried(orders, ent)?;
+        Signed::tried(&self.log, entries, self.now)
+    }
+
+    /// Signs one order and does not ask the rules yet. It is for an order that other people sign beside this device: with the
+    /// first signature alone the rules refuse it, so they are asked each time when somebody has signed it.
+    pub(super) fn sign_first(
+        &self,
+        order: impl Into<Order>,
+        ent: &mut dyn Entropy,
+    ) -> Result<TeamEntry, NoEntry> {
+        let mut entries = self.sign_untried(vec![order], ent)?;
+        entries.pop().ok_or(NoEntry::from(TooLong))
+    }
+
+    fn sign_untried(
+        &self,
+        orders: Vec<impl Into<Order>>,
+        ent: &mut dyn Entropy,
+    ) -> Result<Vec<TeamEntry>, NoEntry> {
         let key = self.me.signing_key()?;
         let by = (Signer::Device(self.me.id()), &key);
-        let entries = sign_all(Spot::after(&self.log)?, by, self.signs_at, orders, ent)?;
-        Signed::tried(&self.log, entries, self.now)
+        sign_all(Spot::after(&self.log)?, by, self.signs_at, orders, ent)
     }
 
     /// Signs beside somebody who is in no account yet: the entry with which `first` comes in, at the next place of the log and at
@@ -126,25 +210,76 @@ impl<'a> Inside<'a> {
         joins: Op,
         ent: &mut dyn Entropy,
     ) -> Result<(Place, Stamp, SignatureSet), NoEntry> {
-        let last = self.log.head().ok_or(NoEntry::Empty)?;
-        let behind = Place {
-            seq: last.seq,
-            hash: last.hash,
-            restores: self.log.tip().epoch(),
-        };
+        let behind = self.end()?;
         let spot = Spot::behind(self.log.account(), &behind)?;
-        let entry = spot.entry(Signer::Device(first), self.signs_at, joins)?;
+        // The new device has no key of the names yet, so it comes in without a name, and both sign the same bytes.
+        let entry = spot.entry(Signer::Device(first), self.signs_at, joins, None)?;
         let signatures = signs(&self.me.signing_key()?, &entry, ent)?;
         Ok((behind, self.signs_at, signatures))
     }
 }
 
 /// The signatures of a key under an entry.
-fn signs(key: &DocumentKey, entry: &[u8], ent: &mut dyn Entropy) -> Result<SignatureSet, NoEntry> {
+pub(super) fn signs(
+    key: &DocumentKey,
+    entry: &[u8],
+    ent: &mut dyn Entropy,
+) -> Result<SignatureSet, NoEntry> {
     let text = canonical_of(entry).ok_or(TooLong)?;
     Ok(key
         .sign(&TEAM_LOG_DOMAIN, text, ent)
         .map_err(NoKeys::from)?)
+}
+
+/// A device that is [`Inside`] and has the key of its person. It can do everything that an [`Inside`] can.
+///
+/// Not every device has that key. Example: Anna's only laptop burned and she lost her paper. Bob, the second owner, lets her
+/// new laptop in. Nobody has her key any more, so the new laptop makes the next one, and for that it has to be [`Inside`]
+/// without a key.
+pub struct WithKey<'a> {
+    inside: Inside<'a>,
+    /// The newest keys of the person.
+    pub(super) person: &'a KeyBundle,
+    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
+    pub(super) stored: &'a BTreeSet<WrapName>,
+}
+
+impl<'a> WithKey<'a> {
+    /// See [`Inside::of`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Inside::of`].
+    pub fn of(
+        read: &TeamLog,
+        me: &'a OwnDevice,
+        person: &'a KeyBundle,
+        stored: &'a BTreeSet<WrapName>,
+        now: Stamp,
+    ) -> Result<WithKey<'a>, NoEntry> {
+        Ok(WithKey {
+            inside: Inside::of(read, me, now)?,
+            person,
+            stored,
+        })
+    }
+
+    /// See [`Inside::with_names`].
+    #[must_use]
+    pub fn with_names(self, names: &'a Names) -> WithKey<'a> {
+        WithKey {
+            inside: self.inside.with_names(names),
+            ..self
+        }
+    }
+}
+
+impl<'a> Deref for WithKey<'a> {
+    type Target = Inside<'a>;
+
+    fn deref(&self) -> &Inside<'a> {
+        &self.inside
+    }
 }
 
 /// Entries that are ready to be sent, and the log as it stands after them.
@@ -156,7 +291,7 @@ fn signs(key: &DocumentKey, entry: &[u8], ent: &mut dyn Entropy) -> Result<Signa
 /// account.
 pub(crate) struct Signed {
     pub(crate) entries: Vec<TeamEntry>,
-    pub(super) after: TeamState,
+    pub(crate) after: TeamState,
 }
 
 impl Signed {
@@ -164,7 +299,7 @@ impl Signed {
         log: &TeamState,
         by: (Signer, &DocumentKey),
         now: Stamp,
-        orders: Vec<Op>,
+        orders: Vec<impl Into<Order>>,
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let entries = sign_all(Spot::after(log)?, by, now, orders, ent)?;
@@ -180,7 +315,7 @@ impl Signed {
         by: (Signer, &DocumentKey),
         beside: (DeviceId, &DocumentKey),
         now: Stamp,
-        order: Op,
+        order: impl Into<Order>,
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let mut entries = sign_all(Spot::after(log)?, by, now, vec![order], ent)?;
@@ -233,7 +368,10 @@ fn as_read(entry: &TeamEntry) -> Result<RawEntry, Refusal> {
             .map(|cosigner| (cosigner.by, cosigner.signatures.as_bytes().to_vec()))
             .collect(),
         passkeys: entry.passkeys.as_slice().to_vec(),
-        names: None,
+        names: match &entry.names {
+            Setting::Is(sealed) => Some(sealed.as_bytes().to_vec()),
+            Setting::Unset => None,
+        },
     })
     .map_err(|_| Refusal::BadSignature)
 }
@@ -276,8 +414,14 @@ impl Spot {
         })
     }
 
-    /// The bytes that are signed for an order at this place.
-    pub(super) fn entry(&self, signer: Signer, at: Stamp, op: Op) -> Result<Vec<u8>, TooLong> {
+    /// The bytes that are signed for an order at this place. `names` is the hash of the sealed names beside it.
+    pub(super) fn entry(
+        &self,
+        signer: Signer,
+        at: Stamp,
+        op: Op,
+        names: Option<Hash48>,
+    ) -> Result<Vec<u8>, TooLong> {
         entry_bytes(&DecodedEntry {
             account: self.account,
             seq: self.seq,
@@ -286,7 +430,7 @@ impl Spot {
             epoch: self.epoch,
             signer,
             op,
-            names: None,
+            names,
         })
     }
 }
@@ -296,13 +440,15 @@ pub(super) fn sign_all(
     mut spot: Spot,
     by: (Signer, &DocumentKey),
     at: Stamp,
-    orders: Vec<Op>,
+    orders: Vec<impl Into<Order>>,
     ent: &mut dyn Entropy,
 ) -> Result<Vec<TeamEntry>, NoEntry> {
     let (signer, key) = by;
     let mut signed = Vec::with_capacity(orders.len());
-    for op in orders {
-        let entry = spot.entry(signer, at, op)?;
+    for order in orders {
+        let Order { op, names } = order.into();
+        let (sealed, hash) = names.unzip();
+        let entry = spot.entry(signer, at, op, hash)?;
         let signatures = signs(key, &entry, ent)?;
         spot.seq = spot.seq.next().ok_or(NoEntry::Full)?;
         spot.prev = entry_hash(&entry);
@@ -311,7 +457,7 @@ pub(super) fn sign_all(
             signatures: Signatures::new(signatures.as_bytes().to_vec()).ok_or(TooLong)?,
             cosigners: List::new(Vec::new()).ok_or(TooLong)?,
             passkeys: List::new(Vec::new()).ok_or(TooLong)?,
-            names: Setting::Unset,
+            names: sealed.map_or(Setting::Unset, Setting::Is),
         });
     }
     Ok(signed)

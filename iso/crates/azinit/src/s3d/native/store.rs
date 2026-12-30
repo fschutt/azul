@@ -44,6 +44,8 @@ use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::right;
+use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
+use crate::s3d::offsite::journal;
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
     mono_now, BucketRates, KeyLimits, KeySlot, Rates, WriteSlot, WriteSlots,
@@ -137,6 +139,13 @@ pub trait Store: Send + Sync + 'static {
     /// Reads as far as the leader of the metadata group has read now.
     fn catch_up(&self) -> impl Future<Output = Result<(), NodeError>> + Send;
 
+    /// Writes beside the off-site copies who is out of an account, as far as it does not lie there yet. This server reads on first. When the
+    /// storage comes back from an older copy, these people and devices stay out. A server without an off-site copy has nothing to write.
+    fn tell_who_is_out(
+        &self,
+        account: &AccountId,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
     /// Has the leader of the metadata group answer a question for a new credential.
     fn refresh(
         &self,
@@ -148,6 +157,9 @@ pub trait Store: Send + Sync + 'static {
         &self,
         asked: AskedPaper,
     ) -> impl Future<Output = Result<Paper, NodeError>> + Send;
+
+    /// Has the leader of the metadata group answer somebody who has the address of a link.
+    fn visit(&self, asked: AskedVisit) -> impl Future<Output = Result<Visited, NodeError>> + Send;
 
     /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
@@ -387,12 +399,21 @@ impl Store for NodeStore {
         look::catch_up(&self.node).await
     }
 
+    async fn tell_who_is_out(&self, account: &AccountId) -> Result<(), NodeError> {
+        look::catch_up(&self.node).await?;
+        journal::tell(&self.node, *account).await
+    }
+
     async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
         self.node.refresh(&asked).await
     }
 
     async fn assert_member(&self, asked: AskedPaper) -> Result<Paper, NodeError> {
         self.node.assert_member(&asked).await
+    }
+
+    async fn visit(&self, asked: AskedVisit) -> Result<Visited, NodeError> {
+        self.node.visit(&asked).await
     }
 
     async fn proof(&self, _: &Whether) -> Read<Ended> {

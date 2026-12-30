@@ -195,6 +195,7 @@ const fn money(path: &'static str) -> CommandSpec {
 }
 
 const CMD: Flight = Flight::Command;
+const ACCOUNT: Flight = Flight::Target("account");
 const ALERTS: Flight = Flight::Target("alerts");
 const APPROVERS: Flight = Flight::Target("approvers");
 const AUTHORITY: Flight = Flight::Target("authority");
@@ -403,6 +404,17 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("reports add").on(REPORT),
     change("reports decide").on(REPORT).plan(),
     change("account invite"),
+    destructive("account lock").on(ACCOUNT).plan(),
+    change("account unlock").on(ACCOUNT).plan(),
+    destructive("account ban").on(ACCOUNT).plan(),
+    change("account unban").on(ACCOUNT).plan(),
+    destructive("account close").on(ACCOUNT).plan(),
+    change("account reopen").on(ACCOUNT).plan(),
+    destructive("account links-off").on(ACCOUNT).plan(),
+    change("account links-on").on(ACCOUNT).plan(),
+    destructive("account archive").on(ACCOUNT).plan(),
+    change("account unarchive").on(ACCOUNT).plan(),
+    destructive("account erase-again").on(ACCOUNT).plan(),
     change("pay deliver").arm(),
     change("pay sign-again").arm(),
     read("payments list"),
@@ -613,6 +625,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .lease("restore")
         .if_set_up()
         .asks(),
+    change("kit make").on(SECRETS),
     read("kit check"),
     // as `backup restore`: the database is empty when it begins, and has the trail of the old one when it ends
     destructive("kit restore")

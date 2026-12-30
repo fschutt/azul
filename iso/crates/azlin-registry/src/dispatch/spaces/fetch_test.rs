@@ -1,14 +1,13 @@
 //! Who gets which key of a space, and which parts the answers have.
 
-use azlin_regbase::RequestId;
 use azlin_seams::{Hash48, RestoreEpoch, Stamp};
 use azlin_space_log::UpTo;
 use azlin_spaces::{FileRequest, HistoryMode, SpaceOp};
-use azlin_wire::verbs::WhyUnsound;
+use azlin_wire::verbs::WrapAdded;
 
 use super::super::bed::*;
+use super::super::keys::KeyRefused;
 use super::super::lists::NoMemory;
-use super::super::sealed::Unsound;
 use super::super::Refused;
 use super::*;
 use crate::entries::EntryRow;
@@ -76,9 +75,10 @@ fn a_right_ends_when_its_day_has_come() {
     assert!(bed.may_fetch(CAROL).is_ok());
 }
 
-/// Dave may send files to a request and read none. He gets its address and no key of the space.
+/// Dave may send files to a request and read none. No key is for him: not with his grant, not with a new key of the space, and nobody is asked to seal
+/// him one. The key of the request stands in the entry that made it (`KeysOf::Request`).
 #[test]
-fn an_uploader_gets_the_address_and_no_key() {
+fn an_uploader_gets_no_key_and_misses_none() {
     let mut bed = Bed::new(HistoryMode::Full);
     let inbox = FileRequest {
         request: INBOX,
@@ -88,66 +88,22 @@ fn an_uploader_gets_the_address_and_no_key() {
         most_files: FileRequest::START_FILES,
         most_bytes: FileRequest::START_SIZE,
     };
-    let role = GrantRole::Uploader {
-        request: inbox.request,
-    };
     bed.does(ALICE, SpaceOp::RequestSet(inbox), Vec::new());
-    let his = bed.key_of(&person(DAVE)).expect("his key");
-    let address = wrapped(WrapKind::RequestAddress, his, 1);
-    bed.does(ALICE, grant(person(DAVE), role), vec![address.clone()]);
-    assert_eq!(gets(&bed, DAVE), [address.clone()]);
-    // A new key of the space does not go to him, and his address stays good.
+    let sends = grant(person(DAVE), GrantRole::Uploader { request: INBOX });
+    let the_key = bed.key_for(&person(DAVE), 1);
+    let refused = bed.is_refused(ALICE, sends.clone(), vec![the_key.clone()]);
+    let too_much = KeyRefused::NotNeeded { epoch: epoch(1) };
+    assert_eq!(refused, Refused::Key(too_much));
+    bed.does(ALICE, sends, Vec::new());
     bed.gets_a_key(UpTo::Nothing);
-    assert_eq!(gets(&bed, DAVE), [address]);
+    assert_eq!(gets(&bed, DAVE), []);
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
     let nobody = missing(&bed.reg, &bed.list(), &keys, None, 10);
     assert_eq!(nobody, Ok((Vec::new(), Rest::End)));
-}
-
-/// Dave sends to another request from now on, and nobody has brought him its address. The one that lies there is the one of the old request, and
-/// nobody may take it for the new one: Dave would seal his files to the wrong key.
-#[test]
-fn the_address_of_an_old_request_is_not_the_new_one() {
-    let mut bed = Bed::new(HistoryMode::Full);
-    let inbox = |request, key| FileRequest {
-        request,
-        key,
-        writer: None,
-        expires: None,
-        most_files: FileRequest::START_FILES,
-        most_bytes: FileRequest::START_SIZE,
-    };
-    let photos = RequestId::from_bytes([0x72; 16]);
-    for request in [
-        inbox(INBOX, seal_public(DAVE)),
-        inbox(photos, seal_public(9)),
-    ] {
-        bed.does(ALICE, SpaceOp::RequestSet(request), Vec::new());
-    }
-    let his = bed.key_of(&person(DAVE)).expect("his key");
-    let old = wrapped(WrapKind::RequestAddress, his, 1);
-    let sends_to = |request| grant(person(DAVE), GrantRole::Uploader { request });
-    bed.does(ALICE, sends_to(INBOX), vec![old.clone()]);
-    let has_it = |bed: &Bed, request| {
-        let there = has(
-            &bed.reg,
-            &bed.list(),
-            person(DAVE),
-            Inside::Address(request),
-            his,
-        );
-        there.expect("a registry that answers")
-    };
-    assert!(has_it(&bed, INBOX));
-    assert!(!has_it(&bed, photos));
-    // The address of the old request does not come in as the one of the new one either.
-    let refused = bed.is_refused(ALICE, sends_to(photos), vec![old]);
-    let wrong = Unsound {
-        epoch: epoch(1),
-        why: WhyUnsound::Context,
-    };
-    assert_eq!(refused, Refused::Key(wrong.into()));
+    assert_eq!(bed.brings(ALICE, vec![the_key]), [WrapAdded::NotNewest]);
+    let newest = bed.key_for(&person(DAVE), 2);
+    assert_eq!(bed.brings(ALICE, vec![newest]), [WrapAdded::NoClaim]);
 }
 
 /// In a space without a look back Bob gets the keys from the next one on, and none of the older ones by a link.
@@ -402,7 +358,6 @@ fn the_head_of_a_space_names_the_end_of_its_list_and_of_its_files() {
     assert_eq!((head.account, head.space), (account(), SPACE));
     assert_eq!((head.place.seq, head.place.hash), (end.seq, end.hash));
     let empty = SpaceLog::Never {
-        next: HeadNumber::FIRST.non_zero(),
         restores: RestoreEpoch::ZERO,
     };
     assert_eq!(head.log, empty);

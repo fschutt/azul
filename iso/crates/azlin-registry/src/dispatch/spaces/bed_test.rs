@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use azlin_keys::strong::request::request_ctx;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
@@ -33,8 +32,8 @@ use azlin_wire::ids::Cosigner;
 use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded, WrapKind,
-    WrapPlace, WrappedKey,
+    CalledDamaged, KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded,
+    WrapAt, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -49,7 +48,7 @@ use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::team_log::{team_now, RecentTeams};
@@ -205,10 +204,6 @@ pub fn wrapped(kind: WrapKind, recipient: KeyId, number: u32) -> WrappedKey {
     let (epoch, to) = (named.epoch, recipient);
     let about = match kind {
         WrapKind::Older => named.ctx(&WrapName::Older { epoch, to }),
-        WrapKind::RequestAddress => {
-            let key = seal_public(DAVE);
-            request_ctx(&INBOX, &KeyId::of_sealing(key.suite(), key.keys()))
-        }
         WrapKind::SpaceKey
         | WrapKind::MemberKey
         | WrapKind::GroupKey
@@ -465,6 +460,7 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::Account(AccountSays::Closed),
         Refused::NamesOldFiles(no_head()),
         Refused::WriterNotKnown,
+        Refused::TimeNotAgreed(TimeNotAgreed),
     ];
     let own = own.into_iter();
     own.chain(keys.map(Refused::Key))
@@ -487,6 +483,8 @@ pub struct Bed {
     /// The lists that this server has in its memory.
     pub memory: RecentSpaces,
     pub now: u64,
+    /// Whether the servers agree on that time.
+    pub sure: Sure,
     /// The teams that this server has in its memory. One that comes back from a copy starts with an empty one.
     pub teams: &'static RecentTeams,
     index: u64,
@@ -499,6 +497,7 @@ impl Bed {
             reg: MemRegistry::new(),
             memory: RecentSpaces::new(10_000),
             now: TODAY,
+            sure: Sure::Agreed,
             teams: &TEAMS,
             index: 1,
         };
@@ -591,6 +590,11 @@ impl Bed {
     }
 
     pub fn joins(&mut self, n: u8) {
+        self.joins_by(ALICE, n);
+    }
+
+    /// `by` invites him.
+    pub fn joins_by(&mut self, by: u8, n: u8) {
         let secret = InviteSecret([n; 32]);
         let invite = Op::MemberInvite {
             member: member(n),
@@ -600,7 +604,7 @@ impl Bed {
             groups: std::collections::BTreeSet::new(),
             app: None,
         };
-        self.team_adds(ALICE, &[], invite);
+        self.team_adds(by, &[], invite);
         let join = Op::MemberJoin {
             member: member(n),
             device: device(n),
@@ -608,7 +612,7 @@ impl Bed {
             device_keys: keys(n),
             secret,
         };
-        self.team_adds(n, &[ALICE], join);
+        self.team_adds(n, &[by], join);
         self.person_has_the_row(n, MemberState::Active);
         self.has_the_row(n, n, DeviceState::Active);
     }
@@ -769,7 +773,10 @@ impl Bed {
     }
 
     fn ctx(&self) -> ApplyCtx {
-        Fixture::new().ctx(self.index, self.now)
+        ApplyCtx {
+            sure: self.sure,
+            ..Fixture::new().ctx(self.index, self.now)
+        }
     }
 
     /// The regular work comes to this list. Nothing is written yet.
@@ -828,12 +835,34 @@ impl Bed {
 
     /// Keys come without an entry. The answer says for each one what became of it.
     pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
+        let said = self.says_of_keys(by, by, keys, Vec::new());
+        said.outcomes.into_vec()
+    }
+
+    /// The laptop of `by` says that the wrap at this place does not open.
+    pub fn calls_damaged(&mut self, by: u8, at: WrapAt) -> CalledDamaged {
+        let said = self.says_of_keys(by, by, Vec::new(), vec![at]);
+        match said.damaged.as_slice() {
+            [one] => *one,
+            other => panic!("an answer for one place: {other:?}"),
+        }
+    }
+
+    /// One message with new keys and with places of keys that do not open. It comes from this device of the person.
+    pub fn says_of_keys(
+        &mut self,
+        by: u8,
+        with: u8,
+        keys: Vec<WrappedKey>,
+        damaged: Vec<WrapAt>,
+    ) -> WrapsAdded {
         let new = NewKeys {
             account: account(),
             member: member(by),
-            device: device(by),
+            device: device(with),
             keys: NewWraps {
                 keys: List::new(keys).expect("a few keys"),
+                damaged: List::new(damaged).expect("a few places"),
             },
         };
         let applied = self
@@ -842,7 +871,7 @@ impl Bed {
         self.commits(&applied.changes);
         self.now += 10;
         match applied.reply {
-            Answer::Spaces(SpacesReply::Keys(said)) => said.outcomes.as_slice().to_vec(),
+            Answer::Spaces(SpacesReply::Keys(said)) => said,
             other => panic!("no answer about keys: {other:?}"),
         }
     }

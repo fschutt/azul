@@ -11,7 +11,7 @@ use azlin_regbase::{MetaGroupId, SignerId};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_wire::{
     ids::{ObjectName, RecordNumber, RecordPlace},
-    values::{Setting, ShardPlace},
+    values::{CertificateBytes, Setting, ShardPlace},
     verbs::*,
 };
 
@@ -56,10 +56,9 @@ pub fn space_head() -> Signed<SpaceHead> {
     })
 }
 
-/// There is no entry, and the next one gets the number 7.
+/// There is no entry.
 pub fn empty_space() -> Signed<SpaceHead> {
     head_of_the_space(SpaceLog::Never {
-        next: NonZeroU64::new(7).unwrap(),
         restores: RestoreEpoch::new(1),
     })
 }
@@ -119,6 +118,7 @@ pub fn right_proof() -> RightProof {
         space: list(vec![chain::space_entry()]),
         team_head: team_head(),
         space_head: Setting::Is(space_head()),
+        certificate: CertificateBytes::new(vec![0xc2, 0xc3]).unwrap(),
     }
 }
 

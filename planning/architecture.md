@@ -917,9 +917,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
     key of one member is due. An hour later her phone makes her new key, and then any member of the group leaves her a
-    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`. Older keys of a person or a
+    wrap. A wrap that is there stays. Who has none yet says `space_key_get`. Older keys of a person or a
     space can be sealed to the newest one again, by an own device or a manager. A bad wrap of an old key therefore costs
-    nobody the past.
+    nobody the past. The one to whom a wrap is sealed can call it damaged. The node takes nothing away for it: it
+    notes the word, names the person as one who misses the key, and lets a wrap of another device take the place. A wrap
+    to a group is replaced only by a manager of the space, and the key of a group in another group only by an admin.
   - `space_list` names the spaces in which somebody has a role now, also those of other accounts. Example: Anna loses her
     only laptop and comes back with the printed code. She has her account and her key again, and learns here which
     spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.
@@ -944,8 +946,8 @@ new message does not compile before it has one. There is no "other" and no "none
 - **`Open`**: `Read`, or a link whose record names exactly this object.
 - **`Change`**: whoever reads and writes in this space: editor, manager, or an app with both permissions.
 - **`Append`**: `Change`, or a link for its own comment log.
-- **`Drop`**: whoever holds the address of a file request (5.12). An uploader of the space gets such an address with the
-  grant, and `request_upload` is the only message about a space that he can send.
+- **`Drop`**: whoever may send files to a file request (5.12). An uploader of the space gets the key of the request with
+  `space_key_get`, with the proof that a manager made it, and `request_upload` is the only message with which he sends.
 - **`Manage`**: a manager of the space, or an app with that permission.
 - **`Signed`**: a known caller brings it, and the signature in the body decides: for the team log by the table of who
   may sign (5.9), for a space by the table of its own list.

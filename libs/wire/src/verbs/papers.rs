@@ -23,7 +23,9 @@ use crate::{
     ids::{HeadNumber, LogName, MapMark, NodeId, ObjectName, Place, RecordPlace},
     limits::{LOG_ENDS_MOST, PROOF_ENTRIES_MOST, RECEIPTS_MOST, SHARDS_MOST, TIME_PATH_MOST},
     shape::Kind,
-    values::{List, PublicKey, Setting, ShardPlace, Signatures, TreePlace, TreeRows},
+    values::{
+        CertificateBytes, List, PublicKey, Setting, ShardPlace, Signatures, TreePlace, TreeRows,
+    },
     verbs::chain::{SpaceEntry, TeamEntry},
 };
 
@@ -94,18 +96,16 @@ impl Worth for LastEntry {
     }
 }
 
-/// How far the files of a space go. `restores` counts for this space: a `restore_as_of` of this one space is in it too.
+/// How far the files of a space go. The first entry always gets the number 1, so `Never` names none. `restores` counts for this space: a `restore_as_of` of this one space is in it too.
 impl Worth for SpaceLog {
     const KIND: Kind = cases! {
-        1 Never { next: NonZeroU64, restores: RestoreEpoch },
+        1 Never { restores: RestoreEpoch },
         2 At { entry: LastEntry, restores: RestoreEpoch },
     };
 
     fn to_value(&self) -> Value {
         Value::Array(match self {
-            SpaceLog::Never { next, restores } => {
-                vec![Value::Uint(1), next.to_value(), restores.to_value()]
-            }
+            SpaceLog::Never { restores } => vec![Value::Uint(1), restores.to_value()],
             SpaceLog::At { entry, restores } => {
                 vec![Value::Uint(2), entry.to_value(), restores.to_value()]
             }
@@ -116,7 +116,6 @@ impl Worth for SpaceLog {
         let (number, mut parts) = Parts::of(value, field)?;
         let log = match number {
             1 => SpaceLog::Never {
-                next: parts.take("next")?,
                 restores: parts.take("restores")?,
             },
             2 => SpaceLog::At {
@@ -291,6 +290,12 @@ header! {
         2 must space: List<SpaceEntry, 0, PROOF_ENTRIES_MOST>,
         3 must team_head: Signed<TeamHead>,
         4 must space_head: Setting<Signed<SpaceHead>>,
+        /// The certificate of the key that signed the heads, the same one that is in every credential of that time. This key changes every 30 days. A
+        /// laptop that was off for a month knows only the one before it, and it gets no new credential when it is out.
+        ///
+        /// It counts when the identity key in the map of this device has signed it (`azlin_creds::verify_cert`), and only for the metadata group of
+        /// this account.
+        5 must certificate: CertificateBytes,
     }
 }
 

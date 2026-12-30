@@ -233,6 +233,40 @@ async fn a_change_that_is_sent_again_needs_no_second_order() {
     assert!(office.orders().is_empty());
 }
 
+/// The provider of the off-site copy has a bad evening while Alice throws her stolen phone out. The phone is out at once, but her laptop does not hear
+/// "it is out": a restore from the copy of last night would bring the phone back. The laptop asks again, and hears it when the line is there.
+#[tokio::test]
+async fn nobody_hears_that_a_device_is_out_before_it_stands_beside_the_copies() {
+    let mut office = Office::new().await;
+    let account = office.company.account();
+    office.bed.desk.around().copy_answers = false;
+    let change = next(&mut office, |company| {
+        company.takes_out_device(ALICE, PHONE)
+    });
+    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::NotNow);
+    assert_eq!(office.orders().len(), 1, "the entry counts");
+    office.reads_on();
+    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::NotNow);
+
+    office.bed.desk.around().copy_answers = true;
+    let added = office.takes_out(&change).await.done::<EntryAdded>();
+    assert_eq!(added.again, Again::Already);
+    assert_eq!((added.seq, added.hash), end(&office.company));
+    assert_eq!(office.orders().len(), 1, "and it is written once");
+    assert_eq!(office.bed.desk.around().told_who_is_out, [account]);
+}
+
+/// A new device takes nobody out, so it waits for no copy.
+#[tokio::test]
+async fn a_change_that_takes_nobody_out_waits_for_no_copy() {
+    let mut office = Office::new().await;
+    office.bed.desk.around().copy_answers = false;
+    let change = next(&mut office, |company| company.makes_group(1, None));
+    let added = office.sends(&change).await.done::<EntryAdded>();
+    assert_eq!((added.seq, added.hash), end(&office.company));
+    assert!(office.bed.desk.around().told_who_is_out.is_empty());
+}
+
 /// Alice's laptop writes an entry without the one that her phone has written a second before. It hears which one is the newest, reads the log and
 /// signs again.
 #[tokio::test]
@@ -349,7 +383,7 @@ async fn the_first_entry_of_an_account_goes_on_when_somebody_has_paid() {
     {
         let mut around = bed.desk.around();
         around.registry.seed(&[Change::PutAccount(paid)]);
-        let says = Answer::TeamLog(TeamLogReply::Added(added));
+        let says = Answer::TeamLog(TeamLogReply::Added(added.clone()));
         around.replies.push_back(says);
     }
     // another company sends its own first entry under this number
@@ -509,6 +543,10 @@ fn a_refusal_says_what_the_device_can_do() {
         kind: WrapKind::Escrow,
         recipient: a_key(),
     };
+    let of_names = WrapPlace {
+        kind: WrapKind::Names,
+        ..place
+    };
     let alice = member(ALICE);
     let (seq, hash) = (ChainSeq::new(4), Hash48::from_bytes([2; 48]));
     let nobody = |why| Refused::Forbidden(WhyForbidden::NewAccount { why });
@@ -525,6 +563,16 @@ fn a_refusal_says_what_the_device_can_do() {
             Refused::Lost(Lost::NoWrap {
                 of: KeyOf::Member { member: alice },
                 place,
+            }),
+        ),
+        (
+            NotAdded::LeftOut {
+                member: alice,
+                place: of_names,
+            },
+            Refused::Lost(Lost::NoWrap {
+                of: KeyOf::Names,
+                place: of_names,
             }),
         ),
         (NotAdded::NoAccount, nobody(WhyNoAccount::NobodyPaid)),
@@ -555,6 +603,7 @@ fn a_refusal_says_what_the_device_can_do() {
             NotAdded::Together(Apart::LockWithoutNewKey),
             Refused::Bad(Bad::NotAllowed { field: "entries" }),
         ),
+        (NotAdded::TimeNotAgreed, Refused::TimeNotKnown),
     ];
     for (says, hears) in cases {
         assert_eq!(refused(says), hears, "{says:?}");

@@ -5,12 +5,12 @@ mod common;
 
 use azlin_known::Read;
 use azlin_policy::ExternalSharing;
-use azlin_seams::{AccountKind, AccountRole, MemberKind, RestoreEpoch};
+use azlin_seams::{AccountKind, AccountRole, MemberKind, RestoreEpoch, Stamp};
 use azlin_spaces::{
-    apply_stored, settle, settle_stored, settle_to_head, Authority, GrantRole, GrantTo, Grantee,
-    HistoryDays, HistoryMode, Judged, Keep, LockDays, LockRule, Payer, PersonSays, Place,
+    apply_stored, settle, settle_stored, settle_to_head, takes, Authority, GrantRole, GrantTo,
+    Grantee, HistoryDays, HistoryMode, Judged, Keep, LockDays, LockRule, Payer, PersonSays, Place,
     ReplayRefusal, SpaceDelta, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceOpName,
-    SpaceRefusal, SpaceRole, SpaceState, StampsBy, WaitEnd, WrapNeed, MOST_WAITING,
+    SpaceRefusal, SpaceRole, SpaceState, StampsBy, Takes, WaitEnd, WrapNeed, MOST_WAITING,
 };
 use common::*;
 
@@ -113,6 +113,7 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
         .add_person(20, AccountRole::Member, MemberKind::App);
     w.do_by(1, grant_op(m(5), SpaceRole::Manager));
     w.do_by(1, grant_op(x(1), SpaceRole::Editor));
+    w.do_by(1, grant_op(cap(2), SpaceRole::Editor));
     w.do_by(1, keeps(30));
     w.do_by(
         1,
@@ -126,6 +127,7 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
         grant_op(g(1), SpaceRole::Manager),
         grant_op(x(1), SpaceRole::Manager),
         grant_op(x(2), SpaceRole::Viewer),
+        grant_op(cap(1), SpaceRole::Viewer),
         clearing_app(),
     ];
     let final_ones = [
@@ -139,11 +141,11 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
     let all_others = [
         grant_op(m(7), SpaceRole::Editor),
         grant_op(g(1), SpaceRole::Editor),
-        grant_op(cap(1), SpaceRole::Editor),
         // These take something away, or change nothing.
         grant_op(m(5), SpaceRole::Editor),
         grant_op(m(5), SpaceRole::Manager),
         grant_op(x(1), SpaceRole::Viewer),
+        grant_op(cap(2), SpaceRole::Viewer),
         revoke_op(m(5)),
         revoke_op(x(1)),
         rekey_op(2, 2),
@@ -189,6 +191,47 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
     w.account.stamps_by = StampsBy::Signer;
     w.account.person = PersonSays::HasNone;
     assert_eq!(waits_for(&w, grant_op(m(7), SpaceRole::Manager)), Ok(0));
+}
+
+/// Before Anna signs, her screen says what the order needs and from when it counts. Afterwards it is so.
+#[test]
+fn what_an_order_takes_is_said_before_anybody_signs() {
+    let mut w = without_a_finger();
+    w.do_by(1, keeps(30));
+    let now = w.now();
+    let after = |wait: u64| at(now.as_secs() + wait);
+    let orders = [
+        (
+            grant_op(m(7), SpaceRole::Manager),
+            Takes::PasskeyOrWait { until: after(DAY) },
+        ),
+        (
+            keeps(29),
+            Takes::PasskeyAndWait {
+                until: after(2 * DAY),
+            },
+        ),
+        (grant_op(m(7), SpaceRole::Editor), Takes::AtOnce),
+        (keeps(31), Takes::AtOnce),
+        (rekey_op(2, 2), Takes::AtOnce),
+    ];
+    for (op, said) in orders {
+        assert_eq!(takes(&w.state, &w.account, &op, now), Ok(said), "{op:?}");
+        let counts_from = |w: &World| -> Result<Stamp, SpaceRefusal> {
+            Ok(w.admit_by(1, op.clone())?.judged().counts_from)
+        };
+        w.account.person = PersonSays::Yes;
+        let with_a_passkey = counts_from(&w);
+        w.account.person = PersonSays::No;
+        let without_one = counts_from(&w);
+        let needs_one = SpaceRefusal::NeedsAPasskey { op: op.name() };
+        let expected = match said {
+            Takes::AtOnce => (Ok(now), Ok(now)),
+            Takes::PasskeyOrWait { until } => (Ok(now), Ok(until)),
+            Takes::PasskeyAndWait { until } => (Ok(until), Err(needs_one)),
+        };
+        assert_eq!((with_a_passkey, without_one), expected, "{op:?}");
+    }
 }
 
 /// A program on Anna's laptop has no finger of hers. It invents a passkey, puts it beside an order that makes Mallory
@@ -370,6 +413,7 @@ fn the_rules_are_asked_again_at_the_end_of_a_wait() {
     let manager = grant_op(m(7), SpaceRole::Manager);
     let group_as_manager = grant_op(g(1), SpaceRole::Manager);
     let guest = grant_op(x(1), SpaceRole::Editor);
+    let secret = grant_op(cap(1), SpaceRole::Viewer);
     let cases: [(&str, &SpaceOp, Then, WaitEnd); 13] = [
         ("all is as before", &manager, |_| {}, WaitEnd::Counts),
         (
@@ -442,6 +486,13 @@ fn the_rules_are_asked_again_at_the_end_of_a_wait() {
         (
             "the policy lets no guests in any more",
             &guest,
+            |w| w.account.policy.external_sharing = ExternalSharing::SameWorkspaceOnly,
+            WaitEnd::NotAllowedAnyMore,
+        ),
+        ("whoever has the secret", &secret, |_| {}, WaitEnd::Counts),
+        (
+            "the policy shares with nobody outside any more",
+            &secret,
             |w| w.account.policy.external_sharing = ExternalSharing::SameWorkspaceOnly,
             WaitEnd::NotAllowedAnyMore,
         ),

@@ -4,7 +4,7 @@
 use azlin_chain::{Home, Position};
 use azlin_content::pack::pack_name;
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{AccountKind, LeaderTime, MemberId, RecordPlace, SignerId};
+use azlin_regbase::{AccountKind, LeaderTime, MemberId, RecordPlace, SignerId, SpaceId};
 use azlin_registry::check::May;
 use azlin_registry::dispatch::sync::records::bytes_of;
 use azlin_registry::sync_rows::{LogEndRow, RecordRow, SyncFact, SyncRow};
@@ -298,7 +298,7 @@ async fn the_ends_of_all_logs_come_with_a_signature() {
     let what = LogWanted::Ends;
     let got = bed.ask(&laptop, LogGet { space: HERS, what }, b"").await;
     assert_eq!(got.done::<LogGetAnswer>().page, LogPage::Ends);
-    let table = azlin_chain::Signed::<SignedEnds>::read(&got.body).unwrap();
+    let table = azlin_chain::Signed::<SignedEnds>::decode(&got.body).unwrap();
     let last = conversation(NAMED, 3).pop().unwrap().place();
     let right = SignedEnds {
         account: ALICE,

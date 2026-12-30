@@ -1,0 +1,15 @@
+# row: SAFETY-zg-a-block-on-the-old-address
+# why: whoever gives a reported link a new key keeps it open
+# killers: azlin-registry:a_block_goes_to_the_address_that_the_link_has_by_now
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -370,7 +370,7 @@ fn link_today(
+     for _ in 0..NEW_KEYS_MOST {
+         match under_id(view, account, &link)? {
+             Some(UnderId::Link(_)) => return Ok(Some(link)),
+-            Some(UnderId::Replaced(old)) => link = old.to,
++            Some(UnderId::Replaced(_)) => return Ok(Some(link)),
+             None => return Ok(None),
+         }
+     }
