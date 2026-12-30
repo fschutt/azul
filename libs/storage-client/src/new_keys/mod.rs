@@ -10,6 +10,11 @@
 //! name the group as one that misses key 8, and the next device of the space that is awake seals it
 //! ([`JustRead::space_keys_for_others`]).
 //!
+//! A group has a key as well, and the key of a space that is shared with "Sales" is sealed to the key of "Sales".
+//! [`read_groups`] opens the keys of a person's groups, and [`NextGroupKeys`] makes the next ones.
+//!
+//! [`keep_space`] and [`keep_groups`] do all of it in the right order, one round at a time.
+//!
 //! | who | what he does here |
 //! |---|---|
 //! | a device that misses the newest key | gets [`NoNewKey::NotMine`], makes no key and seals none |
@@ -20,14 +25,20 @@
 //! them.
 
 mod error;
+mod groups;
 mod lists;
+mod round;
 mod space;
 
 #[cfg(test)]
 mod space_test;
 
 pub use error::NoNewKey;
-pub use lists::JustRead;
+pub use groups::{read_groups, NextGroupKeys};
+pub(crate) use lists::was_just_now;
+pub use lists::{JustRead, TeamJustRead};
+pub use round::{keep_groups, keep_space, NotKept, Round};
+pub(crate) use space::{sealed, signed, with};
 pub use space::{Files, NextSpaceKey, Outcome, Why};
 
 use std::time::Duration;

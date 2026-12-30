@@ -104,6 +104,17 @@ pub const fn at_address(db: Db) -> &'static str {
     }
 }
 
+/// `common.sql` and the files of `databases`, as one script: what lies at an address that these databases share.
+#[must_use]
+pub fn of_databases(databases: impl IntoIterator<Item = Db>) -> String {
+    let mut script = COMMON.to_string();
+    for db in databases {
+        script.push('\n');
+        script.push_str(own_sql(db));
+    }
+    script
+}
+
 /// The name of `db`'s own file.
 #[must_use]
 pub const fn file_name(db: Db) -> &'static str {

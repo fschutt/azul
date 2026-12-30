@@ -10,7 +10,9 @@ use openraft::raft::{
     VoteRequest, VoteResponse,
 };
 use openraft::BasicNode;
+use serde::{Deserialize, Serialize};
 
+use super::clock::{ClockWord, TimeKeeper};
 use super::TypeConfig;
 use crate::s3d::cluster::{Client, ClusterError};
 use crate::s3d::pg::budget::Budgets;
@@ -42,7 +44,7 @@ impl SnapshotSends {
     }
 }
 
-/// Makes one [`Network`] per peer for openraft.
+/// What a [`Network`] needs besides the clocks.
 #[derive(Clone)]
 pub struct Factory {
     /// The cluster RPC client, shared by the [`Network`] of every peer.
@@ -51,12 +53,33 @@ pub struct Factory {
     pub sends: Arc<SnapshotSends>,
 }
 
+/// Makes one [`Network`] per peer for openraft.
+#[derive(Clone)]
+pub struct Links {
+    /// The client and the budget for snapshots.
+    pub factory: Factory,
+    /// Keeps what each peer says about its clock.
+    pub time: Arc<TimeKeeper>,
+}
+
+/// A follower's answer to `/raft/append`. The leader sends one twice a second at least, so it always knows what the clocks of the others
+/// show, and that before it deletes something.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appended {
+    /// What openraft answers.
+    pub raft: AppendEntriesResponse<u64>,
+    /// The clock of the follower.
+    pub clock: ClockWord,
+}
+
 /// openraft's connection to one peer.
 pub struct Network {
     /// The peer's node id.
     target: u64,
     /// The shared cluster RPC client.
     client: Arc<Client>,
+    /// Where the peer's word about its clock goes.
+    time: Arc<TimeKeeper>,
     /// The snapshot sends' places and budget, shared with every other peer's connection.
     sends: Arc<SnapshotSends>,
     /// The place of the snapshot being sent to this peer: taken with its first chunk and kept while the
@@ -79,14 +102,15 @@ pub struct Network {
 /// their turn ([`Network::install_snapshot`]), so the cap never leaks, it only costs a wait (X-DELTA-NODE5-8).
 pub const SNAPSHOT_CHUNK_TRIES: u32 = 5;
 
-impl RaftNetworkFactory<TypeConfig> for Factory {
+impl RaftNetworkFactory<TypeConfig> for Links {
     type Network = Network;
 
     async fn new_client(&mut self, target: u64, _node: &BasicNode) -> Self::Network {
         Network {
             target,
-            client: self.client.clone(),
-            sends: self.sends.clone(),
+            client: self.factory.client.clone(),
+            time: self.time.clone(),
+            sends: self.factory.sends.clone(),
             place: None,
             failed: 0,
         }
@@ -110,10 +134,13 @@ impl RaftNetwork<TypeConfig> for Network {
         rpc: AppendEntriesRequest<TypeConfig>,
         option: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
-        self.client
+        let answer: Appended = self
+            .client
             .post(self.target, "/raft/append", &rpc, option.hard_ttl())
             .await
-            .map_err(map_err)
+            .map_err(map_err)?;
+        self.time.heard(self.target, answer.clock);
+        Ok(answer.raft)
     }
 
     async fn install_snapshot(
@@ -431,11 +458,11 @@ mod tests {
     }
 
     /// The places of the snapshot sends that are free.
-    fn client_places(f: &Factory) -> usize {
-        f.sends.places.available_permits()
+    fn client_places(f: &Links) -> usize {
+        f.factory.sends.places.available_permits()
     }
 
-    fn peers() -> (Arc<Client>, Factory) {
+    fn peers() -> (Arc<Client>, Links) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let control = crate::s3d::control::Control::new(
             1,
@@ -447,7 +474,14 @@ mod tests {
         );
         let client = Arc::new(Client::new(Arc::new(control), None));
         let sends = SnapshotSends::new(Arc::new(Budgets::unlimited()));
-        (client.clone(), Factory { client, sends })
+        let links = Links {
+            factory: Factory {
+                client: client.clone(),
+                sends,
+            },
+            time: TimeKeeper::of_this_server(1),
+        };
+        (client, links)
     }
 
     /// X-EDGE-B-1: a leader sends one snapshot at a time. Two followers that both fell behind - each gets

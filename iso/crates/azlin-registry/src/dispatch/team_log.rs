@@ -37,7 +37,7 @@ pub mod state;
 
 use std::sync::Arc;
 
-use azlin_regbase::{AccountId, Again, MemberId};
+use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
@@ -48,11 +48,12 @@ use azlin_wire::head::Header;
 use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 
+pub use new_account::lies_under;
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
-pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
+pub use state::{locked_at, member_policy, policy_of, team_now, NoTeam, TeamStates};
 
-use super::{account_takes, AccountNeeds, Entry, Halt, Kind, Order, Reply, Stopped};
+use super::{account_takes, AccountNeeds, Checks, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
@@ -155,7 +156,11 @@ impl Order for TeamLogCmd {
 
     fn kind(&self) -> Kind {
         match self {
-            TeamLogCmd::Append(_) => Kind::TeamLogAppend,
+            TeamLogCmd::Append(change) => match change.by {
+                AddsAs::Member => Kind::TeamLogAppend,
+                AddsAs::Invited { .. } | AddsAs::First { .. } => Kind::TeamLogJoin,
+                AddsAs::Recovering => Kind::TeamLogRecover,
+            },
             TeamLogCmd::DeviceRemove(_) => Kind::DeviceRemove,
         }
     }
@@ -412,11 +417,15 @@ enum Stands {
     Already(EntryAdded),
 }
 
+/// Whether the change is the next one. When it is not, somebody without a credential hears where the log ends only when the change shows that he
+/// belongs to the account ([`door::belongs_to_it`]): he may name any account that he likes.
 fn place(
     view: &(impl RegistryRead + ?Sized),
+    checks: &Checks<'_>,
     change: &Append,
     sent: &[Sent],
     end: Option<&EntryRow>,
+    now: LeaderTime,
 ) -> Result<Result<Stands, NotAdded>, StoreError> {
     let Some(first) = sent.first().map(|one| &one.raw) else {
         return Ok(Err(NotAdded::NoEntry));
@@ -449,10 +458,12 @@ fn place(
             again: Again::Already,
         })),
         (None, None) => Err(NotAdded::NotBegun),
-        (None, Some(end)) => Err(NotAdded::NotNewest {
-            seq: end.key.seq,
-            hash: end.hash,
-        }),
+        (None, Some(end)) => {
+            door::belongs_to_it(view, checks, change, sent, now)?.and(Err(NotAdded::NotNewest {
+                seq: end.key.seq,
+                hash: end.hash,
+            }))
+        }
     })
 }
 
@@ -521,7 +532,7 @@ fn append(
 
     // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
     let end = view.log_end(&account, &LogOf::Team)?;
-    match place(view, change, &sent, end.as_ref())?? {
+    match place(view, entry.checks, change, &sent, end.as_ref(), now)?? {
         Stands::Next => {}
         Stands::Already(added) => return Ok(Applied::nothing(TeamLogReply::Added(added))),
     }

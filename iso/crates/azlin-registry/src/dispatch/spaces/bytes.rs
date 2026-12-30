@@ -16,7 +16,7 @@ messages_in_bytes! { SpaceChange, NewWraps, WrapsAdded, LogNames }
 
 fields_in_bytes! { Sent { message, account, space, change } }
 
-fields_in_bytes! { NewKeys { account, by, keys } }
+fields_in_bytes! { NewKeys { account, member, device, keys } }
 
 variants_in_bytes! { SpacesCmd {
     1 => Change(sent),
