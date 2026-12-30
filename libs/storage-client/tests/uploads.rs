@@ -11,11 +11,8 @@ use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
 use azlin_wire::{
-    ids::{MapEpoch, ObjectName, ObjectVersion, RepositoryName},
-    refuse::{
-        Conflict, Forbidden, Lost as LostTo, MapStale, Missing, NotFound, RetryAfter, WhyForbidden,
-        WhyWait,
-    },
+    ids::{Again, ObjectName, RepositoryName},
+    refuse::{Forbidden, MapStale, Missing, NotFound, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
 };
 use azul_testroom::Room;
@@ -23,7 +20,7 @@ use common::{
     damage,
     device::settings,
     seal::sealed,
-    storage::{Fate, Storage},
+    storage::{some_map, Fate, Storage},
     LIMITS, OTHER_SPACE, SPACE,
 };
 
@@ -79,9 +76,13 @@ async fn a_lost_answer_is_not_a_second_commit() {
         let stored = client.store(SPACE, pack.clone()).await.unwrap();
         assert_eq!(stored.pack, id);
         assert_eq!(storage.state().commits, [ObjectName::Pack { id }], "{what}");
-        // The same call again sends nothing any more.
+        // The same call again sends no byte of the pack any more.
         let puts = storage.state().count(Verb::PackPut);
-        assert_eq!(client.store(SPACE, pack).await.unwrap(), stored, "{what}");
+        let there = Committed {
+            again: Again::Already,
+            ..stored
+        };
+        assert_eq!(client.store(SPACE, pack).await.unwrap(), there, "{what}");
         assert_eq!(storage.state().count(Verb::PackPut), puts, "{what}");
         assert_eq!(
             client.pack(SPACE, id).await.unwrap(),
@@ -129,8 +130,8 @@ fn no_reader() -> Forbidden {
     Forbidden { why }
 }
 
-/// The commit counts, its answer gets lost, and the repeat hears that the pack is already there. The look
-/// that has to compare the bytes fails.
+/// The commit counts, its answer gets lost, and the server is done with the upload when the commit comes a second time: it says that
+/// there is none. The look for the pack fails too.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upload_that_is_gone_may_have_been_committed() {
     for of_look in [
@@ -139,13 +140,11 @@ async fn an_upload_that_is_gone_may_have_been_committed() {
         Fate::Refused(no_reader().into()),
     ] {
         let storage = Storage::start(1);
-        let with = LostTo::Version {
-            version: ObjectVersion::FIRST,
-        };
+        let what = Missing::Upload;
         {
             let mut state = storage.state();
             state.fate(Verb::PackCommit, Fate::AnswerLost);
-            state.fate(Verb::PackCommit, Fate::Refused(Conflict { with }.into()));
+            state.fate(Verb::PackCommit, Fate::Refused(NotFound { what }.into()));
             for _ in 0..LIMITS.attempts {
                 state.fate(Verb::ObjectGet, of_look.clone());
             }
@@ -302,10 +301,10 @@ async fn a_map_that_does_not_come_says_nothing_of_an_older_commit() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     ends_after_the_put(&storage, &folder, &pack).await;
-    let epoch = MapEpoch::new(2).unwrap();
+    let map = some_map(2);
     {
         let mut state = storage.state();
-        state.fate(Verb::PackCommit, Fate::Refused(MapStale { epoch }.into()));
+        state.fate(Verb::PackCommit, Fate::Refused(MapStale { map }.into()));
         for _ in 0..LIMITS.attempts {
             state.fate(Verb::MapGet, Fate::QuestionLost);
             state.fate(Verb::ObjectGet, too_few());
@@ -395,7 +394,8 @@ async fn an_upload_that_the_node_forgot_is_sent_again() {
     next.stop().await;
 }
 
-/// The disk has damaged the note of an upload. It says nothing any more, and the storage is asked.
+/// The disk has damaged the note of an upload. It says nothing any more, and the storage is asked. It has the pack, and a look brings no
+/// receipts for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_note_costs_a_question_and_no_second_commit() {
     let storage = Storage::start(1);
@@ -406,11 +406,17 @@ async fn a_damaged_note_costs_a_question_and_no_second_commit() {
     let stored = client.store(SPACE, pack.clone()).await.unwrap();
     damage(folder.path(), "upload-");
     assert_eq!(client.resume(SPACE).await.unwrap(), [Resumed::Missing(id)]);
-    assert_eq!(client.store(SPACE, pack).await.unwrap(), stored);
+    let found = client.store(SPACE, pack).await.unwrap();
+    assert_eq!((found.object, found.again), (stored.object, Again::Already));
+    assert!(stored.stored.is_ok() && found.stored.is_err());
     let state = storage.state();
     assert_eq!((state.count(Verb::PackPut), state.commits.len()), (1, 1));
     drop(state);
     client.stop().await;
+}
+
+fn pack_named(pack: &SealedPack) -> ObjectName {
+    ObjectName::Pack { id: pack.id() }
 }
 
 /// Four parts of a program store the same pack at the same moment.
@@ -422,8 +428,11 @@ async fn the_same_pack_at_the_same_time_goes_out_once() {
     let pack = sealed(SPACE, b"a file");
     let store = || client.store(SPACE, pack.clone());
     let (a, b, c, d) = tokio::join!(store(), store(), store(), store());
-    let first = a.unwrap();
-    assert_eq!([b.unwrap(), c.unwrap(), d.unwrap()], [first; 3]);
+    let all = [a, b, c, d].map(Result::unwrap);
+    let new = all.iter().filter(|one| one.again == Again::Now);
+    assert_eq!(new.count(), 1);
+    let is_there = |one: &Committed| one.object.name == pack_named(&pack) && one.stored.is_ok();
+    assert!(all.iter().all(is_there), "{all:?}");
     assert_eq!(storage.state().count(Verb::PackPut), 1);
     client.stop().await;
 }
@@ -446,7 +455,7 @@ async fn a_name_that_is_taken_keeps_its_bytes() {
         .store_object(SPACE, name.clone(), sealed(SPACE, b"another one"))
         .await;
     match second.unwrap_err() {
-        NotDone::Refused(why) => assert_eq!(why.status(), Status::Conflict),
+        NotDone::Refused(why) => assert_eq!(why.to_show().status(), Status::Conflict),
         other => panic!("{other:?}"),
     }
     let object = ObjectName::Repository { name };

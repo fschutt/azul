@@ -4286,8 +4286,10 @@ and a duplicate is recognized by its index.
   cursor from an older epoch, one older than the ring, or one ahead of the ring gets `resync`. The device and the node
   then compare their lists instead of the device fetching every head, using range-based set
   reconciliation[^range-based-set-reconciliation]:
-  1. The device sends fingerprints (the XOR (exclusive or) of `BLAKE3(space ‖ version)`[^blake3]) over ranges of its
-     sorted space list.
+  1. The device sends fingerprints (the XOR (exclusive or) of `BLAKE3(exporter ‖ space ‖ version)`[^blake3]) over
+     ranges of its sorted space list. The exporter is the 64 bytes that only the two ends of this connection know, the
+     same that `hello` signs. Without it somebody who shares some hundred spaces with a person could choose their
+     versions so that a change in another space does not show.
   2. The node answers which ranges differ.
   3. They split those ranges until single spaces remain.
 

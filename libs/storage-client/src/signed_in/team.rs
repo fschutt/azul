@@ -122,12 +122,13 @@ impl TeamLog {
         self.lines.get(found).map(Arc::as_ref)
     }
 
-    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read.
+    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. `now` is the
+    /// time that the metadata group has signed: an entry that is said to come from next week is an alarm.
     ///
     /// # Errors
     ///
     /// One of them does not count. Then none of them is added.
-    pub fn take(&mut self, rows: &[TeamRow]) -> Result<(), BadList> {
+    pub fn take(&mut self, rows: &[TeamRow], now: Stamp) -> Result<(), BadList> {
         let mut entries = Vec::with_capacity(rows.len());
         let mut times = Vec::with_capacity(rows.len());
         for row in rows {
@@ -147,6 +148,7 @@ impl TeamLog {
             &self.trusted,
             &EntryCodec,
             &times,
+            now,
         );
         self.state = state.map_err(|(index, why)| BadList::Entry {
             // `replay` names one of the entries that it got.
