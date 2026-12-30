@@ -516,7 +516,7 @@ impl<'a> Live<'a> {
 
     fn step(&mut self, step: &Rc<Step>, frame: usize, raw: Option<usize>, number: usize, planned: Option<Planned>, work: &Path) -> Planned {
         let mut context = self.context(frame);
-        context.set_folder(work);
+        context.set_folder(work, &self.worker);
         let key = planned.as_ref().map_or_else(|| format!("{}.{number}", self.frames[frame].title), |planned| planned.number.to_string());
         self.now = Now { frame, id: step.id.clone(), key, ..Now::default() };
         let label = label_of(step, number, &context);
@@ -667,7 +667,7 @@ impl<'a> Live<'a> {
                 &changed
             }
         };
-        let act = job_run::act_of(&filled, scripts, &Listing::new(work), number)?;
+        let act = job_run::act_of(&filled, scripts, &Listing::new(work).read_by(self.worker.clone()), number)?;
         let cut = scripts.cut();
         self.unread = self.unread.take().or(cut);
         match act {
@@ -983,7 +983,7 @@ impl<'a> Live<'a> {
     /// The end of a composite action: its outputs, and what its steps came to.
     fn close(&mut self, frame: usize, work: &Path) {
         let mut context = self.context(frame);
-        context.set_folder(work);
+        context.set_folder(work, &self.worker);
         let mut complete = true;
         let mut outputs = Vec::new();
         for (name, text) in &self.frames[frame].outputs {
@@ -1245,7 +1245,7 @@ impl<'a> Live<'a> {
     /// The outputs of the job for the jobs after it. A value that holds a secret is left out, as on GitHub: the report is a file.
     pub fn outputs(&self, job: &Job, work: &Path) -> Outputs {
         let mut context = self.context(0);
-        context.set_folder(work);
+        context.set_folder(work, &self.worker);
         let mut out = serde_json::Map::new();
         let (mut open, mut notes) = (Vec::new(), Vec::new());
         for (name, text) in &job.outputs {

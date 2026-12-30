@@ -1056,8 +1056,8 @@ fn with_map(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String
 fn a_cache_step_has_its_key_worked_out_and_its_paths_below_the_job_folder() {
     let root = cache_scratch("cache-plan");
     fs::write(root.join("lock.txt"), "locked").unwrap();
-    let digest = dircache::Listing::new(&root).hash_files(&["**/lock.txt".to_string()]);
-    let act = cache_act("actions/cache", &with_map(&[("path", "deps\n~/.cargo/registry\n!deps/skip\n/abs\n"), ("key", "deps-${{ hashFiles('**/lock.txt') }}"), ("restore-keys", "deps-\n\nother-")]), &dircache::Listing::new(&root));
+    let digest = Worker::locked().hash_files(&root, &["**/lock.txt".to_string()]).unwrap();
+    let act = cache_act("actions/cache", &with_map(&[("path", "deps\n~/.cargo/registry\n!deps/skip\n/abs\n"), ("key", "deps-${{ hashFiles('**/lock.txt') }}"), ("restore-keys", "deps-\n\nother-")]), &dircache::Listing::new(&root).read_by(Ok(Worker::locked())));
     let Act::Cache { key, restore_keys, paths, restore, save, left_out } = act else { panic!("{act:?}") };
     assert_eq!(key, format!("deps-{digest}"));
     assert_eq!(restore_keys, ["deps-", "other-"]);

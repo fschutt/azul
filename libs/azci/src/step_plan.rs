@@ -151,13 +151,8 @@ pub fn bust_names(text: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The step cache of this machine for a plan: it says which entries are there, and restores none.
-pub fn open_cache() -> Box<dyn Cache> {
-    open_for_a_job(Err("the step cache was opened for a plan, which restores no files".to_string()))
-}
-
-/// The step cache of this machine for a job. `worker` lays the files of an entry and reads the ones to keep.
-pub fn open_for_a_job(worker: Result<Worker, String>) -> Box<dyn Cache> {
+/// The step cache of this machine. `worker` opens the files that a key is made of, lays the files of an entry and reads the ones to keep.
+pub fn open_cache(worker: Result<Worker, String>) -> Box<dyn Cache> {
     match crate::step_adapter::Adapter::open_default(worker) {
         Ok(adapter) => Box::new(adapter),
         Err(why) => Box::new(Closed(why)),

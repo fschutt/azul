@@ -15,7 +15,11 @@ fn put(root: &Path, name: &str, text: &str) {
 }
 
 fn expand_with(text: &str, root: &Path) -> String {
-    Listing::new(root).expand(text)
+    listing(root).expand(text)
+}
+
+fn listing(root: &Path) -> Listing {
+    Listing::new(root).read_by(Ok(Worker::locked()))
 }
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -36,23 +40,23 @@ fn hash_files_reads_the_files_that_match_in_the_order_of_their_names() {
     put(&root, "sub/other.txt", "three");
     put(&root, "target/Cargo.lock", "build output");
     put(&root, "node_modules/x/Cargo.lock", "a package");
-    let top = Listing::new(&root).hash_files(&words(&["Cargo.lock"]));
-    let all = Listing::new(&root).hash_files(&words(&["**/Cargo.lock"]));
+    let top = listing(&root).hash_files(&words(&["Cargo.lock"])).unwrap();
+    let all = listing(&root).hash_files(&words(&["**/Cargo.lock"])).unwrap();
     assert_eq!(top.len(), 64);
     assert_ne!(top, all, "`**/` reaches the folders below, and the top folder too");
-    assert_eq!(all, Listing::new(&root).hash_files(&words(&["sub/Cargo.lock", "Cargo.lock"])), "the same files in the same order, whatever the order of the patterns");
-    assert_eq!(Listing::new(&root).hash_files(&words(&["*.lock"])), all, "`*` is any text, a slash too");
-    assert_eq!(Listing::new(&root).hash_files(&words(&["none.lock"])), "", "no file, no digest");
+    assert_eq!(all, listing(&root).hash_files(&words(&["sub/Cargo.lock", "Cargo.lock"])).unwrap(), "the same files in the same order, whatever the order of the patterns");
+    assert_eq!(listing(&root).hash_files(&words(&["*.lock"])).unwrap(), all, "`*` is any text, a slash too");
+    assert_eq!(listing(&root).hash_files(&words(&["none.lock"])).unwrap(), "", "no file, no digest");
     // a change in a file or in a name changes the digest
     put(&root, "sub/Cargo.lock", "two!");
-    assert_ne!(Listing::new(&root).hash_files(&words(&["**/Cargo.lock"])), all);
+    assert_ne!(listing(&root).hash_files(&words(&["**/Cargo.lock"])).unwrap(), all);
 }
 
 #[test]
 fn hash_files_in_a_key_is_put_in_and_the_rest_of_the_text_stays() {
     let root = scratch("expand");
     put(&root, "Cargo.lock", "one");
-    let digest = Listing::new(&root).hash_files(&words(&["**/Cargo.lock"]));
+    let digest = listing(&root).hash_files(&words(&["**/Cargo.lock"])).unwrap();
     assert_eq!(expand_with("deps-${{ hashFiles('**/Cargo.lock') }}-x", &root), format!("deps-{digest}-x"));
     assert_eq!(expand_with("${{hashFiles(\"**/Cargo.lock\", 'none')}}", &root), digest);
     assert_eq!(expand_with("a-${{ runner.os }}-b", &root), "a-${{ runner.os }}-b");
@@ -169,12 +173,12 @@ fn the_entries_used_longest_ago_go_first_when_the_folder_is_too_large() {
 fn a_listing_works_out_a_digest_once() {
     let root = scratch("memo");
     put(&root, "Cargo.lock", "one");
-    let listing = Listing::new(&root);
-    let first = listing.hash_files(&words(&["Cargo.lock"]));
+    let once = listing(&root);
+    let first = once.hash_files(&words(&["Cargo.lock"])).unwrap();
     put(&root, "Cargo.lock", "two");
-    assert_eq!(listing.hash_files(&words(&["Cargo.lock"])), first, "the same patterns are not read again");
-    assert_ne!(Listing::new(&root).hash_files(&words(&["Cargo.lock"])), first);
-    assert_eq!(listing.root(), root.as_path());
+    assert_eq!(once.hash_files(&words(&["Cargo.lock"])).unwrap(), first, "the same patterns are not read again");
+    assert_ne!(listing(&root).hash_files(&words(&["Cargo.lock"])).unwrap(), first);
+    assert_eq!(once.root(), root.as_path());
 }
 
 #[test]
@@ -339,4 +343,27 @@ fn what_is_left_of_a_removed_entry_goes_with_the_next_save_and_is_never_found() 
     assert_eq!(shelf.lookup("k-1", &words(&["k-"]), &paths).0, Hit::Miss);
     shelf.save(&Ok(Worker::locked()), "k-2", &paths, &work, 1 << 20).unwrap();
     assert!(!rest.exists() && shelf.lookup("k-2", &[], &paths).0 == Hit::Exact);
+}
+
+/// Example: `azci workflows` shows what the steps are and opens no file for it. The text of the key stays, so nobody takes it for a key without files.
+#[test]
+fn a_look_at_the_steps_works_out_no_digest() {
+    let root = scratch("no-reader");
+    put(&root, "Cargo.lock", "one");
+    let key = "deps-${{ hashFiles('Cargo.lock') }}";
+    assert_eq!(Listing::new(&root).expand(key), key);
+    assert_eq!(Listing::none().expand(key), "deps-");
+}
+
+/// The files of the person in his home, behind a link that the author of a project committed.
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_checkout_gives_no_digest() {
+    let (root, home) = (scratch("hash-link"), scratch("hash-home"));
+    put(&home, "key", "of the person");
+    std::os::unix::fs::symlink(home.canonicalize().unwrap(), root.join("home")).unwrap();
+    std::os::unix::fs::symlink(home.canonicalize().unwrap().join("key"), root.join("key")).unwrap();
+    for pattern in ["home/key", "key", "**/key"] {
+        assert_eq!(listing(&root).hash_files(&words(&[pattern])).unwrap(), "", "{pattern}");
+    }
 }

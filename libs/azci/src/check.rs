@@ -2395,7 +2395,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let has = |feature: Feature| store.as_ref().is_some_and(|store| crate::door_guest::machine_has(store, feature, false).in_a_run());
     let (doors, loopback) = (has(Feature::Door), has(Feature::Loopback));
     let (mut code, mut documents) = (0u8, Vec::new());
-    let mut step_cache = crate::step_plan::open_cache();
+    let mut step_cache = crate::step_plan::open_cache(store.as_ref().ok_or_else(|| "this machine has no folder for azci".to_string()).and_then(crate::file_worker::Worker::of));
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;

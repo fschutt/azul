@@ -27,7 +27,7 @@
 //! | [`Worker::archive`] | the outputs of a step | the stream, which azci opens |
 //! | [`Worker::unarchive`] | that archive | one new folder |
 //! | [`Worker::tree`] | the stream, which azci makes | the folder of the job |
-//! | [`Worker::look`], [`Worker::walk`], [`Worker::first_with`], [`Worker::names`] | the folder of the job, or the outputs in it | nothing: azci gets names and digests |
+//! | [`Worker::look`], [`Worker::walk`], [`Worker::first_with`], [`Worker::names`], [`Worker::hash_files`] | the folder of the job, or the outputs in it | nothing: azci gets names and digests |
 //! | [`Worker::texts`] | the folder of the job | the stream, which azci opens |
 //!
 //! In that process there is no network, no key, no other program and no signal to another process. What it says is read as the word of a stranger: each line
@@ -155,6 +155,8 @@ enum Order {
     /// Whether one of the first `files` names is a file with one of the texts that follow them.
     Holds { files: usize },
     Names,
+    /// The digest of the files that match the patterns.
+    HashFiles,
     /// Each text has at most so many bytes.
     Texts { most: u64 },
 }
@@ -166,13 +168,14 @@ enum Made {
     Artifact(Taken),
     /// The number of the file that holds one of the texts.
     Holds(Option<usize>),
+    Digest(String),
 }
 
 impl Made {
     fn files(self) -> Result<Unpacked, NotPacked> {
         match self {
             Made::Files(files) => Ok(files),
-            Made::Artifact(_) | Made::Holds(_) => Err(not_whole()),
+            Made::Artifact(_) | Made::Holds(_) | Made::Digest(_) => Err(not_whole()),
         }
     }
 }
@@ -210,10 +213,11 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
             step_look::holds(root, files, values, tell).map(Made::Holds).map_err(NotPacked::File)
         }
         (Order::Names, [root], _, _, _) => copied(cache_step::names_below(root, tell)),
+        (Order::HashFiles, [root], _, _, _) => Ok(Made::Digest(dircache::digest_below(root, names, tell))),
         (Order::Texts { most }, [root], _, _, Some(out)) => copied(tree_stream::send_texts(root, names, most, out)),
         (
             Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive | Order::Tree
-            | Order::Look { .. } | Order::Walk { .. } | Order::Holds { .. } | Order::Names | Order::Texts { .. },
+            | Order::Look { .. } | Order::Walk { .. } | Order::Holds { .. } | Order::Names | Order::HashFiles | Order::Texts { .. },
             _, _, _, _,
         ) => Err(not_whole()),
     }
@@ -339,7 +343,7 @@ impl Worker {
         let places = [Place::whole(work, May::Read), Place::whole(into, May::Write)];
         match self.run(Order::Take { hidden, seen }, &places, lines, None, None, ON_A_DISK, &mut aloud).map_err(file)? {
             Made::Artifact(taken) => Ok(taken),
-            Made::Files(_) | Made::Holds(_) => Err(file(not_whole())),
+            Made::Files(_) | Made::Holds(_) | Made::Digest(_) => Err(file(not_whole())),
         }
     }
 
@@ -475,7 +479,7 @@ impl Worker {
         let names: Vec<String> = files.iter().chain(values).cloned().collect();
         match self.run(Order::Holds { files: files.len() }, &[open], &names, None, None, ON_A_DISK, &mut |_| {}).map_err(file)? {
             Made::Holds(at) if at.is_none_or(|at| at < files.len()) => Ok(at),
-            Made::Holds(_) | Made::Files(_) | Made::Artifact(_) => Err(file(not_whole())),
+            Made::Holds(_) | Made::Files(_) | Made::Artifact(_) | Made::Digest(_) => Err(file(not_whole())),
         }
     }
 
@@ -488,6 +492,16 @@ impl Worker {
         });
         done.map_err(file)?;
         Ok(found)
+    }
+
+    /// The digest that `hashFiles` gives for these patterns: 64 hex digits, or nothing when no file matches. Nothing else of the files comes to azci.
+    pub(crate) fn hash_files(self, root: &Path, patterns: &[String]) -> Result<String, String> {
+        // a person may have a link to the checkout
+        let root = root.canonicalize().map_err(|e| crate::fsio::io_error(root, &e))?;
+        match self.run(Order::HashFiles, &[Place::whole(&root, May::Read)], patterns, None, None, ON_A_DISK, &mut |_| {}).map_err(file)? {
+            Made::Digest(digest) if digest.is_empty() || (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())) => Ok(digest),
+            Made::Digest(_) | Made::Files(_) | Made::Artifact(_) | Made::Holds(_) => Err(file(not_whole())),
+        }
     }
 
     /// The texts of the files `names` below `root`, each of at most `most` bytes. azci reads them out of a stream and opens none of them.

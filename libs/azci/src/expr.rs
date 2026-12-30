@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::file_worker::Worker;
+
 /// Longer expressions are not read.
 const LONGEST: usize = 8192;
 /// Nested parentheses and calls deeper than this are not read.
@@ -240,8 +242,8 @@ pub struct Context {
     unknown_under: Vec<String>,
     /// Known while the job runs: `success()` and its like.
     status: Option<RunStatus>,
-    /// The folder whose files `hashFiles` reads, while the job runs.
-    folder: Option<PathBuf>,
+    /// The folder whose files `hashFiles` reads while the job runs, and who opens them.
+    folder: Option<(PathBuf, Result<Worker, String>)>,
 }
 
 impl Context {
@@ -273,9 +275,9 @@ impl Context {
         self.status = Some(status);
     }
 
-    /// The folder whose files `hashFiles` reads.
-    pub fn set_folder(&mut self, folder: &Path) {
-        self.folder = Some(folder.to_path_buf());
+    /// The folder whose files `hashFiles` reads, and who opens them.
+    pub fn set_folder(&mut self, folder: &Path, worker: &Result<Worker, String>) {
+        self.folder = Some((folder.to_path_buf(), worker.clone()));
     }
 
     /// The cell of a matrix: `os` and its value, `family.key` and its value.
@@ -965,7 +967,7 @@ fn call(name: &str, args: &[Ast], context: &Context) -> Value {
             }
         }
         ("hashfiles", patterns) if !patterns.is_empty() => match (&context.folder, patterns.iter().map(Value::text).collect::<Option<Vec<String>>>()) {
-            (Some(folder), Some(patterns)) => Value::Text(crate::dircache::Listing::new(folder).hash_files(&patterns)),
+            (Some((folder, Ok(worker))), Some(patterns)) => worker.hash_files(folder, &patterns).map_or_else(|_| Value::unknown(), Value::Text),
             _ => Value::unknown(),
         },
         // any other function is not one of GitHub's

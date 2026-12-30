@@ -409,8 +409,9 @@ pub(crate) fn is_marketplace(action: &str) -> bool {
 }
 
 /// The plan of a job. `root` is the checkout, where scripts are read to see whether a step publishes.
+#[cfg(test)]
 pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Result<Plan, String> {
-    plan_with(workflow, job, unknown, &dircache::Listing::new(root))
+    plan_with(workflow, job, unknown, &dircache::Listing::new(root).read_by(Ok(Worker::locked())))
 }
 
 /// The plan of a job, with the files of the checkout listed by the caller: the plans of the jobs of a run share the listing.
@@ -2588,6 +2589,8 @@ struct ReadAsk<'a> {
     token: Option<&'a str>,
     /// Which kept things the job may write.
     kept_for: &'a KeptFor,
+    /// Who opens the files for `hashFiles`.
+    worker: &'a Result<Worker, String>,
 }
 
 /// Reads the file and plans the job. `facts` are what is known about the run besides the file: the outputs of the restore steps
@@ -2619,7 +2622,7 @@ fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> 
     }
     let id = job.id.clone();
     let at = workflow.jobs.iter().position(|j| j.id == id).ok_or_else(|| format!("job {id} is missing in {}", ask.file))?;
-    let planned = plan(&workflow, &workflow.jobs[at], ask.unknown, ask.root)?;
+    let planned = plan_with(&workflow, &workflow.jobs[at], ask.unknown, &dircache::Listing::new(ask.root).read_by(ask.worker.clone()))?;
     Ok((workflow, at, planned))
 }
 
@@ -2663,7 +2666,7 @@ fn run_with_step_cache(
     let mut cache: Box<dyn step_plan::Cache> = if std::env::var_os(crate::ci_box::SENDER).is_some() {
         Box::new(step_plan::Closed("the job came from another machine, and the step cache is for the jobs of this one".to_string()))
     } else {
-        step_plan::open_for_a_job(exec.worker())
+        step_plan::open_cache(exec.worker())
     };
     let staging = store.root.join("step-staging").join(std::process::id().to_string());
     fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
@@ -2861,7 +2864,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     options.secret_names.clone_from(&secret_names);
     let own_token = options.own_token.clone();
-    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names, token: own_token.as_deref(), kept_for: &kept_for };
+    let worker = Worker::of(store);
+    let asked = ReadAsk { worker: &worker, file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names, token: own_token.as_deref(), kept_for: &kept_for };
     let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
     // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
     // are made ready too
@@ -2920,7 +2924,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let checkout = std::env::current_dir().map_err(|e| e.to_string())?;
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
-        let worker = Worker::of(store);
+        let worker = worker.clone();
         let exec = match &own_at {
             Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules, &kept_for)?, worker),
             None => NativeExec::new(checkout, worker).with_emulation(own_lane::emulation_of(&plan, &root)?),

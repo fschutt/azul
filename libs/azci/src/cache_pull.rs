@@ -766,7 +766,8 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
             let chosen = cache_pull_target::choose(word, None)?;
             let catalogue = crate::check::catalogue_of(&asked.manifests)?;
             crate::check::require_tool_list(&catalogue)?;
-            let needs = cache_pull_target::walk(&chosen, &catalogue, &mut *crate::step_plan::open_cache())?;
+            let worker = crate::job::Store::open_default().and_then(|store| crate::file_worker::Worker::of(&store));
+            let needs = cache_pull_target::walk(&chosen, &catalogue, &mut *crate::step_plan::open_cache(worker))?;
             for line in needs.lines(word) {
                 crate::say(&line);
             }

@@ -349,7 +349,7 @@ fn hash_files_reads_the_folder_of_the_running_job() {
     std::fs::create_dir_all(&*folder).unwrap();
     std::fs::write(folder.join("a.lock"), "one").unwrap();
     let mut context = Context::new();
-    context.set_folder(&folder);
+    context.set_folder(&folder, &Ok(crate::file_worker::Worker::locked()));
     let Value::Text(first) = evaluate("hashFiles('*.lock')", &context) else { panic!("no digest") };
     assert_eq!(first.len(), 64);
     std::fs::write(folder.join("a.lock"), "two").unwrap();

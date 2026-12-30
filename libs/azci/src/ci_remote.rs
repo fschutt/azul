@@ -214,6 +214,7 @@ fn index(worker: Worker, src: &Path, names: &[String], to: &Path) -> Result<(), 
     return crate::mesh::net::ci_net::write_index(worker, src, names, to);
     #[cfg(not(feature = "mesh"))]
     {
+        // drop: only a build with the mesh sends files
         let _ = (worker, src, names, to);
         Err("this build of azci has no mesh".to_string())
     }

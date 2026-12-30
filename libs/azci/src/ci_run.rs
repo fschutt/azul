@@ -39,6 +39,7 @@ use crate::{
     event::Event,
     export::Unknown,
     expr::Tri,
+    file_worker::Worker,
     ci_cache::{self, Memory},
     ci_handover, ci_pages, ci_secrets, own_lane,
     dircache::{Listing, Shelf},
@@ -2007,7 +2008,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let doors = door.as_ref().is_some_and(Has::in_a_run);
     // the engine has a network inside of a job, for its services
     let loopback = doors && crate::door_guest::machine_has(store, Feature::Loopback, !options.dry).in_a_run();
-    let listing = Listing::new(root);
+    let listing = Listing::new(root).read_by(Worker::of(store));
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
     let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at) || foreign();
@@ -2078,7 +2079,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut versions = tool_version::Told::default();
     let mut step_cache = options.dry.then(|| {
         let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone()).kept_for(&opened.kept_for);
-        (crate::step_plan::open_cache(), run_info)
+        (crate::step_plan::open_cache(Worker::of(store)), run_info)
     });
     for file in &files {
         // the file of the commit that is run, and not of the folder that the command was typed in

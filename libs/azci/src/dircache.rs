@@ -7,7 +7,7 @@
 //! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -46,6 +46,7 @@ pub fn hex_of(bytes: &[u8]) -> String {
     azul_crypto::vectors::encode_hex(&hasher.finalize().bytes)
 }
 
+/// The files below `root` in the order of their names, without the folders that no checkout has.
 fn files_below(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![PathBuf::new()];
@@ -114,11 +115,35 @@ fn hex_of_file(mut file: impl std::io::Read) -> std::io::Result<String> {
     }
 }
 
-/// The files of a checkout, listed once, and the digests of `hashFiles` worked out from them: the jobs of a run read the same
-/// files again and again.
+/// The digest of the files below `root` that match one of the patterns: the names and the contents, in the order of the names. It is empty when there is no
+/// such file. It runs in the process of [`crate::file_worker`].
+pub(crate) fn digest_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> String {
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    let mut any = false;
+    for name in files_below(root).iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
+        tell(Tell::Entry);
+        let Some(digest) = step_read::file_inside(root, name).and_then(|open| hex_of_file(open.bytes()).ok()) else { continue };
+        any = true;
+        hasher.update(name.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(digest.as_bytes());
+    }
+    if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() }
+}
+
+/// Who reads the files for `hashFiles`.
+enum Reader {
+    /// There are no files.
+    NoFiles,
+    By(Worker),
+    /// The key of a cache is not known then, and why.
+    Nobody(String),
+}
+
+/// The checkout of a run. The digests of `hashFiles` are worked out once: the jobs of a run read the same files again and again.
 pub struct Listing {
     root: PathBuf,
-    files: OnceCell<Vec<String>>,
+    reader: Reader,
     digests: RefCell<BTreeMap<Vec<String>, String>>,
     scripts: Scripts,
     answers: bool,
@@ -127,15 +152,20 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// Without [`Listing::read_by`] it opens no file for `hashFiles`. That is enough for a look at what the steps are, which does not need the key of a cache.
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
+        Listing { root: root.to_path_buf(), reader: Reader::Nobody("this plan reads no files for hashFiles".to_string()), digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
     }
 
     /// The files of a workflow that is in no repository: there are none.
     pub fn none() -> Listing {
-        let listing = Listing::new(Path::new(""));
-        let _first = listing.files.set(Vec::new());
-        listing
+        Listing { reader: Reader::NoFiles, ..Listing::new(Path::new("")) }
+    }
+
+    /// For a run, which needs the keys of its caches. The process of `worker` opens the files.
+    pub fn read_by(mut self, worker: Result<Worker, String>) -> Listing {
+        self.reader = worker.map_or_else(Reader::Nobody, Reader::By);
+        self
     }
 
     /// For the jobs of a machine where azci answers for GitHub (`door.rs`): a step that writes there is one that runs.
@@ -169,27 +199,22 @@ impl Listing {
         &self.scripts
     }
 
-    /// A digest of the files that match the patterns: the names and the contents, in the order of the names. No file, no digest.
-    pub fn hash_files(&self, patterns: &[String]) -> String {
+    /// The digest of the files that match the patterns ([`digest_below`]). No file, no digest.
+    pub fn hash_files(&self, patterns: &[String]) -> Result<String, String> {
         if let Some(known) = self.digests.borrow().get(patterns) {
-            return known.clone();
+            return Ok(known.clone());
         }
-        let all = self.files.get_or_init(|| files_below(&self.root));
-        let mut hasher = Hasher::new(HashAlg::Sha256);
-        let mut any = false;
-        for name in all.iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
-            let Some(digest) = step_read::file_inside(&self.root, name).and_then(|open| hex_of_file(open.bytes()).ok()) else { continue };
-            any = true;
-            hasher.update(name.as_bytes());
-            hasher.update(&[0]);
-            hasher.update(digest.as_bytes());
-        }
-        let digest = if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() };
+        let digest = match &self.reader {
+            Reader::NoFiles => String::new(),
+            Reader::By(worker) => worker.hash_files(&self.root, patterns)?,
+            Reader::Nobody(why) => return Err(why.clone()),
+        };
         self.digests.borrow_mut().insert(patterns.to_vec(), digest.clone());
-        digest
+        Ok(digest)
     }
 
-    /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is.
+    /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is, and so does a digest that
+    /// nobody could work out: the key of the cache is not known then.
     pub fn expand(&self, text: &str) -> String {
         let mut out = String::new();
         let mut rest = text;
@@ -202,7 +227,10 @@ impl Listing {
             };
             let inner = after[..end].trim();
             match inner.strip_prefix("hashFiles(").and_then(|r| r.strip_suffix(')')) {
-                Some(args) => out.push_str(&self.hash_files(&quoted_words(args))),
+                Some(args) => match self.hash_files(&quoted_words(args)) {
+                    Ok(digest) => out.push_str(&digest),
+                    Err(_) => out.push_str(&rest[start..start + 3 + end + 2]),
+                },
                 None => out.push_str(&rest[start..start + 3 + end + 2]),
             }
             rest = &after[end + 2..];
