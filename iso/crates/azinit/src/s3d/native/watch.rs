@@ -26,9 +26,9 @@ use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_regbase::{LeaderTime, LogIndex, SealedBlob, SpaceId};
 use azlin_registry::dispatch::watch::{NoReach, WatchCmd, WatchReply, Way};
 use azlin_registry::dispatch::{Answer, Command, Stopped};
-use azlin_wire::bad::Bad;
+use azlin_wire::bad::{Bad, NotWritten};
+use azlin_wire::body::Body as _;
 use azlin_wire::frame::{frame, room, FRAME_PREFIX_BYTES};
-use azlin_wire::head::Header;
 use azlin_wire::ids::ObjectName;
 use azlin_wire::limits::PUSH_TOKEN_MOST;
 use azlin_wire::question::Answered;
@@ -45,7 +45,7 @@ use super::allowed::news::{Hears, InSpace};
 use super::allowed::orders::Order;
 use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
-use super::between::{After, Body, Out, Start};
+use super::between::{After, Body, ExporterValue, Out, Start};
 use super::reply::{ours, tell, whole, Reply};
 use super::session::{Guest, Who};
 use super::store::Store;
@@ -117,6 +117,7 @@ pub(super) async fn answer<S: Store>(
 struct Talk<S: Store> {
     allowed: Allowed<S, may::Own>,
     who: Who,
+    connection: ExporterValue,
     ear: Ear,
     /// Before this moment nothing is compared.
     compares_from: Instant,
@@ -140,6 +141,7 @@ impl<S: Store> Talk<S> {
         let talk = Talk {
             allowed,
             who,
+            connection: *guest.exporter(),
             ear,
             compares_from: Instant::now(),
         };
@@ -166,12 +168,7 @@ impl<S: Store> Talk<S> {
         }
     }
 
-    async fn goes_on(
-        &mut self,
-        begins: Begins,
-        body: &mut impl Body,
-        out: &mut impl Out,
-    ) -> Ends {
+    async fn goes_on(&mut self, begins: Begins, body: &mut impl Body, out: &mut impl Out) -> Ends {
         match begins {
             Begins::Now | Begins::AtItsPlace => {}
             Begins::Anew => {
@@ -249,28 +246,25 @@ impl<S: Store> Talk<S> {
             Err(why) => return Err(self.refused(why, out).await),
         };
         let now = self.allowed.free().now();
-        // one piece waits until it is known whether another one follows
-        let mut waits: Option<News> = None;
-        for item in items {
-            if is_needless(&item.news, &self.who, now) {
-                continue;
-            }
+        let mut left = items.into_iter();
+        let mut next = left.find(|item| !is_needless(&item.news, &self.who, now));
+        while let Some(item) = next {
+            next = left.find(|item| !is_needless(&item.news, &self.who, now));
+            // it is asked right before the piece goes out: a slow device can take a minute for the piece before it
             match self.allowed.hears(&item).await {
                 Ok(Hears::Yes) => {}
                 Ok(Hears::No) => continue,
                 Err(why) => return Err(self.refused(why, out).await),
             }
-            if let Some(news) = waits.replace(item.news) {
-                let at = self.ear.place()?;
-                self.say(at, news, out).await?;
-            }
+            let at = match next {
+                Some(_) => self.ear.place()?,
+                None => self.ear.told()?,
+            };
+            self.say(at, item.news, out).await?;
         }
-        let at = self.ear.told()?;
-        match waits {
-            Some(news) => self.say(at, news, out).await,
-            // nothing of it was for this device. The next piece of news has the new place
-            None => Ok(()),
-        }
+        // when nothing of it was for this device, the next piece of news has the new place
+        self.ear.told()?;
+        Ok(())
     }
 
     /// Reads what happened, the most urgent first. A space that he may not read is left out.
@@ -319,7 +313,9 @@ impl<S: Store> Talk<S> {
     }
 
     async fn say(&self, at: Position, news: News, out: &mut impl Out) -> Result<(), Ends> {
-        let bytes = frame(&WatchNews { at, news }).map_err(|why| {
+        let news = WatchNews { at, news };
+        let bytes = news.check().map_err(NotWritten::from);
+        let bytes = bytes.and_then(|()| frame(&news)).map_err(|why| {
             let _ = ours("a piece of news", &why);
             Ends::Cut
         })?;
@@ -365,7 +361,7 @@ impl<S: Store> Talk<S> {
         }
         let began = Instant::now();
         let own = self.own_list().await?;
-        let Some(spans) = List::new(differ(ranges, &own)) else {
+        let Some(spans) = List::new(differ(&self.connection, ranges, &own)) else {
             // there are never more parts in the answer than in the question
             return Err(Ends::Cut);
         };
@@ -505,7 +501,7 @@ impl<'a, B: Body> Wishes<'a, B> {
         let Some(bytes) = rest.get(..length) else {
             return Ok(None);
         };
-        let wish = WatchWish::decode(bytes)?;
+        let wish = WatchWish::read(bytes)?;
         self.have.drain(..FRAME_PREFIX_BYTES + length);
         Ok(Some(wish))
     }
@@ -541,7 +537,7 @@ impl Order<may::Own> for Says {
                     Refused::Bad(Bad::NotAllowed { field: "address" })
                 }
             }),
-            Answer::Stopped(Stopped::AccountIs(_)) => Err(Refused::Shut),
+            Answer::Stopped(Stopped::Account(_) | Stopped::NoSuchAccount) => Err(Refused::Shut),
             other => Err(order::another(&other)),
         }
     }

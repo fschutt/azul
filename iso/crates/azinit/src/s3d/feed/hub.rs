@@ -286,9 +286,10 @@ impl Now {
                 };
                 let when = match scope {
                     Scope::Account(_) => When::Soon,
-                    Scope::Space(space) => {
-                        hears.spaces.get(&space).map_or(When::Later, |l| when_of(*l))
-                    }
+                    Scope::Space(space) => hears
+                        .spaces
+                        .get(&space)
+                        .map_or(When::Later, |l| when_of(*l)),
                 };
                 hears.mark(scope, due, when);
             }
@@ -490,11 +491,7 @@ impl Feed {
         Ok((ear, begins))
     }
 
-    fn sit_down(
-        self: &Arc<Self>,
-        who: Who,
-        first: u64,
-    ) -> Result<(Ear, MetaGroupEpoch), NoEar> {
+    fn sit_down(self: &Arc<Self>, who: Who, first: u64) -> Result<(Ear, MetaGroupEpoch), NoEar> {
         if *self.life.borrow() == Life::Closed {
             return Err(NoEar::NotHere);
         }

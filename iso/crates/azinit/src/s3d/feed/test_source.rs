@@ -1,9 +1,11 @@
-//! A `meta.db` of a test, what the tests write into it, and the feed that reads it.
+//! A `meta.db` of a test, what the tests write into it, the feed that reads it, and somebody with a device.
 
 use std::sync::Arc;
 
+use azlin_creds::GrantClaims;
+use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::RaftRequest;
-use azlin_regbase::{AccountId, LogIndex, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, FamilyId, HelloFrom, LogIndex, SpaceId};
 use azlin_registry::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use azlin_wire::ids::{DropId, HeadHash, HeadNumber, ObjectName, RequestId, UploadId};
 use rusqlite::params;
@@ -11,8 +13,11 @@ use rusqlite::params;
 use super::rows::{self, Page, Round, Since, Wanted};
 use super::source::{Coming, Source};
 use crate::s3d::meta::db::{MetaDb, MetaError};
+use crate::s3d::native::allowed::{May, Places, Yes};
 use crate::s3d::native::mark::Mark;
 use crate::s3d::native::names::Place;
+use crate::s3d::native::session::{Guest, Who};
+use crate::s3d::native::test_bed::Bed;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::raft::OwnCopy;
 use crate::s3d::NodeError;
@@ -50,9 +55,14 @@ impl Memory {
         self.applied()
     }
 
-    /// The group is founded with this id.
+    /// The group has this id from now on, as after it was founded anew from a copy. No entry can do that: the first id of
+    /// a group stays as long as its database.
     pub(crate) fn found(&self, id: &str) {
-        self.0.apply(&RaftRequest::FoundGroup { id: id.into() });
+        self.entry();
+        self.0.with_db(|db| {
+            let new = "insert or replace into sm_meta(key, value) values('group', ?1)";
+            db.conn.execute(new, params![id.as_bytes()]).unwrap();
+        });
     }
 
     /// An entry of the registry with this event.
@@ -100,12 +110,7 @@ impl Memory {
     }
 
     /// Somebody sends an object that is no head.
-    pub(crate) fn object(
-        &self,
-        owner: AccountId,
-        space: SpaceId,
-        name: &ObjectName,
-    ) -> LogIndex {
+    pub(crate) fn object(&self, owner: AccountId, space: SpaceId, name: &ObjectName) -> LogIndex {
         let mark = Mark::Pack {
             hash: azlin_content::pack::pack_name(b"a pack"),
             upload: UploadId::from_bytes([3; 16]),
@@ -146,4 +151,39 @@ impl Source for Memory {
     ) -> Coming<Vec<(SpaceId, Option<HeadNumber>)>> {
         self.read(|db, _| rows::heads(db, &spaces))
     }
+}
+
+/// Whoever has this may do everything in the account and in its spaces.
+pub(crate) fn may_all(owner: AccountId) -> May {
+    May::Yes(Yes {
+        owner: Some(owner),
+        space: None,
+        places: Places::default(),
+    })
+}
+
+/// A person with one device, who may do everything in his account, on a connection on which the device has shown who
+/// it is.
+pub(crate) async fn device(bed: &Bed, account: AccountId, number: u8) -> (Who, Guest) {
+    let person = bed.authority.device(account);
+    let device = DeviceId::from_bytes([number; 16]);
+    let claims = GrantClaims {
+        device: Some(device),
+        family: Some(FamilyId::from_bytes([number; 16])),
+        ..person.claims()
+    };
+    let credential = bed.authority.sign(claims);
+    let person = person.with(credential);
+    let rights = (person.member, may_all(account));
+    bed.desk.around().rights.extend([rights]);
+    let (guest, exporter) = bed.stranger();
+    let shown = person.shows_as(HelloFrom::Device(device), exporter);
+    let (got, _) = bed.hello(&guest, &shown).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+    let who = Who {
+        account,
+        member: person.member,
+        device: Some(device),
+    };
+    (who, guest)
 }

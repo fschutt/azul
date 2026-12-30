@@ -80,7 +80,10 @@ fn a_new_head_and_a_file_that_came_in_are_found_without_anybody_telling() {
     let first = group.drops(ANNA, S1, request, 1).get();
     let (marks, _, since) = rounds(&group, start);
     let space = Scope::Space(S1);
-    assert_eq!(marks, [(space, Part::Head, head), (space, Part::Drops, first)]);
+    assert_eq!(
+        marks,
+        [(space, Part::Head, head), (space, Part::Drops, first)]
+    );
 
     let second = group.drops(ANNA, S1, request, 2).get();
     let (marks, _, _) = rounds(&group, since);

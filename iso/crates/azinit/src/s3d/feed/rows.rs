@@ -17,7 +17,7 @@ use azlin_regbase::{
     AccountId, DeviceId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, PeerAddress, SpaceId,
 };
 use azlin_registry::events::{Audience, DerivedEvent, EventKind, EventSubject, LogSubject};
-use azlin_wire::head::Header;
+use azlin_wire::body::Body;
 use azlin_wire::ids::{HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
 use azlin_wire::verbs::{Ended, KeyOwner, News, ObjectClass, Position, Subject, WatchNews};
@@ -217,7 +217,7 @@ fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
         news: line.news.clone(),
     };
     let news = news
-        .encode()
+        .write()
         .map_err(|why| damaged(&format!("news that cannot be written: {why}")))?;
     let scope = bytes_of(&line.scope);
     tx.execute(
@@ -291,9 +291,7 @@ fn key_of(news: &News, whom: &Audience) -> Option<(Vec<u8>, Stays)> {
             KeyOwner::Group { group } => (7, group.as_bytes().to_vec(), UntilTheNextOne),
         },
         News::PolicyChanged { .. } => (8, Vec::new(), UntilTheNextOne),
-        News::PeerOnline { address } => {
-            (9, address.device.as_bytes().to_vec(), UntilTheNextOne)
-        }
+        News::PeerOnline { address } => (9, address.device.as_bytes().to_vec(), UntilTheNextOne),
         News::LinkUsed { link, .. } => (10, link.to_string().into_bytes(), UntilTheNextOne),
         News::HeadChanged { .. }
         | News::InboxItem { .. }
@@ -386,13 +384,13 @@ pub fn epoch(db: &MetaDb) -> Result<MetaGroupEpoch> {
     }
 }
 
-/// The newest event of a scope that is not kept any more.
-fn floor(conn: &Connection, scope: &[u8]) -> Result<LogIndex> {
+/// The newest event of a scope that is not kept any more. `None`: all are kept.
+fn floor(conn: &Connection, scope: &[u8]) -> Result<Option<LogIndex>> {
     let idx: Option<i64> = conn
         .prepare_cached("select idx from feed_floor where scope = ?1")?
         .query_row(params![scope], |row| row.get(0))
         .optional()?;
-    Ok(idx.map_or(LogIndex::ZERO, from_sql))
+    Ok(idx.map(from_sql))
 }
 
 // ---- what is new ----
@@ -642,7 +640,7 @@ fn told_by_the_registry(conn: &Connection, wanted: &Wanted) -> Result<Page> {
         ))
     })?;
     let mut items = Vec::new();
-    if floor(conn, &scope)? >= wanted.from {
+    if floor(conn, &scope)?.is_some_and(|floor| floor >= wanted.from) {
         // rows that this device has not heard of are gone
         items.push(Item {
             index: wanted.from,
@@ -653,7 +651,7 @@ fn told_by_the_registry(conn: &Connection, wanted: &Wanted) -> Result<Page> {
     }
     for row in rows {
         let (index, whom, news) = row?;
-        let WatchNews { news, .. } = WatchNews::decode(&news)
+        let WatchNews { news, .. } = WatchNews::read(&news)
             .map_err(|why| damaged(&format!("news that cannot be read: {why}")))?;
         items.push(Item {
             index: from_sql(index),
@@ -747,7 +745,9 @@ fn drops(conn: &Connection, wanted: &Wanted, space: SpaceId) -> Result<Vec<Item>
     let mut ask = conn.prepare_cached(
         "select substr(key, ?3, 32), count(*), max(version) from objects where bucket = ?1 and key >= ?2 and key < ?4 and deleted_at is null group by 1 having max(version) >= ?5",
     )?;
-    let begins = i64::try_from(from.len()).unwrap_or(i64::MAX).saturating_add(1);
+    let begins = i64::try_from(from.len())
+        .unwrap_or(i64::MAX)
+        .saturating_add(1);
     let rows = ask.query_map(
         params![
             shelf.bucket().as_str(),
