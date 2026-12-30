@@ -27,14 +27,13 @@ TOOL_SHA_aarch64=50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f
 FEATURES="sqlite postgres mysql rocks foundationdb s3 redis keep azure nats exchange"
 ZIG=0.17.0 ZIG_SHA=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
 [ "$HOST" = x86_64 ] || ZIG_SHA=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
-ZIGBUILD=0.24.1 ZIGBUILD_SHA=3b86eef6428a2c4554e1ecdb8b193a698732f242bb15a245bf12c7935914802a
 
 mkdir -p "$1"; OUT="$(cd "$1" && pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${WORK:-$HOME/warm/stalwart-release}"; JOBS="${JOBS:-4}"
 mkdir -p "$WORK/tools"
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-for tool in cargo rustup git clang curl python3 sha256sum xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+for tool in cargo rustup rustc git clang make curl python3 sha256sum readelf xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 [ "$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)" -ge 30000 ] || die "the build needs 30 GB free"
 exec 9> "$WORK/lock"; flock -n 9 || die "another build runs in $WORK"
 
@@ -47,14 +46,65 @@ checked() { # FILE SHA URL
 }
 checked "$WORK/tools/zig.tar.xz" "$ZIG_SHA" "https://ziglang.org/download/$ZIG/zig-$HOST-linux-$ZIG.tar.xz"
 [ -x "$WORK/tools/zig-$HOST-linux-$ZIG/zig" ] || tar -xJf "$WORK/tools/zig.tar.xz" -C "$WORK/tools"
-export PATH="$WORK/tools/bin:$WORK/tools/zig-$HOST-linux-$ZIG:$PATH"
+ZIG_PROGRAM="$WORK/tools/zig-$HOST-linux-$ZIG/zig"
+export ZIG_GLOBAL_CACHE_DIR="$WORK/zig-cache" ZIG_LOCAL_CACHE_DIR="$WORK/zig-cache"
 export CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS # flags of this computer would make another program
-if [ ! -x "$WORK/tools/bin/cargo-zigbuild" ]; then
-  checked "$WORK/tools/zigbuild.crate" "$ZIGBUILD_SHA" "https://static.crates.io/crates/cargo-zigbuild/cargo-zigbuild-$ZIGBUILD.crate"
-  mkdir -p "$WORK/tools/zigbuild-src" && tar -xzf "$WORK/tools/zigbuild.crate" -C "$WORK/tools/zigbuild-src"
-  cargo install --locked -j "$JOBS" --root "$WORK/tools" --path "$WORK/tools/zigbuild-src/cargo-zigbuild-$ZIGBUILD" < /dev/null 9>&-
-fi
+# Zig compiles the C and C++ parts and links the program, for both processors: it brings musl and a C++ library for each of them. rustc and the
+# build scripts of the crates write their arguments for GCC, so a small program of ours stands before zig and puts them in zig's words. The
+# project's own build does the same with cargo-zigbuild; of its rules these are the ones for Linux with musl.
+zig_for() { # ARCH: writes the programs for it and sets the variables that cargo, cc and bindgen read
+  local arch="$1" target="$1_unknown_linux_musl" word file path paths clang_args=-nostdinc
+  for word in cc c++; do
+    file="$WORK/tools/zig-$word-$arch"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nzig=%q word=%q target=%q\n' "$ZIG_PROGRAM" "$word" "$arch-linux-musl" > "$file"
+    cat >> "$file" << 'WRAPPER'
+args=() drop_next=no
+for arg in "$@"; do
+  if [ "$drop_next" = yes ]; then drop_next=no; continue; fi
+  case "$arg" in
+    --target=*) ;; # Rust's name of the target; zig's own name is set below
+    -target) drop_next=yes ;;
+    */self-contained/*crt*.o | -lc) ;; # the musl that comes with Rust: zig links its own
+    -lgcc_s) args+=(-lunwind) ;;
+    # zig's linker does not know these
+    -Wl,-O1 | -Wl,--no-undefined-version | -Wl,-znostart-stop-gc | -Wl,--fix-cortex-a53-843419 | -Wl,--no-rosegment | -Wl,-plugin-opt*) ;;
+    -Wl,--undefined=*) args+=("-Wl,-u,${arg#*=}") ;;
+    -Wl,/*) args+=("${arg#-Wl,}") ;; # a library that is linked whole: zig wants the plain path
+    -Wp,-MD* | -Wp,-MMD* | -Wp,-MT*) args+=("$arg") ;;
+    -Wp,*) ;;
+    -march=armv*) # -march=armv8-a+crc+crypto is -mcpu=generic+crc+crypto for zig, and +noNAME is -NAME
+      IFS=+ read -r -a parts <<< "${arg#-march=}"
+      cpu=generic
+      for part in "${parts[@]:1}"; do
+        case "$part" in no?*) cpu+="-${part#no}" ;; *) cpu+="+$part" ;; esac
+      done
+      args+=("-mcpu=$cpu")
+      case "+$arg+" in *+crypto+*) args+=(-Xassembler "$arg") ;; esac # the assembler wants the name of GCC
+      ;;
+    @*linker-arguments) echo "$0: the arguments came in a file, and this program does not read it" >&2; exit 1 ;;
+    *) args+=("$arg") ;;
+  esac
+done
+exec "$zig" "$word" -g -fno-sanitize=all -target "$target" "${args[@]}"
+WRAPPER
+    chmod 755 "$file"
+  done
+  for word in ar ranlib; do
+    printf '#!/usr/bin/env bash\nexec %q %s "$@"\n' "$ZIG_PROGRAM" "$word" > "$WORK/tools/zig-$word"
+    chmod 755 "$WORK/tools/zig-$word"
+  done
+  export "CC_$target=$WORK/tools/zig-cc-$arch" "CXX_$target=$WORK/tools/zig-c++-$arch" "AR_$target=$WORK/tools/zig-ar" "RANLIB_$target=$WORK/tools/zig-ranlib"
+  export "CARGO_TARGET_${target^^}_LINKER=$WORK/tools/zig-cc-$arch"
+  # bindgen reads the header of RocksDB with the libclang of this host: it gets the folders of zig and none of this host
+  paths="$("$WORK/tools/zig-cc-$arch" -E -v -x c /dev/null -o /dev/null 2>&1 | sed -n '/search starts here:$/,/^End of search/s/^ //p')"
+  [ -n "$paths" ] || die "zig does not say where its headers for $arch are"
+  while IFS= read -r path; do
+    path="$(realpath -e -- "$path")" # zig names a folder below the current one without the start, and bindgen runs in another folder
+    clang_args+=" -isystem $(printf %q "$path")"
+  done <<< "$paths"
+  export "BINDGEN_EXTRA_CLANG_ARGS_$target=$clang_args"
+}
 
 fetch() { # DIR URL COMMIT TAG
   [ -d "$1/.git" ] || git init -q "$1"
@@ -79,7 +129,8 @@ rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/nu
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 TODAY="$(date -u +%Y-%m-%d)"
 for arch in x86_64 aarch64; do
-  (cd "$SRC" && nice -n 19 cargo zigbuild --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p stalwart --no-default-features --features "$FEATURES" < /dev/null 9>&-)
+  zig_for "$arch"
+  (cd "$SRC" && nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p stalwart --no-default-features --features "$FEATURES" < /dev/null 9>&-)
   file="$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/stalwart"
   want=62; [ "$arch" = x86_64 ] || want=183
   [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
