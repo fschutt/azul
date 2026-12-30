@@ -131,8 +131,8 @@ impl Client {
     /// Follows what changes in these spaces, from the place up to which the program has taken it on this device. The account is the
     /// one of [`Client::sign_in`]: another one has a place of its own, so nobody goes on where somebody else was.
     ///
-    /// No server is asked before the first [`Following::next`]. One of these is enough for a program, and a server takes at most
-    /// eight of a device.
+    /// No server is asked before the first [`Following::next`]. A program has one of these for all its spaces and hands on what it
+    /// hears: a server takes at most eight of a device, and two of them would write the same place.
     ///
     /// # Errors
     ///
@@ -323,7 +323,7 @@ impl Waits {
 
 /// The wait after so many tries before this one. Half of it is by chance: when a server starts again, all its devices would come in
 /// the same moment otherwise.
-pub(crate) fn pause(tries: u32, rng: &mut dyn Rng) -> Duration {
+fn pause(tries: u32, rng: &mut dyn Rng) -> Duration {
     let whole = SHORTEST.saturating_mul(1 << tries.min(16)).min(LONGEST);
     let mut byte = [u8::MAX];
     // drop: without randomness the wait is the whole one
