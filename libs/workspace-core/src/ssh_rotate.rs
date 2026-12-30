@@ -216,7 +216,7 @@ fn own_ssh(host: &str, identity: &Path, sent: Sent<'_>) -> Result<Output, String
 }
 
 /// The script that names the OpenSSH version of a host.
-const VERSION_SCRIPT: &str = "echo \"OPENSSH=$( { /usr/sbin/sshd -V 2>&1; sshd -V 2>&1; ssh -V 2>&1; } | grep -m1 -o 'OpenSSH_[0-9][0-9.p]*' || true)\"\n";
+const VERSION_SCRIPT: &str = "echo \"OPENSSH=$( { /usr/sbin/sshd -V 2>&1; sshd -V 2>&1; ssh -V 2>&1; } | grep -m1 -o 'OpenSSH_[0-9][0-9.p]*')\"\n";
 
 /// What came of one server.
 #[derive(Clone, Debug, PartialEq, Eq)]
