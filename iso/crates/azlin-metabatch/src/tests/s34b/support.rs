@@ -90,17 +90,10 @@ pub(super) fn no_others() -> Vec<Rows> {
         .collect()
 }
 
-/// A company with admins, members, devices and sessions. Its writes are held back when `held`.
+/// A company with admins, members and their devices. Its writes are held back when `held`.
 pub(super) fn company(held: bool) -> (MemRegistry, AccountId) {
     let mut f = Fixture::business(2, 4);
     let account = f.account;
-    let devices = f
-        .reg
-        .devices_page(&account, None, azlin_registry::PageLimit::MAX)
-        .unwrap();
-    for device in &devices {
-        assert!(f.add_family(device.device).is_some());
-    }
     hold(&mut f.reg, &account, held);
     (f.reg, account)
 }

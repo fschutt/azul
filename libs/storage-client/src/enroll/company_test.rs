@@ -50,7 +50,7 @@ impl Servers {
 
     fn take_entries(&mut self, entries: &[TeamEntry], time: Stamp) {
         for entry in entries {
-            let seq = ChainSeq::new(self.rows.len() as u64 + 1);
+            let seq = ChainSeq::new(self.rows.len() as u64);
             let entry = entry.clone();
             self.rows.push(TeamRow { seq, time, entry });
         }

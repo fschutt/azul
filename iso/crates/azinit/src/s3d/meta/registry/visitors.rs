@@ -941,4 +941,4 @@ impl<K: Ord + Clone, V> Kept<K, V> {
 
 #[cfg(test)]
 #[path = "../registry_visitors_test.rs"]
-mod tests;
+pub(crate) mod tests;

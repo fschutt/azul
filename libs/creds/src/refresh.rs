@@ -4,9 +4,9 @@
 //! - [`RefreshRequest`]: the account, WHO refreshes and with what ([`RefreshFrom`]), and the client's version
 //!   (the `min_client` rule). A device, an app principal and a recovery way each sign over the connection
 //!   (`azlin_regbase::proof`), so what they send is worth nothing on another connection.
-//! - [`RefreshAnswerWire`]: a grant (the credential's bytes, notices, the person's own devices), a refusal (the
-//!   machine word of the reason, the end of a hold, the minimum client version), or the word that this device
-//!   has asked again since.
+//! - [`RefreshAnswerWire`]: a grant (the credential's bytes, a notice about the account, the person's own
+//!   devices), a refusal (the machine word of the reason, the end of a hold, the minimum client version), or the
+//!   word that this device has asked again since.
 //!
 //! Neither has a secret in it. Whoever reads a request on the way cannot send it again on his own
 //! connection, and a credential is refused without a signature of the key that it names. So an answer that
@@ -27,14 +27,12 @@ use core::fmt;
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Limits, Value};
 use azlin_regbase::{
     AccountId, AsksFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, HardwareSignature,
-    KeyProof, LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText, Way,
+    KeyProof, LeaderTime, MemberId, RefusalWord, SignatureSet, Way,
 };
 
-use crate::canon::{build, bytes_of, text_of, uint_of, write, Short, DOCUMENT_MAX};
+use crate::canon::{build, bytes_of, day_of, text_of, uint_of, write, Short, DOCUMENT_MAX};
 use crate::error::{CanonicalError, WireError};
-
-/// The most notices an answer carries (planning/architecture.md section 1.4 rule 4). est.
-pub const MAX_NOTICES: usize = 4;
+use crate::notice::AccountNotice;
 
 /// The most devices an answer names.
 pub const MAX_OWN: usize = 50;
@@ -83,7 +81,7 @@ const WAY_CONTACTS: u64 = 2;
 
 // The wire keys of an answer.
 const A_CREDENTIAL: u64 = 1;
-const A_NOTICES: u64 = 2;
+const A_NOTICE: u64 = 2;
 const A_REASON: u64 = 3;
 const A_HOLD_UNTIL: u64 = 4;
 const A_MIN_CLIENT: u64 = 5;
@@ -411,11 +409,6 @@ impl OwnDevice {
     }
 }
 
-/// The day that begins at this second. Any other second of a day would say more than the day.
-fn day_of(secs: u64, key: u64) -> Result<DayStart, WireError> {
-    DayStart::from_start(LeaderTime::from_secs(secs)).ok_or(WireError::OutOfRange(key))
-}
-
 /// The answer to a question for a new credential.
 ///
 /// Implements planning/architecture.md section 2.4 (a `reason` beside the status).
@@ -427,9 +420,8 @@ pub enum RefreshAnswerWire {
     Granted {
         /// The bytes of the credential, at least one and at most [`CREDENTIAL_MAX`].
         credential: Vec<u8>,
-        /// Machine words for the client, at most [`MAX_NOTICES`]. A client leaves out a word that it does not
-        /// know.
-        notices: Vec<SmallText>,
+        /// What the people of the account have to hear about it. `None`: all is well.
+        notice: Option<AccountNotice>,
         /// The devices of the person who asks, at most [`MAX_OWN`]. Empty for an app and for a recovery way.
         own: Vec<OwnDevice>,
     },
@@ -456,12 +448,12 @@ impl fmt::Debug for RefreshAnswerWire {
         match self {
             RefreshAnswerWire::Granted {
                 credential,
-                notices,
+                notice,
                 own,
             } => f
                 .debug_struct("Granted")
                 .field("credential_len", &credential.len())
-                .field("notices", notices)
+                .field("notice", notice)
                 .field("own", own)
                 .finish(),
             RefreshAnswerWire::Refused {
@@ -483,15 +475,15 @@ impl fmt::Debug for RefreshAnswerWire {
 }
 
 impl RefreshAnswerWire {
-    /// A grant: the credential's bytes, the notices, and the devices of the person.
+    /// A grant: the credential's bytes, the notice about the account, and the devices of the person.
     pub fn granted(
         credential: Vec<u8>,
-        notices: Vec<SmallText>,
+        notice: Option<AccountNotice>,
         own: Vec<OwnDevice>,
     ) -> RefreshAnswerWire {
         RefreshAnswerWire::Granted {
             credential,
-            notices,
+            notice,
             own,
         }
     }
@@ -513,22 +505,16 @@ impl RefreshAnswerWire {
     fn is_well_formed(&self) -> bool {
         match self {
             RefreshAnswerWire::Granted {
-                credential,
-                notices,
-                own,
+                credential, own, ..
             } => {
-                !credential.is_empty()
-                    && credential.len() <= CREDENTIAL_MAX
-                    && notices.len() <= MAX_NOTICES
-                    && notices.iter().all(SmallText::is_word)
-                    && own.len() <= MAX_OWN
+                !credential.is_empty() && credential.len() <= CREDENTIAL_MAX && own.len() <= MAX_OWN
             }
             RefreshAnswerWire::Refused { .. } | RefreshAnswerWire::NotTheNewest { .. } => true,
         }
     }
 
-    /// The canonical bytes of the answer. Refused: a part above its limit, an empty credential, and a notice
-    /// that is no machine word (`NotCanonical`).
+    /// The canonical bytes of the answer. Refused: a part above its limit, and an empty credential
+    /// (`NotCanonical`).
     ///
     /// Caller: the node (the answer's body), the tests.
     pub fn encode(&self) -> Result<Vec<u8>, CanonicalError> {
@@ -539,13 +525,12 @@ impl RefreshAnswerWire {
         match self {
             RefreshAnswerWire::Granted {
                 credential,
-                notices,
+                notice,
                 own,
             } => {
                 map = map.put(A_CREDENTIAL, bytes_of(credential));
-                if !notices.is_empty() {
-                    let words = notices.iter().map(|n| text_of(n.as_str())).collect();
-                    map = map.put(A_NOTICES, Value::Array(words));
+                if let Some(notice) = notice {
+                    map = map.put(A_NOTICE, notice.to_value()?);
                 }
                 if !own.is_empty() {
                     let devices = own.iter().map(|one| one.to_value());
@@ -573,30 +558,19 @@ impl RefreshAnswerWire {
     }
 
     /// The answer of canonical bytes, STRICTLY (the codec's checks, exactly one of a credential, a reason and an
-    /// attempt with no field of another case, the words of their vocabularies, at most [`MAX_NOTICES`] notices
-    /// and [`MAX_OWN`] devices). A key nobody knows is ignored unless `crit` lists it.
+    /// attempt with no field of another case, the reason one of its vocabulary, at most [`MAX_OWN`] devices). A key
+    /// nobody knows is ignored unless `crit` lists it, and so is a notice that nobody knows.
     ///
     /// Caller: the client, the tests.
     pub fn decode(bytes: &[u8]) -> Result<RefreshAnswerWire, WireError> {
         let value = decode(bytes, &ANSWER_LIMITS)?;
         let mut map = IntMap::new(&value)?;
         let credential = map.opt_bytes(A_CREDENTIAL)?.map(<[u8]>::to_vec);
-        let mut notices: Vec<SmallText> = Vec::new();
-        if let Some(items) = map.opt_array(A_NOTICES)? {
-            if items.is_empty() {
-                // The writer leaves the key out: an empty array would be a second encoding.
-                return Err(WireError::NotCanonical);
-            }
-            if items.len() > MAX_NOTICES {
-                return Err(WireError::TooMany);
-            }
-            for item in items {
-                let Value::Text(word) = item else {
-                    return Err(WireError::Malformed);
-                };
-                notices.push(SmallText::new(word).map_err(|_| WireError::Malformed)?);
-            }
-        }
+        let said = map.opt_value(A_NOTICE)?;
+        let notice = match said {
+            Some(value) => AccountNotice::from_value(value)?,
+            None => None,
+        };
         let reason = match map.opt_text(A_REASON)? {
             Some(word) => Some(
                 word.parse::<RefusalWord>()
@@ -610,6 +584,7 @@ impl RefreshAnswerWire {
             None => None,
         };
         let own: Vec<OwnDevice> = match map.opt_array(A_OWN)? {
+            // The writer leaves the key out: an empty array would be a second encoding.
             Some([]) => return Err(WireError::NotCanonical),
             Some(items) if items.len() > MAX_OWN => return Err(WireError::TooMany),
             Some(items) => items
@@ -623,12 +598,12 @@ impl RefreshAnswerWire {
             None => None,
         };
         map.finish()?;
-        let beside_a_grant = !notices.is_empty() || !own.is_empty();
+        let beside_a_grant = said.is_some() || !own.is_empty();
         let beside_a_refusal = hold_until.is_some() || min_client.is_some();
         let answer = match (credential, reason, attempt) {
             (Some(credential), None, None) if !beside_a_refusal => RefreshAnswerWire::Granted {
                 credential,
-                notices,
+                notice,
                 own,
             },
             (None, Some(reason), None) if !beside_a_grant => RefreshAnswerWire::Refused {

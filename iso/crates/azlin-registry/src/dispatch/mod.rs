@@ -74,6 +74,7 @@ use crate::erase;
 use crate::erase_rows::standing_of;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::from_changes::from_changes;
+use crate::events::keys::of_the_team;
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::apply_key;
 use crate::rows::{KeyKind, KeyState};
@@ -438,7 +439,7 @@ pub fn apply_batch(
 /// then.
 ///
 /// Some events follow from the rows, whichever order writes them: a space has a new head, somebody
-/// was let in. They are made here, so no order can forget them.
+/// was let in, the key of a group has come for somebody. They are made here, so no order can forget them.
 fn given(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -450,6 +451,15 @@ fn given(
     by.may_write(command, &applied.changes)?;
     let follows = from_changes(view, &applied.changes, entry.ctx.index)?;
     applied.events.extend(follows);
+    let ctx = &entry.ctx;
+    let keys = of_the_team(
+        view,
+        entry.checks.teams,
+        &applied.changes,
+        ctx.now,
+        ctx.index,
+    )?;
+    applied.events.extend(keys);
     Ok(applied)
 }
 

@@ -87,7 +87,10 @@ impl Ctx {
     /// Reads the text. `None` for every text that [`Ctx`] would not write itself, so there is one text for each.
     pub(super) fn parse(text: &str) -> Option<Ctx> {
         let mut parts = text.splitn(4, '/');
-        let (word, id) = (parts.next()?, parse_hex::<16>(parts.next()?).ok()?);
+        let (word, id) = (parts.next()?, parts.next()?);
+        let Ok(id) = parse_hex::<16>(id) else {
+            return None;
+        };
         let of = match word {
             "person" => Holds::Person(MemberId::from_bytes(id)),
             "older-person" => Holds::OlderPerson(MemberId::from_bytes(id)),
@@ -97,9 +100,10 @@ impl Ctx {
             "names" => Holds::Names(AccountId::from_bytes(id)),
             _ => return None,
         };
-        let epoch = Epoch::new(parts.next()?.parse().ok()?)?;
-        let key = KeyId::from_bytes(parse_hex::<32>(parts.next()?).ok()?);
-        let ctx = Ctx { of, epoch, key };
+        let (Ok(epoch), Ok(key)) = (parts.next()?.parse(), parse_hex::<32>(parts.next()?)) else {
+            return None;
+        };
+        let ctx = Ctx { of, epoch: Epoch::new(epoch)?, key: KeyId::from_bytes(key) };
         let counts = match ctx.of {
             Holds::Names(_) => ctx.epoch == Epoch::FIRST,
             Holds::Person(_) | Holds::OlderPerson(_) | Holds::Group(_) | Holds::Space(_) | Holds::OlderSpace(_) => true,

@@ -10,20 +10,21 @@
 //! | an entry of a member list, or of a log in the space | whoever listens to the space |
 //! | a right for somebody who had none, or another role | he, or for a group everybody who may read there now |
 //! | the end of a right | he: the last thing that he hears of the space |
-//! | another key of a space | everybody of the account who may read there |
-//! | a key that somebody gets later, and each key of a guest | he |
-//! | a good key in the place of one that he called damaged | he |
-//! | a key of a group that somebody gets later | every device of the account: the row does not say whose key it is sealed to |
+//! | another key of a space | everybody of the account who may read there, and each guest |
+//! | a sealed key for somebody who had none, or only one that does not open | he |
+//! | the word that a sealed key does not open | whoever may bring another one |
 //!
-//! What the team log says is not in here: its own orders know the words for it. A key of a person, or of the names in the log, that comes later
-//! has no word in the news ([`KeyOwner`](azlin_wire::verbs::KeyOwner)), so whoever waits for one asks for it.
+//! What the team log says is not in here: its own orders know the words for it. The keys of persons, of groups and of the names are in
+//! [`keys`](super::keys).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::Epoch;
 use azlin_regbase::{AccountId, LogIndex, MemberId, RecordPlace, SpaceId, UserGroupId};
 use azlin_spaces::{Grant, Grantee, SpaceRow};
+use azlin_wire::verbs::KeysAt;
 
+use super::keys::{arrived, awaited, became, Became, Circle, KeyPeople};
 use super::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::damaged::Called;
 use crate::entries::{EntryRow, LogOf};
@@ -31,7 +32,6 @@ use crate::error::StoreError;
 use crate::space_rows::{KeyFor, SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{HeadPlace, SyncFact, SyncRow};
-use crate::team_rows::{TeamFact, TeamKey, TeamKeyOf};
 
 /// The events of `changes`, which are not in `view` yet: only then can both say what is new.
 ///
@@ -69,28 +69,29 @@ pub fn from_changes(
             }
         }
     }
-    // whoever is let in gets the older keys too, in one order. He is told of the newest
-    let mut keys = BTreeMap::<(AccountId, SpaceId, KeyFor), Epoch>::new();
-    // every device of an account hears of an entry of its team log, and with it of the keys that came with it
-    let mut with_an_entry = BTreeSet::new();
-    let mut of_groups = BTreeSet::new();
+    // whoever is let in gets the older keys too, in one order. He is told once
+    let mut came = BTreeMap::<(AccountId, SpaceId, KeyFor), Epoch>::new();
+    let mut waits = BTreeSet::new();
     for change in changes {
         match change {
             Change::PutSyncRow(row) => found.files(view, row)?,
             Change::AddEntry(row) => match row.key.log {
-                LogOf::Team => {
-                    with_an_entry.insert(row.account);
-                }
+                LogOf::Team => {}
                 LogOf::Space(space) => found.entry(row, space),
             },
             Change::PutSpaceRow(row) => match &row.fact {
                 SpaceFact::Grant(space, grant) => found.right(view, row, *space, grant)?,
                 SpaceFact::Key(space, key) => {
-                    let old = view.space_row(&row.account, &row.key())?;
-                    if is_a_new_key(old.and_then(called), key.called) {
-                        let newest = keys.entry((row.account, *space, key.to));
-                        let newest = newest.or_insert(key.key.epoch);
-                        *newest = key.key.epoch.max(*newest);
+                    let before = view.space_row(&row.account, &row.key())?;
+                    match became(before.and_then(called), key.called) {
+                        Became::Good => {
+                            let newest = came.entry((row.account, *space, key.to)).or_insert(key.key.epoch);
+                            *newest = key.key.epoch.max(*newest);
+                        }
+                        Became::Damaged => {
+                            waits.insert((row.account, *space, may_bring(*space, &key.to)));
+                        }
+                        Became::AsBefore => {}
                     }
                 }
                 SpaceFact::Root(_)
@@ -98,15 +99,6 @@ pub fn from_changes(
                 | SpaceFact::Took(_, _)
                 | SpaceFact::Moved(_, _) => {}
             },
-            Change::PutTeamRow(row) => {
-                if let Some((group, key)) = key_of_a_group(&row.fact) {
-                    let old = view.team_row(&row.account, &row.key())?;
-                    let old = old.and_then(|old| key_of_a_group(&old.fact).map(|(_, old)| old.called));
-                    if is_a_new_key(old, key.called) {
-                        of_groups.insert((row.account, group, key.place.epoch));
-                    }
-                }
-            }
             Change::PutAccount(_)
             | Change::PutMember(_)
             | Change::PutDevice(_)
@@ -129,6 +121,7 @@ pub fn from_changes(
             | Change::DeleteGroupPolicy { .. }
             | Change::PutLogMark(_)
             | Change::DropSpaceRow { .. }
+            | Change::PutTeamRow(_)
             | Change::DropTeamRow { .. }
             | Change::PutShareRow(_)
             | Change::DropShareRow { .. }
@@ -140,30 +133,20 @@ pub fn from_changes(
             | Change::TakeOut(_) => {}
         }
     }
-    for ((owner, space, to), epoch) in keys {
-        let subject = EventSubject::SpaceKey { space, epoch };
-        found.key(owner, &to, subject, all_hear.contains(&space));
+    for ((owner, space, to), epoch) in came {
+        let with = if all_hear.contains(&space) {
+            ComesWith::AnotherKey(epoch)
+        } else {
+            ComesWith::NoOtherKey
+        };
+        found.key(owner, space, &to, with);
     }
-    of_groups.retain(|(account, _, _)| !with_an_entry.contains(account));
-    for (account, group, epoch) in of_groups {
-        found.tell(
-            account,
-            EventKind::KeyEpoch,
-            EventSubject::GroupKey { group, epoch },
-            Audience::AllDevicesOfAccount,
-        );
-    }
+    let waits = waits.into_iter().map(|(owner, space, from)| {
+        let at = KeysAt::Space { space };
+        awaited(owner, at, from, index)
+    });
+    found.events.extend(waits);
     Ok(found.events)
-}
-
-/// Whether somebody gets a key with this row that he did not have.
-///
-/// Example: Mallory's laptop has sealed rubbish to Anna, and her phone calls it damaged. Then Bob's laptop leaves a good one in the same place. Were
-/// only the first row in a place told, Anna would hear of it only when she asks again. The word that a key is damaged gives nobody a key, so it is
-/// no news to her.
-fn is_a_new_key(old: Option<Called>, new: Called) -> bool {
-    let had_one = old.is_some_and(|old| !old.is_missing());
-    !had_one && !new.is_missing()
 }
 
 /// What stood beside the key of a space that lay in this place.
@@ -178,14 +161,25 @@ fn called(old: SpaceRowOf) -> Option<Called> {
     }
 }
 
-/// The group and its key, if this row is a key of a group that is sealed to somebody.
-fn key_of_a_group(fact: &TeamFact) -> Option<(UserGroupId, &TeamKey)> {
-    match fact {
-        TeamFact::Key(key) => match key.of {
-            TeamKeyOf::Group(group) => Some((group, key)),
-            TeamKeyOf::Member(_) | TeamKeyOf::Names => None,
-        },
-        TeamFact::Note(_, _) | TeamFact::Way(_) => None,
+/// Whether the space itself got another key in the order that brings a sealed one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComesWith {
+    /// It did. This is the newest that the reader gets.
+    AnotherKey(Epoch),
+    /// It did not: somebody only gets what he missed.
+    NoOtherKey,
+}
+
+/// Who may put another key of a space into the place of one that does not open. The rule is the one by which it is taken
+/// (`dispatch/spaces/adds.rs`).
+const fn may_bring(space: SpaceId, to: &KeyFor) -> KeyPeople {
+    match to {
+        KeyFor::Somebody(Grantee::Member(_) | Grantee::External { .. }) => {
+            KeyPeople::Readers(space)
+        }
+        KeyFor::Somebody(Grantee::Group(_) | Grantee::Capability(_)) | KeyFor::LaterKey => {
+            KeyPeople::Managers(space)
+        }
     }
 }
 
@@ -284,7 +278,9 @@ impl Found {
             (old, Some(new)) if old != Some(new) => {
                 let (home, audience) = match whose {
                     Whose::One { home, member } => (home, Audience::MemberDevices(member)),
-                    Whose::Group => (row.account, Audience::AllDevicesOfAccount),
+                    Whose::Group(_) | Whose::Readers => {
+                        (row.account, Audience::AllDevicesOfAccount)
+                    }
                     Whose::NoDevice => return Ok(()),
                 };
                 let let_in = EventSubject::LetIn(space);
@@ -298,37 +294,39 @@ impl Found {
                 }
                 // who of the account may know that there is such a space cannot be said any more. The devices of the
                 // group are refused with their next question
-                Whose::Group | Whose::NoDevice => {}
+                Whose::Group(_) | Whose::Readers | Whose::NoDevice => {}
             },
             (_, Some(_)) | (None, None) => {}
         }
         Ok(())
     }
 
-    /// Somebody has a new wrapped key. `all_hear`: the space got another key with the same order, and everybody of its
-    /// account hears of that already.
-    fn key(&mut self, owner: AccountId, to: &KeyFor, subject: EventSubject, all_hear: bool) {
-        let to = match to {
-            KeyFor::Somebody(to) => to,
-            // it lies there for people who hear of the later key
-            KeyFor::LaterKey => return,
+    /// Somebody has a sealed key that he did not have.
+    fn key(&mut self, owner: AccountId, space: SpaceId, to: &KeyFor, with: ComesWith) {
+        let whose = match to {
+            KeyFor::Somebody(to) => whose(owner, to),
+            // whoever has the later key opens it, a guest too
+            KeyFor::LaterKey => Whose::Readers,
         };
-        match whose(owner, to) {
-            Whose::One { home, .. } if home == owner && all_hear => {}
-            Whose::One { home, member } => self.tell(
+        let (home, to) = match whose {
+            Whose::One { home, member } => (home, KeyPeople::Person(member)),
+            Whose::Group(group) => (owner, KeyPeople::Circle(Circle::Group(group))),
+            Whose::Readers => (owner, KeyPeople::Readers(space)),
+            Whose::NoDevice => return,
+        };
+        match with {
+            // everybody of the account hears of the other key already
+            ComesWith::AnotherKey(_) if home == owner => {}
+            ComesWith::AnotherKey(epoch) => self.tell(
                 home,
                 EventKind::KeyEpoch,
-                subject,
-                Audience::MemberDevices(member),
+                EventSubject::SpaceKey { space, epoch },
+                to.audience(),
             ),
-            Whose::Group if all_hear => {}
-            Whose::Group => self.tell(
-                owner,
-                EventKind::KeyEpoch,
-                subject,
-                Audience::AllDevicesOfAccount,
-            ),
-            Whose::NoDevice => {}
+            ComesWith::NoOtherKey => {
+                let at = KeysAt::Space { space };
+                self.events.push(arrived(home, at, to, self.index));
+            }
         }
     }
 }
@@ -364,14 +362,16 @@ fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
     }
 }
 
-/// Who the devices of somebody with a right belong to.
+/// Whose devices they are that may do something in a space, or open a key of it.
 enum Whose {
     One {
         home: AccountId,
         member: MemberId,
     },
     /// The members of a group of the account that has the space.
-    Group,
+    Group(UserGroupId),
+    /// Whoever may read in the space.
+    Readers,
     /// A secret in a link. Whoever opens it has no device here.
     NoDevice,
 }
@@ -386,7 +386,7 @@ fn whose(owner: AccountId, grantee: &Grantee) -> Whose {
             home: *account,
             member: *member,
         },
-        Grantee::Group(_) => Whose::Group,
+        Grantee::Group(group) => Whose::Group(*group),
         Grantee::Capability(_) => Whose::NoDevice,
     }
 }

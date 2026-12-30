@@ -1,7 +1,7 @@
 //! What the answer to a question for a new credential means for the program.
 
 use azlin_creds::OwnDevice;
-use azlin_regbase::{ClientVersion, LeaderTime, RefusalWord, SmallText};
+use azlin_regbase::{ClientVersion, LeaderTime, RefusalWord};
 
 use crate::{issuers::NotGivenOut, keep::KeepFault};
 
@@ -9,11 +9,9 @@ use crate::{issuers::NotGivenOut, keep::KeepFault};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Answered {
-    /// There is a new credential.
+    /// There is a new credential. What the servers said about the account with it stands in
+    /// [`Session::notice`](crate::Session::notice).
     Renewed {
-        /// What the server wants the person to hear, for example that the account ends soon. The program
-        /// has the texts, and leaves out a word that it does not know.
-        notices: Vec<SmallText>,
         /// The devices of this person, for the list in the settings. When one of them has a day in
         /// `twice_on`, show the person a line: "Maybe somebody else has a copy of this computer's key."
         /// It says "maybe", because the device can also have come back from a backup. The person takes it

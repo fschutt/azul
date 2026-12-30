@@ -45,6 +45,10 @@ commands:
   way-back --recovery-out F | --cards-out F [--yes]
                                  an account on storage servers: a new paper, or cards for three
                                  people, two of whom together can bring you back
+  new-key --paper F | --contacts F | [--recovery-out F] [--lock-others [--erase]] --yes
+                                 an account on storage servers, when a colleague has let this
+                                 computer in and no other one of yours is left: finds your key
+                                 with the paper or the cards, or makes a new one
   sign-out --yes [--leave-uploads] [--closed]
                                  an account on storage servers: this computer goes out of it and
                                  deletes its keys; the files in your folders stay
@@ -66,6 +70,12 @@ commands:
                                  an account on storage servers. The file has the line of `azdrive
                                  deliver key` on the server; F gets the line for AzWorkspace, a
                                  secret that only you can read. Once more: a new key, same mailbox
+  people                         who is in an account on storage servers. people invite --name N
+                                 --out F invites somebody: F gets a line that is a secret. That
+                                 person runs people come --invitation F --recovery-out P --yes,
+                                 you run people let-in --code-file F [--words W], and people come
+                                 --code-file F ends it. Also people withdraw | role | suspend |
+                                 remove PERSON
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)
@@ -83,7 +93,9 @@ commands:
   ls [prefix]                    lists the files under a prefix
   rm <key>                       deletes a file
   sync, share                    refused: AzDrive's sync and Share take an Azlin drive through
-                                 the encryption
+                                 the encryption. In an account on storage servers share says who
+                                 has your files; share PERSON --as viewer|editor|manager gives
+                                 them, share PERSON --end --yes takes them away
   lockdown --yes [--erase]       revokes every other device, key and link of the drive; with
                                  --erase they also delete its files a day later (an account on
                                  storage servers)

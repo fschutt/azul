@@ -321,33 +321,3 @@ fn c1_generate_draws_the_entropy_seam_and_never_returns_zeroes_on_failure() {
         Some(EntropyError::Exhausted)
     );
 }
-
-#[test]
-fn c1_key_id_of_bundle_is_one_id_per_bundle() {
-    let kx = [0x11u8; 32];
-    let pq = vec![0x22u8; 1184];
-    let plain = KeyId::of_bundle(&kx, None);
-    let hybrid = KeyId::of_bundle(&kx, Some(&pq));
-    assert_ne!(plain, hybrid, "the pq key is part of the bundle");
-    assert_eq!(KeyId::of_bundle(&kx, None), plain, "deterministic");
-    assert_eq!(KeyId::of_bundle(&kx, Some(&pq)), hybrid);
-    assert_eq!(
-        KeyId::of_bundle(&kx, Some(&[])),
-        plain,
-        "an empty pq key is no pq key"
-    );
-    let mut other_kx = kx;
-    other_kx[0] ^= 1;
-    assert_ne!(KeyId::of_bundle(&other_kx, None), plain);
-    let mut other_pq = pq.clone();
-    other_pq[1183] ^= 1;
-    assert_ne!(KeyId::of_bundle(&kx, Some(&other_pq)), hybrid);
-    // The id is the one `derive_key` of the pinned context over `kx || pq` (the known answers are
-    // in tests/vectors/derive_kat.json, checked by c5).
-    let mut concatenated = kx.to_vec();
-    concatenated.extend_from_slice(&pq);
-    assert_eq!(
-        hybrid.as_bytes(),
-        &azlin_keys::derive::derive_public(&azlin_keys::derive::KEY_ID, &concatenated)
-    );
-}

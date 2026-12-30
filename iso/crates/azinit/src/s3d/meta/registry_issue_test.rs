@@ -8,7 +8,7 @@ use azlin_creds::{
     verify_credential_bytes, CredError, Credential, InstalledAccount, OwnDevice, RefreshFrom,
     Shown as OnThis, VerifierNow, VerifyRules,
 };
-use azlin_keys::ChainSeq;
+use azlin_keys::{ChainSeq, Span};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AccountKind, AccountRole, AsksFrom, ClientVersion,
     CredentialNonce, DayStart, DeviceId, DocumentKey, HelloFrom, MemberId, MemberKind, Place,
@@ -168,6 +168,20 @@ fn granted_answer(said: Refreshed) -> (Vec<u8>, Vec<OwnDevice>) {
 async fn gets(leader: &impl Leads, asked: &AskedRefresh) -> Credential {
     let (paper, _) = granted_answer(refresh(leader, asked).await.unwrap());
     Credential::decode(&paper).unwrap()
+}
+
+/// The credential, and what the person hears about her account with it.
+async fn hears(leader: &impl Leads, asked: &AskedRefresh) -> (Credential, Option<AccountNotice>) {
+    let answer = match refresh(leader, asked).await.unwrap() {
+        Refreshed::Granted(answer) => RefreshAnswerWire::decode(&answer).unwrap(),
+        other => panic!("no credential: {other:?}"),
+    };
+    match answer {
+        RefreshAnswerWire::Granted {
+            credential, notice, ..
+        } => (Credential::decode(&credential).unwrap(), notice),
+        other => panic!("the answer says something else: {other:?}"),
+    }
 }
 
 /// The word of the refusal. A credential, also one beside a refusal, is a failure of the test.
@@ -406,6 +420,49 @@ async fn an_account_in_its_last_days_gives_out_credentials_and_a_closed_one_none
         leader.commit(&[Change::PutAccount(row)]);
         let word = no_credential(&leader, &carol.asks(&old)).await;
         assert_eq!(word, RefusalWord::AccountLocked, "{state:?}");
+    }
+}
+
+/// No e-mail reminds anybody. So in the last week the laptop hears it with each new credential, and later on which day something changes.
+/// Nobody goes without a credential for that. After a payment the next one says no more of it.
+#[tokio::test]
+async fn whoever_signs_in_hears_that_the_paid_time_ends() {
+    let leader = Leader::founded().await;
+    let carol = Carol::on(&leader, 1);
+    let today = DayStart::of(leader.now());
+    let later = |days| today.plus_days(Span::days(days)).unwrap();
+    let earlier = |days| today.minus_days(Span::days(days)).unwrap();
+    let (first, said) = hears(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
+    assert_eq!(said, None, "nobody pays for this account");
+
+    let mut has = first;
+    for (paid_until, expected) in [
+        (later(30), None),
+        (
+            later(5),
+            Some(AccountNotice::EndsSoon { ends_on: later(5) }),
+        ),
+        (
+            earlier(3),
+            Some(AccountNotice::Ended {
+                ended_on: earlier(3),
+                read_only_from: later(11),
+            }),
+        ),
+        (
+            earlier(20),
+            Some(AccountNotice::ReadOnly {
+                ended_on: earlier(20),
+            }),
+        ),
+        (later(365), None),
+    ] {
+        let mut row = Fixture::new().account_row(carol.account, AccountKind::Business);
+        row.period_until = Some(paid_until);
+        leader.commit(&[Change::PutAccount(row)]);
+        let (next, said) = hears(&leader, &carol.asks(&has)).await;
+        assert_eq!(said, expected, "paid until {paid_until:?}");
+        has = next;
     }
 }
 
