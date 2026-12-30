@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    step_place::{put_open, Time, Whose},
+    step_place::{put_open, stream_below, Time, Whose},
     step_read::Stands,
 };
 
@@ -197,6 +197,13 @@ impl Fill {
         };
         self.names.check(name, comes)?;
         put_open(&self.names.folder, name, what, self.whose, time)?;
+        self.names.placed(name)
+    }
+
+    /// Writes what `input` gives to the file `name`, in a folder of azci.
+    pub fn stream(&mut self, name: &str, input: &mut dyn io::Read, mode: u32) -> Result<(), String> {
+        self.names.check(name, Kind::Single)?;
+        stream_below(&self.names.folder, name, input, mode)?;
         self.names.placed(name)
     }
 }

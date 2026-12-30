@@ -32,9 +32,9 @@ use super::{
     util::{hex, plain_relative, s, unhex},
 };
 use crate::{
-    disk_names::Fill,
-    step_place::{Time, Whose},
+    file_worker::Worker,
     step_read::{self, Stands},
+    tree_stream::{Row, What},
 };
 
 /// Whether `id` is `sha384:` and 96 hex digits.
@@ -385,33 +385,29 @@ pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap
 }
 
 /// Writes the files of `manifest` into the folder `to`, from the store. A file is a copy, not a link into the store: a
-/// job that changes a file must not change the file that other jobs are made from. The names are those of another machine: each file goes into its place
-/// through open folders, and two names that are one on this disk are refused.
-pub fn materialize(manifest: &Manifest, store: &BlobStore, to: &Path) -> Result<(), String> {
-    let mut fill = Fill::new(to, Whose::Azci);
+/// job that changes a file must not change the file that other jobs are made from.
+///
+/// The names are those of another machine, so a process that the system locks to `to` writes them ([`Worker::tree`]). It goes through open folders, refuses
+/// two names that are one on this disk, and cannot read the store: azci sends it the bytes.
+pub fn materialize(worker: Worker, manifest: &Manifest, store: &BlobStore, to: &Path) -> Result<(), String> {
+    let mut rows = Vec::with_capacity(manifest.entries.len());
     for entry in &manifest.entries {
         if !plain_relative(&entry.path) {
             return Err(format!("the path {:?} of the tree is not a plain relative path", entry.path));
         }
-        let failed = |why: String| format!("{}: {why}", entry.path);
-        if let Some(link) = &entry.link {
-            if cfg!(unix) {
-                fill.put(&entry.path, Stands::Link(PathBuf::from(link)), Time::Now).map_err(failed)?;
-            } else {
-                crate::say(&format!("{} is a link and was left out: on this system the files of a job have no links", entry.path));
-            }
-            continue;
-        }
-        let what = match step_read::at(&store.path(&entry.id)).map_err(failed)? {
-            Stands::File(mut open) => {
-                open.mode = if entry.exec { 0o755 } else { 0o644 };
-                Stands::File(open)
-            }
-            Stands::Folder(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing => return Err(failed("its bytes are not in the store of this machine".to_string())),
+        let what = match &entry.link {
+            Some(target) => What::Link { target: target.clone() },
+            None if entry.exec => What::Program { bytes: entry.size },
+            None => What::File { bytes: entry.size },
         };
-        fill.put(&entry.path, what, Time::Now).map_err(failed)?;
-        store.touch(&entry.id);
+        rows.push(Row { path: entry.path.clone(), what });
     }
+    let mut open = |at: usize| match step_read::at(&store.path(&manifest.entries[at].id))? {
+        Stands::File(open) => Ok(open),
+        Stands::Folder(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing => Err("its bytes are not in the store of this machine".to_string()),
+    };
+    worker.tree(&rows, &mut open, to)?;
+    manifest.entries.iter().filter(|entry| entry.link.is_none()).for_each(|entry| store.touch(&entry.id));
     Ok(())
 }
 

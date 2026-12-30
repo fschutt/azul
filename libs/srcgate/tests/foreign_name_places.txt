@@ -33,7 +33,7 @@
 2 libs/azci/src/kept_places.rs | notes of azci
 8 libs/azci/src/location.rs | entries of a store of azci, named by a digest
 4 libs/azci/src/lock_try_linux.rs | the baits of azci for the trial of the locks
-6 libs/azci/src/mesh/net/blobs.rs | files are named by a digest; the files of a job are put down by `Fill`
+6 libs/azci/src/mesh/net/blobs.rs | files are named by a digest; the files of a job are laid by `file_worker`
 2 libs/azci/src/mesh/net/client.rs | the folder for the outputs; the files in it are put down by `materialize`, and one is the import of the function
 12 libs/azci/src/mesh/net/release.rs | the program of azci itself, under names of azci
 2 libs/azci/src/mesh/net/remote.rs | the log of a job

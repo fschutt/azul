@@ -1514,7 +1514,7 @@ impl Server {
         let started = {
             let (blob_store, exec, sender) = (self.blobs.clone(), self.exec.clone(), sender.clone());
             let starting = tokio::task::spawn_blocking(move || {
-                let mut fill = |work: &Path| blobs::materialize(&files, &blob_store, work);
+                let mut fill = |work: &Path| blobs::materialize(exec.worker()?, &files, &blob_store, work);
                 exec.start_with(&spec, &secrets, &sender, &mut fill)
             });
             saying(talk, starting).await.map_err(s)?

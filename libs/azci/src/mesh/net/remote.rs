@@ -31,7 +31,7 @@ use azlin_mesh::Member as Membership;
 use super::{
     blobs::{self, BlobStore},
     ci_net,
-    client::{self, Caller, Files, Follow, NoTarget, Outcome, Pong, Secrets, SubmitError, Target},
+    client::{self, Caller, Files, Follow, NoTarget, Outcome, Pong, Results, Secrets, SubmitError, Target},
     endpoint::{self, Lan},
     keys::{self, Identity},
     limits::*,
@@ -384,7 +384,7 @@ async fn attach_until_ended(setup: &Setup, worker: &Result<Worker, String>, job:
     let Some(code) = record.job.clone() else { return };
     let (mut wait, mut last_answer) = (FOLLOW_RETRY[0], Instant::now());
     loop {
-        match attach_once(setup, job, caller, target, blob_store, (&code, record.log_from), &mut last_answer).await {
+        match attach_once(setup, worker, job, caller, target, blob_store, (&code, record.log_from), &mut last_answer).await {
             Ok(Attached::Renew) => wait = FOLLOW_RETRY[0],
             Ok(Attached::Ended(outcome)) => {
                 // what a machine says that was taken out while it ran the job does not count
@@ -479,7 +479,8 @@ enum Attached {
 
 /// One connection: the log from the byte this folder has (what was in the log before the job began there does not count), until the box says the job has ended. A cancel that is asked for goes
 /// to the box over the same connection.
-async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, (code, log_from): (&str, u64), last_answer: &mut Instant) -> Result<Attached, Follow> {
+#[allow(clippy::too_many_arguments, reason = "the job, the two machines and what the loop around it keeps")]
+async fn attach_once(setup: &Setup, worker: &Result<Worker, String>, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, (code, log_from): (&str, u64), last_answer: &mut Instant) -> Result<Attached, Follow> {
     let link = caller.call(target).await.map_err(|none| Follow::Broken(none.into()))?;
     let called = Instant::now();
     *last_answer = called;
@@ -487,7 +488,7 @@ async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target,
     let here = log.metadata().map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?.len();
     let offset = here.saturating_sub(log_from);
     let work = job.work();
-    let attaching = client::attach(&link, &setup.identity, blob_store, code, offset, Some(&work), &mut log, now_s());
+    let attaching = client::attach(&link, &setup.identity, blob_store, code, offset, Some(Results { to: &work, worker }), &mut log, now_s());
     tokio::pin!(attaching);
     let mut cancelled: Option<Instant> = None;
     let queued = job.queued_ms().unwrap_or_else(now_ms);

@@ -286,6 +286,7 @@ mod tag_wait;
 mod tool_use;
 mod tool_version;
 mod trace_cmd;
+mod tree_stream;
 mod tools;
 mod tools_list;
 pub mod update;

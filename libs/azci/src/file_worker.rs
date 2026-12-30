@@ -26,6 +26,7 @@
 //! | [`Worker::keep`], [`Worker::bring`] | the paths of the job that the cache keeps | the entry of the cache, and the other way |
 //! | [`Worker::archive`] | the outputs of a step | the stream, which azci opens |
 //! | [`Worker::unarchive`] | that archive | one new folder |
+//! | [`Worker::tree`] | the stream, which azci makes | the folder of the job |
 //!
 //! In that process there is no network, no key, no other program and no signal to another process. What it says is read as the word of a stranger: each line
 //! and all lines together have a limit, and the texts are cleaned when they are printed.
@@ -60,6 +61,7 @@ use crate::{
     safe_tar::{self, Limits, NotPacked, Odd, Rule, Unpacked},
     step_place::{self, Other, Whose},
     step_read::{self, Stands},
+    tree_stream::{self, NotSent, Row},
     upload_paths::{Hidden, Seen},
 };
 
@@ -138,6 +140,7 @@ enum Order {
     Bring { most: u64 },
     Archive,
     Unarchive,
+    Tree,
 }
 
 /// What came of an order.
@@ -181,8 +184,9 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
         (Order::Bring { most }, [data, work], _, _, _) => dircache::bring(data, work, names, most, tell).map(of_bytes).map_err(NotPacked::File),
         (Order::Archive, [root], [files], _, Some(out)) => copied(serde_json::from_str::<Vec<FileInfo>>(files).map_err(|e| e.to_string()).and_then(|files| cache_step::write_archive(root, &files, &out, tell))),
         (Order::Unarchive, [archive, into], [entry], _, _) => copied(StepEntry::parse(entry).and_then(|entry| cache_step::unpack(archive, into, &entry, tell))),
+        (Order::Tree, [to], _, Some(stream), _) => copied(tree_stream::receive(BufReader::with_capacity(1 << 16, stream), to, tell)),
         (
-            Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive,
+            Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive | Order::Tree,
             _, _, _, _,
         ) => Err(not_whole()),
     }
@@ -376,6 +380,26 @@ impl Worker {
     pub(crate) fn unarchive(self, archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> {
         let places = [Place::whole(archive, May::Read), Place::whole(into, May::Write)];
         self.run(Order::Unarchive, &places, &[entry.to_text()], None, None, ON_A_DISK, &mut aloud).map(drop).map_err(file)
+    }
+
+    /// Writes the files of `rows` into the folder `to`. azci opens each file with `open`, by the number of its row, and sends its bytes: the process cannot read where they come from.
+    #[cfg_attr(not(feature = "mesh"), allow(dead_code, reason = "only another machine sends files in this way"))]
+    pub(crate) fn tree(self, rows: &[Row], open: &mut (dyn FnMut(usize) -> Result<step_read::Open, String> + Send), to: &Path) -> Result<(), String> {
+        let (stream, into) = std::io::pipe().map_err(|e| format!("a pipe for the files: {e}"))?;
+        #[cfg(unix)]
+        let stream = File::from(std::os::fd::OwnedFd::from(stream));
+        #[cfg(windows)]
+        let stream = File::from(std::os::windows::io::OwnedHandle::from(stream));
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(move || tree_stream::send(rows, open, into));
+            let done = self.run(Order::Tree, &[Place::whole(to, May::Write)], &[], Some(stream), None, ON_A_DISK, &mut aloud).map(drop).map_err(file);
+            match sending.join() {
+                // the process only sees that the stream breaks off
+                Ok(Err(NotSent::Source(why))) => Err(why),
+                Ok(Ok(()) | Err(NotSent::Ended)) => done,
+                Err(_) => Err("the files of the job were not sent to their folder".to_string()),
+            }
+        })
     }
 
     /// Packs `names` of the folder `from` as a tar stream into `out`.

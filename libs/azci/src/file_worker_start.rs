@@ -196,7 +196,7 @@ pub fn inside(words: &[OsString]) -> ExitCode {
     let input = io::stdin();
     let order = begin.order;
     let done = match order {
-        Order::Unpack { .. } => handle(&input).map_err(NotPacked::File).and_then(|stream| act(order, &folders, &[], Some(stream), None, &mut |tell| teller.hear(tell))),
+        Order::Unpack { .. } | Order::Tree => handle(&input).map_err(NotPacked::File).and_then(|stream| act(order, &folders, &[], Some(stream), None, &mut |tell| teller.hear(tell))),
         Order::CopyIn | Order::CopyBack(_) | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive => {
             read_names(input.lock()).map_err(NotPacked::File).and_then(|names| act(order, &folders, &names, None, out, &mut |tell| teller.hear(tell)))
         }

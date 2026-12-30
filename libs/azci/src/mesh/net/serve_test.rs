@@ -1,5 +1,5 @@
 use super::*;
-use crate::scratch::Held;
+use crate::{file_worker::Worker, scratch::Held};
 use crate::mesh::net::{
     keys::{self, DOMAIN_JOIN},
     members::Role,
@@ -10,6 +10,10 @@ use crate::mesh::net::{
 struct NoJobs;
 
 impl Executor for NoJobs {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
+
     fn start(&self, _: &Spec, _: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn crate::mesh::net::exec::Running>, String> {
         Err("no jobs in this test".to_string())
     }
