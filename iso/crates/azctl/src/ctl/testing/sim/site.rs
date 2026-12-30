@@ -1,18 +1,12 @@
-//! Two devices change the same space while the servers cannot reach each other and choose a new leader.
+//! Some servers and the devices that ask them, for the simulations of what a device sees ([`super::names`], [`super::share`]).
 //!
 //! ```text
-//!  laptop ──► server 1 (leads) ─┐ cut │ server 2 ◄── phone
-//!                               └─────┼ server 3
+//!  a device ──► Site::ask ──► Verbs ──► Front ──► Seat ──► the simulated group (super::group)
+//!                             (real)      └─────► Machine: the places and the disk (super::share)
 //! ```
 //!
-//! Both devices know the head 1 and write a head 2. Server 1 takes the one of the laptop into its log and is cut off from the
-//! others in the same moment. They choose server 2, and it gets the one of the phone. Then the network is whole again, or it is
-//! cut in another place. Whatever happens, one of the two heads counts, the other device hears `conflict` with that head, and
-//! nobody ever sees a second head 2.
-//!
-//! The questions go to the real handlers of a node ([`Verbs`]), one set for each server, and through them to the simulated group
-//! ([`super::group`]). A device asks again until it knows what became of its head, as the client does it: an answer that got lost
-//! is a question, and "nothing of it was done" is a promise that the simulation checks.
+//! The questions go to the real handlers of a node ([`Verbs`]), one set for each server, with real credentials, and through them to
+//! the simulated group. The way there and back takes some milliseconds, and an answer can get lost.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,23 +14,34 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azinit::s3d::control::Looked;
+use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as NewsOf};
+use azinit::s3d::feed::source::{Coming, Source};
+use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
+use azinit::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use azinit::s3d::native::account::{Account, Around, Home, Move};
-use azinit::s3d::native::allowed::{by_the_credential, By, May, Said, Seen, Whether};
-use azinit::s3d::native::between::{Behind, Body, Broke, Gone, Link, Out, Start};
+use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
+use azinit::s3d::native::answer::Ended;
+use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
 use azinit::s3d::native::limits::{Seat as Seated, Turn};
-use azinit::s3d::native::mark::Mark;
-use azinit::s3d::native::names::{Bucket, Place, Shelf};
+use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
+use azinit::s3d::native::pay::Prices;
 use azinit::s3d::native::room::Used;
 use azinit::s3d::native::session::Guest;
 use azinit::s3d::native::store::{Moves, Standing, Store, TooFast, Way as Direction};
 use azinit::s3d::native::verbs::{Rules, Verbs};
 use azinit::s3d::placed::{session_open, BodyWritten};
+use azinit::s3d::raft::OwnCopy;
+use azinit::s3d::stored::{Stored, Wanted};
 use azinit::s3d::{used_in, NodeError};
+use azlin_chain::{TimeAnswer, TimeQuestion};
+use azlin_content::pack::{pack_id, pack_name, PackHeader};
+use azlin_content::units::PackLen;
+use azlin_content::PackClass;
 use azlin_creds::{
-    certify, AppPerms, AppScope, Certificate, CredentialIssuer, GrantClaims, Holder, Scope, Scopes,
-    SeedSigner, Signer,
+    certify, AppPerms, AppScope, Certificate, CredentialIssuer, GrantClaims, Holder, Scope,
+    ScopedOp, Scopes, SeedSigner, Signer,
 };
 use azlin_keys::{ChainSeq, Entropy, EntropyError};
 use azlin_known::{Read, Why};
@@ -48,37 +53,31 @@ use azlin_proto::raft::{ChunkRef, ListPage, ObjectMeta, QuotaCheck, RaftRequest,
 use azlin_proto::units::{ByteSize, Days, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DocumentKey, Exporter,
-    Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId,
-    Place as ListPlace, PolicyEpoch, SpaceId,
+    Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash, MapMark, MemberId,
+    MetaGroupId, Place as ListPlace, PolicyEpoch, SpaceId,
 };
+use azlin_registry::check::Places;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_seams::{hash48, Epoch, RestoreEpoch};
 use azlin_wire::body::Body as _;
-use azlin_wire::head::Header as _;
-use azlin_wire::ids::{HeadHash, HeadNumber};
+use azlin_wire::ids::{HeadNumber, NodeId, ObjectClass, ObjectName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
-use azlin_wire::refuse::{Conflict, Leader, Lost, Refusal, RetryAfter, WhyWait};
-use azlin_wire::values::{CredentialBytes, HeadBytes, List, PublicKey, Signatures};
+use azlin_wire::refuse::{Leader, Refusal};
+use azlin_wire::values::{CredentialBytes, List, ObjectLength, PublicKey, ShardPlace, Signatures};
 use azlin_wire::verbs::{
-    Caller, Expected, HasMap, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Hello,
-    HelloAnswer, HelloBody, Load, NewHead, Newest, Platform, Proof,
+    Caller, HasMap, Hello, HelloAnswer, HelloBody, Load, MayLose, PackCancel, PackCancelAnswer,
+    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
+    ReceiptText,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use tokio::sync::mpsc;
 
-use super::super::linearizability::{self, Event, Op, Outcome};
 use super::group::{Counts, Group, Seat, NOW};
 use super::share::{Machine, Setup};
 use super::Rng;
 
-const ACCOUNT: AccountId = AccountId::from_bytes([0xa1; 16]);
-const SPACE: SpaceId = SpaceId::from_bytes([1; 16]);
 const HOUR: u64 = 3_600;
-/// A device that knows nothing after so long has found a fault.
-const KNOWS_AFTER: Duration = Duration::from_secs(120);
-/// How long the group has at the end to bring every server to the same state.
-const REST: Duration = Duration::from_secs(8);
 
 /// One device: whose it is, and the space that it writes in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,16 +85,6 @@ pub(super) struct Person {
     pub(super) account: AccountId,
     pub(super) space: SpaceId,
     pub(super) member: MemberId,
-}
-
-/// So many people of one account who write in the same space.
-fn together(devices: usize) -> Vec<Person> {
-    let person = |number: usize| Person {
-        account: ACCOUNT,
-        space: SPACE,
-        member: MemberId::from_bytes([u8::try_from(number + 1).expect("a few devices"); 16]),
-    };
-    (0..devices).map(person).collect()
 }
 
 /// What one course of events came to.
@@ -111,7 +100,7 @@ pub struct Report {
     pub leaders: u64,
     /// How many entries were in the log of a server and were taken out again.
     pub taken_back: u64,
-    /// Which device's head counted, when two wrote at the same time.
+    /// Which device got the name, when two wanted it at the same time.
     pub winner: Option<usize>,
     pub problems: Vec<String>,
     pub story: Vec<String>,
@@ -129,7 +118,7 @@ impl fmt::Display for Report {
 
 // ---- the store of one server ----
 
-/// The bytes of the heads. Each server reaches all of them: how pieces get lost and are made again is in the simulation of the
+/// The bytes of the objects. Each server reaches all of them: how pieces get lost and are made again is in the simulation of the
 /// objects, in [`super`].
 #[derive(Default)]
 struct Disks(Mutex<BTreeMap<[u8; 16], Bytes>>);
@@ -141,6 +130,36 @@ struct Front {
     rows: Arc<ControlSnapshot>,
     /// Its places and its disk, and how they are shared out.
     machine: Arc<Machine>,
+    feed: Arc<Feed>,
+}
+
+/// No device of these simulations asks to `watch`, so the feed has nowhere to read.
+struct NoNews;
+
+fn no_news<T: Send + 'static>() -> Coming<T> {
+    let why = "nobody watches in this simulation".to_string();
+    Box::pin(std::future::ready(Err(NodeError::Unavailable(why))))
+}
+
+impl Source for NoNews {
+    fn copy(&self) -> OwnCopy {
+        OwnCopy::NotKnown
+    }
+
+    fn round(&self, _since: Since) -> Coming<Round> {
+        no_news()
+    }
+
+    fn pages(&self, _wanted: Vec<NewsOf>) -> Coming<Vec<Page>> {
+        no_news()
+    }
+
+    fn heads(
+        &self,
+        _spaces: Vec<(AccountId, SpaceId)>,
+    ) -> Coming<Vec<(SpaceId, Option<HeadNumber>)>> {
+        no_news()
+    }
 }
 
 fn row(account: &AccountId) -> Row {
@@ -159,11 +178,52 @@ fn row(account: &AccountId) -> Row {
     }
 }
 
+const MAP: &str = "the map of the simulation";
+
+/// The map that the servers and the devices have.
+fn map() -> MapMark {
+    MapMark::new(MapEpoch::FIRST, MapHash::of(MAP)).expect("the mark of a map")
+}
+
+/// What a device may. The lists of the people are not part of this simulation: each device has the credential of an app that names
+/// its space, so the credential says all of it.
+fn may(whether: &Whether) -> May {
+    let known = match &whether.asker {
+        Asker::Known(known) => known,
+        Asker::Stranger | Asker::Service(_) | Asker::OtherNode => return May::Never,
+    };
+    let yes = May::Yes(Yes {
+        owner: Some(known.who.account),
+        space: whether.about.space(),
+        places: Places::default(),
+    });
+    let need = match whether.right {
+        Right::Read | Right::Open => AppPerms::READ,
+        Right::Change | Right::Append => AppPerms::READ.union(AppPerms::WRITE),
+        // the list of the uploads says who began one
+        Right::OwnUpload => return yes,
+        Right::Anybody
+        | Right::Own
+        | Right::Member
+        | Right::Drop
+        | Right::Manage
+        | Right::Signed
+        | Right::OtherNode
+        | Right::Service
+        | Right::Joining
+        | Right::Recovering => return May::Smaller,
+    };
+    match (&known.reach, whether.about.space()) {
+        (Reach::Only(scopes), Some(space)) if scopes.allows(&ScopedOp::App { space, need }) => yes,
+        (Reach::Only(_) | Reach::AllOfThePerson, _) => May::Never,
+    }
+}
+
 impl Front {
     fn signed() -> Read<Arc<Signed>> {
         Read::Known(Arc::new(Signed {
-            epoch: 1,
-            bytes: Bytes::from_static(b"the map of the simulation"),
+            mark: map(),
+            bytes: Bytes::from_static(MAP.as_bytes()),
         }))
     }
 }
@@ -194,7 +254,7 @@ impl Store for Front {
     }
 
     async fn may(&self, whether: &Whether) -> Read<May> {
-        Read::Known(by_the_credential(whether))
+        Read::Known(may(whether))
     }
 
     async fn look<T: Send + 'static>(
@@ -208,6 +268,32 @@ impl Store for Front {
 
     async fn catch_up(&self) -> Result<(), NodeError> {
         self.seat.read(|_| ()).await
+    }
+
+    async fn refresh(&self, _asked: AskedRefresh) -> Result<Refreshed, NodeError> {
+        // the credentials here live longer than a course
+        Ok(Refreshed::NotNow)
+    }
+
+    async fn proof(&self, _whether: &Whether) -> Read<Ended> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn stand(&self, _account: &AccountId) -> Read<ListPlace> {
+        // the accounts here have no team log, and a device may know that
+        Read::NotThere
+    }
+
+    async fn time(&self, _question: TimeQuestion) -> Read<TimeAnswer> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn prices(&self) -> Read<Arc<Prices>> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn feed(&self) -> &Arc<Feed> {
+        &self.feed
     }
 
     async fn leader(&self) -> Leader {
@@ -342,6 +428,35 @@ impl Store for Front {
 
     async fn propose(&self, _by: By, request: RaftRequest) -> Result<Said, NodeError> {
         self.seat.propose(request).await.map(Said::Done)
+    }
+
+    /// Every server reaches the bytes of all of them (see [`Disks`]), so this one says that they are there. No device here checks the
+    /// signature.
+    async fn stored(&self, object: &Wanted) -> Result<Stored, NodeError> {
+        let lies = where_lies(object.place.bucket().as_str(), object.place.key())
+            .ok_or_else(|| NodeError::Internal("an object without a name".to_string()))?;
+        let me = u8::try_from(self.seat.me).expect("a few servers");
+        let text = ReceiptText {
+            node: NodeId::from_bytes([me; 48]),
+            space: lies.space,
+            name: lies.name,
+            hash: object.mark.hash,
+            parts: List::new(vec![ShardPlace::new(0).expect("the first place")])
+                .expect("one place"),
+            map: map(),
+            time: self.now(),
+        };
+        let receipt = PackReceipt {
+            text,
+            signatures: Signatures::new(vec![me]).expect("its length"),
+            public: PublicKey::new(vec![me]).expect("its length"),
+        };
+        Ok(Stored {
+            pieces: Pieces::Home {
+                may_lose: MayLose::OneServer,
+            },
+            receipts: vec![receipt],
+        })
     }
 
     async fn forget(&self, written: &BodyWritten) {
@@ -551,63 +666,26 @@ pub(super) enum Heard<A> {
     Lost,
 }
 
-/// A head, as a device knows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Known {
-    number: HeadNumber,
-    hash: HeadHash,
-    value: Vec<u8>,
-}
+/// The bytes of a pack that this simulation sends, without its header: one piece, and a trailer of the length that goes with one.
+const PIECE: u32 = 600;
+const TRAILER: usize = 103;
 
-impl Known {
-    /// The head that a server has just taken.
-    pub(super) fn of(answer: &HeadSetAnswer, value: Vec<u8>) -> Known {
-        Known {
-            number: answer.number,
-            hash: answer.hash,
-            value,
-        }
-    }
-
-    fn expected(known: Option<&Known>) -> Expected {
-        match known {
-            None => Expected::Never,
-            Some(known) => Expected::Head {
-                number: known.number,
-                hash: known.hash,
-            },
-        }
-    }
-}
-
-/// What a device knows about a head after one question.
-pub(super) enum Wrote {
-    Counts(Known),
-    /// The head of another device is there.
-    Other(Known),
-    /// The server says that nothing of the question was done.
-    NotDone,
-    Unsure,
-}
-
-/// The question that puts a new head after the one that a device knows.
-pub(super) fn new_head(
-    person: &Person,
-    on: Option<&Known>,
-    value: &[u8],
-) -> Result<(HeadSet, Vec<u8>), String> {
-    let ask = HeadSet {
-        space: person.space,
-        expected: Known::expected(on),
+/// A small pack, as far as somebody without its key can tell: a header that is right, and behind it bytes that look random. They come
+/// from the text, so one text is one pack.
+pub(super) fn pack(text: &str) -> Vec<u8> {
+    let header = PackHeader {
+        class: PackClass::Repository,
         key_epoch: Epoch::new(1).expect("an epoch"),
+        chunk_count: 1,
+        body_len: PackLen::new(PIECE),
+        pad_len: PackLen::ZERO,
     };
-    let body = NewHead {
-        entry: HeadBytes::new(value.to_vec()).expect("a short value"),
-        needs: List::new(Vec::new()).expect("an empty list"),
-        freed: List::new(Vec::new()).expect("an empty list"),
-    };
-    let body = body.write().map_err(|why| format!("a new head: {why:?}"))?;
-    Ok((ask, body))
+    let mut sealed = vec![0; TRAILER + usize::try_from(PIECE).expect("a small number")];
+    blake3::Hasher::new()
+        .update(text.as_bytes())
+        .finalize_xof()
+        .fill(&mut sealed);
+    [&header.to_bytes()[..], &sealed].concat()
 }
 
 /// The servers, with a device or two.
@@ -653,6 +731,7 @@ impl Site {
             disks: Arc::clone(&disks),
             rows: Arc::clone(&rows),
             machine: Machine::start(setup),
+            feed: Feed::new(Arc::new(NoNews), Room::STANDARD),
         };
         let servers =
             (1..=servers).map(|me| Verbs::new(front(me), authority.judge(), Rules::STANDARD));
@@ -728,7 +807,8 @@ impl Site {
         tokio::time::sleep(Duration::from_millis(long)).await;
     }
 
-    fn unsure(&self) {
+    /// Notes that a device did not hear what became of its question.
+    pub(super) fn unsure(&self) {
         self.questions.lock().expect("a number").1 += 1;
     }
 
@@ -736,130 +816,55 @@ impl Site {
         1 + self.group.below(self.group.size())
     }
 
-    /// The head that is there. `None`: the server cannot tell now.
-    async fn read(&self, device: usize, server: u64) -> Result<Option<Option<Known>>, String> {
-        let ask = HeadGet {
-            space: self.people[device].space,
-            newest: Newest::Never,
-        };
-        let (answer, value) = match self
-            .ask::<HeadGetAnswer>(device, server, ask, Vec::new())
-            .await?
-        {
-            Heard::Done(answer, value) => (answer, value),
-            Heard::Refused(Refusal::RetryAfter(_), _) | Heard::Lost => {
-                self.unsure();
-                return Ok(None);
-            }
-            Heard::Refused(other, _) => return Err(format!("a head cannot be read: {other:?}")),
-        };
-        Ok(Some(match answer.head {
-            HeadNow::Never { .. } => None,
-            HeadNow::At { number, hash, .. } => Some(Known {
-                number,
-                hash,
-                value,
-            }),
-        }))
-    }
-
-    pub(super) async fn write(
+    /// Sends a pack that has no name yet.
+    pub(super) async fn put(
         &self,
         device: usize,
         server: u64,
-        on: Option<&Known>,
-        value: &[u8],
-    ) -> Result<Wrote, String> {
-        let (ask, body) = new_head(&self.people[device], on, value)?;
-        let heard = self.ask::<HeadSetAnswer>(device, server, ask, body).await?;
-        let (refusal, there) = match heard {
-            Heard::Done(answer, _) => {
-                return Ok(Wrote::Counts(Known::of(&answer, value.to_vec())));
-            }
-            Heard::Lost => {
-                self.unsure();
-                return Ok(Wrote::Unsure);
-            }
-            Heard::Refused(refusal, there) => (refusal, there),
+        class: ObjectClass,
+        bytes: &[u8],
+    ) -> Result<Heard<PackPutAnswer>, String> {
+        let hash = pack_name(bytes);
+        let ask = PackPut {
+            space: self.people[device].space,
+            pack: pack_id(&hash),
+            length: ObjectLength::new(bytes.len() as u64).expect("a small pack"),
+            hash,
+            map: map(),
+            class,
         };
-        match refusal {
-            Refusal::Conflict(Conflict {
-                with:
-                    Lost::Head {
-                        head: HeadNow::At { number, hash, .. },
-                    },
-            }) => {
-                let known = Known {
-                    number,
-                    hash,
-                    value: there,
-                };
-                Ok(if known.value == value {
-                    Wrote::Counts(known)
-                } else {
-                    Wrote::Other(known)
-                })
-            }
-            Refusal::RetryAfter(RetryAfter {
-                why: WhyWait::TooFew,
-                ..
-            }) => Ok(Wrote::NotDone),
-            Refusal::RetryAfter(RetryAfter {
-                why: WhyWait::Node, ..
-            }) => {
-                self.unsure();
-                Ok(Wrote::Unsure)
-            }
-            other => Err(format!("a new head was refused: {other:?}")),
-        }
+        self.ask(device, server, ask, bytes.to_vec()).await
     }
 
-    /// Asks again until it is known what became of the head.
-    async fn write_until_known(
+    /// Gives an upload its name. The server that took it has to be asked: the others do not know it.
+    pub(super) async fn commit(
         &self,
         device: usize,
-        mut server: u64,
-        on: &Known,
-        value: &[u8],
-    ) -> Result<Wrote, String> {
-        let end = tokio::time::Instant::now() + KNOWS_AFTER;
-        while tokio::time::Instant::now() < end {
-            match self.write(device, server, Some(on), value).await? {
-                Wrote::Counts(known) => {
-                    self.group.note(&format!(
-                        "device {device} hears from server {server}: it counts"
-                    ));
-                    return Ok(Wrote::Counts(known));
-                }
-                Wrote::Other(known) => {
-                    self.group.note(&format!(
-                        "device {device} hears from server {server}: conflict"
-                    ));
-                    return Ok(Wrote::Other(known));
-                }
-                Wrote::NotDone => {
-                    self.group.note(&format!(
-                        "device {device} hears from server {server}: not done"
-                    ));
-                }
-                Wrote::Unsure => {
-                    self.group.note(&format!(
-                        "device {device} hears from server {server}: not known"
-                    ));
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(500 + self.group.below(1_000))).await;
-            if self.group.below(2) == 0 {
-                server = self.any_server();
-            }
-        }
-        Err(format!(
-            "device {device} does not know after {KNOWS_AFTER:?} what became of its head"
-        ))
+        server: u64,
+        upload: UploadId,
+        name: &ObjectName,
+    ) -> Result<Heard<PackCommitAnswer>, String> {
+        let ask = PackCommit {
+            space: self.people[device].space,
+            upload,
+            name: name.clone(),
+        };
+        self.ask(device, server, ask, Vec::new()).await
+    }
+
+    /// Takes an upload back. Only the server that has it can do that.
+    pub(super) async fn cancel(
+        &self,
+        device: usize,
+        server: u64,
+        upload: UploadId,
+    ) -> Result<Heard<PackCancelAnswer>, String> {
+        let ask = PackCancel { upload };
+        self.ask(device, server, ask, Vec::new()).await
     }
 
     /// A part of the network with the leader in it that is too small to choose one of its own.
-    fn small_part_with(&self, leader: u64) -> Vec<u64> {
+    pub(super) fn small_part_with(&self, leader: u64) -> Vec<u64> {
         let size = self.group.size();
         let mut others = self.group.below((size - 1) / 2);
         let mut parts = vec![0; usize::try_from(size).expect("a few servers")];
@@ -874,65 +879,13 @@ impl Site {
         parts
     }
 
-    async fn until_another_leads(&self, than: u64) {
+    pub(super) async fn until_another_leads(&self, than: u64) {
         for _ in 0..2_000 {
             if self.group.leads_now().is_some_and(|leader| leader != than) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }
-
-    /// The end of every course: the network is whole, each server says the same, and no number was given to two heads.
-    async fn agrees(&self) -> Result<Option<Known>, String> {
-        self.group.whole();
-        tokio::time::sleep(REST).await;
-        let mut all = Vec::new();
-        for server in 1..=self.group.size() {
-            let read = self.read(0, server).await?;
-            all.push(
-                read.ok_or_else(|| format!("server {server} reads no head although all is well"))?,
-            );
-        }
-        if all.windows(2).any(|two| two[0] != two[1]) {
-            return Err(format!("the servers do not say the same: {all:?}"));
-        }
-        let place = Place::head(&ACCOUNT, &SPACE);
-        let versions = |server| {
-            let (bucket, key) = (place.bucket().as_str(), place.key());
-            self.group
-                .has(server, |db| db.versions(bucket, key))
-                .map_err(|why| why.to_string())
-        };
-        let first = versions(1)?;
-        for server in 2..=self.group.size() {
-            if versions(server)? != first {
-                return Err(format!(
-                    "server {server} has other versions of the head than server 1"
-                ));
-            }
-        }
-        let numbers = first
-            .iter()
-            .map(|version| match Mark::parse(&version.etag) {
-                Some(Mark::Head { number, .. }) => Ok(number.get()),
-                Some(Mark::Pack { .. }) | None => {
-                    Err(format!("no mark of a head: {}", version.etag))
-                }
-            });
-        let mut numbers = numbers.collect::<Result<Vec<u64>, String>>()?;
-        numbers.sort_unstable();
-        let last = numbers.len() as u64;
-        if !numbers.iter().copied().eq(1..=last) {
-            return Err(format!("the heads have the numbers {numbers:?}"));
-        }
-        let head = all.pop().flatten();
-        if head.as_ref().map_or(0, |head| head.number.get()) != last {
-            return Err(format!(
-                "{last} heads were written, and the newest is {head:?}"
-            ));
-        }
-        Ok(head)
     }
 
     pub(super) fn report(&self, seed: u64, problems: Vec<String>) -> Report {
@@ -952,13 +905,6 @@ impl Site {
     }
 }
 
-// ---- the courses ----
-
-/// What a device writes. Nobody else writes the same bytes.
-pub(super) fn value(device: usize, turn: u64) -> Vec<u8> {
-    format!("the head that device {device} wrote as its number {turn}").into_bytes()
-}
-
 /// One course on a clock and a thread of its own.
 pub(super) fn runs<T>(course: impl std::future::Future<Output = T>) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -968,262 +914,3 @@ pub(super) fn runs<T>(course: impl std::future::Future<Output = T>) -> T {
         .expect("a runtime");
     runtime.block_on(course)
 }
-
-/// Both courses of a seed, for the suite.
-pub(super) fn run(seed: u64) -> Vec<(&'static str, Report)> {
-    vec![
-        ("two devices", two_devices(seed, Counts::WithMostOfAll)),
-        ("many heads", many_heads(seed, Counts::WithMostOfAll)),
-    ]
-}
-
-/// Two devices write the head 2 while the network is cut and another server becomes the leader.
-fn two_devices(seed: u64, counts: Counts) -> Report {
-    runs(async {
-        let servers = 3 + 2 * (seed % 2);
-        match Site::open(servers, together(2), seed, counts, Setup::PLENTY).await {
-            Ok(site) => match both_write(&site).await {
-                Ok(winner) => Report {
-                    winner: Some(winner),
-                    ..site.report(seed, Vec::new())
-                },
-                Err(why) => site.report(seed, vec![why]),
-            },
-            Err(why) => Report {
-                seed,
-                servers,
-                problems: vec![why],
-                ..Report::default()
-            },
-        }
-    })
-}
-
-/// Who won. An error is a fault of the servers.
-async fn both_write(site: &Site) -> Result<usize, String> {
-    let group = &site.group;
-    let first = value(0, 1);
-    let Wrote::Counts(base) = site.write(0, site.any_server(), None, &first).await? else {
-        return Err("the first head does not count although all is well".to_string());
-    };
-    let old = group.leads_now().ok_or("nobody leads")?;
-    let cut = site.small_part_with(old);
-    let after_the_change = group.below(2) == 0;
-    if group.below(3) == 0 {
-        group.noise(Duration::from_secs(2));
-    }
-    let laptop = async {
-        tokio::time::sleep(Duration::from_millis(group.below(40))).await;
-        // half of them ask the server that is about to lose its place
-        let server = if group.below(2) == 0 {
-            old
-        } else {
-            site.any_server()
-        };
-        site.write_until_known(0, server, &base, &value(0, 2)).await
-    };
-    let phone = async {
-        if after_the_change {
-            site.until_another_leads(old).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(group.below(120))).await;
-        }
-        site.write_until_known(1, site.any_server(), &base, &value(1, 2))
-            .await
-    };
-    let network = async {
-        // a head needs about 200 milliseconds from its question to its answer
-        tokio::time::sleep(Duration::from_millis(group.below(300))).await;
-        group.cut(cut);
-        site.until_another_leads(old).await;
-        tokio::time::sleep(Duration::from_millis(group.below(4_000))).await;
-        if group.below(2) == 0 {
-            // the new leader loses its place as well, and whoever was cut off first can lead now
-            if let Some(leader) = group.leads_now() {
-                let parts = site.small_part_with(leader);
-                group.cut(parts);
-                tokio::time::sleep(Duration::from_millis(500 + group.below(4_000))).await;
-            }
-        }
-        group.whole();
-    };
-    let (laptop, phone, ()) = tokio::join!(laptop, phone, network);
-    let (winner, mine, told) = match (laptop?, phone?) {
-        (Wrote::Counts(mine), Wrote::Other(told)) => (0, mine, told),
-        (Wrote::Other(told), Wrote::Counts(mine)) => (1, mine, told),
-        (Wrote::Counts(_), Wrote::Counts(_)) => {
-            return Err("both devices were told that their head counts".to_string())
-        }
-        (Wrote::Other(one), Wrote::Other(two)) => {
-            return Err(format!(
-                "no head counts: one device was told of {one:?}, the other of {two:?}"
-            ));
-        }
-        (Wrote::NotDone | Wrote::Unsure, _) | (_, Wrote::NotDone | Wrote::Unsure) => {
-            return Err("a device gave up".to_string());
-        }
-    };
-    if told != mine {
-        return Err(format!(
-            "the conflict carries {told:?}, and {mine:?} counts"
-        ));
-    }
-    if mine.number.get() != 2 {
-        return Err(format!(
-            "the head after the first has the number {}",
-            mine.number.get()
-        ));
-    }
-    match site.agrees().await? {
-        Some(head) if head == mine => Ok(winner),
-        head => Err(format!(
-            "{mine:?} counts, and at the end the servers say {head:?}"
-        )),
-    }
-}
-
-/// Three devices write as fast as they can while the network changes for twenty seconds. What they saw has to fit to one order of
-/// their writes. An answer "nothing was done" is taken at its word: that write has no place in the order.
-fn many_heads(seed: u64, counts: Counts) -> Report {
-    const DEVICES: usize = 3;
-    const TURNS: u64 = 12;
-    runs(async {
-        let servers = 3 + 2 * (seed % 2);
-        let people = together(DEVICES);
-        let site = match Site::open(servers, people, seed, counts, Setup::PLENTY).await {
-            Ok(site) => site,
-            Err(why) => {
-                return Report {
-                    seed,
-                    servers,
-                    problems: vec![why],
-                    ..Report::default()
-                }
-            }
-        };
-        let seen = Mutex::new(Vec::new());
-        let devices = (0..DEVICES).map(|device| works(&site, device, TURNS, &seen));
-        let (worked, ()) = tokio::join!(futures::future::join_all(devices), storms(&site));
-        let mut problems: Vec<String> = worked.into_iter().filter_map(Result::err).collect();
-        match site.agrees().await {
-            Ok(head) => {
-                let now = u128::from(site.group.time());
-                let read = Outcome::Ok(head.map(|head| tag(&head.value)));
-                seen.lock()
-                    .expect("the history")
-                    .push(event(0, Op::Read, now, now + 1, read));
-            }
-            Err(why) => problems.push(why),
-        }
-        let seen = seen.into_inner().expect("the history");
-        if let Err(why) = linearizability::check(&seen, None) {
-            problems.push(why);
-        }
-        site.report(seed, problems)
-    })
-}
-
-fn tag(value: &[u8]) -> String {
-    String::from_utf8_lossy(value).into_owned()
-}
-
-fn event(client: usize, op: Op, start: u128, end: u128, outcome: Outcome) -> Event {
-    let etag = match (&op, &outcome) {
-        (Op::Cas { value, .. }, _) => Some(value.clone()),
-        (Op::Read, _) => None,
-    };
-    Event {
-        client,
-        op,
-        start,
-        end,
-        outcome,
-        etag,
-    }
-}
-
-async fn works(
-    site: &Site,
-    device: usize,
-    turns: u64,
-    seen: &Mutex<Vec<Event>>,
-) -> Result<(), String> {
-    let group = &site.group;
-    let write_down = |event| seen.lock().expect("the history").push(event);
-    for turn in 1..=turns {
-        tokio::time::sleep(Duration::from_millis(group.below(1_500))).await;
-        let start = u128::from(group.time());
-        let Some(base) = site.read(device, site.any_server()).await? else {
-            continue;
-        };
-        let read = Outcome::Ok(base.as_ref().map(|head| tag(&head.value)));
-        write_down(event(
-            device,
-            Op::Read,
-            start,
-            u128::from(group.time()),
-            read,
-        ));
-        let value = value(device, turn);
-        let cas = Op::Cas {
-            expect: base.as_ref().map(|head| tag(&head.value)),
-            value: tag(&value),
-        };
-        let start = u128::from(group.time());
-        let wrote = site
-            .write(device, site.any_server(), base.as_ref(), &value)
-            .await?;
-        let end = u128::from(group.time());
-        match wrote {
-            Wrote::Counts(_) => write_down(event(
-                device,
-                cas,
-                start,
-                end,
-                Outcome::Ok(Some(tag(&value))),
-            )),
-            Wrote::Other(there) => {
-                write_down(event(device, cas, start, end, Outcome::Failed));
-                write_down(event(
-                    device,
-                    Op::Read,
-                    start,
-                    end,
-                    Outcome::Ok(Some(tag(&there.value))),
-                ));
-            }
-            Wrote::Unsure => write_down(event(device, cas, start, end, Outcome::Unknown)),
-            Wrote::NotDone => {
-                group.note(&format!("device {device}, turn {turn}: nothing was done"))
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Twenty seconds in which the network is cut in some place, is whole again, and loses answers.
-async fn storms(site: &Site) {
-    let group = &site.group;
-    while group.time() < 20_000 {
-        tokio::time::sleep(Duration::from_millis(300 + group.below(2_000))).await;
-        match group.below(5) {
-            0 => group.noise(Duration::from_secs(1)),
-            1 | 2 => group.whole(),
-            3 => {
-                if let Some(leader) = group.leads_now() {
-                    let parts = site.small_part_with(leader);
-                    group.cut(parts);
-                }
-            }
-            _ => {
-                let parts = (0..group.size()).map(|_| group.below(2)).collect();
-                group.cut(parts);
-            }
-        }
-    }
-    group.whole();
-}
-
-#[cfg(test)]
-#[path = "heads_test.rs"]
-mod tests;

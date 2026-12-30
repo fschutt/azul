@@ -2101,7 +2101,7 @@ fn native_door(
     if sockets.is_empty() {
         return Ok(None);
     }
-    let memory = azlin_proto::units::ByteSize::new(s3::limits::mem_total());
+    let memory = memory::budget::mem_total()?;
     let settings = native::settings::Settings {
         sockets,
         limits: native::settings::Limits::for_memory(memory),
@@ -2426,7 +2426,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         store::Admission::for_node(cfg.node_id, platform.is_process()),
     )?);
     // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
-    let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
+    let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory)?;
     log::info!(target: "azlin::memory", "{}", budget.log_line());
     let cache = Arc::new(memory::cache::ObjectCache::new(budget.object_cache));
 
