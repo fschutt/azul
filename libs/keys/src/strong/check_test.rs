@@ -62,6 +62,12 @@ fn a_server_takes_the_envelope_of_the_device_that_signed_the_entry_and_no_other(
         assert_eq!(envelope.check(&policy, &expected), Err(why));
     }
 
+    // Bob's program would take it for one of a newer program, and never call it damaged.
+    let mut of_no_suite = envelope.clone();
+    of_no_suite.sealed[6] = 0x7f;
+    let why = StrongError::Crypto(CryptoError::UnknownSuite(0x7f));
+    assert_eq!(of_no_suite.check(&policy, &expected), Err(why));
+
     // Carol puts Anna's number on an envelope that she signed herself.
     let forged = sealed(&Device { id: anna.id, ..carol }, &bob, &ctx);
     assert!(matches!(forged.check(&policy, &expected), Err(StrongError::Unverified(_))));

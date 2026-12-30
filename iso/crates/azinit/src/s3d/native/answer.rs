@@ -368,8 +368,8 @@ impl From<Stopped> for Refused {
                 | AccountSays::Banned => Refused::ReadOnly,
                 AccountSays::Closed => Refused::Shut,
             },
-            // the leader opens the new key meanwhile
-            Stopped::AnotherKeyIsActive => Refused::NotNow,
+            // the leader opens the new key meanwhile, or the servers ask for the time
+            Stopped::AnotherKeyIsActive | Stopped::TimeNotAgreed => Refused::NotNow,
             Stopped::Contradiction(rule) => {
                 log::error!(target: "azlin::native", "azlin/1: an order would have broken a rule of the registry: {}", rule.name());
                 Refused::Bad(Bad::NotAllowed { field: "order" })

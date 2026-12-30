@@ -34,7 +34,7 @@ use azlin_registry::session::{
     apply_refresh, prepare_refresh, Grant, GrantFacts, Reaches, RefreshCmd, RefreshOutcome,
     RefreshRefusal, RefreshRequest,
 };
-use azlin_registry::{ApplyCtx, Refusal, RegistryRead, StoreError};
+use azlin_registry::{ApplyCtx, Refusal, RegistryRead, StoreError, Sure};
 use azlin_seams::RestoreEpoch;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -228,7 +228,8 @@ fn before(
     cmd: &RefreshCmd,
 ) -> Result<Before, StoreError> {
     // the number of the entry is for the events, and there are none of a question that is not logged
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now);
+    // a credential begins no wait and ends none
+    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now, Sure::NotAgreed);
     let applied = match apply_refresh(&view, teams, &ctx, cmd) {
         Ok(applied) => applied,
         Err(ApplyError::Store(why)) => return Err(why),

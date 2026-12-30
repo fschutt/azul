@@ -13,7 +13,7 @@
 use azlin_regbase::{HardwareChip, HardwareKey, HardwareKind, StrongColumns};
 use azlin_seams::{DeviceId, Span};
 
-use crate::squares::{cut, NoSquare, Reader, Taken, TooLong, What};
+use crate::squares::{cut, read_text, NoRow, NoSquare, TooLong, What};
 
 /// How long a new device shows one code. Then it makes new keys and a new code.
 ///
@@ -126,15 +126,17 @@ impl JoinCode {
     ///
     /// A line that is none of ours, or lines are missing.
     pub fn from_text(text: &str) -> Result<JoinCode, NoJoinCode> {
-        let mut reader = Reader::new(What::Device);
-        let mut missing = NoJoinCode::Empty;
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            match reader.take(line)? {
-                Taken::All(bytes) => return JoinCode::from_bytes(&bytes),
-                Taken::More { have, of } => missing = NoJoinCode::Parts { have, of },
-            }
+        JoinCode::from_bytes(&read_text(What::Device, text)?)
+    }
+}
+
+impl From<NoRow> for NoJoinCode {
+    fn from(why: NoRow) -> NoJoinCode {
+        match why {
+            NoRow::Square(why) => NoJoinCode::Square(why),
+            NoRow::Parts { have, of } => NoJoinCode::Parts { have, of },
+            NoRow::Empty => NoJoinCode::Empty,
         }
-        Err(missing)
     }
 }
 

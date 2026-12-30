@@ -6,8 +6,10 @@ use azlin_keys::UnixTime;
 use azlin_regbase::{DayStart, DeviceId};
 
 use super::support::{entry, Failing, TODAY};
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::dispatch::tick::{tick, TickCmd};
-use crate::dispatch::{apply, Answer, Command};
+use crate::dispatch::{apply, Answer, Command, Entry, Stopped};
+use crate::erase::EraseCmd;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::DeviceState;
 use crate::store::{Change, PageLimit, RegistryRead};
@@ -50,6 +52,29 @@ fn a_phone_that_nobody_lets_in_is_forgotten_after_a_week() {
         assert!(matches!(applied.reply, Answer::Tick(_)));
         fx.commit(&applied).expect("the store takes it");
         assert_eq!(state(&fx), Some(expected), "after {secs} seconds");
+    }
+}
+
+/// Somebody cuts the servers off from the time servers. What is over by their clocks stays until they agree on the time again.
+#[test]
+fn the_regular_work_waits_until_the_servers_agree_on_the_time() {
+    let (fx, _) = waiting();
+    let sure = entry(&fx, A_WEEK_LATER);
+    let unsure = Entry {
+        ctx: ApplyCtx {
+            sure: Sure::NotAgreed,
+            ..sure.ctx
+        },
+        ..sure
+    };
+    let goes_on = Command::Erase(EraseCmd::GoOn {
+        account: fx.account,
+    });
+    for order in [Command::Tick(ALL), goes_on] {
+        let waits = Applied::nothing(Answer::Stopped(Stopped::TimeNotAgreed));
+        assert_eq!(apply(&fx.reg, &unsure, &order), Ok(waits), "{order:?}");
+        let done = apply(&fx.reg, &sure, &order).expect("the store answers");
+        assert!(done.reply.refusal().is_none(), "{:?}", done.reply);
     }
 }
 

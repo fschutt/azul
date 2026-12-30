@@ -41,8 +41,8 @@ use azlin_policy::{
 };
 use azlin_regbase::{CosignedBy, SignerId, SignerPublic, Way};
 use azlin_seams::{
-    mutant, AccountId, ByteCount, ChainSeq, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch,
-    Span, Stamp,
+    mutant, AccountId, ByteCount, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind,
+    RestoreEpoch, Span, Stamp,
 };
 
 use crate::account::account_number;
@@ -56,8 +56,8 @@ use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState};
 use crate::ops::{
-    AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op, OpName,
-    PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
+    names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op,
+    OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
 };
 use crate::order::{
     counts_in_the_order, counts_in_the_order_from, has_the_role_above, since_when, whom_it_is_about,
@@ -449,7 +449,7 @@ struct Ctx<'a> {
     /// The place of the entry.
     seq: ChainSeq,
     op: &'a Op,
-    sealed: Option<&'a [u8]>,
+    names: Option<Hash48>,
     /// Whose signatures hold, beside the signer's.
     cosigners: &'a [CosignedBy],
     /// Who used a passkey for the entry.
@@ -1178,24 +1178,25 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         account: e.account,
         seq: e.seq,
         op: &e.op,
-        sealed: e.sealed.as_deref(),
+        names: e.names,
         cosigners: p.cosigners(),
         persons: p.persons(),
         who,
     };
     let counted = authorize(&c)?;
+    if c.names.is_some() && c.op.names_about().is_none() {
+        return Err(args("an order that names nobody has no names"));
+    }
     seal_keys::can_be_sealed_to(c.op)?;
     let when = person::when(&c, &counted)?;
     let helpers = person::helpers(&c, &counted);
-    Ok(Admitted::new(
-        meta,
-        now,
-        c.actor(),
-        counted,
-        e.op.clone(),
-        e.sealed.clone(),
+    Ok(
+        Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here()).counting(
+            when,
+            helpers,
+            person::seen(&c),
+        ),
     )
-    .counting(when, helpers, person::seen(&c)))
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of
@@ -1221,7 +1222,7 @@ pub(crate) fn still_allowed(
         account: state.account(),
         seq: waiting.place.seq,
         op: &waiting.order,
-        sealed: waiting.sealed.as_deref(),
+        names: waiting.names.as_ref().map(|names| names.hash),
         cosigners: &waiting.helpers,
         persons: &persons,
         who,
@@ -1594,7 +1595,7 @@ fn member_managed(c: &Ctx<'_>, member: &MemberId, managed: bool) -> Result<Vec<M
 }
 
 /// `group_create` | admin; group_admin under a group of its subtree [plan 'admin or group admin in
-/// scope'] | parent exists; names are `sealed` | none.
+/// scope'] | parent exists; the entry signs the hash of the name | none.
 fn group_create(
     c: &Ctx<'_>,
     group: &GroupId,
@@ -1779,7 +1780,7 @@ fn group_kind(c: &Ctx<'_>, group: &GroupId, kind: GroupKind) -> Result<Vec<Membe
 }
 
 /// `group_rename` | admin; group_admin for a group of its subtree; an admin or an owner of the group or of
-/// one above it [plan] | the new name is the entry's `sealed` field and is there; the everyone group is
+/// one above it [plan] | the entry signs the hash of a new name; the everyone group is
 /// never renamed | none.
 fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> {
     let g = gate(c, row(OpName::GroupRename), None)?;
@@ -1790,8 +1791,8 @@ fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> 
     if c.state.groups().kind_of(group) == GroupKind::Everyone {
         return Err(args("the everyone group is never renamed"));
     }
-    if !c.sealed.is_some_and(|name| !name.is_empty()) {
-        return Err(args("a rename carries the new name sealed"));
+    if c.names.is_none_or(|name| name == names_hash(&[])) {
+        return Err(args("a rename signs a new name"));
     }
     Ok(Vec::new())
 }
