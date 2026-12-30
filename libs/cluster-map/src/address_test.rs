@@ -66,12 +66,12 @@ fn a_text_with_an_account_is_not_taken_for_one_without() {
     }
 }
 
-/// Somebody whom the operator has invited opens the link, and her app has the storage and the secret from it.
+/// Somebody whom the operator has invited opens the link, and her app has the storage, the secret and the kind of the account from it.
 #[test]
 fn an_invitation_names_the_storage_and_has_the_whole_secret() {
     let without = format!("azlin://203.0.113.7:12611/{}?map={}", key(), root());
     let secret = "0f".repeat(32);
-    let text = format!("{without}&invite={secret}");
+    let text = format!("{without}&invite={secret}&kind=team");
     let AzlinText::Invited(read) = AzlinText::read(&text).expect("an invitation") else {
         panic!("{text}");
     };
@@ -80,19 +80,52 @@ fn an_invitation_names_the_storage_and_has_the_whole_secret() {
         Ok(AzlinText::Storage(read.storage))
     );
     assert_eq!(read.secret, InvitationSecret::from_bytes([0x0f; 32]));
+    assert_eq!(read.kind, AccountKind::Team);
     assert_eq!(read.to_string(), text);
     // whoever reads a log could open the account before her
     assert!(!format!("{read:?}").contains("0f0f"));
 
     let number = "00112233445566778899aabbccddeeff";
     for odd in [
-        format!("{without}&invite="),
-        format!("{without}&invite={}", &secret[2..]),
-        format!("{without}&invite={secret}00"),
-        format!("{without}&invite={}", secret.to_uppercase()),
+        format!("{without}&invite=&kind=team"),
+        format!("{without}&invite={}&kind=team", &secret[2..]),
+        format!("{without}&invite={secret}00&kind=team"),
+        format!("{without}&invite={}&kind=team", secret.to_uppercase()),
         format!("{text}&invite={secret}"),
         format!("{text}&account={number}"),
         format!("{without}&account={number}&invite={secret}"),
+    ] {
+        assert_eq!(why(&odd), NotRead::OddField, "{odd}");
+    }
+}
+
+/// The operator has invited a company. An app that took the line without this word would open the account with the rules of a private person: one
+/// admin is enough, files may leave the company, and nobody is told.
+#[test]
+fn a_line_without_a_kind_is_refused() {
+    let without = format!(
+        "azlin://203.0.113.7:12611/{}?map={}&invite={}",
+        key(),
+        root(),
+        "0f".repeat(32)
+    );
+    for kind in ["personal", "family", "team", "business"] {
+        let text = format!("{without}&kind={kind}");
+        let AzlinText::Invited(read) = AzlinText::read(&text).expect("an invitation") else {
+            panic!("{text}");
+        };
+        assert_eq!(read.kind.as_str(), kind);
+        assert_eq!(read.to_string(), text);
+    }
+    for odd in [
+        without.clone(),
+        format!("{without}&"),
+        format!("{without}&kind="),
+        format!("{without}&kind=Team"),
+        format!("{without}&kind=company"),
+        format!("{without}&kind=team&kind=team"),
+        format!("{without}&kind=team&new=1"),
+        without.replace("&invite=", "&kind=team&invite="),
     ] {
         assert_eq!(why(&odd), NotRead::OddField, "{odd}");
     }
