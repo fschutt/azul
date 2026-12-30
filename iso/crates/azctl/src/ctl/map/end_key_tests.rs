@@ -154,6 +154,48 @@ fn a_row_of_somebody_else_ends_no_key_and_keeps_none_alive() {
     });
 }
 
+/// RED when a stolen payments key still counts for `azctl account set`, or when a row that nobody can check is taken for "it goes on".
+#[test]
+fn the_payments_keys_that_ended_are_known_or_it_is_an_error() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let map = with_keys(&first);
+        publish(&ctl, &map).await;
+        let ended = || async { ended_payments(&ctl, "trial", &map).await };
+        assert!(ended().await.expect("a read").is_empty(), "no row");
+
+        let stolen = now() - HOUR;
+        revoke(&ctl, Role::Payments, &name(4), stolen)
+            .await
+            .expect("ended");
+        // a key of the metadata group is no payments key
+        revoke(&ctl, Role::Group, &name(6), stolen)
+            .await
+            .expect("ended");
+        let words = ended().await.expect("one word");
+        let found: Vec<_> = words.iter().map(|w| (w.key, w.from.get())).collect();
+        assert_eq!(found, [(id(&public(4).signer_id()), stolen)]);
+
+        let his = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        let key = id(&public(5).signer_id());
+        let word = SignerRevocation::issue(Role::Payments, key, UnixSecs::new(0), &his);
+        let ours = map::map_key("trial").expect("the map key");
+        let other_role = SignerRevocation::issue(Role::Group, key, UnixSecs::new(0), &ours);
+        for text in [
+            String::new(),
+            word.expect("he signs").to_text(),
+            other_role.expect("signed").to_text(),
+        ] {
+            put(&ctl, 5, &text).await;
+            let e = ended().await.expect_err("nobody knows").to_string();
+            assert!(e.contains(&name(5)), "{e}");
+        }
+        let gone = ctl.client.execute("drop table key_ends", vec![]).await;
+        gone.expect("no table");
+        assert!(ended().await.is_err(), "a table that cannot be read");
+    });
+}
+
 /// A slip ends another key than the stolen one, or none, and the operator believes that it is done.
 #[test]
 fn a_slip_is_refused_and_says_what_the_map_names() {
