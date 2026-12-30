@@ -127,7 +127,10 @@ fn a_file_that_does_not_come_whole_is_no_file() {
     let why = opened(near(other))
         .read(0, &mut Vec::new(), &TurnedAround)
         .unwrap_err();
-    assert!(matches!(why, NoFile::Changed), "{why}");
+    assert!(
+        matches!(why, NoFile::Unreadable(Unreadable::Changed)),
+        "{why}"
+    );
 
     let mut silent = near(storage(&[("film.mp4", &film)], None));
     silent.silent_after = Some(2);

@@ -26,7 +26,7 @@ use std::{
 
 use azlin_client::{Client, Lost, NoLink, NotDone, Visitor, VisitsAs};
 use azlin_linkkit::{
-    list::{Changed, Need, Reading, Unpack},
+    list::{Need, Reading, Unpack, Unreadable},
     request::SendBack,
     visit::{
         Asks, Files, Heard, Next, Over, Part, Program, Question, Shown, Stop, Visit, GO_ON_AFTER,
@@ -84,8 +84,8 @@ impl fmt::Debug for Does {
 pub enum NoFile {
     /// No files are shown, or there is no file with this number.
     NotThere,
-    /// The bytes are not those of the list.
-    Changed,
+    /// The bytes are not those of the list, or this program is too old for the file.
+    Unreadable(Unreadable),
     /// The storage gives no more of it.
     Stopped(Stop),
     /// The person has stopped it.
@@ -100,7 +100,7 @@ impl fmt::Display for NoFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NoFile::NotThere => f.write_str("the link has no such file"),
-            NoFile::Changed => Changed.fmt(f),
+            NoFile::Unreadable(why) => why.fmt(f),
             NoFile::Stopped(why) => write!(f, "the storage gives no more of the file: {why:?}"),
             NoFile::Cancelled => f.write_str("stopped"),
             NoFile::Disk(why) => why.fmt(f),
@@ -111,9 +111,9 @@ impl fmt::Display for NoFile {
 
 impl std::error::Error for NoFile {}
 
-impl From<Changed> for NoFile {
-    fn from(_: Changed) -> NoFile {
-        NoFile::Changed
+impl From<Unreadable> for NoFile {
+    fn from(why: Unreadable) -> NoFile {
+        NoFile::Unreadable(why)
     }
 }
 

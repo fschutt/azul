@@ -499,7 +499,7 @@ const calls = {
         return { sum };
       } else {
         await calls.close({ reading });
-        throw new Bad("damaged");
+        throw new Bad(said === NEWER ? "unread" : "damaged");
       }
     }
   },
