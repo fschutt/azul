@@ -55,6 +55,7 @@ use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
     actions::Action,
+    copying::Copied,
     ui_command_bar,
     ui_git::{self, NoCheckout},
     DriveState,
@@ -484,7 +485,7 @@ fn run_step(
     let mut redraw = step.redraw;
     if let Some(text) = step.copy {
         crate::ui_bridge::clipboard(info, &text);
-        ui_command_bar::say(s, Text::key("azdrive-forge-copied"));
+        s.copying.asked(Copied::CommandBar(Text::key("azdrive-forge-copied")));
         redraw = true;
     }
     if let Some(job) = step.job {
@@ -532,10 +533,8 @@ fn outward(s: &mut DriveState, info: &mut CallbackInfo, app: &RefAny, action: Fo
         ForgeAction::Clone => {
             let address = format!("https://{host}/{path}.git");
             crate::ui_bridge::clipboard(info, &address);
-            ui_command_bar::say(
-                s,
-                Text::from(Phrase::new("azdrive-forge-clone-copied").arg("address", address)),
-            );
+            let said = Phrase::new("azdrive-forge-clone-copied").arg("address", address);
+            s.copying.asked(Copied::CommandBar(said.into()));
             true
         }
         ForgeAction::OpenRelease(tag) => open_web(s, &origin::web_url(&host, &path, Web::Release(&tag))),

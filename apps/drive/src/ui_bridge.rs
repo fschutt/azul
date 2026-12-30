@@ -29,6 +29,7 @@ pub(crate) use azul_appkit::secret_clipboard::{clipboard_forget, clipboard_secre
 use azul_appkit::secret_clipboard::{content_of, SecretClipboard};
 
 use crate::{
+    copying::Copied,
     drive_commands::{card_bar, Act},
     ids, keyring, with_state, DriveState, KeyringCall, KeyringOp,
 };
@@ -479,7 +480,8 @@ pub(crate) fn chosen(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
         BridgeAct::CopyPassword => read_password(info, app, s),
         BridgeAct::Copy { text, what } => {
             clipboard(info, &text);
-            s.info(Phrase::new("azdrive-bridge-copied").arg("what", azul_appkit::l10n::t_label(&what)));
+            let said = Phrase::new("azdrive-bridge-copied").arg("what", azul_appkit::l10n::t_label(&what));
+            s.copying.asked(Copied::Info(said.into()));
         }
         BridgeAct::Remove => s.bridge.question = Question::Removes,
     }
@@ -831,6 +833,11 @@ fn read_password(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
 /// The bridge's password, read: into the clipboard, never onto the screen.
 pub(crate) fn copy_password(info: &mut CallbackInfo, s: &mut DriveState, password: &str) {
     password_copied(info, password);
+    s.copying.asked(Copied::BridgePassword);
+}
+
+/// The clipboard has the bridge's password.
+pub(crate) fn password_is_out(s: &mut DriveState) {
     // The other programs get it now: that it is new is not said any more.
     if let Some(settings) = &s.bridge.settings {
         if let Err(why) = bridge::password_is_known(&settings.state) {
@@ -838,7 +845,6 @@ pub(crate) fn copy_password(info: &mut CallbackInfo, s: &mut DriveState, passwor
         }
         s.bridge.last = LastLook::at(&settings.state);
     }
-    s.success(Text::key("azdrive-bridge-password-copied"));
 }
 
 /// The bridge's password on the clipboard as a secret ([`clipboard_secret`]); what "Copy
