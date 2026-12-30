@@ -165,11 +165,6 @@ impl ApiTypeExtractor {
             }
         }
     }
-
-    /// Get all valid extracted types
-    pub fn get_types(&self) -> &BTreeSet<String> {
-        &self.types
-    }
 }
 
 /// Extract all types referenced in api.json

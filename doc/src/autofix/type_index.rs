@@ -1359,11 +1359,6 @@ impl TypeIndex {
         self.by_name.iter()
     }
 
-    /// Get the number of unique type names
-    pub fn type_count(&self) -> usize {
-        self.by_name.len()
-    }
-
     /// The first private module on the way to `path` (a type or module
     /// path), if any: the path does not name its item from another crate.
     /// A desktop module the `azul_dll::unified` facade re-exports counts:
@@ -1443,16 +1438,6 @@ impl TypeIndex {
         };
         self.by_path
             .get(&az_prefixed_path)
-            .map(|d| d.to_parsed_type_info())
-    }
-
-    /// Resolve a type by name and return as ParsedTypeInfo
-    pub fn resolve_as_parsed_type_info(
-        &self,
-        type_name: &str,
-        preferred_crate: Option<&str>,
-    ) -> Option<crate::patch::index::ParsedTypeInfo> {
-        self.resolve(type_name, preferred_crate)
             .map(|d| d.to_parsed_type_info())
     }
 
@@ -2783,34 +2768,6 @@ fn extract_generic_args_from_type(ty: &syn::Type) -> (Option<String>, Vec<String
         }
         _ => (None, vec![]),
     }
-}
-
-/// Extract derive traits from macro arguments like [Debug, Copy, Clone, ...]
-/// Uses syn to properly parse the token stream
-fn extract_derives_from_tokens(tokens: &proc_macro2::TokenStream) -> Vec<String> {
-    use proc_macro2::TokenTree;
-
-    let mut derives = Vec::new();
-    let mut in_bracket = false;
-
-    for token in tokens.clone().into_iter() {
-        match token {
-            TokenTree::Group(group) => {
-                // Check if this is a bracket group [...]
-                if group.delimiter() == proc_macro2::Delimiter::Bracket {
-                    // Parse the contents as derive names
-                    for inner in group.stream().into_iter() {
-                        if let TokenTree::Ident(ident) = inner {
-                            derives.push(ident.to_string());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    derives
 }
 
 /// Parse macro arguments from a token stream

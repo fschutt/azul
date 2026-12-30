@@ -10,7 +10,7 @@ tools = ["pkgconf"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_PKGCONF\" --entrypoint pkgconf -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_PKGCONF\" --entrypoint pkgconf -- --version"
 timeout = 180
 
 [pass]

@@ -68,3 +68,17 @@ apps/drive/src/e2e/mod.rs | asks-for-temp | unwrap_or_else | the folder of a tes
 apps/selftest/src/lib.rs | asks-for-temp | az-selftest-report.json | a program for tests of a device; the script that started it reads the report there
 apps/selftest/src/probes/files.rs | asks-for-temp | join(FOLDER) | a program for tests of a device; the script that started it reads the files there
 libs/cloud-kit/src/shared.rs | asks-for-temp | unwrap_or_else | empty lock files for a user without a home, which all programs of this user have to find; somebody else can hold them and read nothing
+
+# scripts: the inside of a box or of a container, with one user
+libs/azci-tools/postgresql-wasix/tests/guests.sh | script-name | /tmp/pw | the folder of the database guest inside of its box
+libs/azci/native-box-smoke.sh | script-name | run: | a step of a workflow, which runs inside of a box
+libs/azci/native-box-baits.py | script-name | LOOK = | a script that runs inside of a box
+libs/azci/src/docker_run.sh | script-name | * | the script inside of the box of a job
+libs/azci/tools-smoke.sh | script-name | marker | the test writes inside of the box and looks that the file is not outside
+libs/azci/tools-smoke.sh | script-name | host_entry | the test looks inside of the box for a name from outside
+apps/drive-cli/testbeds/linux.sh | script-name | /tmp/c.db | the script inside of a container with one user
+# scripts: a name that another program has chosen
+libs/azproxy/azproxy-on-host.sh | script-name | azlin-stage.* | the test looks that no folder with these names is left
+scripts/ci/azbuilder_proof.py | script-name | .X11-unix | the place where the X server puts its socket
+scripts/ydotool_start.sh | script-name | .ydotool_socket | removes the socket that ydotool has left; its own place for it
+scripts/verify_apk_launch.sh | script-name | * | runs on a GitHub runner with one user, where the workflow has put these files

@@ -41,12 +41,12 @@ fn a_trace_or_the_negative_control_is_on_when_its_variable_is_set_to_anything() 
             "AZ_PAGINATE_TRACE={value:?}"
         );
         assert_eq!(
-            with("TEXTDBG", value),
+            with("AZ_TEXT_DEBUG", value),
             TextSettings {
                 trace_text: true,
                 ..TextSettings::default()
             },
-            "TEXTDBG={value:?}"
+            "AZ_TEXT_DEBUG={value:?}"
         );
         assert_eq!(
             with("AZ_FONT_GC_TRACE", value),
@@ -171,12 +171,12 @@ fn a_screen_draws_the_steps_unless_the_environment_says_zero() {
 #[test]
 fn a_screen_keeps_every_other_switch_of_its_environment() {
     let env = MapEnv::new()
-        .with("TEXTDBG", "1")
+        .with("AZ_TEXT_DEBUG", "1")
         .with("AZ_HINT_LIGHT", "0")
         .with("AZ_OPTICAL_SIZE_STEPS", "0");
     let asked = TextSettings::from_lookup(&env);
     assert_eq!(asked.for_screen(&env), asked, "the one switch was already what the screen says");
-    let env = MapEnv::new().with("TEXTDBG", "1").with("AZ_HINT_LIGHT", "0");
+    let env = MapEnv::new().with("AZ_TEXT_DEBUG", "1").with("AZ_HINT_LIGHT", "0");
     let asked = TextSettings::from_lookup(&env);
     assert_eq!(
         asked.for_screen(&env),

@@ -4,7 +4,7 @@
     python3 scripts/azreview_tree_perf.py --bin target/release/AzReview --folder /path/to/checkout [--out DIR]
         [--window cpu|gpu|default]   (a real window: announce it first, the user's screen)
 
-Runs ONE AzReview on the folder (`AZ_BACKEND=headless` unless `--window`, the debug server, `AZ_DEBUG_DAMAGE=1`) and
+Runs ONE AzReview on the folder (`AZ_BACKEND=headless` unless `--window`, the debug server, `AZ_DEV=debug-damage`) and
 reports, in order:
 
   start     what the app says of its own start (`AZREVIEW_STARTUP`: ms to the root listed, ms to the window created),
@@ -55,7 +55,7 @@ def body(args, logs, out):
     binary = e2e.find_binary("AzReview", args.bin, "AZREVIEW_BIN")
     data_dir = os.path.join(logs, "data")
     os.makedirs(data_dir, exist_ok=True)
-    env = {"AZREVIEW_PROFILE": "1", "AZ_DEBUG_DAMAGE": "1"}
+    env = {"AZREVIEW_PROFILE": "1", "AZ_DEV": "debug-damage"}
     spawn = time.perf_counter()
     app = e2e.App("tree-perf", binary,
                   [args.folder, "--data-dir", data_dir, "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en",

@@ -8,7 +8,7 @@ known_gap = "Cranelift refuses memory64 (memory64 must be enabled); seen 2026-12
 
 [run]
 command = '''
-out="$("{wasmer}" run --cranelift --disable-cache "{case}/memory64.wat" --invoke go 2>&1)"
+out="$("$AZCI_WASMER" run --cranelift --disable-cache "$AZCI_CASE/memory64.wat" --invoke go 2>&1)"
 echo "memory64 cranelift: exit $? $(echo "$out" | tail -n 1 | cut -c1-120)"
 [ "$(echo "$out" | tail -n 1)" = 42 ] && echo "memory64 cranelift works"
 '''

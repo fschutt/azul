@@ -3,7 +3,7 @@
 # "stays" behind the rows: the place is right, and the row says why.
 2 apps/drive-cli/src/tools/completions.rs | SH079: stays
 1 apps/drive/src/command_line.rs | SH068: stays
-3 apps/workspace/src/model.rs | SH042, SH075
+1 apps/workspace/src/model.rs | SH042: stays, a line that the page shows and we do not run
 1 doc/src/mobile/toolchain.rs | SH049
 2 iso/crates/azctl/src/ctl/daily.rs | SH075
 1 iso/crates/azctl/src/ctl/devenv.rs | SH075
@@ -11,10 +11,8 @@
 1 iso/crates/azctl/src/ctl/secrets.rs | SH068: stays
 1 iso/crates/azctl/src/ctl/servers.rs | SH075
 1 libs/appkit/src/login_item.rs | SH043
-3 libs/azci-tools/bash-wasix/build.sh | SH057
 1 libs/azci-tools/clang/prove.sh | SH057: stays, the line is the test itself
-1 libs/azci-tools/regress/run_case.py | SH058
-1 libs/azci/build-release.sh | SH057
+1 libs/azci-tools/regress/run_case.py | SH058: stays, the shell runs the command that the case holds, and no value is put into it
 1 libs/azci/native-box-smoke.sh | SH057: stays, the line is the test itself
 1 libs/azci/native-box-tries.sh | SH057: stays, the line is the test itself
 1 libs/azci/src/action_context.rs | SH073: stays, a workflow runs unchanged, and GitHub pastes a secret into a run line as well
@@ -66,7 +64,6 @@
 1 libs/foreign-folder/src/hostile.rs | SH074
 2 libs/mail-core/src/rules.rs | SH080: stays
 4 libs/orders/src/send.rs | SH061: stays, the values are the names of our program and of an account of ours and a constant text; they are checked when they are compiled
-1 libs/php-client/runtime/build.sh | SH057
 2 libs/root-program/src/server/mail/relays.rs | SH013: stays, no shell reads it: these are rules of the mail server, and a domain has only letters, digits, dots and dashes
 1 libs/sdt/src/browser_check.rs | SH071: stays
 1 libs/workspace-core/src/ssh_russh.rs | SH063: the path of a copied program, for the install of azproxy only

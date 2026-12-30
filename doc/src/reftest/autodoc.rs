@@ -727,9 +727,6 @@ fn default_language() -> String {
 }
 
 impl Frontmatter {
-    pub fn is_canonical_english(&self) -> bool {
-        self.language == "en"
-    }
     pub fn effective_canonical_slug(&self) -> &str {
         self.canonical_slug.as_deref().unwrap_or(&self.slug)
     }

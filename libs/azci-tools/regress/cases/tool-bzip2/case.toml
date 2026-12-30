@@ -10,7 +10,7 @@ tools = ["bzip2"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_BZIP2\" --entrypoint bzip2 -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_BZIP2\" --entrypoint bzip2 -- --version"
 timeout = 180
 
 [pass]

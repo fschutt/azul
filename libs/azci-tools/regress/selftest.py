@@ -6,7 +6,8 @@
 3. wasmcargo.failed_command prints the failed compiler call without the --extern and -L pairs,
 4. the relabel of regress-run.sh: a case that fails on both engines gets FAILS-ON-BOTH on both lines, nothing else changes,
 5. run_case.download keeps no file whose digest is wrong,
-6. every case.toml loads and names a script or command that exists.
+6. every case.toml loads and names a script or command that exists,
+7. a script with a placeholder is refused, and a script reads its folder from the environment, whatever the folder is called.
 <work folder> is where the helper makes its folders (nothing is made outside of it)."""
 import hashlib, os, pathlib, re, subprocess, sys
 
@@ -110,10 +111,31 @@ for d in sorted((HERE / "cases").iterdir()):
         print(f"FAIL case {d.name}: {e}")
         continue
     cmd = case["run"]["command"]
-    for script_name in re.findall(r"\{case\}/([A-Za-z0-9_.\-]+)", cmd):
+    for script_name in re.findall(r'\$AZCI_CASE"?/([A-Za-z0-9_.\-]+)', cmd):
         if not (d / script_name).exists():
             failed.append("case " + d.name)
             print(f"FAIL case {d.name}: the command names {script_name}, which is not in the folder")
+
+# 7. no path goes into the text of a script
+ODD = WORK / 'odd"; touch gone-wrong; "' / "cases" / "one"
+ODD.mkdir(parents=True, exist_ok=True)
+CASE = 'id = "one"\ntitle = "t"\nguards = ["x"]\nkind = "engine"\nowner = "tools"\n[run]\ncommand = \'%s\'\n[pass]\nexit = 0\n'
+kept, run_case.ROOT = run_case.ROOT, ODD.parent.parent
+try:
+    (ODD / "case.toml").write_text(CASE % 'cat "{case}/a.txt"')
+    try:
+        run_case.load_case("one")
+        expect("a placeholder in a script is refused", "taken", "refused")
+    except run_case.Invalid as e:
+        expect("the refusal names the placeholder", "{case}" in str(e), True)
+    (ODD / "case.toml").write_text(CASE % 'cat "$AZCI_CASE/a.txt"')
+    (ODD / "a.txt").write_text("found\n")
+    out = WORK / "odd.log"
+    out.write_bytes(b"")
+    code, _, _ = run_case.run_shell(run_case.load_case("one")["run"]["command"], WORK, dict(os.environ, AZCI_CASE=str(ODD)), 20, out)
+    expect("a script in a folder with an odd name", (code, out.read_text(), (WORK / "gone-wrong").exists()), (0, "found\n", False))
+finally:
+    run_case.ROOT = kept
 
 print("selftest: %s" % ("FAILED: " + ", ".join(failed) if failed else "all passed"))
 sys.exit(1 if failed else 0)

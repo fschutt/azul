@@ -10,7 +10,7 @@ tools = ["which"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WHICH\" --entrypoint which -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WHICH\" --entrypoint which -- --version"
 timeout = 180
 
 [pass]

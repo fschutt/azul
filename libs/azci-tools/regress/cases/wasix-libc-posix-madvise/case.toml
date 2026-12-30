@@ -12,7 +12,7 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = 'cp "{case}/madvise.c" .'
+setup = 'cp "$AZCI_CASE/madvise.c" .'
 command = '''
 out="$(wasixcc madvise.c -o madvise.wasm 2>&1)"; code=$?
 echo "link: exit $code $(echo "$out" | grep -m1 -i 'undefined' | cut -c1-100)"

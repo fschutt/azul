@@ -6,6 +6,7 @@
 # Needs GH_TOKEN (the job's github.token, `actions: read`) and GITHUB_REPOSITORY / GITHUB_RUN_ID of the run. When the list cannot be read
 # (no token, an API error) it says `have=true`: the download then fails as it always did, a failure is never hidden.
 set -u
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 name="${1:?usage: artifact_exists.sh <artifact name>}"
 out="${GITHUB_OUTPUT:-/dev/stdout}"
 count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${name}&per_page=1" --jq '.total_count' 2>/dev/null)"

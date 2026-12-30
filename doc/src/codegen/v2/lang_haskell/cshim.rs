@@ -41,15 +41,6 @@ use super::super::config::CodegenConfig;
 use super::super::ir::{ArgRefKind, CallbackTypedefDef, CodegenIR, FunctionDef};
 use super::super::managed_host_invoker;
 
-/// The whole shim layer as one C file (the pre-split shape; the generator
-/// emits one file per api.json module through
-/// [`generate_c_shims_for_module`] plus [`generate_host_shims`]).
-pub fn generate_c_shims(ir: &CodegenIR, config: &CodegenConfig) -> String {
-    let mut out = generate_c_shims_for(ir, config, &|_| true);
-    emit_host_invoker_shims(&mut out, ir, config);
-    out
-}
-
 /// `cbits/azul_<module>.c`: the `_byref` shims of the module's classes, the
 /// inbound trampolines of its callback typedefs and the layout-oracle
 /// functions of its types.

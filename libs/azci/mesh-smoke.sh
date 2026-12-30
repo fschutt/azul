@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# `split` over two ssh nodes, both on this CI runner: one behind the system's sshd, one
-# behind a second sshd on port 2222 that is killed to make that node drop out.
+# `split` over two ssh nodes, both on this CI runner: each an sshd of its own
+# on 127.0.0.1. The one on port 2222 is killed to make that node drop out.
 #   bash libs/azci/mesh-smoke.sh <AzCI> <static binary to install on the nodes>
 # The nodes take the program with the record that the release key signed. AZCI_TEST_RELEASE_KEY names the folder of the test
 # key of this run (`bash libs/azci/release-record.sh key DIR`), and <AzCI> was built with AZCI_RELEASE_PUBLIC_KEY="$(cat DIR/release.pub)".
@@ -20,17 +20,15 @@ bash "$here/release-record.sh" sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-n
 binary="$base/azci-node"
 echo '{"format":1,"tools":[],"tables":{}}' > "$base/nomaster/index.json"
 export AZCI_MASTER_URL="$base/nomaster"
-mkdir -p "$base/checkout" ~/.ssh
-ssh-keygen -q -t ed25519 -N '' -f "$base/key"
-cat "$base/key.pub" >> ~/.ssh/authorized_keys
-chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
-sudo systemctl start ssh
+mkdir -p "$base/checkout"
+. "$here/analysis/own_sshd.sh"
+own_sshd "$base/ssh" 2221
+own_sshd "$base/ssh" 2222
 # what a person reads on the machine before the first contact
-hostkey=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')
-sudo /usr/sbin/sshd -p 2222
+hostkey=$(ssh-keygen -lf "$base/ssh/hostkey.pub" | awk '{print $2}')
 
-"$azci" node add "$(id -un)@127.0.0.1" --key "$base/key" --host-key "$hostkey" --name one --binary "$binary"
-"$azci" node add "$(id -un)@127.0.0.1:2222" --key "$base/key" --host-key "$hostkey" --name two --binary "$binary"
+"$azci" node add "$(id -un)@127.0.0.1:2221" --key "$base/ssh/key" --host-key "$hostkey" --name one --binary "$binary"
+"$azci" node add "$(id -un)@127.0.0.1:2222" --key "$base/ssh/key" --host-key "$hostkey" --name two --binary "$binary"
 
 cd "$base/checkout"
 git init -q .
@@ -86,7 +84,7 @@ check "$base/cut.log"
 grep '^two .*lost .* ago: the connection dropped' "$base/ls.log"
 
 echo "== a node drops out"
-(sleep 30; sudo fuser -k -n tcp 2222) &
+(sleep 30; fuser -k -n tcp 2222) &
 "$azci" split steps.txt --node one --node two | tee "$base/drop.log"
 wait
 grep 'node two is gone' "$base/drop.log"

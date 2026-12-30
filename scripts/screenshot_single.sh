@@ -95,7 +95,7 @@ INDEX_EXAMPLES=(hello-world widgets opengl infinity async xhtml calc)
 EXAMPLES=()
 for arg in "$@"; do
     case "$arg" in
-        ''|*[!0-9]*)
+        ''|*[!0123456789]*)
             if [ "$arg" = "all" ]; then
                 EXAMPLES+=("${INDEX_EXAMPLES[@]}")
             else

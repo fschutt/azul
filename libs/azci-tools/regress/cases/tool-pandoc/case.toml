@@ -10,7 +10,7 @@ tools = ["pandoc"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_PANDOC\" --entrypoint pandoc -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_PANDOC\" --entrypoint pandoc -- --version"
 timeout = 180
 
 [pass]

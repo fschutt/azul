@@ -256,15 +256,6 @@ pub(crate) fn copy_rgba_rects_into(
     written
 }
 
-pub fn native_backbuffer_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("AZ_NATIVE_BACKBUFFER")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
-}
-
 // HeadlessWindow
 
 /// Shared wake-up state for the condvar loop, signaled when events, timers, or thread completions

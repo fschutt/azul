@@ -134,10 +134,7 @@ fn the_scripts_are_paths_that_are_not_empty() {
     assert_eq!(settings.e2e_runtime.as_deref(), Some("/usr/bin/bun"));
     assert_eq!(settings.e2e_script.as_deref(), Some("/tmp/tests"));
     assert_eq!(settings.e2e_scenario.as_deref(), Some("/tmp/scenario.json"));
-    assert_eq!(
-        settings.headless_snapshot_path.as_deref(),
-        SCRIPTING.then_some("/tmp/out.png")
-    );
+    assert_eq!(settings.headless_snapshot_path.as_deref(), Some("/tmp/out.png"));
     // an empty script is none; an empty snapshot path stays what it was (a path to fail on)
     let env = MapEnv::new()
         .with("AZ_E2E", "")
@@ -148,21 +145,15 @@ fn the_scripts_are_paths_that_are_not_empty() {
     assert_eq!(settings.e2e_runtime, None);
     assert_eq!(settings.e2e_script, None);
     assert_eq!(settings.e2e_scenario, None);
-    assert_eq!(settings.headless_snapshot_path.as_deref(), SCRIPTING.then_some(""));
+    assert_eq!(settings.headless_snapshot_path.as_deref(), Some(""));
 }
 
-/// The library that ships has neither `debug-server` nor `e2e-scripting`: it writes no picture of a window into a file that a
-/// variable names, and it says that the variable has no effect in this build.
+/// The library that ships has neither `debug-server` nor `e2e-scripting`: it says that `AZ_DEV` has no effect in this build.
 #[test]
-fn a_shipped_build_takes_no_picture_file_from_a_variable() {
-    let env = MapEnv::new().with("AZ_HEADLESS_SNAPSHOT_PATH", "/tmp/out.png");
-    assert_eq!(headless_snapshot_path(false, &env), None);
-    assert_eq!(headless_snapshot_path(true, &env).as_deref(), Some("/tmp/out.png"));
-    for name in ["AZ_HEADLESS_SNAPSHOT_PATH", "AZ_DUMP_FRAME_DIR", "AZ_DUMP_DL_DIR"] {
-        let settings = ShellSettings::from_lookup(&MapEnv::new().with(name, "/tmp/out"));
-        let told: Vec<&str> = settings.inert_knobs().iter().map(|knob| knob.name).collect();
-        assert_eq!(told.contains(&name), !SCRIPTING, "{name}");
-    }
+fn a_shipped_build_says_that_it_takes_no_switches() {
+    let settings = ShellSettings::from_lookup(&MapEnv::new().with("AZ_DEV", "dump-frame-dir=/tmp/out"));
+    let told: Vec<&str> = settings.inert_knobs().iter().map(|knob| knob.name).collect();
+    assert_eq!(told.contains(&"AZ_DEV"), !SCRIPTING);
 }
 
 #[test]
@@ -228,9 +219,7 @@ fn a_knob_that_needs_a_feature_this_build_lacks_is_reported_when_it_is_set() {
         .with("AZ_E2E", "x")
         .with("AZ_DEBUG", "1")
         .with("AZ_E2E_TEST", "x")
-        .with("AZ_HEADLESS_SNAPSHOT_PATH", "x")
-        .with("AZ_DUMP_FRAME_DIR", "x")
-        .with("AZ_DUMP_DL_DIR", "x")
+        .with("AZ_DEV", "hit-debug")
         .with("AZ_PROFILE", "cpu");
     let all = ShellSettings::from_lookup(&env);
     let expected: Vec<&str> = gated_knobs()
@@ -251,23 +240,10 @@ fn a_knob_that_needs_a_feature_this_build_lacks_is_reported_when_it_is_set() {
 }
 
 #[test]
-fn the_android_present_report_comes_from_the_variable_or_the_older_property() {
-    // the variable: set at all
+fn the_android_present_report_is_on_when_the_variable_is_set_at_all() {
     for value in ["", "0", "1"] {
         let settings = ShellSettings::from_lookup(&MapEnv::new().with("AZ_DUMP_PRESENT", value));
         assert!(settings.dump_present, "AZ_DUMP_PRESENT={value:?}");
-    }
-    // the property `debug.az.present`, which the Android reader answers as AZ_PRESENT: neither
-    // empty, nor `0`, nor `false`
-    for (value, on) in [
-        ("1", true),
-        ("yes", true),
-        ("", false),
-        ("0", false),
-        ("false", false),
-    ] {
-        let settings = ShellSettings::from_lookup(&MapEnv::new().with("AZ_PRESENT", value));
-        assert_eq!(settings.dump_present, on, "AZ_PRESENT={value:?}");
     }
     assert!(!ShellSettings::default().dump_present);
 }

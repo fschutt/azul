@@ -40,7 +40,7 @@
 
 Tiles need the network: headless runs see the map's ground, the pins and the chrome (offline, the
 tile workers fail fast; `AZ_MAP_TILES` / `AZ_MAP_TILE` lines are logged, not required). AzMaps
-runs with `--stats`, so the log carries the counters to measure with: `AZMAPS_LAYOUT <n>` per
+runs with `--stats` and `AZ_DEV=map-stats`, so the log carries the counters to measure with: `AZMAPS_LAYOUT <n>` per
 window rebuild, `AZ_MAP_RENDER <us> <tiles> <labels>` per render of the map's view. Run ONE app at
 a time, through the capped runner:
 
@@ -109,7 +109,8 @@ def body(args, logs, out):
                        "--routing-online", "off",
                        # No public transport server either: the places are AzMaps' own list.
                        "--transit", "off"],
-                      args.debug_port, logs, args.timeout)
+                      # AZ_MAP_*: the counters of the map widget, in a libazul for developers.
+                      args.debug_port, logs, args.timeout, extra_env={"AZ_DEV": "map-stats"})
         app.until("AzMaps' window", lambda: app.has_id(MAP))
         app.frame(2)
         return app

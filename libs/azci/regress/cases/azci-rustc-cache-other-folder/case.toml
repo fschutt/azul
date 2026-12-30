@@ -18,8 +18,8 @@ fi
 cargo -V > /dev/null 2>&1 || { echo "SKIP no cargo on this machine"; exit 0; }
 # the compile cache leaves a primary package of the build as it is (the package that cargo was asked to build), so the crate under test
 # is a path dependency of a small top crate: only a dependency is a compile that the cache keeps
-cp -R {case}/top a
-cp -R {case}/top b
+cp -R "$AZCI_CASE"/top a
+cp -R "$AZCI_CASE"/top b
 export CARGO_INCREMENTAL=0 RUSTC_WRAPPER="$AZCI_BIN" AZCI_RUSTC_CACHE=1 AZCI_CACHE_DIR="$PWD/cache" AZCI_CACHE_MIN_COMPILE_MS=0
 T=$(printf '\t')
 hits() { local n; n=$(grep -c "${T}hit${T}" cache/events.log 2> /dev/null); echo "${n:-0}"; }
