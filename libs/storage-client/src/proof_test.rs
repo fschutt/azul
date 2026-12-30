@@ -30,7 +30,7 @@ fn anna() -> Me {
 /// The company as it was a day ago.
 fn company() -> Company {
     let mut company = Company::new(1);
-    company.waits(NOW.as_secs() - company.now().as_secs() - 9 * 24 * 3600);
+    company.waits(NOW.as_secs() - company.now().as_secs() - 10 * 24 * 3600);
     for n in [3, 4, 5] {
         company.lets_in(1, n, Role::Member, &[]);
     }

@@ -730,6 +730,7 @@ fn every_refusal_has_a_class() {
     );
     for plain in [
         Refusal::TooNewInTheRole { until: at(9) },
+        Refusal::WayIsBarred { until: at(9) },
         Refusal::LastDevice,
         Refusal::KeyRefused,
         Refusal::AnotherOneWaits,

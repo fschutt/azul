@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: a server refuses an entry of the future before it looks whether the entries before it are there, so the leader never hears that they are missing
+# killers: azinit:s3d::raft::members_test::a_leader_hears_that_entries_are_missing_also_when_the_log_is_ahead
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-MISSING-ENTRIES-NOT-SAID.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -2026,7 +2026,7 @@
+         let own = own.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
+         let own: Vec<Timed> = own.iter().map(Timed::of).collect();
+         match sent.meets(committed, &own) {
+-            Meets::Nowhere => return Ok(()),
++            Meets::Nowhere => {}
+             Meets::UpTo(time) if entry.time <= time => return Ok(()),
+             Meets::UpTo(_) => {}
+         }

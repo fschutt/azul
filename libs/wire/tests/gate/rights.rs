@@ -133,6 +133,7 @@ fn every_message_has_the_right_of_the_table() {
         [
             Verb::LogAppend,
             Verb::LogGet,
+            Verb::SpaceList,
             Verb::LinkUpdate,
             Verb::LinkList,
             Verb::InboxList,

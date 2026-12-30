@@ -67,7 +67,7 @@ use super::between::{
 };
 use super::credential::Judge;
 use super::limits::pace::Rates;
-use super::limits::{Fair, Sizes};
+use super::limits::{Fair, Share, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
 use super::operator::Desks;
@@ -193,11 +193,14 @@ pub(crate) struct World {
     pub(crate) looks: Looked,
     pub(crate) map: Option<MapMark>,
     pub(crate) fault: Option<Fault>,
+    /// Out of whose share each question came that had a right.
+    pub(crate) seats: Vec<Share>,
     /// How many bodies may still move at the same time.
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
     pub(crate) rights: HashMap<MemberId, May>,
-    /// What the registry says to somebody without a credential who wants to come into an account. `None`: he may not.
+    /// What the registry says to somebody without a credential who wants to come into an account, or who has the address of a file request.
+    /// `None`: he may not.
     pub(crate) strangers: Option<May>,
     /// Spaces that somebody may do no more in, whatever `rights` says about him.
     pub(crate) out_of: HashSet<(MemberId, SpaceId)>,
@@ -297,6 +300,7 @@ impl Desk {
                 looks: Looked::Answered,
                 map: Some(map_number(3)),
                 fault: None,
+                seats: Vec::new(),
                 turns: 8,
                 rights: HashMap::new(),
                 strangers: None,
@@ -483,7 +487,7 @@ impl Desk {
             proof.receipts = Vec::new();
             proof.checked = true;
         }
-        let said = match self.said_to(&request) {
+        let said = match self.said_to(&request)? {
             Some(said) => Ok(said),
             None => self.group.propose(self.sealed(request)?),
         };
@@ -498,17 +502,33 @@ impl Desk {
     }
 
     /// What the test wants the registry to say to an order. `None`: nothing, or it is no order.
-    fn said_to(&self, request: &RaftRequest) -> Option<RaftResponse> {
-        let RaftRequest::Registry { order, .. } = request else {
-            return None;
+    ///
+    /// An order can bring a change of the objects with it, such as the file that somebody sends into a request. The real group makes that change
+    /// after a yes of the registry, and when it cannot be made, neither of the two is done.
+    fn said_to(&self, request: &RaftRequest) -> Result<Option<RaftResponse>, NodeError> {
+        let RaftRequest::Registry { order, objects, .. } = request else {
+            return Ok(None);
         };
-        let mut around = self.around();
-        around.orders.push(from_slice(order).unwrap());
-        let answer = azlin_registry::canon::to_vec(&around.replies.pop_front()?);
-        Some(RaftResponse::Registry {
-            answer,
-            objects: None,
-        })
+        let reply = {
+            let mut around = self.around();
+            around.orders.push(from_slice(order).unwrap());
+            around.replies.pop_front()
+        };
+        let Some(reply) = reply else {
+            return Ok(None);
+        };
+        let objects = match objects {
+            Some(change) if reply.refusal().is_none() => {
+                let change = self.sealed(RaftRequest::clone(change))?;
+                match self.group.propose(change)? {
+                    written @ RaftResponse::Written { .. } => Some(Box::new(written)),
+                    not_done => return Ok(Some(not_done)),
+                }
+            }
+            Some(_) | None => None,
+        };
+        let answer = azlin_registry::canon::to_vec(&reply);
+        Ok(Some(RaftResponse::Registry { answer, objects }))
     }
 
     /// The objects that the group has, as the registry of the test sees them.
@@ -579,7 +599,7 @@ impl World {
     fn may_by(&self, rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
         let known = match (&whether.asker, whether.right) {
             (Asker::Known(known), _) => rights.get(&known.who.member),
-            (Asker::Stranger, Right::Joining) => self.strangers.as_ref(),
+            (Asker::Stranger, Right::Joining | Right::Drop) => self.strangers.as_ref(),
             (Asker::Stranger | Asker::OtherNode, _) => None,
         };
         known.cloned().unwrap_or_else(|| by_the_credential(whether))
@@ -849,13 +869,14 @@ impl Store for Arc<Desk> {
         self.signed(b"the signed seeds")
     }
 
-    fn enter(&self, _bucket: &Bucket, _moves: Moves) -> Result<(), TooFast> {
+    fn enter(&self, who: &Share, _moves: Moves) -> Result<(), TooFast> {
+        Desk::around(self).seats.push(who.clone());
         Ok(())
     }
 
-    fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
+    fn charge(&self, _who: &Share, _bytes: ByteSize) {}
 
-    async fn turn(&self, _bucket: &Bucket, _way: Way, _size: ByteSize) -> Option<Turn> {
+    async fn turn(&self, _who: &Share, _way: Way, _size: ByteSize) -> Option<Turn> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))

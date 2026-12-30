@@ -5,16 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_regbase::{AccountId, DeviceId, LogIndex, MemberId, MetaGroupId, PolicyEpoch, SpaceId};
+use azlin_registry::events::keys::{Circle, KeyPeople};
 use azlin_registry::events::{Audience, EventKind, EventSubject};
 use azlin_wire::ids::{HeadNumber, ObjectName, RepositoryName, RequestId};
-use azlin_wire::verbs::{Level, Position, WantedSpace};
+use azlin_wire::verbs::{KeysAt, Level, Position, WantedSpace};
 use tokio::time::{sleep, Instant};
 
 use super::super::source::Coming;
 use super::super::test_source::Memory;
 use super::{
     Begins, Due, Ear, Feed, LetGo, NoEar, Page, Part, Parts, Room, Round, Scope, Since, Source,
-    Taken, Wanted, Woken, CATCHES_UP, CUT_OFF, IN_HAND_MOST, ROUND, WRITTEN_MOST,
+    Taken, Wanted, Woken, AWAITED_EVERY, CATCHES_UP, CUT_OFF, IN_HAND_MOST, ROUND, WRITTEN_MOST,
 };
 use crate::s3d::native::allowed::Who;
 use crate::s3d::raft::OwnCopy;
@@ -345,6 +346,65 @@ async fn each_level_hears_what_it_wants_to_hear() {
     let mut spaces = ear.spaces().unwrap();
     spaces.sort_unstable();
     assert_eq!(spaces, [S2, S3]);
+}
+
+/// Somebody says again and again that a key does not open. RED when each of these wakes the others, or when the last one is forgotten: the others hear
+/// of the first one at once, and of the rest one time, when the hour is over. A device that wants only notices does not hear it at all.
+#[tokio::test(start_paused = true)]
+async fn that_somebody_waits_for_a_key_is_said_once_an_hour() {
+    let group = Memory::new();
+    let feed = server(&group).await;
+    let spaces = [wanted(S1, Level::Live), wanted(S2, Level::Notify)];
+    let ear = listens(&feed, 1, &spaces).await;
+    let staff = KeyPeople::Circle(Circle::Staff);
+    let table = [
+        (KeysAt::Space { space: S1 }, KeyPeople::Readers(S1)),
+        (KeysAt::Space { space: S2 }, KeyPeople::Readers(S2)),
+        (KeysAt::Account { account: ANNA }, staff),
+    ];
+    // somebody waits in all three places. What the device is to hear from which place on
+    let waits = || {
+        let [in_space, _, in_account] = table.map(|(at, from)| {
+            let subject = EventSubject::KeyAwaited { at, from };
+            group.says(ANNA, EventKind::KeyAwaited, subject, from.audience())
+        });
+        let parts = Parts::of(Part::Awaited);
+        [
+            (Scope::Account(ANNA), in_account),
+            (Scope::Space(S1), in_space),
+        ]
+        .map(|(scope, first)| (scope, Due { first, parts }))
+    };
+    let first = waits();
+    feed.round().await.unwrap();
+    assert_eq!(ear.take().unwrap().scopes, first);
+    ear.told().unwrap();
+
+    let second = waits();
+    feed.round().await.unwrap();
+    for _ in 0..3 {
+        sleep(AWAITED_EVERY / 4).await;
+        waits();
+        feed.round().await.unwrap();
+        ear.ripen().unwrap();
+        assert!(ear.take().unwrap().is_empty());
+        // the place of the device does not stand still for an hour
+        assert_eq!(at(&ear), group.applied().get());
+    }
+    sleep(AWAITED_EVERY / 4).await;
+    feed.round().await.unwrap();
+    let mut taken = ear.take().unwrap().scopes;
+    taken.sort_by_key(|(scope, _)| *scope);
+    assert_eq!(taken, second);
+    ear.told().unwrap();
+
+    // then nobody waits for an hour, and the next one is told at once again
+    sleep(AWAITED_EVERY).await;
+    feed.round().await.unwrap();
+    assert!(ear.take().unwrap().is_empty());
+    let next = waits();
+    feed.round().await.unwrap();
+    assert_eq!(ear.take().unwrap().scopes, next);
 }
 
 #[tokio::test]

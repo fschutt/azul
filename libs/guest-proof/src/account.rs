@@ -52,7 +52,21 @@ pub(crate) struct Machine {
     pub(crate) member: MemberId,
     pub(crate) key: SignerPublic,
     pub(crate) came: ChainSeq,
+    pub(crate) brought: Brought,
     pub(crate) row: Option<Seen<DeviceRow>>,
+}
+
+/// Who has shown that a device, or a way back in, belongs to its member.
+///
+/// Example: an administrator lets in "a new telephone of Carl". Perhaps he has it in his own pocket. What it signs does not
+/// count for more than what the administrator signs himself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Brought {
+    /// The member himself: with his invitation, with another device of his, or with his way back in. Or the device that
+    /// checks this has read the entry in the log, where every rule was asked.
+    ByHimself,
+    /// An owner or an administrator, or a device that one of them has let in.
+    ByAnother,
 }
 
 /// How a member or a device was at one place.
@@ -143,6 +157,8 @@ impl Machine {
             // Taken out before its hold was over. What it signed until then never counts, at no place.
             (Some(hold), Some(taken_out)) if taken_out <= hold => Was::Out { since: taken_out },
             (Some(hold), _) if at.now < hold => Was::Waits { until: hold },
+            // Somebody can have said no between this row and the end of the hold.
+            (Some(hold), None) if *signed < hold => Was::NotKnown,
             (Some(_) | None, _) => Was::There,
         }
     }
@@ -214,11 +230,12 @@ pub(crate) struct Delegate {
     pub(crate) expires: Option<Stamp>,
 }
 
-/// An entry that was checked: its hash, and the hash of the one before it.
+/// An entry that was checked: its hash, the hash of the one before it, and the time at which it came (`Check::at`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Link {
     pub(crate) hash: Hash48,
     pub(crate) prev: Hash48,
+    pub(crate) time: Stamp,
 }
 
 /// What this device knows of one other account, out of answers to `member_get` that it has checked.
@@ -247,7 +264,7 @@ pub struct Account {
     pub(crate) groups: BTreeMap<GroupId, Line<GroupHeld>>,
     pub(crate) in_groups: BTreeMap<MemberId, BTreeMap<GroupId, Line<Direct>>>,
     pub(crate) delegates: BTreeMap<SignerId, BTreeMap<ChainSeq, Delegate>>,
-    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, SignerPublic>>,
+    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, (SignerPublic, Brought)>>,
     /// Members and devices that the account does not have, and the head that has shown it.
     pub(crate) nobody: BTreeMap<RowId, Seen<()>>,
     /// About which groups of whom somebody has asked, and the newest head with which the answer came.

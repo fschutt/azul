@@ -4,10 +4,10 @@ mod common;
 
 use std::sync::Arc;
 
-use azlin_chain::{LogRecordEnd, Signed, SignedEnds};
+use azlin_chain::{LogRecordEnd, Signed, SignedEnds, TeamHead};
 use azlin_client::{
     Claimed, Client, Handed, LeftNote, Lost, NoWord, NotDone, OlderHeads, Prices, SpaceEnds,
-    WrapsLeft,
+    Teller, WrapsLeft,
 };
 use azlin_cluster_map::prices::SignedPrices;
 use azlin_content::{pack::pack_name, PackId, PackName};
@@ -35,16 +35,16 @@ use azlin_wire::{
         NewWraps, ObjectHealth, ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead,
         Pieces, PriceListAnswer, PriceTable, PushRegister, PushRegisterAnswer, Reach,
         RequestUpload, RequestUploadAnswer, Rest, RestoreAsOf, RestoreAsOfAnswer, RestoreOf,
-        RestoreSigned, Restored, RestoredRow, Restoring, SignUp, SignedRestore, SpaceKeyGetAnswer,
-        Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind, WrappedKey,
-        WrappedKeys, WrapsAdded, Writer,
+        RestoreSigned, Restored, RestoredRow, Restoring, RightProof, SignUp, SignedRestore,
+        SpaceKeyGetAnswer, Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind,
+        WrappedKey, WrappedKeys, WrapsAdded, Writer,
     },
 };
 use azul_testroom::Room;
 use bytes::Bytes;
 use common::{
     device::{settings, Device, Shared},
-    group::{later, NOW},
+    group::{first_entry, later, NOW},
     person::{ACCOUNT, DEVICE},
     storage::{Fate, Storage},
     OTHER_SPACE, SPACE,
@@ -314,6 +314,49 @@ async fn what_is_no_list_of_keys_has_a_call_of_its_own() {
     app.hears(Verb::SpaceKeyGet, [says]);
     let told = shown(app.client.missing_keys(of, key).await);
     assert_eq!(told, Ok(vec![bob]));
+    app.client.stop().await;
+}
+
+/// Bob wants to send his invoice to a request of another department, and asks who made it. One server sends bytes that are no proof, so the next one is
+/// asked. Its proof can be read and does not show it. That is found out only by the check, which says that it doubts the answer, and the next question goes
+/// to another server.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_made_a_request_is_asked_at_another_server() {
+    let app = App::beside(3).await;
+    let group = Arc::clone(&app.storage.state().group);
+    let entry = TeamEntry {
+        entry: TeamEntryBytes::new(vec![1, 2]).unwrap(),
+        signatures: Signatures::new(vec![3]).unwrap(),
+        cosigners: List::new(Vec::new()).unwrap(),
+        passkeys: List::new(Vec::new()).unwrap(),
+        names: Setting::Unset,
+    };
+    let shown = RightProof {
+        team: List::new(vec![entry]).unwrap(),
+        space: List::new(Vec::new()).unwrap(),
+        team_head: group.sign(TeamHead {
+            account: ACCOUNT,
+            place: first_entry(),
+            state: Hash48::from_bytes([7; 48]),
+            signed: NOW,
+        }),
+        space_head: Setting::Unset,
+        certificate: group.certificate(),
+    };
+    let rest = Rest::End;
+    let proof = || Fate::says_with(SpaceKeyGetAnswer { rest }, &shown.write().unwrap());
+    let rubbish = Fate::says_with(SpaceKeyGetAnswer { rest }, b"no proof");
+    app.hears(Verb::SpaceKeyGet, [rubbish, proof(), proof()]);
+    let request = RequestId::from_bytes([6; 16]);
+    let mut teller = Teller::default();
+    for _ in 0..2 {
+        let ask = app.client.who_made_request_by(SPACE, request, &mut teller);
+        assert_eq!(ask.await.unwrap().to_show(), &shown);
+        teller.doubt();
+    }
+    let mut asked = app.asked(Verb::SpaceKeyGet);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1, 2]);
     app.client.stop().await;
 }
 

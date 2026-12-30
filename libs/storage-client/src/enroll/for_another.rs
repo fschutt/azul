@@ -129,8 +129,10 @@ pub fn take_out_for(
     )?)
 }
 
-/// Whether an order of this device takes at least one device out. A device that waits stays when those who bring it in stand
-/// higher.
+/// Whether an order of this device takes at least one device out.
+///
+/// Somebody above the person takes out everything that she has, also a device that her paper brings in. A device of her own does not
+/// reach that one, because her paper stands above it.
 pub(super) fn takes_one_out(inside: &Inside<'_>, which: &Which) -> Result<bool, NoEntry> {
     let own = inside.own()?;
     let by = Actor::Device {

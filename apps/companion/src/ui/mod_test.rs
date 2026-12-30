@@ -725,7 +725,7 @@ fn a_frame_is_looked_at_only_while_the_page_scans() {
     let (mut root, _calls) = root_with(PhoneView::new());
     assert!(!root.looks_at_frame(0));
     root.perform(0, Action::PairScan);
-    assert!(root.looks_at_frame(5) && !root.looks_at_frame(100) && root.looks_at_frame(5 + crate::scan::EVERY_MS));
+    assert!(root.looks_at_frame(5) && !root.looks_at_frame(100) && root.looks_at_frame(5 + azlin_qr_read::frame::EVERY_MS));
 }
 
 // ---- a new phone touches no network until a pairing starts
@@ -846,7 +846,7 @@ fn after_a_scan_that_failed_back_gives_the_pairing_up() {
 fn a_new_scan_forgets_what_the_last_one_was_reading() {
     let (mut root, _calls) = root_with(PhoneView::new());
     root.perform(0, Action::PairScan);
-    let picture = crate::scan::Luma::of(&vec![200; 100 * 100], 100, 100, crate::scan::Order::Grey).expect("a picture");
+    let picture = azlin_qr_read::frame::Luma::of(&vec![200; 100 * 100], 100, 100, azlin_qr_read::frame::Order::Grey).expect("a picture");
     root.ui.reader.start(picture);
     assert!(root.ui.reader.is_busy());
     root.perform(1, Action::ScanClose);
