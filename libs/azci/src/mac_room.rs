@@ -50,6 +50,7 @@ fn file(store: &Path) -> PathBuf {
 
 /// What each job took. When the file is missing or damaged, the list is empty and the jobs are measured again.
 fn known(store: &Path) -> BTreeMap<String, u64> {
+    // drop: said above, the numbers come back with the next runs
     fsio::read_text_capped(&file(store), MOST_BYTES).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
