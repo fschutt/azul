@@ -4108,6 +4108,7 @@ azctl-setup-alert-class-schema-behind = Die Steuerdatenbank ist hinter diesem Re
 azctl-setup-alert-class-offsite-snapshot-stale = Der neueste Snapshot der externen Kopie ist zu alt
 azctl-setup-alert-class-restore-altered = Eine Wiederherstellungsanfrage stimmt nicht oder blieb halb fertig liegen
 azctl-setup-alert-class-restore-unreported = Zu einer Wiederherstellungsanfrage eines Kunden gibt es noch keinen Bericht
+azctl-setup-alert-class-memory-unread = Ein Server kann nicht lesen, wie viel Arbeitsspeicher er noch hat
 azctl-setup-alert-class-unknown = Eine Warnung unbekannten Typs ist offen
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)

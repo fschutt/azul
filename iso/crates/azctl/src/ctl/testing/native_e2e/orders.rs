@@ -1,6 +1,6 @@
 //! What the test and its client processes say to each other.
 //!
-//! The test writes [`Orders`] into a file, and `azctl test native-device --orders FILE` reads it once, at its
+//! The test writes a [`Job`] into a file, and `azctl test native-device --orders FILE` reads it once, at its
 //! start. What the storage tells the client is printed at once, one [`Line`] of JSON for each thing told:
 //!
 //! ```text
@@ -15,11 +15,33 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use azlin_proto::units::{ByteSize, Millis, Secs};
-use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
 /// The word on standard input after which a client that waits ([`Pause`]) goes on.
 pub const GO: &str = "go";
+
+/// What one process does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Job {
+    /// Opens an account and lets more computers in.
+    Opens(Opens),
+    /// Works in a space.
+    Works(Orders),
+}
+
+/// A new account of a person who has some computers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opens {
+    /// The line of the storage, as `azctl map address` prints it. The person knows nothing else.
+    pub storage: String,
+    /// A folder for each of the computers. The first one opens the account and lets the others in. The keys are
+    /// made in this process and lie in these folders alone.
+    pub computers: Vec<PathBuf>,
+    /// How long one step is tried again before the process gives up.
+    pub patience_secs: Secs,
+}
 
 /// What one client process does, with everything it needs to know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,17 +50,14 @@ pub struct Orders {
     /// The folder of the device: the journal of its uploads and the newest head it has seen. The next
     /// process of the same device gets the same folder, as an app that was started again.
     pub folder: PathBuf,
-    /// The name of the root key of the storage, as an `azlin://` text has it: by it the client believes
-    /// the signed map, which says what nodes there are.
-    pub root: String,
+    /// The folder of a computer of [`Opens`], as it was when it had just come into its account. A device whose own
+    /// folder is still empty begins with a copy of it, so it has seen no head yet.
+    pub computer: PathBuf,
+    pub comes: Comes,
     /// Where the client reaches each node. An address here goes before the one in the map.
     pub nodes: Vec<KnownNode>,
-    /// Who the client says it is.
-    pub device: Device,
     /// The space it works in, in hexadecimal digits.
     pub space: String,
-    /// The devices whose entries count in this space.
-    pub writers: Vec<KnownDevice>,
     /// How long the client tries one step again before it gives up.
     pub patience_secs: Secs,
     /// How long a node may take for a new connection.
@@ -48,6 +67,33 @@ pub struct Orders {
     pub steps: Vec<Step>,
 }
 
+/// As who a computer comes into the space of its orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Comes {
+    /// As a device of a member. Before each step with the head it reads the signed lists of the space, as an app
+    /// does.
+    AsAMember,
+    /// As somebody who wants what is not his. It asks for no list of the space, so that every step of its orders
+    /// goes to the nodes. The signed lists of its own first space it has read before, as the right computer that
+    /// it was until then.
+    AsAStranger(Shows),
+}
+
+/// What a computer shows a node on a new connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shows {
+    /// Its credential, and a proof made with its key.
+    ItsOwn,
+    /// The same credential with a proof by another key: somebody has copied the file with the credential.
+    AnotherKey,
+    /// The same credential with a proof that was good on another connection.
+    AnotherConnection,
+    /// A credential for the same device, member and account that another storage has signed.
+    AnotherStorage,
+}
+
 /// A node as a client knows it before the first connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownNode {
@@ -55,42 +101,6 @@ pub struct KnownNode {
     pub id: String,
     /// Where it answers: the relay of the test, which passes on what it gets.
     pub address: SocketAddr,
-}
-
-/// The credential of a device and the key it signs with. Both are made for one run of the test.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Device {
-    /// The encoded credential, in base64.
-    #[serde(serialize_with = "azlin_proto::secret::exposed")]
-    pub credential: Secret<String>,
-    /// Which account the credential names, in hexadecimal digits. An app has this and the ids in `who` from
-    /// its registration.
-    pub account: String,
-    pub who: KnownDevice,
-    /// The seed of the device's key, in base64.
-    #[serde(serialize_with = "azlin_proto::secret::exposed")]
-    pub seed: Secret<String>,
-    pub signs: Signs,
-}
-
-/// A device as the others in its space know it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KnownDevice {
-    /// Whose device it is, and which one, in hexadecimal digits.
-    pub member: String,
-    pub device: String,
-    /// The public half of its key, in base64.
-    pub public: String,
-}
-
-/// What a device signs on a new connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Signs {
-    /// The text of this connection, as every client does.
-    ThisConnection,
-    /// The text of another connection: somebody has copied the credential and a proof that was good there.
-    AnotherConnection,
 }
 
 /// One thing that a client does.
@@ -107,11 +117,21 @@ pub enum Step {
     },
     /// Moves the head of the space one number up, to a new entry of its log. What the entry stands for is
     /// made from the number `mark`.
-    MoveHead { mark: u32 },
+    MoveHead { mark: u32, names: Names },
     /// Asks for the head.
     ReadHead,
     /// Asks for the pack with this id and writes what comes to the file `into`.
     Read { id: String, into: PathBuf },
+}
+
+/// Which packs a new head says that it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Names {
+    /// Those that this process has stored.
+    WhatWasStored,
+    /// One more, with this number, which was sealed and never sent.
+    AndOneThatNobodyStored { pack: u32 },
 }
 
 /// Whether a client waits for [`GO`] in the middle of a step.
@@ -119,6 +139,8 @@ pub enum Step {
 #[serde(rename_all = "snake_case")]
 pub enum Pause {
     Nowhere,
+    /// After the client has said that the pack is sealed and before it sends the first byte of it.
+    BeforeTheFirstByte,
     /// After the node has confirmed the bytes of the pack and before the client asks for the commit.
     BeforeCommit,
 }
@@ -135,6 +157,8 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Told {
+    /// The account is open, and all its computers are in. This is its number, and its first space.
+    AccountOpen { account: String, space: String },
     /// The client's own word, before anything is sent: the pack is sealed and the test has a copy.
     Sealed { pack: u32, id: String, bytes: u64 },
     /// The storage has the bytes of the pack.
@@ -204,6 +228,8 @@ pub enum FailureKind {
     Refused(String),
     /// A node says that a right of this device in the space has ended.
     NoRightAnyMore,
+    /// The storage takes no head that needs something which it does not have.
+    Lacks,
     /// A node has answered that it cannot be done now, for example because too few servers are there.
     NotNow,
     /// No node could be reached, or no answer came: it may work the next time.

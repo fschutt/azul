@@ -35,13 +35,15 @@ fn a_step_counts_only_when_too_few_pieces_of_all_that_is_new_are_left() {
         object: "log/3".to_string(),
     };
     let new = |of_pack| {
-        let new = [left(pack(2), of_pack), left(entry.clone(), 3)];
-        let old = [left(pack(1), 4), left(Thing::Head, 2)];
-        new.into_iter().chain(old).collect::<Vec<Left>>()
+        vec![
+            left(pack(2), of_pack),
+            left(entry.clone(), 3),
+            left(pack(1), 4),
+        ]
     };
     assert_eq!(reached(&new(3), 2, 3), Ok(()));
     // a piece of the pack went home before the second kill
     assert!(reached(&new(4), 2, 3).is_err());
-    // the disks were not asked for the head
-    assert!(reached(&new(3)[..3], 2, 3).is_err());
+    // the disks were not asked for the entry
+    assert!(reached(&new(3)[..1], 2, 3).is_err());
 }

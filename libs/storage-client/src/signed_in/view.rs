@@ -234,9 +234,10 @@ impl AccountView for View<'_> {
         Read::Known(since.stamp())
     }
 
-    /// The rules of an account do not say it, and the start value stands in the servers.
+    /// The account has no rule for it, and the servers say the same. So the first number that a space gets needs a
+    /// passkey, and counts two days later.
     fn history_days(&self) -> Read<HistoryDays> {
-        Read::NotKnown(Why::NoAnswer)
+        Read::NotThere
     }
 
     fn guest(&self, _account: AccountId, _member: MemberId) -> Read<GuestSays> {

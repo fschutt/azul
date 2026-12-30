@@ -145,6 +145,7 @@ fn storage_of(line: &str) -> Result<StorageAddress> {
     match AzlinText::read(line).map_err(|why| anyhow!("--storage: {why}"))? {
         AzlinText::Storage(storage) => Ok(storage),
         AzlinText::Account(_) => bail!("--storage: this line is for a computer that joins an account (azdrive cloud join)"),
+        AzlinText::Invited(_) => bail!("--storage: this line is an invitation, it opens an account of its own"),
         AzlinText::App(_) => bail!("--storage: this line is for an app and names no storage"),
     }
 }
@@ -213,7 +214,7 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     input.context("the line of the other computer")?;
     let address = match AzlinText::read(&line).map_err(|why| anyhow!("the line of the other computer: {why}"))? {
         AzlinText::Account(address) => address,
-        AzlinText::Storage(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
+        AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
     };
     let device = comes_in(&joining, &folder, &address)?;
     let value = json!({

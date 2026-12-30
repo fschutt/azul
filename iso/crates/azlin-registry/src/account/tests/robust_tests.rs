@@ -586,6 +586,7 @@ fn s9d_21_refusals_are_named_in_2_5() {
             Code::Conflict,
             "invitation_over",
         ),
+        (AccountRefusal::Erased, Code::Conflict, "erased"),
     ];
     assert_eq!(table.len(), AccountRefusal::ALL.len());
     let mut words = BTreeSet::new();

@@ -149,7 +149,7 @@ fn a_link_in_the_place_of_an_older_one_has_other_keys() {
     let newer = draw(&Audience::Members, None, &mut entropy);
     let (list, _) = shared(&FILES, &mut entropy);
     let sealed = newer.own().seal_list(&list, &mut entropy).unwrap();
-    let instead = newer
+    let (change, parts) = newer
         .instead(
             &wish(Audience::Members),
             sealed.id(),
@@ -158,25 +158,25 @@ fn a_link_in_the_place_of_an_older_one_has_other_keys() {
             &mut entropy,
         )
         .unwrap();
-    let LinkUpdating::Rotate { to, audience, .. } = &instead.change else {
-        panic!("{:?}", instead.change)
+    let LinkUpdating::Rotate {
+        to,
+        audience,
+        title: Setting::Is(title),
+        message: Setting::Is(message),
+        ..
+    } = &change
+    else {
+        panic!("{change:?}")
     };
     assert_eq!((*to, audience), (newer.id(), &Audience::Members));
+    assert_eq!(parts.grants, list.grants().unwrap());
     assert!(older.id() != newer.id() && *older.own() != *newer.own());
 
     let bytes = sealed.into_bytes();
-    let read = |own: &Own| SharedList::open(&bytes, &SPACE, &own.opens().unwrap());
+    let read = |own: &Own| own.open_list(&bytes, &SPACE);
     assert_eq!(read(newer.own()).unwrap(), list);
     assert_eq!(read(older.own()).unwrap_err(), NotRead::Closed);
 
-    let [LinkChange::Title {
-        to: Setting::Is(title),
-    }, LinkChange::Message {
-        to: Setting::Is(message),
-    }] = instead.texts.changes.as_slice()
-    else {
-        panic!("{:?}", instead.texts)
-    };
     let texts = |own: &Own| {
         let key = own.opens().unwrap();
         (

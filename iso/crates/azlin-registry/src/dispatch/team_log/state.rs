@@ -16,6 +16,7 @@ use azlin_wire::verbs::TeamEntry;
 use crate::apply::{Code, Refusal};
 use crate::entries::{each_entry, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
+use crate::restore::history::Floors;
 use crate::store::RegistryRead;
 
 /// The states of teams that this server has in its memory.
@@ -138,10 +139,14 @@ pub(super) fn team_at(
 
 /// Works the state out from the first entry on. Nobody asks the signatures again: they were right when the entry came, and a key that
 /// signed last year may be gone since.
+///
+/// After a restore of the whole storage the next entry has to carry its number. Example: a laptop that was off sends the entry that it signed
+/// before the restore, and it is refused, because it was written for a log that no longer goes on like that.
 fn read_again(
     rows: &(impl RegistryRead + ?Sized),
     mark: &LogMark,
 ) -> Result<TeamState, StoreError> {
+    let floors = Floors::read(rows)?;
     let mut state = TeamState::empty(mark.account);
     let mut read: Option<LogMark> = None;
     each_entry(
@@ -150,6 +155,7 @@ fn read_again(
         EntryKey::first_of(LogOf::Team),
         |row| -> Result<(), StoreError> {
             let entry = stored(&row)?;
+            floors.raise(&mut state, entry.epoch)?;
             apply_stored(&mut state, &entry, row.time)
                 .map_err(|_| StoreError::Corrupt("an entry of a team log that its log refuses"))?;
             read = Some(LogMark::after(read.as_ref(), &row, None));
@@ -159,6 +165,7 @@ fn read_again(
     if read.is_none_or(|read| read.run != mark.run) {
         return Err(StoreError::Corrupt("a team log beside its mark"));
     }
+    floors.raise_to_the_newest(&mut state)?;
     settle(&mut state, mark.settled);
     Ok(state)
 }

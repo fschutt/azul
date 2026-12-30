@@ -24,7 +24,7 @@ use azul_crypto::kdf::Context;
 use zeroize::Zeroizing;
 
 use crate::{
-    list::{NotMade, SharedList},
+    list::{NotMade, NotRead, SharedList},
     open_key,
     sealed::{open, seal, NotSealed},
     LinkUrl, UrlError,
@@ -174,6 +174,16 @@ impl Own {
     ) -> Result<SealedPack, NotMade> {
         let key = self.opens().map_err(|NotSealed| NotMade::Crypto)?;
         list.seal(&key, entropy)
+    }
+
+    /// Opens the list again, for a link that gets another address while its files stay.
+    ///
+    /// # Errors
+    ///
+    /// See [`NotRead`].
+    pub fn open_list(&self, sealed: &[u8], space: &SpaceId) -> Result<SharedList, NotRead> {
+        let key = self.opens().map_err(|NotSealed| NotRead::Closed)?;
+        SharedList::open(sealed, space, &key)
     }
 }
 

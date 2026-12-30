@@ -23,5 +23,6 @@ pub use rights::may;
 pub use rights::shares::{link_of, link_ref};
 pub use rows::{NoRow, Which};
 
+// the tests of an order that asks for a right use the teams of these
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
