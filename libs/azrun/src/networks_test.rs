@@ -67,7 +67,7 @@ fn the_same_host_in_two_networks_has_two_apps_with_folders_of_their_own() {
     assert!(of(&old).is_running(), "an order in one network does nothing in the other");
     networks.shutdown();
     assert!(!first.is_running());
-    assert_eq!(networks.of(&network(3)).unwrap_err().status, 503, "nothing starts any more");
+    assert_eq!(networks.of(&network(3)).err().unwrap().status, 503, "nothing starts any more");
 }
 
 #[test]
