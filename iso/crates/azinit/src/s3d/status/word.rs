@@ -100,7 +100,10 @@ pub(super) fn facts(node: &Node, m: &Metrics, counted: Counted<'_>, now: i64) ->
         placed: counted.placed.map_or(PlacedPieces::NoneHere, |health| {
             PlacedPieces::Report(Box::new(health.clone()))
         }),
-        databases: HeldList::None,
+        databases: node
+            .papers
+            .as_ref()
+            .map_or(HeldList::None, |papers| papers.held()),
         group_key: counted.group_key,
     }
 }

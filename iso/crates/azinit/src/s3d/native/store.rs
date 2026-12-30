@@ -33,6 +33,7 @@ use super::pay::Prices;
 use super::room::Used;
 use crate::s3d::control::Looked;
 use crate::s3d::feed::Feed;
+use crate::s3d::group_signs::GroupSigns;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
@@ -254,12 +255,19 @@ pub struct NodeStore {
     node: Arc<Node>,
     shares: Shares,
     feed: Arc<Feed>,
+    signs: GroupSigns,
 }
 
 impl NodeStore {
     #[must_use]
     pub fn new(node: Arc<Node>, shares: Shares, feed: Arc<Feed>) -> NodeStore {
-        NodeStore { node, shares, feed }
+        let signs = GroupSigns::new(node.keys.clone());
+        NodeStore {
+            node,
+            shares,
+            feed,
+            signs,
+        }
     }
 }
 
@@ -385,19 +393,25 @@ impl Store for NodeStore {
         }
     }
 
-    async fn time(&self, _: TimeQuestion) -> Read<TimeAnswer> {
-        // the metadata group signs no time yet
-        Read::NotKnown(Why::NoAnswer)
+    async fn time(&self, question: TimeQuestion) -> Read<TimeAnswer> {
+        let now = || async {
+            match self.node.group_time().await {
+                Ok(now) => Read::Known(now),
+                Err(why) => {
+                    log::info!(target: "azlin::native", "azlin/1: the leader of the metadata group does not say the time: {why}");
+                    Read::NotKnown(Why::NoAnswer)
+                }
+            }
+        };
+        self.signs.time(question, now).await
     }
 
-    async fn space_head(&self, _: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
-        // the metadata group signs no heads yet
-        Read::NotKnown(Why::NoAnswer)
+    async fn space_head(&self, head: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
+        self.signs.space_head(head).await
     }
 
-    async fn team_head(&self, _: TeamHead) -> Read<SignedPaper<TeamHead>> {
-        // see `space_head`
-        Read::NotKnown(Why::NoAnswer)
+    async fn team_head(&self, head: TeamHead) -> Read<SignedPaper<TeamHead>> {
+        self.signs.team_head(head).await
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
