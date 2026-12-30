@@ -114,7 +114,7 @@ fn a_store_that_cannot_clear_the_secret_before_has_kept_the_new_one() {
         keeps(&kept, &secret(6000), PLAIN, None, "1");
         kept.is_stuck = true;
         let before = store(&kept, TARGET, &new, PLAIN, None, "2").expect("the new one is kept");
-        assert!(matches!(before, Before::Left(_)), "{before:?}");
+        assert!(matches!(&before, Before::Left(why) if why.to_string() == "no entry goes"), "{before:?}");
         assert_eq!(read(&kept, TARGET).expect("read"), Some((new, PLAIN)));
     }
 }
