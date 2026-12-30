@@ -1,6 +1,6 @@
 //! Files that hold a secret: read with a cap, checked for their mode, written with mode 0600 in a
 //! folder of mode 0700. On Windows a file and a folder that are made private here get an access list for this user, the system and
-//! the administrators (`azul_storage::durable`); one that is there already is not checked.
+//! the administrators (`azul_storage::durable`), and the access list of one that is there already is read ([`check_private`]).
 
 use std::{
     ffi::OsStr,
@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 
+#[cfg(any(windows, test))]
+use azul_storage::beneath::win::{self, Right};
 use azul_storage::beneath::Dir;
 
 use super::exit::{Failure, CANNOT_CREATE, CONFIG, IO, REFUSED};
@@ -60,13 +62,14 @@ pub(super) fn me() -> u32 {
     azul_storage::scratch::user_number()
 }
 
-/// Windows has no such number, and no check here asks for it there.
+/// Windows has no such number. The checks there read the access list, which names the user.
 #[cfg(not(unix))]
 pub(super) fn me() -> u32 {
     0
 }
 
 /// Which other users can get at a file, beside its owner.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(crate) enum Others {
     Read = 0o077,
@@ -91,10 +94,77 @@ pub(crate) fn check_file(path: &Path, me: u32, others: Others, refused: impl Fn(
     Ok(())
 }
 
-/// Windows has no such mode. What is made there gets an access list ([`open_new`]).
-#[cfg(not(unix))]
-fn check_file(_path: &Path, _me: u32, _others: Others, _refused: impl Fn(u32) -> String) -> Result<(), Failure> {
-    Ok(())
+/// What the access list of a file on Windows means for this program: `others` is who has `right` on it besides this user, the system and the
+/// administrators. Their owner is among them when it is somebody else. A file that is not there is not refused here.
+///
+/// Example: a key file in `C:\Users\anna` belongs to her alone. One in a folder that she made at `C:\keys` can be read by every user of the
+/// computer, because Windows hands that right on from `C:\`.
+#[cfg(any(windows, test))]
+fn judged_file(path: &Path, right: Right, others: std::io::Result<win::Others>, what: &str) -> Result<(), Failure> {
+    let (who, others_are_all) = match others {
+        Ok(win::Others::Nobody) => return Ok(()),
+        Ok(others) => (named(&others), others == win::Others::Everybody),
+        // The question for the list and the reading of the file do not take a long relative path in the same way: "not found" from the first
+        // counts only when the second says so too.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_missing(path) => return Ok(()),
+        Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
+    };
+    let path = path.display();
+    let can = match right {
+        Right::ReadOrChange => "readable by others",
+        Right::Change | Right::TakeAway => "open to changes by others",
+    };
+    Err(Failure::config("file-too-open", format!("{path} is {can} ({who}): {what}. {}", way_out(others_are_all, &path.to_string(), ""))))
+}
+
+/// Whether the file system says that nothing is at `path`.
+#[cfg(any(windows, test))]
+fn is_missing(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// What a person can do about it. `inside` is what `icacls` needs for a folder, so that the files in it get the same list. The system keeps its
+/// right: a job of the Task Scheduler may run as the system and has to read the file. A stick or a card (FAT, exFAT) keeps no access lists, so
+/// nothing can be set there.
+#[cfg(any(windows, test))]
+fn way_out(everybody: bool, path: &str, inside: &str) -> String {
+    if everybody {
+        return String::from("Its disk may keep no access lists, as a USB stick does. Copy it to a folder of your own on this computer");
+    }
+    format!("Leave it to yourself with icacls \"{path}\" /inheritance:r /grant:r <your user name>:{inside}F *S-1-5-18:{inside}F. When it belongs to somebody else, take it over first with icacls \"{path}\" /setowner <your user name>")
+}
+
+/// As [`judged_file`], for a folder and the right to take away what is in it. A folder for a public file may be open to somebody whom a person has
+/// named, and one for a secret to nobody.
+#[cfg(any(windows, test))]
+fn judged_folder(dir: &Path, for_mode: u32, others: std::io::Result<win::Others>) -> Result<(), Failure> {
+    let others = others.map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
+    let is_open = match &others {
+        win::Others::Nobody => false,
+        win::Others::These(_) => is_private(for_mode) || others.is_everybody(),
+        win::Others::Everybody => true,
+    };
+    if !is_open {
+        return Ok(());
+    }
+    let (dir, who) = (dir.display(), named(&others));
+    Err(Failure::config(
+        "dir-too-open",
+        format!(
+            "{dir} can be changed by others ({who}): a file in it could be taken away and put back. {}",
+            way_out(others == win::Others::Everybody, &dir.to_string(), "(OI)(CI)"),
+        ),
+    ))
+}
+
+/// The others in a message, as `icacls` and the security page of a file show an unknown one.
+#[cfg(any(windows, test))]
+fn named(others: &win::Others) -> String {
+    match others {
+        win::Others::Nobody => String::from("nobody"),
+        win::Others::These(sids) => sids.join(", "),
+        win::Others::Everybody => String::from("everybody"),
+    }
 }
 
 /// Refuses what belongs to neither this user (`me`) nor root. Root itself takes what the person at the command line names; the jobs that root runs
@@ -110,12 +180,16 @@ pub(crate) fn check_owner(path: &Path, owner: u32, me: u32) -> Result<(), Failur
     ))
 }
 
-/// A file that holds a secret must be of this user or of root, and not readable by group or others.
+/// A file that holds a secret must be of this user or of root, and not readable by group or others. On Windows its access list may name only
+/// this user, the system and the administrators.
 ///
 /// # Errors
 ///
 /// A failure (78, `file-too-open` or `other-owner`) that says what to run, and (74) for a file whose mode cannot be read.
 pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
+    #[cfg(windows)]
+    return judged_file(path, Right::ReadOrChange, win::others_with(path, Right::ReadOrChange), what);
+    #[cfg(unix)]
     check_file(path, me(), Others::Read, |mode| format!("{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600", path.display()))
 }
 
@@ -125,6 +199,9 @@ pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
 ///
 /// As [`check_private`].
 pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
+    #[cfg(windows)]
+    return judged_file(path, Right::Change, win::others_with(path, Right::Change), what);
+    #[cfg(unix)]
     check_file(path, me(), Others::Write, |mode| format!("{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w", path.display()))
 }
 
@@ -193,9 +270,9 @@ fn check_folder(dir: &Path, me: u32, for_mode: u32) -> Result<(), Failure> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_folder(_dir: &Path, _me: u32, _for_mode: u32) -> Result<(), Failure> {
-    Ok(())
+#[cfg(windows)]
+fn check_folder(dir: &Path, _me: u32, for_mode: u32) -> Result<(), Failure> {
+    judged_folder(dir, for_mode, win::others_with(dir, Right::TakeAway))
 }
 
 /// Writes the folder `dir` to the disk: the names in it (a file that was renamed into it) are there after a power loss.
@@ -485,3 +562,7 @@ impl Drop for PartFile {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "perm_test.rs"]
+mod tests;
