@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_drive",
-    "description": "The copy to the drive on the Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora). Where the copy program is not on the server the card asks for three things (the bucket, the region and the public key of the drive) and has one button. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.",
+    "description": "The copy to the drive on the Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora). Where the copy program is not on the server the card has one button for the details. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.",
     "only_on": [
       "linux",
       "windows",
@@ -119,7 +119,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Nothing given yet: the card names the three things and has one button"
+        "text": "SHOT Nothing given yet: the card says what the server may do in the drive, and has one button"
       },
       {
         "op": "take_screenshot"
@@ -167,7 +167,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Bucket mail-drops, region auto, key 01234567."
+        "text": "Storage eu1, file request 33333333."
       },
       {
         "op": "assert_response",
@@ -222,8 +222,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.drive.key",
-        "equals": "01234567"
+        "path": "result.drive.request",
+        "equals": "33333333"
       },
       {
         "op": "azworkspace_state"
@@ -451,7 +451,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The four steps are done: every step is green and the steps can be run again"
+        "text": "SHOT The four steps are done and the server has no key for the storage yet: the card asks for a new line"
       },
       {
         "op": "take_screenshot"
