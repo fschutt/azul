@@ -14,8 +14,8 @@ use crate::session::{
 use crate::testkit::{connection, key_proof, Fixture};
 
 use super::support::{
-    add_app, app_proof, commit, day, device_proof, device_row, grant_of, key_of, nonce, refusal_of,
-    stamp, text, way_cmd, with_key, FailsAfter, SeededEntropy, SCENARIO_NOW,
+    add_app, app_proof, commit, day, device_proof, device_row, grant_of, key_of, memory, nonce,
+    refusal_of, stamp, text, way_cmd, with_key, FailsAfter, SeededEntropy, SCENARIO_NOW,
 };
 
 const NOW: u64 = SCENARIO_NOW;
@@ -126,7 +126,7 @@ fn s9b_16_a_way_back_signs_without_a_chip() {
     let asks = request(&fx, from, proof);
     let cmd = prepare_refresh(&mut SeededEntropy::new(3), asks).unwrap();
     assert_eq!(cmd.subject, expected);
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &cmd).unwrap();
+    let applied = apply_refresh(&fx.reg, &memory(), &fx.ctx(7, NOW), &cmd).unwrap();
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
@@ -164,7 +164,7 @@ fn s9b_16_a_frame_from_another_connection_is_refused() {
     let mut asks = of_device(&fx, &shown);
     asks.exporter = connection(0x99);
     let cmd = prepare_refresh(&mut SeededEntropy::new(4), asks).unwrap();
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &cmd).unwrap();
+    let applied = apply_refresh(&fx.reg, &memory(), &fx.ctx(7, NOW), &cmd).unwrap();
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
@@ -186,7 +186,7 @@ fn s9b_03_a_lost_answer_through_the_frames() {
         assert_eq!(asks.wire.from.says(), from);
         let cmd = prepare_refresh(&mut entropy, asks).unwrap();
         let unix = NOW + u64::from(connection);
-        let applied = apply_refresh(&fx.reg, &fx.ctx(7, unix), &cmd).unwrap();
+        let applied = apply_refresh(&fx.reg, &memory(), &fx.ctx(7, unix), &cmd).unwrap();
         assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
         commit(&mut fx, &applied);
         let row = device_row(&fx, fx.device);

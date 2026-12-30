@@ -130,6 +130,7 @@ verbs! {
     DeviceRemove = 0x000a, "device_remove", Session;
     MemberAssert = 0x000b, "member_assert", Session;
     PushRegister = 0x000c, "push_register", Session;
+    NodeOrder = 0x000d, "node_order", Session;
     PackPut = 0x0101, "pack_put", Data;
     ShardPut = 0x0102, "shard_put", Data;
     ShardForward = 0x0103, "shard_forward", Data;
@@ -153,6 +154,7 @@ verbs! {
     SpaceChainGet = 0x020b, "space_chain_get", Space;
     SpaceHistorySet = 0x020c, "space_history_set", Space;
     KeysAdd = 0x020d, "keys_add", Space;
+    SpaceList = 0x020e, "space_list", Space;
     LinkCreate = 0x0301, "link_create", Sharing;
     LinkUpdate = 0x0302, "link_update", Sharing;
     LinkRevoke = 0x0303, "link_revoke", Sharing;
@@ -208,6 +210,7 @@ impl Verb {
             | Verb::SpaceKeyGet
             | Verb::LogGet
             | Verb::SpaceChainGet
+            | Verb::SpaceList
             | Verb::LinkList
             | Verb::InboxList
             | Verb::TeamLogGet
@@ -222,6 +225,7 @@ impl Verb {
             | Verb::DeviceRemove
             | Verb::MemberAssert
             | Verb::PushRegister
+            | Verb::NodeOrder
             | Verb::PackPut
             | Verb::ShardPut
             | Verb::ShardForward

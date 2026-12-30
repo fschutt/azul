@@ -408,6 +408,7 @@ fn text_for(app: App, link: &str) -> Option<AppText> {
             AzlinText::App(_)
             | AzlinText::Storage(_)
             | AzlinText::Account(_)
+            | AzlinText::Person(_)
             | AzlinText::Invited(_),
         )
         | Err(_) => None,

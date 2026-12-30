@@ -130,7 +130,6 @@ fn issue(world: &mut World, key: &LiveKey, from: LeaderTime, until: LeaderTime) 
         account: AccountId::from_bytes([1; 16]),
         member: MemberId::from_bytes([2; 16]),
         device: None,
-        family: None,
         policy_epoch: PolicyEpoch::ZERO,
         scopes: Some(
             Scopes::new(vec![Scope::LogAppend {

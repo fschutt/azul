@@ -34,7 +34,18 @@ use crate::record::{BeforeRecord, SignedRecord, TidyUp};
 /// Caller: `write_pack`, `read_pack`; the node, before it reads the object.
 pub const RECORD_PACK_MAX: ByteCount = ByteCount::mib(4);
 
+/// The first bytes of each pack with records.
 const MARK: &[u8; 16] = b"azlin-records-1\n";
+
+/// Whether an object begins like a pack with records. A node asks this for the class `Records` when the first bytes of
+/// an object arrive. The rest is compared when a record names the pack ([`TidyUp::open`]).
+///
+/// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
+///
+/// Caller: `pack_put` of the node.
+pub fn begins_like_a_record_pack(first: &[u8]) -> bool {
+    first.starts_with(MARK)
+}
 
 /// One record: the longest text, its signatures, and the frame.
 const ROW_LIMITS: Limits = Limits {

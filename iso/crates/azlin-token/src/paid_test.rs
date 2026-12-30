@@ -270,6 +270,56 @@ fn what_the_storage_has_is_not_brought_again() {
     assert_eq!(never.expect_err("a version of its own").status, 409);
 }
 
+/// RED when an entitlement for a deleted account is brought every minute for ever, or when it is dropped and nobody hears that
+/// somebody pays for nothing.
+#[test]
+fn what_no_account_will_ever_have_is_told_once() {
+    let (svc, db) = sqlite_service();
+    show(&svc, ANNA, &period_token(&db)).unwrap();
+    let anna: AccountId = ANNA.parse().unwrap();
+    let never = |version| {
+        let why = WhyNever::Erased;
+        let never = Delivered::Never { version, why };
+        ready(delivered(&svc, &plans(), &anna, never, now()))
+    };
+    let told = || db.count("from node_events where kind = 'token_tick'");
+    never(1).expect("noted");
+    assert!(versions_owed(&svc).is_empty());
+    assert_eq!(told(), 1);
+    // the answer of the function got lost, and azctl says it again
+    never(1).expect("noted");
+    assert_eq!(told(), 1);
+    // a version that nobody made is no news
+    assert_eq!(never(9).expect_err("a version of its own").status, 409);
+    assert_eq!(told(), 1);
+    // the next month is paid for as well
+    show(&svc, ANNA, &period_token(&db)).unwrap();
+    assert_eq!(versions_owed(&svc), [(ANNA.to_string(), 2)]);
+    never(2).expect("noted");
+    assert_eq!(told(), 2);
+    // the server was wrong, and the operator has all of them signed again
+    ready(again(&svc, &plans(), None, 10, now())).expect("it answers");
+    assert_eq!(versions_owed(&svc), [(ANNA.to_string(), 3)]);
+}
+
+/// RED when a single server can say a number behind which no version comes. Anna could never get a plan again.
+#[test]
+fn a_server_cannot_use_up_the_numbers_of_an_account() {
+    let (svc, db) = sqlite_service();
+    show(&svc, ANNA, &period_token(&db)).unwrap();
+    let anna: AccountId = ANNA.parse().unwrap();
+    let says = |newest| {
+        let newest = Delivered::HasAnother { newest };
+        ready(delivered(&svc, &plans(), &anna, newest, now()))
+    };
+    for newest in [u64::MAX, u64::MAX - 1, LOST_MOST + 2] {
+        assert_eq!(says(newest).expect_err("too high").status, 409);
+    }
+    assert_eq!(versions_owed(&svc), [(ANNA.to_string(), 1)]);
+    says(LOST_MOST + 1).expect("an old backup");
+    assert_eq!(versions_owed(&svc), [(ANNA.to_string(), LOST_MOST + 2)]);
+}
+
 /// The database of the payments came back from a backup of last week. The storage has a higher version than it.
 #[test]
 fn after_an_old_backup_the_next_version_is_above_the_one_of_the_storage() {

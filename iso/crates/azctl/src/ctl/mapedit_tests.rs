@@ -20,6 +20,7 @@ const DISK_GB: u32 = 16_000;
 /// share.
 fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
     let mut m = fixture::first("eu1", rule, T0);
+    m.payments = vec![fixture::payments_key(T0)];
     let mut server_id = 0u32;
     let mut disk_id = 0u32;
     for (i, servers) in dcs.iter().enumerate() {

@@ -1,9 +1,9 @@
 //! The head of a space, the one value that says which files it has now, and how long the old ones stay: `head_get`, `head_set`, `head_list`,
-//! `restore_as_of`, `retention_set`.
+//! `restore_as_of`, `retention_set`. And which spaces somebody has: `space_list`.
 
 use azlin_chain::{Signed, SpaceHead};
 use azlin_contract::native::{Right, Verb};
-use azlin_regbase::{DeviceId, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, SpaceId};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     body::{Body, BodyLength},
     head::Header,
     ids::{Again, HeadHash, HeadNumber, Named},
-    limits::{HEADS_MOST, HEAD_MOST, NEEDS_MOST},
+    limits::{HEADS_MOST, HEAD_MOST, NEEDS_MOST, SPACES_MOST},
     question::{Answer, Ask},
     values::{Amount, HeadBytes, HeadCount, List, Setting, Switch},
     verbs::{
@@ -347,17 +347,17 @@ header! {
     /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
     ///
     /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
-    /// `head_list`, makes a restore of this space ([`RestoreOf::Space`]) with the next number and the one row "the log of this space ends with that
-    /// entry", and signs it with the key that signs the map.
+    /// `head_list`, makes a restore of this space ([`RestoreOf::Space`]) with a new number and the one row "the log of this space ends with that
+    /// entry", and signs it with the key that signs the map. The new number is the time in seconds, or one more than the last one when that is higher.
     ///
     /// The node takes only signatures of keys that sign the map now, anything else is `bad_request`. Then it looks whether it has the record:
     ///
     /// - It has it, and it says the same ([`SignedRestore::says_the_same`]). Nothing moves. The node keeps the signatures that it does not have yet;
     ///   when there are [`crate::limits::RESTORE_SIGNERS_MOST`] already, those of keys that count no longer make room. The answer is that of the first
     ///   time, so `azctl` simply asks again when an answer was lost.
-    /// - It has another one with this number, or the number is not the next one of all restores of the storage: `conflict` with
-    ///   [`crate::refuse::Lost::Restore`]. So nobody can use an old record a second time.
-    /// - The number is the next one. Before anything changes, the head that is there is `now` (otherwise `conflict` with
+    /// - It has another one with this number, or a restore with a higher number is there: `conflict` with [`crate::refuse::Lost::Restore`]. So nobody can
+    ///   use an old record a second time. There may be gaps between the numbers.
+    /// - The number is above all others. Before anything changes, the head that is there is `now` (otherwise `conflict` with
     ///   [`crate::refuse::Lost::Head`]), the head `from` is still kept (otherwise `not_found` with [`crate::refuse::Missing::Head`]), and the row is
     ///   the entry that this head names (otherwise `bad_request`). For [`Restoring::SignAgain`] there is nothing to do with a new record: it is
     ///   `not_found` with [`crate::refuse::Missing::Restore`].
@@ -483,5 +483,104 @@ impl Ask for RetentionSet {
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SpaceChange::MOST)
+    }
+}
+
+// ---- space_list ----
+
+header! {
+    /// Asks for the spaces in which this person has a role now, directly or through a group, also those of other accounts. An app gets those of its
+    /// grants. A link gets nothing, and neither does somebody who is just coming back: first he has a device again.
+    ///
+    /// Example: Anna loses her only laptop and comes back with the printed code. She has her account and her key again, and no other answer tells her
+    /// which spaces are hers. Without this one her program would make a new, empty space, and she would think that her files are gone.
+    SpaceList {
+        /// The last space of the part before this one.
+        1 must after: Setting<SpaceId>,
+    }
+}
+
+header! {
+    /// The body is an [`OwnSpaces`].
+    ///
+    /// It is the word of a server and gives nobody a right. The device reads the list of the members of each space and goes by that. A space that it cannot
+    /// open is shown as such, and one that it knows and does not find here stays: the device asks another server and says so.
+    ///
+    /// A server that cannot read its rows answers `retry_after` and never an empty list. So an empty list means that he has no space, and a program
+    /// still makes a first one only in an account that it opened itself.
+    SpaceListAnswer {
+        1 must rest: Rest,
+    }
+}
+
+impl SpaceListAnswer {
+    /// What the next question names in `after`, out of the body of this answer. Nothing when this was the last part.
+    ///
+    /// # Errors
+    ///
+    /// The spaces are not in order, one of them stood in a part before, or more is to come after a part without any: the client would ask the same
+    /// question for ever.
+    pub fn next(&self, asked: &SpaceList, body: &OwnSpaces) -> Result<Option<SpaceId>, Bad> {
+        body.check()?;
+        let after = match asked.after {
+            Setting::Unset => None,
+            Setting::Is(after) => Some(after),
+        };
+        let spaces = body.spaces.as_slice().iter().map(|own| own.space);
+        self.rest.next(spaces, after, "spaces")
+    }
+}
+
+choice! {
+    /// How a space is now. A space is never deleted, so its number is never the one of another space.
+    #[derive(Copy)]
+    SpaceIs {
+        1 InUse,
+        /// It takes no writes any more and can be read.
+        2 Archived { since: LeaderTime },
+    }
+}
+
+header! {
+    /// A space in which somebody has a role. Its name is not here, because the server does not know it.
+    #[derive(Copy)]
+    OwnSpace {
+        1 must space: SpaceId,
+        /// Whose space it is. It can be another account than the one of the person who asks.
+        2 must account: AccountId,
+        3 must state: SpaceIs,
+    }
+}
+
+header! {
+    /// The body of the answer to `space_list`, in the order of the numbers of the spaces.
+    OwnSpaces {
+        1 must spaces: List<OwnSpace, 0, SPACES_MOST>,
+    }
+}
+
+impl Body for OwnSpaces {
+    fn check(&self) -> Result<(), Bad> {
+        let spaces = self.spaces.as_slice();
+        if spaces.is_sorted_by(|one, next| one.space < next.space) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "spaces" })
+        }
+    }
+}
+
+impl Ask for SpaceList {
+    const VERB: Verb = Verb::SpaceList;
+    type Answer = SpaceListAnswer;
+
+    fn right(&self) -> Right {
+        Right::Own
+    }
+}
+
+impl Answer for SpaceListAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(OwnSpaces::MOST)
     }
 }

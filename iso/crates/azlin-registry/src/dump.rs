@@ -202,7 +202,7 @@ fn revocation_belongs(dump: &AccountDump, row: &RevocationRow) -> bool {
     match row.subject {
         RevocationSubject::Device(id) => dump.devices.iter().any(|d| d.device == id),
         RevocationSubject::Member(account, _) => account == dump.account.account,
-        RevocationSubject::CredentialNonce(_) | RevocationSubject::KeyEpoch(..) => false,
+        RevocationSubject::KeyEpoch(..) => false,
     }
 }
 

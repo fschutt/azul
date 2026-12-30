@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{compiled, last, Machine, Refused, Signals, Step, ToItself, Told, Who};
+use crate::{alone, compiled, last, Machine, Refused, Signals, Step, ToItself, Told, Who};
 
 const SET_FILTER: libc::c_ulong = 1;
 /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP gets slower.
@@ -56,6 +56,16 @@ pub fn install(who: Who) -> io::Result<()> {
         Who::Engine | Who::Host | Who::CiEngine(_) => KEEP_SPEED,
     };
     put(&compiled(here()?, who, Told::Nobody), flags).map(|_| ())
+}
+
+/// Closes in this process, which has the filter of a job already, what a program that works alone has no use for ([`alone`]): other processes, and the modes,
+/// attributes and times of files. The program that it becomes after this has the same filter.
+///
+/// # Errors
+///
+/// As [`install`].
+pub fn install_alone() -> io::Result<()> {
+    put(&alone(here()?), 0).map(|_| ())
 }
 
 /// Closes in this process, a sandbox of the server functions, what only its host needed ([`last`]), and with [`Signals::ByFilter`] the signals to others.

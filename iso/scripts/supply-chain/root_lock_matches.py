@@ -10,7 +10,10 @@ version one of them judged. This check fails
 
 and names it.
 
-Usage: root_lock_matches.py [<AzCtl's Cargo.lock> [<iso's Cargo.lock> [<azul's Cargo.lock>]]]
+With --either the lock is one without azctl (crates/azlin-pay-service): each crate from crates.io in it has to be at a version that
+iso's lock or azul's holds.
+
+Usage: root_lock_matches.py [--either] [<AzCtl's Cargo.lock> [<iso's Cargo.lock> [<azul's Cargo.lock>]]]
 Fix a finding by moving AzCtl's lock (`cargo update -p <crate>@<old> --precise <version>` in
 apps/azctl), never the other way.
 """
@@ -19,6 +22,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EITHER = "--either" in sys.argv[1:]
+if EITHER:
+    sys.argv.remove("--either")
 ROOT_LOCK = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "..", "..", "apps", "azctl", "Cargo.lock")
 ISO_LOCK = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "..", "..", "Cargo.lock")
 AZUL_LOCK = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, "..", "..", "..", "Cargo.lock")
@@ -72,8 +78,8 @@ def resolve(entry):
     return (name, versions[0])
 
 
-start = [k for k in root if k[0] == "azctl"]
-if not start:
+start = [] if EITHER else [k for k in root if k[0] == "azctl"]
+if not start and not EITHER:
     print("AzCtl's lock has no azctl: this check reads the wrong file")
     sys.exit(1)
 seen = set()
@@ -87,7 +93,10 @@ while todo:
 
 missing = sorted(k for k in seen if k not in iso and not (k[0] in AZUL_S and k in azul))
 unjudged = sorted(k for k in from_registry if k not in seen and k not in iso and k not in azul and k not in HELD)
-print("crates in AzCtl's lock: %d, reachable from azctl: %d" % (len(root), len(seen)))
+if EITHER:
+    print("crates in %s: %d" % (ROOT_LOCK, len(root)))
+else:
+    print("crates in AzCtl's lock: %d, reachable from azctl: %d" % (len(root), len(seen)))
 for name, version in missing:
     held = sorted(v for (n, v) in iso if n == name)
     print("NOT AT ISO'S VERSION %s %s (iso: %s)" % (name, version, ", ".join(held) or "none"))

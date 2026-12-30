@@ -12,8 +12,8 @@ use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, Again, CosignedBy, LogName, MemberKind,
-    Place, RequestId, SealPublic, SignerPublic, StrongColumns,
+    bundle_lens, new_key_suite, AccountId, AccountKind, AccountRole, Again, CosignedBy, LogName,
+    MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
     ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
@@ -57,6 +57,7 @@ use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::ApplyError;
+use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
 use crate::testkit::Fixture;
@@ -371,7 +372,8 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
     }
 }
 
-fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
+/// What a server hands in with every order, with these teams and lists in its memory.
+pub fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
     Checks {
         signatures: &Sets,
         teams,
@@ -511,6 +513,8 @@ impl Bed {
             policy: Policy::defaults(kind),
         };
         bed.team_adds(ALICE, &[], genesis);
+        bed.person_has_the_row(ALICE, MemberState::Active);
+        bed.has_the_row(ALICE, ALICE, DeviceState::Active);
         bed
     }
 
@@ -603,6 +607,24 @@ impl Bed {
             secret,
         };
         self.team_adds(n, &[ALICE], join);
+        self.person_has_the_row(n, MemberState::Active);
+        self.has_the_row(n, n, DeviceState::Active);
+    }
+
+    /// What the row of a person says.
+    pub fn person_has_the_row(&mut self, n: u8, state: MemberState) {
+        let role = match n {
+            ALICE => AccountRole::Owner,
+            _ => AccountRole::Member,
+        };
+        let row = Fixture::new().member_row(account(), member(n), role, state);
+        self.commits(&[Change::PutMember(row)]);
+    }
+
+    /// What the row of a device says. An order that touches the team log writes it, and here a test does.
+    pub fn has_the_row(&mut self, n: u8, of: u8, state: DeviceState) {
+        let row = Fixture::new().device_row(account(), member(of), device(n), state);
+        self.commits(&[Change::PutDevice(row)]);
     }
 
     pub fn puts(&mut self, n: u8, into: u8, present: bool) {

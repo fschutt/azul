@@ -16,15 +16,15 @@ use azlin_chain::{
 };
 use azlin_known::Read;
 use azlin_regbase::Beside;
-use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier};
+use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier, Stamp};
 use azlin_spaces::{InGroup, Moment, OtherTeam};
-use azlin_teamlog::rows::{self, MemberRow, NoRow, Row, RowId, RowWay};
+use azlin_teamlog::rows::{self, DeviceRow, MemberRow, NoRow, Row, RowId, RowWay};
 use azlin_teamlog::{DeviceState, MemberState};
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::{MemberProof, Neighbours, ProvenRow, WhoIs};
 
 use crate::account::{Account, Direct, GroupHeld, Seen, Was};
-use crate::entries::{read, Check, Hand};
+use crate::entries::{read, Check, Hand, RolesBy};
 use crate::refuse::{NoProof, SignedLie};
 
 /// What checks the signatures.
@@ -105,6 +105,11 @@ impl Account {
             then.was_there(hand, says)?;
         }
         then.is_about(who, says, proof)?;
+        if let WhoIs::InGroup { member, group } = who {
+            let asked = then.asked.entry((*member, *group));
+            let head = asked.or_insert(says.place.seq);
+            *head = says.place.seq.max(*head);
+        }
         let when = |head: &TeamHead| (head.place.seq, head.signed);
         let newest = then.newest.as_ref().map(|newest| when(newest.told()));
         if newest.is_none_or(|newest| newest <= when(says)) {
@@ -199,7 +204,7 @@ impl Account {
     ) -> Result<Vec<Hand>, NoProof> {
         let mut check = Check {
             signatures: keys.signatures,
-            rows: rows.iter().filter_map(of_a_member).collect(),
+            roles: RolesBy::Rows(rows.iter().filter_map(of_a_member).collect()),
             hands: Vec::new(),
         };
         let mut before: Option<ChainSeq> = None;
@@ -233,6 +238,12 @@ impl Account {
         let can_be_out = |out: Option<ChainSeq>| {
             out.is_none_or(|out| out <= head.place.seq || Some(out) == head.place.seq.next())
         };
+        // The place and the time say the same thing, so they come together. And a head knows no later time than its own.
+        let is_out = |out: Option<ChainSeq>, since: Option<Stamp>| match (out, since) {
+            (Some(_), Some(since)) => since <= head.signed,
+            (Some(_), None) | (None, Some(_) | None) => false,
+        };
+        let is_there = |out: Option<ChainSeq>, since: Option<Stamp>| (out, since) == (None, None);
         let place = head.place.seq;
         match row {
             Row::State(_) => {}
@@ -240,34 +251,42 @@ impl Account {
                 let person = self.members.get_mut(&row.id);
                 let person = person.ok_or(NoProof::NobodyBroughtInMember(row.id))?;
                 let is_right = match row.state {
-                    MemberState::Invited | MemberState::Pending => row.out_from.is_none(),
+                    MemberState::Invited | MemberState::Pending => {
+                        is_there(row.out_from, row.out_at)
+                    }
                     MemberState::Active => {
                         if person.joined.is_none() {
                             return Err(NoProof::NobodyBroughtInMember(row.id));
                         }
-                        row.out_from.is_none()
+                        is_there(row.out_from, row.out_at)
                     }
-                    MemberState::Suspended | MemberState::Removed => row.out_from.is_some(),
+                    MemberState::Suspended | MemberState::Removed => {
+                        is_out(row.out_from, row.out_at)
+                    }
                 };
                 if !is_right || person.kind != row.kind || !can_be_out(row.out_from) {
                     return Err(NoProof::AnotherMember(row.id));
                 }
                 let came = seen(row, head);
-                person.row = Some(newer_of(person.row, came, |row| row.out_from)?);
+                let out = |row: &MemberRow| row.out_from.zip(row.out_at);
+                person.row = Some(newer_of(person.row, came, out)?);
             }
             Row::Device(row) => {
                 let machine = self.devices.get_mut(&row.id);
                 let machine = machine.ok_or(NoProof::NobodyBroughtInDevice(row.id))?;
                 let is_right = match row.state {
-                    DeviceState::Pending { .. } | DeviceState::Active => row.out_from.is_none(),
-                    DeviceState::Revoked => row.out_from.is_some(),
+                    DeviceState::Pending { .. } | DeviceState::Active => {
+                        is_there(row.out_from, row.taken_out)
+                    }
+                    DeviceState::Revoked => is_out(row.out_from, row.taken_out),
                 };
                 let is_the_one = machine.member == row.member && machine.key.id() == row.key;
                 if !is_right || !is_the_one || !can_be_out(row.out_from) {
                     return Err(NoProof::AnotherDevice(row.id));
                 }
                 let came = seen(row, head);
-                machine.row = Some(newer_of(machine.row, came, |row| row.out_from)?);
+                let out = |row: &DeviceRow| row.out_from.zip(row.taken_out);
+                machine.row = Some(newer_of(machine.row, came, out)?);
             }
             Row::Group(row) => {
                 let held = GroupHeld {
@@ -312,7 +331,7 @@ impl Account {
                 if self.devices.contains_key(device) {
                     return Err(NoProof::RowIsGone);
                 }
-                self.nobody.insert(id, place);
+                self.nobody.insert(id, seen((), head));
             }
             WhoIs::Member { member } => {
                 let id = RowId::Member(*member);
@@ -320,7 +339,7 @@ impl Account {
                 if self.members.contains_key(member) {
                     return Err(NoProof::RowIsGone);
                 }
-                self.nobody.insert(id, place);
+                self.nobody.insert(id, seen((), head));
             }
             WhoIs::InGroup { member, group } => {
                 // Either he is not in the group itself, or not in one below it that he was in before.
@@ -366,7 +385,7 @@ impl Account {
 
     fn is_about(&self, who: &WhoIs, head: &TeamHead, proof: &MemberProof) -> Result<(), NoProof> {
         let place = head.place.seq;
-        let is_nobody = |id: RowId| self.nobody.get(&id) == Some(&place);
+        let is_nobody = |id: RowId| self.nobody.get(&id).is_some_and(|seen| seen.head == place);
         let member = |member| {
             let person = self.members.get(member).and_then(|person| person.row);
             person.is_some_and(|row| row.head == place)
@@ -425,7 +444,7 @@ fn seen<T>(row: T, head: &TeamHead) -> Seen<T> {
 fn newer_of<T: Copy>(
     known: Option<Seen<T>>,
     came: Seen<T>,
-    out_from: impl Fn(&T) -> Option<ChainSeq>,
+    out: impl Fn(&T) -> Option<(ChainSeq, Stamp)>,
 ) -> Result<Seen<T>, NoProof> {
     let Some(known) = known else {
         return Ok(came);
@@ -436,14 +455,10 @@ fn newer_of<T: Copy>(
     } else {
         (known, came)
     };
-    match (out_from(&old.row), out_from(&new.row)) {
+    match (out(&old.row), out(&new.row)) {
         (None, None) => Ok(new),
-        // He was out by the first of the two heads.
-        (Some(before), Some(now)) if before == now => Ok(Seen {
-            signed: old.signed,
-            ..new
-        }),
-        (None, Some(out)) if out > old.head => Ok(new),
+        (Some(before), Some(now)) if before == now => Ok(new),
+        (None, Some((out, _))) if out > old.head => Ok(new),
         (Some(_), Some(_) | None) | (None, Some(_)) => Err(NoProof::CameBack),
     }
 }

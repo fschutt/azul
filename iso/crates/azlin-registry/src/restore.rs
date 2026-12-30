@@ -11,8 +11,8 @@
 //!  the operator signs the root of the table with the key that signs the map
 //!  the new storage works the same table out of the same copy, and writes the rows     -> [`Plan::write`]
 //!    each space: head 10 = the value of head 9, made by the operator, with the number of the restore
-//!                the records of its logs go on far above the last one of the copy
 //!                the signed record, with the three rows about this space
+//!    every log: the next record has a number far above the last one of the copy, because the number of the restore is its first half
 //! ```
 //!
 //! A device that reads the new number in a head asks for the record, checks the signature and the rows, and only then takes the older state.
@@ -22,6 +22,7 @@
 //! | [`numbers`] | the number of a restore, the number of a head after it, the clocks |
 //! | `history` | the restores read back, where a place in a team log is judged |
 //! | [`plan`] | the table: read out of the copy, the same on every computer |
+//! | [`out`] | who was taken out after the copy, and stays out |
 //! | [`write`] | the rows of the new storage |
 //!
 //! `restore_as_of`, which sets back the files of one space while everything else goes on, is
@@ -29,6 +30,7 @@
 
 pub(crate) mod history;
 pub mod numbers;
+pub mod out;
 pub mod plan;
 pub mod write;
 
@@ -38,7 +40,7 @@ use azlin_wire::head::Header;
 use azlin_wire::values::List;
 use azlin_wire::verbs::{RestoreOf, SignedRestore, Survived};
 
-use crate::dispatch::sync::restore::document;
+use crate::dispatch::sync::restore::{document, newest_ones};
 use crate::error::StoreError;
 use crate::store::RegistryRead;
 use crate::sync_rows::{SignedRow, SyncFact, SyncRowKey, CLUSTER};
@@ -83,7 +85,7 @@ fn read(row: &SignedRow) -> Result<SignedRestore, StoreError> {
 ///
 /// Caller: whoever signs the head of a team log or of a member list, or gives out a credential.
 pub fn newest_of_storage(rows: &(impl RegistryRead + ?Sized)) -> Result<RestoreEpoch, StoreError> {
-    Ok(history::Floors::read(rows)?.newest())
+    Ok(newest_ones(rows)?.of_storage)
 }
 
 /// Who asks for the record of a restore.

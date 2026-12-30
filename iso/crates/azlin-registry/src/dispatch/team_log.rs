@@ -51,13 +51,14 @@ use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 pub use new_account::lies_under;
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
-pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
+pub use state::{locked_at, member_policy, policy_of, team_now, NoTeam, TeamStates};
 
 use super::{account_takes, AccountNeeds, Checks, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
+use crate::restore::out::needs_somebody_out;
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -499,7 +500,7 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
     Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
 }
 
-/// Makes the row of a new account first when an invitation says so, and then takes the change. Both count or neither.
+/// Makes the row of a new account first when an invitation or the signed map says so, and then takes the change. Both count or neither.
 fn open_and_append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -548,6 +549,9 @@ fn append(
     due::catch_up(&mut rows, &mut state, now).map_err(due::of_the_tables)?;
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
+    if needs_somebody_out(rows.seen(), &account, &raw)? {
+        return Err(NotAdded::Rules(RuleSays::SignerRevoked).into());
+    }
     check_change(&state, &raw, now).map_err(NotAdded::from)?;
     let trusted = trusted_keys(view, entry)?;
     let mut last = None;

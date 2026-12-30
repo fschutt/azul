@@ -61,7 +61,7 @@ impl NextKey {
         orders: Vec<Op>,
         ent: &mut dyn Entropy,
     ) -> Result<(TeamChange, KeyBundle), NoEntry> {
-        let before = key_in(inside.log, &self.member)?;
+        let before = key_in(&inside.log, &self.member)?;
         let signed = inside.sign(orders, ent)?;
         let person = person_in(&signed.after, &self.member, inside.now)?;
         let older = Older::Held {
@@ -110,7 +110,7 @@ impl Renewed {
         // The ways come first. Whoever has the old paper has the key of today, so the key that follows the new ways is the
         // one that he does not have.
         if let NewWays::These(ways) = ways {
-            orders.push(set_of(inside.log, &member, ways)?);
+            orders.push(set_of(&inside.log, &member, ways)?);
         }
         orders.push(next.order());
         let (change, person) = next.change(inside, orders, ent)?;
@@ -142,7 +142,7 @@ pub fn new_ways(
     ent: &mut dyn Entropy,
 ) -> Result<TeamChange, NoEntry> {
     let member = inside.own()?.member;
-    let signed = inside.sign(vec![set_of(inside.log, &member, ways)?], ent)?;
+    let signed = inside.sign(vec![set_of(&inside.log, &member, ways)?], ent)?;
     let person = person_in(&signed.after, &member, inside.now)?;
     let older = older_of(&person);
     let envelopes = seal(inside, &person, inside.person, older, ent)?;
@@ -166,7 +166,7 @@ pub fn missing_wraps(
     ent: &mut dyn Entropy,
 ) -> Result<Option<NewWraps>, NoEntry> {
     let member = inside.own()?.member;
-    let person = person_in(inside.log, &member, inside.now)?;
+    let person = person_in(&inside.log, &member, inside.now)?;
     let envelopes = seal(inside, &person, inside.person, older_of(&person), ent)?;
     let mut keys = all_wrapped(envelopes, &person)?;
     keys.retain(|key| {

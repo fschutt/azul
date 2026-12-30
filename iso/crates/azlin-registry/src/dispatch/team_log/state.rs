@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use azlin_policy::{clamp, Policy};
+use azlin_policy::Policy;
 use azlin_regbase::{AccountId, LeaderTime, MemberId};
 use azlin_teamlog::{apply_stored, read_entry, settle, NotAnEntry, RawEntry, SentEntry, TeamState};
 use azlin_wire::head::Header;
@@ -90,18 +90,11 @@ pub fn team_now(
     Ok(Arc::new(later))
 }
 
-/// The rules that hold for somebody in the team: the strictest ones of the account and of all groups in which he is now, also through a
-/// group above. Example: the account allows guests and the group "legal" does not. Somebody of "legal" lets no guest in, whatever other
-/// groups he is in.
+/// The rules that hold for somebody in the team, see [`TeamState::policy_for`].
 ///
 /// Caller: [`member_policy`], the orders of the spaces.
 pub fn policy_of(team: &TeamState, member: &MemberId, now: LeaderTime) -> Policy {
-    team.effective_groups(member, now)
-        .into_iter()
-        .filter_map(|group| team.effective_policy_of(&group))
-        .fold(team.policy().clone(), |strictest, of_group| {
-            clamp(&strictest, &of_group)
-        })
+    team.policy_for(member, now)
 }
 
 /// [`policy_of`], for whoever has no state of the team at hand. The rows have the rules too, for the few questions that need one field.
@@ -121,6 +114,16 @@ pub fn member_policy(
 ) -> Result<Policy, NoTeam> {
     let team = team_now(rows, teams, account, now)?;
     Ok(policy_of(&team, member, now))
+}
+
+/// When all devices of this person but one, or all of them, were taken out for the last time.
+///
+/// Example: Anna's phone is stolen, and she locks everything but her laptop at noon. Her links from before noon do not open, because the thief may
+/// have made some of them. Somebody who sells an old phone takes out this one device, and her links go on.
+///
+/// Caller: whoever opens a link, with the team of [`team_now`].
+pub fn locked_at(team: &TeamState, member: &MemberId) -> Option<LeaderTime> {
+    team.member(member)?.locked_at
 }
 
 /// The state of a team at the mark of its log, from the memory or from the entries.

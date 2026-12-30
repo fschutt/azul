@@ -6,7 +6,7 @@ use crate::applyloop::{go_on, Applier, RunEnd};
 use crate::crashloop::Stuck;
 use crate::entry::EntryHash;
 use crate::faults::{MetaFault, Poisoned};
-use crate::guard::{Guard, Taken};
+use crate::guard::{Guard, LeftAlone, Taken};
 use crate::preflight::{skip_preflight, Preflight, ServerReport};
 use crate::testing::{log_of, place, server, signed, start, trust, Dice, Disk, Ledger, Row, NOW};
 
@@ -48,7 +48,7 @@ impl Machine {
 
     fn report(&self) -> ServerReport {
         match self.start().stuck() {
-            Some(stuck) => ServerReport::Stuck(stuck),
+            Some(left) => ServerReport::Stuck(left.at()),
             None => ServerReport::Running {
                 applied: self.state.applied(),
             },
@@ -85,11 +85,14 @@ fn the_whole_story_with_three_voters() {
     };
     for machine in &mut machines {
         // the first death was not the first entry after a start, so it left no note; three with a note follow
-        assert_eq!(machine.run(&log), (RunEnd::Stuck(stuck), 4));
+        assert_eq!(
+            machine.run(&log),
+            (RunEnd::Stuck(LeftAlone::Stops(stuck)), 4)
+        );
         assert_eq!(machine.state.applied(), LogIndex::new(49));
         assert_eq!(
             machine.run(&log),
-            (RunEnd::Stuck(stuck), 0),
+            (RunEnd::Stuck(LeftAlone::Stops(stuck)), 0),
             "and it stays so"
         );
     }

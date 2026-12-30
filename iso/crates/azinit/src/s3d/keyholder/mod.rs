@@ -3,6 +3,7 @@
 //! - [`here::Keys`]: what the rest of the node sees. Typed questions only: a credential with these facts, the next step of the group's
 //!   keys. A question that gives a key out, or signs any bytes, does not exist.
 //! - [`papers`]: the four documents that the group signs for everybody: the heads of a team log and of a space, the time, the ends of logs.
+//! - [`clock`]: which times are signed: those near the clock of this server.
 //! - [`holder`]: opens and seals with the node's own key, for the servers that the newest signed map names as voters.
 //! - [`others`]: the box keys of the other voters. The map names the hash of each.
 //! - [`ask`]: how the leader gets them.
@@ -28,7 +29,8 @@
 
 pub mod ask;
 #[cfg(test)]
-pub(super) mod bed;
+pub(crate) mod bed;
+pub mod clock;
 pub mod here;
 pub mod holder;
 pub mod identity;

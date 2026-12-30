@@ -305,6 +305,77 @@ fn a_key() -> KeyId {
 
 // ---- as whom somebody writes ----
 
+/// Somebody new sends the first entry of this company.
+async fn opens(bed: &Bed, company: &Company, voucher: Setting<Voucher>) -> Got {
+    let account = company.account();
+    let adding = Adding::First { account, voucher };
+    let (guest, _) = bed.stranger();
+    bed.ask(&guest, TeamLogAppend { adding }, &bytes(&newest(company)))
+        .await
+}
+
+/// Anna opens an account from the page of the prices. Without a payment nothing of it comes to the group, and a secret that opens nothing does not
+/// either: what comes there lies in the log of every server. When somebody has paid, her entry goes on, although she has no credential yet.
+#[tokio::test]
+async fn the_first_entry_of_an_account_goes_on_when_somebody_has_paid() {
+    let bed = Bed::new();
+    let company = Company::new(3);
+    let account = company.account();
+    let yes = May::Yes(Yes {
+        owner: Some(account),
+        space: None,
+        places: Places::default(),
+    });
+    bed.desk.around().strangers = Some(yes);
+    let secret = Setting::Is(Voucher::from_bytes([3; 32]));
+    for (voucher, why) in [
+        (Setting::Unset, WhyNoAccount::NobodyPaid),
+        (secret, WhyNoAccount::InvitationUnknown),
+    ] {
+        let why = WhyForbidden::NewAccount { why };
+        let refused = opens(&bed, &company, voucher).await.refused();
+        assert_eq!(refused, Forbidden { why }.into());
+    }
+    assert!(bed.desk.around().orders.is_empty());
+
+    let paid = Fixture::new().account_row(account, AccountKind::Team);
+    let (seq, hash) = end(&company);
+    let added = EntryAdded {
+        seq,
+        hash,
+        time: LeaderTime::from_secs(NOW),
+        again: Again::Now,
+    };
+    {
+        let mut around = bed.desk.around();
+        around.registry.seed(&[Change::PutAccount(paid)]);
+        let says = Answer::TeamLog(TeamLogReply::Added(added));
+        around.replies.push_back(says);
+    }
+    // another company sends its own first entry under this number
+    let other = Company::new(4);
+    let adding = Adding::First {
+        account,
+        voucher: Setting::Unset,
+    };
+    let (guest, _) = bed.stranger();
+    let foreign = bytes(&newest(&other));
+    let got = bed.ask(&guest, TeamLogAppend { adding }, &foreign).await;
+    let why = WhyBad::NotAllowed;
+    assert_eq!(got.refused(), BadRequest { why }.into());
+    assert!(bed.desk.around().orders.is_empty());
+
+    let got = opens(&bed, &company, Setting::Unset).await;
+    assert_eq!(got.done::<EntryAdded>(), added);
+    let append = Append {
+        account,
+        by: AddsAs::First { invitation: None },
+        change: newest(&company),
+    };
+    let order = Command::TeamLog(TeamLogCmd::Append(append));
+    assert_eq!(bed.desk.around().orders, vec![order]);
+}
+
 /// Bob opens the link of his invitation. The door looks the invitation up under these two numbers, and the order goes to the group for the same two.
 /// A program with a fault that asks for one place and writes in another one would write where nobody has looked.
 #[test]

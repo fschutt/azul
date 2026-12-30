@@ -3,9 +3,9 @@
 
 use azlin_cbor::Value;
 use azlin_creds::{
-    verify_credential, verify_credential_bytes, AppPerms, AppScope, CredError, Credential,
-    CredentialClaims, CredentialIssuer, Holder, IssueError, LinkRef, Scope, ScopedOp, Scopes,
-    Shown, WireError,
+    verify_credential, verify_credential_bytes, AppPerms, AppScope, Canonical, CredError,
+    Credential, CredentialClaims, CredentialIssuer, Holder, IssueError, LinkRef, Scope, ScopedOp,
+    Scopes, Shown, WireError,
 };
 use azlin_regbase::{HardwareChip, HelloFrom, ProofError, SpaceId};
 

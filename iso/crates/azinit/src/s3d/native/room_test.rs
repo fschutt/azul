@@ -3,20 +3,23 @@
 use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ReadOnlyWhy};
 use azlin_proto::raft::{ObjectMeta, Proof, RaftResponse};
+use azlin_regbase::LeaderTime;
+use azlin_registry::dispatch::sync::{HeadDone, OrderDone, OrderSays, SyncReply};
+use azlin_registry::sync_rows::HeadPlace;
 use azlin_seams::Epoch;
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
-use azlin_wire::ids::ObjectName;
+use azlin_wire::ids::{Again, HeadHash, HeadNumber, ObjectName};
 use azlin_wire::refuse::{QuotaExceeded, QuotaLine, Refusal};
 use azlin_wire::values::{Amount, List};
 use azlin_wire::verbs::{
-    Expected, HeadSet, HeadSetAnswer, ObjectDelete, ObjectDeleteAnswer, ObjectDeleteBody,
+    Deleted, Deletions, Expected, HeadSet, HeadSetAnswer, ObjectDelete, ObjectDeleteAnswer,
     PackCommitAnswer,
 };
 
 use super::super::between::Broke;
 use super::super::names::Place;
-use super::super::test_bed::{name_of, pack, part, row, Bed, ALICE, HERS};
+use super::super::test_bed::{name_of, new_head, pack, part, record, row, Bed, ALICE, HERS, NOW};
 use super::*;
 use crate::s3d::meta::db::MetaDb;
 use crate::s3d::placed::tests::{MemMeta, ROOMY};
@@ -40,7 +43,7 @@ enum Case {
 
 async fn deletes_and_goes_on(case: Case) {
     let bed = Bed::new();
-    let alice = bed.alice().await;
+    let alice = bed.laptop().await;
     let (old, new) = (pack(50_000), pack(40_000));
     let plan = |bytes| {
         let plan = ByteSize::new(bytes);
@@ -63,19 +66,35 @@ async fn deletes_and_goes_on(case: Case) {
     assert_ne!(got.status(), Status::Ok, "{case:?}: a file");
 
     // the device writes down that the file is gone, and then its bytes go
-    let entry = bed.part(&alice, "log/1", &pack(500)).await;
-    entry.done::<PackCommitAnswer>();
+    let entry = pack(500);
+    let sent = bed.part(&alice, "log/1", &entry).await;
+    sent.done::<PackCommitAnswer>();
     let head = HeadSet {
         space: HERS,
         expected: Expected::Never,
         key_epoch: Epoch::new(1).unwrap(),
     };
-    let head = bed.ask(&alice, head, b"a head without the file").await;
+    let new_head = new_head(b"a head without the file", &part("log/1"), &entry);
+    bed.desk.will_say(SyncReply::Head(HeadDone {
+        again: Again::Now,
+        at: HeadPlace {
+            number: HeadNumber::new(1).unwrap(),
+            hash: HeadHash::from_bytes([1; 48]),
+            time: LeaderTime::from_secs(NOW),
+        },
+    }));
+    let head = bed.ask(&alice, head, &new_head.encode().unwrap()).await;
     head.done::<HeadSetAnswer>();
-    let names = List::new(vec![file]).unwrap();
-    let names = ObjectDeleteBody { names }.encode().unwrap();
-    let gone = bed.ask(&alice, ObjectDelete { space: HERS }, &names).await;
+    let outcomes = List::new(vec![Deleted::Gone]).unwrap();
+    bed.desk.will_say(SyncReply::Ordered(OrderDone {
+        again: Again::Now,
+        says: OrderSays::Deleted(Deletions { outcomes }),
+    }));
+    let order = record().encode().unwrap();
+    let gone = bed.ask(&alice, ObjectDelete { space: HERS }, &order).await;
     gone.done::<ObjectDeleteAnswer>();
+    // that is what the registry of a real node does with the order
+    bed.hide(&file);
 
     match case {
         Case::Full => {}
@@ -214,9 +233,8 @@ fn key(name: &ObjectName) -> String {
 #[test]
 fn a_file_gets_no_allowance_whatever_the_node_says() {
     let alice = ALICE.to_string();
-    let (entry, head) = (key(&part("log/1")), Place::head(&ALICE, &HERS));
+    let entry = key(&part("log/1"));
     assert_eq!(line_of(&paid(), None, commit(&alice, &entry, 1)), MORE);
-    assert_eq!(line_of(&paid(), None, commit(&alice, head.key(), 1)), MORE);
     let most = commit(&alice, &entry, INDEX_OBJECT_MAX);
     assert_eq!(line_of(&paid(), None, most), MORE);
 
@@ -238,6 +256,16 @@ fn a_file_gets_no_allowance_whatever_the_node_says() {
         let line = line_of(&unpaid(), Some(2 * PLAN), commit(&alice, key, 1));
         assert_eq!(line, PLAN, "{key}");
     }
+    // Old messages that were packed go out of the metadata, so a full account may do that. Their pack has the name of a
+    // pack, and its mark says what it is.
+    let marked = |mark: &str| {
+        let mut entry = commit(&alice, &file, 1);
+        if let RaftRequest::Commit { meta, .. } = &mut entry {
+            meta.etag = format!("{mark}-{}", "ab".repeat(32));
+        }
+        line_of(&paid(), None, entry)
+    };
+    assert_eq!((marked("records"), marked("pack")), (MORE, PLAN));
     let too_long = commit(&alice, &entry, INDEX_OBJECT_MAX + 1);
     assert_eq!(line_of(&paid(), None, too_long), PLAN);
     // the same key in a bucket of the old door

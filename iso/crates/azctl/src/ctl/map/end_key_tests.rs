@@ -2,7 +2,7 @@
 
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{GroupKey, PaymentsKey};
-use azlin_proto::placement::sign::{MapKey, PublicKeys, PUBLIC_BYTES};
+use azlin_proto::placement::sign::{key_trust, PublicKeys, PUBLIC_BYTES};
 
 use super::super as map;
 use super::super::super::map_tests::with_a_published_epoch;
@@ -151,6 +151,112 @@ fn a_row_of_somebody_else_ends_no_key_and_keeps_none_alive() {
         let copied = ctl.client.execute(sql, args![name(6), name(5)]).await;
         copied.expect("his copy");
         assert_eq!(ended_since(&ctl, 6).await, None);
+    });
+}
+
+/// RED when a stolen payments key still counts for `azctl account set`, or when a row that nobody can check is taken for "it goes on".
+#[test]
+fn the_payments_keys_that_ended_are_known_or_it_is_an_error() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let map = with_keys(&first);
+        publish(&ctl, &map).await;
+        let ended = || async { ended_payments(&ctl, "trial", &map).await };
+        assert!(ended().await.expect("a read").is_empty(), "no row");
+
+        let stolen = now() - HOUR;
+        revoke(&ctl, Role::Payments, &name(4), stolen)
+            .await
+            .expect("ended");
+        // a key of the metadata group is no payments key
+        revoke(&ctl, Role::Group, &name(6), stolen)
+            .await
+            .expect("ended");
+        let words = ended().await.expect("one word");
+        let found: Vec<_> = words.iter().map(|w| (w.key, w.from.get())).collect();
+        assert_eq!(found, [(id(&public(4).signer_id()), stolen)]);
+
+        let his = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        let key = id(&public(5).signer_id());
+        let word = SignerRevocation::issue(Role::Payments, key, UnixSecs::new(0), &his);
+        let ours = map::map_key("trial").expect("the map key");
+        let other_role = SignerRevocation::issue(Role::Group, key, UnixSecs::new(0), &ours);
+        for text in [
+            String::new(),
+            word.expect("he signs").to_text(),
+            other_role.expect("signed").to_text(),
+        ] {
+            put(&ctl, 5, &text).await;
+            let e = ended().await.expect_err("nobody knows").to_string();
+            assert!(e.contains(&name(5)), "{e}");
+        }
+        let gone = ctl.client.execute("drop table key_ends", vec![]).await;
+        gone.expect("no table");
+        assert!(ended().await.is_err(), "a table that cannot be read");
+    });
+}
+
+/// RED when a stolen payments key is good again after the map key was replaced, because the word that ended it was signed by the one before.
+#[test]
+fn a_key_that_has_ended_stays_so_under_the_next_map_key() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        // the first map key was replaced a year ago
+        let long_ago = now() - 365 * 24 * HOUR;
+        let (old, next) = (fixture::map_key(0), fixture::map_key(1));
+        let rows = [
+            fixture::vouched(&old, long_ago),
+            fixture::vouched(&next, long_ago + 1),
+        ];
+        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let ended_by = |byte: u8, by: &MapKey| {
+            let key = id(&public(byte).signer_id());
+            let word = SignerRevocation::issue(Role::Payments, key, UnixSecs::new(5), by);
+            word.expect("a word").to_text()
+        };
+        let his = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        put(&ctl, 4, &ended_by(4, &old)).await;
+        put(&ctl, 5, &ended_by(5, &his)).await;
+        put(&ctl, 6, &ended_by(4, &old)).await;
+        put(&ctl, 7, &ended_by(7, &next)).await;
+        put(&ctl, 8, "ended").await;
+        let counts = || async {
+            let mut since = Vec::new();
+            for byte in 4..9 {
+                let key = id(&public(byte).signer_id());
+                let found = word_before(&ctl, &trust, &key, now()).await;
+                if let Before::Word(word) = found.expect("a read") {
+                    since.push((byte, word.from.get()));
+                }
+            }
+            since
+        };
+        assert_eq!(counts().await, [(7, 5)], "the old map key signs no more");
+
+        let again = sign_ends_again(&ctl, &trust, &next).await.expect("signed");
+        assert_eq!(again.signed.len(), 1, "{again:?}");
+        assert!(again.signed[0].contains(&name(4)), "{again:?}");
+        assert!(again.left.is_empty(), "{again:?}");
+        assert_eq!(counts().await, [(4, 5), (7, 5)]);
+        let twice = sign_ends_again(&ctl, &trust, &next).await;
+        assert_eq!(twice.expect("a second run"), EndsAgain::default());
+
+        // key 0 was stolen, and its thief can write into the table. Key 1 is replaced a year later: his word stays without effect
+        put(&ctl, 5, &ended_by(5, &old)).await;
+        let third = fixture::map_key(2);
+        let rows = [&rows[..], &[fixture::vouched(&third, now() - HOUR)]].concat();
+        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let again = sign_ends_again(&ctl, &trust, &third).await.expect("signed");
+        let of = |lines: &[String], byte| lines.iter().any(|line| line.contains(&name(byte)));
+        assert_eq!((again.signed.len(), again.left.len()), (2, 1), "{again:?}");
+        assert!(of(&again.signed, 4) && of(&again.signed, 7), "{again:?}");
+        assert!(of(&again.left, 5), "{again:?}");
+        let key = id(&public(5).signer_id());
+        let his_word = word_before(&ctl, &trust, &key, now()).await;
+        assert!(matches!(
+            his_word.expect("a read"),
+            Before::DoesNotCount { .. }
+        ));
     });
 }
 

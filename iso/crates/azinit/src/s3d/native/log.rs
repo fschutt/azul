@@ -21,7 +21,7 @@ use azlin_registry::dispatch::sync::{
 };
 use azlin_registry::sync_rows::pack_object;
 use azlin_registry::{RegistryRead as _, StoreError};
-use azlin_sync_node::{SignedRecord, TidyUp, What, WhichLog, RECORD_PACK_MAX};
+use azlin_sync_node::{LogId, SignedRecord, TidyUp, What, WhichLog, RECORD_PACK_MAX};
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
 use azlin_wire::ids::LogName;
@@ -37,11 +37,15 @@ use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
 use super::between::Body;
 use super::reply::{self, Reply};
-use super::store::{Store, Way};
+use super::store::{Moves, Store, Way};
 
 impl Asked for LogAppend {
     fn about(&self) -> About {
         About::Log(self.space, self.log)
+    }
+
+    fn moves(&self) -> Moves {
+        Moves::Bytes
     }
 }
 
@@ -60,6 +64,10 @@ impl Asked for LogGet {
             } => About::Orders(self.space),
             LogWanted::Ends | LogWanted::SignedEnds { .. } => About::Space(self.space),
         }
+    }
+
+    fn moves(&self) -> Moves {
+        Moves::Bytes
     }
 }
 
@@ -160,7 +168,11 @@ async fn opened<S: Store>(
         return Err(Refused::NotReadable);
     }
     let tidy = *tidy;
-    let read = tokio::task::spawn_blocking(move || PackRead::of(&tidy, &pack, older)).await;
+    let log = LogId {
+        space,
+        log: WhichLog::Named { log },
+    };
+    let read = tokio::task::spawn_blocking(move || PackRead::of(&tidy, log, &pack, older)).await;
     let read = read.map_err(|broken| {
         log::error!(target: "azlin::native", "azlin/1: summing up a pack with records broke off: {broken}");
         Refused::NotReadable
@@ -281,3 +293,7 @@ const _: () = assert!(
     Record::MOST == LOG_APPEND_MOST,
     "a record that a message can carry, and that this server does not read"
 );
+
+#[cfg(test)]
+#[path = "log_test.rs"]
+pub(super) mod tests;

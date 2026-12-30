@@ -34,7 +34,7 @@ use azlin_spaces::{Grantee, SpaceState};
 use azlin_teamlog::{KeysNow, NewestKey, TeamState};
 use azlin_wire::body::Body as _;
 use azlin_wire::values::List;
-use azlin_wire::verbs::{KeyOf, NewWraps, WrapAdded, WrapKind, WrappedKey, WrapsAdded};
+use azlin_wire::verbs::{KeyOf, NewWraps, WrapAdded, WrapKind, WrapPlace, WrappedKey, WrapsAdded};
 
 use super::fetch::{each_key_from, has, may_fetch, should_have, MayFetch, Reader};
 use super::keys::{last_public_key, seals_to, KeyRefused};
