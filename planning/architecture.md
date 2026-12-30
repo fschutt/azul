@@ -3405,7 +3405,9 @@ The kinds are:
 - `seal`, wrapped to a member: the account's seal key, under which the team log's `sealed` fields are encrypted
   (5.9, 5.17).
 
-The server stores the wraps and never opens them. All wraps live here, not in the bucket[^bucket].
+The server stores the wraps and never opens them. All wraps live here, not in the bucket[^bucket]. The entries of the team
+log and of the member lists live in the registry too, never as shards: taking a device or a person out and making the new
+key works also while no shard can be written.
 
 **`reg_revocation`**: `subject` (family, device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
 revocations in `ctl` are replayed into it only when they carry the operator key's signature (4.1).
