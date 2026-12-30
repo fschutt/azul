@@ -22,7 +22,6 @@
 pub mod account;
 pub mod allowed;
 pub mod answer;
-mod awaited;
 pub mod between;
 pub mod commit;
 pub mod counts;

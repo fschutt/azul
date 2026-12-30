@@ -66,12 +66,12 @@ use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place as ListPlace, SpaceId};
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::{ObjectName, RequestId, UploadId};
+use azlin_wire::question::Ask;
 use azlin_wire::refuse::Missing;
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
 use super::answer::Refused;
-use super::awaited::HasRight;
 use super::limit::End;
 use super::names::Bucket;
 use super::session::{Guest, Who};
@@ -83,7 +83,7 @@ use crate::s3d::map::Signed;
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
-pub use super::awaited::Right;
+pub use azlin_proto::contract4::native::Right;
 
 pub mod objects;
 pub mod orders;
@@ -125,6 +125,40 @@ impl About {
             About::Account => Refused::OutOfScope,
         }
     }
+}
+
+/// A question that says which right it needs. There is no "none": one that a stranger may ask says [`Right::Anybody`].
+/// This goes as soon as the questions of `libs/wire` say it themselves.
+pub trait HasRight: Ask {
+    fn right(&self) -> Right;
+}
+
+macro_rules! rights {
+    ($($right:ident: $($question:ident)+;)+) => {
+        $($(impl HasRight for azlin_wire::verbs::$question {
+            fn right(&self) -> Right {
+                Right::$right
+            }
+        })+)+
+    };
+}
+
+rights! {
+    Anybody: Hello Ping MapGet PriceList SessionRefresh DeviceEnrollBegin DeviceEnrollFinish LinkResolve LinkLogin;
+    Own: Watch MemberAssert PushRegister SpaceKeyGet;
+    Member: TeamLogGet MemberGet;
+    Read: ObjectLocate ObjectList HeadGet HeadList LogGet SpaceChainGet LinkCreate LinkList ObjectVerify LockGet
+        ReplicaStatus;
+    Open: ObjectGet;
+    Change: PackPut PackCommit ObjectDelete HeadSet InboxList;
+    Append: LogAppend;
+    Drop: RequestUpload;
+    Manage: LinkUpdate LinkRevoke;
+    Signed: DeviceRemove SpaceCreate SpaceKeyRotate RetentionSet SpaceHistorySet GrantSet GrantRevoke RequestCreate
+        RequestRevoke TeamLogAppend LockSet HoldSet SpacePromote;
+    OwnUpload: ShardPut ShardForward PackCancel;
+    OtherNode: ReplicateStream;
+    Service: RestoreAsOf EntitlementPut;
 }
 
 /// A question whose header says all that [`Inner::enter`] needs.

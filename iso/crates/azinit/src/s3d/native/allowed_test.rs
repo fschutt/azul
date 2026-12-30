@@ -16,25 +16,6 @@ use super::super::test_bed::*;
 use super::objects::{Reads, WritesObjects};
 use super::*;
 
-/// All rights, in the order of the protocol.
-const RIGHTS: [Right; 15] = [
-    Right::Anybody,
-    Right::Own,
-    Right::Member,
-    Right::Read,
-    Right::Open,
-    Right::Change,
-    Right::Append,
-    Right::Drop,
-    Right::Manage,
-    Right::Signed,
-    Right::OwnUpload,
-    Right::OtherNode,
-    Right::Service,
-    Right::Joining,
-    Right::Recovering,
-];
-
 fn known(reach: Reach) -> Asker {
     let device = match reach {
         Reach::AllOfThePerson => Some(DeviceId::from_bytes([7; 16])),
@@ -113,7 +94,7 @@ fn what_a_credential_gives_by_itself() {
         ),
     ];
     for (name, asker, has) in table {
-        for right in RIGHTS {
+        for &right in Right::ALL {
             let whether = Whether {
                 asker: asker.clone(),
                 right,
