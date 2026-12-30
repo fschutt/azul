@@ -85,6 +85,8 @@ pub enum Change {
         key: String,
         /// The beginning of the name of the key it proves itself with.
         link: String,
+        /// The beginning of the name of the key that secrets for it are sealed to.
+        seal: String,
         /// Where the other servers reach it.
         address: String,
         /// Where an app reaches it.
@@ -231,6 +233,8 @@ pub enum MapField {
     Key,
     /// The key a server proves itself with on a connection.
     LinkKey,
+    /// The key that secrets for a server are sealed to.
+    BoxKey,
     /// Where the other servers reach it.
     Address,
     /// Where an app reaches it.
@@ -690,6 +694,7 @@ impl<'m> Diff<'m> {
             name: _,
             sign_pubkey,
             link,
+            seal,
             state,
             cluster_addr,
             udp,
@@ -714,6 +719,7 @@ impl<'m> Diff<'m> {
                         .fold(0, u64::saturating_add),
                     key: sign_pubkey.clone(),
                     link,
+                    seal: short(&seal.to_string()),
                     address: cluster_addr.clone(),
                     apps: addresses(udp),
                 };
@@ -730,6 +736,7 @@ impl<'m> Diff<'m> {
             name,
             sign_pubkey,
             link,
+            seal,
             state,
             cluster_addr,
             udp,
@@ -772,6 +779,12 @@ impl<'m> Diff<'m> {
             MapField::LinkKey,
             &was.link.to_string(),
             &link.to_string(),
+        );
+        self.name_of_a_key(
+            &of,
+            MapField::BoxKey,
+            &was.seal.to_string(),
+            &seal.to_string(),
         );
         self.value(
             &of,
@@ -1009,6 +1022,7 @@ impl fmt::Display for MapField {
             MapField::Datacenter => "datacenter",
             MapField::Key => "key",
             MapField::LinkKey => "key for links",
+            MapField::BoxKey => "key for secrets",
             MapField::Address => "address",
             MapField::AppAddress => "address for apps",
             MapField::Server => "server",
@@ -1092,6 +1106,7 @@ impl fmt::Display for Change {
                 bytes,
                 key,
                 link,
+                seal,
                 address,
                 apps,
             } => {
@@ -1105,7 +1120,7 @@ impl fmt::Display for Change {
                 }
                 write!(
                     out,
-                    "; its key is {key}, its key for links {link}, its address {address}, for apps {apps}"
+                    "; its key is {key}, its key for links {link}, its key for secrets {seal}, its address {address}, for apps {apps}"
                 )
             }
             Change::ServerDrains { name } => {

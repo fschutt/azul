@@ -399,6 +399,7 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
@@ -473,6 +474,7 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-orders",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -649,6 +651,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -1310,11 +1313,13 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-storage",
  "azlin-tax",
  "base64 0.22.1",

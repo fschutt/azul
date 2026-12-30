@@ -32,7 +32,6 @@
 //! The table of who may sign what is `authority.rs` (data); this file is the procedure that reads it and
 //! the conditions no row can say. Every function below quotes the row of the table it implements.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use azlin_chain::{ChainRefusal, Placement, RefusalClass};
@@ -66,7 +65,7 @@ use crate::order::{
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
 use crate::roles::{at_most, is_admin_class, needs_scope, Role};
-use crate::settle::{is_due, settle};
+use crate::settle::settled_to;
 use crate::state::{
     Delegation, Life, TeamState, MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS,
     MAX_GROUPS_PER_MEMBER, MAX_GROUP_DEPTH, MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
@@ -1183,17 +1182,6 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         e.sealed.clone(),
     )
     .counting(when, helpers, person::seen(&c)))
-}
-
-/// The state in which every order counts whose wait is over at `now`. A copy is made only when there is one.
-fn settled_to(state: &TeamState, now: Stamp) -> Cow<'_, TeamState> {
-    if is_due(state, now) {
-        let mut settled = state.clone();
-        settle(&mut settled, now);
-        Cow::Owned(settled)
-    } else {
-        Cow::Borrowed(state)
-    }
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of

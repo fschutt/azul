@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_policy::AdminQuorum;
+use azlin_policy::{AdminQuorum, Policy};
 use azlin_regbase::{SignerPublic, Way};
 use azlin_seams::{AccountKind, Epoch, MemberId, MemberKind, Span};
 use azlin_teamlog::{
@@ -120,8 +120,13 @@ pub fn team_that_trusts(
     let mut dice = Dice::new(number);
     let first = MemberId::generate(dice.entropy()).map_err(Fault::at("the id of a person"))?;
     let person = Keys::draw(&mut dice)?;
-    let (mut account, device) =
-        Account::open(kind, first, &person, dice, TrustedKeys::new(payments))?;
+    let (mut account, device) = Account::open(
+        Policy::defaults(kind),
+        first,
+        &person,
+        dice,
+        TrustedKeys::new(payments),
+    )?;
     let opener = settles(&mut account, first, device)?;
     account.passes(Span::days(2))?;
 
@@ -182,11 +187,12 @@ pub struct NewSet {
     pub order: Op,
 }
 
-/// Prints a new paper and new cards for this person.
+/// Prints a new paper and new cards for this person. The number is the one after the set that counts now. A set
+/// that waits has it too, and the new one takes its place if it stands high enough for that.
 pub fn new_set(account: &mut Account, member: MemberId) -> Result<NewSet, Fault> {
-    let number = match account.newest_number(&member) {
+    let number = match account.set_that_counts(&member) {
         None => Epoch::FIRST,
-        Some(newest) => newest.next().ok_or_else(|| Fault::new("the last number"))?,
+        Some(counts) => counts.next().ok_or_else(|| Fault::new("the last number"))?,
     };
     let owner = account.number();
     let paper = Paper::print(owner, member, account.dice())?;
@@ -208,20 +214,6 @@ pub fn new_set(account: &mut Account, member: MemberId) -> Result<NewSet, Fault>
 }
 
 impl Account {
-    /// The highest number of a set of ways of this person, those that wait among them.
-    #[must_use]
-    pub fn newest_number(&self, member: &MemberId) -> Option<Epoch> {
-        let waiting = self.state().waiting().filter_map(|row| match &row.order {
-            Op::RecoverySet {
-                member: whose,
-                number,
-                ..
-            } if whose == member => Some(*number),
-            _ => None,
-        });
-        waiting.chain(self.set_that_counts(member)).max()
-    }
-
     /// Whether this person is an owner now.
     #[must_use]
     pub fn is_owner(&self, member: &MemberId) -> bool {

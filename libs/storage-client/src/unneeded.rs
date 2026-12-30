@@ -4,6 +4,7 @@ use std::fmt;
 
 use azlin_content::pack::pack_id;
 use azlin_seams::SpaceId;
+use azlin_sync_node::{Order, SignedRecord, What};
 use azlin_wire::{
     ids::{Named, ObjectName},
     limits::NAMES_MOST,
@@ -21,7 +22,7 @@ pub enum Instead<'a> {
 }
 
 /// Objects that nobody needs any more, as a device has worked it out. [`Client::delete`] takes nothing
-/// else.
+/// else, together with the signed order for just these ([`Unneeded::ordered`]).
 ///
 /// It is made from the head that this device has accepted, and never from a list of the storage. A list
 /// can lack a pack, and then the device would take the files in it for gone:
@@ -53,16 +54,28 @@ impl Unneeded {
     /// device that knows no state of a space cannot know what is not needed there.
     pub fn after(
         base: &Base,
-        objects: Vec<Named>,
+        mut objects: Vec<Named>,
         instead: Instead<'_>,
     ) -> Result<Unneeded, StillNeeded> {
         let space = base.space();
         if base.entry().is_none() {
             return Err(StillNeeded::NoHead);
         }
+        // In the order of a signed order: by their names, each one once.
+        objects.sort();
+        objects.dedup();
         if objects.is_empty() || objects.len() > NAMES_MOST as usize {
             return Err(StillNeeded::Count {
                 count: objects.len(),
+            });
+        }
+        // One name with two hashes. The object has one of them, and nobody knows here which.
+        if let Some([_, object]) = objects
+            .array_windows::<2>()
+            .find(|[one, next]| one.name == next.name)
+        {
+            return Err(StillNeeded::OtherHash {
+                name: object.name.clone(),
             });
         }
         let is_another = |object: &&Named| match &object.name {
@@ -95,11 +108,71 @@ impl Unneeded {
         self.space
     }
 
+    /// In the order of their names.
     #[must_use]
     pub fn objects(&self) -> &[Named] {
         &self.objects
     }
+
+    /// What the person signs to have them deleted: a record of the log of orders with this in it.
+    #[must_use]
+    pub fn order(&self) -> Order {
+        Order::Delete {
+            names: self.objects.clone(),
+        }
+    }
+
+    /// Puts the signed order beside them. It has to name the same objects with the same hashes, and no other: what stands in the log
+    /// later is what was deleted.
+    ///
+    /// # Errors
+    ///
+    /// The order is about something else.
+    pub fn ordered(self, order: SignedRecord) -> Result<DeleteOrder, OtherOrder> {
+        let text = order.text();
+        if text.space == self.space && text.what == What::Order(self.order()) {
+            Ok(DeleteOrder {
+                unneeded: self,
+                order,
+            })
+        } else {
+            Err(OtherOrder)
+        }
+    }
 }
+
+/// Objects that nobody needs any more, and the signed order that says who has them deleted. [`Unneeded::ordered`] makes it.
+///
+/// ```compile_fail,E0451
+/// // Nobody writes it by hand.
+/// use azlin_client::{DeleteOrder, Unneeded};
+/// fn by_hand(unneeded: Unneeded, order: azlin_sync_node::SignedRecord) -> DeleteOrder {
+///     DeleteOrder { unneeded, order }
+/// }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteOrder {
+    unneeded: Unneeded,
+    order: SignedRecord,
+}
+
+impl DeleteOrder {
+    #[must_use]
+    pub const fn unneeded(&self) -> &Unneeded {
+        &self.unneeded
+    }
+
+    /// The record as it goes to the storage.
+    #[must_use]
+    pub const fn record(&self) -> &SignedRecord {
+        &self.order
+    }
+}
+
+/// The signed order names other objects, or another space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the signed order is not about these objects")]
+pub struct OtherOrder;
 
 /// Why nothing may be deleted.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -575,7 +575,8 @@ const STOP: Row = Row {
     person: PersonRule::Always(Person::Never),
 };
 
-/// `account_delete`: the owners and admins, as many as an escrow opening asks for.
+/// `account_delete`: the owners and admins, as many as a change of an admin asks for. It counts 14 days
+/// later, and until then each owner and admin can stop it.
 const ACCOUNT_DELETE: Row = Row {
     op: OpName::AccountDelete,
     signers: ADMINS,
@@ -585,13 +586,13 @@ const ACCOUNT_DELETE: Row = Row {
     person: PersonRule::Always(Person::PersonAndWait(BEFORE_THE_ACCOUNT_IS_DELETED)),
 };
 
-/// The authority table v0, one row for each op, in the order of `OpName::ALL`.
+/// The authority table: one row for each op, in the order of `OpName::ALL`.
 ///
 /// Implements planning/architecture.md section 5.9 (the table "Who may sign"), section 7.2, section 7.3
-/// and section 7.5, as read by the brief of lane S17c ("AUTHORITY TABLE v0").
+/// and section 7.5.
 ///
-/// Caller: `row`, the tests (`the_table_has_one_row_for_each_op`), lane S47a's model data.
-pub const TABLE: [Row; 20] = [
+/// Caller: the tests (`the_table_has_one_row_for_each_op`), which hold it against `row` and `OpName::ALL`.
+pub const TABLE: [Row; 31] = [
     GENESIS,
     DEVICE_ADD,
     DEVICE_REMOVE,
@@ -612,22 +613,10 @@ pub const TABLE: [Row; 20] = [
     DELEGATE,
     ENTITLEMENT,
     APP,
-];
-
-/// The rows of the four group ops that sit next to the table v0, in the order of
-/// `OpName::GROUPS_NEXT_TO_V0`.
-///
-/// Implements planning/architecture.md section 5.9 (the group ops).
-///
-/// Caller: `row`, the tests.
-pub const TABLE_GROUPS_NEXT_TO_V0: [Row; 4] = [GROUP_KIND, GROUP_RENAME, GROUP_STATE, GROUP_ROLE];
-
-/// The rows of the orders that came with azlin/1.
-///
-/// Implements planning/architecture.md section 5.9.
-///
-/// Caller: the tests, which hold each order to one row.
-pub const TABLE_LATER: [Row; 7] = [
+    GROUP_KIND,
+    GROUP_RENAME,
+    GROUP_STATE,
+    GROUP_ROLE,
     DEVICE_REFUSE,
     MEMBER_REKEY,
     GROUP_REKEY,

@@ -360,8 +360,8 @@ impl<'a> Writers<'a> {
         })
     }
 
-    /// The time of the newest entry of the member list that changed the own grant of this person; without one
-    /// the time of the first entry.
+    /// The time from which the newest change of this person's own grant counts; without one the time of the first
+    /// entry.
     fn grant_ended(&self, account: AccountId, member: MemberId) -> UnixTime {
         let grantee = if account == self.space.account() {
             Grantee::Member(member)
@@ -369,12 +369,12 @@ impl<'a> Writers<'a> {
             Grantee::External { account, member }
         };
         let changed = self.roles.get(&grantee).and_then(|line| line.last());
-        let entries = self.space.chain.entries();
-        let entry = match changed {
-            Some((place, _)) => entries.iter().find(|entry| entry.seq == *place),
-            None => entries.first(),
-        };
-        entry.map_or(self.now, |entry| entry.at)
+        let first = self.space.chain.entries().first();
+        match (changed, first) {
+            (Some(role), _) => role.counts_from,
+            (None, Some(first)) => first.at,
+            (None, None) => self.now,
+        }
     }
 
     /// What somebody has to ask before [`azlin_space_log::Members::writer`] can answer for this author. Empty
