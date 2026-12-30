@@ -2,21 +2,20 @@
 //! dispatcher uses: `prepare_refresh`, `apply_refresh`, `PendingToken::into_answer`, the token as a
 //! frame of azlin-creds, presented again.
 
-use azlin_creds::{
-    FamilyToken, RefreshProof as WireProof, RefreshRequest as WireRequest,
-    RefreshSubject as WireSubject,
-};
+use azlin_creds::{FamilyToken, RefreshFrom, RefreshRequest as WireRequest};
 use azlin_keys::{EntropyError, Secret};
-use azlin_regbase::{ClientVersion, FamilyId, KeyProof, MemberId};
+use azlin_regbase::{ClientVersion, FamilyId, MemberId, ProofPurpose, Way};
+use azlin_seams::RestoreEpoch;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::rows::ProofOnConnection;
 use crate::session::token::TOKEN_TEXT_LEN;
 use crate::session::{
     apply_refresh, parse_token, prepare_refresh, token_hash, AnswerError, DeviceProof,
     PendingToken, PrepareError, Prepared, RefreshAnswer, RefreshOutcome, RefreshRefusal,
     RefreshRequest, RefreshSubject, Token,
 };
-use crate::testkit::Fixture;
+use crate::testkit::{connection, key_proof, Fixture};
 
 use super::support::{
     add_app, app_proof, commit, day, device_proof, give_device_key, grant_of, key_of, refusal_of,
@@ -30,36 +29,48 @@ fn token_request(fx: &Fixture, family: FamilyId, secret: &Secret<32>) -> Refresh
     RefreshRequest {
         wire: WireRequest {
             account: fx.account,
-            subject: WireSubject::Device(fx.device),
-            proof: WireProof::Token(FamilyToken::new(family, secret.duplicate())),
+            from: RefreshFrom::WithoutKey {
+                device: fx.device,
+                token: FamilyToken::new(family, secret.duplicate()),
+            },
             client: ClientVersion::new(1, 0, 0),
         },
+        exporter: connection(1),
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     }
 }
 
-fn key_request(fx: &Fixture, proof: KeyProof) -> RefreshRequest {
+fn key_request(fx: &Fixture, shown: ProofOnConnection) -> RefreshRequest {
     RefreshRequest {
         wire: WireRequest {
             account: fx.account,
-            subject: WireSubject::Device(fx.device),
-            proof: WireProof::Key(proof),
+            from: RefreshFrom::Device {
+                device: fx.device,
+                proof: shown.proof,
+            },
             client: ClientVersion::new(1, 0, 0),
         },
+        exporter: shown.exporter,
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     }
 }
 
-fn app_request(fx: &Fixture, member: MemberId, proof: KeyProof) -> RefreshRequest {
+fn app_request(fx: &Fixture, member: MemberId, shown: ProofOnConnection) -> RefreshRequest {
     RefreshRequest {
         wire: WireRequest {
             account: fx.account,
-            subject: WireSubject::App(member),
-            proof: WireProof::Key(proof),
+            from: RefreshFrom::App {
+                member,
+                proof: shown.proof,
+            },
             client: ClientVersion::new(1, 0, 0),
         },
+        exporter: shown.exporter,
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     }
@@ -253,27 +264,46 @@ fn s9b_16_a_failing_entropy_is_an_error_never_a_zero_token() {
     );
 }
 
-/// An app principal that offers a token is refused before any draw; the frame of azlin-creds refuses
-/// it at decode, this refuses one built by hand.
+/// Somebody with his recovery code: the command names the way and the connection, nothing rotates, and the
+/// registry, which has no key of a way yet, refuses.
 #[test]
-fn s9b_16_an_app_principal_with_a_token_is_refused() {
+fn a_recovery_way_is_refused_while_the_registry_knows_no_ways() {
     let fx = Fixture::personal();
+    let key = key_of(0x66);
+    let shown = key_proof(
+        ProofPurpose::Recovery,
+        &fx.account,
+        fx.owner.as_bytes(),
+        0x95,
+        &key,
+    );
     let request = RefreshRequest {
         wire: WireRequest {
             account: fx.account,
-            subject: WireSubject::App(MemberId::from_bytes([0x77; 16])),
-            proof: WireProof::Token(FamilyToken::new(fx.family, fx.token.secret.duplicate())),
+            from: RefreshFrom::Recovering {
+                member: fx.owner,
+                way: Way::Code,
+                signatures: shown.proof.signature.clone(),
+            },
             client: ClientVersion::new(1, 0, 0),
         },
+        exporter: shown.exporter.clone(),
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     };
-    let refused = prepare_refresh(&mut FailsAfter::new(0), request).unwrap_err();
+    let prepared = prepare_refresh(&mut SeededEntropy::new(3), request).unwrap();
     assert_eq!(
-        refused,
-        PrepareError::AppWithToken,
-        "refused before the source was asked"
+        prepared.cmd.subject,
+        RefreshSubject::Recovering {
+            member: fx.owner,
+            way: Way::Code,
+            proof: shown,
+        }
     );
+    assert!(prepared.pending.is_none() && prepared.cmd.new_family.is_none());
+    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &prepared.cmd).unwrap();
+    assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
 /// The token's family is the family the GRANT names: the one a key proof continued, or the new one it

@@ -392,6 +392,7 @@ dependencies = [
  "aws-lc-rs",
  "azinit",
  "azlin-client",
+ "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
  "azlin-crypto",

@@ -102,9 +102,9 @@ const fn from_the_beginning(number: u32) -> Form {
 
 /// The forms that this program writes: the newest entry of the log, the placement, the text of the map. Whoever raises one of the three
 /// numbers in its own file does not get past here without saying from which version of the cluster on the new form is written.
-const LOG_ENTRY: &[Form] = &[from_the_beginning(7)];
+const LOG_ENTRY: &[Form] = &[from_the_beginning(8)];
 const PLACEMENT: &[Form] = &[from_the_beginning(1)];
-const MAP_TEXT: &[Form] = &[from_the_beginning(1)];
+const MAP_TEXT: &[Form] = &[from_the_beginning(2)];
 
 const _: () = assert!(
     newest(LOG_ENTRY) == PROTOCOL,

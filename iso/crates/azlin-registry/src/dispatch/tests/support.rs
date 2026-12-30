@@ -120,6 +120,7 @@ pub fn refresh(
             new_family: None,
             nonce: CredentialNonce::from_bytes([1; 16]),
             client: ClientVersion::new(1, 0, 0),
+            restores: azlin_seams::RestoreEpoch::ZERO,
             sso: None,
             attestation: None,
         },

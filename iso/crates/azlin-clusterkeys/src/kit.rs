@@ -5,7 +5,7 @@
 //! - the **next map key** and the **key of the approver**, so the operator signs maps and names a new phone at once;
 //! - the **off-site copy**: its address, a login that can only read, and the key that seals the names of its files. Without that key no
 //!   file of the copy has a name any more;
-//! - the key that opens the daily **export of the databases**, which lies in the same copy.
+//! - the key that opens the daily **export of the databases**, which lies in the same copy, and the secrets repository.
 //!
 //! **Whoever has the sheet has the cluster.** It never goes to a server, into a log or into a mail. The login in it can only read, so a
 //! thief who finds the sheet cannot also delete the copy.
@@ -14,10 +14,12 @@
 
 use std::fmt;
 
+use azlin_proto::keys::STRONG;
 use azlin_proto::placement::names::{ClusterName, RootId};
 use azlin_proto::placement::sign::{Issuer, MapTrust, PublicKeys, RootKey};
 use azlin_proto::time::{day_start, days_from_civil, ymd};
 use azlin_proto::units::UnixSecs;
+use azlin_proto::{b64, b64_decode};
 use azul_crypto::kdf::{kdf, Context};
 use azul_crypto::recovery_code::code_from_text;
 use azul_crypto::registry::SUITE_STRONG_1024;
@@ -49,8 +51,10 @@ each! {
         CopySeal,
         /// The certificates by which the provider of the copy is known, when it is not one of the usual ones.
         CopyRoots,
-        /// The key that opens the export of the databases.
+        /// The strong key that opens the export of the databases and the secrets repository.
         Export,
+        /// The age key from before it.
+        ExportOlder,
     }
 }
 
@@ -70,6 +74,7 @@ impl Part {
             Part::CopySeal => "copy-key",
             Part::CopyRoots => "copy-certificates",
             Part::Export => "databases",
+            Part::ExportOlder => "databases-older",
         }
     }
 
@@ -105,7 +110,7 @@ pub enum KitError {
     LoginWrites,
     #[error("whether this login of the off-site copy can only read is not known, because the provider did not answer")]
     LoginNotTried,
-    #[error("this is no key for the export of the databases (AGE-SECRET-KEY-1 and 58 letters and digits)")]
+    #[error("this is no key for the export of the databases (`s3:` and 32 bytes as base64, or AGE-SECRET-KEY-1 and 58 letters and digits)")]
     NotAnExportKey,
     /// [`RecoveryKit::from_codes`].
     #[error("code {nr} of {of} is missing")]
@@ -211,23 +216,34 @@ pub enum OffSite {
     At(Box<OffsiteCopy>),
 }
 
-/// The key that opens the export of the databases: the private half of an age key whose public half is among the `recipients` that the
-/// servers encrypt the export to.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ExportKey(Zeroizing<String>);
+/// What opens the export of the databases: the private half of a key that the servers seal the export to. It is the identity of the
+/// operator's computer, which opens the secrets repository too.
+#[derive(PartialEq, Eq)]
+pub enum ExportKey {
+    /// The strong key (P-384 with ML-KEM-1024) that `azctl secrets init` makes, as the 32 bytes it is made from.
+    Strong(Secret<32>),
+    /// A key of the program age. The servers seal to it for as long as one computer of the operator has only such a key.
+    Older(AgeKey),
+    /// The strong one, and the one before it: exports that were made before the change open only with the older key.
+    Both(Secret<32>, AgeKey),
+}
 
-impl ExportKey {
+/// A private key of the program age.
+#[derive(PartialEq, Eq)]
+pub struct AgeKey(Zeroizing<String>);
+
+impl AgeKey {
     /// Reads the form of the program age: `AGE-SECRET-KEY-1` and 58 letters and digits.
     ///
     /// # Errors
     /// Any other text. Whether the key opens anything is for the caller to try.
-    pub fn parse(text: &str) -> Result<ExportKey, KitError> {
+    pub fn parse(text: &str) -> Result<AgeKey, KitError> {
         const HEAD: &str = "AGE-SECRET-KEY-1";
         const LETTERS: &str = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L";
         let text = Zeroizing::new(text.trim().to_ascii_uppercase());
         match text.strip_prefix(HEAD) {
             Some(rest) if rest.len() == 58 && rest.chars().all(|c| LETTERS.contains(c)) => {
-                Ok(ExportKey(text))
+                Ok(AgeKey(text))
             }
             _ => Err(KitError::NotAnExportKey),
         }
@@ -240,9 +256,89 @@ impl ExportKey {
     }
 }
 
+impl ExportKey {
+    /// Reads the identity as the keychain of the operator's computer has it: the strong key, the age key, or both with a space between.
+    ///
+    /// # Errors
+    /// It is empty, a word of it is no key, or a kind of key is there twice.
+    pub fn parse(entry: &str) -> Result<ExportKey, KitError> {
+        let mut strong = None;
+        let mut older = None;
+        for word in entry.split_whitespace() {
+            let twice = match word.strip_prefix(STRONG) {
+                Some(seed) => strong.replace(strong_seed(seed)?).is_some(),
+                None => older.replace(AgeKey::parse(word)?).is_some(),
+            };
+            if twice {
+                return Err(KitError::NotAnExportKey);
+            }
+        }
+        ExportKey::of(strong, older).ok_or(KitError::NotAnExportKey)
+    }
+
+    fn of(strong: Option<Secret<32>>, older: Option<AgeKey>) -> Option<ExportKey> {
+        match (strong, older) {
+            (Some(strong), Some(older)) => Some(ExportKey::Both(strong, older)),
+            (Some(strong), None) => Some(ExportKey::Strong(strong)),
+            (None, Some(older)) => Some(ExportKey::Older(older)),
+            (None, None) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn strong(&self) -> Option<&Secret<32>> {
+        match self {
+            ExportKey::Strong(strong) | ExportKey::Both(strong, _) => Some(strong),
+            ExportKey::Older(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn older(&self) -> Option<&AgeKey> {
+        match self {
+            ExportKey::Older(older) | ExportKey::Both(_, older) => Some(older),
+            ExportKey::Strong(_) => None,
+        }
+    }
+
+    /// The entry for the keychain of a new computer, as [`ExportKey::parse`] reads it.
+    #[must_use]
+    pub fn entry(&self) -> Zeroizing<String> {
+        // room for both at once: a text that grows leaves its older, shorter self behind in memory
+        let mut out = Zeroizing::new(String::with_capacity(160));
+        if let Some(strong) = self.strong() {
+            out.push_str(STRONG);
+            out.push_str(&Zeroizing::new(b64(strong.expose())));
+        }
+        if let Some(older) = self.older() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(older.expose());
+        }
+        out
+    }
+}
+
+fn strong_seed(text: &str) -> Result<Secret<32>, KitError> {
+    let bytes = Zeroizing::new(b64_decode(text).ok_or(KitError::NotAnExportKey)?);
+    let seed = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| KitError::NotAnExportKey)?;
+    Ok(Secret::new(seed))
+}
+
+impl fmt::Debug for AgeKey {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("AgeKey(..)")
+    }
+}
+
 impl fmt::Debug for ExportKey {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str("ExportKey(..)")
+        out.write_str(match self {
+            ExportKey::Strong(_) => "ExportKey(strong)",
+            ExportKey::Older(_) => "ExportKey(age)",
+            ExportKey::Both(..) => "ExportKey(strong, age)",
+        })
     }
 }
 
@@ -402,7 +498,12 @@ impl RecoveryKit {
                 }
             }
         }
-        lines.push((Part::Export, letters(self.export.expose())));
+        if let Some(strong) = self.export.strong() {
+            lines.push((Part::Export, code(strong.expose())));
+        }
+        if let Some(older) = self.export.older() {
+            lines.push((Part::ExportOlder, letters(older.expose())));
+        }
         kit_text::write(&lines)
     }
 
@@ -437,7 +538,17 @@ impl RecoveryKit {
                 },
             }))
         };
-        let export = ExportKey::parse(&take_text(&mut lines, Part::Export)?)?;
+        let strong = take(&mut lines, Part::Export)
+            .map(|written| code_from_text(&written).map_err(|_| KitError::Mistyped(Part::Export)))
+            .transpose()?;
+        let older = take(&mut lines, Part::ExportOlder)
+            .map(|written| {
+                plain(&written)
+                    .ok_or(KitError::Mistyped(Part::ExportOlder))
+                    .and_then(|text| AgeKey::parse(&text))
+            })
+            .transpose()?;
+        let export = ExportKey::of(strong, older).ok_or(KitError::Missing(Part::Export))?;
         if let Some((part, _)) = lines.first() {
             return Err(KitError::Unexpected(*part));
         }

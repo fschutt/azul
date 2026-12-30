@@ -31,12 +31,12 @@
 
 use azlin_keys::{Epoch, Span, UnixTime};
 use azlin_regbase::{
-    strong_columns_len_max, AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion,
-    CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, GroupId, HardwareChip,
-    HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LogIndex, MemberId, MemberKind, MetaGroupEpoch,
-    MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId,
-    SignerPublic, SmallText, StrongColumns, TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX,
-    USED_HASHES_KEPT,
+    strong_columns_len_max, AccountId, AccountKind, AccountRole, AnchorSet, AnchorsFrom,
+    ClientVersion, CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, GroupId,
+    HardwareChip, HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LogIndex, MapEpoch, MapHash,
+    MapMark, MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet,
+    SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns,
+    TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
 use azlin_seams::ByteCount;
 
@@ -590,12 +590,46 @@ impl Canon for KeyWindow {
     }
 }
 
+/// The number of a cluster map, then its hash.
+impl Canon for MapMark {
+    fn put(&self, w: &mut Writer) {
+        w.u64(self.number().get());
+        w.raw(self.hash().bytes());
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<MapMark, CanonError> {
+        let bad = CanonError::BadValue("MapMark");
+        let number = MapEpoch::new(r.u64()?).ok_or(bad)?;
+        MapMark::new(number, MapHash::from_bytes(r.array::<48>()?)).map_err(|_| bad)
+    }
+}
+
+impl Canon for AnchorsFrom {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            AnchorsFrom::NoMap => w.u8(0),
+            AnchorsFrom::Map(mark) => {
+                w.u8(1);
+                mark.put(w);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<AnchorsFrom, CanonError> {
+        match r.u8()? {
+            0 => Ok(AnchorsFrom::NoMap),
+            1 => MapMark::get(r).map(AnchorsFrom::Map),
+            _ => Err(CanonError::BadTag("AnchorsFrom")),
+        }
+    }
+}
+
 impl Canon for AnchorSet {
     fn put(&self, w: &mut Writer) {
         self.payments.put(w);
         self.operator.put(w);
         self.identity.put(w);
-        w.u64(self.map_epoch);
+        self.from.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<AnchorSet, CanonError> {
@@ -603,7 +637,7 @@ impl Canon for AnchorSet {
             payments: Vec::<KeyWindow>::get(r)?,
             operator: Vec::<KeyWindow>::get(r)?,
             identity: Vec::<(MetaGroupId, KeyWindow)>::get(r)?,
-            map_epoch: r.u64()?,
+            from: AnchorsFrom::get(r)?,
         };
         anchors
             .check()

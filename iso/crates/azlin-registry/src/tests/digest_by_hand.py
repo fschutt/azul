@@ -5,13 +5,14 @@ rows.rs and digest.rs, and hashed with the BLAKE3 of this file, which is written
 
     python3 digest_by_hand.py
 
-It prints the digest of the registry and that of its one account, twice: first with the keys of 32 bytes that the
-rows had before suite 3, then with the keys of suite 3. The first line has the two values that stood in
-digest_tests.rs until then. So nothing but the keys has changed the digest.
+It prints the digest of the registry and that of its one account, twice: first in the form before suite 3, with keys
+of 32 bytes and the number of the map alone, then in the form of today, with the keys of suite 3 and the hash of the
+map. The first line has the two values that stood in digest_tests.rs at that time.
 
 Who changes the format or the golden registry changes this file too, and does not copy the values out of the failed
 test.
 """
+import hashlib
 import struct
 
 IV = [0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19]
@@ -78,6 +79,9 @@ x, y = int.from_bytes(POINT[1:33], "big"), int.from_bytes(POINT[33:], "big")
 assert (y * y - (x * x * x - 3 * x + B)) % P == 0, "the point is not on P-256"
 KEM, SIG = 97 + 1568, 32 + 2592   # P-384 and ML-KEM-1024; Ed25519 and ML-DSA-87
 
+# the hash of the text of a cluster map (libs/cluster-map/src/names.rs)
+map_hash = lambda text: hashlib.sha384(b"azlin-map-1" + b"\0" + text.encode()).digest()
+
 UNPAID = 1  # the first bit of `holds`: ReadOnlyWhy::Unpaid
 
 
@@ -122,7 +126,8 @@ def registry(suite3):
     first = u64(1_700_000_000)
     anchors = (many([signer(0xE2) + first + NONE + NONE])
                + many([signer(0xE3) + first + some(u64(1_900_000_000)) + some(u64(1_850_000_000))])
-               + many([u16(0) + signer(0xE4) + first + NONE + NONE]) + u64(6))
+               + many([u16(0) + signer(0xE4) + first + NONE + NONE])
+               + (u8(1) + u64(6) + map_hash("map 6") if suite3 else u64(6)))
     key = (u16(0) + u8(1) + u32(3) + signer(0xF1) + some(blob(rep(0xF2, 60))) + u64(1_799_000_000)
            + u64(1_801_600_000) + u8(3) + some(u8(4))
            + many([u64(1) + blob(rep(0xF3, 48)), u64(2) + blob(rep(0xF4, 48))]))
