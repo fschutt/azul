@@ -20,7 +20,7 @@
 //! A line with one change that its member may not make counts for nothing, whole. It stays in the log, and [`Team::refused`] names it: a program
 //! that was changed wrote it.
 //!
-//! **Which day it is.** Some rights in groups end on a day, and the clock of whoever writes says what he likes. A line is judged by the later one of its
+//! **Which day it is.** Some rights in groups end on a day, their own or the one of the project, and the clock of whoever writes says what he likes. A line is judged by the later one of its
 //! own time and the time of the newest line of an administrator or an owner before it. When a right has ended, the computer of an administrator writes
 //! a line that says nothing but the time ([`Team::is_behind`]).
 //!
@@ -683,13 +683,15 @@ impl Team {
         found.or_else(|| (!member.is_empty() && self.founder == member && !self.people().any(|(_, person)| person.role == Role::Owner)).then(|| (String::new(), Role::Owner)))
     }
 
-    /// Whether a right in a group has ended on the day `now`, and no line of an administrator or an owner says that this day has come: until then
+    /// Whether a right in a group, or a project, has ended on the day `now`, and no line of an administrator or an owner says that this day has come: until then
     /// whoever had the right can sign as of before.
     #[must_use]
     pub fn is_behind(&self, now: u64) -> bool {
         let (said, today) = (day_of(self.said_at), day_of(now));
-        let ends = |value: &Value| value.get("expires_on").and_then(Value::as_u64).is_some_and(|end| end > u64::from(said) && end <= u64::from(today));
-        self.entries.range((Kind::Membership, String::new())..(Kind::Server, String::new())).any(|(_, held)| ends(&held.value))
+        let ended = |end: Option<u32>| end.is_some_and(|end| end > said && end <= today);
+        let day = |value: &Value| value.get("expires_on").and_then(Value::as_u64).and_then(|end| u32::try_from(end).ok());
+        self.entries.range((Kind::Membership, String::new())..(Kind::Server, String::new())).any(|(_, held)| ended(day(&held.value)))
+            || self.all_groups().filter_map(|id| self.group(id)).any(|group| group.kind == GroupKind::Project && ended(group.ends_on))
     }
 
     /// What an entry is called, for a sentence to a person. Empty for the entries that there is one of.
@@ -968,11 +970,15 @@ impl Team {
                     if was.state != is.state {
                         asked.push((GroupAction::ArchiveGroup, itself.clone()));
                     }
-                    if was.name != is.name || was.kind != is.kind {
+                    if was.name != is.name {
                         asked.push((GroupAction::RenameGroup, itself.clone()));
                     }
-                    if was.policy != is.policy || was.ends_on != is.ends_on {
-                        asked.push((GroupAction::SetPolicy, itself));
+                    if was.policy != is.policy {
+                        asked.push((GroupAction::SetPolicy, itself.clone()));
+                    }
+                    // Only a project ends, so one that became a team would have no end.
+                    if was.ends_on != is.ends_on || was.kind != is.kind {
+                        asked.push((GroupAction::EndProject, itself));
                     }
                 }
             }
@@ -1001,6 +1007,10 @@ impl Team {
 
     fn parent_of(&self, group: &str) -> Option<&str> {
         self.entry(Kind::Group, group)?.value.get("parent")?.as_str()
+    }
+
+    fn group(&self, id: &str) -> Option<Group> {
+        read(&self.entry(Kind::Group, id)?.value)
     }
 
     fn all_groups(&self) -> impl Iterator<Item = &str> {
@@ -1054,12 +1064,16 @@ impl Team {
         if !is_new {
             return Ok(());
         }
-        let today = u64::from(self.day_for(said));
+        let today = self.day_for(said);
+        // As the window has it: nobody new comes into a project that is over.
+        if self.group(&one.group).is_some_and(|group| group.is_over(today)) {
+            return Err(Words::new("azworkspace-groups-project-over"));
+        }
         let (mut all, mut of_person) = (0, 0);
         for ((_, id), held) in self.entries.range((Kind::Membership, String::new())..(Kind::Server, String::new())) {
             all += 1;
             let is_his = id.split_once('|').is_some_and(|(_, person)| person == one.person);
-            of_person += usize::from(is_his && held.value.get("expires_on").and_then(Value::as_u64).is_none_or(|end| end > today));
+            of_person += usize::from(is_his && read::<Membership>(&held.value).is_some_and(|theirs| theirs.counts_in(self.group(&theirs.group).as_ref(), today)));
         }
         if of_person >= limits.groups_per_person {
             return Err(Words::new("azworkspace-groups-limit-person").arg("max", limits.groups_per_person));

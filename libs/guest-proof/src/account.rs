@@ -10,9 +10,10 @@ use azlin_seams::{
 };
 use azlin_spaces::{Belongs, InGroup, Moment, OtherTeam, Stood, Whose};
 use azlin_teamlog::rows::{
-    is_in, is_in_everyone, DeviceRow, GroupRow, InGroupRow, MemberRow, RowId,
+    is_in, is_in_everyone, seal_id, DeviceRow, GroupRow, InGroupRow, KeyIs, MemberKeyRow,
+    MemberRow, RowId,
 };
-use azlin_teamlog::{GroupKind, GroupRole, MemberState, OpName, Role, MAX_GROUP_DEPTH};
+use azlin_teamlog::{GroupKind, GroupRole, MemberState, OpName, PublicKeys, Role, MAX_GROUP_DEPTH};
 
 use crate::line::{Held, Line};
 
@@ -32,6 +33,40 @@ pub(crate) struct Invitation {
     pub(crate) inviter: Option<MemberId>,
 }
 
+/// The keys of a member out of an entry that a device of his has signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NamedKeys {
+    /// The place of the entry.
+    pub(crate) place: ChainSeq,
+    pub(crate) keys: PublicKeys,
+}
+
+impl NamedKeys {
+    /// Whether these are the keys that the row names.
+    fn are(&self, row: &MemberKeyRow) -> bool {
+        self.place == row.from && seal_id(&self.keys) == row.id
+    }
+}
+
+/// To which key something may be sealed for a member of another account.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: whoever makes the next key of a space, and whoever lets somebody of another account into one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyNow<'a> {
+    /// To this one. A device of his has signed the entry that names it.
+    Good {
+        /// The keys.
+        keys: &'a PublicKeys,
+        /// The place of that entry in the log of his account.
+        from: ChainSeq,
+    },
+    /// To none until a device of his has made the next one. Example: Carol's phone was stolen, and she has taken it out with
+    /// her laptop. The phone still has her old key.
+    Due,
+}
+
 /// A member, as his entries and his row show him.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Person {
@@ -43,6 +78,8 @@ pub(crate) struct Person {
     pub(crate) roles: BTreeMap<ChainSeq, Role>,
     /// The group below which he administrates, since that place. Example: Dora looks after "sales" and all groups in it.
     pub(crate) scopes: BTreeMap<ChainSeq, Option<GroupId>>,
+    /// The newest keys of his that an entry has shown. Whoever has not joined has none.
+    pub(crate) keys: Option<NamedKeys>,
     pub(crate) row: Option<Seen<MemberRow>>,
 }
 
@@ -80,6 +117,20 @@ pub(crate) enum Was {
 }
 
 impl Person {
+    /// Whether a row can name this key, as far as his entries are known. `None`: the row names none.
+    ///
+    /// Example: Carol made her key number 2 with entry 45. A row that goes on naming the key of entry 5 would let others seal
+    /// to the one that her stolen phone has. A row that names entry 60 may be right: that entry is not known here yet.
+    pub(crate) fn can_have(&self, key: Option<&MemberKeyRow>, newest: ChainSeq) -> bool {
+        match (key, &self.keys) {
+            (None, None) => true,
+            (None, Some(_)) | (Some(_), None) => false,
+            (Some(key), Some(known)) => {
+                known.are(key) || (known.place < key.from && key.from <= newest)
+            }
+        }
+    }
+
     /// The group below which he administrated before the entry at `place`.
     pub(crate) fn scope_before(&self, place: ChainSeq) -> Option<GroupId> {
         let (_, scope) = self.scopes.range(..place).next_back()?;
@@ -380,6 +431,54 @@ impl Account {
                 Beside::After | Beside::LaterRestore => true,
                 Beside::Same | Beside::Before | Beside::EarlierRestore | Beside::OtherHash => false,
             },
+        }
+    }
+
+    /// To which key something may be sealed for this member. `now` is the time that the servers have signed, moved on by the
+    /// clock that only runs forward.
+    ///
+    /// [`Read::NotKnown`]: ask the servers for him (`WhoIs::Member`), give the answer to [`Account::take`], and ask here once
+    /// more. That happens too when the newest head is older than a head may be, or ends before a place that somebody has
+    /// named: he can have left since, or have a new key. When it stays like that, he gets no key and the others do.
+    /// [`Read::NotThere`]: nobody seals anything to him. He was removed or suspended, his time as an app is over, or the
+    /// account has nobody with this number.
+    ///
+    /// The metadata group of his account can hold back his newest key as long as it can hold back that he has left. It cannot
+    /// name one that no device of his has signed.
+    ///
+    /// Implements planning/architecture.md section 5.12.
+    ///
+    /// Caller: whoever makes the next key of a space (`azlin-storage-client`, `new_keys`), for each guest in it.
+    pub fn key_now(&self, member: &MemberId, now: Stamp) -> Read<KeyNow<'_>> {
+        let not_known = Read::NotKnown(Why::NoAnswer);
+        let signed = self.newest.as_ref().map(|newest| newest.told().signed);
+        let age = signed.map(|signed| now.as_secs().saturating_sub(signed.as_secs()));
+        if age.is_none_or(|age| age > HEAD_AGE_MOST.as_secs()) || self.is_behind() {
+            return not_known;
+        }
+        match self.member(member) {
+            Read::Known(Belongs::Yes) => {}
+            Read::Known(Belongs::NoMore { .. }) | Read::NotThere => return Read::NotThere,
+            Read::NotKnown(why) => return Read::NotKnown(why),
+        }
+        let person = self.members.get(member);
+        let Some((person, seen)) = person.and_then(|person| Some((person, person.row.as_ref()?)))
+        else {
+            return not_known;
+        };
+        if seen.row.ends.is_some_and(|ends| ends <= now) {
+            return Read::NotThere;
+        }
+        let Some(key) = &seen.row.key else {
+            return not_known;
+        };
+        match (key.state, &person.keys) {
+            (KeyIs::Due, _) => Read::Known(KeyNow::Due),
+            (KeyIs::Good, Some(known)) if known.are(key) => Read::Known(KeyNow::Good {
+                keys: &known.keys,
+                from: known.place,
+            }),
+            (KeyIs::Good, Some(_) | None) => not_known,
         }
     }
 

@@ -90,6 +90,10 @@ pub(crate) fn may_replace(
     there: &TeamKey,
     now: LeaderTime,
 ) -> Result<Room, StoreError> {
+    // Nobody called it damaged. That is the case for nearly every wrap of a list, so nothing is decoded for it.
+    if !there.called.is_missing() {
+        return Ok(Room::Taken);
+    }
     let Some(brings) = on_now(team, by, now) else {
         return Ok(Room::Taken);
     };
