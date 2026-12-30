@@ -2966,8 +2966,11 @@ pub enum OperatorCardCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum MapKeyCmd {
-    /// The root key of a new cluster in a file of its own, sealed with a passphrase, and the first map key in this keychain.
+    /// The root key of a new cluster in a file of its own, sealed with a passphrase, and the first map key in this keychain. The map key
+    /// signs for this one cluster.
     Init {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
         #[command(flatten)]
         root: map::RootArgs,
     },
@@ -2982,9 +2985,12 @@ pub enum MapKeyCmd {
         /// The `plan_hash` of the plan that you have read: what it shows as not signed on this computer is right
         #[arg(long, conflicts_with = "leave_unread")]
         plan_hash: Option<String>,
-        /// Do not sign what was not signed on this computer. It ends in a day, with the old key
+        /// Do not sign what was not signed on this computer. It ends with the old key
         #[arg(long)]
         leave_unread: bool,
+        /// Somebody else has the old key, or may have it: it ends at once, and not after a day
+        #[arg(long)]
+        stolen: bool,
     },
 }
 
@@ -8513,10 +8519,10 @@ async fn run(
                     )?;
                 }
                 MapCmd::Key { cmd } => match cmd {
-                    MapKeyCmd::Init { root } => {
+                    MapKeyCmd::Init { cluster, root } => {
                         let file = root.file();
-                        let (k, made) =
-                            map::key_init_with(&ctl, &e, map::Root::of(file.as_ref())).await?;
+                        let root = map::Root::of(file.as_ref());
+                        let (k, made) = map::key_init_for(&ctl, &e, &cluster, root).await?;
                         out::emit(
                             &serde_json::json!({ "gen": k.gen, "root": k.root(), "made": made }),
                             |_| {
@@ -8544,6 +8550,7 @@ async fn run(
                         dry_run,
                         plan_hash,
                         leave_unread,
+                        stolen,
                     } => {
                         let not_signed_here = match &plan_hash {
                             Some(hash) => map::NotSignedHere::Read(hash),
@@ -8552,7 +8559,13 @@ async fn run(
                         };
                         let file = root.file();
                         let root = map::Root::of(file.as_ref());
-                        let a = map::rotate(&ctl, &e, root, not_signed_here, yes, dry_run).await?;
+                        let old_key = if stolen {
+                            map::OldKey::EndsNow
+                        } else {
+                            map::OldKey::SignsOneMoreDay
+                        };
+                        let a = map::rotate(&ctl, &e, root, old_key, not_signed_here, yes, dry_run)
+                            .await?;
                         out::emit(&a, |a| action_text(a, map::rotate::rotate_text))?;
                     }
                 },

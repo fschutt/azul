@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use azlin_proto::placement::fixture;
-use azlin_proto::placement::map::VoterCount;
+use azlin_proto::placement::map::{Rule, VoterCount};
 use serde_json::{json, Value};
 
 use super::*;
@@ -16,7 +16,7 @@ const T0: i64 = 1_760_000_000;
 fn sample() -> Value {
     let text = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../libs/cluster-map/golden/map-1.json"
+        "/../../../libs/cluster-map/golden/map-2.json"
     ));
     let whole: Value = serde_json::from_str(text).unwrap();
     whole["map"].clone()
@@ -195,5 +195,26 @@ fn servers_with_the_same_name_have_their_numbers_in_the_lines() {
     assert!(
         lines.contains(&"server s1 (2): its name changes from s2 to s1".to_string()),
         "{lines:?}"
+    );
+}
+
+/// Three servers, and 2 of them have to say that they hold a file. When two are drained, only one can say it. A map that still asked for
+/// two would be refused, so azctl works the number out again and shows the change in the plan.
+#[test]
+fn a_plan_with_drained_servers_asks_for_fewer_receipts() {
+    let mut published = fixture::grid(1, 3, 1, Rule::THREE_SERVERS, fixture::even);
+    published.receipts_needed = published.receipts_by_rule();
+    assert_eq!(published.receipts_needed, 2);
+    let mut next = Draft::on(&published, T0);
+    for disk in &mut next.map.disks[..2] {
+        disk.state = DiskState::Draining;
+    }
+    assert!(next.map.validate().is_err(), "two receipts, and one server");
+    let plan = plan_doc(Some(&published), &next, &[], 0, 1);
+    let shown = |line: &String| line.contains("servers that confirm a file");
+    assert!(plan.changes.iter().any(shown), "{:?}", plan.changes);
+    assert!(
+        !plan.error.is_some_and(|why| why.contains("receipts")),
+        "the plan is not refused for it"
     );
 }
