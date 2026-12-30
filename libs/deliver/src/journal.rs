@@ -2,7 +2,7 @@
 //! the program rebuilds from it at every start.
 //!
 //! ```text
-//! {"t":1765300000,"m":"ab12cd34","e":"<jmap id>","h":"<hash8>","s":"sealing","o":"<name>"}
+//! {"t":1765300000,"m":"ab12cd34","e":"<jmap id>","h":"<hash8>","s":"sealing","p":[{"o":"<name>","v":"<hash>"}]}
 //! ```
 //!
 //! The lines hold no subject and no address: a mailbox is the first 8 hexadecimal digits of the
@@ -11,6 +11,10 @@
 //! leaves a journal that says where the message was. Steps of a message (`seen`, `sealing`,
 //! `sealed`, `verified`) and the end of it (`deleted`, `kept`, `skipped`, `failed`) never go back.
 //! Lines of a mailbox (`account`, `baseline`, `cursor`, `bpos`, `bdone`) hold what Stalwart said last.
+//!
+//! A long message is sealed in several pieces, and the storage may have some of them and not the others. Each piece whose
+//! receipts were checked gets a line `stored`, and the last one of them the line `verified`: only then the storage has the
+//! message. Nobody writes these two lines without a [`Held`] for exactly the bytes that this journal names.
 //!
 //! The ids of messages belong to one account of Stalwart. A mailbox that was deleted and made again is a
 //! new account whose ids start anew, so an `account` line with another account forgets everything the
@@ -23,7 +27,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azlin_content::PackName;
+use azlin_regbase::DropId;
 use serde::{Deserialize, Serialize};
+
+use crate::proof::Held;
 
 /// The name of the journal in the state folder.
 pub static FILE_NAME: &str = "journal.jsonl";
@@ -38,11 +46,13 @@ pub const MAX_LINE_BYTES: usize = 8192;
 pub enum Step {
     /// A new message was noticed.
     Seen,
-    /// Its sealed file is being made under the name in `o`.
+    /// Its pieces `p` are sealed, and their files are being written. Without `p`: it is to be sealed again.
     Sealing,
-    /// The sealed file is in the spool.
+    /// All of its files are in the spool.
     Sealed,
-    /// The drive has it and the read-back matched.
+    /// The storage has the piece `o`, and others are missing.
+    Stored,
+    /// The storage has the message: the piece `o` was the last one.
     Verified,
     /// Deleted from Stalwart.
     Deleted,
@@ -86,6 +96,40 @@ impl Step {
     }
 }
 
+/// A piece of a sealed message: its name, and the hash of the bytes that this program made for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PieceText", into = "PieceText")]
+pub struct PieceLine {
+    pub drop: DropId,
+    pub hash: PackName,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PieceText {
+    o: String,
+    v: String,
+}
+
+impl From<PieceLine> for PieceText {
+    fn from(piece: PieceLine) -> PieceText {
+        PieceText {
+            o: piece.drop.to_string(),
+            v: piece.hash.to_string(),
+        }
+    }
+}
+
+impl TryFrom<PieceText> for PieceLine {
+    type Error = &'static str;
+
+    fn try_from(text: PieceText) -> Result<PieceLine, &'static str> {
+        Ok(PieceLine {
+            drop: text.o.parse().map_err(|_| "o is no name")?,
+            hash: text.v.parse().map_err(|_| "v is no hash")?,
+        })
+    }
+}
+
 /// One line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -96,6 +140,9 @@ pub struct Event {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub h: String,
     pub s: Step,
+    /// The pieces of the message, the first one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub p: Vec<PieceLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub o: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +166,7 @@ impl Event {
             e: String::new(),
             h: String::new(),
             s: step,
+            p: Vec::new(),
             o: None,
             c: None,
             v: None,
@@ -142,8 +190,13 @@ impl Event {
     }
 
     #[must_use]
-    pub fn object(mut self, name: &str) -> Event {
-        self.o = Some(name.to_string());
+    pub fn pieces(mut self, pieces: Vec<PieceLine>) -> Event {
+        self.p = pieces;
+        self
+    }
+
+    fn piece(mut self, drop: DropId) -> Event {
+        self.o = Some(drop.to_string());
         self
     }
 
@@ -182,6 +235,32 @@ impl Event {
     }
 }
 
+/// Where a piece is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// Its files wait in the spool.
+    Spool,
+    /// Its receipts were checked, and its files are gone.
+    Storage,
+}
+
+/// What the journal knows of one piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub drop: DropId,
+    /// The spool belongs to two programs, so what lies there and what the storage signs for is compared with this.
+    pub hash: PackName,
+    pub at: At,
+}
+
+impl Piece {
+    /// Its name in the spool.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.drop.to_string()
+    }
+}
+
 /// What the journal knows of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -194,13 +273,28 @@ pub struct Item {
     pub verified_at: Option<u64>,
     /// The first 8 digits of the hash of the message; empty after its end.
     pub hash: String,
-    /// The spool name; `None` after its end.
-    pub object: Option<String>,
-    /// SHA-256 of the sealed file this program made for the name (`v` of the `sealing` line). The spool belongs
-    /// to two programs, so the file that lies there is compared with this. `None`: not sealed yet under this name.
-    pub digest: Option<String>,
+    /// What it was sealed into, the first piece first. Empty before that, when it is to be sealed again, and after its end.
+    pub pieces: Vec<Piece>,
     /// Why it ended, for `skipped` and `failed`.
     pub code: Option<String>,
+}
+
+/// What is new because of the receipts for one piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    /// The storage has this piece, and others are missing.
+    OnePiece,
+    /// The storage has the whole message.
+    TheMessage,
+}
+
+/// Why a piece was not written down as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotNoted {
+    /// The message has no such piece, or this one has other bytes.
+    OtherPiece,
+    /// The line could not be written.
+    Write(String),
 }
 
 /// What the journal knows of one mailbox.
@@ -294,8 +388,7 @@ impl Index {
             seen_at: ev.t,
             verified_at: None,
             hash: String::new(),
-            object: None,
-            digest: None,
+            pieces: Vec::new(),
             code: None,
         });
         // a line may add a mark and never takes one away: with one of them the message stays longer
@@ -313,10 +406,17 @@ impl Index {
             Step::Sealing => {
                 item.step = Step::Sealing;
                 item.hash = ev.h.clone();
-                item.digest = ev.v.clone();
-                if let Some(name) = &ev.o {
-                    item.object = Some(name.clone());
-                    self.objects.insert(name.clone(), key);
+                for old in item.pieces.drain(..) {
+                    self.objects.remove(&old.name());
+                }
+                for PieceLine { drop, hash } in ev.p.iter().copied() {
+                    let piece = Piece {
+                        drop,
+                        hash,
+                        at: At::Spool,
+                    };
+                    self.objects.insert(piece.name(), key.clone());
+                    item.pieces.push(piece);
                 }
             }
             Step::Sealed => {
@@ -324,18 +424,27 @@ impl Index {
                     item.step = Step::Sealed;
                 }
             }
+            Step::Stored => {
+                for piece in &mut item.pieces {
+                    if ev.o.as_deref() == Some(piece.name().as_str()) {
+                        piece.at = At::Storage;
+                    }
+                }
+            }
             Step::Verified => {
+                for piece in &mut item.pieces {
+                    piece.at = At::Storage;
+                }
                 item.step = Step::Verified;
                 item.verified_at.get_or_insert(ev.t);
             }
             _ => {
                 item.step = ev.s;
                 item.code = ev.c.clone();
-                if let Some(name) = item.object.take() {
-                    self.objects.remove(&name);
+                for old in item.pieces.drain(..) {
+                    self.objects.remove(&old.name());
                 }
                 item.hash.clear();
-                item.digest = None;
             }
         }
     }
@@ -438,8 +547,34 @@ impl Journal {
     /// # Errors
     ///
     /// The reason the line could not be written; the index is not changed then, and the caller
-    /// must not go on to the next step.
+    /// must not go on to the next step. A line that says that the storage has something is refused:
+    /// [`Journal::stored`] writes it.
     pub fn append(&mut self, ev: &Event) -> Result<(), String> {
+        if matches!(ev.s, Step::Stored | Step::Verified) {
+            return Err("a line that needs receipts".to_string());
+        }
+        self.write(ev)
+    }
+
+    /// Writes down that the storage has a piece of this message, and with the last one that it has the message.
+    ///
+    /// # Errors
+    ///
+    /// [`NotNoted`]. The journal says the same as before then.
+    pub fn stored(&mut self, t: u64, mailbox: &str, email: &str, held: &Held) -> Result<Now, NotNoted> {
+        let pieces = self.item(mailbox, email).map_or(&[][..], |item| item.pieces.as_slice());
+        let ours = |piece: &&Piece| piece.drop == held.drop_id() && piece.hash == held.hash();
+        let this = pieces.iter().find(ours).ok_or(NotNoted::OtherPiece)?.drop;
+        let (now, step) = if pieces.iter().all(|piece| piece.drop == this || piece.at == At::Storage) {
+            (Now::TheMessage, Step::Verified)
+        } else {
+            (Now::OnePiece, Step::Stored)
+        };
+        self.write(&Event::new(t, mailbox, step).email(email).piece(this)).map_err(NotNoted::Write)?;
+        Ok(now)
+    }
+
+    fn write(&mut self, ev: &Event) -> Result<(), String> {
         let mut ev = ev.clone();
         if let Some(item) = self.item(&ev.m, &ev.e).filter(|_| ev.s.is_message()) {
             let (old, stays) = (item.backlog, item.stays);
@@ -692,16 +827,12 @@ impl Journal {
             }
             lines.push(seen);
             if matches!(item.step, Step::Sealing | Step::Sealed | Step::Verified) {
-                let mut ev = Event::new(item.seen_at, m, Step::Sealing)
-                    .email(e)
-                    .hash(&item.hash);
-                if let Some(name) = &item.object {
-                    ev = ev.object(name);
+                let pieces = item.pieces.iter().map(|&Piece { drop, hash, .. }| PieceLine { drop, hash });
+                lines.push(Event::new(item.seen_at, m, Step::Sealing).email(e).hash(&item.hash).pieces(pieces.collect()));
+                if item.step != Step::Verified {
+                    let there = item.pieces.iter().filter(|piece| piece.at == At::Storage);
+                    lines.extend(there.map(|piece| Event::new(item.seen_at, m, Step::Stored).email(e).piece(piece.drop)));
                 }
-                if let Some(digest) = &item.digest {
-                    ev = ev.value(digest);
-                }
-                lines.push(ev);
             }
             if item.step != Step::Seen && item.step != Step::Sealing {
                 let at = if item.step == Step::Verified {

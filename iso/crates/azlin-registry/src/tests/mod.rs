@@ -11,6 +11,7 @@
 //! | `digest_tests` | S9A-08, -09 |
 //! | `dump_tests` | S9A-10 |
 //! | `entries_tests` | the entries of the signed logs: written with their rows, never replaced, read page by page |
+//! | `space_rows_tests` | the rows about the spaces: whose space it is, the order of the keys, the overlay, the digest |
 //! | `family_tests` | S9A-15 to -20 |
 //! | `events_tests` | S9A-14 and the apply plumbing |
 //! | `group_rows_tests` | the rows of the user groups and the rule that no operator database holds a group table |
@@ -29,6 +30,7 @@ mod group_store_tests;
 mod hygiene_tests;
 mod rows_tests;
 mod signing_tests;
+mod space_rows_tests;
 mod store_tests;
 mod support;
 mod work_lists_tests;

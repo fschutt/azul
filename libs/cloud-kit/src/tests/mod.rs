@@ -48,6 +48,7 @@ mod paid;
 mod pending;
 mod plan_action;
 mod period;
+mod prices;
 /// The orders this client sends and the answers it reads, as the contract's fixture has them: the token
 /// server is tested against the same one.
 mod purchase;
@@ -164,6 +165,20 @@ use azul_storage::{HttpCall, HttpReply, Transport};
 pub(crate) const TOKEN: &str = "http://127.0.0.1:18081";
 /// The bucket's endpoint the bundles name.
 pub(crate) const S3: &str = "http://127.0.0.1:19000";
+
+/// What a buyer was shown for `months` months of `tier`: EUR 9.90 by price list 7.
+pub(crate) fn quoted(tier: &str, months: u32) -> crate::token::Quote {
+    crate::token::Quote {
+        list: 7,
+        price: azlin_contract::Cents {
+            amount: 990,
+            currency: azlin_contract::Currency::parse("EUR").expect("a currency"),
+        },
+        tier: tier.to_string(),
+        months,
+        at_most: false,
+    }
+}
 
 /// A server in a closure: every call is recorded, the closure answers it.
 pub(crate) struct Fake {

@@ -1856,6 +1856,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }
             }
             let ok = finish_change(s, page, request.label(), parsed);
+            setup::mapkey::ran(s, request.label(), ok);
             outcome_on(s, &job_env);
             release_held(s, id, ok);
             fetch_page(app, s, info, page, true);
@@ -1867,6 +1868,10 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                     let kept = s.slots.entry(servers::CONFIRMED_KEY.to_string()).or_default();
                     kept.doc = Some(d.clone());
                 }
+            }
+            if label == setup::mapkey::KIT_MAKE {
+                // the sheet has a new root key: the screen's own step, never the outcome or a log
+                setup::mapkey::take_sheet(s, &mut parsed);
             }
             let ok = finish_change(s, page, &label, parsed);
             outcome_on(s, &job_env);

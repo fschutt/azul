@@ -1,1 +1,59 @@
-//! New sessions for old ones, and who belongs to an account. (being written)
+//! `session_refresh`: a device that is known gets a new credential.
+//!
+//! A credential is good for a few hours. So a laptop that was off over night has one that ran out, and asks for the next
+//! one before anything else. It needs none for this question. What it shows instead stands in the body: a signature
+//! of its key over this very connection, or a token when it has no key.
+//!
+//! Every server takes the question, and the leader of the metadata group answers it (`meta::registry::issue`). This file reads the
+//! body, adds the connection on which it came, and passes the answer on.
+
+use azlin_creds::RefreshRequest;
+use azlin_regbase::Exporter;
+use azlin_wire::bad::Bad;
+use azlin_wire::limits::REFRESH_BODY_MOST;
+use azlin_wire::verbs::{SessionRefresh, SessionRefreshAnswer};
+use bytes::Bytes;
+
+use super::allowed::{may, About, Allowed, Asked};
+use super::answer::Refused;
+use super::between::Body;
+use super::reply::{whole, Reply};
+use super::store::Store;
+use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+
+impl Asked for SessionRefresh {
+    /// Whose account it is stands in the body, and only a proof that holds makes it true.
+    fn about(&self) -> About {
+        About::Account
+    }
+}
+
+/// Gives whoever proves that he is known a new credential.
+///
+/// # Errors
+/// The body does not read, the registry says no, or nobody can answer now. With a "no" the client hears why, for example
+/// that his device was taken out.
+pub async fn session_refresh<S: Store>(
+    allowed: Allowed<S, may::Anybody>,
+    exporter: Exporter,
+    body: &mut impl Body,
+) -> Result<Reply<S>, Refused> {
+    let shown = whole(body, REFRESH_BODY_MOST).await?;
+    // whoever sends something else hears it here, and the leader has no work with it
+    if RefreshRequest::decode(&shown).is_err() {
+        return Err(Refused::Bad(Bad::NotAllowed { field: "the question for a credential" }));
+    }
+    let asked = AskedRefresh {
+        shown,
+        exporter: exporter.as_bytes().to_vec(),
+    };
+    match allowed.refresh(asked).await? {
+        Refreshed::Granted(answer) => Reply::bytes(SessionRefreshAnswer {}, answer.into()),
+        Refreshed::Refused(answer) => Err(Refused::NoCredential(Bytes::from(answer))),
+        Refreshed::NotNow => Err(Refused::NotNow),
+    }
+}
+
+#[cfg(test)]
+#[path = "refresh_test.rs"]
+mod tests;

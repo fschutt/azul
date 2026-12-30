@@ -18,7 +18,7 @@ use std::{
 use azlin_chain::TimeQuestion;
 use azlin_contract::silent::{Heard, Network, News, Pace, Round, Verdict, Watch};
 use azlin_wire::{
-    question::Answered,
+    claimed::Claimed,
     verbs::{Health, NodeSays, Ping, PingAnswer},
 };
 use azul_crypto::{rng::OsRng, Rng};
@@ -26,16 +26,21 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use crate::{
-    claimed::Claimed,
+    account::HelloNeeds,
     client::{unwritable, Client},
     fault::{Lost, NoLink, NotDone},
-    link::{Broke, Sending},
+    link::{Broke, Link, Sending},
     node::{NodeAt, NodeId},
     turns::held,
 };
 
 /// The most servers that one program asks in a round. Each has an open connection then.
 const MOST: usize = 16;
+
+/// How many servers are asked by a stranger as long as this device would need a person to say who it is. Such a connection
+/// costs both sides a key exchange and a signature in every round. With three of them it still shows that one is silent and
+/// another is not.
+const FEW: usize = 3;
 
 /// Which servers a program asks when the storage has more than 16.
 ///
@@ -302,7 +307,7 @@ pub(crate) fn ping() -> Result<Ping, NotDone> {
 fn health_in(answer: &PingAnswer) -> Option<Claimed<Health>> {
     match &answer.says {
         NodeSays::Alive => None,
-        NodeSays::Operator { health, .. } => Some(Claimed::new(*health)),
+        NodeSays::Operator { health, .. } => Some(Claimed::of(*health)),
     }
 }
 
@@ -333,8 +338,8 @@ fn shown(why: &NoLink) -> Shown {
 impl Client {
     /// Tells `listener` about the servers, from now until the client stops. An app gives [`Pace::APP`].
     ///
-    /// The account of [`Client::sign_in`] is asked for each new connection. When it has to ask a person first, to open the
-    /// keychain for example, the program calls this after the person has done so.
+    /// It never makes a person open a keychain or touch a key. As long as [`crate::Account::hello_needs`] says that one is needed, it
+    /// asks over the connections that are there, and a few of the other servers as a stranger.
     pub fn watch(self: &Arc<Client>, pace: Pace, listener: Arc<dyn Listener>) {
         // The client holds its tasks. A task that held the client would keep it alive for ever.
         let client = Arc::downgrade(self);
@@ -357,20 +362,19 @@ impl Client {
         self.until_stopped(Box::pin(async move {
             let mut left = share.of(self.nodes.servers().into_values().collect());
             let mut signs = BTreeMap::new();
-            // The first one alone. When this device cannot say who it is, the others are asked by a stranger: the person
-            // would be asked to open the keychain for each of them.
-            let mut is_stranger = false;
-            if !left.is_empty() {
-                let first = left.remove(0);
-                let (sign, link) = Box::pin(self.sign_within(step, first, false)).await?;
-                is_stranger = link == Greeted::NotAble;
+            // The first one alone. The keychain may close at this very moment, and then the person is asked once and not once
+            // for each server.
+            if self.asking() == Asking::WithTheAccount && !left.is_empty() {
+                let first = Box::pin(self.sign_within(step, left.remove(0), By::TheAccount));
+                let sign = first.await?;
                 signs.insert(sign.at.id, sign);
             }
-            let others = left.into_iter().map(|server| {
-                Box::pin(self.sign_within(step, server, is_stranger)) as Boxed<'_, _>
-            });
+            let others = self
+                .by_whom(left)
+                .into_iter()
+                .map(|(server, by)| Box::pin(self.sign_within(step, server, by)) as Boxed<'_, _>);
             for asked in all_of(others.collect()).await {
-                let (sign, _) = asked?;
+                let sign: Sign = asked?;
                 signs.insert(sign.at.id, sign);
             }
             self.forget_those_that_left(step, &mut signs).await;
@@ -379,12 +383,47 @@ impl Client {
         .await
     }
 
+    /// As whom this device asks now.
+    fn asking(&self) -> Asking {
+        match self.pool.account().map(|account| account.hello_needs()) {
+            None => Asking::AsAStranger,
+            Some(HelloNeeds::Nothing) => Asking::WithTheAccount,
+            Some(HelloNeeds::APerson) => Asking::WithoutThePerson,
+        }
+    }
+
+    /// Who asks each of these servers.
+    fn by_whom(&self, servers: Vec<Vec<NodeAt>>) -> Vec<(Vec<NodeAt>, By)> {
+        let asking = self.asking();
+        let mut strangers = 0;
+        let with_whom = |server: Vec<NodeAt>| {
+            let by = match asking {
+                Asking::WithTheAccount => By::TheAccount,
+                Asking::AsAStranger => By::AStranger,
+                Asking::WithoutThePerson => {
+                    match server.iter().find_map(|at| self.pool.standing(at)) {
+                        Some(link) => By::Link(link),
+                        None if strangers < FEW => {
+                            strangers += 1;
+                            By::AStranger
+                        }
+                        None => By::Nobody,
+                    }
+                }
+            };
+            (server, by)
+        };
+        servers.into_iter().map(with_whom).collect()
+    }
+
     /// A server that was taken out of the storage and switched off is not silent. This device may still have the map in
     /// which it stands, so it asks for a newer one as long as somebody does not answer.
     async fn forget_those_that_left(&self, step: Duration, signs: &mut BTreeMap<NodeId, Sign>) {
         let count = |heard| signs.values().filter(|sign| sign.heard == heard).count();
-        let answers = count(Heard::Answer);
-        if answers == 0 || answers == signs.len() || self.pool.is_stranger() {
+        let missing = count(Heard::Nothing) + count(Heard::NoProof);
+        // Only a device that says who it is gets the map.
+        let can_help = missing > 0 && count(Heard::Answer) > 0;
+        if !can_help || self.asking() != Asking::WithTheAccount {
             return;
         }
         // Without a newer map the next round asks for it again.
@@ -401,35 +440,27 @@ impl Client {
         &self,
         time: Duration,
         server: Vec<NodeAt>,
-        is_stranger: bool,
-    ) -> Result<(Sign, Greeted), NotDone> {
+        by: By,
+    ) -> Result<Sign, NotDone> {
         let at = *server.first().ok_or(NotDone::NoNode(NoLink::NoneKnown))?;
-        let asked = tokio::time::timeout(time, Box::pin(self.sign_of(server, is_stranger))).await;
-        asked.unwrap_or_else(|_| {
-            let heard = Heard::Nothing;
-            Ok((
-                Sign {
-                    at,
-                    heard,
-                    health: None,
-                },
-                Greeted::Asked,
-            ))
-        })
+        let asked = tokio::time::timeout(time, Box::pin(self.told_by(server, by))).await;
+        let Told { heard, health } = asked.unwrap_or(Ok(Told::only(Heard::Nothing)))?;
+        Ok(Sign { at, heard, health })
     }
 
     /// Asks one server, at all of its addresses.
-    async fn sign_of(
-        &self,
-        server: Vec<NodeAt>,
-        is_stranger: bool,
-    ) -> Result<(Sign, Greeted), NotDone> {
-        let at = *server.first().ok_or(NotDone::NoNode(NoLink::NoneKnown))?;
-        let sign = |heard, health| Sign { at, heard, health };
+    async fn told_by(&self, server: Vec<NodeAt>, by: By) -> Result<Told, NotDone> {
         let ping = Sending::new(ping()?, Bytes::new()).ok_or_else(unwritable)?;
-        if is_stranger {
-            let heard = self.proves_itself(server).await;
-            return Ok((sign(heard, None), Greeted::NotAsked));
+        match by {
+            By::TheAccount => {}
+            By::AStranger => return Ok(Told::only(self.proves_itself(server).await)),
+            By::Link(link) => {
+                return Ok(match self.told_over(&link, &ping).await {
+                    Some(told) => told,
+                    None => Told::only(self.proves_itself(server).await),
+                });
+            }
+            By::Nobody => return Ok(Told::only(Heard::NotAsked)),
         }
         // Twice, because a connection that stood there may have ended without a word. The second one is new.
         for _ in 0..2 {
@@ -440,37 +471,36 @@ impl Client {
             let link = match Box::pin(link).await {
                 Ok((_, link)) => link,
                 Err((_, why)) => {
-                    let heard = match shown(&why) {
+                    return Ok(Told::only(match shown(&why) {
                         Shown::Heard(heard) => heard,
                         Shown::Unclear => self.proves_itself(server).await,
-                    };
-                    let greeted = if why == NoLink::NoCredential {
-                        Greeted::NotAble
-                    } else {
-                        Greeted::Asked
-                    };
-                    return Ok((sign(heard, None), greeted));
+                    }));
                 }
             };
             self.chart.hear_of(link.node().to_ask_next().map);
-            let heard = match link.ask(&ping, self.limits.connect).await {
-                Ok((answer, _)) => {
-                    let health = match answer {
-                        Answered::Done(answer) => health_in(&answer),
-                        Answered::Refused(_) => None,
-                    };
-                    return Ok((sign(Heard::Answer, health), Greeted::Asked));
-                }
-                Err(Broke::NotSent | Broke::Lost(Lost::Ended)) => continue,
-                Err(Broke::Lost(Lost::Late)) => Heard::Nothing,
-                // It said something, and it has proved who it is.
-                Err(Broke::Lost(
-                    Lost::Cut | Lost::Odd | Lost::TooLong | Lost::NotSaid | Lost::Earlier,
-                )) => Heard::Answer,
-            };
-            return Ok((sign(heard, None), Greeted::Asked));
+            if let Some(told) = self.told_over(&link, &ping).await {
+                return Ok(told);
+            }
         }
-        Ok((sign(Heard::Nothing, None), Greeted::Asked))
+        Ok(Told::only(Heard::Nothing))
+    }
+
+    /// Asks over a connection on which the server has proved its key. `None`: the connection has ended without a word, and that
+    /// says nothing about the server.
+    async fn told_over(&self, link: &Link, ping: &Sending<Ping>) -> Option<Told> {
+        match link.ask(ping, self.limits.connect).await {
+            Ok((Ok(answer), _)) => Some(Told {
+                heard: Heard::Answer,
+                health: health_in(&answer),
+            }),
+            Ok((Err(_), _)) => Some(Told::only(Heard::Answer)),
+            Err(Broke::NotSent | Broke::Lost(Lost::Ended)) => None,
+            Err(Broke::Lost(Lost::Late)) => Some(Told::only(Heard::Nothing)),
+            // It said something.
+            Err(Broke::Lost(
+                Lost::Cut | Lost::Odd | Lost::TooLong | Lost::NotSaid | Lost::Earlier,
+            )) => Some(Told::only(Heard::Answer)),
+        }
     }
 
     /// Whether the server is there, for a device that does not say who it is.
@@ -485,12 +515,40 @@ impl Client {
     }
 }
 
-/// Whether the account of the program could say who this device is.
+/// As whom this device asks in a round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Greeted {
-    NotAsked,
-    Asked,
-    NotAble,
+enum Asking {
+    /// It says who it is. The connections stay, and the next rounds go over them.
+    WithTheAccount,
+    /// To say who it is, it would need a person now: to open the keychain, or to touch a key.
+    WithoutThePerson,
+    /// Nobody has signed in.
+    AsAStranger,
+}
+
+/// Who asks one server.
+enum By {
+    TheAccount,
+    /// The connection that is there.
+    Link(Arc<Link>),
+    /// On a new connection that ends right away. The server has to sign its proof for it.
+    AStranger,
+    Nobody,
+}
+
+/// What came of the question.
+struct Told {
+    heard: Heard,
+    health: Option<Claimed<Health>>,
+}
+
+impl Told {
+    const fn only(heard: Heard) -> Told {
+        Told {
+            heard,
+            health: None,
+        }
+    }
 }
 
 async fn watching(client: Weak<Client>, pace: Pace, listener: Arc<dyn Listener>) {

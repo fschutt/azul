@@ -10,7 +10,8 @@ use std::time::Duration;
 use azlin_metabatch::BatchLimits;
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::raft::{
-    LiveFact, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes,
+    ChunkRef, LiveFact, Locator, ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse,
+    StoredBytes,
 };
 use azlin_proto::units::{ByteSize, Millis};
 use futures::future::join_all;
@@ -18,7 +19,7 @@ use tokio::sync::Notify;
 
 use super::super::tests::group_of;
 use super::{deal, way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
-use crate::s3d::raft::{ProposeError, RaftNode};
+use crate::s3d::raft::{entry_fits, ProposeError, RaftNode, MAX_CHUNKS_PER_ENTRY};
 
 /// Longer than the log of a test takes, on a clock that moves by itself.
 const LONG: Duration = Duration::from_secs(10);
@@ -230,6 +231,16 @@ fn a_wrapped_write_is_a_write_of_the_same_object() {
                 inner: Box::new(put("d", "a")),
             }),
         },
+        RaftRequest::Asked {
+            by: vec![1],
+            inner: Box::new(put("d", "a")),
+        },
+        RaftRequest::Registry {
+            from: OrderFrom::Somebody,
+            at: 1,
+            order: vec![1],
+            objects: Some(Box::new(put("d", "a"))),
+        },
         RaftRequest::Delete {
             bucket: "d".into(),
             key: "a".into(),
@@ -291,6 +302,13 @@ fn what_changes_many_objects_goes_alone() {
             limit: 10,
         },
         RaftRequest::GcDone { before: 1 },
+        // the regular work of the registry
+        RaftRequest::Registry {
+            from: OrderFrom::Leader,
+            at: 1,
+            order: vec![1],
+            objects: None,
+        },
     ];
     for request in many {
         // the leader puts a request id around it, which changes nothing
@@ -315,6 +333,52 @@ fn a_request_bigger_than_an_entry_goes_alone() {
         matches!(half, Way::Together(_)),
         "half an entry has company"
     );
+}
+
+/// The pieces of a file are counted in every way in which its write can be wrapped, so that no entry gets bigger than the
+/// messages between the servers may be.
+#[test]
+fn the_pieces_of_a_wrapped_write_are_counted() {
+    let write = |chunks: usize| {
+        let mut write = put("d", "a");
+        if let RaftRequest::Put { meta, .. } = &mut write {
+            let piece = ChunkRef {
+                id: [1; 16],
+                len: 1,
+                piece_len: 1,
+                rot: 0,
+                pieces: Vec::new(),
+                blake3: [0; 32],
+                epoch: 1,
+            };
+            meta.chunks = vec![piece; chunks];
+        }
+        write
+    };
+    let wrapped = |chunks: usize| {
+        [
+            write(chunks),
+            RaftRequest::Asked {
+                by: vec![1],
+                inner: Box::new(write(chunks)),
+            },
+            RaftRequest::Registry {
+                from: OrderFrom::Somebody,
+                at: 1,
+                order: vec![1],
+                objects: Some(Box::new(write(chunks))),
+            },
+            RaftRequest::Batch {
+                requests: vec![write(chunks - 1), write(1)],
+            },
+        ]
+    };
+    for request in wrapped(MAX_CHUNKS_PER_ENTRY) {
+        assert!(entry_fits(&request), "{}", request.kind());
+    }
+    for request in wrapped(MAX_CHUNKS_PER_ENTRY + 1) {
+        assert!(!entry_fits(&request), "{}", request.kind());
+    }
 }
 
 /// The servers' own reports stand in one line. A cluster in which many disks fail reports a lot, and gets one turn in each

@@ -6,67 +6,100 @@
 //! between the outbox and the registry: a request can be dropped before it arrives, applied with its answer lost,
 //! delivered twice, or held and delivered later (which reorders it behind newer ones).
 //!
-//! The simulation signs with [`FastSigner`] (two SHA-256s), not with a real key: thousands of runs of dozens of
-//! submissions would spend their time in signature arithmetic. The real signature and the key directory are N10 and N11's, and a few
-//! runs here use them too ([`Registry::with_directory`]).
+//! The simulation issues with [`Fast`] (two SHA-256s where the signature stands), not with a real key: thousands of runs
+//! of dozens of submissions would spend their time in signature arithmetic. The real signature and the payments keys of
+//! the map are N10 and N11's, and a few runs here use them too ([`RealKey`], [`Registry::with_anchors`]).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use azlin_keycert::{
-    signing_input, Directory, Domain, KeySigner, SignError as KeySignError, SignatureSet, SignerId,
-};
+use azlin_creds::{verify_entitlement, Canonical, SeedSigner, SignedEntitlement};
 use azlin_proto::sha256;
-use azlin_proto::units::{AnyClock, UnixSecs};
+use azlin_proto::units::UnixSecs;
+use azlin_regbase::{AnchorSet, LeaderTime, SignatureSet, SignerId};
 
-use crate::tests::{signer, Rng};
+use crate::tests::{day, random, signer, Drawn, Rng};
 use crate::{
-    daily_pass, hand_over, settle_fast_forwards, state_at, verify_signed, AccountId, Applied, Day,
-    EntitlementDraft, Event, Jitter, Ledger, LedgerError, MemOutbox, MemStore, Outbox,
-    OutboxConfig, PageToken, PlanBook, PlanTable, ProvisionalCanon, RefusalCode, ServiceTime,
-    SignedEntitlement, Sink, SinkAnswer, SinkError, ENTITLEMENT_DOMAIN,
+    daily_pass, hand_over, settle_fast_forwards, sign, state_at, AccountId, Applied, Day,
+    EntitlementDraft, Event, Issued, Issuer, Jitter, Ledger, LedgerError, MemOutbox, MemStore,
+    Outbox, OutboxConfig, PageToken, PlanBook, PlanTable, RefusalCode, ServiceTime, SignError,
+    Sink, SinkAnswer, SinkError,
 };
 
-/// The id of the fast signer's key.
+/// The id of the fast issuer's key.
 pub(crate) const FAST_KEY: SignerId = SignerId::from_bytes([0xFA; SignerId::LEN]);
 
-/// The fast "signatures" of a framed input: a complete set, made once with a real key, in which two SHA-256s of
-/// the input stand where the classical signature was (bytes 50 to 113). No verifier accepts it; two inputs give
+/// The fast "signatures" of some claims: a complete set, made once with a real key, in which two SHA-256s of
+/// the bytes stand where the classical signature was (bytes 50 to 113). No verifier accepts it; two inputs give
 /// two sets and one input always the same.
-pub(crate) fn fast_signature(input: &[u8]) -> SignatureSet {
+fn fast_signature(payload: &[u8]) -> SignatureSet {
     static SET: OnceLock<Vec<u8>> = OnceLock::new();
     let mut set = SET
         .get_or_init(|| {
-            let real = signer(0xFA).sign(&ENTITLEMENT_DOMAIN, b"").unwrap();
-            real.as_bytes().to_vec()
+            let any = EntitlementDraft::of_plan(
+                AccountId::from_bytes([0xFA; 16]),
+                crate::tests::plan(azlin_regbase::AccountKind::Personal, 1, 1, 1, &[], &[]),
+                None,
+                state_at(None, day(1)),
+                day(1),
+                1,
+            );
+            let real = sign(&any, &signer(0xFA), &mut random(0xFA)).unwrap();
+            real.paper().signature().as_bytes().to_vec()
         })
         .clone();
-    let first = sha256(input);
+    let first = sha256(payload);
     let second = sha256(&first);
     set[50..82].copy_from_slice(&first);
     set[82..114].copy_from_slice(&second);
     SignatureSet::from_bytes(&set).unwrap()
 }
 
-/// A [`KeySigner`] that is fast: the simulation's payments key.
-pub(crate) struct FastSigner;
+/// The bytes that are signed for `draft`.
+pub(crate) fn payload_of(draft: &EntitlementDraft) -> Vec<u8> {
+    draft.claims().canonical_bytes().unwrap()
+}
 
-impl KeySigner for FastSigner {
-    fn key_id(&self) -> SignerId {
-        FAST_KEY
+/// An [`Issuer`] that is fast: the simulation's. It signs the same draft the same way every time.
+pub(crate) struct Fast;
+
+impl Issuer for Fast {
+    fn issue(&mut self, draft: &EntitlementDraft) -> Result<Issued, SignError> {
+        draft.check()?;
+        let set = fast_signature(&payload_of(draft));
+        let paper = SignedEntitlement::from_parts(draft.claims(), FAST_KEY, set).unwrap();
+        Ok(Issued::of(paper).unwrap())
     }
+}
 
-    fn sign(&self, domain: &Domain, message: &[u8]) -> Result<SignatureSet, KeySignError> {
-        Ok(fast_signature(&signing_input(domain, message)))
+/// An [`Issuer`] with a real key of its own.
+pub(crate) struct RealKey {
+    signer: SeedSigner,
+    random: Drawn,
+}
+
+impl RealKey {
+    /// The key number `n` of the tests.
+    pub(crate) fn number(n: u8) -> RealKey {
+        RealKey {
+            signer: signer(n),
+            random: random(1_000 + u64::from(n)),
+        }
+    }
+}
+
+impl Issuer for RealKey {
+    fn issue(&mut self, draft: &EntitlementDraft) -> Result<Issued, SignError> {
+        sign(draft, &self.signer, &mut self.random)
     }
 }
 
 /// How the registry double checks a signature.
 pub(crate) enum Check {
-    /// The fast signer's.
+    /// The fast issuer's.
     Fast,
-    /// Keycert's directory at a time: the real thing.
-    Directory(Directory, UnixSecs<AnyClock>),
+    /// The payments keys of a map, at a time: the real thing.
+    Anchors(AnchorSet, LeaderTime),
 }
 
 /// What the registry holds for an account: the entitlement's version and bytes, verbatim.
@@ -96,36 +129,36 @@ impl Registry {
         }
     }
 
-    pub(crate) fn with_directory(directory: Directory, at: UnixSecs<AnyClock>) -> Registry {
+    pub(crate) fn with_anchors(anchors: AnchorSet, now: LeaderTime) -> Registry {
         Registry {
-            check: Check::Directory(directory, at),
+            check: Check::Anchors(anchors, now),
             held: BTreeMap::new(),
             equal_is_stale: false,
             puts: 0,
         }
     }
 
-    fn signature_ok(&self, e: &SignedEntitlement) -> bool {
+    fn signature_ok(&self, e: &Issued) -> bool {
+        let paper = e.paper();
         match &self.check {
             Check::Fast => {
-                let framed = signing_input(&ENTITLEMENT_DOMAIN, &e.bytes);
-                e.key == FAST_KEY && fast_signature(&framed) == e.sig
+                *paper.key() == FAST_KEY && fast_signature(paper.payload()) == *paper.signature()
             }
-            Check::Directory(directory, at) => verify_signed(e, directory, *at).is_ok(),
+            Check::Anchors(anchors, now) => verify_entitlement(paper, anchors, *now).is_ok(),
         }
     }
 
-    pub(crate) fn put(&mut self, e: &SignedEntitlement) -> SinkAnswer {
+    pub(crate) fn put(&mut self, e: &Issued) -> SinkAnswer {
         self.puts += 1;
         if !self.signature_ok(e) {
             return SinkAnswer::Refused(RefusalCode::new("bad_entitlement").unwrap());
         }
-        match self.held.get(&e.account) {
-            Some(have) if have.version > e.version => SinkAnswer::Stale {
+        match self.held.get(&e.account()) {
+            Some(have) if have.version > e.version() => SinkAnswer::Stale {
                 current: have.version,
             },
-            Some(have) if have.version == e.version => {
-                if have.bytes != e.bytes {
+            Some(have) if have.version == e.version() => {
+                if have.bytes != e.paper().payload() {
                     SinkAnswer::Refused(RefusalCode::new("entitlement_conflict").unwrap())
                 } else if self.equal_is_stale {
                     SinkAnswer::Stale {
@@ -137,10 +170,10 @@ impl Registry {
             }
             _ => {
                 self.held.insert(
-                    e.account,
+                    e.account(),
                     Held {
-                        version: e.version,
-                        bytes: e.bytes.clone(),
+                        version: e.version(),
+                        bytes: e.paper().payload().to_vec(),
                     },
                 );
                 SinkAnswer::Applied
@@ -196,7 +229,7 @@ pub(crate) struct SimSink {
     rng: Rng,
     faults: Faults,
     tick: u64,
-    delayed: Vec<(u64, SignedEntitlement)>,
+    delayed: Vec<(u64, Issued)>,
     pub(crate) sent: u64,
 }
 
@@ -231,7 +264,7 @@ impl SimSink {
 }
 
 impl Sink for SimSink {
-    fn put(&mut self, e: &SignedEntitlement) -> Result<SinkAnswer, SinkError> {
+    fn put(&mut self, e: &Issued) -> Result<SinkAnswer, SinkError> {
         self.sent += 1;
         let roll = self.rng.below(100);
         let f = self.faults;
@@ -274,8 +307,8 @@ pub(crate) struct Rig<'b> {
     pub(crate) now: i64,
     pub(crate) today: u32,
     pub(crate) pages: usize,
-    /// The payments key: the fast signer unless a test puts a real one here.
-    pub(crate) signer: Box<dyn KeySigner + 'b>,
+    /// Who signs: the fast issuer unless a test puts one with a real key here.
+    pub(crate) issuer: Box<dyn Issuer + 'b>,
     book: &'b PlanTable,
 }
 
@@ -298,7 +331,7 @@ impl<'b> Rig<'b> {
             now: 1_000_000,
             today: 1000,
             pages: 0,
-            signer: Box::new(FastSigner),
+            issuer: Box::new(Fast),
             book,
         }
     }
@@ -312,8 +345,7 @@ impl<'b> Rig<'b> {
         hand_over(
             &mut self.ledger,
             &mut self.outbox,
-            &ProvisionalCanon,
-            &*self.signer,
+            &mut *self.issuer,
             now,
             draft,
         )
@@ -358,8 +390,7 @@ impl<'b> Rig<'b> {
         let settled = settle_fast_forwards(
             &mut self.ledger,
             &mut self.outbox,
-            &ProvisionalCanon,
-            &*self.signer,
+            &mut *self.issuer,
             now,
             Day::new(self.today),
             &report.fast_forward,
@@ -386,17 +417,14 @@ impl<'b> Rig<'b> {
     pub(crate) fn expected(&self, account: &AccountId) -> Option<(u64, Vec<u8>)> {
         let state = self.ledger.state(account).unwrap()?;
         let draft = draft_of(self.book, account, &state)?;
-        Some((
-            state.version,
-            crate::Canon::signing_bytes(&ProvisionalCanon, &draft).unwrap(),
-        ))
+        Some((state.version, payload_of(&draft)))
     }
 
     /// The latest entitlement of `account` as the service would hold it signed (what `resubmit_since` is fed).
-    pub(crate) fn latest_signed(&self, account: &AccountId) -> Option<SignedEntitlement> {
+    pub(crate) fn latest_signed(&mut self, account: &AccountId) -> Option<Issued> {
         let state = self.ledger.state(account).unwrap()?;
         let draft = draft_of(self.book, account, &state)?;
-        Some(crate::sign(&draft, &ProvisionalCanon, &*self.signer).unwrap())
+        Some(self.issuer.issue(&draft).unwrap())
     }
 
     /// Every way the registry differs from what the ledger says about the accounts the ledger knows, as sentences.

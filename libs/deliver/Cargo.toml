@@ -7,16 +7,28 @@ license = "MIT"
 description = """
     azlin-deliver: the deliver side of `azdrive` (the one program on the user's own mail server;
     the program itself is the crate azlin-drive-cli). It reads new mail through the server's JMAP
-    (loopback only), seals each message to the team drive's public drop key (azlin-drop), hands
+    (loopback only), seals each message to the key of a file request of the drive (azlin-requests), hands
     the sealed file to the sync side through a spool folder, and, when the user chose so, deletes
-    the message from Stalwart after the drive has it and a read-back hash matched. A library only:
+    the message from Stalwart after enough servers of the storage have signed that they hold every piece of it. A library only:
     the rule file, the journal and the engine are plain Rust without libazul and are shared with
     the Workspace app.
 """
 publish = false
 
 [dependencies]
+# Whose map of the storage counts, and what is wrong with receipts.
+azlin-client = { path = "../storage-client" }
+azlin-cluster-map = { path = "../cluster-map" }
+azlin-content = { path = "../content" }
+azlin-crypto = { path = "../crypto", default-features = false }
 azlin-drop = { path = "../drop" }
+azlin-regbase = { path = "../regbase" }
+# A mail is sealed to the key of a file request.
+azlin-requests = { path = "../requests" }
+azlin-seams = { path = "../seams", default-features = false }
+# The question that puts a piece into the storage.
+azlin-wire = { path = "../wire" }
+zeroize = "1.8"
 # The text of the unit, which the program for root on a server writes too.
 azlin-metrics = { path = "../metrics" }
 # The files of the spool folder, reached without a link (`beneath`). The program and the app that use this crate have it already.
@@ -30,6 +42,8 @@ base64 = "0.22"
 libc = "0.2"
 
 [dev-dependencies]
+# Maps and keys made up for tests.
+azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
 azlin-testroom = { path = "../testroom" }
 

@@ -1222,12 +1222,13 @@ fn p1_2_a_voucher_whose_commit_errored_after_it_committed_keeps_its_drive() {
 /// first try wrote.
 #[test]
 fn a_checkout_asked_again_with_its_key_is_one_checkout() {
-    use crate::price_tests::{decided, T0};
+    use crate::price_tests::{decided, shown, T0};
     let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
     let (_, public) = azlin_proto::claim::generate();
     let order = |months: i64| {
         json!({
             "tier": "1TB", "method": "sepa", "months": months, "country": "DE",
+            "shown": shown(1, 5999, "EUR"),
             "claim_key": azlin_proto::b64(&public),
         })
         .to_string()

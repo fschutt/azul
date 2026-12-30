@@ -447,6 +447,43 @@ pub enum RaftRequest {
     Batch {
         requests: Vec<RaftRequest>,
     },
+    /// An order of the registry of accounts, and the change of objects that belongs to it: both
+    /// are written or none. Example: a phone sends the next entry of a drive in the same second in
+    /// which it is taken out of the account. Its entry and the row that says how far the drive has
+    /// come are there together, or neither is.
+    ///
+    /// `order` is a command of azlin-registry in the bytes of that crate. It builds on this one,
+    /// so its types cannot stand here. The objects are changed only after the registry said yes.
+    /// The answer is [`RaftResponse::Registry`], or the answer about the objects alone when they
+    /// could not be changed. Protocol 9.
+    Registry {
+        from: OrderFrom,
+        at: i64,
+        order: Vec<u8>,
+        objects: Option<Box<RaftRequest>>,
+    },
+    /// `inner`, which somebody asked for, and by which right. The server that he talks to looked
+    /// that right up before it took his question. Here it is looked up again, in the step in which
+    /// `inner` applies: whoever was taken out in between changes nothing, and the answer is
+    /// [`RaftResponse::RightGone`]. What a server does for itself, such as clearing away an upload
+    /// that nobody finished, does not stand in one of these.
+    ///
+    /// `by` has the bytes of azlin-registry, as `order` in [`RaftRequest::Registry`]. Protocol 9.
+    Asked {
+        by: Vec<u8>,
+        inner: Box<RaftRequest>,
+    },
+}
+
+/// Who may have the leader log an order of the registry ([`RaftRequest::Registry`]). It has to say
+/// the same as the order itself, or the order is refused where it applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderFrom {
+    /// Somebody asked a server for it, or a service did. Any server of the group passes it on.
+    Somebody,
+    /// The cluster itself: its regular work and the keys of the group. Only the leader's own
+    /// counts.
+    Leader,
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -582,8 +619,12 @@ pub enum Speaker {
 /// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
 /// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`], [`RaftRequest::PurgeBucketPage`],
 /// [`RaftRequest::RetentionPage`], [`RaftRequest::RestorePage`] (RF4), [`RaftRequest::PutIfAbsent`]
-/// (ST-34). 7: [`RaftRequest::PieceMissing`]. 8: [`RaftRequest::Batch`].
-pub const PROTOCOL: u32 = 8;
+/// (ST-34). 7: [`RaftRequest::PieceMissing`]. 8: [`RaftRequest::Batch`]. 9:
+/// [`RaftRequest::Registry`], [`RaftRequest::Asked`].
+pub const PROTOCOL: u32 = 9;
+
+/// The protocol of [`RaftRequest::Registry`] and [`RaftRequest::Asked`].
+pub const REGISTRY_PROTOCOL: u32 = 9;
 
 /// The protocol of [`RaftRequest::Batch`]: a leader puts entries together once every node of the
 /// group speaks it, and logs each one alone before.
@@ -710,7 +751,9 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.bucket(),
+            RaftRequest::Registry { objects, .. } => objects.as_ref()?.bucket(),
             _ => None,
         }
     }
@@ -731,7 +774,9 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.key(),
+            RaftRequest::Registry { objects, .. } => objects.as_ref()?.key(),
             // a part and an upload's abort name their upload (its key is in meta.db's uploads)
             RaftRequest::PartPut { .. }
             | RaftRequest::PartCommit { .. }
@@ -789,7 +834,12 @@ impl RaftRequest {
             }
             RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.zero_caps(),
+            RaftRequest::Registry {
+                objects: Some(objects),
+                ..
+            } => objects.zero_caps(),
             _ => {}
         }
     }
@@ -827,6 +877,8 @@ impl RaftRequest {
             RaftRequest::PutIfAbsent { .. } => "PutIfAbsent",
             RaftRequest::PieceMissing { .. } => "PieceMissing",
             RaftRequest::Batch { .. } => "Batch",
+            RaftRequest::Registry { .. } => "Registry",
+            RaftRequest::Asked { .. } => "Asked",
         }
     }
 
@@ -874,7 +926,14 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.origin(),
+            // a commit beside an order is still one of the server that opened its session
+            RaftRequest::Registry { from, objects, .. } => match (from, objects) {
+                (OrderFrom::Leader, _) => Origin::Leader,
+                (OrderFrom::Somebody, Some(objects)) => objects.origin(),
+                (OrderFrom::Somebody, None) => Origin::Member,
+            },
         }
     }
 
@@ -915,17 +974,29 @@ impl RaftRequest {
                 .iter()
                 .map(RaftRequest::protocol)
                 .fold(BATCH_PROTOCOL, u32::max),
+            RaftRequest::Registry { objects, .. } => {
+                objects.as_ref().map_or(REGISTRY_PROTOCOL, |objects| {
+                    objects.protocol().max(REGISTRY_PROTOCOL)
+                })
+            }
+            RaftRequest::Asked { inner, .. } => inner.protocol().max(REGISTRY_PROTOCOL),
         }
     }
 
-    /// The write inside a [`RaftRequest::Charged`], a [`RaftRequest::PutIfMoved`] or a
-    /// [`RaftRequest::Proposed`], or the entry itself.
+    /// The change inside a [`RaftRequest::Charged`], a [`RaftRequest::PutIfMoved`], a
+    /// [`RaftRequest::Asked`] or a [`RaftRequest::Proposed`], the change of objects beside an order
+    /// of the registry, or the entry itself.
     pub fn uncharged(&self) -> &RaftRequest {
         match self {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.uncharged(),
+            RaftRequest::Registry {
+                objects: Some(objects),
+                ..
+            } => objects.uncharged(),
             other => other,
         }
     }
@@ -963,7 +1034,14 @@ impl RaftRequest {
             }
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
-            | RaftRequest::PutIfAbsent { inner } => inner.stamp(now),
+            | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. } => inner.stamp(now),
+            RaftRequest::Registry { at, objects, .. } => {
+                *at = now;
+                if let Some(objects) = objects {
+                    objects.stamp(now);
+                }
+            }
             RaftRequest::Proposed { at, inner, .. } => {
                 *at = now;
                 inner.stamp(now)
@@ -1000,8 +1078,9 @@ impl RaftRequest {
             }
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
-            | RaftRequest::PutIfAbsent { inner } => inner.time(),
-            RaftRequest::Proposed { at, .. } => Some(*at),
+            | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. } => inner.time(),
+            RaftRequest::Proposed { at, .. } | RaftRequest::Registry { at, .. } => Some(*at),
             RaftRequest::Batch { requests } => requests.iter().filter_map(RaftRequest::time).max(),
             _ => None,
         }
@@ -1026,6 +1105,8 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
                 | RaftRequest::PutIfMoved { inner }
                 | RaftRequest::PutIfAbsent { inner }
+                | RaftRequest::Asked { inner, .. }
+                | RaftRequest::Registry { objects: Some(inner), .. }
                 | RaftRequest::Proposed { inner, .. }
                 if inner.is_user_write()
         ) || matches!(
@@ -1046,7 +1127,9 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.quota_mut(),
+            RaftRequest::Registry { objects, .. } => objects.as_mut()?.quota_mut(),
             _ => None,
         }
     }
@@ -1069,7 +1152,9 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => inner.proof_mut(),
+            RaftRequest::Registry { objects, .. } => objects.as_mut()?.proof_mut(),
             _ => None,
         }
     }
@@ -1118,6 +1203,15 @@ pub enum RaftResponse {
     },
     /// The answers to the entries of a [`RaftRequest::Batch`]: as many as it has, in its order.
     Batch(Vec<RaftResponse>),
+    /// What the registry says to a [`RaftRequest::Registry`], in the bytes of azlin-registry. It can
+    /// be a refusal, and then `objects` is empty: nobody touched them.
+    Registry {
+        answer: Vec<u8>,
+        objects: Option<Box<RaftResponse>>,
+    },
+    /// Whoever asked for the change of a [`RaftRequest::Asked`] has no right to it any more, or the
+    /// lists go further than the server had read where he talks to. Nothing was changed.
+    RightGone,
 }
 
 /// A row of `missing`: what a node still has to repair.

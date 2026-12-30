@@ -17,7 +17,7 @@ use azul_storage::{testing::TempDir, time::iso8601 as rfc3339, HttpReply, Method
 use super::{
     header, json,
     period::{blind_sign, keyring_with_session, keys, pem, APPROVED, D1, DAY, ISSUE_KEY, MONTH, N1, NOW},
-    tokens_in_drive, Fake, Shared, TOKEN,
+    quoted, tokens_in_drive, Fake, Shared, TOKEN,
 };
 use crate::{
     bundle::PeriodTokens,
@@ -195,6 +195,11 @@ fn a_finished_checkout_is_the_drives_price_lock_and_its_renewal_takes_it_over() 
         assert_eq!(body["renews"]["checkout_id"], "ck_1");
         assert_eq!(body["renews"]["issue_key"], format!("{ISSUE_KEY}ck_1"));
         assert!(body.get("grant").is_none(), "a renewal under a lock is no tokens-only order");
+        assert_eq!(
+            body["shown"],
+            serde_json::json!({"of": "at_most", "price": {"amount": 990, "currency": "EUR"}}),
+            "the most that the buyer pays"
+        );
         Ok(json(
             200,
             r#"{"checkout_id": "ck_2", "pay_url": "https://pay.example/ck_2",
@@ -204,7 +209,7 @@ fn a_finished_checkout_is_the_drives_price_lock_and_its_renewal_takes_it_over() 
     let ordering_transport = Shared(ordering);
     let ordering_server = TokenServer::new(TOKEN, &ordering_transport).unwrap();
     ordering_server
-        .checkout("100GB", 1, "sepa", &claim, CheckoutFor::Renewal(&lock))
+        .checkout(&quoted("100GB", 1), "sepa", &claim, CheckoutFor::Renewal(&lock))
         .unwrap();
 
     // Paid and finished: the old lock is used, the renewal is the drive's lock now.
@@ -224,6 +229,11 @@ fn a_drive_without_a_lock_is_renewed_by_a_tokens_only_order() {
         assert_eq!(body["grant"], "period_tokens");
         assert_eq!(body["upgrade"], true);
         assert!(body.get("renews").is_none());
+        assert_eq!(
+            body["shown"],
+            serde_json::json!({"of": "list", "list": 7, "price": {"amount": 990, "currency": "EUR"}}),
+            "today's price, by the list that was shown"
+        );
         Ok(json(
             200,
             r#"{"checkout_id": "ck_9", "pay_url": "https://pay.example/ck_9",
@@ -233,8 +243,49 @@ fn a_drive_without_a_lock_is_renewed_by_a_tokens_only_order() {
     let transport = Shared(fake);
     let server = TokenServer::new(TOKEN, &transport).unwrap();
     server
-        .checkout("1TB", 1, "sepa", &claim, CheckoutFor::PeriodTokens { upgrade: true })
+        .checkout(&quoted("1TB", 1), "sepa", &claim, CheckoutFor::PeriodTokens { upgrade: true })
         .unwrap();
+}
+
+/// A computer that did not pay for the price lock asks what the renewal costs. It sends an order that names no price, and the refusal
+/// says it. A server that takes such an order is not believed, and any other refusal is handed on as it is.
+#[test]
+fn the_price_of_a_lock_is_asked_for_without_an_order() {
+    let lock = crate::vault::RenewalLock {
+        checkout_id: String::from("ck_1"),
+        tier: String::from("100GB"),
+        issue_key: String::from(ISSUE_KEY),
+        ladder_version: Some(7),
+        kept_at: 0,
+        used_by: None,
+    };
+    let asked = |status: u16, answer: &'static str| {
+        let fake = Fake::new(move |call, _| {
+            let body: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+            assert_eq!(body["renews"]["checkout_id"], "ck_1");
+            assert!(body.get("shown").is_none(), "{body}");
+            Ok(json(status, answer))
+        });
+        let transport = Shared(fake);
+        let server = TokenServer::new(TOKEN, &transport).unwrap();
+        server.renewal_price("100GB", 12, "sepa", &lock)
+    };
+    let price = asked(
+        409,
+        r#"{"error": "price_changed", "now": {"amount": 890, "currency": "EUR"}, "message": "no order"}"#,
+    )
+    .unwrap();
+    assert_eq!((price.amount, price.currency.as_str()), (890, "EUR"));
+    let used = asked(409, r#"{"error": "lock_used", "message": "used"}"#).unwrap_err();
+    assert!(used.is_lock_refused(), "{used:?}");
+    let silent = asked(409, r#"{"error": "price_changed"}"#).unwrap_err();
+    assert!(silent.is_price_changed(), "it says no price: {silent:?}");
+    let taken = asked(
+        201,
+        r#"{"checkout_id": "ck_2", "pay_url": "https://pay.example/ck_2", "amount_cents": 890, "currency": "EUR"}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(taken, crate::TokenError::Protocol(_)), "{taken:?}");
 }
 
 /// R1: a monthly plan adds a month at each payment; the grant keeps its issue key and issues

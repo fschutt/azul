@@ -42,9 +42,9 @@ pub const PUBLIC_KEY_MOST: u32 = 4 * KIB;
 /// A set of signatures. In suite 3 it has 4,765 bytes.
 pub const SIGNATURES_MOST: u32 = 7 * KIB;
 
-/// The most bytes of the question of `session_refresh`: who asks, and a token or a set of signatures.
+/// The most bytes of the question of `session_refresh`: who asks, and his signatures.
 pub const REFRESH_BODY_MOST: u64 = 8 * KIB as u64;
-/// The most bytes of the answer to `session_refresh`: a credential with its certificate, the next token, a few words.
+/// The most bytes of the answer to `session_refresh`: a credential with its certificate, and a few words.
 pub const REFRESH_ANSWER_MOST: u64 = 32 * KIB as u64;
 
 /// The most bytes of a signed map, and of the signed list of the seeds.
@@ -63,7 +63,7 @@ pub const TIME_MOST: u64 = 253_402_300_799;
 pub const OTHERS_MOST: u32 = 8;
 
 /// The most bytes of the answer to `price_list`: the signed prices of an operator, and the rows of the keys that signed them.
-pub const PRICES_MOST: u64 = MIB;
+pub const PRICES_MOST: u64 = azlin_cluster_map::prices::MAX_SIGNED_PRICES as u64;
 /// The most bytes of a signed document of `azlin_creds`: an entitlement, a member assertion, an attestation of a sign-on service.
 pub const DOCUMENT_MOST: u32 = 24 * KIB;
 
@@ -139,10 +139,12 @@ pub const GUESTS_MOST: u32 = 1024;
 /// The entries in a proof that somebody belongs to an account, or that a right has ended, and the bytes of the whole proof.
 pub const PROOF_ENTRIES_MOST: u32 = 32;
 pub const PROOF_MOST: u64 = 256 * KIB as u64;
-/// The rows of the tree over an account that one answer shows: the one that was asked for, or its two neighbours.
-pub const PROOF_ROWS_MOST: u32 = 4;
-/// The bytes of one such row.
-pub const TEAM_STATE_ROW_MOST: u32 = 16 * KIB;
+/// The rows of the tree over an account that one answer shows: the one that was asked for, the device and the member of each administrator who
+/// brought him in, and the groups on the way. Example: Anna is in "Berlin", "Berlin" is in "sales", and "sales" has the role in the space. An
+/// administrator with a phone let her in, and the founder let him in.
+pub const PROOF_ROWS_MOST: u32 = 64;
+/// The bytes of one such row. The longest one that is made today has less than 1 KiB.
+pub const TEAM_STATE_ROW_MOST: u32 = 2 * KIB;
 /// The hashes on the way from one device's number to the root of the signed time: a million may ask at once.
 pub const TIME_PATH_MOST: u32 = azlin_chain::TIME_PATH_MOST as u32;
 /// The other signers of one entry, and its passkeys.

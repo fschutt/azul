@@ -13,8 +13,9 @@
 //!   `{"error": ...}` body; [`RATE_LIMITED`]: the token server's rate limit, which spends
 //!   nothing.
 //! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, the operator's own signature over the prices
-//!   ([`SignedLadderWire`], [`PriceLadder`]), [`CheckoutAnswer`] with its
-//!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`].
+//!   ([`TiersAnswer::signed`], [`PriceLadder`]), [`CheckoutAnswer`] with its
+//!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`]; the price a buyer was shown, which his order
+//!   names ([`ShownPrice`]), and whether it is what the order costs now ([`PriceNow`]).
 //! - [`VatId`]: the VAT number of a business that buys, checked by the form of its country.
 //! - [`RefreshRefusal`]: how the token server refuses a refresh, and whether the token was spent.
 //! - [`ClaimRefusal`]: how it refuses the pick-up of a paid drive by its claim ticket.
@@ -63,6 +64,7 @@ mod read_only;
 mod refresh;
 mod renewal;
 mod sca;
+mod shown_price;
 mod time;
 mod vat;
 
@@ -103,9 +105,7 @@ pub use idempotency::{
     IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER,
     IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUIRED,
 };
-pub use ladder::{
-    LadderPrice, LadderRate, LadderTier, PriceLadder, SignedLadderWire, MAX_LADDER_BODY,
-};
+pub use ladder::{LadderPrice, LadderRate, LadderTier, PriceLadder, MAX_LADDER_BODY};
 pub use period::{IssueAnswer, IssueRefusal, IssueSchedule, INSTALMENT_SECS};
 pub use read_only::{
     is_index_key, is_service_metadata, map_epoch, BucketOp, CredentialKind, DriveAccess,
@@ -126,6 +126,7 @@ pub use sca::{
     banner, standing, ActionAnswer, ActionKind, ActionRefusal, Banner, PageUrl, Standing, Urgency,
     CARD_3DS_FIELD, CARD_3DS_REQUEST, CARD_3DS_VALUES,
 };
+pub use shown_price::{PriceNow, ShownPrice, SHOWN_FIELD};
 pub use time::{Deadline, DeadlineKind, Rfc3339};
 pub use vat::{NotAVatId, VatId, BUSINESS_VAT_ID_FIELD};
 

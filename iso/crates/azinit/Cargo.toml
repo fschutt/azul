@@ -48,6 +48,10 @@ azlin-metabatch = { workspace = true }
 azlin-metasafety = { workspace = true }
 azlin-creds = { workspace = true }
 azlin-content = { workspace = true }
+# the rules of the links, their passwords and the file requests
+azlin-links = { workspace = true }
+azlin-linkpass = { workspace = true }
+azlin-requests = { workspace = true }
 azlin-sync-node = { workspace = true }
 azlin-known = { workspace = true }
 # The ids of accounts, spaces and devices.

@@ -10,7 +10,10 @@
 
 use std::cell::{Cell, RefCell};
 
-use azlin_linkkit::page::{PageLink, PassError};
+use azlin_linkkit::{
+    names,
+    page::{PageLink, PassError},
+};
 use azul_crypto::hash::Blake3Hasher;
 use azul_storage::crypto::{
     azl1::{ObjectSource, OpenObject},
@@ -20,7 +23,16 @@ use azul_storage::crypto::{
 use serde_json::json;
 
 pub mod abi;
-mod names;
+
+// The module imports nothing, so it has no random source either. A crate below it asks for one when it makes a new key for
+// a map, which no page does. It would get an error, and no bytes that only look random.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+getrandom::register_custom_getrandom!(no_random_bytes);
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn no_random_bytes(_: &mut [u8]) -> Result<(), getrandom::Error> {
+    Err(getrandom::Error::UNSUPPORTED)
+}
 
 /// How many plain bytes one step of a [`Reading`] answers at most.
 pub const PIECE: u64 = 4 << 20;

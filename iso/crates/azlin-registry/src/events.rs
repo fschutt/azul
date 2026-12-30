@@ -13,10 +13,11 @@
 
 use std::collections::BTreeSet;
 
-use azlin_keys::Epoch;
+use azlin_keys::{ChainSeq, Epoch};
+use azlin_links::PublicLinkId;
 use azlin_regbase::{
-    AccountId, AccountRole, DeviceId, FamilyId, LogIndex, MemberId, PolicyEpoch, SmallText,
-    SpaceId, UserGroupId,
+    AccountId, AccountRole, DeviceId, FamilyId, LogIndex, MemberId, PeerAddress, PolicyEpoch,
+    SmallText, SpaceId, UserGroupId,
 };
 
 use crate::error::StoreError;
@@ -92,7 +93,7 @@ pub enum LogSubject {
 /// The payload of an event (planning/architecture.md section 5.13, the events table).
 ///
 /// Caller: `DerivedEvent::subject`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventSubject {
     /// A token family (`revoked`).
     Family(FamilyId),
@@ -102,6 +103,8 @@ pub enum EventSubject {
     Member(MemberId),
     /// A team-log entry (`log_appended`): the operation word and what it is about.
     TeamLog {
+        /// The number of the entry. A device that has read up to the one before asks for this one.
+        seq: ChainSeq,
         /// The entry's operation (`device_add`): a word of the team log's own list.
         op: SmallText,
         /// What the entry is about.
@@ -125,6 +128,18 @@ pub enum EventSubject {
     },
     /// The new policy epoch (`policy_changed`).
     Policy(PolicyEpoch),
+    /// Where a device answers the other devices of the same person (`peer_online`). The device signed
+    /// it, and it goes on whole: a server that made up an address could not sign it.
+    Peer(PeerAddress),
+    /// A link was used (`link_used`).
+    Link {
+        /// The space of the link.
+        space: SpaceId,
+        /// The link.
+        link: PublicLinkId,
+        /// How many downloads it has had, this one with it.
+        downloads: u64,
+    },
 }
 
 /// One event derived from a committed entry: the same on every replica, recognized by its index.
@@ -141,6 +156,11 @@ pub struct DerivedEvent {
     /// The payload.
     pub subject: EventSubject,
     /// Who it reaches.
+    ///
+    /// Example: a space of Anna's company gets a new key, and Carl of another company is a guest in it.
+    /// That is one event for the account of the space with [`Audience::AllDevicesOfAccount`], and the
+    /// server leaves out whoever may not read the space; and one for the account of Carl, with
+    /// [`Audience::MemberDevices`] and Carl.
     pub audience: Audience,
     /// The Raft log index of the entry it was derived from.
     pub index: LogIndex,

@@ -1,14 +1,24 @@
 //! The logs inside a space.
 
+use azlin_seams::{Epoch, Hash48};
 use azlin_wire::{ids::RecordNumber, values::*, verbs::*};
 
-use super::{device, list, log, signatures, space, time, Rows, NOW};
+use super::{list, log, papers, passkey, signatures, space, time, Rows, NOW};
 
+/// A message of somebody.
 fn record() -> Record {
     Record {
-        author: device(),
-        sealed: RecordBytes::new(vec![0x34, 0x35]).unwrap(),
+        text: RecordBytes::new(vec![0x34, 0x35]).unwrap(),
         signatures: signatures(),
+        passkeys: list(vec![]),
+    }
+}
+
+/// An order that a person has said yes to: to delete objects, to lock them.
+pub fn order() -> Record {
+    Record {
+        passkeys: list(vec![passkey()]),
+        ..record()
     }
 }
 
@@ -17,6 +27,7 @@ pub(super) fn rows(rows: &mut Rows) {
     rows.ask(LogAppend {
         space: space(),
         log: log(),
+        kind: LogEntryKind::Message,
     });
     rows.add("log_append", "body", &record());
     rows.answer::<LogAppend>(
@@ -24,15 +35,28 @@ pub(super) fn rows(rows: &mut Rows) {
         &LogAppendAnswer {
             number: number(41),
             time: time(NOW),
+            running: Hash48::from_bytes([0x2c; 48]),
+            again: Again::Now,
         },
     );
 
     rows.ask(LogGet {
         space: space(),
-        log: log(),
-        from: number(41),
-        most: RecordCount::new(256).unwrap(),
+        what: LogWanted::Records {
+            of: RecordsOf::Named { log: log() },
+            from: number(41),
+            most: RecordCount::new(256).unwrap(),
+        },
     });
+    rows.ask_too(
+        " for the ends of all logs",
+        LogGet {
+            space: space(),
+            what: LogWanted::SignedEnds {
+                key_epoch: Epoch::new(3).unwrap(),
+            },
+        },
+    );
     rows.answer::<LogGet>(
         "",
         &LogGetAnswer {
@@ -58,4 +82,5 @@ pub(super) fn rows(rows: &mut Rows) {
             }]),
         },
     );
+    rows.add("log_get", "body with the ends", &papers::signed_ends());
 }

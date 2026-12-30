@@ -6,35 +6,41 @@
 //! |---|---|---|
 //! | nothing | nothing | the upload begins |
 //! | [`Stage::Begun`] | nothing, a part, or the whole pack without a name | ask whether it is there, else send it |
-//! | [`Stage::Stored`] | the pack; perhaps it was committed | commit the same upload again: that does no harm |
+//! | [`Stage::Sent`] | the pack; perhaps it was committed | commit the same upload again: that does no harm |
 //! | [`Stage::Committed`] | the pack with its name | nothing to do until a head names it |
 //!
 //! Example: the program dies after the server has committed the pack and before the answer comes.
-//! The note says `Stored`. The next start commits the same upload once more, and the server answers
-//! with the version that it made the first time.
+//! The note says `Sent`. The next start commits the same upload once more, and the server answers that it
+//! is there already.
 
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits as Form, Value};
 use azlin_content::{PackId, PackName};
 use azlin_known::{Read, Why};
-use azlin_wire::ids::{ObjectName, ObjectVersion, RepositoryName, UploadId};
+use azlin_wire::ids::{ObjectName, RepositoryName, UploadId};
 
 use crate::node::NodeId;
 
 /// The number of this form of the note. Another number is not read.
-const FORM: u64 = 1;
+const FORM: u64 = 2;
+
+/// Where the bytes of an upload are: this node has them, and holds them under this id until they are
+/// committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sent {
+    pub(crate) node: NodeId,
+    pub(crate) upload: UploadId,
+}
 
 /// How far an upload is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
     Begun,
-    /// This node has the bytes and holds them under this id until they are committed.
-    Stored {
-        node: NodeId,
-        upload: UploadId,
-    },
-    Committed {
-        version: ObjectVersion,
-    },
+    Sent(Sent),
+    /// The pack has its name. A second commit of the same upload brings the receipts of the servers once
+    /// more, when there were too few the first time.
+    Committed(Sent),
+    /// The storage had the pack before this device sent it, or the upload that brought it is forgotten.
+    There,
 }
 
 /// Under which name the bytes of an upload are to be found when it is committed.
@@ -64,6 +70,20 @@ pub(crate) struct Note {
     pub(crate) stage: Stage,
 }
 
+impl Sent {
+    fn put(self, map: IntMapBuilder) -> IntMapBuilder {
+        map.put(5, Value::Text(self.node.to_string()))
+            .put(6, Value::Bytes(self.upload.as_bytes().to_vec()))
+    }
+
+    fn read(map: &mut IntMap<'_>) -> Option<Sent> {
+        Some(Sent {
+            node: NodeId::parse(map.req_text(5).ok()?)?,
+            upload: UploadId::from_bytes(map.req_bytes_n(6).ok()?),
+        })
+    }
+}
+
 impl Note {
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, Why> {
         let map = IntMapBuilder::new()
@@ -76,13 +96,9 @@ impl Note {
         };
         let map = match self.stage {
             Stage::Begun => map.put(4, Value::Uint(1)),
-            Stage::Stored { node, upload } => map
-                .put(4, Value::Uint(2))
-                .put(5, Value::Text(node.to_string()))
-                .put(6, Value::Bytes(upload.as_bytes().to_vec())),
-            Stage::Committed { version } => map
-                .put(4, Value::Uint(3))
-                .put(7, Value::Uint(version.get())),
+            Stage::Sent(sent) => sent.put(map.put(4, Value::Uint(2))),
+            Stage::Committed(sent) => sent.put(map.put(4, Value::Uint(3))),
+            Stage::There => map.put(4, Value::Uint(4)),
         };
         let value = map.build().map_err(|_| Why::Unreadable)?;
         encode(&value, &Form::HEADER).map_err(|_| Why::Unreadable)
@@ -105,13 +121,9 @@ impl Note {
         let length = map.req_u64(3).ok()?;
         let stage = match map.req_u64(4).ok()? {
             1 => Stage::Begun,
-            2 => Stage::Stored {
-                node: NodeId::parse(map.req_text(5).ok()?)?,
-                upload: UploadId::from_bytes(map.req_bytes_n(6).ok()?),
-            },
-            3 => Stage::Committed {
-                version: ObjectVersion::new(map.req_u64(7).ok()?)?,
-            },
+            2 => Stage::Sent(Sent::read(&mut map)?),
+            3 => Stage::Committed(Sent::read(&mut map)?),
+            4 => Stage::There,
             _ => return None,
         };
         let under = match map.opt_text(8).ok()? {

@@ -27,12 +27,17 @@ use azlin_proto::placement::sign::{Issuer, KeyRow, MapTrust, RootKey};
 use azlin_proto::units::UnixSecs;
 use azul_crypto::rng::OsRng;
 use azul_crypto::Secret;
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::backup::Opened;
 use super::config::CtlConfig;
+use super::control::Ctl;
+use super::map::{self, Root};
+use super::out::{self, Action};
 use super::secrets::{self, Identity};
-use super::{backup, offsite, out};
+use super::setup::SECRET_VAR;
+use super::{backup, offsite};
 
 /// A login at the provider of the off-site copy, as the person typed it.
 pub struct Login {
@@ -86,6 +91,194 @@ pub async fn make(
         export: ExportKey::parse(&identity.text())?,
     };
     Ok(RecoveryKit::make(about, root, &mut OsRng)?)
+}
+
+/// The kit that the setup window hands over in the run's secret variable ([`SECRET_VAR`]): the text of the sheet, or its scanned codes.
+/// None when the person gave none.
+///
+/// # Errors
+/// It does not read as a kit; the answer names the line.
+pub fn given() -> anyhow::Result<Option<RecoveryKit>> {
+    let typed = Zeroizing::new(crate::ctx::var(SECRET_VAR).unwrap_or_default());
+    if typed.trim().is_empty() {
+        return Ok(None);
+    }
+    read(&typed).map(Some)
+}
+
+fn read(typed: &str) -> anyhow::Result<RecoveryKit> {
+    RecoveryKit::read(typed).map_err(|why| out::err(out::USAGE, why.to_string()))
+}
+
+/// A recovery kit as the window shows and prints it. `{:?}` shows the names of the cluster and the root key only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sheet {
+    pub cluster: String,
+    /// The name of the root key, which stands in every connection text: it says to which cluster a sheet belongs.
+    pub root: String,
+    /// Whether the kit opens an off-site copy, and where that is.
+    pub copy: Option<String>,
+    text: Zeroizing<String>,
+    codes: Vec<Zeroizing<String>>,
+}
+
+impl Sheet {
+    #[must_use]
+    pub fn of(kit: &RecoveryKit) -> Sheet {
+        Sheet {
+            cluster: kit.cluster().to_string(),
+            root: kit.root().to_string(),
+            copy: match kit.copy() {
+                OffSite::At(copy) => Some(shown_url(&copy.url)),
+                OffSite::None => None,
+            },
+            text: kit.to_text(),
+            codes: kit.to_codes(),
+        }
+    }
+
+    /// The sheet that a person typed, or whose codes a phone read. The window asks before it lets go of the field: whoever mistyped the
+    /// ninth line does not begin again with the first.
+    ///
+    /// # Errors
+    /// Which line is wrong or missing. No error repeats what was typed.
+    pub fn read(typed: &str) -> Result<Sheet, KitError> {
+        RecoveryKit::read(typed).map(|kit| Sheet::of(&kit))
+    }
+
+    /// The text that a person can type in again.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The same in pieces, one for each QR code.
+    #[must_use]
+    pub fn codes(&self) -> &[Zeroizing<String>] {
+        &self.codes
+    }
+}
+
+impl std::fmt::Debug for Sheet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Sheet({}, {})", self.cluster, self.root)
+    }
+}
+
+/// What the window hands over in the run's secret variable when it asks for a sheet.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Typed {
+    /// The password of the login that can only read.
+    password: Option<azlin_proto::Secret<String>>,
+    /// The sheet from before, for a cluster that has a root key.
+    sheet: Option<azlin_proto::Secret<String>>,
+}
+
+impl Typed {
+    fn parse(text: &str) -> anyhow::Result<Typed> {
+        if text.trim().is_empty() {
+            return Ok(Typed::default());
+        }
+        // the error of the parser may repeat a part of the text
+        serde_json::from_str(text).map_err(|_| {
+            out::err(
+                out::USAGE,
+                "a password and a sheet come as an object with these two names",
+            )
+        })
+    }
+}
+
+/// Makes a recovery kit for the setup window: of a cluster that is about to be founded, with a new root key, or once more of one that has
+/// its root key on the sheet from before. `copy_user` is the login of the off-site copy that can only read; empty when the person says
+/// that the cluster keeps no copy.
+///
+/// A new root key is nowhere but in the answer. It counts for nothing before [`found`] has made a map key with it, so a window that is
+/// closed too early costs a click and no cluster.
+///
+/// # Errors
+/// The cluster has a root key and no sheet was typed in, or the sheet of another cluster; then as [`make`].
+pub async fn make_sheet(
+    cfg: &CtlConfig,
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    copy_user: &str,
+) -> anyhow::Result<Sheet> {
+    let typed = Zeroizing::new(crate::ctx::var(SECRET_VAR).unwrap_or_default());
+    let typed = Typed::parse(&typed)?;
+    let (cluster, root) = match &typed.sheet {
+        Some(sheet) => {
+            let old = read(sheet.expose())?;
+            of_this_cluster(&old, map::own_card_checked(env)?.map(|card| card.issuer))?;
+            (old.cluster(), old.root_key().clone())
+        }
+        None => {
+            let cluster =
+                ClusterName::parse(cluster).map_err(|why| out::err(out::USAGE, why.to_string()))?;
+            let here = map::own_card_checked(env)?;
+            if here.is_some() || !map::key_rows(ctl).await?.is_empty() {
+                return Err(refused(format!(
+                    "{env} has a map key, and so a root key that vouched for it. Type in the sheet that has it: with another root key every app would see another cluster"
+                )));
+            }
+            (cluster, RootKey::generate()?)
+        }
+    };
+    let asked = if copy_user.trim().is_empty() {
+        Asked::NoCopy
+    } else {
+        Asked::Copy(Login {
+            user: copy_user.trim().to_string(),
+            password: Zeroizing::new(
+                typed
+                    .password
+                    .as_ref()
+                    .map(|password| password.expose().clone())
+                    .unwrap_or_default(),
+            ),
+        })
+    };
+    let kit = make(cfg, env, cluster, root, asked).await?;
+    Ok(Sheet::of(&kit))
+}
+
+/// Whether a sheet is one of the cluster whose map key this computer has. A new computer has none, and there the sheet decides.
+fn of_this_cluster(kit: &RecoveryKit, own: Option<Issuer>) -> anyhow::Result<()> {
+    match own {
+        Some(own) if own != kit.issuer() => Err(refused(format!(
+            "this is the sheet of the cluster {}, and this computer has the map key of {}",
+            kit.cluster(),
+            own.cluster
+        ))),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// The first map key of the cluster of `kit`: the root key on the sheet vouches for it. The person keeps the sheet by now, and this
+/// computer never writes the root key down.
+///
+/// # Errors
+/// As [`super::setup::map_key_init_with`] and [`map::key_init_for`].
+pub async fn found(
+    ctl: &Ctl,
+    env: &str,
+    kit: &RecoveryKit,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let root = Root::Open(kit.root_key());
+    if dry_run {
+        return super::setup::map_key_init_with(ctl, env, root, dry_run).await;
+    }
+    let (key, made) = map::key_init_for(ctl, env, kit.cluster().as_str(), root).await?;
+    let mut done = Action::new(
+        "setup map-key-init",
+        dry_run,
+        format!("the cluster-map key of {env}"),
+    );
+    done.finish(serde_json::json!({ "gen": key.gen, "made": made }));
+    Ok(done)
 }
 
 /// Whether the servers seal the export of the databases to this computer's identity. A line of the list is one person's: the strong key,

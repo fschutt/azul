@@ -1,0 +1,15 @@
+# row: batch-trial
+# why: the leader logs what its own database does not take, and every server of the group stops at that entry
+# killers: azinit:s3d::raft::batch::tests::a_request_that_stops_every_server_is_not_logged, azinit:s3d::raft::trial::tests::what_the_database_does_not_take_is_not_logged
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TRIAL-LEFT-OUT.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/trial.rs
++++ b/iso/crates/azinit/src/s3d/raft/trial.rs
+@@ -190,7 +190,7 @@ impl Scratch for Trial<'_> {
+     fn try_apply(&mut self, one: &Numbered) -> Result<OutcomeHash, ApplyFailure> {
+         MetaDb::apply_logged(&self.tx, one.index, Some(self.leader), &one.request)
+             .map(|answer| outcome_of(&answer))
+-            .map_err(|why| failure_of(&why))
++            .or_else(|_| Ok(OutcomeHash::of(b"")))
+     }
+ 
+     fn rollback_to_savepoint(&mut self) -> Result<(), ScratchFault> {

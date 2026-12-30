@@ -1,16 +1,18 @@
 //! `azlin-deliver`: the deliver side of `azdrive`, the program that runs on the user's own mail
 //! server. The program is the crate `azlin-drive-cli`; this is its library, and `azdrive deliver` runs it.
 //!
-//! It reads new mail through Stalwart's JMAP (loopback only), seals each message to the team
-//! drive's PUBLIC drop key ([`azlin_drop`]), writes the sealed file to the spool folder for the
-//! sync side (`azdrive sync`), and, when the user chose so, deletes the message from Stalwart after
-//! the drive has it and a read-back hash matched. The contract with the Workspace app is
-//! `CONTRACT.md`.
+//! It reads new mail through Stalwart's JMAP (loopback only), seals each message to the PUBLIC key
+//! of the request that takes the mails of this server in ([`azlin_requests`]), signs it, writes the
+//! sealed pieces to the spool folder for the sync side (`azdrive sync`), and, when the user chose
+//! so, deletes the message from Stalwart after enough servers of the storage have signed that they
+//! hold it. The contract with the Workspace app is `CONTRACT.md`.
 //!
 //! | module | what it holds |
 //! |---|---|
 //! | [`rules`] | `/etc/azlin/rules.json`: mailboxes, delete rule, delay, backlog choice, caps |
-//! | [`dropfile`] | the drive's public drop key out of `/etc/azlin/drop.json` |
+//! | [`dropfile`] | `/etc/azlin/drop.json`: the storage, the space, the request and its public key |
+//! | [`letter`] | a message cut into pieces, sealed and signed |
+//! | [`proof`] | whether the storage holds a piece for good |
 //! | [`jmap`] | the part of JMAP the program needs, behind a trait, and its HTTP client |
 //! | [`http`] | a small HTTP/1.1 client for loopback addresses, with caps |
 //! | [`journal`] | one line per step of a message, and the index rebuilt from it |
@@ -31,8 +33,10 @@ pub mod engine;
 pub mod http;
 pub mod jmap;
 pub mod journal;
+pub mod letter;
 pub mod dropfile;
 pub mod place;
+pub mod proof;
 pub mod restore;
 pub mod rules;
 pub mod spool;
@@ -57,6 +61,8 @@ mod journal_tests;
 mod rules_tests;
 #[cfg(test)]
 mod spool_tests;
+#[cfg(test)]
+mod test_storage;
 #[cfg(test)]
 mod testdir;
 #[cfg(test)]

@@ -197,7 +197,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
     );
     let expected: BTreeSet<String> = [
         "access", "admit", "apply", "charge", "codec", "epochs", "grant", "keep", "kind", "ops",
-        "proposal", "request", "role", "state", "writers",
+        "places", "proposal", "request", "role", "state", "writers",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -667,6 +667,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "revoke_by_the_grantee_is_leave_and_allowed",
     ),
     (
+        "spaces_lost_manager_needs_no_key",
+        "who_was_a_manager_through_a_group_puts_nothing_into_the_list_afterwards",
+    ),
+    (
         "spaces_member_active_unchecked",
         "suspended_or_removed_member_signs_nothing",
     ),
@@ -687,8 +691,8 @@ const MUTANTS: &[(&str, &str)] = &[
         "admin_override_needs_the_admin_quorum",
     ),
     (
-        "spaces_private_any_account",
-        "private_member_space_only_for_family_accounts",
+        "spaces_place_hash_unchecked",
+        "an_invented_place_is_refused_with_a_removal_too",
     ),
     (
         "spaces_rekey_admin_override",
@@ -785,6 +789,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_visible_uses_current_mode",
         "history_switch_applies_to_later_joiners_only",
+    ),
+    (
+        "spaces_writer_at_his_own_place",
+        "who_left_the_group_before_it_got_the_role_does_not_write_with_it",
     ),
 ];
 
@@ -913,7 +921,7 @@ fn every_named_check_of_the_brief_is_a_test() {
         // 8 creation by members
         "member_creates_a_conversation_when_the_account_view_allows",
         "member_creation_refused_when_it_does_not",
-        "private_member_space_only_for_family_accounts",
+        "a_private_space_is_the_own_one_of_its_member",
         // 9 the access view
         "revoke_is_immediate_in_the_access_view",
         "access_view_equals_a_naive_model_over_5000_seeded_random_chains",

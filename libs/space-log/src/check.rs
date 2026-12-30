@@ -418,7 +418,7 @@ pub enum Unknown {
 ///
 /// [`NotTaken::Refused`] for a head or an entry that is wrong, [`NotTaken::NotKnown`] when that cannot be said now.
 pub fn check(opened: Read<&[u8]>, space: &Space<'_>, head: &ShownHead) -> Result<Taken, NotTaken> {
-    let raw = read(opened, space, &head.entry)?;
+    let raw = read(opened, space.id, &head.entry)?;
     let stands = compare(head, &raw.body, space)?;
     let changes = key_changes(space)?;
     if let (Stands::AtItsEntry, Place::OneAfterTheOther) = (stands, space.place) {
@@ -441,12 +441,26 @@ pub(crate) fn check_named(
     space: &Space<'_>,
     entry: &EntryRef,
 ) -> Result<Checked, NotTaken> {
-    let raw = read(opened, space, entry)?;
+    let raw = read(opened, space.id, entry)?;
     judge(raw, space, key_changes(space)?, entry, Shown::ByALaterOne)
 }
 
+/// What an entry says that a checked entry or a checked head names. The bytes are compared with the hash, the space and the number of
+/// that name, so they are the ones that are meant.
+///
+/// It does not say that the author could write there. That was asked when the entry was new, by [`check`], and an entry that is named
+/// by a checked one stands in the history that this device follows. Example: a program that adds up which packs are in use walks back over
+/// the entries of the last year and needs what each of them says, and nothing else.
+///
+/// # Errors
+///
+/// [`NotTaken`]: the bytes are not there, could not be read, or are another entry.
+pub fn named_body(opened: Read<&[u8]>, space: SpaceId, entry: &EntryRef) -> Result<Body, NotTaken> {
+    read(opened, space, entry).map(|raw| raw.body)
+}
+
 /// Reads the bytes and compares them with what was asked for.
-fn read(opened: Read<&[u8]>, space: &Space<'_>, asked: &EntryRef) -> Result<RawEntry, NotTaken> {
+fn read(opened: Read<&[u8]>, space: SpaceId, asked: &EntryRef) -> Result<RawEntry, NotTaken> {
     let bytes = match opened {
         Read::Known(bytes) => bytes,
         Read::NotThere => return Err(Unknown::Missing.into()),
@@ -460,9 +474,9 @@ fn read(opened: Read<&[u8]>, space: &Space<'_>, asked: &EntryRef) -> Result<RawE
         }));
     }
     let raw = codec::read_entry(bytes)?;
-    if raw.body.space != space.id {
+    if raw.body.space != space {
         return Err(Refusal::OtherSpace {
-            asked: space.id,
+            asked: space,
             entry: raw.body.space,
         }
         .into());
@@ -805,7 +819,7 @@ pub(crate) fn read_ours(
     space: &Space<'_>,
     entry: &EntryRef,
 ) -> Result<Body, NotTaken> {
-    read(opened, space, entry).map(|raw| raw.body)
+    named_body(opened, space.id, entry)
 }
 
 /// Reads an entry that this device took earlier and that is not in the history of the storage, and says whether it still counts.
@@ -828,7 +842,7 @@ pub(crate) fn judge_said(
     space: &Space<'_>,
     entry: &EntryRef,
 ) -> Result<(Body, Result<(), Refusal>), NotTaken> {
-    let raw = read(opened, space, entry)?;
+    let raw = read(opened, space.id, entry)?;
     let body = raw.body.clone();
     let claim = claim_of(&body, entry);
     let judged = judge(raw, space, key_changes(space)?, entry, Shown::ByALaterOne);

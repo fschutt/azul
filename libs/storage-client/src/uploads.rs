@@ -4,9 +4,11 @@
 //! 2. It sends the bytes to one node (`pack_put`), hears an id for this upload, and writes that down.
 //! 3. It commits the upload under the name of the pack (`pack_commit`), and writes that down too.
 //!
-//! The commit asks for a name that nobody has yet. So whatever gets lost on the way, a repeat makes
-//! no second object: either the first one counted and the storage says that it is there, or it did
-//! not.
+//! An object never changes. So whatever gets lost on the way, a repeat makes no second object: either the
+//! first commit counted and the storage says that it is there already, or it did not.
+//!
+//! With the answer to the commit come the receipts of the servers that hold the parts. Only when enough of
+//! them have signed the pack is [`Stored`], and a program may give up its own copy.
 //!
 //! Only a [`SealedPack`] goes out. There is no call that takes plain bytes, so a program cannot
 //! send a file as it is by mistake.
@@ -19,23 +21,21 @@ use azlin_known::Read;
 use azlin_regbase::Again;
 use azlin_seams::SpaceId;
 use azlin_wire::{
-    ids::{ObjectVersion, RepositoryName, UploadId},
+    claimed::Claimed,
+    ids::{Named, RepositoryName},
     refuse::{Conflict, Lost as LostTo, Missing, Refusal},
     values::{ObjectLength, ReadBytes},
-    verbs::{Condition, Covers, HowMuch, ObjectGet, PackCancel, PackCommit, PackPut},
+    verbs::{HowMuch, MayLose, ObjectGet, PackCancel, PackCommit, PackPut, PackReceipts, Pieces},
 };
 use bytes::Bytes;
 
 use crate::{
-    claimed::Claimed,
     client::{unwritable, Client, Unanswered},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
-    journal::{Note, Stage, Under},
-    node::NodeId,
+    journal::{Note, Sent, Stage, Under},
     nodes::Whom,
-    stored::{MayLose, Pieces, Stored, TooFewReceipts},
-    unneeded::Named,
+    stored::{judge, worse_of, Stored, TooFewReceipts},
 };
 
 /// How often one call sends the bytes of a pack anew, after a node has lost them before the commit.
@@ -75,7 +75,7 @@ pub struct Committed {
     /// Where its parts lie, as the server says and as the receipts say. The one that says less counts.
     pub pieces: Pieces,
     /// Whether enough servers have signed that they hold it. Without that the caller keeps his copy, and
-    /// the same call later asks again.
+    /// the same call later asks again. A pack that the storage had before comes without receipts too.
     pub stored: Result<Stored, TooFewReceipts>,
 }
 
@@ -102,6 +102,13 @@ struct Parcel {
 }
 
 impl Parcel {
+    fn object(&self) -> Named {
+        Named {
+            name: self.under.object(self.pack),
+            hash: self.name,
+        }
+    }
+
     fn note(&self, stage: Stage) -> Note {
         Note {
             name: self.name,
@@ -112,11 +119,13 @@ impl Parcel {
     }
 }
 
-/// The pack is in the storage.
-#[derive(Clone, Copy)]
+/// The pack is in the storage, as a server says.
 struct There {
-    version: ObjectVersion,
     again: Again,
+    /// The upload that brought it. None: the storage had it before, or it has forgotten the upload.
+    by: Option<Sent>,
+    pieces: Pieces,
+    stored: Result<Stored, TooFewReceipts>,
 }
 
 /// What came of a commit.
@@ -239,7 +248,7 @@ impl Client {
         self.until_stopped(Box::pin(async {
             let _turn = self.packs.take((space, pack)).await;
             if let Read::Known(Note {
-                stage: Stage::Stored { node, upload },
+                stage: Stage::Sent(Sent { node, upload }),
                 ..
             }) = self.note(space, pack).await?
             {
@@ -247,7 +256,7 @@ impl Client {
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
                     Ok(_) => {}
-                    Err(Unanswered::Refused { why, .. }) if why.status() == Status::NotFound => {}
+                    Err(Unanswered::Refused { why, .. }) if is_status(&why, Status::NotFound) => {}
                     // The node was taken out of the storage, and the bytes went with it.
                     Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => {}
                     Err(why) => return Err(why.into_not_done()),
@@ -271,41 +280,38 @@ impl Client {
             Read::Known(_) | Read::NotKnown(_) => Some(Stage::Begun),
         };
         let mut before = match known {
-            Some(Stage::Stored { .. }) => Before::PerhapsACommit,
-            Some(Stage::Begun | Stage::Committed { .. }) | None => Before::NoCommit,
+            Some(Stage::Sent(_) | Stage::Committed(_)) => Before::PerhapsACommit,
+            Some(Stage::Begun | Stage::There) | None => Before::NoCommit,
         };
         for _ in 0..SENT_ANEW {
             let there = match known.take() {
                 None => None,
-                Some(Stage::Stored { node, upload }) => {
-                    let there = self.commit_or_find(parcel, node, upload, before).await?;
+                // Also one that was committed before: there may have been too few receipts, and nobody may
+                // have named it for so long that another device has cleared it away.
+                Some(Stage::Sent(sent) | Stage::Committed(sent)) => {
+                    let there = self.commit_or_find(parcel, sent, before).await?;
                     before = Before::PerhapsACommit;
                     there
                 }
-                // Also for a pack that was committed: nobody may have named it for so long that
-                // another device has cleared it away.
-                Some(Stage::Begun | Stage::Committed { .. }) => self.find(parcel).await?,
+                Some(Stage::Begun | Stage::There) => self.find(parcel).await?,
             };
             if let Some(there) = there {
                 return self.committed(parcel, there).await;
             }
             self.write(parcel, Stage::Begun).await?;
-            let (node, upload) = self.put(parcel, bytes.clone()).await?;
-            let stage = Stage::Stored { node, upload };
+            let stage = Stage::Sent(self.put(parcel, bytes.clone()).await?);
             self.write(parcel, stage).await?;
             known = Some(stage);
         }
         // The last bytes that were sent have not been committed yet.
         match known {
-            Some(Stage::Stored { node, upload }) => {
-                match self.commit_or_find(parcel, node, upload, before).await? {
+            Some(Stage::Sent(sent) | Stage::Committed(sent)) => {
+                match self.commit_or_find(parcel, sent, before).await? {
                     Some(there) => self.committed(parcel, there).await,
                     None => Err(NotDone::Unknown(Lost::Ended)),
                 }
             }
-            Some(Stage::Begun | Stage::Committed { .. }) | None => {
-                Err(NotDone::Unknown(Lost::Ended))
-            }
+            Some(Stage::Begun | Stage::There) | None => Err(NotDone::Unknown(Lost::Ended)),
         }
     }
 
@@ -326,11 +332,11 @@ impl Client {
             length: note.length,
         };
         let there = match note.stage {
-            Stage::Stored { node, upload } => {
+            Stage::Sent(sent) | Stage::Committed(sent) => {
                 let before = Before::PerhapsACommit;
-                self.commit_or_find(&parcel, node, upload, before).await?
+                self.commit_or_find(&parcel, sent, before).await?
             }
-            Stage::Begun | Stage::Committed { .. } => self.find(&parcel).await?,
+            Stage::Begun | Stage::There => self.find(&parcel).await?,
         };
         Ok(Some(match there {
             Some(there) => Resumed::Committed(self.committed(&parcel, there).await?),
@@ -339,7 +345,7 @@ impl Client {
     }
 
     /// Sends the bytes to a node.
-    async fn put(&self, parcel: &Parcel, bytes: Bytes) -> Result<(NodeId, UploadId), NotDone> {
+    async fn put(&self, parcel: &Parcel, bytes: Bytes) -> Result<Sent, NotDone> {
         let length = ObjectLength::new(parcel.length).ok_or_else(unwritable)?;
         let make = |map: Option<_>| {
             Ok(PackPut {
@@ -353,7 +359,10 @@ impl Client {
         };
         let answer = self.ask(make, bytes, 0, Whom::Anybody).await;
         let answer = answer.map_err(Unanswered::into_not_done)?;
-        Ok((answer.from, answer.said.to_ask_next().upload))
+        Ok(Sent {
+            node: answer.from,
+            upload: answer.said.to_ask_next().upload,
+        })
     }
 
     /// Commits an upload, and asks the storage when that brings no clear answer. `None`: the pack
@@ -361,11 +370,10 @@ impl Client {
     async fn commit_or_find(
         &self,
         parcel: &Parcel,
-        node: NodeId,
-        upload: UploadId,
+        sent: Sent,
         before: Before,
     ) -> Result<Option<There>, NotDone> {
-        let of_commit = match self.commit(parcel, node, upload).await {
+        let of_commit = match self.commit(parcel, sent).await {
             Ok(Commit::Done(there)) => return Ok(Some(there)),
             // The upload can be gone because it was committed.
             Ok(Commit::Gone) => NotDone::Unknown(Lost::Earlier),
@@ -384,6 +392,7 @@ impl Client {
             Err(
                 why @ (NotDone::Refused(_)
                 | NotDone::NoRightAnyMore
+                | NotDone::NoWord(_)
                 | NotDone::Stopped
                 | NotDone::Disk(_)),
             ) => return Err(why),
@@ -401,36 +410,55 @@ impl Client {
         }
     }
 
-    async fn commit(
-        &self,
-        parcel: &Parcel,
-        node: NodeId,
-        upload: UploadId,
-    ) -> Result<Commit, NotDone> {
+    async fn commit(&self, parcel: &Parcel, sent: Sent) -> Result<Commit, NotDone> {
         let make = |_| {
             Ok(PackCommit {
                 space: parcel.space,
-                upload,
+                upload: sent.upload,
                 name: parcel.under.object(parcel.pack),
-                condition: Condition::New,
-                covers: Covers::Nothing,
             })
         };
-        match self.ask(make, Bytes::new(), 0, Whom::Only(node)).await {
-            Ok(answer) => Ok(Commit::Done(There {
-                version: answer.said.to_show().version,
-                again: Again::Now,
-            })),
-            // Somebody has stored the same pack before, or this very upload was committed and the
-            // answer got lost. `find` compares the bytes.
-            Err(Unanswered::Refused { why, .. }) if why.status() == Status::Conflict => {
-                Ok(Commit::Gone)
+        let whom = Whom::Only(sent.node);
+        match self.ask(make, Bytes::new(), 0, whom).await {
+            Ok(answer) => {
+                let (again, said) = {
+                    let said = answer.said.to_show();
+                    (said.again, said.pieces)
+                };
+                let judged = self.weighed(parcel, answer.body).await?;
+                let (pieces, stored) = match judged {
+                    Ok((stored, may_lose)) => (worse_of(said, may_lose), Ok(stored)),
+                    Err(why) => (worse_of(said, MayLose::NoServer), Err(why)),
+                };
+                Ok(Commit::Done(There {
+                    again,
+                    by: Some(sent),
+                    pieces,
+                    stored,
+                }))
             }
-            Err(Unanswered::Refused { why, .. }) if why.status() == Status::NotFound => {
+            Err(Unanswered::Refused { why, .. }) if is_status(&why, Status::NotFound) => {
                 Ok(Commit::Gone)
             }
             Err(why) => Err(why.into_not_done()),
         }
+    }
+
+    /// Whether the receipts beside a commit are enough. A list that cannot be read is no receipt: the pack
+    /// has its name all the same, and the copy here stays.
+    async fn weighed(
+        &self,
+        parcel: &Parcel,
+        body: Vec<u8>,
+    ) -> Result<Result<(Stored, MayLose), TooFewReceipts>, NotDone> {
+        let (holders, space, object) = (self.chart.holders(), parcel.space, parcel.object());
+        let judging = self.tasks.blocking(move || {
+            let holders = holders.ok_or(TooFewReceipts)?;
+            let receipts = Claimed::<PackReceipts>::read(&body).map_err(|_| TooFewReceipts)?;
+            let receipts = receipts.to_check().receipts;
+            judge(&holders, space, &object, receipts.as_slice())
+        });
+        judging.await.map_err(|_| NotDone::Stopped)
     }
 
     /// Asks the storage whether it has these bytes under this name.
@@ -446,18 +474,22 @@ impl Client {
         };
         // The leading node: another one may not have heard yet of a commit that has just counted.
         match self.ask(make, Bytes::new(), 0, Whom::Leader).await {
+            // Nobody signs that it holds the pack for this question, so this says the least that can be true.
             Ok(answer) if answer.said.to_ask_next().hash == parcel.name => Ok(Some(There {
-                version: answer.said.to_show().version,
                 again: Again::Already,
+                by: None,
+                pieces: Pieces::NotHome {
+                    may_lose: MayLose::NoServer,
+                },
+                stored: Err(TooFewReceipts),
             })),
             Ok(answer) => Err(match parcel.under {
                 // The id is the beginning of the hash, so other bytes under it are no accident.
                 Under::Pack => NotDone::Unknown(Lost::Odd),
                 Under::Repository(_) => {
-                    let with = LostTo::Version {
-                        version: answer.said.to_show().version,
-                    };
-                    NotDone::Refused(Claimed::new(Conflict { with }.into()))
+                    let hash = answer.said.to_show().hash;
+                    let with = LostTo::OtherBytes { hash };
+                    NotDone::Refused(Claimed::of(Conflict { with }.into()))
                 }
             }),
             // "There is no such space" is another answer, and one for a person.
@@ -466,24 +498,21 @@ impl Client {
         }
     }
 
-    async fn committed(
-        &self,
-        parcel: &Parcel,
-        There { version, again }: There,
-    ) -> Result<Committed, NotDone> {
-        self.write(parcel, Stage::Committed { version }).await?;
+    async fn committed(&self, parcel: &Parcel, there: There) -> Result<Committed, NotDone> {
+        let There {
+            again,
+            by,
+            pieces,
+            stored,
+        } = there;
+        self.write(parcel, by.map_or(Stage::There, Stage::Committed))
+            .await?;
         Ok(Committed {
             pack: parcel.pack,
-            object: Named {
-                name: parcel.under.object(parcel.pack),
-                hash: parcel.name,
-            },
+            object: parcel.object(),
             again,
-            // The answer to a commit has no receipts yet, so this says the least that can be true.
-            pieces: Pieces::NotHome {
-                may_lose: MayLose::NoServer,
-            },
-            stored: Err(TooFewReceipts),
+            pieces,
+            stored,
         })
     }
 
@@ -503,8 +532,8 @@ impl Client {
         let watcher = self.watcher.as_ref().map(Arc::clone);
         let step = match stage {
             Stage::Begun => Step::Begun,
-            Stage::Stored { .. } => Step::Sent,
-            Stage::Committed { .. } => Step::Committed,
+            Stage::Sent(_) => Step::Sent,
+            Stage::Committed(_) | Stage::There => Step::Committed,
         };
         let Parcel { space, pack, .. } = *parcel;
         let written = self.on_disk(move |folder| {
@@ -524,6 +553,10 @@ impl Client {
     }
 }
 
+fn is_status(why: &Claimed<Refusal>, status: Status) -> bool {
+    why.to_ask_next().status() == status
+}
+
 fn is_no_object(why: &Claimed<Refusal>) -> bool {
     matches!(why.to_ask_next(), Refusal::NotFound(why) if why.what == Missing::Object)
 }
@@ -538,11 +571,12 @@ fn could_not_look(of_commit: NotDone, before: Before, of_find: NotDone) -> NotDo
         // The first three are about this device and its right in the space, and not about the commit.
         // With the last two the look has seen other bytes in the place of the pack.
         NotDone::Stopped | NotDone::Disk(_) | NotDone::NoRightAnyMore | NotDone::Unknown(_) => true,
-        NotDone::Refused(why) => why.status() == Status::Conflict,
+        NotDone::Refused(why) => is_status(why, Status::Conflict),
         NotDone::NoNode(_)
         | NotDone::NoAnswer(_)
         | NotDone::Later { .. }
         | NotDone::NoMapYet
+        | NotDone::NoWord(_)
         | NotDone::Map(_) => false,
     };
     if is_true_anyhow {
