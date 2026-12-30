@@ -159,7 +159,7 @@ fn looks_at(url: &str, ctl: &Client<Direct>, rel: &Client<Direct>) -> Client<Two
 async fn a_computer_that_does_not_know_the_new_address_is_told() {
     let (ctl, rel) = both().await;
     let none = elsewhere(&ctl, None).await.expect("no move");
-    assert_eq!(none, []);
+    assert!(none.is_empty(), "{none:?}");
     close(&ctl, Db::Rel, AT_REL).await.expect("closed");
     let rel_is = Elsewhere {
         db: "rel".to_string(),
@@ -171,9 +171,10 @@ async fn a_computer_that_does_not_know_the_new_address_is_told() {
     let found = elsewhere(&wrong, None).await.expect("moved");
     assert_eq!(found, [rel_is], "it looks at a third address");
     let finds_it = elsewhere(&ctl, Some(Db::Rel)).await;
-    assert_eq!(finds_it.expect("`azctl db move rel`"), []);
+    assert!(finds_it.expect("`azctl db move rel`").is_empty());
     let knows = knows_rel(&ctl, &rel);
-    assert_eq!(elsewhere(&knows, None).await.expect("known"), []);
+    let known = elsewhere(&knows, None).await.expect("known");
+    assert!(known.is_empty(), "{known:?}");
     // a name that this version has never heard of
     let newer = "insert into moved_databases (db, url, closed_at) values ('later', 'u', 1)";
     ctl.execute(newer, vec![]).await.expect("a row");
