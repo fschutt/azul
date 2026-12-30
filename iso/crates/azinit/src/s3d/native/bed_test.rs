@@ -57,6 +57,7 @@ use crate::s3d::control::Looked;
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
 use crate::s3d::meta::db::MetaDb;
+use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
 use crate::s3d::store::faults::DiskFault;
@@ -123,6 +124,9 @@ pub(crate) struct World {
     pub(crate) rights: HashMap<MemberId, May>,
     /// What the leader of the metadata group knows. It can be more than this node does. When it catches up, it has that too.
     pub(crate) rights_of_the_leader: HashMap<MemberId, May>,
+    /// What the leader says to a question for a new credential, and the questions that reached him.
+    pub(crate) refreshed: Refreshed,
+    pub(crate) asked: Vec<AskedRefresh>,
 }
 
 /// A node of its own.
@@ -170,6 +174,8 @@ impl Desk {
                 turns: 8,
                 rights: HashMap::new(),
                 rights_of_the_leader: HashMap::new(),
+                refreshed: Refreshed::NotNow,
+                asked: Vec::new(),
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
@@ -430,6 +436,13 @@ impl Store for Arc<Desk> {
         let mut around = Desk::around(self);
         around.rights = around.rights_of_the_leader.clone();
         Ok(())
+    }
+
+    async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
+        self.unread()?;
+        let mut around = Desk::around(self);
+        around.asked.push(asked);
+        Ok(around.refreshed.clone())
     }
 
     async fn leader(&self) -> Leader {
