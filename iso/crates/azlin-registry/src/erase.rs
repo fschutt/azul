@@ -696,7 +696,8 @@ fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => InRow::Behind,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => InRow::Behind,
     }
 }
 

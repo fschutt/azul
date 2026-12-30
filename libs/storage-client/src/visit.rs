@@ -8,16 +8,17 @@
 
 use azlin_wire::{
     claimed::Claimed,
+    head::Header,
     limits::OBJECT_MOST,
     question::{Answered, Ask},
     values::CredentialBytes,
-    verbs::{LinkLogin, LinkResolve, ObjectGet},
+    verbs::{LinkLogin, LinkResolve, LinkResolveAnswer, ObjectGet, OpenLink},
 };
 use azul_crypto::rng::OsRng;
 use bytes::Bytes;
 
 use crate::{
-    client::{unwritable, Client},
+    client::{unwritable, Answer, Client, Unanswered},
     fault::{Lost, NotDone},
     link::{Broke, Link, Sending},
     nodes::Whom,
@@ -56,6 +57,32 @@ pub struct Visitor {
 }
 
 impl Client {
+    /// Opens a link as the person of this program, on the connection on which the server knows her. A link for the members of a team, for a group
+    /// or for people with names is opened only this way: to a stranger the server says `SignIn`.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked. That it refuses is no error here and stands inside, as in [`Visitor::ask`].
+    pub async fn open_link(
+        &self,
+        question: LinkResolve,
+    ) -> Result<(Claimed<Answered<LinkResolveAnswer>>, Vec<u8>), NotDone> {
+        let make = |_| Ok(question.clone());
+        let asked = self.ask(make, Bytes::new(), OpenLink::MOST, Whom::Anybody);
+        self.until_stopped(Box::pin(async {
+            match asked.await {
+                Ok(Answer { said, body, .. }) => {
+                    Ok((Claimed::of(Answered::Done(said.to_check())), body))
+                }
+                Err(Unanswered::Refused { why, body, .. }) => {
+                    Ok((Claimed::of(Answered::Refused(why.to_check())), body))
+                }
+                Err(why) => Err(why.into_not_done()),
+            }
+        }))
+        .await
+    }
+
     /// Begins a visit. This program speaks for its account as before, and the server does not hear about it on this connection.
     ///
     /// # Errors

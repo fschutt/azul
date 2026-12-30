@@ -5,7 +5,7 @@ use azlin_regbase::{AccountId, SignerId};
 use super::enroll::{EnrollCmd, EnrollReply};
 use super::guests::{GuestsCmd, GuestsReply};
 use super::kinds::Kind;
-use super::links::{LinksCmd, LinksReply};
+use super::links::{self, LinksCmd, LinksReply};
 use super::map::{MapCmd, MapReply};
 use super::requests::{RequestsCmd, RequestsReply};
 use super::spaces::{SpacesCmd, SpacesReply};
@@ -19,6 +19,7 @@ use crate::account::{
     KeyRevocationOutcome, OperatorRowCmd,
 };
 use crate::apply::Refusal;
+use crate::check::Who;
 use crate::keys::{KeyCmd, KeyOutcome};
 use crate::session::{RefreshCmd, RefreshOutcome};
 
@@ -116,6 +117,56 @@ impl Command {
             | Command::Tick(_)
             | Command::Map(_)
             | Command::Invitation(_) => None,
+        }
+    }
+}
+
+impl Command {
+    /// Who sent the order, by what it says itself. `None`: it does not say so.
+    ///
+    /// Some orders have the name of their sender in them, because a row keeps it or an answer
+    /// depends on it. It has to be the one who asked ([`By::may_give`](super::By::may_give)).
+    pub fn sent_by(&self) -> Option<Who> {
+        match self {
+            Command::Links(cmd) => match cmd {
+                LinksCmd::Make(links::Make { by, .. })
+                | LinksCmd::Update(links::Update { by, .. })
+                | LinksCmd::End(links::End { by, .. }) => Some(by.who),
+                LinksCmd::Open(open) => open.by.as_ref().map(|by| by.who),
+                LinksCmd::Count { .. } => None,
+            },
+            Command::Watch(WatchCmd::Reach {
+                account,
+                member,
+                device,
+                way: _,
+            }) => Some(Who {
+                account: *account,
+                member: *member,
+                device: Some(*device),
+            }),
+            Command::Sync(cmd) => match cmd {
+                SyncCmd::HeadSet(set) => Some(Who {
+                    account: set.by.account,
+                    member: set.by.member,
+                    device: Some(set.by.device),
+                }),
+                // these are signed, and the order looks up who signed them
+                SyncCmd::LogAppend(_) | SyncCmd::Order(_) | SyncCmd::RestoreAsOf(_) => None,
+            },
+            Command::Refresh(_)
+            | Command::Enroll(_)
+            | Command::TeamLog(_)
+            | Command::Spaces(_)
+            | Command::Guests(_)
+            | Command::Requests(_)
+            | Command::Entitlement(_)
+            | Command::Invitation(_)
+            | Command::Operator(_)
+            | Command::KeyRevocation(_)
+            | Command::GroupKey(_)
+            | Command::Tick(_)
+            | Command::Map(_) => None,
         }
     }
 }

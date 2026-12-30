@@ -49,6 +49,7 @@ mod erase;
 pub mod issue;
 pub mod look;
 pub mod map;
+pub mod member;
 pub mod order;
 mod parts;
 pub mod right;
