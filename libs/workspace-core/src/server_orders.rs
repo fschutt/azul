@@ -16,6 +16,7 @@ pub mod accounts;
 pub mod drive;
 pub mod mail;
 pub mod ports;
+pub mod program;
 pub mod relays;
 pub mod signers;
 pub mod watch;

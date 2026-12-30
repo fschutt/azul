@@ -98,12 +98,13 @@ impl OwnedServer<'_> {
 
     fn of_mail_no(&self, address: &str, no: azlin_root::No) -> Words {
         let azlin_root::No::Mail(no) = no else { return self.refused(&no) };
+        let domain = address.split_once('@').map_or("", |(_, domain)| domain);
         match no {
             No::NotUp => Words::new("azworkspace-mail-admin-nobody"),
             No::OtherProgram => Words::new("azworkspace-mail-admin-port"),
             No::ListenerNotKnown => Words::new("azworkspace-mail-admin-unknown"),
             No::NotThere => self.words("azworkspace-mail-no-server"),
-            No::NoDomain => Words::new("azworkspace-mail-no-domain").arg("domain", address.split_once('@').map_or("", |(_, domain)| domain)),
+            No::NoDomain => Words::new("azworkspace-mail-no-domain").arg("domain", domain),
             No::NoMailbox => Words::new(GONE).arg("address", address),
             No::NotAMailbox => Words::new("azworkspace-password-not-a-mailbox").arg("address", address),
             No::AddressTaken => Words::new("azworkspace-mail-address-taken").arg("address", address),
@@ -117,8 +118,8 @@ impl OwnedServer<'_> {
             | No::NotWritten
             | No::NotStarted
             | No::OldTokens
-            | No::NotReloaded
-            | No::Program(_) => self.refused(&no),
+            | No::NotReloaded => self.refused(&no),
+            No::Program(no) => self.of_program_no(domain, no),
         }
     }
 

@@ -42,6 +42,8 @@
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
 //! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
+//! | [`mail_setup`] | the set-up of the mail server by orders, step by step, and the look at one that runs |
+//! | [`mail_setup_fake`] | a mail server that is not there, for the sample run and the tests |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`access`] | who can still get in where: the look at every system, the plan, the jobs that take access away and what is still open, the log |
 //! | [`account`] | the account of the login: one signing key pair of the default suite, the private half in the key store, the public half in `account.json` |
@@ -176,6 +178,8 @@ mod mail_admin;
 pub mod mail_relay;
 pub mod mail_relay_probe;
 pub mod mail_settings;
+pub mod mail_setup;
+pub mod mail_setup_fake;
 pub mod port25_probe;
 pub mod port25_ticket;
 pub mod presets;

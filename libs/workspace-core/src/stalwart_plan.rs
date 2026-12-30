@@ -1099,6 +1099,7 @@ pub fn drift_word(code: &str) -> Words {
         "checksum" => "azworkspace-drift-checksum",
         "listener" => "azworkspace-drift-listener",
         "domain" => "azworkspace-drift-domain",
+        "names" => "azworkspace-drift-names",
         "dkim" => "azworkspace-drift-dkim",
         "account" => "azworkspace-drift-account",
         "doors" => "azworkspace-drift-doors",

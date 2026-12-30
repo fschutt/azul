@@ -301,9 +301,11 @@ azworkspace-check-service-stopped = { $state ->
    *[other] The mail server is not running.
  }
 azworkspace-check-ready = The mail server answers.
-azworkspace-check-not-ready = The mail server is running but does not answer yet (code { $code }).
+azworkspace-check-service-unknown = It is not known whether the mail server is running.
+azworkspace-check-not-ready = The mail server is running but does not answer yet.
 azworkspace-check-port-open = Port { $port } ({ $name }) is open.
 azworkspace-check-port-closed = Port { $port } ({ $name }) is closed.
+azworkspace-check-ports-unknown = It is not known on which ports the mail server listens.
 azworkspace-check-certificate-ok = The certificate is valid.
 azworkspace-check-certificate-temporary = The certificate is a temporary one. Mail programs will warn until you get a real one.
 azworkspace-check-certificate-expiring = The certificate expires in less than two weeks.
@@ -432,6 +434,16 @@ azworkspace-mail-admin-port = Another program listens on port 8080 of the server
 azworkspace-mail-admin-unknown = It is not known which program listens on port 8080 of the server. No password was sent there.
 azworkspace-mail-admin-nobody = The mail server does not answer on port 8080 of the server. Check whether it runs.
 azworkspace-install-archive = The downloaded file did not hold the mail server.
+azworkspace-mail-program-no-start = The mail server that was sent does not start on { $host }.
+azworkspace-mail-program-other = { $host } already runs version { $version } of the mail server.
+azworkspace-mail-program-not-ours = { $host } has a mail server that AzWorkspace did not set up.
+azworkspace-mail-program-port = Another program uses port { $port } on { $host }. The mail server needs it.
+azworkspace-mail-program-lock-first = Lock { $host } down first. Until then anybody could reach a new mail server.
+azworkspace-mail-program-upgrading = The mail server on { $host } is being upgraded. Try again in a few minutes.
+azworkspace-mail-program-not-newer = { $host } already runs this version of the mail server, or a newer one.
+azworkspace-mail-program-data-elsewhere = The mail on { $host } is not in the usual folder but on another disk or behind a link. Azlin cannot copy it safely and changes nothing.
+azworkspace-mail-setup-differs = Somebody changed the files of the mail server. Restore them before you set it up.
+azworkspace-mail-setup-port = The mail server does not listen on these ports: { $ports }.
 azworkspace-install-not-running = { $state ->
     [failed] The mail server stopped with an error after the install.
     [activating] The mail server is still starting after the install.
@@ -474,6 +486,7 @@ azworkspace-drift-version = Another version is installed: { $what }.
 azworkspace-drift-checksum = The file { $what } was changed after it was installed.
 azworkspace-drift-listener = The mail server is no longer listening on “{ $what }”.
 azworkspace-drift-domain = The domain { $what } is not on the mail server any more.
+azworkspace-drift-names = The mail server does not call itself { $what }.
 azworkspace-drift-dkim = The mail server has no DKIM keys.
 azworkspace-drift-account = The mail server has no address { $what }@. Reports about your mail bounce.
 azworkspace-drift-doors = The administration of the mail server can be reached from the internet.
