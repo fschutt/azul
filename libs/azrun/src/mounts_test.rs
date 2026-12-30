@@ -209,23 +209,3 @@ fn a_named_pipe_beside_a_database_holds_no_job() {
     crate::testkit::pipe(&paths.iter().find(|path| path.persist.is_some()).unwrap().host.join("x.sqlite"));
     assert!(crate::testkit::ends(move || assert!(databases(&paths).is_empty())));
 }
-
-#[test]
-fn what_is_set_aside_is_out_of_the_way_at_once_and_a_link_leads_the_deletion_nowhere() {
-    let scratch = Scratch::new("mounts-aside");
-    let (home, other) = (home(&scratch), scratch.path().join("other-site"));
-    let (first, second) = (home.join("previews/blog.test/v2"), home.join("previews/blog.test/v3"));
-    fs::create_dir_all(&other).unwrap();
-    fs::write(other.join("a.png"), b"x").unwrap();
-    fs::create_dir_all(first.join("uploads")).unwrap();
-    std::os::unix::fs::symlink(&other, first.join("uploads/2026")).unwrap();
-    std::os::unix::fs::symlink(&other, &second).unwrap();
-    for folder in [&first, &second, &home.join("never-made")] {
-        set_aside(&home, folder);
-        assert!(fs::symlink_metadata(folder).is_err());
-    }
-    assert_eq!(fs::read_dir(aside(&home)).unwrap().count(), 2, "nothing is deleted yet");
-    delete_what_is_aside(&home);
-    assert_eq!(fs::read_dir(aside(&home)).unwrap().count(), 0);
-    assert_eq!(fs::read(other.join("a.png")).unwrap(), b"x");
-}

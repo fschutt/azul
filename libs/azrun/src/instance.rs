@@ -332,7 +332,7 @@ impl Instance {
             mounts::make_private_dir(&mounts::own(&run_dir).join(name)).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
-        engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        engine::clear_code(&ctx.home, &run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         // The visitors of a version with workers wait for its own processes.
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };

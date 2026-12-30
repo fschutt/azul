@@ -57,6 +57,8 @@ pub mod functions;
 #[cfg(feature = "runner")]
 pub mod gate;
 #[cfg(feature = "runner")]
+pub mod gone;
+#[cfg(feature = "runner")]
 pub mod host_panic;
 pub mod http;
 #[cfg(feature = "runner")]

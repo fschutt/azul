@@ -24,6 +24,7 @@ use azul_storage::beneath::{
 
 use crate::{
     files::MOST_FILES,
+    gone,
     notes::{self, Notes},
     plan::{Mode, Plan},
     quota,
@@ -168,7 +169,7 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
                 let host = if preview_run { preview_folder(home, &plan.site, plan.version, name) } else { live.clone() };
                 let behind = (preview_run && *preview == PreviewMode::ReadOnly).then(|| live.clone());
                 if preview_run {
-                    set_aside(home, &host);
+                    gone::away(home, &host).map_err(|error| format!("{}: {error}", host.display()))?;
                 }
                 if preview_run && *preview == PreviewMode::Copy && live.is_dir() {
                     copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
@@ -189,36 +190,8 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
 
 /// Takes away what a preview made (its copies and empty folders).
 pub fn drop_preview(home: &Path, site: &str, version: u64) {
-    set_aside(home, &home.join("previews").join(site).join(format!("v{version}")));
-}
-
-/// The folders that nobody needs any more, until [`delete_what_is_aside`] deletes them.
-fn aside(home: &Path) -> PathBuf {
-    home.join("gone")
-}
-
-/// Takes a folder of an ended version away in one step, however much is in it: it moves to another place in the home. The caller holds the lock of all
-/// sites, and the pages of every site would wait while thousands of files are deleted. An app may have put a link in the place of the folder: the link
-/// moves, and what it leads to stays.
-pub fn set_aside(home: &Path, folder: &Path) {
-    if fs::symlink_metadata(folder).is_err() {
-        return;
-    }
-    let aside = aside(home);
-    let free = (0u64..).map(|number| aside.join(number.to_string())).find(|place| fs::symlink_metadata(place).is_err());
-    if make_private_dir(&aside).and_then(|()| free.map_or(Ok(()), |free| fs::rename(folder, free))).is_err() {
-        // drop: what stays here goes before the next start of this version
-        let _ = fs::remove_dir_all(folder);
-    }
-}
-
-/// Deletes what [`set_aside`] put aside. Nobody waits for it, so it takes the time it takes.
-pub fn delete_what_is_aside(home: &Path) {
-    for left in fs::read_dir(aside(home)).into_iter().flatten().flatten() {
-        let folder = left.file_type().is_ok_and(|kind| kind.is_dir());
-        // drop: the next round tries it again
-        let _ = if folder { fs::remove_dir_all(left.path()) } else { fs::remove_file(left.path()) };
-    }
+    // drop: what stays here goes before the next start of this version
+    let _ = gone::away(home, &home.join("previews").join(site).join(format!("v{version}")));
 }
 
 /// Makes the folder of the secrets of a version and writes one 0400 file for each. Returns the folder.

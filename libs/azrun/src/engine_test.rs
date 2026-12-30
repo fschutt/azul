@@ -211,14 +211,14 @@ fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     std::fs::create_dir_all(mounts::own(&run)).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("AB.bin"), "of another site").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::fs::write(&own, "a file").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::os::unix::fs::symlink(&other, &own).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::fs::create_dir_all(own.join("compiled")).unwrap();
     std::os::unix::fs::symlink(&other, own.join("compiled/cranelift-v26")).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     assert!(std::fs::symlink_metadata(&own).is_err());
     assert_eq!(std::fs::read_to_string(other.join("AB.bin")).unwrap(), "of another site");
 }

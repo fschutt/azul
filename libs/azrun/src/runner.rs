@@ -878,7 +878,7 @@ impl Runner {
                 }
             }
         }
-        mounts::delete_what_is_aside(&self.ctx.home);
+        crate::gone::empty(&self.ctx.home);
     }
 }
 
