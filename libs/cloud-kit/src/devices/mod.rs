@@ -16,6 +16,7 @@
 //! | `sign_up.rs` | a new account, and its first space |
 //! | `join.rs` | this computer comes into an account |
 //! | `way_back.rs` | somebody comes back with the paper or two cards, because no device of hers is left |
+//! | `names.rs` | the names of people, devices and groups |
 //! | `new_ways.rs` | a new paper, and cards for three people |
 //! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
 //! | `change.rs` | another computer comes in, or goes |
@@ -46,6 +47,7 @@ mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
 mod mail_server;
+mod names;
 mod new_ways;
 mod own_spaces;
 mod reads;
@@ -60,6 +62,7 @@ mod words;
 
 pub use azlin_client::enroll::{Cards, NoCards, NoPaper, Paper, SeenCode, Vouched, Whom};
 pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
+pub use azlin_client::new_keys::names::{Name, Names};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::Wipe;
 pub use azlin_wire::ids::Voucher;
@@ -71,6 +74,7 @@ pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
+pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
