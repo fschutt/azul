@@ -1394,6 +1394,7 @@ dependencies = [
  "azlin-fonts-calmet",
  "azlin-qr-read",
  "azlin-review-link",
+ "azlin-testroom",
  "azul-dll",
  "ctor",
 ]
@@ -1621,6 +1622,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-termkit",
+ "azlin-testroom",
  "azul-dll",
  "chrono",
  "ctor",
@@ -2445,6 +2447,7 @@ dependencies = [
  "azlin-run-program",
  "azlin-start-mode",
  "azlin-storage",
+ "azlin-testroom",
  "azul-dll",
  "chrono",
  "serde",
