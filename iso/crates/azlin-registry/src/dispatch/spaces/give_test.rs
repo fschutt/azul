@@ -181,6 +181,40 @@ fn a_device_gets_no_key_before_its_row_says_so() {
     assert!(named(&bed).is_empty());
 }
 
+/// Bob was taken out, and then an older copy of the log came back. The log has him again, and his row says that he is out. He gets no key of any kind,
+/// also not the ones that are sealed to his own key, which his laptop still has.
+#[test]
+fn whoever_is_out_by_his_row_gets_no_key() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Viewer);
+    let id = bed.key_of(&person(BOB)).expect("a key of his own");
+    let sales = TeamKeyOf::Group(group(SALES));
+    lies_there(&mut bed, sales, WrapKind::GroupKey, 1, id);
+    let group = group(SALES);
+    let space = SPACE;
+    let kinds = [
+        KeysOf::Owner,
+        KeysOf::Group { group },
+        KeysOf::Space { space },
+        KeysOf::Missing {
+            of: KeyOf::Group { group },
+        },
+        KeysOf::Missing {
+            of: KeyOf::Space { space },
+        },
+    ];
+    let no = Given::Not(NotGiven::NoRight);
+    for of in kinds {
+        assert_ne!(gets(&bed, BOB, of), no, "{of:?} while he is in");
+    }
+    for state in [MemberState::Suspended, MemberState::Removed] {
+        bed.person_has_the_row(BOB, state);
+        for of in kinds.into_iter().chain([KeysOf::Note]) {
+            assert_eq!(gets(&bed, BOB, of), no, "{of:?} {state:?}");
+        }
+    }
+}
+
 /// The key of a group is sealed to each of its people. Each one gets his own wrap, and whoever is not in it does not even hear that there is one.
 #[test]
 fn each_one_in_a_group_gets_his_own_wrap() {

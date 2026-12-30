@@ -587,8 +587,9 @@ fn of_move(ws: &Ws, act: &MoveAct) -> Wants {
 
 fn of_drive(act: &DriveAct) -> Wants {
     match act {
-        DriveAct::GiveKey | DriveAct::TakeKey => touches(),
-        DriveAct::Sheet(_) | DriveAct::Back | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::OpenNames | DriveAct::CopyRights | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell => Wants::Nothing,
+        // a run can give the server its key
+        DriveAct::Run | DriveAct::TakeKey => touches(),
+        DriveAct::Sheet(_) | DriveAct::Back | DriveAct::Save | DriveAct::Remove | DriveAct::OpenNames | DriveAct::AskSender | DriveAct::CopyCommand | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell => Wants::Nothing,
     }
 }
 

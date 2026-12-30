@@ -1,23 +1,21 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
-    admin_model::{self, StorageAnswer},
+    admin_model,
     limits::Limits,
-    server_orders::drive::Order,
+    server_orders::drive::{Key, Order},
 };
 
 use super::*;
 use crate::{
     has_id,
     ws::{Services, Sheet},
-    ws_actions::{self, Act},
+    ws_actions,
     ws_e2e::{made_key, press},
-    ws_e2e_drive::MADE_UP_KEY,
+    ws_e2e_drive::{line_of_nobody, paste},
     ws_fakes::SampleDoor,
     ws_nav::Section,
 };
-
-const SECRET: &str = "a-secret-that-is-nobodys";
 
 /// The window on the Sync tab; `steps`: the four steps are done.
 fn window(steps: bool) -> (Ws, Arc<SampleDoor>) {
@@ -25,15 +23,11 @@ fn window(steps: bool) -> (Ws, Arc<SampleDoor>) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
     let door = Arc::new(SampleDoor::default());
     ws.services.door = door.clone();
     ws.open_section(Section::Mail);
     ws.tab = 3;
-    let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.bucket = "mail-drops".to_string();
-    ws.drafts.drive.key = MADE_UP_KEY.to_string();
-    let _saved = ws_actions::reduce(&mut ws, act(DriveAct::Save));
+    paste(&mut ws, [0x00, 0x01]);
     if steps {
         ws.services.sample_dns = Some(ws.workspace.domains.iter().map(|d| d.records.len()).max().unwrap_or(0));
         press(&mut ws, act(DriveAct::Run));
@@ -42,10 +36,14 @@ fn window(steps: bool) -> (Ws, Arc<SampleDoor>) {
     (ws, door)
 }
 
-fn type_key(ws: &mut Ws, id: &str) {
-    let _opened = ws_actions::reduce(ws, act(DriveAct::Sheet(DriveSheet::UploadKey)));
-    ws.drafts.drive.upload_id = format!(" {id}\n");
-    ws.drafts.drive.upload_secret.0 = SECRET.to_string();
+/// A new line for the same server, and the run after it.
+fn paste_and_run(ws: &mut Ws, last: [u8; 2]) {
+    paste(ws, last);
+    press(ws, act(DriveAct::Run));
+}
+
+fn given(door: &SampleDoor) -> Vec<Key> {
+    door.drive_orders().into_iter().filter_map(|order| if let Order::GiveKey { key } = order { Some(key) } else { None }).collect()
 }
 
 fn notice(ws: &Ws) -> Option<&str> {
@@ -53,66 +51,69 @@ fn notice(ws: &Ws) -> Option<&str> {
 }
 
 #[test]
-fn a_key_goes_to_the_server_and_only_its_last_characters_stay_here() {
-    let (mut ws, door) = window(true);
-    type_key(&mut ws, "AZKFIRST0001");
-    press(&mut ws, act(DriveAct::GiveKey));
+fn a_key_goes_to_the_server_at_the_end_of_the_run_and_only_four_digits_stay_here() {
+    let line = line_of_nobody([0x00, 0x01]);
+    let (_, key) = crate::ws_mail_copy::read(&line).expect("a line");
+    let (mut ws, door) = window(false);
+    assert!(given(&door).is_empty(), "saving sends nothing");
+    assert_eq!(ws.drive_ui.held.as_ref(), Some(&key));
+    // the DNS records are missing: the run stops before the server knows where the copies go, and the key goes on waiting
+    press(&mut ws, act(DriveAct::Run));
+    assert_eq!((given(&door).len(), ws.drive_ui.held.is_some()), (0, true));
+    let (ws, door) = window(true);
     assert_eq!(notice(&ws), Some("azworkspace-drive-key-given"));
-    assert_eq!(ws.sheet, Sheet::None);
-    assert_eq!(note_of(&ws).map(|n| n.tail.as_str()), Some("0001"));
-    let given: Vec<_> = door.drive_orders().into_iter().filter_map(|order| if let Order::GiveKey { key } = order { Some(key) } else { None }).collect();
-    assert_eq!(given, [key("AZKFIRST0001", SECRET).unwrap()], "one order carries the key as it was typed, without the space and the line break");
+    assert_eq!(note_of(&ws).map(|note| note.tail.as_str()), Some("0001"));
+    assert_eq!(given(&door), [key.clone()], "one order carries it");
     // nothing of the key is in what is kept or shown
-    let kept = serde_json::to_string(&ws.workspace).expect("the workspace");
-    assert!(!kept.contains(SECRET) && !kept.contains("AZKFIRST0001"), "{kept}");
-    assert!(!format!("{:?}", ws.drafts).contains(SECRET));
-    assert!(ws.drafts.drive.upload_id.is_empty() && ws.drafts.drive.upload_secret.0.is_empty());
-    assert!(!crate::ws_e2e::state_json(&ws).contains(SECRET) && !crate::ws_e2e::state_json(&ws).contains("AZKFIRST"));
+    assert!(ws.drive_ui.held.is_none() && ws.drafts.drive.line.0.is_empty());
+    let (kept, shown) = (serde_json::to_string(&ws.workspace).expect("the workspace"), crate::ws_e2e::state_json(&ws));
+    for text in [&kept, &shown] {
+        assert!(!text.contains(key.key.expose()) && !text.contains(&line) && !text.contains(key.member.as_str()), "{text}");
+    }
 }
 
 #[test]
-fn a_changed_key_names_the_old_one_to_delete_and_a_refused_one_changes_nothing() {
+fn a_key_in_the_memory_is_not_in_what_is_kept_or_written_down() {
+    let (ws, _door) = window(false);
+    let key = ws.drive_ui.held.clone().expect("the key waits");
+    let texts = [serde_json::to_string(&ws.workspace).expect("the workspace"), crate::ws_e2e::state_json(&ws), format!("{:?}", ws.drive_ui)];
+    for text in &texts {
+        assert!(!text.contains(key.key.expose()), "{text}");
+    }
+}
+
+#[test]
+fn a_locked_window_has_no_key_and_the_card_asks_for_a_line_again_after_the_run() {
+    let (mut ws, door) = window(false);
+    ws.lock();
+    assert!(ws.drive_ui.held.is_none());
+    ws.services.sample_dns = Some(ws.workspace.domains.iter().map(|d| d.records.len()).max().unwrap_or(0));
+    press(&mut ws, act(DriveAct::Run));
+    assert_eq!(notice(&ws), Some("azworkspace-drive-done-no-key"));
+    assert!(given(&door).is_empty() && note_of(&ws).is_none());
+}
+
+#[test]
+fn a_refused_key_changes_nothing_and_the_next_one_takes_the_place_of_the_first() {
     let (mut ws, _door) = window(true);
-    type_key(&mut ws, "AZKFIRST0001");
-    press(&mut ws, act(DriveAct::GiveKey));
-    type_key(&mut ws, "AZKWIDE0002");
-    press(&mut ws, act(DriveAct::GiveKey));
-    assert_eq!(notice(&ws), Some("azworkspace-drive-key-wide"));
-    assert_eq!(note_of(&ws).map(|n| n.tail.as_str()), Some("0001"));
-    type_key(&mut ws, "AZKNEXT0003");
-    press(&mut ws, act(DriveAct::GiveKey));
-    assert_eq!((notice(&ws), ws.notice.as_ref().and_then(|w| w.get("key"))), (Some("azworkspace-drive-key-changed"), Some("0001")));
+    paste_and_run(&mut ws, [0xde, 0xad]);
+    assert_eq!(notice(&ws), Some("azworkspace-drive-key-denied"));
+    assert_eq!(note_of(&ws).map(|note| note.tail.as_str()), Some("0001"), "the server goes on with the one from before");
+    paste_and_run(&mut ws, [0x00, 0x03]);
+    assert_eq!((notice(&ws), note_of(&ws).map(|note| note.tail.as_str())), (Some("azworkspace-drive-key-given"), Some("0003")));
     press(&mut ws, act(DriveAct::TakeKey));
-    assert_eq!((notice(&ws), ws.notice.as_ref().and_then(|w| w.get("key"))), (Some("azworkspace-drive-key-taken"), Some("0003")));
+    assert_eq!(notice(&ws), Some("azworkspace-drive-key-taken"));
     assert!(note_of(&ws).is_none());
 }
 
 #[test]
-fn a_key_is_refused_before_any_connection_when_it_cannot_work() {
-    let (mut ws, door) = window(false);
-    type_key(&mut ws, "AZKFIRST0001");
-    assert!(ws_actions::reduce(&mut ws, act(DriveAct::GiveKey)).is_empty());
-    assert_eq!(notice(&ws), Some("azworkspace-drive-key-no-link"));
-    assert!(door.drive_orders().is_empty());
-    let (mut ws, door) = window(true);
-    let before = door.drive_orders().len();
-    type_key(&mut ws, "two words");
-    assert!(ws_actions::reduce(&mut ws, act(DriveAct::GiveKey)).is_empty());
-    assert_eq!((notice(&ws), ws.notice.as_ref().and_then(|w| w.get("field"))), (Some("azworkspace-drive-key-bad"), Some("id")));
-    assert_eq!(ws.sheet, Sheet::Drive(DriveSheet::UploadKey), "the sheet stays with what was typed");
-    assert_eq!(door.drive_orders().len(), before);
-}
-
-#[test]
-fn a_member_may_neither_give_nor_take_a_key() {
+fn a_member_may_not_take_a_key() {
     let (mut ws, door) = window(true);
     let before = door.drive_orders().len();
     ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
-    for press_this in [DriveAct::GiveKey, DriveAct::TakeKey] {
-        ws.notice = None;
-        assert!(ws_actions::reduce(&mut ws, act(press_this)).is_empty());
-        assert_eq!(notice(&ws), Some("azworkspace-drive-not-allowed"));
-    }
+    ws.notice = None;
+    assert!(ws_actions::reduce(&mut ws, act(DriveAct::TakeKey)).is_empty());
+    assert_eq!(notice(&ws), Some("azworkspace-drive-not-allowed"));
     assert_eq!(door.drive_orders().len(), before);
 }
 
@@ -123,27 +124,13 @@ fn the_card_asks_for_the_key_after_the_steps_and_names_it_then() {
     let has = |ws: &Ws, id: &str| rows(ws, &app).iter().any(|dom| has_id(dom, id));
     let (mut ws, _door) = window(false);
     assert!(rows(&ws, &app).is_empty(), "the steps come first");
-    let (after, _door) = window(true);
-    ws = after;
+    ws.drive_ui.held = None;
+    ws.services.sample_dns = Some(ws.workspace.domains.iter().map(|d| d.records.len()).max().unwrap_or(0));
+    press(&mut ws, act(DriveAct::Run));
     assert!(has(&ws, "workspace-drive-key-missing") && has(&ws, "workspace-drive-key-add"));
-    type_key(&mut ws, "AZKFIRST0001");
-    press(&mut ws, act(DriveAct::GiveKey));
+    paste_and_run(&mut ws, [0x00, 0x01]);
     assert!(has(&ws, "workspace-drive-key-there") && has(&ws, "workspace-drive-key-take") && !has(&ws, "workspace-drive-key-missing"));
     // the inputs are forgotten, the key is still on the server: it can still be taken off
     let _removed = ws_actions::reduce(&mut ws, act(DriveAct::Remove));
     assert!(has(&ws, "workspace-drive-key-take"));
-}
-
-#[test]
-fn the_rights_are_copied_for_the_bucket_of_the_form() {
-    let (mut ws, _door) = window(true);
-    let effects = ws_actions::reduce(&mut ws, act(DriveAct::CopyRights));
-    assert!(matches!(&effects[..], [Effect::Copy(text)] if text.contains("arn:aws:s3:::mail-drops/.azlin/drop/*")), "{effects:?}");
-}
-
-/// The act is one of the window's.
-#[test]
-fn enter_in_the_two_fields_puts_the_key_on_the_server() {
-    assert_eq!(crate::ws_drive::enter(DriveField::UploadId), Some(act(DriveAct::GiveKey)));
-    assert_eq!(crate::ws_drive::enter(DriveField::UploadSecret), Some(Act::Drive(DriveAct::GiveKey)));
 }

@@ -78,3 +78,9 @@ fn a_line_whose_parts_do_not_belong_together_is_refused() {
 fn the_key_is_not_in_what_a_program_writes_about_it() {
     assert!(!format!("{:?}", setup()).contains(&digits()));
 }
+
+#[test]
+fn the_server_of_nobody_reads_back_too() {
+    let read = SetUp::read(&SetUp::of_nobody([9; 16]).unwrap().to_line().unwrap()).unwrap();
+    assert_eq!((read.member, read.drop.place.anchors.cluster.as_deref()), (MemberId::from_bytes([9; 16]), Some("eu1")));
+}
