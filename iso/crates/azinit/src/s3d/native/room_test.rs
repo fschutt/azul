@@ -388,3 +388,31 @@ fn what_counts_beside_is_taken_off_the_plan_and_not_the_allowance() {
         assert_eq!(room.plan(), plan);
     }
 }
+
+/// Somebody with a big plan has a big index, and tidies it up when he is full. RED with 64 MiB for everybody.
+#[test]
+fn a_big_account_gets_more_room_for_its_index() {
+    const TB: u64 = 1_000_000_000_000;
+    let small = Room::PlanAndMore {
+        plan: ByteSize::new(PLAN),
+    };
+    assert_eq!(small.line(0), PLAN + 64 * MIB);
+    let big = ByteSize::new(20 * TB);
+    // the index of its packs has about 1/32,000 of the bytes, and it writes a new one beside the old one
+    let index = big.get() / 32_000;
+    let left = |room: Room, held: u64| room.line(0) - held;
+    assert!(left(Room::PlanAndMore { plan: big }, big.get()) > 2 * index);
+    // he went to a small plan, and still has the index of all that he held
+    let smaller = Room::HeldAndMore {
+        held: big,
+        plan: ByteSize::new(PLAN),
+    };
+    assert!(left(smaller, big.get()) > 2 * index);
+    // a file gets none of it
+    assert_eq!(Room::Plan { plan: big }.line(0), big.get());
+    // and an account without a plan has nothing that it could delete
+    let none = Room::PlanAndMore {
+        plan: ByteSize::new(0),
+    };
+    assert_eq!(none.line(0), 0);
+}

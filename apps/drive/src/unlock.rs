@@ -37,12 +37,12 @@
 //! the keychain). A shipped libazul reads none of those switches.
 //!
 //! On stdout, for scripts: `AZDRIVE_KEYS_ROUND quiet|asking <count>`, `AZDRIVE_KEYS_OPEN <drive
-//! id>`, `AZDRIVE_KEYS_WAIT <drive id>` (its keys need the user), `AZDRIVE_LOCKED <drive id>`.
+//! id>`, `AZDRIVE_KEYS_WAIT <drive id>` (its keys need the user), `AZDRIVE_LOCKED <drive id>`,
+//! `AZDRIVE_SPACE_CLOSED <drive id>` (the account of a space did not open).
 
-use std::{
-    collections::BTreeSet,
-    sync::atomic::Ordering,
-};
+#[cfg(feature = "encryption")]
+use std::collections::BTreeMap;
+use std::{collections::BTreeSet, sync::atomic::Ordering};
 
 use azcloud_kit::{operators::OperatorProblem, CloudError, Zeroizing};
 use azul::{
@@ -52,7 +52,7 @@ use azul::{
     shells::ShellEmptyState,
     str::String as AzString,
 };
-use azul_appkit::l10n::{label, t_phrase, Phrase, Text};
+use azul_appkit::l10n::{label, t_phrase, t_text, Phrase, Text};
 use azul_storage::{config, keyring::{read_entries, Asking, KeyringError}};
 use crate::{ids, jobs::Job, keyrings::Keyrings, spawn, with_state, DriveState, Slot};
 
@@ -79,6 +79,9 @@ pub(crate) struct Unlocks {
     gone: BTreeSet<String>,
     /// The drives that wait only because the card of their storage operator is not here.
     no_card: BTreeSet<String>,
+    /// The drives of a space that did not open, although nobody has to unlock them: why.
+    #[cfg(feature = "encryption")]
+    closed: BTreeMap<String, crate::accounts::NotOpen>,
     /// The person pressed Unlock while a round ran.
     pressed: bool,
 }
@@ -87,7 +90,7 @@ impl Unlocks {
     /// Drive `drive_id`'s keys are wanted by the window's own work: the next quiet round reads
     /// them - unless they are read now, or wait for the user.
     pub fn want(&mut self, drive_id: &str) {
-        if !self.waiting.contains(drive_id) && !self.reading.contains(drive_id) {
+        if !self.waiting.contains(drive_id) && !self.reading.contains(drive_id) && !self.stays_closed(drive_id) {
             self.wanted.insert(drive_id.to_string());
         }
     }
@@ -120,6 +123,39 @@ impl Unlocks {
         self.gone.retain(|drive| !self.reading.contains(drive));
     }
 
+    /// Whether trying to open drive `drive_id` again would not help, so no timer does it. The person can still press Unlock or "Try again".
+    #[cfg(feature = "encryption")]
+    fn stays_closed(&self, drive_id: &str) -> bool {
+        matches!(self.closed.get(drive_id), Some(crate::accounts::NotOpen::Stays(_)))
+    }
+
+    #[cfg(not(feature = "encryption"))]
+    fn stays_closed(&self, _drive_id: &str) -> bool {
+        false
+    }
+
+    /// Drive `drive_id` did not open, and unlocking would not help.
+    #[cfg(feature = "encryption")]
+    pub fn did_not_open(&mut self, drive_id: &str, why: crate::accounts::NotOpen) {
+        self.waiting.remove(drive_id);
+        self.wanted.remove(drive_id);
+        self.closed.insert(drive_id.to_string(), why);
+    }
+
+    /// Why drive `drive_id` did not open, for the person.
+    #[must_use]
+    pub fn why_closed(&self, drive_id: &str) -> Option<&Text> {
+        #[cfg(feature = "encryption")]
+        {
+            self.closed.get(drive_id).and_then(crate::accounts::NotOpen::text)
+        }
+        #[cfg(not(feature = "encryption"))]
+        {
+            let _none = drive_id;
+            None
+        }
+    }
+
     /// The round answered.
     pub fn round_ended(&mut self) {
         self.running = false;
@@ -133,6 +169,7 @@ impl Unlocks {
 
     /// Drive `drive_id`'s keys are handed over only after asking: it waits for the user.
     pub fn needs_user(&mut self, drive_id: &str) {
+        self.opens_anew(drive_id);
         self.wanted.remove(drive_id);
         self.gone.remove(drive_id);
         self.waiting.insert(drive_id.to_string());
@@ -168,8 +205,17 @@ impl Unlocks {
         self.running
     }
 
+    /// What an earlier try to open drive `drive_id` said counts no more.
+    fn opens_anew(&mut self, drive_id: &str) {
+        #[cfg(feature = "encryption")]
+        self.closed.remove(drive_id);
+        #[cfg(not(feature = "encryption"))]
+        let _none = drive_id;
+    }
+
     /// Drive `drive_id` opened (or left the window): it waits no more.
     pub fn unlocked(&mut self, drive_id: &str) {
+        self.opens_anew(drive_id);
         self.no_card.remove(drive_id);
         self.waiting.remove(drive_id);
         self.wanted.remove(drive_id);
@@ -215,6 +261,12 @@ pub(crate) enum Read {
     Failed,
     /// The drive is one of a storage operator that this computer cannot ask.
     NoOperator(OperatorProblem),
+    /// The drive of a space, open.
+    #[cfg(feature = "encryption")]
+    Space(Box<crate::accounts::OpenSpace>),
+    /// The drive of a space, and why it is not open.
+    #[cfg(feature = "encryption")]
+    NoSpace(crate::accounts::NotOpen),
 }
 
 impl Read {
@@ -260,6 +312,9 @@ impl Read {
             Read::NeedsUser | Read::Refused => "azdrive-keyring-denied",
             Read::Unavailable => "azdrive-keyring-unavailable",
             Read::Secret(_) | Read::Failed | Read::NoOperator(_) => "azdrive-keyring-failed",
+            // Both are answered with words of their own.
+            #[cfg(feature = "encryption")]
+            Read::Space(_) | Read::NoSpace(_) => "azdrive-keyring-failed",
         }
     }
 }
@@ -268,6 +323,29 @@ impl Read {
 pub(crate) struct KeysRound {
     pub asking: Asking,
     pub drives: Vec<String>,
+    /// The drives of the round that are spaces, and where they are.
+    #[cfg(feature = "encryption")]
+    pub spaces: BTreeMap<String, crate::accounts::SpacePlace>,
+}
+
+impl KeysRound {
+    /// The round for `drives` of the window.
+    fn of(s: &DriveState, asking: Asking, drives: Vec<String>) -> KeysRound {
+        #[cfg(feature = "encryption")]
+        let place = |id: &String| {
+            let (account, space) = s.slots[s.slot_index(id)?].entry.space()?;
+            let place = crate::accounts::SpacePlace { account: account.to_string(), space: space.to_string() };
+            Some((id.clone(), place))
+        };
+        #[cfg(not(feature = "encryption"))]
+        let _none = s;
+        KeysRound {
+            asking,
+            #[cfg(feature = "encryption")]
+            spaces: drives.iter().filter_map(place).collect(),
+            drives,
+        }
+    }
 }
 
 /// What a round read: each drive's answer, in the round's order.
@@ -277,19 +355,52 @@ pub(crate) struct KeysRead {
 }
 
 /// Runs on a worker thread: every drive's entry of the namespace the Azlin apps share, one
-/// after the other - quietly, or asking until the user's first "No".
+/// after the other - quietly, or asking until the user's first "No". The spaces come after them: their
+/// accounts sign in, which takes a moment.
 pub(crate) fn read_round(round: KeysRound, keyrings: &Keyrings) -> KeysRead {
     let asking = round.asking;
     let keyring = keyrings.store(asking);
-    let keys: Vec<String> = round.drives.iter().map(|id| config::keyring_key(id)).collect();
+    #[cfg(feature = "encryption")]
+    let (spaces, drives): (Vec<String>, Vec<String>) =
+        round.drives.into_iter().partition(|id| round.spaces.contains_key(id));
+    #[cfg(not(feature = "encryption"))]
+    let drives = round.drives;
+    let keys: Vec<String> = drives.iter().map(|id| config::keyring_key(id)).collect();
     let answers = read_entries(keyring.as_ref(), &keys, asking);
-    let reads = round
-        .drives
+    #[cfg_attr(not(feature = "encryption"), allow(unused_mut))]
+    let mut reads: Vec<(String, Read)> = drives
         .into_iter()
         .zip(answers)
         .map(|(drive_id, (_, answer))| (drive_id, with_operator(Read::of_answer(answer, asking), keyrings, asking)))
         .collect();
+    #[cfg(feature = "encryption")]
+    for id in spaces {
+        // The person said no: nobody asks again in this round.
+        let read = if reads.iter().any(|(_, read)| matches!(read, Read::Refused)) {
+            Read::Refused
+        } else {
+            read_space(&round.spaces[&id], keyrings, &keyring)
+        };
+        reads.push((id, read));
+    }
     KeysRead { asking, reads }
+}
+
+/// Opens the drive of a space. `keyring` is the one of the round: it may ask, or it never does.
+#[cfg(feature = "encryption")]
+fn read_space(
+    place: &crate::accounts::SpacePlace,
+    keyrings: &Keyrings,
+    keyring: &std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
+) -> Read {
+    use crate::accounts::NotOpen;
+    let device_name = azcloud_kit::sync::session::device_name();
+    match keyrings.accounts().drive(place, &device_name, keyring) {
+        Ok(space) => Read::Space(Box::new(space)),
+        Err(NotOpen::NeedsUser) => Read::NeedsUser,
+        Err(NotOpen::Refused) => Read::Refused,
+        Err(why @ (NotOpen::Later(_) | NotOpen::Stays(_))) => Read::NoSpace(why),
+    }
 }
 
 /// Whether the keychain said that it has to ask the person first.
@@ -381,10 +492,7 @@ pub(crate) fn flush(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     }
     if let Some(drives) = s.unlocks.next_round() {
         println!("AZDRIVE_KEYS_ROUND quiet {}", drives.len());
-        let round = KeysRound {
-            asking: Asking::Never,
-            drives,
-        };
+        let round = KeysRound::of(s, Asking::Never, drives);
         spawn(info, app, s, Job::ReadKeys(round));
     }
 }
@@ -396,10 +504,7 @@ pub(crate) fn unlock_waiting(info: &mut CallbackInfo, app: &RefAny, s: &mut Driv
     s.open_keyring("unlock drives");
     if let Some(drives) = s.unlocks.user_round() {
         println!("AZDRIVE_KEYS_ROUND asking {}", drives.len());
-        let round = KeysRound {
-            asking: Asking::User,
-            drives,
-        };
+        let round = KeysRound::of(s, Asking::User, drives);
         spawn(info, app, s, Job::ReadKeys(round));
     }
 }
@@ -445,7 +550,10 @@ pub(crate) fn answered(
     let is_current = s.current_drive() == Some(index);
     match read {
         Read::Secret(secret) => match crate::check_secret(&s.slots[index].entry, secret.as_str()) {
-            Ok(()) => opened(info, app, s, index, secret, by_user),
+            Ok(()) => {
+                s.slots[index].secret = Some(secret);
+                opened(info, app, s, index, by_user);
+            }
             Err(e) => {
                 stopped(s, drive_id, is_current, true);
                 s.error(
@@ -479,6 +587,34 @@ pub(crate) fn answered(
             stopped(s, drive_id, is_current, false);
             println!("AZDRIVE_KEYS_NO_OPERATOR {drive_id}");
             s.error(crate::way::problem_text(&why));
+        }
+        #[cfg(feature = "encryption")]
+        Read::Space(space) => {
+            // The person pressed Lock while the worker opened it.
+            if !s.keyrings.accounts().is_open(&space) {
+                wait_for_user(s, drive_id);
+                return;
+            }
+            let slot = &mut s.slots[index];
+            slot.drive = Some(std::sync::Arc::clone(space.drive.files()) as std::sync::Arc<dyn azul_storage::Drive>);
+            slot.auto = Some(std::sync::Arc::clone(space.drive.files()));
+            slot.space = Some(space.drive);
+            opened(info, app, s, index, by_user);
+        }
+        #[cfg(feature = "encryption")]
+        Read::NoSpace(why) => {
+            if by_user {
+                // "Reading the keys of ..." is answered.
+                s.clear_notice();
+            }
+            println!("AZDRIVE_SPACE_CLOSED {drive_id}");
+            // The folder in view says why, and the line of a synced drive. A poll finds it again every minute, so there is a message only
+            // for a press on another drive.
+            if let Some(text) = why.text().filter(|_| by_user && !is_current) {
+                s.error(text.clone());
+            }
+            s.unlocks.did_not_open(drive_id, why);
+            stopped(s, drive_id, is_current, true);
         }
         problem => {
             if by_user {
@@ -521,18 +657,16 @@ pub(crate) fn answered(
     crate::sync_view::say_status(s, drive_id);
 }
 
-/// Drive `index` has its keys: kept for the session; its open folder is listed, the tree's
-/// nodes that waited for it, and its sync goes on.
+/// Drive `index` has its keys, and its slot keeps them for the session: its open folder is listed, the
+/// tree's nodes that waited for it, and its sync goes on.
 fn opened(
     info: &mut CallbackInfo,
     app: &RefAny,
     s: &mut DriveState,
     index: usize,
-    secret: Zeroizing<String>,
     by_user: bool,
 ) {
     let drive_id = s.slots[index].entry.id.clone();
-    s.slots[index].secret = Some(secret);
     s.unlocks.unlocked(&drive_id);
     println!("AZDRIVE_KEYS_OPEN {drive_id}");
     if by_user {
@@ -585,7 +719,14 @@ pub(crate) fn lock(s: &mut DriveState, drive_id: &str) {
     if !s.slots[index].entry.needs_keyring() {
         return;
     }
+    #[cfg(feature = "encryption")]
+    if s.slots[index].space.is_some() {
+        // The account closes under them, so they stop at a place where they can go on.
+        crate::suspend::pause_transfers(s, drive_id);
+    }
     wipe(&mut s.slots[index]);
+    #[cfg(feature = "encryption")]
+    close_accounts(s);
     s.unlocks.lock(drive_id);
     println!("AZDRIVE_LOCKED {drive_id}");
     if s.current_drive() == Some(index) {
@@ -609,6 +750,17 @@ pub(crate) fn wipe_all(s: &mut DriveState) {
             wipe(slot);
         }
     }
+    #[cfg(feature = "encryption")]
+    close_accounts(s);
+}
+
+/// Closes the accounts of which no drive is open any more, and none is being opened. An account keeps the keys of this computer in memory, and
+/// the connections to its servers.
+#[cfg(feature = "encryption")]
+pub(crate) fn close_accounts(s: &DriveState) {
+    let used = s.slots.iter().filter(|slot| slot.space.is_some() || s.unlocks.is_reading(&slot.entry.id));
+    let open = used.filter_map(|slot| slot.entry.space()).map(|(account, _)| account).collect();
+    s.keyrings.accounts().keep_only(&open);
 }
 
 /// A drive's keys and the handles that hold them dropped: the text is zeroed as it goes, and
@@ -620,6 +772,8 @@ pub(crate) fn wipe(slot: &mut Slot) {
     #[cfg(feature = "encryption")]
     {
         slot.auto = None;
+        // It holds the keys of the space and the connection of its account.
+        slot.space = None;
         // The encrypted local copies sit below the gate on the same account: ObjectCache -> RetryingDrive ->
         // the bytes -> `Arc<AzlinAccount>`, which holds the drive token and the bucket's credentials and
         // refreshes them through the keyring's lock. A Lock that left it kept the old session alive until the
@@ -654,6 +808,18 @@ extern "C" fn on_unlock(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     with_state(&mut app, &mut info, unlock_waiting)
+}
+
+/// "Try again": the drive in view did not open, for example because this computer was offline.
+extern "C" fn on_try_again(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut app) = data.downcast_ref::<UnlockRef>().map(|r| r.app.clone()) else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |info, app, s| {
+        if let Some(index) = s.current_drive() {
+            crate::unlock(info, app, s, index);
+        }
+    })
 }
 
 /// "Enter join code": the page of Add drive that takes one.
@@ -738,6 +904,17 @@ pub(crate) fn locked_view(s: &DriveState, app: &RefAny) -> Option<Dom> {
                 .with_on_action(unlock_ref(app), on_enter_keys as ButtonOnClickCallbackType)
         };
         return Some(view.dom().with_id(ids::KEYS_GONE_VIEW));
+    }
+    if let Some(why) = s.unlocks.why_closed(&s.slots[index].entry.id).filter(|_| s.slots[index].locked()) {
+        return Some(
+            ShellEmptyState::create(label("azdrive-account-closed"))
+                .with_icon(AzString::from("cloud_off"))
+                .with_detail(AzString::from(t_text(why)))
+                .with_action_label(label("azdrive-account-again"))
+                .with_on_action(unlock_ref(app), on_try_again as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::CLOSED_VIEW),
+        );
     }
     if !waits_for_user(s, &s.slots[index].entry.id) {
         return None;

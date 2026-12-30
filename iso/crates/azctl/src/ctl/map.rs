@@ -35,8 +35,7 @@ use azlin_proto::placement::map::{
     ServerState, VoterCount,
 };
 use azlin_proto::placement::mark::MapMark;
-use azlin_proto::placement::names::{LinkId, MapHash};
-use azlin_proto::placement::rows;
+use azlin_proto::placement::names::{BoxId, LinkId, MapHash};
 use azlin_proto::placement::sign::{self, Dispute, Issuer, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
@@ -54,6 +53,7 @@ pub mod changes;
 pub mod keys;
 pub mod root;
 pub mod rotate;
+pub mod rows;
 pub mod settle;
 pub mod unread;
 
@@ -63,6 +63,7 @@ pub use keys::{
 };
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
+pub use rows::drop_rows;
 pub use settle::{settle, Answers};
 pub use unread::{unread, UnreadMap};
 
@@ -301,7 +302,7 @@ pub fn put_server(map: &mut ClusterMap, s: Server) -> anyhow::Result<()> {
                 was.name, was.id
             ));
         }
-        Some(was) if was.link != s.link || was.sign_pubkey != s.sign_pubkey => {
+        Some(was) if !was.same_keys(&s) => {
             return refuse(format!(
                 "server {} ({}) has other keys in the map: `azctl server add` takes a machine with new keys in as a new server, and `azctl server remove {}` lets the old one go",
                 was.name, was.id, was.id
@@ -309,8 +310,7 @@ pub fn put_server(map: &mut ClusterMap, s: Server) -> anyhow::Result<()> {
         }
         Some(was) => *was = s,
         None => {
-            let same_key = |x: &&Server| x.link == s.link || x.sign_pubkey == s.sign_pubkey;
-            if let Some(other) = map.servers.iter().find(same_key) {
+            if let Some(other) = map.servers.iter().find(|x| x.shares_a_key(&s)) {
                 return refuse(format!(
                     "server {} ({}) has the key of server {} ({}) already: every server makes its own",
                     other.name, other.id, s.name, s.id
@@ -1027,14 +1027,20 @@ pub enum Published {
     },
 }
 
+/// So many of the newest maps are read when only the newest one is asked for. Those below it show what it was built on.
+const LOOKED_AT: usize = 4;
+
 /// Looks at the published map of `cluster`. "There is none" and "it cannot be read" are two answers: the
 /// first is [`Published::NoMap`], the second is the error. A step that took the second for the first
 /// moved a bucket between two names of one cluster and deleted the only copy.
 ///
 /// This computer remembers the newest map ([`super::seen::Seen::map`]) and keeps a copy of it.
 ///
+/// A row above the newest map that no map key has signed is named and passed over ([`rows`]). The number of the next map is taken by it
+/// then, so [`apply`] stops and names the command that takes it away.
+///
 /// # Errors
-/// The database or the keychain does not answer; the newest map does not count: its signature, its
+/// The database or the keychain does not answer; no row can be a map; the newest map does not count: its
 /// form, or what it changes against the one this computer has seen; or two signed maps have one number.
 pub async fn look(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Published> {
     look_by(ctl, env, cluster, None).await
@@ -1047,10 +1053,10 @@ async fn look_by(
     cluster: &str,
     issuer: Option<Issuer>,
 ) -> anyhow::Result<Published> {
-    let rows = newest_rows(ctl, cluster, 4).await?;
+    let page = rows::newest(ctl, cluster).await?;
     let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
     let seen = held.as_ref().map_or(0, |h| h.epoch);
-    let Some(newest) = rows.first() else {
+    if page.is_empty() {
         return match held {
             Some(MapMemory {
                 dispute: Some(dispute),
@@ -1059,12 +1065,20 @@ async fn look_by(
             Some(_) => Ok(Published::Lost { have: 0, seen }),
             None => Ok(Published::NoMap),
         };
-    };
-    let have = newest.epoch;
+    }
     let trust = match issuer {
         Some(issuer) => keys::trust_from(ctl, &issuer).await?,
         None => own_trust(ctl, env).await?,
     };
+    let may_be = |row: &MapRow| sign::may_be_newest(&trust, held.as_ref(), row, now());
+    let listed = rows::down(ctl, cluster, page, LOOKED_AT, may_be).await?;
+    let Some(newest) = listed.from_newest().first() else {
+        return Err(listed.none_counts(cluster));
+    };
+    if let Some(warning) = listed.warning(cluster) {
+        say!("{warning}");
+    }
+    let have = newest.epoch;
     let held_map = held
         .as_ref()
         .and_then(|held| kept_record(env, cluster, held.epoch))
@@ -1075,7 +1089,7 @@ async fn look_by(
         held.as_ref(),
         held_map.as_ref(),
         cluster,
-        &rows,
+        listed.from_newest(),
         now(),
     );
     if let Some(dispute) = &outcome.dispute {
@@ -1112,18 +1126,6 @@ async fn look_by(
         }
     }
     Ok(Published::Map(Box::new((newest.clone(), map))))
-}
-
-/// The `count` newest rows of `cluster`, unchecked, the newest one first.
-async fn newest_rows(ctl: &Ctl, cluster: &str, count: i64) -> anyhow::Result<Vec<MapRow>> {
-    let r = ctl
-        .client
-        .query(
-            "select cluster, epoch, body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit ?",
-            args![cluster, count],
-        )
-        .await?;
-    Ok(r.iter().map(rows::map_row).collect())
 }
 
 /// What a step answers that builds on the map, while two signed maps have one number.
@@ -1344,8 +1346,9 @@ fn refused_publish(row: &MapRow, e: &azlin_proto::hrana::HranaError) -> anyhow::
     out::err(
         out::REFUSED,
         format!(
-            "cluster_maps: {e} (did someone publish epoch {} meanwhile? `azctl map show`)",
-            row.epoch
+            "epoch {} was not published ({e}). When the number is the reason: {}",
+            row.epoch,
+            rows::taken(&row.cluster, row.epoch)
         ),
     )
 }
@@ -1551,8 +1554,8 @@ pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settl
     };
     let epochs: Vec<u64> = ctl
         .rows(
-            "select epoch from cluster_maps where cluster = ? order by epoch desc limit 16",
-            args![published.cluster.as_str()],
+            "select epoch from cluster_maps where cluster = ? and epoch <= ? order by epoch desc limit 16",
+            args![published.cluster.as_str(), published.epoch],
         )
         .await?
         .iter()
@@ -1815,6 +1818,14 @@ fn newest_held(held: &[HeldEpoch]) -> Option<HeldEpoch> {
 /// The epoch that each live server among `servers` reports holding, as in [`servers_epoch`]. A server that is silent or names none is
 /// not in the answer.
 async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEpoch>> {
+    servers_epochs_of(ctl, |server| servers.contains(&server)).await
+}
+
+/// [`servers_epochs`] of the servers that `asked` says yes to.
+async fn servers_epochs_of(
+    ctl: &Ctl,
+    asked: impl Fn(i64) -> bool,
+) -> anyhow::Result<Vec<HeldEpoch>> {
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     Ok(rows
         .iter()
@@ -1822,7 +1833,7 @@ async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEp
         .filter_map(|r| {
             let server = r.get("node_id")?.parse::<i64>().ok()?;
             let epoch = r.get("map_epoch")?.parse::<u64>().ok()?;
-            servers.contains(&server).then_some(HeldEpoch {
+            asked(server).then_some(HeldEpoch {
                 epoch,
                 hash: said_hash(r),
                 by: Holder::Server(server),
@@ -1922,12 +1933,12 @@ async fn other_map_below(
     let map = next.parse()?;
     // one that settled a dispute may leave numbers out below it
     let settled = MapMemory::of(next, &map).settles;
-    let rows = newest_rows(ctl, cluster, 4).await?;
-    let Some(row) = rows.iter().find(|row| row.epoch == have && !settled) else {
+    let row = rows::at(ctl, cluster, have).await?;
+    let Some(row) = row.filter(|_| !settled) else {
         return Ok(None);
     };
     let hash = row.hash_of_body();
-    if hash == map.prev || sign::verify_taken(trust, row).is_err() {
+    if hash == map.prev || sign::verify_taken(trust, &row).is_err() {
         return Ok(None);
     }
     Ok(Some(Dispute {
@@ -2056,6 +2067,7 @@ pub async fn apply(
             ),
         ));
     }
+    rows::number_is_free(ctl, cluster, d.map.epoch).await?;
     let from_elsewhere = match &published {
         Some(map) => unread(ctl, env, map)?.map(|unread| unread.lines()),
         None => None,
@@ -2484,14 +2496,24 @@ pub fn udp_of(n: &Node) -> Vec<SocketAddr> {
         .collect()
 }
 
-/// The server of row `n` as the map lists it, in datacenter `dc`. Apps reach it at `udp`.
+/// The server of row `n` as the map lists it, in datacenter `dc`. Apps reach it at `udp`. Its three keys were made by the `azctl` that
+/// took the machine in, and this row has the signature of that operator: whoever can write into the database cannot put another key
+/// into it.
 ///
 /// # Errors
-/// The row names no key for the links between the servers: the others could not tell who dials them.
-pub fn server_from_node(n: &Node, dc: DcId, udp: Vec<SocketAddr>) -> anyhow::Result<Server> {
+/// The row names no key for the links between the servers: the others could not tell who dials them. Or it names no key of suite 3 that
+/// secrets are sealed to: the server could be given no key of the metadata group.
+pub fn server_from_node(
+    n: &super::signed::Signed<Node>,
+    dc: DcId,
+    udp: Vec<SocketAddr>,
+) -> anyhow::Result<Server> {
     let refuse = |why: &str| out::err(out::REFUSED, format!("server {} ({}): {why}", n.name, n.id));
     let link = LinkId::parse(n.mesh_id.trim())
         .map_err(|_| refuse("its row names no key for the links between the servers"))?;
+    let seal = azlin_proto::keys::strong_public_of(&n.box_pubkey).map_err(|_| {
+        refuse("its row names no strong key that secrets are sealed to: `azctl server add` makes one for a new server")
+    })?;
     let id = u32::try_from(n.id).map_err(|_| refuse("its number is too large for the map"))?;
     Ok(Server {
         id,
@@ -2499,6 +2521,7 @@ pub fn server_from_node(n: &Node, dc: DcId, udp: Vec<SocketAddr>) -> anyhow::Res
         name: n.name.clone(),
         sign_pubkey: n.sign_pubkey.clone(),
         link,
+        seal: BoxId::of(&seal),
         state: ServerState::Member,
         cluster_addr: n.cluster_addr.clone(),
         udp,

@@ -30,9 +30,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use azlin_known::{Read as Known, Why};
 use azlin_proto::args;
 use azlin_proto::outcome::Read;
+use azlin_proto::placement::mark::MapMark;
 use azlin_proto::placement::names::{ClusterName, RootId};
 use azlin_proto::placement::open::{SignedMap, SignedSeeds};
-use azlin_proto::placement::rows::{key_row, map_row, POLL_BUDGET, POLL_ROWS};
+use azlin_proto::placement::rows::{key_row, map_row, Walk, FROM_THE_TOP, POLL_BUDGET};
 use azlin_proto::placement::sign::{
     self, key_trust, Dispute, Issuer, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal,
     MAX_BODY,
@@ -42,9 +43,15 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::control::read_json_state;
+use super::native::pay::Listed;
 use super::BuildKind;
 use crate::util::http::ControlClient;
 use azlin_proto::units::{Secs, UnixSecs};
+
+pub mod prices;
+
+/// The statement that reads a page of the maps.
+pub(crate) use azlin_proto::placement::rows::maps_sql as poll_maps_sql;
 
 /// The map this node took last and its memory, in the state home.
 pub const MAP_FILE: &str = "cluster-map.json";
@@ -66,7 +73,7 @@ const DISPUTE_AGAIN: Secs = Secs::hours(6);
 /// Bytes that a node hands out as they are: whoever gets them checks them himself (`azlin_cluster_map::open`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
-    pub epoch: u64,
+    pub mark: MapMark,
     pub bytes: Bytes,
 }
 
@@ -91,11 +98,13 @@ impl Current {
     /// `map` is the one in `row`, checked before; `key` is the row of the key that signed it.
     ///
     /// # Errors
-    /// The signed bytes would be longer than anybody reads.
+    /// The signed bytes would be longer than anybody reads, or the map has the number 0.
     pub fn of(row: MapRow, map: ClusterMap, key: KeyRow) -> Result<Current, String> {
+        let memory = MapMemory::of(&row, &map);
+        let mark = memory.mark().map_err(|e| e.to_string())?;
         let hand = |bytes: Vec<u8>| {
             Arc::new(Signed {
-                epoch: map.epoch,
+                mark,
                 bytes: bytes.into(),
             })
         };
@@ -103,7 +112,6 @@ impl Current {
         let seeds = SignedSeeds::of(&row, &map, &key).to_bytes().map(hand);
         let signed = signed.map_err(|e| e.to_string())?;
         let seeds = seeds.map_err(|e| e.to_string())?;
-        let memory = MapMemory::of(&row, &map);
         Ok(Current {
             row,
             key,
@@ -285,10 +293,14 @@ pub struct MapState {
     remembered: RwLock<KeptKeys>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
     logged: Mutex<HashSet<String>>,
+    /// Where the next poll goes on when the newest rows of the database are no maps.
+    walk: Mutex<Walk>,
     /// The last poll, for `/admin/status`; none before the first one.
     last: RwLock<Option<PollReport>>,
     /// Files that exist but did not read at the start ([`MapState::unreadable_state`]).
     unreadable: Vec<String>,
+    /// The prices, which the same map keys sign.
+    prices: prices::PriceState,
 }
 
 /// Writes `v` to `p` durably; the error names the file.
@@ -352,6 +364,9 @@ impl MapState {
             log::error!(target: "azlin::map", "{MAP_FILE}: the copy of map {} does not count ({why}); waiting for the next poll", memory.epoch);
         }
         let unreadable = files.unreadable;
+        let trust = key_trust(root.issuer(cluster).as_ref(), &[], &remembered);
+        let now = UnixSecs::new(crate::util::now());
+        let prices = prices::PriceState::load(dir.clone(), &trust, now);
         MapState {
             cluster: cluster.to_string(),
             root: RwLock::new(root),
@@ -364,8 +379,10 @@ impl MapState {
                 file: KeysFile::Same,
             }),
             logged: Mutex::new(HashSet::new()),
+            walk: Mutex::new(Walk::default()),
             last: RwLock::new(None),
             unreadable,
+            prices,
         }
     }
 
@@ -432,6 +449,11 @@ impl MapState {
     /// The signed list of the seeds, for a caller without a credential; the three answers are those of [`MapState::signed`].
     pub fn seeds(&self) -> Known<Arc<Signed>> {
         self.handed(|current| current.seeds.clone())
+    }
+
+    /// What the operator signed about prices. `NotKnown`: this node has read none yet, or none of what is there counts.
+    pub fn prices(&self) -> Known<Listed> {
+        self.prices.listed()
     }
 
     fn handed(&self, pick: impl FnOnce(&Current) -> Arc<Signed>) -> Known<Arc<Signed>> {
@@ -690,27 +712,59 @@ impl MapState {
         }
     }
 
-    /// One poll: the map keys, then the newest maps at or above the held epoch (bodies over
-    /// [`MAX_BODY`] arrive empty and are refused unparsed). A failed read keeps the map in use.
+    /// The rows for one look at the maps: the newest page, and one page more when no row of the newest one can be a map ([`Walk`]). `page`
+    /// reads the page whose highest number is the given one.
+    ///
+    /// It asks for the newest rows and not only for those from the held epoch on: when the newest one is older than what this node holds,
+    /// because a row was deleted or the database was restored from an old backup, [`MapState::judge`] sees that and says so.
+    async fn read_maps<E, F>(
+        &self,
+        keys: &[KeyRow],
+        now: i64,
+        page: impl Fn(i64) -> F,
+    ) -> Result<Vec<MapRow>, E>
+    where
+        F: std::future::Future<Output = Result<Vec<MapRow>, E>>,
+    {
+        let trust = self.trust(keys);
+        let memory = self.memory();
+        let found = |rows: &[MapRow]| {
+            let may_be = |row: &MapRow| sign::may_be_newest(&trust, memory.as_ref(), row, now);
+            rows.iter().any(|row| may_be(row).is_ok())
+        };
+        let mut rows = page(FROM_THE_TOP).await?;
+        let mut walk = *self.walk.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(top) = walk.second_page(&rows, found(&rows)) {
+            let second = page(top).await?;
+            walk.read(&second, found(&second));
+            rows.extend(second);
+        }
+        *self.walk.lock().unwrap_or_else(|p| p.into_inner()) = walk;
+        Ok(rows)
+    }
+
+    /// One poll: the map keys, then the maps. A failed read keeps the map in use.
     pub async fn poll(&self, c: &ControlClient, now: i64) -> PollReport {
-        let keys = c
-            .query(
-                &format!("select * from map_keys order by gen limit {MAX_KEY_ROWS}"),
-                vec![],
-            )
-            .await;
-        // the newest rows, not only those from the held epoch on: when Turso's newest is older
-        // than what this node holds (a row deleted, a database restored from an old backup), the
-        // judge sees it and refuses it with an alert instead of seeing nothing
-        let maps = c
-            .query(
-                &poll_maps_sql(),
-                args![MAX_BODY as i64, self.cluster.as_str(), POLL_BUDGET.to_i64()],
-            )
-            .await;
-        let (keys, maps) = match (keys, maps) {
-            (Ok(k), Ok(m)) => (k, m),
-            (Err(e), _) | (_, Err(e)) => {
+        let page = |top: i64| async move {
+            let args = args![
+                MAX_BODY as i64,
+                self.cluster.as_str(),
+                POLL_BUDGET.to_i64(),
+                top
+            ];
+            let rows = c.query(&poll_maps_sql(), args).await?;
+            Ok::<Vec<MapRow>, azlin_proto::hrana::HranaError>(rows.iter().map(map_row).collect())
+        };
+        let read = async {
+            let keys = format!("select * from map_keys order by gen limit {MAX_KEY_ROWS}");
+            let keys = c.query(&keys, vec![]).await?;
+            let keys: Vec<KeyRow> = keys.iter().filter_map(key_row).collect();
+            let maps = self.read_maps(&keys, now, page).await?;
+            Ok::<_, azlin_proto::hrana::HranaError>((keys, maps))
+        };
+        let (keys, maps) = match read.await {
+            Ok(both) => both,
+            Err(e) => {
                 let msg = e.to_string();
                 let first = {
                     let last = self.last.read().unwrap_or_else(|p| p.into_inner());
@@ -730,9 +784,14 @@ impl MapState {
                 return report;
             }
         };
-        let keys: Vec<KeyRow> = keys.iter().filter_map(key_row).collect();
-        let maps: Vec<MapRow> = maps.iter().map(map_row).collect();
-        self.judge(&keys, &maps, now)
+        let report = self.judge(&keys, &maps, now);
+        let trust = self.trust(&keys);
+        for line in self.prices.poll(c, &trust, UnixSecs::new(now)).await {
+            if self.first_time(format!("prices {line}")) {
+                log::warn!(target: "azlin::map", "{line}");
+            }
+        }
+        report
     }
 
     /// For `/admin/status` `cluster_map`: the epoch in use, its hash, and the last poll.
@@ -782,21 +841,6 @@ impl Files<'_> {
         }
         read
     }
-}
-
-/// A poll's read of the maps (args: [`MAX_BODY`], the cluster, [`POLL_BUDGET`]): the newest
-/// [`POLL_ROWS`] rows of the cluster, newest first, as long as their bodies add up to the budget,
-/// the newest row whatever its size. A body over [`MAX_BODY`] arrives empty (refused unparsed) and
-/// counts nothing. Rows past the budget are not read at all: the next poll reads them once the
-/// newer ones are taken.
-pub(crate) fn poll_maps_sql() -> String {
-    format!(
-        "select cluster, epoch, case when length(body) <= ?1 then body else '' end as body, hash, key_gen, sig, created_at from (\
-         select *, row_number() over (order by epoch desc) as n, \
-         sum(case when length(body) <= ?1 then length(body) else 0 end) over (order by epoch desc rows between unbounded preceding and current row) as upto \
-         from cluster_maps where cluster = ?2) \
-         where n <= {POLL_ROWS} and (n = 1 or upto <= ?3) order by epoch desc"
-    )
 }
 
 #[cfg(test)]

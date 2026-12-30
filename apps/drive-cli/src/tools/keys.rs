@@ -1,14 +1,13 @@
 //! The key files, and `azdrive keygen`.
 //!
-//! A backup computer holds the PUBLIC key file (`<name>.pub`, the shape of `drop.json`) and can
-//! seal to it and never open. The SECRET key file (`<name>.key`, mode 0600) belongs to the owner,
+//! A backup computer holds the PUBLIC key file (`<name>.pub`) and can seal to it and never open. The SECRET key file (`<name>.key`, mode 0600) belongs to the owner,
 //! on a computer that is not a server, and is the only way to read what the servers sealed.
 //! Both are the strongest suite of this version: X25519 and ML-KEM-1024 together.
 
 use std::path::{Path, PathBuf};
 
-use azlin_deliver::dropfile::{self, DROP_FILE_VERSION};
-use azlin_drop::{secretfile, DropPublic, DropPublicRecord, DropSecret};
+use azlin_drop::{secretfile, DropError, DropPublic, DropPublicRecord, DropSecret};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{
@@ -19,8 +18,32 @@ use super::{
 
 /// The longest name of a key pair.
 pub const NAME_CHARS_MAX: usize = 64;
+/// The version of a public key file.
+const PUBLIC_FILE_VERSION: u32 = 1;
+/// The most bytes of a public key file that are read.
+const PUBLIC_FILE_MOST: u64 = 1024 * 1024;
 /// The marker the files this program wrote carry, so that logout removes only these.
 pub static WRITTEN_BY: &str = "azdrive login";
+
+/// A public key file, without the fields that say who wrote it.
+#[derive(Deserialize)]
+struct PublicFile {
+    version: u32,
+    drop: DropPublicRecord,
+}
+
+/// The key in the bytes of a public key file, or a code.
+fn read_public(bytes: &[u8]) -> Result<DropPublic, String> {
+    let file: PublicFile = serde_json::from_slice(bytes).map_err(|_| "drop-file-bad:json".to_string())?;
+    if file.version != PUBLIC_FILE_VERSION {
+        return Err("drop-file-bad:version".to_string());
+    }
+    file.drop.to_public().map_err(|why| match &why {
+        DropError::UnknownSuite(_) => why.code(),
+        DropError::BadRecord(field) => format!("drop-file-bad:{field}"),
+        _ => "drop-key-bad".to_string(),
+    })
+}
 
 fn bad_key(code: &str, path: &Path) -> Failure {
     let what = match code {
@@ -42,8 +65,8 @@ fn bad_key(code: &str, path: &Path) -> Failure {
 ///
 /// A failure (2 for a file that is not there, 78 for one that is not a public key).
 pub fn load_recipient(path: &Path) -> Result<DropPublic, Failure> {
-    let bytes = perm::read_capped(path, dropfile::MAX_FILE_BYTES as u64)?;
-    dropfile::load_drop(&bytes).map(|drop| drop.key).map_err(|code| bad_key(&code, path))
+    let bytes = perm::read_capped(path, PUBLIC_FILE_MOST)?;
+    read_public(&bytes).map_err(|code| bad_key(&code, path))
 }
 
 /// The secret key in a file written by `keygen`. The file must not be readable by others.
@@ -91,7 +114,7 @@ or store one with azdrive login --recipient FILE. For data that is meant to stay
 /// A failure (1) when the record cannot be written.
 pub fn public_file_text(public: &DropPublic) -> Result<String, Failure> {
     let value = json!({
-        "version": DROP_FILE_VERSION,
+        "version": PUBLIC_FILE_VERSION,
         "written_by": WRITTEN_BY,
         "drop": DropPublicRecord::of(public),
     });

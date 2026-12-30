@@ -20,19 +20,27 @@ use crate::{
 
 /// The address of a device, as the device signed it.
 ///
-/// Nobody has vouched for it before [`PeerAddress::check`] gave the address back.
+/// Its fields are private. The address comes out of [`PeerAddress::check`] and of no other function, so
+/// nobody can use one that was not checked. *Example:* a program that calls `address.peer` without a
+/// check would call the computer of whoever wrote the message.
+///
+/// ```compile_fail,E0616
+/// fn call(address: &azlin_regbase::PeerAddress) -> azlin_regbase::PeerId {
+///     address.peer
+/// }
+/// ```
 ///
 /// Caller: `push_register` (the device sends it), the news of `watch` (the server passes it on whole).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerAddress {
     /// Whose address it is.
-    pub device: DeviceId,
+    device: DeviceId,
     /// The address.
-    pub peer: PeerId,
+    peer: PeerId,
     /// The first second in which it does not count any more.
-    pub until: LeaderTime,
+    until: LeaderTime,
     /// The signatures of the device.
-    pub signatures: SignatureSet,
+    signatures: SignatureSet,
 }
 
 /// Why an address is not used.
@@ -84,9 +92,15 @@ impl PeerAddress {
         })
     }
 
+    /// The device that the address says it is of. It tells whose key [`PeerAddress::check`] needs, and
+    /// nothing more: whoever changed the address can have changed this too.
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
     /// The address, when the device signed it and its time is not over.
     ///
-    /// `key` is the key of the device `self.device` in the signed list of its member, read now: the
+    /// `key` is the key of [`PeerAddress::device`] in the signed list of its member, read now: the
     /// address of a device that was thrown out is good for nobody, and the list is what says so.
     ///
     /// # Errors

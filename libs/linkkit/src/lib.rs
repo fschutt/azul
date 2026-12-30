@@ -22,6 +22,8 @@
 //! | [`text`] | the title and the message |
 //! | [`names`] | the names of the files as they are shown and saved |
 //! | [`page`] | a link to a bucket of one's own, which no storage server has seen |
+//! | `unpack` | the decoders of `azlin-compress` for the files of a link (feature `unpack`) |
+//! | `testing` | a storage with one link, for the tests of other crates (feature `testing`) |
 //!
 //! # What a holder and the server can do
 //!
@@ -36,7 +38,11 @@
 pub mod list;
 pub mod names;
 pub mod page;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod text;
+#[cfg(any(test, feature = "unpack"))]
+pub mod unpack;
 pub mod visit;
 
 use azlin_cluster_map::address::{AzlinText, StorageAddress};
@@ -244,9 +250,6 @@ pub fn open_key(
     Ok(out)
 }
 
-#[cfg(test)]
-#[path = "fixture_test.rs"]
-mod fixture;
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod lib_test;

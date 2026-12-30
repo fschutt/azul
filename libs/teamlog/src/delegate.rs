@@ -34,7 +34,10 @@ pub fn is_delegable(op: OpName) -> bool {
 ///
 /// Caller: the tests (`identity_service_delegation_cannot_name_role_grant_or_wrap`), lane S47a.
 pub fn delegable_ops() -> Vec<OpName> {
-    OpName::every().filter(|op| is_delegable(*op)).collect()
+    OpName::ALL
+        .into_iter()
+        .filter(|op| is_delegable(*op))
+        .collect()
 }
 
 /// The delegation that lets `key` sign `op` at the leader's stamp `now`: the key has a delegation, the

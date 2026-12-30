@@ -64,7 +64,9 @@ mod tests;
 pub use daily::{daily_pass, DailyPage, Skipped};
 pub use draft::{state_at, DraftError, EntitlementDraft};
 pub use ids::{AccountId, Day, EventId, IdError, TierId, MAX_TIER_ID};
-pub use ledger::{Applied, Effect, Event, Ledger, LedgerError, Source, SourceKind, CAS_TRIES};
+pub use ledger::{
+    Applied, Effect, Event, Ledger, LedgerError, Rest, Source, SourceKind, CAS_TRIES,
+};
 pub use outbox::{
     backoff, outbox_conformance, DrainReport, Enqueued, FastForward, Jitter, MemOutbox, Next,
     Outbox, OutboxConfig, OutboxError, OutboxStore, Queued, RefusalCode, RefusalCodeError,

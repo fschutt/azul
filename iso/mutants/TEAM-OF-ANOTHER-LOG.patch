@@ -1,0 +1,15 @@
+# row: batch-trial-team
+# why: a team that was read in a trial and never written answers about the log that was written instead of it
+# killers: azinit:s3d::raft::trial::team_tests::a_team_of_a_trial_answers_about_no_other_log, azlin-registry:dispatch::team_log::recent::tests::a_state_is_found_only_by_its_whole_mark
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TEAM-OF-ANOTHER-LOG.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azlin-registry/src/dispatch/team_log/recent.rs
++++ b/iso/crates/azlin-registry/src/dispatch/team_log/recent.rs
+@@ -55,7 +55,7 @@
+ impl TeamStates for RecentTeams {
+     fn at(&self, mark: &LogMark) -> Option<Arc<TeamState>> {
+         let mut held = self.held();
+-        let place = held.iter().position(|one| one.mark == *mark)?;
++        let place = held.iter().position(|one| one.mark.account == mark.account)?;
+         let one = held.remove(place);
+         let state = Arc::clone(&one.state);
+         held.push(one);

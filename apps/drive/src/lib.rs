@@ -168,6 +168,8 @@
 //! plain drive's own listing waited for).
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
+#[cfg(feature = "encryption")]
+mod accounts;
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
 mod transfer_actions;
@@ -198,6 +200,8 @@ mod unlock;
 #[cfg(test)]
 mod unlock_tests;
 /// The encrypted drives lock while their user is away; their transfers pause.
+#[cfg(feature = "encryption")]
+mod space_state;
 mod suspend;
 #[cfg(test)]
 mod suspend_test;
@@ -654,6 +658,9 @@ pub(crate) struct Slot {
     /// An Azlin drive's own handle (the same drive): its lockdown ("I was hacked"), its node's
     /// count of stored bytes (HeadBucket).
     pub azlin: Option<Arc<azcloud_kit::AzlinAccount>>,
+    /// The drive of a space (the same drive as `drive`): what a person has to hear about it, and the notice for its sync.
+    #[cfg(feature = "encryption")]
+    pub space: Option<azcloud_kit::space::SpaceDrive>,
     /// An Azlin drive's AZL1 objects kept on this computer, below its encryption: a synced
     /// encrypted drive's "encrypted local copies".
     #[cfg(feature = "encryption")]
@@ -710,6 +717,8 @@ impl Slot {
             auto: None,
             operator: None,
             azlin: None,
+            #[cfg(feature = "encryption")]
+            space: None,
             #[cfg(feature = "encryption")]
             objects: None,
         }
@@ -894,6 +903,11 @@ impl Slot {
         matches!(self.entry.location, DriveLocation::Local { .. })
     }
 
+    /// A drive in which this app seals every file before it leaves the computer: an Azlin drive, or the files of a space.
+    pub fn is_encrypted_by_us(&self) -> bool {
+        self.entry.azlin().is_some() || self.entry.space().is_some()
+    }
+
     /// Home and the Azlin data tree: always there, never in the drives file, never removed.
     pub fn is_built_in(&self) -> bool {
         self.entry.id == HOME_ID || self.entry.id == DATA_ID
@@ -912,7 +926,7 @@ impl Slot {
             "folder_special"
         } else if self.is_local() {
             "storage"
-        } else if self.entry.azlin().is_some() {
+        } else if self.is_encrypted_by_us() {
             "cloud_done"
         } else if let Some(spec) = azul_storage::catalog::service_of(&self.entry)
             .filter(|_| !matches!(self.entry.location, DriveLocation::S3 { .. }))
@@ -1590,6 +1604,9 @@ pub(crate) struct DriveState {
     pub redemptions: periods::Schedule,
     /// The drives' storage and token server problems as the user sees them.
     pub problems: problems::Problems,
+    /// What the notifications have told of the drives of spaces.
+    #[cfg(feature = "encryption")]
+    pub space_told: space_state::Told,
     /// The drives with a recovery-key lockdown pending, and until when (seconds since 1970):
     /// the bar with Cancel over the drive in view.
     pub pending_lockdowns: HashMap<String, u64>,
@@ -2143,7 +2160,7 @@ pub(crate) fn open_slot(s: &mut DriveState, index: usize) -> Option<Arc<dyn Driv
     let keyring = s.keyrings.user().clone();
     let folder = match &s.slots.get(index)?.entry.location {
         DriveLocation::Local { root } => Some(s.folder_drive(root)),
-        DriveLocation::S3 { .. } | DriveLocation::Opendal { .. } | DriveLocation::Database { .. } => None,
+        DriveLocation::S3 { .. } | DriveLocation::Opendal { .. } | DriveLocation::Database { .. } | DriveLocation::Space { .. } => None,
     };
     let slot = s.slots.get_mut(index)?;
     if slot.drive.is_none() {
@@ -2773,8 +2790,8 @@ pub(crate) fn unlock(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
     }
     let name = s.slots[index].entry.name.clone();
     let reading = Phrase::new("azdrive-keyring-reading").arg("name", name.as_str());
-    if s.slots[index].entry.operator().is_some() {
-        // The card of its storage operator is read too, and that is a worker's: one round at a time.
+    if s.slots[index].entry.operator().is_some() || s.slots[index].entry.space().is_some() {
+        // The card of its storage operator is read too, or its account signs in, and that is a worker's: one round at a time.
         s.unlocks.needs_user(&drive_id);
         s.info(reading);
         if !s.unlocks.after_this_round() {
@@ -3185,7 +3202,8 @@ pub(crate) fn check_secret(entry: &DriveEntry, secret: &str) -> Result<(), Strin
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         }
-        DriveLocation::Local { .. } => Ok(()),
+        // The keyring holds no text for it: a worker opens it with its account ([`accounts`]).
+        DriveLocation::Local { .. } | DriveLocation::Space { .. } => Ok(()),
     }
 }
 
@@ -4261,6 +4279,8 @@ pub(crate) extern "C" fn on_job_done(
             refresh = sync_jobs::on_outcome(&mut info, &handle, s, outcome);
         }
         Outcome::KeysRead(read) => unlock::round_read(&mut info, &handle, s, read),
+        #[cfg(feature = "encryption")]
+        Outcome::BeganAnew { drive_id, done } => space_state::began_anew(&mut info, &handle, s, &drive_id, done),
         Outcome::DriveRestored {
             drive_id,
             as_of,
@@ -4805,6 +4825,8 @@ impl DriveState {
             outside: outside::Outside::of_this_run(),
             redemptions: periods::Schedule::default(),
             problems: problems::Problems::default(),
+            #[cfg(feature = "encryption")]
+            space_told: space_state::Told::default(),
             pending_lockdowns: HashMap::new(),
             devices: HashMap::new(),
             renewals: HashMap::new(),
@@ -5085,6 +5107,8 @@ pub fn start() {
     // The keyrings, behind ONE closed gate: nothing of the start touches the system's keyring, and
     // the first action of the person that needs a credential opens it (`keyrings.rs`).
     let keyrings = keyrings::Keyrings::closed();
+    #[cfg(feature = "encryption")]
+    let keyrings = keyrings.with_accounts(accounts::Accounts::beside(drives_file.as_deref()));
     // The caches' folder: `--cache-dir`, else AzDrive's in the user's cache folder; none in a
     // `--shot` run without the switch. The drives' index copies (encryption) live there too.
     let cache_dir = match &args.cache_dir {

@@ -49,6 +49,8 @@ pub enum MassKind {
     LiveSetSweep,
     /// A list of deletions that is longer than usual.
     LongDeleteQueue,
+    /// All of an account that its owner deleted, or a space of it whose lock has run out (`azlin-erasure`).
+    AccountErase,
 }
 
 /// The limits of the last question.

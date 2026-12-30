@@ -116,7 +116,7 @@ impl GrantTo {
 /// Caller: `SpaceOp::Rekey`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TableName {
-    /// The SHA-384 hash of its bytes.
+    /// The hash of its bytes ([`TableName::of`]).
     pub hash: Hash48,
     /// Its length.
     pub length: ByteCount,
@@ -185,8 +185,10 @@ pub enum SpaceOp {
         /// only when whoever made it still had the right to write when the key changed. The space may
         /// have newer entries already: a busy space gets its new key too.
         after: UpTo,
-        /// The table with the end of each log inside the space (`SignedEnds`); `None` when no log got a
-        /// record since the last key.
+        /// The table with the end of each log inside the space that has a record (`SignedEnds`), also of
+        /// those that got none since the last key. So the newest table is enough for a reader, and a log that
+        /// is not in it had no record at all. `None` when no log got a record since the last key; then the
+        /// table of the last key still counts.
         ends: Option<TableName>,
         /// The table with the place up to which the author had read the log of each guest's account;
         /// `None` without guests.
@@ -207,6 +209,11 @@ pub enum SpaceOp {
         request: RequestId,
     },
     /// Names the end of a log for a key, when the table of that key did not have it.
+    ///
+    /// **The table counts always.** Example: the table of key 7 ends the log of Anna's laptop with record 40, and
+    /// a manager names record 60 later. Record 40 stays the end. The node has the table and refuses such an
+    /// entry. The list knows only the hash of the table, so whoever reads a log looks into the table first, and
+    /// here only when the table does not have the log.
     LogEndAdd {
         /// The key that ended the log.
         epoch: Epoch,

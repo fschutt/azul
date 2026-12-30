@@ -95,6 +95,40 @@ pub const fn new_set(beside: Beside) -> Counts {
     }
 }
 
+/// What a second yes does to a device that waits already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondYes {
+    /// The device is in.
+    AtOnce,
+    /// The device waits less than before, this long from the second yes on.
+    Sooner(Span),
+    /// The second yes is refused, and the first one goes on.
+    Refused,
+}
+
+/// What happens when `begun` has brought in a device that waits, and `by` says yes to the same device.
+///
+/// The second yes has to come from somebody who stands higher, and the device has to be in sooner with it. Row 1
+/// without a passkey stands below everybody here, as it does for a `stop`. *Examples:*
+///
+/// - Anna's paper brings in her laptop, in 48 hours. Two admins without a passkey say yes too, and that would be 24
+///   hours. But what nobody was seen behind, each device of hers can stop, also the phone that the thief has.
+/// - The thief says yes himself, with the phone and its PIN, and the laptop would be in at once. Then it would be a
+///   laptop that the phone let in, and a second later the phone would throw it out.
+#[must_use]
+pub const fn second_yes(begun: Row, by: Row, passkey: Passkey) -> SecondYes {
+    match (begun, by, passkey) {
+        (_, Row::Above, Passkey::With) | (Row::Above | Row::OwnDevice, Row::OwnDevice, _) => {
+            SecondYes::AtOnce
+        }
+        (Row::Contacts, Row::Paper, _) => SecondYes::Sooner(PAPER),
+        (_, Row::Above, Passkey::Without)
+        | (Row::Above | Row::Paper | Row::OwnDevice, Row::Paper, _)
+        | (_, Row::Contacts, _)
+        | (Row::Paper | Row::Contacts, Row::OwnDevice, _) => SecondYes::Refused,
+    }
+}
+
 /// Whether `stopper` ends what `begun` has begun, while it waits.
 ///
 /// Whoever stands higher does, and nobody else. Row 1 has nobody above it. It waits only when no person was
@@ -107,6 +141,17 @@ pub const fn stops(stopper: Row, begun: Row) -> bool {
         Row::Paper => matches!(stopper, Row::Above),
         Row::Contacts => matches!(stopper, Row::Above | Row::Paper),
         Row::OwnDevice => matches!(stopper, Row::Above | Row::Paper | Row::Contacts),
+    }
+}
+
+/// How many people of row 1 it takes to stop what `begun` has begun. What waits because no person was behind the
+/// signature, one of them ends. Everything else takes as many as letting somebody in does. *Example:* the rule
+/// says 2. If Dora alone could stop Anna's paper, she could keep her out for ever.
+#[must_use]
+pub const fn needed_to_stop(begun: Row, rule: u8, standing_above: u8) -> u8 {
+    match begun {
+        Row::Above => 1,
+        Row::Paper | Row::Contacts | Row::OwnDevice => needed(rule, standing_above),
     }
 }
 

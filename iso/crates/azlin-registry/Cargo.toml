@@ -13,6 +13,7 @@ description = "The registry's tables, apply plumbing and family rules, and the s
 [dependencies]
 azlin-regbase = { workspace = true }
 azlin-keys = { workspace = true }
+azul-crypto = { workspace = true }
 azlin-seams = { workspace = true }
 azlin-creds = { workspace = true }
 azlin-proto = { workspace = true }
@@ -20,6 +21,7 @@ azlin-contract = { workspace = true }
 # the signed logs of the teams and the spaces, and what a client asks about them (dispatch/team_log.rs, dispatch/spaces.rs)
 azlin-cbor = { workspace = true }
 azlin-chain = { workspace = true }
+azlin-cluster-map = { workspace = true }
 azlin-content = { workspace = true }
 azlin-known = { workspace = true }
 azlin-links = { workspace = true }
@@ -39,6 +41,8 @@ zeroize = { workspace = true }
 testkit = []
 
 [dev-dependencies]
+azlin-keys = { workspace = true, features = ["test-support"] }
+azlin-cluster-map = { workspace = true, features = ["fixtures"] }
 # the device's side of a refresh, against the real registry (tests/session_protocol.rs). The tests of that folder see the crate
 # from outside, so they need its test kit switched on
 azlin-session = { workspace = true }

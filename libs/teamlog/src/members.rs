@@ -123,7 +123,9 @@ pub enum KeyStands {
     InUse,
     /// No: somebody who should not have it may have it.
     Due {
-        /// The entry that took a device out, or that gave the member new ways back in.
+        /// The first place of the log at which it is due: the entry that took a device out or gave the member new
+        /// ways back in. For ways that waited it is the place after the newest entry of that moment. Example: a set
+        /// that was asked for at 10 counts 30 days later, when the log has 39 entries. The key is due since 40.
         since: ChainSeq,
     },
 }
@@ -183,6 +185,11 @@ pub struct Member {
     /// admin who becomes an owner today counts against another owner in 7 days, and for everybody else he
     /// goes on counting.
     pub admin_since: InRole,
+    /// The first place of the log at which he has the role that he has now: 1 for the owner who opened the
+    /// account, the place of the invitation, or the place of the last change. For a change that waited it is
+    /// the place after the newest entry of that moment. Example: a guest asks whether Anna was an admin when
+    /// she invited Bob at 40; she is an admin from 31 on, so the answer is yes.
+    pub role_from: ChainSeq,
     /// His passkeys, by their ids. Only these count as him at the keyboard.
     pub passkeys: BTreeMap<PasskeyId, PasskeyKey>,
     /// One of his passkeys was taken out, and no passkey confirmed that. Until this time a device that one of

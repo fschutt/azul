@@ -1,7 +1,7 @@
 //! The work behind the orders.
 
-#[cfg(test)]
-mod bed;
+#[cfg(any(test, feature = "testing"))]
+pub mod bed;
 mod content;
 mod disks;
 mod fat;

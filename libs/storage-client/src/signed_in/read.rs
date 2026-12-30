@@ -6,22 +6,24 @@
 use std::time::Duration;
 
 use azlin_cbor::{decode, encode, Limits};
-use azlin_keys::member::KeyBundle;
+use azlin_keys::strong::KeyBundle;
 use azlin_known::{Read, Why};
 use azlin_regbase::{Place, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
+use azlin_teamlog::MAX_AHEAD;
 use azlin_wire::verbs::{KeysOf, Reading, Rest};
 
 use crate::{
     client::Client,
+    clock::NoTime,
     disk::{Name, Trouble},
-    enroll::{person_key, DeviceNote, NoPersonKey, OwnDevice},
+    enroll::{person_key, DeviceNote, NoEntry, NoPersonKey, OwnDevice},
     fault::NotDone,
 };
 
 use super::{
     bad::{BadList, List},
-    keys::{older_keys, OpensWith, SpaceKeys},
+    keys::{keys_of_person, OpensWith, SpaceKeys},
     space::{MemberList, Who},
     team::TeamLog,
 };
@@ -42,6 +44,9 @@ pub enum NotRead {
     /// This device does not have the key of its person.
     #[error(transparent)]
     Person(#[from] NoPersonKey),
+    /// The storage says no signed time, so nobody can say whether an order that waits counts by now.
+    #[error(transparent)]
+    Time(#[from] NoTime),
 }
 
 impl NotRead {
@@ -183,7 +188,9 @@ async fn team_once(
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
         let part = client.team_log(log.account(), from, reading).await?;
-        log.take(&part.rows).map_err(bad)?;
+        let signed = part.head.signed;
+        head_is_from_now(client, signed).await?.map_err(bad)?;
+        log.take(&part.rows, signed).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
             Rest::More => {}
@@ -193,6 +200,17 @@ async fn team_once(
             }
         }
     }
+}
+
+/// Compares the time of a signed head with the signed time. A head from next week would end every wait of this week.
+async fn head_is_from_now(client: &Client, signed: Stamp) -> Result<Result<(), BadList>, NotRead> {
+    let now = client.time().await??;
+    let ahead = signed.elapsed_since(now);
+    Ok(if ahead.is_some_and(|ahead| ahead > MAX_AHEAD) {
+        Err(BadList::HeadAhead { signed, now })
+    } else {
+        Ok(())
+    })
 }
 
 /// Reads the member list of a space on to its end, and the team log too when an entry names something later than what
@@ -244,7 +262,9 @@ async fn space_once(
     loop {
         let from = list.next().unwrap_or(ChainSeq::MIN);
         let part = client.space_chain(team.account(), space, from).await?;
-        list.take(&part.rows, team).map_err(bad)?;
+        let signed = part.head.signed;
+        head_is_from_now(client, signed).await?.map_err(bad)?;
+        list.take(&part.rows, team, signed).map_err(bad)?;
         match part.rest {
             Rest::More => {}
             Rest::End => {
@@ -256,7 +276,7 @@ async fn space_once(
 }
 
 /// Asks for the keys of the person of this device, and opens them, the newest first. The log says which ones they have to
-/// be. The earlier ones open what nobody has sealed to the newest yet.
+/// be. The earlier ones open what nobody has sealed to the newest yet. An earlier one that is not here is left out.
 ///
 /// # Errors
 ///
@@ -269,13 +289,14 @@ pub async fn read_person(
 ) -> Result<Vec<KeyBundle>, NotRead> {
     let wraps = client.wrapped_keys(KeysOf::Owner, Epoch::FIRST).await?;
     let team = log.at(now);
-    let newest = person_key(&team, me, &wraps, now)?;
-    let member = team.device(&me.id()).map(|device| device.member);
-    let older = member.map(|member| older_keys(log, &member, &newest, &wraps, now));
-    Ok([newest]
-        .into_iter()
-        .chain(older.into_iter().flatten())
-        .collect())
+    // The newest has to be here. When it is not, this says why.
+    person_key(&team, me, &wraps, now)?;
+    let member = team.device(&me.id()).ok_or(NoEntry::NotIn);
+    let member = member.map_err(NoPersonKey::from)?.member;
+    let mine = me.strong().map_err(NoEntry::from);
+    let mine = mine.map_err(NoPersonKey::from)?;
+    let opened = keys_of_person(log, &member, &mine, &wraps, now);
+    Ok(opened.map_err(NoPersonKey::NotYours)?)
 }
 
 /// Asks for the keys of a space, and opens those that are for this person. Whether one is missing says
@@ -292,5 +313,6 @@ pub async fn read_keys(
     let list = who.list().state();
     let of = KeysOf::Space { space: list.id() };
     let wraps = client.wrapped_keys(of, Epoch::FIRST).await?;
-    Ok(SpaceKeys::open(list, who.team(), person, &wraps, who.now()))
+    let opened = SpaceKeys::open(list, person, &wraps, who.now());
+    Ok(opened.map_err(NoPersonKey::NotYours)?)
 }

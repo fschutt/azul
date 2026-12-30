@@ -1,17 +1,18 @@
 //! Lists that come in parts: no part repeats or leaves out a row, and none leads to the same question again.
 
+use azlin_content::PackId;
 use azlin_regbase::{SpaceId, UserGroupId};
-use azlin_seams::{Epoch, KeyId};
+use azlin_seams::{Epoch, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     body::Body,
-    ids::{Fingerprint, HeadNumber},
-    question::Ask,
-    values::{Envelope, List, Setting},
+    ids::{DropId, Fingerprint, HeadNumber, ObjectClass, ObjectName, RequestId},
+    question::{Answer, Ask},
+    values::{Count, Envelope, HeadBytes, HeadCount, InboxCount, List, ObjectLength, Setting},
     verbs::*,
 };
 
-use crate::samples::{list, space};
+use crate::samples::{list, pack, repository, space, time, LOG, NOW};
 
 fn epoch(number: u32) -> Epoch {
     Epoch::new(number).unwrap()
@@ -184,24 +185,264 @@ fn each_wrap_that_was_added_has_one_outcome() {
     );
 }
 
-/// The device and the node compare a part of the list of spaces by one hash. The two hashes here were computed by another program.
+fn listed(name: ObjectName) -> Listed {
+    Listed {
+        name,
+        length: ObjectLength::new(300).unwrap(),
+        hash: pack().0,
+        time: time(NOW),
+        hidden_until: Setting::Unset,
+        needed: Needed::Free,
+    }
+}
+
+fn pack_named(id: u8) -> ObjectName {
+    ObjectName::Pack {
+        id: PackId::from_bytes([id; 16]),
+    }
+}
+
+fn objects(ids: &[u8]) -> Objects {
+    Objects {
+        objects: list(ids.iter().map(|id| listed(pack_named(*id))).collect()),
+    }
+}
+
+fn packs_after(after: After) -> ObjectList {
+    ObjectList {
+        space: space(),
+        class: ObjectClass::Pack,
+        which: WhichObjects::There,
+        after,
+        most: Count::new(1000).unwrap(),
+    }
+}
+
+/// Each list that comes in parts goes on after the last row of the part before, and stops after the last part.
+#[test]
+fn the_next_question_names_the_last_row() {
+    let more = ObjectListAnswer { rest: Rest::More };
+    let end = ObjectListAnswer { rest: Rest::End };
+    let first = packs_after(After::Start);
+    let last = After::Name {
+        name: pack_named(3),
+    };
+    assert_eq!(more.next(&first, &objects(&[1, 3])), Ok(Some(last.clone())));
+    let second = packs_after(last);
+    assert_eq!(end.next(&second, &objects(&[4])), Ok(None));
+    assert_eq!(end.next(&second, &objects(&[])), Ok(None));
+
+    let wrong = Err(Bad::NotAllowed { field: "objects" });
+    assert_eq!(end.next(&second, &objects(&[3, 4])), wrong, "a row again");
+    assert_eq!(end.next(&first, &objects(&[3, 1])), wrong, "not in order");
+    assert_eq!(end.next(&first, &objects(&[1, 1])), wrong, "a row twice");
+    assert_eq!(
+        more.next(&second, &objects(&[])),
+        Err(Bad::NotAllowed { field: "rest" }),
+        "more is to come after nothing"
+    );
+    let another_class = Objects {
+        objects: list(vec![listed(repository(LOG))]),
+    };
+    assert_eq!(
+        end.next(&first, &another_class),
+        Err(Bad::NotAllowed { field: "name" })
+    );
+}
+
+/// The packs with the records of a log are a class of their own in the question, and their names are those of packs.
+#[test]
+fn the_packs_of_a_log_are_listed_under_the_names_of_packs() {
+    let records = ObjectList {
+        class: ObjectClass::Records,
+        ..packs_after(After::Name {
+            name: pack_named(1),
+        })
+    };
+    assert_eq!(Ask::check(&records), Ok(()));
+    let end = ObjectListAnswer { rest: Rest::End };
+    assert_eq!(end.next(&records, &objects(&[2])), Ok(None));
+}
+
+fn number(number: u64) -> HeadNumber {
+    HeadNumber::new(number).unwrap()
+}
+
+fn heads(numbers: &[u64]) -> Heads {
+    let head = |one: &u64| PastHead {
+        number: number(*one),
+        time: time(NOW),
+        writer: Writer::Operator,
+        restores: RestoreEpoch::ZERO,
+        locked: Setting::Unset,
+        restored: Setting::Unset,
+        value: HeadBytes::new(vec![0xd0]).unwrap(),
+    };
+    Heads {
+        heads: list(numbers.iter().map(head).collect()),
+    }
+}
+
+#[test]
+fn the_older_heads_go_on_behind_the_last_one() {
+    let from = |from| HeadList {
+        space: space(),
+        from: number(from),
+        most: HeadCount::new(50).unwrap(),
+    };
+    let kept = KeptHeads::From {
+        oldest: number(4),
+        newest: number(9),
+    };
+    let more = HeadListAnswer {
+        kept,
+        rest: Rest::More,
+    };
+    let end = HeadListAnswer {
+        kept,
+        rest: Rest::End,
+    };
+    // Number 5 was deleted. The next question begins with 7.
+    let next = more.next(&from(2), &heads(&[4, 6]));
+    assert_eq!(next, Ok(Some(number(7))));
+    assert_eq!(end.next(&from(7), &heads(&[7, 9])), Ok(None));
+
+    let wrong = Err(Bad::NotAllowed { field: "heads" });
+    assert_eq!(end.next(&from(7), &heads(&[6, 9])), wrong, "a head again");
+    assert_eq!(end.next(&from(4), &heads(&[9, 7])), wrong, "not in order");
+    assert_eq!(end.next(&from(2), &heads(&[3])), wrong, "it was deleted");
+    assert_eq!(
+        end.next(&from(2), &heads(&[10])),
+        wrong,
+        "there is none yet"
+    );
+    assert_eq!(
+        more.next(&from(7), &heads(&[])),
+        Err(Bad::NotAllowed { field: "rest" })
+    );
+}
+
+/// "Nobody has written one yet, and there are more" and "from 9 to 4" are no answers.
+#[test]
+fn an_answer_about_older_heads_does_not_contradict_itself() {
+    let answer = |kept, rest| Answer::check(&HeadListAnswer { kept, rest });
+    let from = |oldest, newest| KeptHeads::From {
+        oldest: number(oldest),
+        newest: number(newest),
+    };
+    assert_eq!(answer(KeptHeads::Never, Rest::End), Ok(()));
+    assert_eq!(answer(from(4, 4), Rest::More), Ok(()));
+    assert_eq!(
+        answer(KeptHeads::Never, Rest::More),
+        Err(Bad::NotAllowed { field: "rest" })
+    );
+    assert_eq!(
+        answer(from(9, 4), Rest::End),
+        Err(Bad::NotAllowed { field: "kept" })
+    );
+}
+
+/// The file with this id for this request.
+fn came_in(request: u8, drop: u8) -> InboxFile {
+    InboxFile {
+        request: RequestId::from_bytes([request; 16]),
+        drop: DropId::from_bytes([drop; 16]),
+        space: space(),
+        length: ObjectLength::new(300).unwrap(),
+        hash: pack().0,
+        time: time(NOW),
+        sender: Setting::Unset,
+        first: Setting::Unset,
+    }
+}
+
+fn inbox(files: &[(u8, u8)]) -> Inbox {
+    let file = |(request, drop): &(u8, u8)| came_in(*request, *drop);
+    Inbox {
+        files: list(files.iter().map(file).collect()),
+    }
+}
+
+/// The ids of the files are random, so the place in the list is the request and the id together.
+#[test]
+fn the_files_that_came_in_go_on_after_the_last_one() {
+    let asked = |of, after| InboxList {
+        of,
+        after,
+        most: InboxCount::new(256).unwrap(),
+    };
+    let after = |request, drop| AfterDrop::Drop {
+        request: RequestId::from_bytes([request; 16]),
+        drop: DropId::from_bytes([drop; 16]),
+    };
+    let of = |request| InboxOf::Request {
+        request: RequestId::from_bytes([request; 16]),
+    };
+    let more = InboxListAnswer { rest: Rest::More };
+    let end = InboxListAnswer { rest: Rest::End };
+
+    let first = asked(InboxOf::Everything, AfterDrop::Start);
+    let next = more.next(&first, &inbox(&[(1, 9), (2, 3)]));
+    assert_eq!(next, Ok(Some(after(2, 3))));
+    let second = asked(InboxOf::Everything, after(2, 3));
+    assert_eq!(end.next(&second, &inbox(&[(2, 4), (3, 1)])), Ok(None));
+
+    let wrong = Err(Bad::NotAllowed { field: "files" });
+    assert_eq!(end.next(&second, &inbox(&[(1, 9)])), wrong, "a file again");
+    assert_eq!(end.next(&first, &inbox(&[(2, 3), (1, 9)])), wrong);
+    let one = asked(of(1), AfterDrop::Start);
+    assert_eq!(end.next(&one, &inbox(&[(2, 3)])), wrong, "another request");
+    let another_space = InboxOf::Space {
+        space: SpaceId::from_bytes([9; 16]),
+    };
+    let ask = asked(another_space, AfterDrop::Start);
+    assert_eq!(end.next(&ask, &inbox(&[(1, 9)])), wrong, "another space");
+
+    assert_eq!(Ask::check(&asked(of(1), after(1, 9))), Ok(()));
+    assert_eq!(
+        Ask::check(&asked(of(1), after(2, 3))),
+        Err(Bad::NotAllowed { field: "after" }),
+        "a list about one request does not go on in another"
+    );
+}
+
+/// The device and the node compare a part of the list of spaces by one hash. The hashes here were computed by another program.
 #[test]
 fn both_sides_compute_one_fingerprint() {
     let other = SpaceId::from_bytes([9; 16]);
     let one = (space(), HeadNumber::new(6));
     let two = (other, None);
+    let here = [0x5e; 64];
     let hex = |print: Fingerprint| print.to_string();
-    assert_eq!(hex(SpaceRange::fingerprint_of([])), "00".repeat(32));
+    assert_eq!(hex(SpaceRange::fingerprint_of(&here, [])), "00".repeat(32));
     assert_eq!(
-        hex(SpaceRange::fingerprint_of([one])),
-        "64654a4988892725cec898d2005d7f914b964c7a32aff91ee1d0138afec73c41"
+        hex(SpaceRange::fingerprint_of(&here, [one])),
+        "ae331db3846d2f839753418ebe655028a6441553b42df0d191dccc36cd23efe5"
     );
-    let both = "3a5a6f2412bdc541177a59a1b95da796a6af91c4706d4f6e15b1ccc6ecd4f5e7";
-    assert_eq!(hex(SpaceRange::fingerprint_of([one, two])), both);
-    assert_eq!(hex(SpaceRange::fingerprint_of([two, one])), both);
+    let both = "479a54a5d9e73e1fae28f41e601bdaa38d18ff0242eb630c388b4618d0355b67";
+    assert_eq!(hex(SpaceRange::fingerprint_of(&here, [one, two])), both);
+    assert_eq!(hex(SpaceRange::fingerprint_of(&here, [two, one])), both);
     assert_ne!(
-        SpaceRange::fingerprint_of([(space(), HeadNumber::new(7)), two]),
-        SpaceRange::fingerprint_of([one, two]),
+        SpaceRange::fingerprint_of(&here, [(space(), HeadNumber::new(7)), two]),
+        SpaceRange::fingerprint_of(&here, [one, two]),
         "a new head is another list"
+    );
+}
+
+/// What somebody computed on another connection fits nowhere else, so nobody can choose the numbers of his spaces to hide a change in another one.
+#[test]
+fn the_same_list_has_another_fingerprint_on_each_connection() {
+    let spaces = [
+        (space(), HeadNumber::new(6)),
+        (SpaceId::from_bytes([9; 16]), None),
+    ];
+    let on = |connection| SpaceRange::fingerprint_of(&connection, spaces).to_string();
+    assert_eq!(
+        on([0x5e; 64]),
+        "479a54a5d9e73e1fae28f41e601bdaa38d18ff0242eb630c388b4618d0355b67"
+    );
+    assert_eq!(
+        on([0x5f; 64]),
+        "f2e6c2cc0eeb1832aad9fc705088822a9181a21e8e85713ec07d5fb0cd2a4330"
     );
 }

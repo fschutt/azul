@@ -1,6 +1,8 @@
 //! The member list of a space, as this device has read and checked it.
 
-use azlin_chain::ChainRefusal;
+use std::sync::Arc;
+
+use azlin_chain::{ChainRefusal, Restores};
 use azlin_known::{Read, Why};
 use azlin_regbase::{
     document_verifier, CosignedBy, EntryRead, Kept, PasskeyProof, Place, ReadList,
@@ -8,8 +10,8 @@ use azlin_regbase::{
 use azlin_seams::{signing_input, ChainSeq, RestoreEpoch, SpaceId, Stamp};
 use azlin_space_log::{Author, KeyChange, Members, Position, Writer};
 use azlin_spaces::{
-    admit, apply, verify_entry, AccountView, Cosig, SpaceEntry, SpaceProposal, SpaceRefusal,
-    SpaceState, Writers, SPACE_CHAIN_DOMAIN,
+    admit, apply, settle, verify_entry, AccountView, Cosig, SpaceEntry, SpaceProposal,
+    SpaceRefusal, SpaceState, Writers, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::TeamState;
 use azlin_wire::verbs::{SpaceEntry as SentEntry, SpaceRow};
@@ -64,23 +66,54 @@ impl MemberList {
     }
 
     /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. Each is judged
-    /// by the team as it was when the servers took the entry.
+    /// by the team as it was when the servers took the entry. `head` is the time of the signed head that came with them.
     ///
     /// # Errors
     ///
     /// One of them does not count, or it names an entry of the team log that `team` does not have yet. Then none of
     /// them is added.
-    pub fn take(&mut self, rows: &[SpaceRow], team: &TeamLog) -> Result<(), BadList> {
+    pub fn take(&mut self, rows: &[SpaceRow], team: &TeamLog, head: Stamp) -> Result<(), BadList> {
         if rows.is_empty() {
             return Ok(());
         }
         let mut state = self.state.clone();
         let mut past = team.walk();
         for row in rows {
+            if row.time > head {
+                return Err(BadList::Entry {
+                    at: row.seq,
+                    why: WhyNot::AfterHead {
+                        stamp: row.time,
+                        head,
+                    },
+                });
+            }
             add(&mut state, row, team, &mut past)?;
         }
         self.state = state;
         Ok(())
+    }
+
+    /// The list as it is at `now`. An order can wait: a program makes Mallory a manager without a passkey, and that
+    /// counts a day later, if nobody has stopped it and if whoever signed it is still in the team then.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::NotReadSoFar`]: a wait is over, and `team` does not say what became of it.
+    fn at(&self, team: &TeamLog, team_now: &TeamState, now: Stamp) -> Result<MemberList, BadList> {
+        let not_read = |at: Option<Place>| BadList::NotReadSoFar {
+            at: at.map_or(ChainSeq::MIN, |at| at.seq),
+        };
+        let mut state = self.state.clone();
+        let view = View::of_nobody(team, team_now, now).ok_or(not_read(self.place()))?;
+        settle(&mut state, &view, now).map_err(|_why| {
+            let first = self
+                .state
+                .waiting()
+                .min_by_key(|waiting| waiting.counts_from);
+            not_read(first.map(|waiting| waiting.place))
+        })?;
+        Ok(MemberList { state })
     }
 
     /// Whether the list goes as far as it has to. See [`TeamLog::check_end`].
@@ -187,19 +220,34 @@ fn read(sent: &SentEntry) -> Option<SpaceEntry> {
 pub struct Who {
     team: TeamState,
     list: MemberList,
+    restores: Arc<Restores>,
     now: Stamp,
 }
 
 impl Who {
-    #[must_use]
-    pub fn new(team: &TeamLog, list: &MemberList, now: Stamp) -> Who {
-        Who {
-            team: team.at(now),
-            list: list.clone(),
+    /// `restores` are the announced restores that this device has read. When an entry was made after one that is missing
+    /// here, nobody can say which places of the lists it means, and its writer is not known.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::NotReadSoFar`]: the time of an order has come that waited, and the team log does not say whether it
+    /// counts.
+    pub fn new(
+        team: &TeamLog,
+        list: &MemberList,
+        restores: Arc<Restores>,
+        now: Stamp,
+    ) -> Result<Who, BadList> {
+        let team_now = team.at(now);
+        Ok(Who {
+            list: list.at(team, &team_now, now)?,
+            team: team_now,
+            restores,
             now,
-        }
+        })
     }
 
+    /// The list at that time, with the orders that waited and count by now.
     #[must_use]
     pub const fn list(&self) -> &MemberList {
         &self.list
@@ -219,7 +267,12 @@ impl Who {
     /// Asks both lists about one thing.
     pub fn ask<T>(&self, question: impl FnOnce(&Writers<'_>) -> T) -> T {
         let teams = [&self.team];
-        question(&Writers::new(&self.list.state, &teams, self.now))
+        question(&Writers::new(
+            &self.list.state,
+            &teams,
+            &self.restores,
+            self.now,
+        ))
     }
 }
 

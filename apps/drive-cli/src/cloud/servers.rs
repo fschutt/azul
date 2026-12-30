@@ -1,0 +1,457 @@
+//! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `lockdown`, `refresh`, `status`,
+//! `up`, `down`, `ls`, `rm`, and in test builds `sync`.
+//!
+//! The first command of an account names the storage by its `azlin://` line. From then on the state folder says whose it is, and every other
+//! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
+//!
+//! ```text
+//! laptop$ azdrive cloud signup --storage azlin://203.0.113.7:12611/<key>?map=<root key> --recovery-out ./paper.txt
+//! phone$  azdrive cloud join --out ./shown.json          (shows a code and six words, and waits for a line)
+//! laptop$ azdrive cloud invite --code-file ./code.txt --words "tamo ruda ..." --out ./line.txt
+//! phone$  (gets the line on its standard input, and is in)
+//! ```
+
+use std::{
+    io::{BufRead, Read},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{anyhow, bail, Context, Result};
+use azcloud_kit::{
+    devices::{
+        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Fault, Here, Joining, SeenCode, SignUp, StorageAddress,
+        ThisDevice, Way, Whom,
+    },
+    settings::Settings,
+    space::SpaceDrive,
+    state::OutFile,
+};
+use azlin_client::{ClientSettings, Limits};
+use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
+use serde_json::{json, Value};
+
+use super::{account::open_state, args::Args, files, Output};
+use crate::this_program;
+
+/// The longest code or line that is read. A code has about 6 KB.
+const MOST_TEXT: u64 = 64 * 1024;
+
+/// Whether this command goes to the servers of an azlin/1 account: because it begins one, or because the state folder has one.
+///
+/// # Errors
+///
+/// The state folder cannot be read. Then nobody knows whose it is, and no command runs.
+pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<bool> {
+    if args.value("--storage").is_some() {
+        return Ok(true);
+    }
+    // A code of the older kind comes in a file or by a dash, and one among the arguments is refused there. Here the computer that wants to come
+    // in shows a code itself.
+    if command == "join" {
+        return Ok(args.value("--code-file").is_none() && args.rest().is_empty());
+    }
+    let state = settings.state_path()?;
+    if !state.is_dir() {
+        return Ok(false);
+    }
+    Ok(match here(&folder_of(settings, args)?)? {
+        Here::Nobody => false,
+        Here::Opening(_) | Here::In(_) => true,
+    })
+}
+
+/// Runs one command.
+///
+/// # Errors
+///
+/// It did not do its work. [`Fault`] is in the chain when the account or the storage is the reason.
+pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Output> {
+    match command {
+        "signup" => signup(settings, args),
+        "join" => join(settings, args),
+        "invite" => with_device(settings, args, |device| invite(device, args)),
+        "lockdown" => with_device(settings, args, |device| lockdown(device, args)),
+        "refresh" => with_device(settings, args, refresh),
+        "status" => status(settings, args),
+        "devices" => with_device(settings, args, devices),
+        "up" => with_drive(settings, args, |drive| up(drive, args)),
+        "down" => {
+            let (key, file) = files::down_words(args)?;
+            with_drive(settings, args, |drive| down(drive, key, &file, args.on("--yes")))
+        }
+        "ls" => with_drive(settings, args, |drive| ls(drive, args)),
+        "rm" => with_drive(settings, args, |drive| rm(drive, args)),
+        #[cfg(feature = "test-hooks")]
+        "sync" => sync(settings, args),
+        other => bail!("azdrive cloud {other}: not for an account on storage servers. Nothing was done"),
+    }
+}
+
+/// The folder of the account in the state folder. The command line reaches no keyring, so the keys go into the secrets file, and only when
+/// `--allow-plain-secrets` was given.
+fn folder_of(settings: &Settings, args: &Args) -> Result<AccountFolder> {
+    Ok(AccountFolder::of(&open_state(settings, args)?))
+}
+
+/// How this program starts the client of a storage.
+fn starts(folder: PathBuf, way: Way) -> ClientSettings {
+    ClientSettings {
+        folder,
+        anchors: way.anchors,
+        nodes: way.nodes,
+        version: this_program::version(),
+        platform: this_program::platform(),
+        uploads: None,
+        limits: Limits::STANDARD,
+        provider: Arc::new(azlin_tls::quic::quic_provider()),
+    }
+}
+
+/// Opens the account, does one thing, and says goodbye to the servers in each case, so that the next command finds the folder free.
+fn with_device<T>(settings: &Settings, args: &Args, work: impl FnOnce(&ThisDevice) -> Result<T>) -> Result<T> {
+    let device = ThisDevice::open(&folder_of(settings, args)?, &starts)?;
+    let done = still_in(&device, work(&device));
+    device.stop();
+    done
+}
+
+/// A server only says "no", and a pass of the sync only says that some files wait. Whether that is because this computer was taken out, the
+/// answer to a new sign-in says.
+fn still_in<T>(device: &ThisDevice, done: Result<T>) -> Result<T> {
+    let why = match done {
+        Err(why) if why.downcast_ref::<Fault>().is_none_or(|why| !matches!(why, Fault::SignedOut(_))) => why,
+        done => return done,
+    };
+    match device.renew() {
+        Err(out @ Fault::SignedOut(_)) => Err(why.context(out)),
+        Ok(()) | Err(_) => Err(why),
+    }
+}
+
+fn with_drive<T>(settings: &Settings, args: &Args, work: impl FnOnce(&SpaceDrive) -> Result<T>) -> Result<T> {
+    with_device(settings, args, |device| work(&drive_of(device, settings, args)?))
+}
+
+fn drive_of(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<SpaceDrive> {
+    let name = open_state(settings, args)?.device(args.value("--device-name"))?.name;
+    let space = device.first_space()?;
+    Ok(device.drive(space, &name, Some(device.folder_of(space)))?)
+}
+
+/// The storage that a line names. A line with an account in it is one for a computer that joins.
+fn storage_of(line: &str) -> Result<StorageAddress> {
+    match AzlinText::read(line).map_err(|why| anyhow!("--storage: {why}"))? {
+        AzlinText::Storage(storage) => Ok(storage),
+        AzlinText::Account(_) => bail!("--storage: this line is for a computer that joins an account (azdrive cloud join)"),
+        AzlinText::App(_) => bail!("--storage: this line is for an app and names no storage"),
+    }
+}
+
+fn signup(settings: &Settings, args: &Args) -> Result<Output> {
+    if args.value("--name").is_some() || args.value("--tier").is_some() || args.value("--operator").is_some() {
+        bail!("azdrive cloud signup --storage takes no --name, --tier and --operator: the storage has its own plans. Nothing was done");
+    }
+    let line = args.value("--storage").ok_or_else(|| anyhow!("azdrive cloud signup --storage LINE --recovery-out FILE"))?;
+    let storage = storage_of(line)?;
+    // Before the account is opened: nobody shall have an account whose paper could not be written.
+    let paper = args.path("--recovery-out");
+    let paper = paper.ok_or_else(|| anyhow!("--recovery-out FILE is missing: without this paper nobody can bring the account back"))?;
+    let paper = OutFile::prepare(&paper).with_context(|| format!("{}", paper.display()))?;
+    let folder = folder_of(settings, args)?;
+    let new = SignUp::begin(&folder, &storage, AccountKind::Personal)?;
+    paper.write(new.paper().as_bytes()).with_context(|| format!("{}", paper.path().display()))?;
+
+    let client = connect(&folder, &storage, &starts)?;
+    let sent = new.send(Arc::clone(&client), this_program::version(), None);
+    let device = match sent {
+        Ok(device) => device,
+        Err(why) => {
+            stop(&client);
+            return Err(why.into());
+        }
+    };
+    let value = json!({
+        "ok": true,
+        "account": device.account().to_string(),
+        "device": device.id().to_string(),
+        "recovery_code_file": paper.path().display().to_string(),
+    });
+    let text = format!(
+        "signed up: account {}\nThe paper with the code is in {} (readable by you only): print it, keep it apart from this computer, then \
+         delete the file. Nobody else can bring the account back.\n",
+        device.account(),
+        paper.path().display()
+    );
+    device.stop();
+    Ok((value, text))
+}
+
+fn join(settings: &Settings, args: &Args) -> Result<Output> {
+    let folder = folder_of(settings, args)?;
+    match here(&folder)? {
+        Here::Nobody => {}
+        Here::Opening(_) | Here::In(_) => return Err(Fault::HasAccount.into()),
+    }
+    let joining = Joining::begin()?;
+    let shown = joining.shown()?;
+    match args.path("--out") {
+        Some(out) => {
+            // Whole or not at all: whoever waits for this file never reads half a code.
+            let text = json!({"code": shown.code, "words": shown.words}).to_string();
+            azcloud_kit::state::write_atomic(&out, text.as_bytes(), true).with_context(|| format!("{}", out.display()))?;
+        }
+        None => eprintln!(
+            "On a computer that is in the account:\n  azdrive cloud invite --code-file FILE --words \"{}\"\nwith this code in FILE:\n\n{}\n\nThen paste \
+             the line that it gives:",
+            shown.words, shown.code
+        ),
+    }
+    let mut line = String::new();
+    let input = std::io::stdin().lock().take(MOST_TEXT).read_line(&mut line);
+    input.context("the line of the other computer")?;
+    let address = match AzlinText::read(&line).map_err(|why| anyhow!("the line of the other computer: {why}"))? {
+        AzlinText::Account(address) => address,
+        AzlinText::Storage(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
+    };
+    let device = comes_in(&joining, &folder, &address)?;
+    let value = json!({
+        "ok": true,
+        "account": device.account().to_string(),
+        "device": device.id().to_string(),
+    });
+    let text = format!("this computer is in the account {}\n", device.account());
+    device.stop();
+    Ok((value, text))
+}
+
+fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress) -> Result<ThisDevice> {
+    let client = connect(folder, &address.storage, &starts)?;
+    joining.hears(folder, address, Arc::clone(&client), this_program::version()).map_err(|why| {
+        stop(&client);
+        why.into()
+    })
+}
+
+fn stop(client: &azlin_client::Client) {
+    // drop: without a runtime there is no client that could be running
+    drop(azul_storage::runtime::block_on(client.stop()));
+}
+
+fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
+    let file = args.path("--code-file").ok_or_else(|| {
+        anyhow!("azdrive cloud invite --code-file FILE --words \"...\" [--out FILE]: the code is what `azdrive cloud join` shows on the new computer")
+    })?;
+    let seen = SeenCode::from_text(&text_in(&file)?).with_context(|| format!("{}", file.display()))?;
+    let shown = words(seen.code());
+    let said = args.value("--words").ok_or_else(|| {
+        anyhow!("the words of this code are \"{shown}\". When the new computer shows the same six words, run this again with --words and these words")
+    })?;
+    if !same_words(said, &shown) {
+        bail!(
+            "the words are not those of this code, so somebody may have changed it. Nothing was signed. Make a new code on the new computer and \
+             bring it here another way"
+        );
+    }
+    // Before anything is signed: a line that nobody gets leaves a computer in the account that never comes in.
+    let out = args.path("--out").map(|out| OutFile::prepare(&out).with_context(|| format!("{}", out.display()))).transpose()?;
+    let line = device.let_in(&seen.same_words())?.to_string();
+    match out {
+        Some(out) => {
+            out.write(format!("{line}\n").as_bytes()).with_context(|| format!("{}", out.path().display()))?;
+            let file = out.path().display().to_string();
+            Ok((
+                json!({"ok": true, "line_file": file}),
+                format!("the new computer is let in. Give it the line in {file}\n"),
+            ))
+        }
+        None => Ok((
+            json!({"ok": true, "line": line}),
+            format!("the new computer is let in. Paste this line there:\n{line}\n"),
+        )),
+    }
+}
+
+/// The words as a person types them: small or capital letters, one space or two.
+fn same_words(said: &str, shown: &str) -> bool {
+    let words = |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_lowercase).collect() };
+    words(said) == words(shown)
+}
+
+/// The text of a file, or of standard input for `-`.
+fn text_in(file: &Path) -> Result<String> {
+    let mut text = String::new();
+    let read = if file == Path::new("-") {
+        std::io::stdin().lock().take(MOST_TEXT).read_to_string(&mut text)
+    } else {
+        std::fs::File::open(file).and_then(|file| file.take(MOST_TEXT).read_to_string(&mut text))
+    };
+    read.with_context(|| format!("{}", file.display()))?;
+    Ok(text)
+}
+
+fn lockdown(device: &ThisDevice, args: &Args) -> Result<Output> {
+    if !args.on("--yes") {
+        bail!("azdrive cloud lockdown --yes takes every other device out of the account. Nothing was done");
+    }
+    let gone = device.take_out(Whom::AllOthers)?;
+    let ids: Vec<String> = gone.iter().map(ToString::to_string).collect();
+    let text = format!("{} devices are out. Each of them has to be let in again\n", ids.len());
+    Ok((json!({"ok": true, "taken_out": ids}), text))
+}
+
+fn refresh(device: &ThisDevice) -> Result<Output> {
+    device.renew()?;
+    Ok((json!({"ok": true}), String::from("signed in again\n")))
+}
+
+/// What the state folder says. It asks no server.
+fn status(settings: &Settings, args: &Args) -> Result<Output> {
+    let account = match here(&folder_of(settings, args)?)? {
+        Here::In(account) => account,
+        Here::Opening(_) => return Err(Fault::HalfOpened.into()),
+        Here::Nobody => return Err(Fault::NoAccount.into()),
+    };
+    let spaces: Vec<String> = account.spaces.iter().map(ToString::to_string).collect();
+    let value = json!({
+        "ok": true,
+        "account": account.address.account.to_string(),
+        "storage": account.address.storage.to_string(),
+        "spaces": spaces,
+    });
+    Ok((value, format!("account {} on {}\n", account.address.account, account.address.storage)))
+}
+
+fn devices(device: &ThisDevice) -> Result<Output> {
+    let listed = device.devices()?;
+    let mut text = String::new();
+    let rows: Vec<Value> = listed
+        .iter()
+        .map(|row| {
+            let since = azul_storage::time::iso8601(row.since.as_secs());
+            let waits = row.waits_until.map(|until| azul_storage::time::iso8601(until.as_secs()));
+            let this = if row.is_this { ", this one" } else { "" };
+            let wait = waits.as_ref().map_or(String::new(), |until| format!(", waits until {until}"));
+            text.push_str(&format!("{} since {since}{this}{wait}\n", row.device));
+            json!({"device": row.device.to_string(), "since": since, "this": row.is_this, "waits_until": waits})
+        })
+        .collect();
+    Ok((json!({"ok": true, "devices": rows}), text))
+}
+
+fn up(drive: &SpaceDrive, args: &Args) -> Result<Output> {
+    let (path, key) = files::up_words(args)?;
+    let bytes = drive.files().put_file(&key, &path, &Quiet)?;
+    Ok((
+        json!({"ok": true, "key": key, "bytes": bytes, "transport": "azlin/1", "encrypted": true}),
+        format!("up {key}: {bytes} bytes, encrypted\n"),
+    ))
+}
+
+fn down(drive: &SpaceDrive, key: &str, file: &Path, replace: bool) -> Result<Output> {
+    let mut source = OneVersion::of(drive.files().as_ref(), key)?;
+    let files::Saved { bytes, blake3 } = files::save(&mut source, key, file, replace)?;
+    Ok((
+        json!({"ok": true, "key": key, "bytes": bytes, "blake3": blake3, "file": file.display().to_string(), "transport": "azlin/1",
+               "encrypted": true}),
+        format!("down {key}: {bytes} bytes, decrypted, into {} (BLAKE3 {blake3})\n", file.display()),
+    ))
+}
+
+/// How much of a file is in memory at a time.
+const PART: u64 = 8 * 1024 * 1024;
+
+/// A file of the drive from its first byte to its last, a part at a time. When somebody stores another version meanwhile, the next part is an
+/// error and not a piece of the other one.
+struct OneVersion<'a> {
+    drive: &'a dyn Drive,
+    key: &'a str,
+    size: u64,
+    version: Precondition,
+    /// The first byte that was not asked for yet.
+    next: u64,
+    part: std::io::Cursor<Vec<u8>>,
+}
+
+impl<'a> OneVersion<'a> {
+    fn of(drive: &'a dyn Drive, key: &'a str) -> Result<OneVersion<'a>> {
+        let info = drive.head(key).map_err(|why| match why {
+            DriveError::NotFound { .. } => anyhow!("the drive has no {key}"),
+            why => why.into(),
+        })?;
+        let etag = info.etag.ok_or_else(|| anyhow!("{key}: the drive does not say which version this is"))?;
+        Ok(OneVersion {
+            drive,
+            key,
+            size: info.size,
+            version: Precondition::Matches(etag),
+            next: 0,
+            part: std::io::Cursor::new(Vec::new()),
+        })
+    }
+}
+
+impl Read for OneVersion<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.part.read(into)?;
+        if read > 0 || into.is_empty() || self.next >= self.size {
+            return Ok(read);
+        }
+        let last = (self.next + PART).min(self.size) - 1;
+        let range = ByteRange {
+            start: self.next,
+            end: Some(last),
+        };
+        let part = self.drive.get_range_if(self.key, range, &self.version).map_err(std::io::Error::other)?;
+        if part.len() as u64 != last + 1 - self.next {
+            return Err(std::io::Error::other(format!("{}: a part came in another length", self.key)));
+        }
+        self.next = last + 1;
+        self.part = std::io::Cursor::new(part);
+        self.part.read(into)
+    }
+}
+
+fn ls(drive: &SpaceDrive, args: &Args) -> Result<Output> {
+    let prefix = args.rest().first().map_or("", String::as_str);
+    let objects = azul_storage::ops::list_all(drive.files().as_ref(), prefix)?;
+    Ok(files::listed(prefix, &objects))
+}
+
+fn rm(drive: &SpaceDrive, args: &Args) -> Result<Output> {
+    let key = args.rest().first().ok_or_else(|| anyhow!("azdrive cloud rm <key>"))?;
+    match drive.files().delete(key) {
+        Ok(()) | Err(DriveError::NotFound { .. }) => {}
+        Err(why) => return Err(why.into()),
+    }
+    Ok((json!({"ok": true, "key": key, "encrypted": true}), format!("deleted {key}\n")))
+}
+
+/// One pass of the sync of AzDrive, for `azctl test native`.
+#[cfg(feature = "test-hooks")]
+fn sync(settings: &Settings, args: &Args) -> Result<Output> {
+    use azcloud_kit::sync::session::{AutoDownload, SyncSession, SyncSetup};
+    let state = open_state(settings, args)?;
+    let name = state.device(args.value("--device-name"))?.name;
+    let folder = super::folder::folder_to_sync(&state, args)?;
+    with_device(settings, args, |device| {
+        let drive = drive_of(device, settings, args)?;
+        let mut setup = SyncSetup::new(drive.id(), "", &folder);
+        setup.auto_download = AutoDownload::Everything;
+        let pairing = setup.state_dir(&state.sync_dir());
+        let asks = drive.clone();
+        let session = SyncSession::named(setup, pairing, &name, Arc::clone(drive.files()) as Arc<dyn Drive>)
+            .with_restores(Arc::new(move || asks.restore_notice()));
+        let done = super::folder::one_pass(session, &folder)?;
+        if done.0["ok"] == json!(false) {
+            if let Err(out @ Fault::SignedOut(_)) = device.renew() {
+                return Err(out.into());
+            }
+        }
+        Ok(done)
+    })
+}
+
+#[cfg(test)]
+#[path = "servers_test.rs"]
+mod servers_test;

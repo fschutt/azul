@@ -26,29 +26,33 @@
 //! - `chain_wraps`: the chain wrap of a rekey in a `full` space (the old epoch's key under the new one).
 //! - `stop_serving`: the wraps the node stops serving to a grantee whose read access ended.
 //! - `notices`: `log_appended` for every entry and `key_epoch` for a new epoch (section 5.13).
+//! - `later`: the keys for somebody whose entry had to wait and counts now. The device that wrote the entry is
+//!   long gone, so another one brings them.
 //! - `obligations`: `RekeyDue` when a removal or a joiner of a forward space makes the current key
 //!   something somebody should not hold; a `space_rekey` clears it (`RekeyCleared`).
 
 use azlin_chain::Admitted as ChainAdmitted;
 use azlin_keys::CommitKind;
-use azlin_regbase::Place;
+use azlin_regbase::{LogName, Place, RecordPlace, RequestId};
 use azlin_seams::{
-    mutant, AccountId, ByteCount, ChainSeq, Epoch, Hash48, KeyId, MemberId, SpaceId, Stamp,
+    mutant, AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, KeyId, MemberId, SpaceId,
+    Stamp,
 };
 use azlin_space_log::{KeyChange, Position, UpTo};
 
-use crate::admit::{admit, AccountView, SignerFacts, SpaceRefusal};
+use crate::admit::{admit, check_chain, AccountView, SignerFacts, SpaceRefusal};
 use crate::epochs::EpochRecord;
 use crate::grant::{Deletes, Grant, GrantState, Grantee, Payer, Source};
-use crate::keep::LockRule;
+use crate::keep::{Keep, LockRule};
 use crate::kind::{HistoryMode, SpaceKind};
 use crate::ops::{RekeyReason, SpaceOp, SpaceOpName, TableName};
-use crate::proposal::SpaceProposal;
-use crate::request::RequestRow;
+use crate::proposal::{SpaceEntry, SpaceProposal};
+use crate::request::{FileRequest, RequestRow};
 use crate::role::{role_caps, GrantRole, SpaceRole};
 use crate::state::{
-    Authority, Core, EntryRecord, LogEndRow, Raised, SpaceRow, SpaceState, Waiting, Window,
+    Actor, Authority, Core, EntryRecord, LogEndRow, Raised, SpaceRow, SpaceState, Waiting, Window,
 };
+use crate::waits;
 
 /// An entry the permission check admitted: the witness `apply` takes. Only `admit` makes one (the
 /// constructor is crate-private; there is no `Clone`, `Default` or `From`).
@@ -62,7 +66,12 @@ use crate::state::{
 ///
 /// ```compile_fail,E0451
 /// // An admission cannot be built by hand: its fields are private.
-/// let _forged = azlin_spaces::Admitted { record: todo!(), cosigners: vec![] };
+/// let _forged = azlin_spaces::Admitted {
+///     record: todo!(),
+///     cosigners: vec![],
+///     counts_from: todo!(),
+///     ends: vec![],
+/// };
 /// ```
 ///
 /// Implements planning/architecture.md section 5.9 ("The server enforces only what was signed") and the
@@ -73,12 +82,58 @@ use crate::state::{
 pub struct Admitted {
     record: EntryRecord,
     cosigners: Vec<MemberId>,
+    /// From when on it counts: its own stamp, or a later one when it has to wait.
+    counts_from: Stamp,
+    /// The waits that are over at its stamp, in the order in which they ended.
+    ends: Vec<(ChainSeq, WaitEnd)>,
+}
+
+/// What the check of an entry found out about it, as far as the bytes of the entry do not say it. The node
+/// keeps it beside the entry, and with it [`apply_stored`] works out the state again without a second check.
+///
+/// Example: Dave let Carol in when he was a manager, and is gone since June. His entry still counts. So the
+/// row says who he was and by which right he signed.
+///
+/// Implements planning/architecture.md section 5.9 ("the metadata group applies each entry once").
+///
+/// Caller: `Admitted::judged`, `apply_stored`; the node's row beside each entry (SPACES-APPLY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Judged {
+    /// The account and the member of the device that signed it.
+    pub by: Actor,
+    /// The rule that let him sign it.
+    pub authority: Authority,
+    /// From when on it counts. For an entry that did not have to wait this is the leader's stamp of it.
+    pub counts_from: Stamp,
+    /// How its wait ended. `None` for an entry that did not have to wait, and as long as it waits; then
+    /// [`SpaceDelta::WaitingOver`] says it.
+    pub wait: Option<WaitEnd>,
 }
 
 impl Admitted {
     /// Makes the witness. Only `admit` calls it.
-    pub(crate) fn new(record: EntryRecord, cosigners: Vec<MemberId>) -> Admitted {
-        Admitted { record, cosigners }
+    pub(crate) fn new(
+        record: EntryRecord,
+        cosigners: Vec<MemberId>,
+        counts_from: Stamp,
+        ends: Vec<(ChainSeq, WaitEnd)>,
+    ) -> Admitted {
+        Admitted {
+            record,
+            cosigners,
+            counts_from,
+            ends,
+        }
+    }
+
+    /// What the check found out, for the row beside the entry.
+    pub fn judged(&self) -> Judged {
+        Judged {
+            by: self.record.actor,
+            authority: self.record.authority,
+            counts_from: self.counts_from,
+            wait: None,
+        }
     }
 
     /// The position of the entry.
@@ -153,7 +208,21 @@ pub enum WaitEnd {
     Stopped,
     /// A later entry about the same thing counts already.
     Overtaken,
+    /// The time was over, and the rules of that time do not allow the order any more. Example: the device
+    /// that signed it was taken out.
+    NotAllowedAnyMore,
 }
+
+words!(
+    WaitEnd,
+    "end of a wait",
+    [
+        Counts => "counts",
+        Stopped => "stopped",
+        Overtaken => "overtaken",
+        NotAllowedAnyMore => "not_allowed_any_more",
+    ]
+);
 
 /// A wrap that must exist: the recipient (a member, an external member, a group or a capability: the
 /// space key is wrapped to a group's key, not to each member of it) and the epoch whose key it holds.
@@ -169,6 +238,34 @@ pub struct WrapNeed {
     pub to: Grantee,
     /// The epoch whose key it must hold.
     pub epoch: Epoch,
+}
+
+/// The address of a file request that an uploader needs: the id of the request and the secret with which a
+/// file is sealed to it. It comes to him sealed, like a key.
+///
+/// Implements planning/architecture.md section 5.12 (Requests).
+///
+/// Caller: `SpaceEffects::request_wraps`; the wraps of the kind `RequestAddress` (SPACES-APPLY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestWrapNeed {
+    /// Who needs it.
+    pub to: Grantee,
+    /// The file request to which he sends.
+    pub request: RequestId,
+}
+
+/// The keys that nobody has brought yet, because the entry that gives them to somebody waited and counts only
+/// now. The next device that may read the space brings them (`keys_add`).
+///
+/// Implements planning/architecture.md section 5.5 (wraps) and section 7.5.
+///
+/// Caller: `SpaceEffects::later`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeysLater {
+    /// The wraps that must exist.
+    pub wraps: Vec<WrapNeed>,
+    /// The addresses of file requests.
+    pub request_wraps: Vec<RequestWrapNeed>,
 }
 
 /// The chain wrap of a rotation: the key of epoch `of` wrapped under the key of epoch `under`, so that
@@ -269,6 +366,10 @@ pub struct SpaceEffects {
     pub wraps: Vec<WrapNeed>,
     /// The chain wrap of a rotation.
     pub chain_wraps: Vec<ChainWrapNeed>,
+    /// The addresses of file requests that must exist: one when the entry makes somebody an uploader.
+    pub request_wraps: Vec<RequestWrapNeed>,
+    /// The keys for the grants whose wait is over now. Whoever wrote this entry has not to bring them.
+    pub later: KeysLater,
     /// The wraps to stop serving.
     pub stop_serving: Vec<StopServing>,
     /// The notices to send.
@@ -279,12 +380,14 @@ pub struct SpaceEffects {
 
 impl SpaceEffects {
     /// The effects of an entry that was applied, before its op's changes are added.
-    fn applied() -> SpaceEffects {
+    pub(crate) fn applied() -> SpaceEffects {
         SpaceEffects {
             applied: true,
             rows: Vec::new(),
             wraps: Vec::new(),
             chain_wraps: Vec::new(),
+            request_wraps: Vec::new(),
+            later: KeysLater::default(),
             stop_serving: Vec::new(),
             notices: Vec::new(),
             obligations: Vec::new(),
@@ -298,11 +401,24 @@ impl SpaceEffects {
             ..SpaceEffects::applied()
         }
     }
+
+    /// Adds what a later step does.
+    fn extend(&mut self, next: SpaceEffects) {
+        self.rows.extend(next.rows);
+        self.wraps.extend(next.wraps);
+        self.chain_wraps.extend(next.chain_wraps);
+        self.request_wraps.extend(next.request_wraps);
+        self.later.wraps.extend(next.later.wraps);
+        self.later.request_wraps.extend(next.later.request_wraps);
+        self.stop_serving.extend(next.stop_serving);
+        self.notices.extend(next.notices);
+        self.obligations.extend(next.obligations);
+    }
 }
 
 /// An op that fits the state, with everything `apply` needs to change the state without a further
 /// check.
-enum Plan {
+pub(crate) enum Plan {
     Create {
         kind: SpaceKind,
         history: HistoryMode,
@@ -336,15 +452,33 @@ enum Plan {
     History {
         mode: HistoryMode,
     },
+    Keep(Keep),
+    /// The row of a file request after the order: made, changed or ended.
+    Request(RequestChange),
+    LogEnd {
+        epoch: Epoch,
+        log: LogName,
+        end: RecordPlace,
+    },
+    Stop {
+        waiting: ChainSeq,
+    },
+}
+
+/// What an order does to a file request.
+pub(crate) enum RequestChange {
+    /// It is new.
+    Made(FileRequest),
+    /// It has other limits now, and its row says since when it is there.
+    Changed(RequestRow, FileRequest),
+    /// It takes nothing any more.
+    Ended(RequestRow),
 }
 
 /// Whether the op fits the state, and what it needs: `None` when the entry cannot be applied to this
-/// state (the space is archived, the op does not fit the state's phase, the grant to revoke is not in
-/// force, the epoch is not the next).
-fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
-    if state.archived.is_some() {
-        return None;
-    }
+/// state (the op does not fit the state's phase, the grant to revoke is not in force, the epoch is not the
+/// next, the file request has ended, the entry to stop does not wait).
+pub(crate) fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
     match op {
         SpaceOp::Create {
             kind,
@@ -421,16 +555,44 @@ fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
             state.core.as_ref()?;
             Some(Plan::History { mode: *mode })
         }
-        // `admit` refuses these as `NotYet`.
-        SpaceOp::Keep(_)
-        | SpaceOp::RequestSet(_)
-        | SpaceOp::RequestEnd { .. }
-        | SpaceOp::LogEndAdd { .. }
-        | SpaceOp::Stop { .. } => None,
+        SpaceOp::Keep(keep) => {
+            state.core.as_ref()?;
+            Some(Plan::Keep(*keep))
+        }
+        SpaceOp::RequestSet(request) => {
+            state.core.as_ref()?;
+            match state.requests.get(&request.request) {
+                None => Some(Plan::Request(RequestChange::Made(request.clone()))),
+                Some(row) if row.ended_at.is_none() => {
+                    let change = RequestChange::Changed(row.clone(), request.clone());
+                    Some(Plan::Request(change))
+                }
+                Some(_has_ended) => None,
+            }
+        }
+        SpaceOp::RequestEnd { request } => {
+            let row = state.requests.get(request)?;
+            let is_open = row.ended_at.is_none();
+            is_open.then(|| Plan::Request(RequestChange::Ended(row.clone())))
+        }
+        SpaceOp::LogEndAdd { epoch, log, end } => {
+            state.core.as_ref()?;
+            Some(Plan::LogEnd {
+                epoch: *epoch,
+                log: *log,
+                end: *end,
+            })
+        }
+        SpaceOp::Stop { entry } => {
+            let waiting = state.waiting_at(entry)?;
+            Some(Plan::Stop {
+                waiting: waiting.place.seq,
+            })
+        }
     }
 }
 
-/// The grant row an op makes.
+/// The grant row an op makes. The access that it gives begins at `seq` of the list, and at the time `now`.
 fn new_grant(
     grantee: Grantee,
     role: GrantRole,
@@ -491,6 +653,25 @@ fn raise_due(state: &mut SpaceState, raised: Raised, out: &mut SpaceEffects) {
     state.due.push(raised);
 }
 
+/// An entry at the moment from which it counts.
+pub(crate) struct Counted {
+    /// Its number.
+    pub(crate) seq: ChainSeq,
+    /// The newest entry of the list at that moment: this one, when it did not have to wait. The access of a new
+    /// reader begins here.
+    pub(crate) since: ChainSeq,
+    /// The next free number. From there on a new manager can sign.
+    pub(crate) next: ChainSeq,
+    /// The time from which it counts.
+    pub(crate) at: Stamp,
+    pub(crate) signer: DeviceId,
+    pub(crate) actor: Actor,
+    /// How far its author had read the log of the team.
+    pub(crate) team: Place,
+    /// Whether it had to wait. Then nobody has brought the keys that it gives.
+    pub(crate) waited: bool,
+}
+
 /// Applies an admitted entry to the state, once, in order.
 ///
 /// The op must fit the state (checked again here: an `Admitted` made against another state is not
@@ -499,36 +680,106 @@ fn raise_due(state: &mut SpaceState, raised: Raised, out: &mut SpaceEffects) {
 /// serving, the notices and the obligations. Otherwise the state is untouched and the effects are empty
 /// with `applied == false`.
 ///
+/// An entry that has to wait changes only the list of the entries that wait. The waits that are over at the
+/// stamp of the entry end first, and their effects stand before those of the entry.
+///
 /// Implements planning/architecture.md section 5.9 ("the metadata group applies each entry once"),
 /// section 5.5 (rotation), section 5.6 (what a removal costs) and section 12 E1 (the pure function the
 /// metadata group and every device run).
 ///
 /// Caller: the registry glue (SPACES-APPLY, inside the metadata group's apply), `replay`, the tests.
 pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
-    let record = a.record;
-    let Some(plan) = plan(state, &record.op) else {
+    let Admitted {
+        record,
+        cosigners: _,
+        counts_from,
+        ends,
+    } = a;
+    if ends.is_empty() {
+        return append(state, record, counts_from);
+    }
+    let mut next = state.clone();
+    let mut out = SpaceEffects::applied();
+    for (seq, how) in ends {
+        if !waits::end(&mut next, seq, how, &mut out) {
+            return SpaceEffects::not_applied();
+        }
+    }
+    let effects = append(&mut next, record, counts_from);
+    if !effects.applied {
+        return effects;
+    }
+    *state = next;
+    out.extend(effects);
+    out
+}
+
+/// Puts the entry at the end of the list. When it counts at once its order is carried out; else it waits.
+fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> SpaceEffects {
+    if state.archived.is_some() {
+        return SpaceEffects::not_applied();
+    }
+    let (Some(plan), Some(next)) = (plan(state, &record.op), record.seq.next()) else {
         return SpaceEffects::not_applied();
     };
-    let Some(after) = record.seq.next() else {
-        return SpaceEffects::not_applied();
+    let counted = Counted {
+        seq: record.seq,
+        since: record.seq,
+        next,
+        at: record.at,
+        signer: record.signer,
+        actor: record.actor,
+        team: record.team,
+        waited: false,
     };
-    let seq = record.seq;
-    let now = record.at;
-    let signer = record.signer;
-    let actor = record.actor;
-    let team: Place = record.team;
-    let op_name = record.op.name();
+    let waiting = Waiting {
+        place: Place {
+            seq: record.seq,
+            hash: record.hash,
+            restores: record.epoch,
+        },
+        by: record.actor,
+        asked_at: record.at,
+        counts_from,
+    };
+    let op = record.op.clone();
     // The chain moves with the entry, or the entry is not applied: nothing below can fail.
     match state.chain.admit(record) {
         Ok(ChainAdmitted::Appended { .. }) => {}
         Ok(ChainAdmitted::AlreadyHeld { .. }) | Err(_) => return SpaceEffects::not_applied(),
     }
-    state.signers.insert(signer, actor);
+    state.signers.insert(counted.signer, counted.actor);
     let mut out = SpaceEffects::applied();
     out.notices.push(SpaceNotice::LogAppended {
         space: state.id,
-        op: op_name,
+        op: op.name(),
     });
+    if waiting.counts_from > waiting.asked_at {
+        state.waiting.insert(counted.seq, waiting);
+        out.rows.push(SpaceDelta::Waiting(waiting));
+    } else {
+        perform(state, plan, &counted, &mut out);
+        waits::overtake(state, &op, counted.seq, &mut out);
+    }
+    // The chain head moved with every entry: the `reg_space` row comes first.
+    if let Some(row) = state.row() {
+        out.rows.insert(0, SpaceDelta::Space(row));
+    }
+    out
+}
+
+/// Carries out the order of an entry that counts now.
+pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: &mut SpaceEffects) {
+    let Counted {
+        seq,
+        since,
+        next: after,
+        at: now,
+        signer,
+        actor,
+        team,
+        waited,
+    } = *entry;
     match plan {
         Plan::Create {
             kind,
@@ -569,6 +820,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 now,
             );
             state.grants.insert(grantee, grant.clone());
+            state.managers_since.insert(grantee, now);
             open_window(state, &grantee, after);
             out.rows.push(SpaceDelta::Grant(grant));
             out.wraps.push(WrapNeed { to: grantee, epoch });
@@ -602,7 +854,10 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 .as_ref()
                 .is_some_and(|grant| grant.caps().can_make_entries());
             let new_writes = role_caps(role.word()).can_make_entries();
-            let mut grant = new_grant(grantee, role, cap_bytes, (payer, deletes), seq, now);
+            let old_request = was_active
+                .as_ref()
+                .and_then(|grant| its_request(&grant.role));
+            let mut grant = new_grant(grantee, role, cap_bytes, (payer, deletes), since, now);
             // An update that keeps the grantee's read access keeps where the access began; gaining read
             // access is a new beginning (the position `chain_visible_to` is asked about).
             if let Some(held) = &was_active {
@@ -612,30 +867,50 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 }
             }
             state.grants.insert(grantee, grant.clone());
-            if is_direct(&grantee) {
-                let now_manager = role.word() == SpaceRole::Manager;
-                if !old_manager && now_manager {
+            let now_manager = role.word() == SpaceRole::Manager;
+            if !old_manager && now_manager {
+                state.managers_since.insert(grantee, now);
+                if is_direct(&grantee) {
                     open_window(state, &grantee, after);
-                } else if old_manager && !now_manager {
+                }
+            } else if old_manager && !now_manager {
+                state.managers_since.remove(&grantee);
+                if is_direct(&grantee) {
                     close_window(state, &grantee, after);
                 }
             }
             out.rows.push(SpaceDelta::Grant(grant));
+            if let Some(request) = its_request(&role).filter(|new| old_request != Some(*new)) {
+                let need = RequestWrapNeed {
+                    to: grantee,
+                    request,
+                };
+                if waited {
+                    out.later.request_wraps.push(need);
+                } else {
+                    out.request_wraps.push(need);
+                }
+            }
             if new_reads && !old_reads {
                 match mode {
                     HistoryMode::Full => {
                         if mutant!("spaces_forward_style_grant_in_full") {
-                            raise_due(state, due(RekeyReason::Joiner), &mut out);
+                            raise_due(state, due(RekeyReason::Joiner), out);
                         } else if !mutant!("spaces_grant_wrap_missing") {
-                            out.wraps.push(WrapNeed {
+                            let need = WrapNeed {
                                 to: grantee,
                                 epoch: current,
-                            });
+                            };
+                            if waited {
+                                out.later.wraps.push(need);
+                            } else {
+                                out.wraps.push(need);
+                            }
                         }
                     }
                     HistoryMode::Forward => {
                         if !mutant!("spaces_forward_grant_no_rekey_due") {
-                            raise_due(state, due(RekeyReason::Joiner), &mut out);
+                            raise_due(state, due(RekeyReason::Joiner), out);
                         }
                     }
                 }
@@ -652,7 +927,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             // it does not (section 5.6).
             let stops_writing = old_writes && !new_writes;
             if (stops_reading || stops_writing) && !mutant!("spaces_revoke_no_rekey_due") {
-                raise_due(state, due(RekeyReason::Removal), &mut out);
+                raise_due(state, due(RekeyReason::Removal), out);
             }
         }
         Plan::Revoke {
@@ -664,6 +939,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             revoked.state = GrantState::Revoked;
             revoked.removed_at = Some(now);
             state.grants.insert(grantee, revoked.clone());
+            state.managers_since.remove(&grantee);
             if is_direct(&grantee) && revoked.role.word() == SpaceRole::Manager {
                 close_window(state, &grantee, after);
             }
@@ -682,7 +958,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                         grantee,
                         reason: RekeyReason::Removal,
                     };
-                    raise_due(state, ended, &mut out);
+                    raise_due(state, ended, out);
                 }
             }
         }
@@ -754,12 +1030,47 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 }
             }
         }
+        Plan::Keep(keep) => {
+            if let Some(core) = state.core.as_mut() {
+                match keep {
+                    Keep::History { days } => core.history_days = Some(days),
+                    Keep::NewObjects { rule } => core.new_objects = rule,
+                }
+            }
+        }
+        Plan::Request(change) => {
+            let row = match change {
+                RequestChange::Made(request) => RequestRow {
+                    request,
+                    made_at: now,
+                    ended_at: None,
+                },
+                RequestChange::Changed(row, request) => RequestRow { request, ..row },
+                RequestChange::Ended(row) => RequestRow {
+                    ended_at: Some(now),
+                    ..row
+                },
+            };
+            state.requests.insert(row.request.request, row.clone());
+            out.rows.push(SpaceDelta::Request(row));
+        }
+        Plan::LogEnd { epoch, log, end } => {
+            state.log_ends.insert((epoch, log), end);
+            out.rows
+                .push(SpaceDelta::LogEnd(LogEndRow { epoch, log, end }));
+        }
+        Plan::Stop { waiting } => {
+            waits::end(state, waiting, WaitEnd::Stopped, out);
+        }
     }
-    // The chain head moved with every entry: the `reg_space` row comes first.
-    if let Some(row) = state.row() {
-        out.rows.insert(0, SpaceDelta::Space(row));
+}
+
+/// The file request to which somebody with this role sends.
+fn its_request(role: &GrantRole) -> Option<RequestId> {
+    match role {
+        GrantRole::Uploader { request } => Some(*request),
+        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => None,
     }
-    out
 }
 
 /// One entry of a chain to replay, with the facts the check needs.
@@ -806,7 +1117,11 @@ pub enum ReplayRefusal {
 ///
 /// `view` is the account as the entries were made in it: for a chain that is checked long after the fact
 /// the glue replays step by step with the facts as of each entry instead, and calls `admit` and `apply`
-/// itself.
+/// itself, and [`crate::settle_to_head`] at the end.
+///
+/// `head` is the time of the signed head that covers the entries. An entry that lies after it is refused
+/// ([`SpaceRefusal::AfterHead`]). The state stands at the time of the newest entry: [`crate::settle`] brings it to the
+/// time of the head.
 ///
 /// Implements planning/architecture.md section 5.9 ("the chain authenticates itself, any copy can
 /// restore it") and section 12 E1 (every device runs its own check).
@@ -818,11 +1133,13 @@ pub fn replay(
     account: AccountId,
     steps: Vec<ReplayStep>,
     view: &dyn AccountView,
+    head: Stamp,
 ) -> Result<SpaceState, ReplayRefusal> {
     let mut state = SpaceState::new(space, account);
     for step in steps {
         let at = step.proposal.entry().text.seq;
-        let admitted = admit(&state, &step.proposal, &step.who, view, step.now)
+        let admitted = waits::came_before(step.now, head)
+            .and_then(|()| admit(&state, &step.proposal, &step.who, view, step.now))
             .map_err(|why| ReplayRefusal::Refused { at, why })?;
         let effects = apply(&mut state, admitted);
         if !effects.applied {
@@ -830,4 +1147,47 @@ pub fn replay(
         }
     }
     Ok(state)
+}
+
+/// Puts an entry that was taken once at the end of the list again, as it was judged then. `at` is its stamp.
+///
+/// The node keeps the entries and what the check of each found out ([`Judged`]). It works out a state from them
+/// when it has none at hand. Only the links between the entries are checked: nobody judges an entry a second
+/// time by the rules or the people of today.
+///
+/// A wait that is over ends as `Judged::wait` of its entry says. When the last entry is there, the time of a
+/// waiting one can have come since. If the node had ended that wait, [`crate::settle_stored`] does it again.
+///
+/// # Errors
+///
+/// [`ReplayRefusal::Refused`]: the entry does not continue the list. [`ReplayRefusal::NotApplied`]: what was
+/// kept does not fit the list. The state is as it was before.
+///
+/// Implements planning/architecture.md section 5.9 ("the metadata group applies each entry once").
+///
+/// Caller: the node, when it reads a member list from its rows (SPACES-APPLY).
+pub fn apply_stored(
+    state: &mut SpaceState,
+    entry: &SpaceEntry,
+    judged: &Judged,
+    at: Stamp,
+) -> Result<SpaceEffects, ReplayRefusal> {
+    let seq = entry.text.seq;
+    let not_applied = ReplayRefusal::NotApplied { at: seq };
+    let record = EntryRecord::of(entry, judged.by, judged.authority, at);
+    check_chain(state, &record).map_err(|why| ReplayRefusal::Refused { at: seq, why })?;
+    let ends = match waits::settled_as_stored(state, at) {
+        Ok(None) => Vec::new(),
+        Ok(Some(settled)) => settled.ends,
+        Err(waits::NoOutcome { .. }) => return Err(not_applied),
+    };
+    let admitted = Admitted::new(record, Vec::new(), judged.counts_from, ends);
+    let effects = apply(state, admitted);
+    if !effects.applied {
+        return Err(not_applied);
+    }
+    if let Some(how) = judged.wait.filter(|_| state.waiting.contains_key(&seq)) {
+        state.stored_ends.insert(seq, how);
+    }
+    Ok(effects)
 }

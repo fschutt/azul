@@ -23,8 +23,8 @@ use std::ops::Bound;
 
 use azlin_content::PackName;
 use azlin_links::{
-    ChangeMark, Changed, Counters, LinkRecord, Made, OptionName, PausedBy, Pauses,
-    PublicLinkId, SeenDevice, Slug, SLUG_MAX_LEN,
+    ChangeMark, Changed, Counters, LinkRecord, Made, OptionName, PausedBy, Pauses, PublicLinkId,
+    SeenDevice, Slug, SLUG_MAX_LEN,
 };
 use azlin_regbase::{
     AccountId, DropId, LeaderTime, MemberId, RequestId, SealPublic, Sent, SignatureSet,
@@ -163,6 +163,8 @@ pub struct RequestNow {
     /// What a manager signed. The member list says it, and nobody changes it here.
     pub row: RequestRow,
     pub counted: Counted,
+    /// The link that shows this request to its visitors, if there is one. When the link is over, the request takes nothing any more.
+    pub link: Option<PublicLinkId>,
 }
 
 impl RequestNow {
@@ -546,6 +548,7 @@ impl Canon for RequestNow {
         self.row.ended_at.put(w);
         w.u32(self.counted.files);
         self.counted.bytes.put(w);
+        self.link.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<RequestNow, CanonError> {
@@ -560,18 +563,37 @@ impl Canon for RequestNow {
                 files: r.u32()?,
                 bytes: <ByteCount as Canon>::get(r)?,
             },
+            link: Option::<PublicLinkId>::get(r)?,
+        })
+    }
+}
+
+impl Canon for Coming {
+    fn put(&self, w: &mut Writer) {
+        let Coming { sent, first } = self;
+        w.raw(sent.request.as_bytes());
+        w.raw(sent.drop.as_bytes());
+        w.u64(sent.length);
+        w.raw(sent.hash.as_bytes());
+        first.map(|first| *first.as_bytes()).put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Coming, CanonError> {
+        Ok(Coming {
+            sent: Sent {
+                request: get_request(r)?,
+                drop: get_drop(r)?,
+                length: r.u64()?,
+                hash: PackName::from_bytes(r.array::<32>()?),
+            },
+            first: Option::<[u8; 16]>::get(r)?.map(DropId::from_bytes),
         })
     }
 }
 
 impl Canon for DropRow {
     fn put(&self, w: &mut Writer) {
-        let Coming { sent, first } = &self.what;
-        w.raw(sent.request.as_bytes());
-        w.raw(sent.drop.as_bytes());
-        w.u64(sent.length);
-        w.raw(sent.hash.as_bytes());
-        first.map(|first| *first.as_bytes()).put(w);
+        self.what.put(w);
         self.at.put(w);
         w.u8(match self.counts {
             Counts::WhileItLies => 1,
@@ -581,15 +603,7 @@ impl Canon for DropRow {
 
     fn get(r: &mut Reader<'_>) -> Result<DropRow, CanonError> {
         Ok(DropRow {
-            what: Coming {
-                sent: Sent {
-                    request: get_request(r)?,
-                    drop: get_drop(r)?,
-                    length: r.u64()?,
-                    hash: PackName::from_bytes(r.array::<32>()?),
-                },
-                first: Option::<[u8; 16]>::get(r)?.map(DropId::from_bytes),
-            },
+            what: Coming::get(r)?,
             at: LeaderTime::get(r)?,
             counts: match r.u8()? {
                 1 => Counts::WhileItLies,

@@ -281,7 +281,7 @@ pub(crate) struct Out {
     pub(crate) registry: Vec<RegistryDelta>,
     pub(crate) credentials_invalidated: bool,
     pub(crate) persons: Vec<PersonNotice>,
-    /// The member whose old ways back in ended with it.
+    /// The member one of whose ways back in ended with it.
     pub(crate) new_ways: Option<MemberId>,
 }
 
@@ -482,12 +482,23 @@ fn end_wait(
     let Some(waiting) = forget_wait(state, asked, how, mark, registry) else {
         return;
     };
+    take_back(state, &waiting, mark, registry);
+}
+
+/// Takes back what an order showed while it waited, because it will never count: the laptop that waited is out, and
+/// the row of an escrow opening is gone.
+pub(crate) fn take_back(
+    state: &mut TeamState,
+    waiting: &Waiting,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
     if let Op::DeviceAdd { device, .. } = &waiting.order {
         take_device_out(state, device, Wipe::Keep, mark, registry);
     }
     if let Op::EscrowOpen { .. } = &waiting.order {
-        state.pending_opens.remove(&asked);
-        registry.push(RegistryDelta::EscrowOpenStopped(asked));
+        state.pending_opens.remove(&waiting.place.seq);
+        registry.push(RegistryDelta::EscrowOpenStopped(waiting.place.seq));
     }
 }
 
@@ -538,7 +549,8 @@ pub(crate) fn take_device_out(
     if found.state == DeviceState::Revoked {
         return;
     }
-    let had_the_key = found.state.is_active_at(mark.stamp);
+    // A laptop whose order ends at the last second of its wait never was active, so nobody sealed anything to it.
+    let had_the_key = found.state == DeviceState::Active;
     let member = found.member;
     found.state = DeviceState::Revoked;
     found.revoked_at = Some(mark.stamp);
@@ -607,7 +619,7 @@ fn key_is_due(
     if found.keys.is_none() || found.key_stands != KeyStands::InUse {
         return;
     }
-    found.key_stands = KeyStands::Due { since: mark.seq };
+    found.key_stands = KeyStands::Due { since: mark.place };
     found.log_seq = mark.seq;
     registry.push(RegistryDelta::Member(found.clone()));
 }
@@ -758,6 +770,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 key_stands: KeyStands::InUse,
                 in_role: InRole::Since(stamp),
                 admin_since: InRole::Since(stamp),
+                role_from: mark.place,
                 passkeys: BTreeMap::new(),
                 passkey_missed_until: None,
                 recovery: None,
@@ -841,6 +854,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }
             if found.role != *role {
                 found.in_role = InRole::Since(stamp);
+                found.role_from = mark.place;
                 if !(is_admin_class(found.role) && is_admin_class(*role)) {
                     found.admin_since = InRole::Since(stamp);
                 }
@@ -1200,11 +1214,15 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
     }
 }
 
-/// `recovery_set`: the set counts from now on, wraps and all, in the place of the one before. What an older
-/// way had begun ends: whoever has the old paper is out with it.
+/// `recovery_set`: the set counts from now on, wraps and all, in the place of the one before. What a way had begun
+/// that is not in it any more ends: whoever has the old paper is out with it. A way that stays goes on.
 fn recovery_set(state: &mut TeamState, member: &MemberId, set: WaySet, mark: Mark) -> Option<Out> {
     let found = state.members.get_mut(member)?;
-    let had_ways = found.recovery.is_some();
+    let before = found.recovery.iter().flat_map(|set| &set.ways);
+    let gone: Vec<Way> = before
+        .filter(|(way, keys)| set.ways.get(*way) != Some(*keys))
+        .map(|(way, _)| *way)
+        .collect();
     let signs = set.ways.iter().map(|(way, keys)| (*way, keys.sign.clone()));
     let ways = signs.collect();
     found.recovery = Some(set);
@@ -1216,13 +1234,16 @@ fn recovery_set(state: &mut TeamState, member: &MemberId, set: WaySet, mark: Mar
             ways,
         },
     ];
-    if had_ways {
+    // Whoever has the old paper may have opened the key of the person with it. A second way beside the paper takes
+    // nothing from anybody.
+    let is_a_loss = !gone.is_empty();
+    if is_a_loss {
         key_is_due(state, member, mark, &mut registry);
     }
-    let of_old_ways = waits(
-        state,
-        |waiting| matches!(waiting.by, Actor::Recovery { member: whose, .. } if whose == *member),
-    );
+    let of_old_ways = waits(state, |waiting| {
+        matches!(waiting.by, Actor::Recovery { member: whose, way }
+            if whose == *member && gone.contains(&way))
+    });
     for asked in of_old_ways {
         end_wait(
             state,
@@ -1235,7 +1256,7 @@ fn recovery_set(state: &mut TeamState, member: &MemberId, set: WaySet, mark: Mar
     end_older_sets(state, member, mark, &mut registry);
     Some(Out {
         registry,
-        new_ways: had_ways.then_some(*member),
+        new_ways: is_a_loss.then_some(*member),
         ..Out::default()
     })
 }

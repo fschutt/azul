@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use azlin_escalate_e2::account::{add, remove_all, remove_one, signer_of, Account, Draft};
+use azlin_escalate_e2::account::{add, is_told, remove_all, remove_one, signer_of, Account, Draft};
 use azlin_escalate_e2::order;
 use azlin_escalate_e2::people::{
     read_cards, Device, Dice, HasKey, OpenWay, Passkey, Service, Signs,
@@ -18,7 +18,8 @@ use azlin_escalate_e2::{check, Fault};
 use azlin_regbase::Way;
 use azlin_seams::{AccountKind, DeviceId, MemberId, Span};
 use azlin_teamlog::{
-    AppName, MemberState, Op, OpName, PasskeyRefusal, Refusal, Role, Signer, Which, Wipe,
+    AppName, EscrowReason, MemberState, Op, OpName, PasskeyRefusal, Refusal, Role, Signer, Subject,
+    Which, Wipe,
 };
 
 /// Everything that somebody could send to get into the account of `of`, or to keep her out.
@@ -78,8 +79,9 @@ fn stays_out(account: &mut Account, people: &People, emil: &Someone) -> Result<(
         let draft = Draft::new(&people.anna.device, set.order).with(key);
         if let Ok(sent) = account.send("a set with a removed admin beside it", draft)? {
             account.waits_until(&sent, OpName::RecoverySet, order::DEVICE_ALONE)?;
-            let carl = &people.other(0)?.device;
-            account.takes("Carl says stop", Draft::new(carl, sent.stop()))?;
+            let (carl, dora) = (people.other(0)?, people.other(1)?);
+            let stop = Draft::new(&carl.device, sent.stop()).with(&dora.device);
+            account.takes("Carl and Dora say stop", stop)?;
         }
     }
     account.a_sleeper_reads_the_same()
@@ -495,6 +497,75 @@ fn a_list_of_passkeys_that_gets_shorter_step_by_step_opens_no_door() -> Result<(
     account.waits_until(&sent, OpName::DeviceAdd, order::WITHOUT_PASSKEY)
 }
 
+/// Anna has no passkey at all, so nobody can ask for one, and her laptop lets a device in by itself. The program
+/// lets its own device in, and that one brings its own passkey along. If this list counted at once, every order
+/// that asks for a finger would have one a second later. So the list waits a day, and the phone can end it.
+#[test]
+fn a_passkey_that_a_new_device_brings_is_nobodys_finger_yet() -> Result<(), Fault> {
+    for (number, end) in [(2041, End::ThePhoneSaysStop), (2042, End::NobodyLooks)] {
+        let (mut account, people) = team(AnnaIs::OneOfTwoOwners, Has::LaptopAndPhone, number)?;
+        let anna = &people.anna;
+        let friend = people.friend()?;
+        let none = list_of(anna.id, &[])?;
+        let draft = Draft::new(&anna.device, none).seen_by(&anna.passkey);
+        account.takes("Anna wants no passkey any more", draft)?;
+        account.passes(Span::days(2))?;
+
+        let his = Device::draw(anna.id, account.dice())?;
+        let made = Passkey::draw(account.dice())?;
+        account.takes("his device", Draft::new(&anna.device, add(&his)))?;
+        check("it is in at once", account.works(&his)?)?;
+        let list = list_of(anna.id, &[&made])?;
+        // His own passkey says yes to its own list, and that is nobody's word.
+        let draft = Draft::new(&his, list.clone()).seen_by(&made);
+        let why = account.refuses("a list that confirms itself", draft)?;
+        let not_listed = Refusal::Passkey(PasskeyRefusal::NotListed);
+        check("the passkey is in no list yet", why == not_listed)?;
+        let listed = account.takes("the list", Draft::new(&his, list))?;
+        account.waits_until(&listed, OpName::PasskeysSet, order::WITHOUT_PASSKEY)?;
+
+        account.passes(Span::secs(1))?;
+        let role = Op::MemberRole {
+            member: friend.id,
+            role: Role::Owner,
+            admin_scope: None,
+        };
+        let draft = Draft::new(&his, role.clone()).seen_by(&made);
+        let why = account.refuses("a role, one second later", draft)?;
+        check("the passkey still says nothing", why == not_listed)?;
+        let given = account.takes("a role without a finger", Draft::new(&his, role))?;
+        account.waits_until(&given, OpName::MemberRole, order::WITHOUT_PASSKEY)?;
+        check("the friend is no owner", !account.is_owner(&friend.id))?;
+
+        let phone = people.phone()?;
+        match end {
+            End::ThePhoneSaysStop => {
+                for sent in [&listed, &given] {
+                    account.takes("the phone says stop", Draft::new(phone, sent.stop()))?;
+                }
+                account.takes("his device goes", Draft::new(phone, remove_one(his.id)))?;
+                account.passes(Span::days(2))?;
+                check("the friend never was one", !account.is_owner(&friend.id))?;
+                check("his device is out", account.is_out(&his))?;
+            }
+            End::NobodyLooks => {
+                account.passes(order::WITHOUT_PASSKEY)?;
+                check("a day later both count", account.is_owner(&friend.id))?;
+                check("the list too", !account.waits(&listed))?;
+            }
+        }
+        account.a_sleeper_reads_the_same()?;
+    }
+    Ok(())
+}
+
+/// How the day after such an order ends.
+#[derive(Clone, Copy)]
+enum End {
+    ThePhoneSaysStop,
+    NobodyLooks,
+}
+
 /// Anna herself takes a passkey out, with her finger. She waits for nothing.
 #[test]
 fn a_passkey_that_goes_with_a_finger_leaves_no_wait() -> Result<(), Fault> {
@@ -628,6 +699,151 @@ fn an_owner_who_is_being_removed_can_say_no() -> Result<(), Fault> {
     check("then she is out", !account.is_owner(&anna.id))?;
     check("and signs nothing", !account.works(&anna.device)?)?;
     account.a_sleeper_reads_the_same()
+}
+
+/// Anna has a laptop and a phone, and Bob lets a second laptop of hers in. A year later that one is stolen. It is a
+/// device like the others: a paper that it makes alone waits 30 days, also when it has thrown the others out first.
+/// Only a device that came because the others were gone makes the first paper at once.
+#[test]
+fn a_device_that_was_helped_in_is_no_new_beginning_for_ever() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::OneOfTwoOwners, Has::LaptopAndPhone, 2050)?;
+    let anna = &people.anna;
+    let bob = people.other(0)?;
+    let before = account.set_that_counts(&anna.id);
+    let stolen = Device::draw(anna.id, account.dice())?;
+    let draft = Draft::new(&bob.device, add(&stolen)).seen_by(&bob.passkey);
+    account.takes("Bob lets a second laptop in", draft)?;
+    account.passes(Span::days(365))?;
+
+    let first = new_set(&mut account, anna.id)?;
+    let sent = account.takes("a paper of the thief", Draft::new(&stolen, first.order))?;
+    account.waits_until(&sent, OpName::RecoverySet, order::DEVICE_ALONE)?;
+    let lock = Op::DeviceRemove {
+        which: Which::AllBut {
+            member: anna.id,
+            device: stolen.id,
+        },
+        wipe: Wipe::Keep,
+    };
+    account.takes("he throws the others out", Draft::new(&stolen, lock))?;
+    let second = new_set(&mut account, anna.id)?;
+    let sent = account.takes("another paper", Draft::new(&stolen, second.order))?;
+    account.waits_until(&sent, OpName::RecoverySet, order::DEVICE_ALONE)?;
+
+    let paper = anna.paper.typed()?;
+    account.takes(
+        "Anna's paper ends it",
+        Draft::new(&paper, remove_all(anna.id)),
+    )?;
+    check("his paper goes with him", !account.waits(&sent))?;
+    account.passes(Span::days(60))?;
+    check(
+        "the set is the one from before",
+        account.set_that_counts(&anna.id) == before,
+    )?;
+    account.a_sleeper_reads_the_same()
+}
+
+/// A program on Anna's laptop removes the admin Dora, without a finger. That waits a day. In this day Dora becomes an
+/// owner, and an owner is not removed without a finger and 48 hours. So the old order does not reach her.
+#[test]
+fn an_order_against_an_admin_does_not_count_against_an_owner() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::OwnerWithAdmins, Has::OnlyALaptop, 2051)?;
+    let anna = &people.anna;
+    let dora = people.other(0)?;
+    let gone = Op::MemberRemove { member: dora.id };
+    let sent = account.takes("Dora has to go", Draft::new(&anna.device, gone))?;
+    account.waits_until(&sent, OpName::MemberRemove, order::WITHOUT_PASSKEY)?;
+    account.passes(Span::hours(1))?;
+    let role = Op::MemberRole {
+        member: dora.id,
+        role: Role::Owner,
+        admin_scope: None,
+    };
+    let draft = Draft::new(&anna.device, role).seen_by(&anna.passkey);
+    account.takes("Dora becomes an owner", draft)?;
+    account.passes(order::WITHOUT_PASSKEY)?;
+    check("the old order is over", !account.waits(&sent))?;
+    check("Dora is an owner", account.is_owner(&dora.id))?;
+    check("and her laptop signs", account.works(&dora.device)?)?;
+    account.a_sleeper_reads_the_same()
+}
+
+/// What happens in the three days before the admins may open what belongs to Anna.
+#[derive(Clone, Copy)]
+enum Before {
+    NobodyActs,
+    AnnaSaysStop,
+    EmilIsThrownOut,
+}
+
+/// In a company two admins together can open what a colleague has sealed, for example after an accident. She hears of
+/// it, and it waits. At the end of the wait it is asked once more who has signed: Emil was thrown out because his
+/// computer was hacked, and one admin alone opens nothing.
+#[test]
+fn two_admins_open_nothing_when_one_of_them_is_out_by_then() -> Result<(), Fault> {
+    let ends = [
+        (2052, Before::NobodyActs),
+        (2053, Before::AnnaSaysStop),
+        (2054, Before::EmilIsThrownOut),
+    ];
+    for (number, before) in ends {
+        let (mut account, people) = team(AnnaIs::Colleague, Has::OnlyALaptop, number)?;
+        let anna = &people.anna;
+        let (carl, dora, emil) = (people.other(0)?, people.other(1)?, people.other(2)?);
+        let managed = Op::MemberManaged {
+            member: anna.id,
+            managed: true,
+        };
+        let draft = Draft::new(&carl.device, managed).with(&anna.device);
+        account.takes("Anna agrees that the company may", draft)?;
+        let open = Op::EscrowOpen {
+            member: anna.id,
+            reason: EscrowReason::Other,
+        };
+        let why = account.refuses(
+            "one admin alone",
+            Draft::new(&dora.device, open.clone()).seen_by(&dora.passkey),
+        )?;
+        check(
+            "one is too few",
+            matches!(why, Refusal::QuorumShort { have: 1, need: 2 }),
+        )?;
+        let draft = Draft::new(&dora.device, open)
+            .seen_by(&dora.passkey)
+            .with(&emil.device)
+            .seen_by(&emil.passkey);
+        let sent = account.takes("Dora and Emil", draft)?;
+        is_told(&sent, OpName::EscrowOpen, &Subject::Member(anna.id))?;
+        let wait = account.state().policy().escrow_open_wait;
+        account.waits_until(&sent, OpName::EscrowOpen, wait)?;
+        account.passes(Span::hours(1))?;
+        let opens = match before {
+            Before::NobodyActs => true,
+            Before::AnnaSaysStop => {
+                let stop = Draft::new(&anna.device, sent.stop());
+                account.takes("Anna says stop", stop)?;
+                false
+            }
+            Before::EmilIsThrownOut => {
+                let draft = Draft::new(&carl.device, Op::MemberRemove { member: emil.id })
+                    .seen_by(&carl.passkey)
+                    .with(&dora.device)
+                    .seen_by(&dora.passkey);
+                account.takes("Emil has to go", draft)?;
+                false
+            }
+        };
+        account.passes(wait)?;
+        check("the wait is over", !account.waits(&sent))?;
+        let mut open = account.state().pending_escrow_opens();
+        check(
+            "whether it may be opened",
+            open.any(|row| row.member == anna.id) == opens,
+        )?;
+        account.a_sleeper_reads_the_same()?;
+    }
+    Ok(())
 }
 
 /// A laptop that was locked comes back like a new one or not at all: neither its old keys nor its old name open

@@ -1201,6 +1201,7 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
             let server = match &item.by {
+                _ if item.damaged && item.disputed => "  one record calls it a copy of a damaged database, another does not".to_string(),
                 _ if item.damaged => "  copy of a damaged database, or made without --pre and --post".to_string(),
                 None if item.disputed => "  several servers".to_string(),
                 Some(by) if several => format!("  server {}", by.get(..8).unwrap_or(by)),
@@ -1372,15 +1373,18 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
     let last = here.last_good(settings);
     let Newest { good, damaged, servers, .. } = here;
     if let Some(damaged) = damaged.as_ref().filter(|d| restore && good.as_ref().is_none_or(|g| g.created < d.created)) {
-        return Err(Failure::new(
-            exit::INTEGRITY,
-            "newest-damaged",
+        let (key, at) = (session::shown(settings, &damaged.key), timefmt::utc(damaged.created));
+        // Whoever may add backups can also put a record beside a good one.
+        let text = if damaged.disputed {
             format!(
-                "{what}: the newest backup of {target}, {} of {} UTC, is a copy of a damaged database, or was made without its --pre and --post. {last}. Nothing was restored: give the name of the one to take",
-                session::shown(settings, &damaged.key),
-                timefmt::utc(damaged.created)
-            ),
-        ));
+                "{what}: one record of the newest backup of {target}, {key} of {at} UTC, says that it is a copy of a damaged database, or was made without its --pre and --post, and another record does not say it. azdrive backup verify --restore-test {key} shows whether it is whole. {last}. Nothing was restored: give the name of the one to take"
+            )
+        } else {
+            format!(
+                "{what}: the newest backup of {target}, {key} of {at} UTC, is a copy of a damaged database, or was made without its --pre and --post. {last}. Nothing was restored: give the name of the one to take"
+            )
+        };
+        return Err(Failure::new(exit::INTEGRITY, "newest-damaged", text));
     }
     // A copy of a damaged database is taken when there is nothing else, or by its own name.
     if let (Some(good), Some(damaged)) = (&good, &damaged) {

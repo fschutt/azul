@@ -39,12 +39,12 @@ use super::changes::changes;
 use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, OldKey, Root};
 use super::rotate::{rotate, NotSignedHere};
 use super::{
-    kept_record, newest_kept, newest_rows, publish_keeping, seal_keys_first, servers_epochs,
+    kept_record, newest_kept, publish_keeping, rows, seal_keys_first, servers_epochs,
     settle_receipts, LOST_AT_MOST,
 };
 
 /// So many of the newest maps are looked at. A dispute is noticed within minutes, and an operator signs a few maps in a week.
-const LOOK_BACK: u32 = 64;
+const LOOK_BACK: u16 = 64;
 
 /// This computer's clock may differ from the database's by so much before the person hears of it. The date of the new map comes from
 /// it, and when that one lies ahead, files stay in the trash for so much longer.
@@ -119,7 +119,11 @@ struct Found {
 
 impl Found {
     async fn read(ctl: &Ctl, env: &str, cluster: &str, trust: &MapTrust) -> anyhow::Result<Found> {
-        let rows = newest_rows(ctl, cluster, i64::from(LOOK_BACK)).await?;
+        let page = rows::newest(ctl, cluster).await?;
+        // a row that is no map hides none of them, and its number is not free
+        let may_be = |row: &MapRow| sign::verify_taken(trust, row).map(|_| ());
+        let listed = rows::down(ctl, cluster, page, usize::from(LOOK_BACK), may_be).await?;
+        let rows = listed.rows;
         let used: BTreeSet<u64> = rows.iter().map(|row| row.epoch).collect();
         let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
         let mut known: Vec<Known> = Vec::new();
@@ -525,8 +529,8 @@ impl Unreadable {
 
 /// The number that the server `was` of the map `lost` has in `next`. One that is not there is listed as removed.
 fn home_of(next: &mut ClusterMap, lost: &ClusterMap, was: &Server) -> u32 {
-    let same = |s: &&Server| s.link == was.link || s.sign_pubkey == was.sign_pubkey;
-    let there = next.servers.iter().find(same).or(next.server(was.id));
+    let same = next.servers.iter().find(|s| s.shares_a_key(was));
+    let there = same.or(next.server(was.id));
     if let Some(there) = there {
         return there.id;
     }

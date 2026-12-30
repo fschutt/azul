@@ -314,7 +314,10 @@ impl Refusal {
             | Refusal::Disputed { .. }
             | Refusal::BadSettlement { .. }
             | Refusal::BrokenChain { .. }
+            | Refusal::Unsigned
             | Refusal::BadSignature { .. }
+            | Refusal::HashMismatch
+            | Refusal::WrongRow { .. }
             | Refusal::NotItsUse { .. }
             | Refusal::OtherCluster
             | Refusal::Older { .. }
@@ -329,13 +332,48 @@ impl Refusal {
             | Refusal::LowerKeyNumbers { .. }
             | Refusal::DroppedKeyNumbers { .. } => true,
             Refusal::NoTrustedKey
-            | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
             | Refusal::RetiredKey { .. }
             | Refusal::NewerRelease { .. }
+            | Refusal::BadBody { .. } => false,
+        }
+    }
+
+    /// Whether a row that is refused for this says nothing about which map is the newest. Whoever can write into the database can make
+    /// such a row, without a key that may sign maps. So a reader says that the row is there and goes on with the rows below it.
+    /// Example: with a row of the number 900 and no signature on top, map 12 is still the newest one.
+    ///
+    /// False for the others: a key that may sign maps has signed the row, or this program has no key or is too old to judge it. A reader
+    /// stops there and does not take an older map for the newest one.
+    #[must_use]
+    pub const fn proves_nothing(&self) -> bool {
+        match self {
+            Refusal::Unsigned
+            | Refusal::UntrustedKey { .. }
+            | Refusal::BadSignature { .. }
+            | Refusal::RetiredKey { .. }
+            | Refusal::NotItsUse { .. }
             | Refusal::BadBody { .. }
             | Refusal::HashMismatch
-            | Refusal::WrongRow { .. } => false,
+            | Refusal::WrongRow { .. }
+            | Refusal::BadSettlement { .. } => true,
+            Refusal::NoTrustedKey
+            | Refusal::NewerRelease { .. }
+            | Refusal::OtherRoot
+            | Refusal::OtherCluster
+            | Refusal::Older { .. }
+            | Refusal::AllGone { .. }
+            | Refusal::Fork { .. }
+            | Refusal::Disputed { .. }
+            | Refusal::BrokenChain { .. }
+            | Refusal::BadTransition { .. }
+            | Refusal::DroppedDisk { .. }
+            | Refusal::ServerBack { .. }
+            | Refusal::DroppedServer { .. }
+            | Refusal::OtherKeys { .. }
+            | Refusal::OlderFormats { .. }
+            | Refusal::LowerKeyNumbers { .. }
+            | Refusal::DroppedKeyNumbers { .. } => false,
         }
     }
 }
@@ -602,6 +640,30 @@ pub fn verify_taken(trust: &MapTrust, row: &MapRow) -> Result<ClusterMap, Refusa
     checked_row(trust, row, KeyHas::SignedBefore).map(|(map, _)| map)
 }
 
+/// Whether `row` can be the newest map of its cluster. A reader looks for it from the newest row down, and the first row that passes is
+/// the one to judge by the rules of the chain ([`accept_over`]). `held`: the map that this reader has. Its row passes also after the end
+/// of its key.
+///
+/// # Errors
+/// The row says nothing about the newest map ([`Refusal::proves_nothing`]).
+pub fn may_be_newest(
+    trust: &MapTrust,
+    held: Option<&MapMemory>,
+    row: &MapRow,
+    now: i64,
+) -> Result<(), Refusal> {
+    let is_held = held.is_some_and(|h| h.epoch == row.epoch && h.hash == row.hash_of_body());
+    let read = if is_held {
+        verify_taken(trust, row)
+    } else {
+        verify_row(trust, row, now)
+    };
+    match read {
+        Err(refusal) if refusal.proves_nothing() => Err(refusal),
+        Err(_) | Ok(_) => Ok(()),
+    }
+}
+
 fn checked_row(
     trust: &MapTrust,
     row: &MapRow,
@@ -728,7 +790,7 @@ fn server_moves(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
         let Some(now) = next.server(server) else {
             return Some(Refusal::DroppedServer { server });
         };
-        if now.link != was.link || now.sign_pubkey != was.sign_pubkey {
+        if !now.same_keys(was) {
             return Some(Refusal::OtherKeys { server });
         }
         came_back(server, was.state, now.state)

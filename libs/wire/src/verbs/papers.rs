@@ -8,8 +8,8 @@ use core::num::NonZeroU64;
 
 use azlin_cbor::Value;
 use azlin_chain::{
-    LastEntry, LogRecordEnd, Signed, SignedEnds, SignedTime, SpaceHead, SpaceLog, TeamHead,
-    TimeAnswer,
+    Document, LastEntry, LogRecordEnd, Signed, SignedEnds, SignedTime, SpaceHead, SpaceLog,
+    TeamHead, TimeAnswer,
 };
 use azlin_content::PackName;
 use azlin_merkle::{LeafIndex, TreeSize};
@@ -34,23 +34,26 @@ fn signatures_of(bytes: &[u8]) -> Value {
     Value::Bytes(bytes.to_vec())
 }
 
+/// A document of the metadata group with its signature, which nobody has checked yet. A document that breaks a rule of its own is none: nobody
+/// signs it. Example: a head whose entry has a hash of zeros, or the time for no question.
+fn made<T: Document>(says: T, signer: SignerId, signatures: &Signatures) -> Result<Signed<T>, Bad> {
+    Signed::new(says, signer, signatures.as_bytes().to_vec())
+        .map_err(|_| Bad::NotAllowed { field: "document" })
+}
+
 foreign_header! {
     /// The newest entry of the team log, and the root of the tree over everybody who belongs to the account now (`azlin-team-head-v1`).
     ///
     /// A device gives a key to somebody only when it has one of these that is at most ten minutes old: a server that keeps the newest entries for
     /// itself cannot make it give the key to a member who was removed.
     "TeamHead" for Signed<TeamHead> as head {
-        1 account: AccountId = head.says.account.to_value(),
-        2 place: Place = head.says.place.to_value(),
-        3 state: Hash48 = head.says.state.to_value(),
-        4 signed: Stamp = head.says.signed.to_value(),
-        5 signer: SignerId = head.signer.to_value(),
-        6 signatures: Signatures = signatures_of(&head.signatures),
-    } => Signed {
-        says: TeamHead { account, place, state, signed },
-        signer,
-        signatures: signatures.as_bytes().to_vec(),
-    }
+        1 account: AccountId = head.told().account.to_value(),
+        2 place: Place = head.told().place.to_value(),
+        3 state: Hash48 = head.told().state.to_value(),
+        4 signed: Stamp = head.told().signed.to_value(),
+        5 signer: SignerId = head.signer().to_value(),
+        6 signatures: Signatures = signatures_of(head.signatures()),
+    } => made(TeamHead { account, place, state, signed }, signer, &signatures)?
 }
 
 /// The number of an entry of the files, which `azlin_chain` keeps as a plain number. 0 is none.
@@ -133,18 +136,14 @@ foreign_header! {
     /// The `restores` in `place` is the newest restore that brought back the metadata. A `restore_as_of` does not count there: its record has no row for a
     /// list of members.
     "SpaceHead" for Signed<SpaceHead> as head {
-        1 account: AccountId = head.says.account.to_value(),
-        2 space: SpaceId = head.says.space.to_value(),
-        3 place: Place = head.says.place.to_value(),
-        4 log: SpaceLog = head.says.log.to_value(),
-        5 signed: Stamp = head.says.signed.to_value(),
-        6 signer: SignerId = head.signer.to_value(),
-        7 signatures: Signatures = signatures_of(&head.signatures),
-    } => Signed {
-        says: SpaceHead { account, space, place, log, signed },
-        signer,
-        signatures: signatures.as_bytes().to_vec(),
-    }
+        1 account: AccountId = head.told().account.to_value(),
+        2 space: SpaceId = head.told().space.to_value(),
+        3 place: Place = head.told().place.to_value(),
+        4 log: SpaceLog = head.told().log.to_value(),
+        5 signed: Stamp = head.told().signed.to_value(),
+        6 signer: SignerId = head.signer().to_value(),
+        7 signatures: Signatures = signatures_of(head.signatures()),
+    } => made(SpaceHead { account, space, place, log, signed }, signer, &signatures)?
 }
 
 foreign_header! {
@@ -152,20 +151,16 @@ foreign_header! {
     /// their random numbers, and `path` shows that the one of this device is among them. So nobody can show it an old time. `place` and `path` belong to
     /// the one who asked, and are not signed.
     "TimeAnswer" for TimeAnswer as answer {
-        1 group: MetaGroupId = answer.time.says.group.to_value(),
-        2 time: Stamp = answer.time.says.time.to_value(),
-        3 rows: TreeRows = Value::Uint(answer.time.says.rows.0),
-        4 root: Hash48 = answer.time.says.root.to_value(),
-        5 signer: SignerId = answer.time.signer.to_value(),
-        6 signatures: Signatures = signatures_of(&answer.time.signatures),
+        1 group: MetaGroupId = answer.time.told().group.to_value(),
+        2 time: Stamp = answer.time.told().time.to_value(),
+        3 rows: TreeRows = Value::Uint(answer.time.told().rows.0),
+        4 root: Hash48 = answer.time.told().root.to_value(),
+        5 signer: SignerId = answer.time.signer().to_value(),
+        6 signatures: Signatures = signatures_of(answer.time.signatures()),
         7 place: TreePlace = Value::Uint(answer.place.0),
         8 path: List<Hash48, 0, TIME_PATH_MOST> = Value::Array(answer.path.iter().map(Worth::to_value).collect()),
     } => TimeAnswer {
-        time: Signed {
-            says: SignedTime { group, time, rows: TreeSize(rows.get()), root },
-            signer,
-            signatures: signatures.as_bytes().to_vec(),
-        },
+        time: made(SignedTime { group, time, rows: TreeSize(rows.get()), root }, signer, &signatures)?,
         place: LeafIndex(place.get()),
         path: path.into_vec(),
     }
@@ -198,25 +193,21 @@ impl Worth for LogRecordEnd {
 
 foreign_header! {
     /// How far each log of a space goes (`azlin-log-ends-v1`). A new key of the space names this table, and what somebody who was removed writes behind
-    /// an end counts for nobody.
+    /// an end counts for nobody. Each log of the space that has a record is in the table, a quiet one too: a log that is missing has no record.
     "SignedEnds" for Signed<SignedEnds> as table {
-        1 account: AccountId = table.says.account.to_value(),
-        2 space: SpaceId = table.says.space.to_value(),
-        3 at: Stamp = table.says.at.to_value(),
-        4 ends: List<LogRecordEnd, 0, LOG_ENDS_MOST> = Value::Array(table.says.ends.iter().map(Worth::to_value).collect()),
-        5 signer: SignerId = table.signer.to_value(),
-        6 signatures: Signatures = signatures_of(&table.signatures),
-    } => Signed {
-        says: SignedEnds { account, space, at, ends: ends.into_vec() },
-        signer,
-        signatures: signatures.as_bytes().to_vec(),
-    }
+        1 account: AccountId = table.told().account.to_value(),
+        2 space: SpaceId = table.told().space.to_value(),
+        3 at: Stamp = table.told().at.to_value(),
+        4 ends: List<LogRecordEnd, 0, LOG_ENDS_MOST> = Value::Array(table.told().ends.iter().map(Worth::to_value).collect()),
+        5 signer: SignerId = table.signer().to_value(),
+        6 signatures: Signatures = signatures_of(table.signatures()),
+    } => made(SignedEnds { account, space, at, ends: ends.into_vec() }, signer, &signatures)?
 }
 
 impl Body for Signed<SignedEnds> {
     /// Each log once and in the order of the names.
     fn check(&self) -> Result<(), Bad> {
-        let ends = &self.says.ends;
+        let ends = &self.told().ends;
         if ends.is_sorted_by(|one, next| one.log < next.log) {
             Ok(())
         } else {

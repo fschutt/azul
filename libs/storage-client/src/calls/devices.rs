@@ -1,4 +1,4 @@
-//! A device: how a new one gets its first credential, how each one gets the next, and how it is reached.
+//! A device: how a new one says who it is, how each one gets its next credential, and how it is reached.
 
 use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{Exporter, LeaderTime};
@@ -6,10 +6,7 @@ use azlin_wire::{
     claimed::Claimed,
     limits::DOCUMENT_MOST,
     refuse::{Forbidden, Refusal, WhyForbidden},
-    verbs::{
-        DeviceEnrollBegin, DeviceEnrollFinish, Enrolled, Enrollment, EnrollmentProof, Finished,
-        MemberAssert, PushRegister, SessionRefresh,
-    },
+    verbs::{DeviceEnrollBegin, Enrolled, Enrollment, MemberAssert, PushRegister, SessionRefresh},
 };
 use bytes::Bytes;
 use std::sync::Arc;
@@ -39,20 +36,6 @@ pub trait Renewal: Send + Sync + 'static {
 
     /// Takes the answer to the last question, a refusal too, and writes the new credential down before it returns.
     fn answered(self, answer: RefreshAnswerWire) -> Self::Answered;
-}
-
-/// How far a new device has come.
-#[derive(Debug)]
-pub enum Finish {
-    /// It is one of the devices of its owner now, and this is its first credential.
-    Now(RefreshAnswerWire),
-    Waits,
-    /// It is approved, and it waits until this time.
-    Held {
-        until: LeaderTime,
-    },
-    /// Somebody stopped it. It makes new keys and begins again.
-    Stopped,
 }
 
 /// A paper that says who the owner of this device is, for a service that does not read the storage.
@@ -99,7 +82,8 @@ impl Client {
         .await
     }
 
-    /// Says to the storage who a new device is. Somebody then approves it with an entry of the team log.
+    /// Says to the storage who a new device is. Somebody then approves it with an entry of the team log. The device asks this again until it
+    /// hears [`Enrolled::Approved`], and gets its first credential with [`Client::refresh`], as it gets every other one.
     ///
     /// # Errors
     ///
@@ -117,36 +101,6 @@ impl Client {
             let answer = self.ask_as_stranger(write, bytes, Whom::Leader).await;
             let said = answer.map_err(Unanswered::into_not_done)?.said;
             Ok(Claimed::of(said.to_ask_next().state))
-        }))
-        .await
-    }
-
-    /// Asks whether a new device is one now, and for its first credential. `prove` signs with the keys of the device for the connection
-    /// with this exporter (`azlin_regbase::ProofPurpose::EnrollFinish`). It can be asked again and again.
-    ///
-    /// # Errors
-    ///
-    /// No server could be asked, or it refused.
-    pub async fn enroll_finish(
-        &self,
-        ask: DeviceEnrollFinish,
-        prove: impl Fn(&Exporter) -> Result<EnrollmentProof, NoCredential> + Send + Sync + 'static,
-    ) -> Result<Claimed<Finish>, NotDone> {
-        let write = move |exporter: &Exporter| {
-            let proof = written(&prove(exporter)?).map_err(|_| NoCredential)?;
-            Sending::new(ask.clone(), proof).ok_or(NoCredential)
-        };
-        self.until_stopped(Box::pin(async {
-            let answer = self.ask_as_stranger(write, 0, Whom::Leader).await;
-            let answer = answer.map_err(Unanswered::into_not_done)?;
-            Ok(Claimed::of(match answer.said.to_ask_next().state {
-                Finished::Now => {
-                    Finish::Now(RefreshAnswerWire::decode(&answer.body).map_err(odd_after_a_write)?)
-                }
-                Finished::Waits => Finish::Waits,
-                Finished::Held { until } => Finish::Held { until },
-                Finished::Stopped => Finish::Stopped,
-            }))
         }))
         .await
     }

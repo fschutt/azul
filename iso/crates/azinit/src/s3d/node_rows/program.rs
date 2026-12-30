@@ -13,7 +13,6 @@ use azlin_proto::hrana::{jwt_exp, Call, Client, HttpPost, Stmt};
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Semaphore;
 
 use super::statement::{Refused, Step, Tests, Texts};
 use super::talk;
@@ -263,28 +262,19 @@ pub async fn serve(answers: &dyn Answers, stream: &mut dyn talk::Stream) -> io::
 ///
 /// # Errors
 /// What `next` says.
-pub async fn run<F>(answers: Arc<dyn Answers>, mut next: impl FnMut() -> F) -> io::Result<()>
+pub async fn run<N>(answers: Arc<dyn Answers>, next: impl FnMut() -> N) -> io::Result<()>
 where
-    F: Future<Output = io::Result<Option<Box<dyn talk::Stream>>>>,
+    N: Future<Output = io::Result<Option<Box<dyn talk::Stream>>>>,
 {
-    let places = Arc::new(Semaphore::new(AT_ONCE));
-    loop {
-        // a question waits in its connection until one before it is answered
-        let place = Arc::clone(&places)
-            .acquire_owned()
-            .await
-            .map_err(io::Error::other)?;
-        let Some(mut stream) = next().await? else {
-            return Ok(());
-        };
+    talk::each(AT_ONCE, next, |mut connection| {
         let answers = Arc::clone(&answers);
-        tokio::spawn(async move {
-            if let Err(why) = serve(answers.as_ref(), stream.as_mut()).await {
+        async move {
+            if let Err(why) = serve(answers.as_ref(), connection.as_mut()).await {
                 log::warn!(target: "azlin::rows", "a question of the store was not answered: {why}");
             }
-            drop(place);
-        });
-    }
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

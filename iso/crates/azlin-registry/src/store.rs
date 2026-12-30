@@ -28,12 +28,14 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
+use azlin_cluster_map::keys::Issuer;
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, DropId, FamilyId, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, RequestId, SpaceId, UserGroupId,
+    AccountId, AnchorSet, BoundError, DayStart, DeviceId, DropId, FamilyId, KeyEpoch, LeaderTime,
+    MemberId, MetaGroupId, RequestId, SpaceId, UserGroupId,
 };
 use azlin_seams::ByteCount;
 
+use crate::cluster_rows::TakenMap;
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::StoreError;
 use crate::rows::{
@@ -232,6 +234,10 @@ macro_rules! registry_read_methods {
             fn anchors(&self) -> AnchorSet;
             /// The voters of the group (replicated state); the empty set if none was installed.
             fn voters(&self) -> VoterSet;
+            /// The root key and the cluster whose maps the group takes. `None`: it has taken none yet.
+            fn issuer(&self) -> Option<azlin_cluster_map::keys::Issuer>;
+            /// What the group keeps of the newest map that it has taken.
+            fn taken_map(&self) -> Option<$crate::cluster_rows::TakenMap>;
             /// The key epoch rows of one metadata group in key order; at most
             /// [`KEY_EPOCHS_PER_GROUP_MAX`].
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
@@ -377,6 +383,10 @@ pub enum Change {
     PutAnchors(AnchorSet),
     /// Replaces the voter set (DRIFT D-5).
     PutVoters(VoterSet),
+    /// Writes whose maps the group takes. The first map brings it, and there is no order that writes it a second time.
+    PutIssuer(Issuer),
+    /// Writes which map is the newest one.
+    PutTakenMap(TakenMap),
     /// Writes a key epoch row.
     PutKeyEpoch(KeyEpochRow),
     /// Removes the row of a key that ended long ago: a group keeps only its newest rows
@@ -614,6 +624,27 @@ struct LogBook {
     lines: VecDeque<LoggedLine>,
 }
 
+/// Whether a store may keep these anchors.
+///
+/// # Errors
+///
+/// [`StoreError::TooLarge`] for a list that is too long, [`StoreError::Corrupt`] for keys that say of no map that
+/// it named them.
+///
+/// Caller: every store, before it writes a `PutAnchors`.
+pub fn anchors_fit(anchors: &AnchorSet) -> Result<(), StoreError> {
+    anchors.check().map_err(|why| match why {
+        BoundError::KeysWithoutMap => StoreError::Corrupt("trusted keys without a map"),
+        BoundError::TooMany { .. }
+        | BoundError::TooLong { .. }
+        | BoundError::Empty { .. }
+        | BoundError::BadChar { .. }
+        | BoundError::BadKey { .. }
+        | BoundError::WrongLength { .. }
+        | BoundError::UnknownSuite { .. } => StoreError::TooLarge("anchors"),
+    })
+}
+
 /// The in-memory registry: the implementation every test and the simulation uses, with the same
 /// answers a SQL store gives (bounded pages in key order, work lists oldest first).
 ///
@@ -638,6 +669,8 @@ pub struct MemRegistry {
     logs: BTreeMap<AccountId, LogBook>,
     anchors: AnchorSet,
     voters: VoterSet,
+    issuer: Option<Issuer>,
+    taken_map: Option<TakenMap>,
     key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
     groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), GroupMemberRow>,
@@ -697,9 +730,7 @@ impl MemRegistry {
     /// Checks what a commit can refuse, before anything is written.
     fn validate(change: &Change) -> Result<(), StoreError> {
         match change {
-            Change::PutAnchors(anchors) => {
-                anchors.check().map_err(|_| StoreError::TooLarge("anchors"))
-            }
+            Change::PutAnchors(anchors) => anchors_fit(anchors),
             Change::PutKeyEpoch(row) if row.sealed.len() > crate::rows::KEY_SEALED_MAX => {
                 Err(StoreError::TooLarge("key epoch sealed blobs"))
             }
@@ -859,6 +890,8 @@ impl MemRegistry {
             Change::AppendLog(line) => self.append_log(line),
             Change::PutAnchors(anchors) => self.anchors = anchors.clone(),
             Change::PutVoters(voters) => self.voters = voters.clone(),
+            Change::PutIssuer(issuer) => self.issuer = Some(*issuer),
+            Change::PutTakenMap(taken) => self.taken_map = Some(taken.clone()),
             Change::PutKeyEpoch(row) => {
                 self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
             }
@@ -1136,6 +1169,14 @@ impl RegistryRead for MemRegistry {
 
     fn voters(&self) -> Result<VoterSet, StoreError> {
         Ok(self.voters.clone())
+    }
+
+    fn issuer(&self) -> Result<Option<Issuer>, StoreError> {
+        Ok(self.issuer)
+    }
+
+    fn taken_map(&self) -> Result<Option<TakenMap>, StoreError> {
+        Ok(self.taken_map.clone())
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
@@ -1595,6 +1636,8 @@ pub struct Overlay<'a, R: RegistryRead> {
     logs: BTreeMap<AccountId, Vec<LogLine>>,
     anchors: Option<AnchorSet>,
     voters: Option<VoterSet>,
+    issuer: Option<Issuer>,
+    taken_map: Option<TakenMap>,
     key_epochs: BTreeMap<KeyEpochKey, Option<KeyEpochRow>>,
     groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), Option<GroupMemberRow>>,
@@ -1623,6 +1666,8 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             logs: BTreeMap::new(),
             anchors: None,
             voters: None,
+            issuer: None,
+            taken_map: None,
             key_epochs: BTreeMap::new(),
             groups: BTreeMap::new(),
             group_members: BTreeMap::new(),
@@ -1671,6 +1716,8 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 }
                 Change::PutAnchors(anchors) => self.anchors = Some(anchors.clone()),
                 Change::PutVoters(voters) => self.voters = Some(voters.clone()),
+                Change::PutIssuer(issuer) => self.issuer = Some(*issuer),
+                Change::PutTakenMap(taken) => self.taken_map = Some(taken.clone()),
                 Change::PutKeyEpoch(row) => {
                     self.key_epochs
                         .insert(KeyEpochKey::of(row), Some(row.clone()));
@@ -2008,6 +2055,20 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         match &self.voters {
             Some(voters) => Ok(voters.clone()),
             None => self.base.voters(),
+        }
+    }
+
+    fn issuer(&self) -> Result<Option<Issuer>, StoreError> {
+        match self.issuer {
+            Some(issuer) => Ok(Some(issuer)),
+            None => self.base.issuer(),
+        }
+    }
+
+    fn taken_map(&self) -> Result<Option<TakenMap>, StoreError> {
+        match &self.taken_map {
+            Some(taken) => Ok(Some(taken.clone())),
+            None => self.base.taken_map(),
         }
     }
 

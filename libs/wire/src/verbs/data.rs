@@ -10,7 +10,7 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 use crate::{
     bad::Bad,
-    body::BodyLength,
+    body::{Body, BodyLength},
     head::Header,
     ids::{
         Again, DropId, HeadNumber, MapMark, Named, ObjectClass, ObjectName, RepositoryName,
@@ -625,23 +625,60 @@ impl Rest {
         }
     }
 
-    /// The same for an answer whose rows stand in its body: `rows` is how many the client read there.
+    /// The one rule for each list that comes in parts. `rows` are the places of the rows of this part, which are in order ([`Body::check`]), and `after` is
+    /// the place that the question named. The result is the place that the next question names, and nothing after the last part.
     ///
     /// # Errors
     ///
-    /// More is to come, and the body has no row.
-    pub fn check_count(self, rows: usize) -> Result<(), Bad> {
+    /// A row stood in a part before, or more is to come after a part without any. A client would ask the same question for ever.
+    pub(crate) fn next<T: PartialOrd>(
+        self,
+        mut rows: impl DoubleEndedIterator<Item = T>,
+        after: Option<T>,
+        field: &'static str,
+    ) -> Result<Option<T>, Bad> {
+        let first = rows.next();
+        if let (Some(first), Some(after)) = (&first, &after) {
+            if first <= after {
+                return Err(Bad::NotAllowed { field });
+            }
+        }
         match self {
-            Rest::More if rows == 0 => Err(Bad::NotAllowed { field: "rest" }),
-            Rest::More | Rest::End => Ok(()),
+            Rest::End => Ok(None),
+            Rest::More => rows
+                .next_back()
+                .or(first)
+                .map(Some)
+                .ok_or(Bad::NotAllowed { field: "rest" }),
         }
     }
 }
 
 header! {
-    /// The body is a [`Objects`].
+    /// The body is an [`Objects`].
     ObjectListAnswer {
         1 must rest: Rest,
+    }
+}
+
+impl ObjectListAnswer {
+    /// The place that the next question names, out of the body of this answer. Nothing when this was the last part.
+    ///
+    /// # Errors
+    ///
+    /// The names are not in order, one of them stood in a part before or is of another class than the question, or more is to come after a part without any.
+    pub fn next(&self, asked: &ObjectList, body: &Objects) -> Result<Option<After>, Bad> {
+        body.check()?;
+        let names = || body.objects.as_slice().iter().map(|object| &object.name);
+        if !names().all(|name| asked.has_room_for(name)) {
+            return Err(Bad::NotAllowed { field: "name" });
+        }
+        let after = match &asked.after {
+            After::Start => None,
+            After::Name { name } => Some(name),
+        };
+        let next = self.rest.next(names(), after, "objects")?;
+        Ok(next.map(|name| After::Name { name: name.clone() }))
     }
 }
 
@@ -670,9 +707,33 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `object_list`.
+    /// The body of the answer to `object_list`, in the order of the names.
     Objects {
         1 must objects: List<Listed, 0, NAMES_MOST>,
+    }
+}
+
+impl Body for Objects {
+    fn check(&self) -> Result<(), Bad> {
+        let objects = self.objects.as_slice();
+        if objects.is_sorted_by(|one, next| one.name < next.name) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "objects" })
+        }
+    }
+}
+
+impl ObjectList {
+    /// Whether an object with this name can stand in the list.
+    fn has_room_for(&self, name: &ObjectName) -> bool {
+        match self.class {
+            // A pack with the records of a log has the name of a pack.
+            ObjectClass::Records => name.class() == ObjectClass::Pack,
+            ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Drop => {
+                name.class() == self.class
+            }
+        }
     }
 }
 
@@ -686,11 +747,7 @@ impl Ask for ObjectList {
 
     fn check(&self) -> Result<(), Bad> {
         match &self.after {
-            // A pack with the records of a log has the name of a pack.
-            After::Name {
-                name: ObjectName::Pack { .. },
-            } if self.class == ObjectClass::Records => Ok(()),
-            After::Name { name } if name.class() != self.class => {
+            After::Name { name } if !self.has_room_for(name) => {
                 Err(Bad::NotAllowed { field: "after" })
             }
             After::Name { .. } | After::Start => Ok(()),

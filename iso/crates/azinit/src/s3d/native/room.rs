@@ -6,10 +6,14 @@
 //!
 //! ```text
 //!                                        files      entries of the log, heads
-//!  an account that writes                the plan   the plan, and 64 MiB
-//!  one that is unpaid, or held           nothing    what it held when that began, and 64 MiB
+//!  an account that writes                the plan   the plan, and a little more
+//!  one that is unpaid, or held           nothing    what it held when that began, and a little more
 //!   by the operator
 //! ```
+//!
+//! The little more ([`more_than`]) is 64 MiB, or 1/4096 of the bytes when that is more. The index of the packs has
+//! about 1/32,000 of the bytes, so with 64 MiB alone somebody with 20 TB could not tidy up when he is full. It is
+//! counted for the account, and not again for each of its devices.
 //!
 //! The node asks here before a body comes, so that nobody sends 60 MiB for nothing. The leader of the metadata
 //! group asks here again ([`of_entry`]), with its own rows, before it logs an entry. Only that decides.
@@ -19,6 +23,7 @@ use azlin_proto::raft::{QuotaCheck, RaftRequest, StoredBytes};
 use azlin_proto::units::ByteSize;
 
 use super::account::Writes;
+use super::mark::{Holds, Mark};
 use super::names::{self, Bucket};
 
 /// The bytes of an account.
@@ -50,6 +55,17 @@ pub enum Room {
     HeldAndMore { held: ByteSize, plan: ByteSize },
 }
 
+/// How far entries and heads may go beyond `bytes`.
+#[must_use]
+pub const fn more_than(bytes: ByteSize) -> u64 {
+    let part = bytes.get() / 4096;
+    if part > INDEX_ALLOWANCE {
+        part
+    } else {
+        INDEX_ALLOWANCE
+    }
+}
+
 impl Room {
     /// The most bytes that the devices of the account may have stored after the write, while `beside` counts
     /// against its plan too ([`Used::beside`]).
@@ -61,10 +77,11 @@ impl Room {
             Room::PlanAndMore { plan } if plan.get() == 0 => 0,
             Room::PlanAndMore { plan } => {
                 let left = plan.get().saturating_sub(beside);
-                left.saturating_add(INDEX_ALLOWANCE)
+                left.saturating_add(more_than(plan))
             }
-            // what it held was written down without what counts besides
-            Room::HeldAndMore { held, .. } => held.get().saturating_add(INDEX_ALLOWANCE),
+            // what it held was written down without what counts besides. Somebody who went from 20 TB to a small plan
+            // still has the index of 20 TB, so the part is one of what he held
+            Room::HeldAndMore { held, .. } => held.get().saturating_add(more_than(held)),
         }
     }
 
@@ -138,12 +155,13 @@ pub fn of_entry(
 
 fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
     match entry {
+        RaftRequest::Asked { inner, .. } | RaftRequest::PutIfAbsent { inner } => look(inner),
         RaftRequest::Commit {
             bucket, key, meta, ..
         }
         | RaftRequest::Put {
             bucket, key, meta, ..
-        } => match names::what_lies_at(bucket, key)?.writes() {
+        } => match written(bucket, key, &meta.etag)? {
             Writes::Index if meta.size.get() <= INDEX_OBJECT_MAX => {
                 Some((bucket.as_str(), Seen::Named))
             }
@@ -164,6 +182,22 @@ fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
         // this protocol.
         _ => None,
     }
+}
+
+/// What an object is by its place and its mark. `None`: it has no place of this protocol.
+fn written(bucket: &str, key: &str, mark: &str) -> Option<Writes> {
+    let name = names::what_lies_at(bucket, key)?;
+    Some(match Mark::parse(mark) {
+        Some(Mark {
+            holds: Holds::Records,
+            ..
+        }) => Writes::Index,
+        Some(Mark {
+            holds: Holds::Files,
+            ..
+        })
+        | None => Writes::of(name.class()),
+    })
 }
 
 #[cfg(test)]

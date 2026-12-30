@@ -11,10 +11,12 @@
 //! - several orders count in the order of these times, and of two with the same time the older entry is first,
 //! - each of them is judged against the state of its moment: an order that is not allowed any more ends.
 
+use std::borrow::Cow;
+
 use azlin_seams::{ChainSeq, Stamp};
 
 use crate::admit::still_allowed;
-use crate::apply::{apply_op, effects_of, note_losses, take_device_out, Admitted, Mark, Out};
+use crate::apply::{apply_op, effects_of, note_losses, take_back, Admitted, Mark, Out};
 use crate::devices::DeviceState;
 use crate::effects::{Effects, RegistryDelta, RevocationReason, RevocationSubject};
 use crate::ops::{Op, Wipe};
@@ -24,6 +26,17 @@ use crate::waiting::{WaitEnd, Waiting};
 /// Whether an order waits in this state whose time has come.
 pub(crate) fn is_due(state: &TeamState, now: Stamp) -> bool {
     next_due(state, now).is_some()
+}
+
+/// The state in which every order counts whose wait is over at `now`. A copy is made only when there is one.
+pub(crate) fn settled_to(state: &TeamState, now: Stamp) -> Cow<'_, TeamState> {
+    if is_due(state, now) {
+        let mut settled = state.clone();
+        settle(&mut settled, now);
+        Cow::Owned(settled)
+    } else {
+        Cow::Borrowed(state)
+    }
 }
 
 fn next_due(state: &TeamState, now: Stamp) -> Option<ChainSeq> {
@@ -59,6 +72,42 @@ pub fn settle(state: &mut TeamState, now: Stamp) -> Effects {
     all
 }
 
+/// The newest entry of the log is later than the signed head that covers it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `settle_to_head`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the newest entry came at {} (seconds since 1970), and the head that covers it was signed at {}",
+    .entry.as_secs(),
+    .head.as_secs()
+)]
+pub struct EntryAfterHead {
+    /// The leader's stamp of the newest entry.
+    pub entry: Stamp,
+    /// The time of the head.
+    pub head: Stamp,
+}
+
+/// [`settle`] for whoever compares the state with a head that the metadata group has signed at the time `head`: the
+/// state that the head means is the one of its own time.
+///
+/// # Errors
+///
+/// [`EntryAfterHead`]. That is an alarm, and nothing of the server's answer is taken: an entry with the time of a day
+/// in two weeks ends waits that are not over. The state is as it was then.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: a device that reads the log on (`azlin_guest_proof::compare`), a metadata node before it signs.
+pub fn settle_to_head(state: &mut TeamState, head: Stamp) -> Result<Effects, EntryAfterHead> {
+    match state.tip().last_at() {
+        Some(entry) if entry > head => Err(EntryAfterHead { entry, head }),
+        Some(_) | None => Ok(settle(state, head)),
+    }
+}
+
 /// The time of one order has come.
 fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
     let asked = waiting.place.seq;
@@ -80,9 +129,7 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         None => {
             state.past.note_never_counted(asked);
             let mut out = Out::default();
-            if let Op::DeviceAdd { device, .. } = &waiting.order {
-                take_device_out(state, device, Wipe::Keep, mark, &mut out.registry);
-            }
+            take_back(state, waiting, mark, &mut out.registry);
             (out, WaitEnd::NotAllowedAnyMore)
         }
     };
@@ -127,7 +174,7 @@ fn let_it_count(
                 }));
             Some(out)
         }
-        // The row says since the entry when it may be opened.
+        // The row says since the entry when it may be opened. It stays, and whoever opens asks the settled state.
         Op::EscrowOpen { .. } => Some(out),
         _ => {
             let before = state.reaches_of(&waiting.order, &waiting.by, mark.stamp);

@@ -118,7 +118,7 @@ fn new_server() -> Facts {
     }
 }
 
-const EVERY_STEP: [Step; 12] = [
+const EVERY_STEP: [Step; 13] = [
     Step::Starting,
     Step::WaitingForSettings,
     Step::SettingsUnreadable,
@@ -130,6 +130,7 @@ const EVERY_STEP: [Step; 12] = [
     Step::FromIso(FromIso::WaitsForAzCtl),
     Step::FromIso(FromIso::NoSettings),
     Step::FromIso(FromIso::DiskNotStarted),
+    Step::FromIso(FromIso::TakesNoOrders),
     Step::Stopping,
 ];
 
