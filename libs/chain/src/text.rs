@@ -9,7 +9,7 @@ use azlin_seams::Hash48;
 
 use crate::signed::NoDocument;
 
-/// The two heads and the time: at most seven fields, hashes of 48 bytes, and three levels.
+/// The two heads and the time: at most eight fields, hashes of 48 bytes, and three levels.
 pub(crate) const SMALL: Limits = Limits {
     max_input: 512,
     max_depth: 3,

@@ -44,7 +44,8 @@ fn made<T: Document>(says: T, signer: SignerId, signatures: &Signatures) -> Resu
 }
 
 foreign_header! {
-    /// The newest entry of the team log, and the root of the tree over everybody who belongs to the account now (`azlin-team-head-v1`).
+    /// The newest entry of the team log, and the root of the tree over everybody who belongs to the account now (`azlin-team-head-v1`). `times` is one
+    /// hash over the times of all entries, so nobody shows an entry with another time than the one it got.
     ///
     /// A device gives a key to somebody only when it has one of these that is at most ten minutes old: a server that keeps the newest entries for
     /// itself cannot make it give the key to a member who was removed.
@@ -52,10 +53,11 @@ foreign_header! {
         1 account: AccountId = head.told().account.to_value(),
         2 place: Place = head.told().place.to_value(),
         3 state: Hash48 = head.told().state.to_value(),
-        4 signed: Stamp = head.told().signed.to_value(),
-        5 signer: SignerId = head.signer().to_value(),
-        6 signatures: Signatures = signatures_of(head.signatures()),
-    } => made(TeamHead { account, place, state, signed }, signer, &signatures)?
+        4 times: Hash48 = head.told().times.to_value(),
+        5 signed: Stamp = head.told().signed.to_value(),
+        6 signer: SignerId = head.signer().to_value(),
+        7 signatures: Signatures = signatures_of(head.signatures()),
+    } => made(TeamHead { account, place, state, times, signed }, signer, &signatures)?
 }
 
 /// The number of an entry of the files, which `azlin_chain` keeps as a plain number. 0 is none.
@@ -138,11 +140,12 @@ foreign_header! {
         1 account: AccountId = head.told().account.to_value(),
         2 space: SpaceId = head.told().space.to_value(),
         3 place: Place = head.told().place.to_value(),
-        4 log: SpaceLog = head.told().log.to_value(),
-        5 signed: Stamp = head.told().signed.to_value(),
-        6 signer: SignerId = head.signer().to_value(),
-        7 signatures: Signatures = signatures_of(head.signatures()),
-    } => made(SpaceHead { account, space, place, log, signed }, signer, &signatures)?
+        4 times: Hash48 = head.told().times.to_value(),
+        5 log: SpaceLog = head.told().log.to_value(),
+        6 signed: Stamp = head.told().signed.to_value(),
+        7 signer: SignerId = head.signer().to_value(),
+        8 signatures: Signatures = signatures_of(head.signatures()),
+    } => made(SpaceHead { account, space, place, times, log, signed }, signer, &signatures)?
 }
 
 foreign_header! {
