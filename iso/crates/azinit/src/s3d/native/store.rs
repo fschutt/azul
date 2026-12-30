@@ -33,6 +33,7 @@ use super::limits::Fair;
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
 use super::pay::Prices;
+use super::proofs::Proofs;
 use super::room::Used;
 use crate::s3d::control::Looked;
 use crate::s3d::feed::Feed;
@@ -161,7 +162,8 @@ pub trait Store: Send + Sync + 'static {
     /// Has the leader of the metadata group answer somebody who has the address of a link.
     fn visit(&self, asked: AskedVisit) -> impl Future<Output = Result<Visited, NodeError>> + Send;
 
-    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
+    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now. `NotThere`: nobody
+    /// signed any, or there are more than a message holds.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
 
     /// How far this server has read the team log of an account. `NotThere`: the log has no entry yet.
@@ -305,6 +307,7 @@ pub struct NodeStore {
     fair: Fair,
     feed: Arc<Feed>,
     signs: GroupSigns,
+    proofs: Arc<Proofs>,
 }
 
 impl NodeStore {
@@ -317,6 +320,7 @@ impl NodeStore {
             fair,
             feed,
             signs,
+            proofs: Arc::new(Proofs::new()),
         }
     }
 }
@@ -416,9 +420,8 @@ impl Store for NodeStore {
         self.node.visit(&asked).await
     }
 
-    async fn proof(&self, _: &Whether) -> Read<Ended> {
-        // nobody signs the heads of the logs yet, and without them the entries prove nothing
-        Read::NotKnown(Why::NoAnswer)
+    async fn proof(&self, whether: &Whether) -> Read<Ended> {
+        self.proofs.of_an_end(self, &self.node.sm, whether).await
     }
 
     async fn stand(&self, account: &AccountId) -> Read<PlaceInLog> {

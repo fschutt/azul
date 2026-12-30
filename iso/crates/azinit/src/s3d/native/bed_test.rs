@@ -955,7 +955,7 @@ impl Store for Arc<Desk> {
 }
 
 /// Randomness for the keys of the tests.
-struct Random;
+pub(crate) struct Random;
 
 impl Entropy for Random {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
