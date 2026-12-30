@@ -290,6 +290,10 @@ impl Bringer<'_> {
     /// Caller: the step that takes a new wrap, and the list of those who miss one. Both ask here, so no device hears of a place for which it would
     /// bring a wrap in vain.
     pub(super) fn room_beside(&self, whom: &Grantee, lies: &KeyRow) -> Room {
+        // A space can have 20,000 readers, and nearly every wrap of theirs is good. So nobody reads who sealed one before it is called damaged.
+        if !lies.called.is_missing() {
+            return Room::Taken;
+        }
         let group = || {
             Whose::OfAGroup(if self.may.manages() {
                 Brings::MayChangeTheKey
