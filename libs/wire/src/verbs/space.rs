@@ -553,8 +553,11 @@ choice! {
         1 End,
         /// The next question names this number in its own `after`. The server has looked at every space up to it, and with it.
         ///
-        /// It is a place in the order and need not be a space. When the last space that the server looked at is none of the list, it says a number
-        /// between that one and the next. So nobody hears the number of a space in which he has no role.
+        /// It is a place in the order and need not be a space. When the last space that the server looked at is none of the list, it says the number in
+        /// the middle between that one and the next: not below the first of the two, and below the second, which would be left out otherwise. So nobody
+        /// hears the number of a space in which he has no role. One above the first or one below the second would name it to whoever knows the rule.
+        ///
+        /// How many parts there are tells roughly how many spaces the account has. That is no secret inside the account.
         2 More { after: SpaceId },
     }
 }
