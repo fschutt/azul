@@ -1,9 +1,15 @@
 //! The stand-ins of the Sending tab for a sample run, the scenes and the tests: what the server
-//! prints for the look at port 25 and at a relay, and what the support APIs of Linode, Vultr and
+//! says about port 25 and a relay, and what the support APIs of Linode, Vultr and
 //! OVHcloud answer to a ticket. Nothing here reaches a real provider or a real relay.
 
 use azul_storage::transport::{HttpCall, HttpReply};
-use azworkspace_core::dns::{Kind, StaticDns};
+use azworkspace_core::{
+    dns::{Kind, StaticDns},
+    server_orders::{
+        watch::{Deliveries, DnsName, Knock, Reports, Reputation, Sender},
+        Seen,
+    },
+};
 
 /// What the sample server says about outgoing port 25.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,22 +25,15 @@ pub(crate) enum Port25Sample {
     Down,
 }
 
-/// The answer of the look at port 25, or `None` when `script` is not that look or the server is down.
-pub(crate) fn port25_answer(sample: Port25Sample, script: &str) -> Option<String> {
-    if !script.contains("AZ-P25=") || sample == Port25Sample::Down {
-        return None;
-    }
-    let hosts = azworkspace_core::port25_probe::HOSTS;
-    let mut text = String::new();
-    for (i, host) in hosts.iter().enumerate() {
-        let result = match sample {
-            Port25Sample::Open => "greeted:220".to_string(),
-            Port25Sample::Shut => (if i % 2 == 0 { "timeout" } else { "refused" }).to_string(),
-            Port25Sample::Unclear | Port25Sample::Down => (if i == 0 { "timeout" } else { "noname" }).to_string(),
-        };
-        text.push_str(&format!("AZ-P25={host}={result}\n"));
-    }
-    Some(text)
+/// What `hosts` mail servers do when the sample server calls them. `None`: the server is down.
+pub(crate) fn knocked(sample: Port25Sample, hosts: usize) -> Option<Vec<Knock>> {
+    let one = |at: usize| match sample {
+        Port25Sample::Open => Some(Knock::Greeted { code: 220 }),
+        Port25Sample::Shut => Some(if at % 2 == 0 { Knock::TimedOut } else { Knock::Refused }),
+        Port25Sample::Unclear => Some(if at == 0 { Knock::TimedOut } else { Knock::NoName }),
+        Port25Sample::Down => None,
+    };
+    (0..hosts).map(one).collect()
 }
 
 /// What the sample server says about the look at a relay.
@@ -105,71 +104,52 @@ pub(crate) fn sample_reverse_dns() -> StaticDns {
         .with("old-host.example.net", Kind::A, &["203.0.113.250"])
 }
 
-/// What the sample server prints for the look at the block lists and the log of the last day, or
-/// `None` when `script` is not that look or the server at `host` does not answer.
-pub(crate) fn reputation_answer(script: &str, host: &str) -> Option<String> {
-    if !(script.contains("AZ-DNSBL=") || script.contains("AZ-DELIVERY=") || script.contains("AZ-DMARC-QUERY")) || host == IP_DOWN {
+/// What the sample server at `host` says about the mail of its domain, or `None` when it does not answer. The server of the unsure address
+/// cannot read its reports, the new one has no report yet, the listed one passes everything, the address that has other senders fails a part, and
+/// the rest pass.
+pub(crate) fn reputation(host: &str, names: &[DnsName]) -> Option<Reputation> {
+    if host == IP_DOWN {
         return None;
     }
-    let mut text = String::new();
-    for line in script.lines().filter_map(|l| l.strip_prefix("look ")) {
-        let mut words = line.split(' ').map(|w| w.trim_matches('\''));
-        let Some(id) = words.next() else { continue };
-        // every list answers its test entry; the subject is named by one list at most
-        let answer = if id.ends_with("-test") {
-            "127.0.0.2"
-        } else if host == IP_LISTED && id == "spamhaus-zen" {
-            "127.0.0.4"
-        } else if host == IP_UNSURE && id == "spamcop" {
-            "127.255.255.254"
+    // every list answers its test entry; the subject is named by one list at most
+    let answer = |name: &DnsName| {
+        let name = name.as_str();
+        let last = if name.starts_with("2.0.0.127.") || name.starts_with("test.") {
+            [127, 0, 0, 2]
+        } else if host == IP_LISTED && name.ends_with(".zen.spamhaus.org") {
+            [127, 0, 0, 4]
+        } else if host == IP_UNSURE && name.ends_with(".bl.spamcop.net") {
+            [127, 255, 255, 254]
         } else {
-            ""
+            return Seen::Known(Vec::new());
         };
-        text.push_str(&format!("AZ-DNSBL={id}={answer}\n"));
-    }
-    if script.contains("AZ-DELIVERY=") {
-        let (delivered, plain, deferred, bounced) = match host {
-            IP_LISTED => (80, 4, 6, 20),
-            IP_UNSURE => (7, 0, 0, 1),
-            _ => (120, 6, 5, 2),
-        };
-        text.push_str(&format!("AZ-DELIVERY={delivered} {plain} {deferred} {bounced}\n"));
-    }
-    if script.contains("AZ-DMARC-QUERY") {
-        let domain = script.split("'domain=").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or("example.org");
-        text.push_str(&dmarc_answer(host, domain));
-    }
-    Some(text)
-}
-
-/// One report as the tool prints it: the object with its id and its `report`.
-fn sample_report(id: &str, org: &str, domain: &str, rows: &[(&str, u64, &str)]) -> String {
-    let records: Vec<String> = rows
-        .iter()
-        .map(|(ip, count, result)| format!(r#"{{"sourceIp":"{ip}","count":{count},"evaluatedDisposition":"none","evaluatedDkim":"{result}","evaluatedSpf":"{result}"}}"#))
-        .collect();
-    format!(
-        r#"{{"id":"{id}","report":{{"orgName":"{org}","email":"noreply@{org}","reportId":"{id}","dateRangeStart":"2026-12-08T00:00:00Z","dateRangeEnd":"2026-12-08T23:59:59Z","policyDomain":"{domain}","records":[{}]}}}}"#,
-        records.join(",")
-    )
-}
-
-/// What the sample server prints for the reports of `domain`. The server of the unsure address has no
-/// tool for it, the new one has no report yet, the listed one passes everything, the address that
-/// has other senders fails a part, and the rest pass.
-fn dmarc_answer(host: &str, domain: &str) -> String {
-    let reports: Vec<String> = match host {
-        IP_UNSURE => return "AZ-DMARC-QUERY=failed\n".to_string(),
-        IP_NO_RDNS => Vec::new(),
-        IP_LISTED => vec![sample_report("d-1", "google.com", domain, &[(IP_LISTED, 80, "pass")])],
-        IP_DMARC => vec![sample_report("d-1", "google.com", domain, &[(IP_DMARC, 40, "pass"), (FOREIGN_SENDER, 25, "fail")])],
-        _ => vec![sample_report("d-1", "google.com", domain, &[(host, 120, "pass")]), sample_report("d-2", "yahoo.com", domain, &[(host, 30, "pass")])],
+        Seen::Known(vec![last.into()])
     };
-    let mut text = String::from("AZ-DMARC-QUERY=ok\n");
-    for report in reports {
-        text.push_str(&format!("{}\n{report}\n\n{}\n", azworkspace_core::rep_dmarc_server::BEGIN, azworkspace_core::rep_dmarc_server::END));
+    let (delivered, plain, deferred, bounced) = match host {
+        IP_LISTED => (80, 4, 6, 20),
+        IP_UNSURE => (7, 0, 0, 1),
+        _ => (120, 6, 5, 2),
+    };
+    let reports = match host {
+        IP_UNSURE => Seen::NotKnown,
+        IP_NO_RDNS => Seen::Known(Reports::default()),
+        IP_LISTED => Seen::Known(sample_reports(1, &[(IP_LISTED, 80, 80)])),
+        IP_DMARC => Seen::Known(sample_reports(1, &[(IP_DMARC, 40, 40), (FOREIGN_SENDER, 25, 0)])),
+        _ => Seen::Known(sample_reports(2, &[(host, 150, 150)])),
+    };
+    Some(Reputation { names: names.iter().map(answer).collect(), deliveries: Seen::Known(Deliveries { delivered, plain, deferred, bounced }), reports })
+}
+
+/// So many reports with these senders: the address, its messages, and how many of them passed. A server that has a name and no address is not in them.
+fn sample_reports(reports: usize, rows: &[(&str, u64, u64)]) -> Reports {
+    let sender = |(address, messages, passed): &(&str, u64, u64)| Some(Sender { address: address.parse().ok()?, messages: *messages, passed: *passed });
+    Reports {
+        reports,
+        unreadable: 0,
+        messages: rows.iter().map(|(_, messages, _)| messages).sum(),
+        passed: rows.iter().map(|(_, _, passed)| passed).sum(),
+        senders: rows.iter().filter_map(sender).collect(),
     }
-    text
 }
 
 /// The number of the ticket a sample provider gives.

@@ -40,6 +40,8 @@ use azworkspace_core::{
     },
     signed_doc::{signing_keys, stored_signing_keys},
     ssh::{SshTransport, Target},
+    stalwart_plan::Secret,
+    test_mail::TestMail,
     words::{Outcome, Words},
 };
 
@@ -141,6 +143,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// Makes the mailbox `address`, or gives it a new password that the server makes.
     fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got>;
+
+    /// Sends a mail to the mailbox `address` and looks for it there with its password.
+    fn try_mailbox(&self, at: &Place, address: &str, password: &Secret) -> Came<TestMail>;
 
     /// The mail of these domains goes through their relays from now on, and the mail of all others goes directly.
     fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays>;
@@ -288,6 +293,10 @@ impl Door for RealDoor {
             Asked::NewPassword(others) => server.new_password(known, address, others, &mut OsRng).map(|(password, ended)| Got::NewPassword { password, ended: Box::new(ended) }),
         };
         self.give(at, passed).flat()
+    }
+
+    fn try_mailbox(&self, at: &Place, address: &str, password: &Secret) -> Came<TestMail> {
+        self.give(at, |server, known| server.try_mailbox(known, address, password, &mut OsRng)).flat()
     }
 
     fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays> {

@@ -16,7 +16,7 @@ use azworkspace_core::{limits::Limits, mail_relay};
 use crate::{
     ws::Ws,
     ws_actions::{Act, Effect},
-    ws_jobs::Next,
+    ws_jobs::{Next, WsResult},
     ws_lines::Line,
     ws_mail_relay::{self, RelayAct, RelayUi},
     ws_mail_reputation::{self, RepAct, RepUi},
@@ -216,11 +216,11 @@ pub(crate) enum Answer {
 }
 
 /// Runs `job`. Blocking.
-pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
+pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> Answer {
     match job {
-        Job::Port25(job) => Answer::Port25(ws_port25::run(job, limits)),
+        Job::Port25(job) => Answer::Port25(ws_port25::run(job, limits, emit)),
         Job::Relay(job) => Answer::Relay(ws_mail_relay::run(job, limits)),
-        Job::Reputation(job) => Answer::Reputation(ws_mail_reputation::run(job, limits)),
+        Job::Reputation(job) => Answer::Reputation(ws_mail_reputation::run(job, limits, emit)),
     }
 }
 

@@ -6,7 +6,8 @@ pub use azlin_root::watch::{
     reputation::{Deliveries, Knock, Reports, Reputation, Sender},
     Done, History, Mail, Measured, Order, Server, Timer,
 };
-use azlin_root::{names::DnsName, watch::No};
+pub use azlin_root::names::DnsName;
+use azlin_root::watch::No;
 
 use super::{drive::Looked, Known, OwnedServer, Rng};
 use crate::words::{Outcome, Words};

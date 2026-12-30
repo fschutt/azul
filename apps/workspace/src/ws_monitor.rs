@@ -487,10 +487,11 @@ fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     let workspace = readable(ws);
     let reachable = gather::reachable(&workspace, &ws.known_hosts());
     let ways: BTreeMap<String, Way> = reachable.into_iter().filter_map(|(server, _)| Some((server.clone(), Way::quiet(ws, &server)?))).collect();
-    let sources = gather::sources(&workspace, &env_of(ws, &ways, now));
+    let env = env_of(ws, &ways, now);
+    let sources = gather::sources(&workspace, &env);
     let mut sources = if all { sources } else { gather::due(sources, &m.last, now, step_of(ws)) };
     // the reputation looks are slow and ask other people's block lists: they keep their own step, also for "look now"
-    sources.extend(gather::due(crate::ws_mail_reputation::monitor_sources(ws), &m.last, now, step_of(ws)));
+    sources.extend(gather::due(crate::ws_mail_reputation::monitor_sources(ws, &env.servers), &m.last, now, step_of(ws)));
     if sources.is_empty() {
         return None;
     }

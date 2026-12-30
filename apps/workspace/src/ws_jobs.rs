@@ -52,7 +52,7 @@ use crate::{
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
     ws_onboard::Quick,
-    ws_orders::{self, Door, Place, Told, Whose},
+    ws_orders::{self, Door, Place, Told, Way, Whose},
     ws_password::Asked,
     ws_sign_out,
 };
@@ -120,7 +120,7 @@ pub(crate) enum WsJob {
     MakeMailbox { of: Whose, at: Place, door: Arc<dyn Door>, domain: String, local: String, asked: Asked },
     /// Send one mail to a mailbox that was just made and read it back from there. The password is in
     /// this job and nowhere else.
-    TestMail { target: Target, address: String, password: Secret, services: Services },
+    TestMail { way: Way, address: String, password: Secret },
     /// Ask for the newest published version of the mail program (a conditional request to the
     /// project's public release list; nothing of the user is sent). `previous` is the last answer,
     /// `store` the file it is kept in (none in a sample run).
@@ -544,9 +544,9 @@ pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str, aske
 /// password the server made. It asks the page to say "sending".
 fn test_mail_job(ws: &mut Ws, domain: &str, address: &str, password: Secret) -> Option<WsJob> {
     let server = mail_server_of(ws, domain)?;
-    let target = target_of(ws, &server)?;
+    let way = Way::to(ws, &server)?;
     ws.mail_test = Some(MailTest { address: address.to_string(), check: None });
-    Some(WsJob::TestMail { target, address: address.to_string(), password, services: ws.services_for(&server) })
+    Some(WsJob::TestMail { way, address: address.to_string(), password })
 }
 
 /// The server that holds the mail of `domain`: the one the domain names, else the one of the first
@@ -783,11 +783,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             };
             WsResult::MailboxMade { domain, local, result, ended }
         }
-        WsJob::TestMail { target, address, password, services } => {
-            let check = match test_mail::test_mail(services.ssh.as_ref(), &target, &address, &password, limits) {
+        WsJob::TestMail { way, address, password } => {
+            let check = match way.give(|door, at| door.try_mailbox(at, &address, &password)) {
                 Ok(found) => test_mail::check_of(&found),
                 Err(words) => Check::new("test-mail", Level::Fail, words),
             };
+            way.tell(emit);
             WsResult::MailTested { address, check }
         }
         WsJob::Releases { previous, store, services } => {
@@ -807,7 +808,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             WsResult::Facts { server, result, at: now() }
         }
         WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, emit))),
-        WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
+        WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits, emit))),
         WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
         WsJob::GroupsFile(job) => WsResult::GroupsFile(Box::new(crate::ws_groups_file::run(*job))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),

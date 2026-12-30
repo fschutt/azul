@@ -44,12 +44,14 @@ use azworkspace_core::{
     ssh::{Command, Door as SshDoor, HostKey, Reached, SshTransport, Target},
     stalwart_plan::Secret,
     stalwart_ssh::Reach,
+    test_mail::TestMail,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
 };
 use zeroize::Zeroizing;
 
 use crate::{
+    ws_mail_fakes::{knocked, reputation, Port25Sample},
     ws_orders::{Came, Deleting, Door, Down, Met, Place, Stands},
     ws_password::Asked,
     ws_password_fakes::SampleMailboxes,
@@ -423,8 +425,6 @@ fn sample_sync(now: u64, held: &[String]) -> Services {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
     certified: Arc<AtomicBool>,
-    /// What the server says about outgoing port 25.
-    port25: crate::ws_mail_fakes::Port25Sample,
     /// What the server says about the look at a relay.
     relay: crate::ws_mail_fakes::RelaySample,
     /// The program and the data the upgrade changes, and the marker it leaves.
@@ -432,14 +432,9 @@ pub(crate) struct SampleSsh {
 }
 
 impl SampleSsh {
-    /// A sample server that says `port25` about outgoing port 25.
-    pub(crate) fn with_port25(port25: crate::ws_mail_fakes::Port25Sample) -> SampleSsh {
-        SampleSsh { port25, ..SampleSsh::default() }
-    }
-
-    /// A sample server that says `port25` about outgoing port 25 and `relay` about the look at a relay.
-    pub(crate) fn with_relay(port25: crate::ws_mail_fakes::Port25Sample, relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
-        SampleSsh { relay, ..SampleSsh::with_port25(port25) }
+    /// A sample server that says `relay` about the look at a relay.
+    pub(crate) fn with_relay(relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
+        SampleSsh { relay, ..SampleSsh::default() }
     }
 
     /// A sample server that goes wrong the way `upgrade` says, when an upgrade is run on it.
@@ -481,14 +476,6 @@ impl SshTransport for SampleSsh {
         if let Some(answer) = self.upgrade.answer(&target.host, script) {
             return answer;
         }
-        if script.contains("AZ-TEST-SENT=") {
-            // the test mail of a new mailbox: the server took it and the mailbox holds it
-            let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
-            return said(format!("AZ-TEST-SENT=1\nAZ-TEST-ARRIVED={nonce}\nAZ-TEST-WAITED=2\n"));
-        }
-        if script.contains("AZ-DNSBL=") || script.contains("AZ-DELIVERY=") || script.contains("AZ-DMARC-QUERY") {
-            return crate::ws_mail_fakes::reputation_answer(script, &target.host).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
-        }
         if script.contains("AZPROBE") {
             return crate::ws_mail_fakes::relay_look_answer(self.relay, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
@@ -508,9 +495,6 @@ impl SshTransport for SampleSsh {
         if script.contains("make_secret") {
             // the step of the install that starts the mail program
             return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("AZ-P25=") {
-            return crate::ws_mail_fakes::port25_answer(self.port25, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
         if script.contains("echo 'PRIVILEGE=root'") {
             // the look at the host that the steps of the copy to the drive start with
@@ -641,6 +625,10 @@ pub(crate) struct SampleDoor {
     /// What the servers answer when they are told where the drive is.
     no_drive: Mutex<Option<Words>>,
     timer: Mutex<SampleTimer>,
+    /// What the servers say about outgoing port 25.
+    port25: Port25Sample,
+    /// Every order for the graphs, the reputation and port 25.
+    watched: Mutex<Vec<watch::Order>>,
     /// What every server answers instead.
     refuses: Option<Words>,
 }
@@ -664,6 +652,16 @@ impl SampleDoor {
     #[cfg(test)]
     pub(crate) fn timer(&self) -> SampleTimer {
         self.timer.lock().expect("the timer").clone()
+    }
+
+    /// Servers that say `port25` about outgoing port 25.
+    pub(crate) fn with_port25(port25: Port25Sample) -> SampleDoor {
+        SampleDoor { port25, ..SampleDoor::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> Vec<watch::Order> {
+        self.watched.lock().expect("the orders").clone()
     }
 
     /// Servers that say `sync` about the copy of the mail to the drive.
@@ -772,6 +770,10 @@ impl Door for SampleDoor {
         }
     }
 
+    fn try_mailbox(&self, at: &Place, address: &str, _password: &Secret) -> Came<TestMail> {
+        self.said(at, TestMail { address: address.to_string(), tried: azworkspace_core::test_mail::Tried::Arrived { seconds: 2 } })
+    }
+
     fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays> {
         let lock = match at.orders {
             TakesOrders::Yes { lock, .. } => lock,
@@ -855,6 +857,8 @@ impl Door for SampleDoor {
     }
 
     fn watch(&self, at: &Place, order: watch::Order) -> Came<watch::Done> {
+        self.watched.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(order.clone());
+        let away = || Words::new("azworkspace-ssh-unreachable").arg("host", at.target.host.as_str());
         let mut timer = self.timer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let was = timer.clone();
         let done = match (order, was) {
@@ -863,6 +867,14 @@ impl Door for SampleDoor {
                 watch::Done::Looked(vec![up])
             }
             (watch::Order::LookMail { host: _ }, _) => watch::Done::Mail(watch::Mail { waiting: Seen::Known(0), certificate_ends: Seen::NotKnown, now: Seen::NotKnown }),
+            (watch::Order::LookReputation { names, domain: _ }, _) => match reputation(&at.target.host, &names) {
+                Some(found) => watch::Done::Reputation(found),
+                None => return self.said(at, Err(away())).flat(),
+            },
+            (watch::Order::Knock { hosts }, _) => match knocked(self.port25, hosts.len()) {
+                Some(knocked) => watch::Done::Knocked(knocked),
+                None => return self.said(at, Err(away())).flat(),
+            },
             (watch::Order::History { since: _ }, SampleTimer::Off) => watch::Done::History(watch::History::NoTimer),
             (watch::Order::History { since: _ }, SampleTimer::On { page }) => watch::Done::History(watch::History::Page(page)),
             (watch::Order::Timer, SampleTimer::Off) => watch::Done::Timer(watch::Timer::NoTimer),

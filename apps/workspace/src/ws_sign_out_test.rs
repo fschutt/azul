@@ -73,8 +73,9 @@ fn what_a_screen_waited_for_is_let_go() {
     let mut ws = window();
     ws.requests_ui.busy = true;
     ws.mail_test = Some(crate::ws::MailTest { address: "ada@example.org".to_string(), check: None });
-    let target = azworkspace_core::ssh::Target { host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("k"), known_hosts: std::path::PathBuf::from("h") };
-    let mail = WsJob::TestMail { target, address: "ada@example.org".to_string(), password: azworkspace_core::stalwart_plan::Secret::from_string("x".to_string()), services: ws.services.clone() };
+    ws.workspace.servers[0].key = Some(crate::ws_e2e::made_key());
+    let way = crate::ws_orders::Way::to(&ws, &ws.workspace.servers[0].id).expect("a way");
+    let mail = WsJob::TestMail { way, address: "ada@example.org".to_string(), password: azworkspace_core::stalwart_plan::Secret::from_string("x".to_string()) };
     let look = crate::ws_actions::reduce(&mut ws, crate::ws_actions::Act::Requests(crate::ws_requests::RequestsAct::Look)).into_iter().find_map(|effect| match effect {
         crate::ws_actions::Effect::Job(job) => Some(*job),
         _ => None,

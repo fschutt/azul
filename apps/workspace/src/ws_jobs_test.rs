@@ -683,8 +683,8 @@ fn a_mailbox_that_could_not_be_made_and_a_server_with_no_key_send_no_test_mail()
 #[test]
 fn the_test_mail_runs_against_the_server_and_says_it_arrived() {
     let (ws, id) = server_with_key();
-    let target = target_of(&ws, &id).expect("a target");
-    let job = WsJob::TestMail { target, address: "ben@example.org".to_string(), password: a_password(), services: Services::sample() };
+    let way = crate::ws_orders::Way::to(&ws, &id).expect("a way");
+    let job = WsJob::TestMail { way, address: "ben@example.org".to_string(), password: a_password() };
     let WsResult::MailTested { address, check } = run(job, &Limits::default()) else { panic!("a test mail was tried") };
     assert_eq!(address, "ben@example.org");
     assert_eq!(check.words.key, "azworkspace-test-mail-ok");
@@ -692,10 +692,10 @@ fn the_test_mail_runs_against_the_server_and_says_it_arrived() {
 }
 
 #[test]
-fn an_address_that_cannot_go_into_the_script_is_a_failed_line_with_the_words_of_the_core() {
+fn an_address_that_is_none_is_a_failed_line_with_the_words_of_the_core() {
     let (ws, id) = server_with_key();
-    let target = target_of(&ws, &id).expect("a target");
-    let job = WsJob::TestMail { target, address: "Ben Example@example.org".to_string(), password: a_password(), services: Services::sample() };
+    let way = crate::ws_orders::Way::to(&ws, &id).expect("a way");
+    let job = WsJob::TestMail { way, address: "Ben Example@example.org".to_string(), password: a_password() };
     let WsResult::MailTested { check, .. } = run(job, &Limits::default()) else { panic!("a test mail was tried") };
     assert_eq!(check.words.key, "azworkspace-test-mail-address-bad");
     assert_eq!(check.level, azworkspace_core::checks::Level::Fail);
@@ -705,7 +705,7 @@ fn an_address_that_cannot_go_into_the_script_is_a_failed_line_with_the_words_of_
 fn what_the_test_mail_found_is_kept_for_its_mailbox_and_goes_to_the_activity() {
     let (mut ws, _id) = server_with_key();
     ws.mail_test = Some(MailTest { address: "ben@example.org".to_string(), check: None });
-    let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: false, waited_seconds: 30 };
+    let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), tried: azworkspace_core::test_mail::Tried::Late { seconds: 30 } };
     let check = azworkspace_core::test_mail::check_of(&found);
     let other = azworkspace_core::test_mail::check_of(&azworkspace_core::test_mail::TestMail { address: "dora@example.org".to_string(), ..found.clone() });
     apply(&mut ws, WsResult::MailTested { address: "dora@example.org".to_string(), check: other });

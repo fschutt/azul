@@ -36,7 +36,7 @@ struct Wire {
 
 impl Wire {
     fn new(relay: RelaySample) -> Arc<Wire> {
-        Arc::new(Wire { inner: SampleSsh::with_relay(Port25Sample::Open, relay), scripts: Mutex::new(Vec::new()), door: Arc::default() })
+        Arc::new(Wire { inner: SampleSsh::with_relay(relay), scripts: Mutex::new(Vec::new()), door: Arc::default() })
     }
 
     /// The host and the key of each relay, one list for each order.
@@ -745,7 +745,7 @@ fn the_card_of_port_25_offers_a_relay_only_while_the_port_is_shut_and_the_domain
     let shut = |m: &Manager| pieces::column("", crate::ws_port25::card_of(m, &RefAny::new(())));
     // the port is not looked at yet
     has_not(&shut(&m), &["workspace-port25-use-relay"]);
-    m.ws.services.ssh = Arc::new(SampleSsh::with_relay(Port25Sample::Shut, RelaySample::Ready));
+    m.ws.services.door = Arc::new(SampleDoor::with_port25(Port25Sample::Shut));
     press_act(&mut m.ws, crate::ws_port25::act(crate::ws_port25::Port25Act::Probe));
     has(&shut(&m), &["workspace-port25-use-relay"]);
     // also after a provider was picked
