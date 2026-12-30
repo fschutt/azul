@@ -1,0 +1,17 @@
+# row: session-the-highest-number-is-the-end
+# why: after the highest number each question is an old one: a server that names that number shuts the device out for ever
+# killers: azlin-registry:the_highest_attempt_shuts_nobody_out_and_ends_no_credential,
+#   azlin-registry:at_the_highest_number_each_question_gets_a_credential
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -118,9 +118,6 @@
+     }
+     if asked.named != row.named {
+         return Match::Reused;
+-    }
+-    if row.attempt == u32::MAX {
+-        return Match::NumbersUsedUp;
+     }
+     if asked.attempt <= row.attempt {
+         return Match::NotTheNewest {
