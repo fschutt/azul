@@ -275,7 +275,9 @@ pub(super) fn by_the_rules(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::ClearingNeedsAnApp
         | SpaceRefusal::GuestOfAnotherAccount
         | SpaceRefusal::ExternalIsInternal
+        // A device says these two, about a list that a server shows it.
         | SpaceRefusal::AfterHead { .. }
+        | SpaceRefusal::StampedBeforeHead(_)
         | SpaceRefusal::AnotherTable => ListSays::NoEntry,
         SpaceRefusal::BadSignature
         | SpaceRefusal::SignerUnknown
