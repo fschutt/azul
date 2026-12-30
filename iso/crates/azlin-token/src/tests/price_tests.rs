@@ -96,6 +96,9 @@ fn key_row_of(key: &MapKey, activated_at: i64) -> Row {
     let row = fixture::vouched(key, activated_at);
     vec![
         ("gen", json!(row.gen)),
+        ("cluster", json!(row.cluster)),
+        ("uses", json!(row.uses)),
+        ("lowest", json!(row.lowest)),
         ("pubkey", json!(row.pubkey)),
         ("vouched_by", Value::Null),
         ("vouch", json!(row.vouch)),
@@ -281,7 +284,7 @@ fn marked(name: &str, value: u64) -> (&'static str, Vec<Row>) {
 #[test]
 fn a_replaced_map_key_does_not_count_again_after_a_restart() {
     const DAY: i64 = 86_400;
-    let mark = format!("map_key_gen:{}", fixture::root().id());
+    let mark = format!("map_key_gen:{}:{}", fixture::root().id(), fixture::CLUSTER);
     // the ladder and the map are signed by generation 0, the one that was replaced
     let started = |keys: Vec<Row>, known: Option<u64>, now: i64| {
         let mut answers = priced_answers(&[(decided(1, 0), true)]);
