@@ -152,8 +152,8 @@ pub struct Peer {
     watch: Mutex<Watch>,
     /// The links that wait: number, link, since when.
     idle: Mutex<Vec<(u64, Link, Instant)>>,
-    /// The link of the health question.
-    health: Mutex<Option<Lease>>,
+    /// The link of the health question, with its number.
+    health: Mutex<Option<(u64, Link)>>,
     /// How many links are being opened, and the bell for the questions that wait for one of them or for one that comes back.
     opening: Mutex<usize>,
     bell: Condvar,
@@ -197,6 +197,11 @@ impl Lease {
             drop(idle);
             lock(&self.peer.open).remove(&self.number);
         }
+    }
+
+    /// The link itself, for the one place that keeps it. Not the lease: that one holds the server, and the two would keep each other for ever.
+    fn into_kept(mut self) -> Option<(u64, Link)> {
+        self.link.take().map(|link| (self.number, link))
     }
 
     fn exchange(&mut self, question: &Question<'_>) -> Result<Reply, Fault> {
@@ -257,11 +262,9 @@ impl Peer {
     pub fn dismiss(&self) {
         self.gone.store(true, Ordering::SeqCst);
         self.cut();
-        // The kept link holds this server itself: it is let go, or neither would ever end. A question that runs lets it go itself.
+        // A question that runs lets its link go itself, or the link goes with this server.
         if let Ok(mut kept) = self.health.try_lock() {
-            let link = kept.take();
-            drop(kept);
-            drop(link);
+            *kept = None;
         }
     }
 
@@ -390,13 +393,18 @@ impl Peer {
             return Err(Failed::Removed);
         }
         let mut first = None;
-        if let Some(mut lease) = kept.take().filter(|lease| lease.link.as_ref().is_some_and(|link| !link.is_due())) {
-            match lease.exchange(question) {
-                Ok(answer) => {
-                    *kept = Some(lease);
-                    return Ok(answer);
+        if let Some((number, link)) = kept.take() {
+            let is_due = link.is_due();
+            // One that is due ends with its lease.
+            let mut lease = Lease { peer: Arc::clone(self), number, link: Some(link), reused: true };
+            if !is_due {
+                match lease.exchange(question) {
+                    Ok(answer) => {
+                        *kept = lease.into_kept();
+                        return Ok(answer);
+                    }
+                    Err(fault) => first = Some(fault),
                 }
-                Err(fault) => first = Some(fault),
             }
         }
         // There was no link, or the server on the other side is a new one.
@@ -405,7 +413,7 @@ impl Peer {
             None => why,
         })?;
         let answer = lease.exchange(question).map_err(Failed::NoAnswer)?;
-        *kept = Some(lease);
+        *kept = lease.into_kept();
         Ok(answer)
     }
 

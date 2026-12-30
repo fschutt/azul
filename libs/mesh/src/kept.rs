@@ -694,6 +694,25 @@ impl Kept {
         self.sync()
     }
 
+    /// Copies a file that holds no list to its name with `.damaged` behind it, for a person who looks for the reason. Only under [`Kept::lock`].
+    fn set_aside(&self) -> Result<(), Trouble> {
+        let mut aside = self.path.clone().into_os_string();
+        aside.push(".damaged");
+        let aside = PathBuf::from(aside);
+        let copied = (|| {
+            match fs::remove_file(&aside) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            io::copy(&mut File::open(&self.path)?.take(MOST_KNOWN_BYTES as u64), &mut options.open(&aside)?)
+        })();
+        copied.map(drop).map_err(|error| Trouble::Io(aside, Arc::new(error)))
+    }
+
     /// The name of the file is on the disk as well: a removal must outlive a power cut.
     fn sync(&self) -> Result<(), Trouble> {
         #[cfg(unix)]
@@ -736,19 +755,27 @@ impl Kept {
 
     /// Puts what holds into the file, and returns what is in there then: more, when another program has stored a newer one. `before` is what the caller saw: when
     /// that was a list and there is none now, the file was taken away while this one waited for the lock.
-    fn store(&self, held: &Known, before: &Held) -> Result<Known, Trouble> {
+    fn store(&self, held: &Known, before: &Held, by: By) -> Result<Known, Trouble> {
         let _lock = self.lock()?;
         let is_taken_away = {
             let last = lock(&self.last);
             last.file == Seen::Once || (before.known().is_some() && matches!(last.held, Held::NoFile)) || self.left()? != last.left
         };
-        let file = match self.read_stamped(None)? {
-            Some((file, _)) => file.held,
-            None if is_taken_away => return Err(Refused::NoNetwork.into()),
-            None => {
+        let file = match self.read_stamped(None) {
+            Ok(Some((file, _))) => file.held,
+            Ok(None) if is_taken_away => return Err(Refused::NoNetwork.into()),
+            Ok(None) => {
                 self.write(held)?;
                 return Ok(held.clone());
             }
+            // It says nothing that the owner has signed. Its number was perhaps higher than the one of this list, so only he puts another one in its place: a server
+            // could bring one of before.
+            Err(Trouble::Refused(Refused::Malformed(_) | Refused::NotSigned)) if by == By::Owner => {
+                self.set_aside()?;
+                self.write(held)?;
+                return Ok(held.clone());
+            }
+            Err(trouble) => return Err(trouble),
         };
         let both = match judge(Some(&file), &held.text(), self.kind, &self.network, &self.owner) {
             Ok(taken) => taken.held,
@@ -770,7 +797,7 @@ impl Kept {
     }
 
     /// Takes the list `text` that another server or the owner offers, when it is newer than the one that holds or takes out somebody whom that one does not. It
-    /// holds from this moment on, also when it cannot be stored. [`Kept::made`], [`Known::kept_out`] and [`News::Conflict`] are to be said to the owner.
+    /// holds from this moment on, also when it cannot be stored. The one of the owner takes the place of a file that holds no list. [`Kept::made`], [`Known::kept_out`] and [`News::Conflict`] are to be said to the owner.
     ///
     /// # Errors
     ///
@@ -808,7 +835,7 @@ impl Kept {
         if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
             return Ok(Offered { taken, stored: Stored::Safe });
         }
-        let (known, stored) = match self.store(&taken.held, &held) {
+        let (known, stored) = match self.store(&taken.held, &held, by) {
             Ok(known) => (known, Stored::Safe),
             // The file was replaced or taken away meanwhile: nothing of this list counts, and `held` says what does.
             Err(Trouble::Refused(refused @ (Refused::OtherOrigin | Refused::NoNetwork))) => return Err(refused),

@@ -913,7 +913,7 @@ impl Server {
             // drop: an address that is not kept is found on the local network again
             let _ = client::note_seen(&self.home, &id, seen);
         }
-        let session = Arc::new(Session { giving: Giving::new(link.network(), &self.blobs), link });
+        let session = Arc::new(Session { giving: Giving::new(link.network(), *link.peer(), &self.blobs), link });
         let streams = Arc::new(Semaphore::new(MAX_STREAMS));
         loop {
             let talk = tokio::select! {

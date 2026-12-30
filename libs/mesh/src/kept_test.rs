@@ -48,8 +48,14 @@ fn the_file_of_another_kind_of_network_is_no_list() {
     let proxy = of(NetworkKind::Proxy);
     assert!(matches!(proxy.read(), Err(Trouble::Refused(Refused::OtherKind(NetworkKind::Ci)))));
     assert_eq!((proxy.member("main", &id(1)), of(NetworkKind::Ci).member("main", &id(1))), (Member::NotKnown, Member::Yes));
-    assert!(proxy.change(&secret, NOW, &mut OsRng, nothing).is_err(), "the owner signs no proxy list over the one of the CI");
+    let before = std::fs::read(&path).unwrap();
+    let is_refused = |changed| matches!(changed, Err(NotChanged::Trouble(Trouble::Refused(Refused::OtherKind(NetworkKind::Ci)))));
+    assert!(is_refused(proxy.change(&secret, NOW, &mut OsRng, nothing)) && is_refused(proxy.found(&secret, NOW, &mut OsRng, nothing)), "the owner signs no proxy list over the one of the CI");
     assert_eq!(proxy.offer(&founded.known.text()).unwrap_err(), Refused::OtherKind(NetworkKind::Ci));
+    // A good list of the proxy does not take the place of the file of the CI either.
+    let good = Kept::new(&folder.path().join("good"), NetworkKind::Proxy, "main", public.clone()).found(&secret, NOW, &mut OsRng, put(&[server("p", id(9))])).unwrap();
+    assert!(matches!(proxy.offer(&good.known.text()).unwrap().stored, Stored::Not(why) if matches!(*why, Trouble::Refused(Refused::OtherKind(NetworkKind::Ci)))));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[test]
@@ -133,8 +139,8 @@ fn a_damaged_file_is_trouble_and_never_no_list() {
         assert!(matches!(fresh.held(), Held::NotRead(_)));
         assert_eq!(fresh.held().member(&id(1)), Member::NotKnown);
         assert_eq!(fresh.answer(&id(1), &kept.question()).unwrap().0, "unread");
-        // Nothing is written over a file that cannot be read; a newer list holds all the same.
-        assert!(matches!(kept.offer(&newer.text()).unwrap().stored, Stored::Not(why) if matches!(*why, Trouble::Refused(_))));
+        // No server writes over a file that cannot be read; a newer list holds all the same.
+        assert!(matches!(kept.offer_from_server(&newer.text()).unwrap().stored, Stored::Not(why) if matches!(*why, Trouble::Refused(_))));
         assert!(matches!(kept.held(), Held::NotStored(known, _) if *known == newer));
         assert_eq!(kept.held().member(&id(1)), Member::No);
         assert!(matches!(kept.change(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::Trouble(Trouble::Refused(_)))));
@@ -442,12 +448,12 @@ fn a_change_that_is_stopped_or_not_by_the_owner_leaves_the_list() {
     assert!(matches!(kept.change(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::NoList)), "a network does not begin by mistake");
     let first = kept.found(&secret, NOW, &mut OsRng, |list| {
         // None of these is the change's to say.
-        (list.serial, list.issued, list.network, list.before) = (77, 1, "other".to_string(), vec![[1; 48]]);
+        (list.kind, list.serial, list.issued, list.network, list.before) = (NetworkKind::Ci, 77, 1, "other".to_string(), vec![[1; 48]]);
         Ok::<(), Infallible>(())
     });
     let first = first.unwrap().known;
     assert!(matches!(kept.found(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::IsThere)));
-    assert_eq!((first.list().serial, first.list().issued, first.list().network.as_str(), first.list().before.len()), (1, NOW, "main", 0));
+    assert_eq!((first.list().kind, first.list().serial, first.list().issued, first.list().network.as_str(), first.list().before.len()), (KIND, 1, NOW, "main", 0));
     assert!(matches!(kept.change(&secret, NOW, &mut OsRng, |_| Err("no")), Err(NotChanged::Stopped("no"))));
     assert!(matches!(kept.change(&keys().1, NOW, &mut OsRng, nothing), Err(NotChanged::NotTheOwner)));
     assert_eq!(kept.read().unwrap().as_ref(), Some(&*first));
@@ -550,4 +556,27 @@ fn the_list_is_readable_for_its_program_alone_and_no_link_is_followed() {
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "keep me");
     let names: Vec<_> = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(names.len(), 2, "nothing else is left: {names:?}");
+}
+
+/// A file that a disk has damaged. The number of the list in it is gone, so another server could bring one from before: only the owner replaces it.
+#[test]
+fn a_damaged_file_gives_way_to_a_list_of_the_owner_and_to_none_of_a_server() {
+    let folder = Folder::new("gives_way");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let of = || Kept::new(&path, KIND, "main", public.clone());
+    let good = signed(list(3, &[server("a", id(1))]), &secret);
+    let by_another = signed(list(9, &[]), &keys().1);
+    for damaged in ["torn", &good.text()[..good.text().len() - 9], by_another.text()] {
+        fs::write(&path, damaged).unwrap();
+        let kept = of();
+        assert!(matches!(kept.held(), Held::NotRead(_)), "{damaged}");
+        let by_server = kept.offer_from_server(good.text());
+        assert!(matches!(by_server.unwrap().stored, Stored::Not(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+        assert!(matches!(of().offer(by_another.text()), Err(Refused::NotSigned)));
+        assert!(matches!(of().offer(good.text()).unwrap().stored, Stored::Safe));
+        assert_eq!((fs::read_to_string(&path).unwrap().as_str(), fs::read_to_string(folder.path().join("servers.damaged")).unwrap().as_str()), (good.text(), damaged));
+        assert_eq!(kept.held().member(&id(1)), Member::Yes, "the running program goes on with the new file");
+    }
 }

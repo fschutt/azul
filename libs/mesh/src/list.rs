@@ -507,6 +507,12 @@ pub fn said_serial(text: &str) -> Option<u64> {
     text.lines().nth(3)?.strip_prefix("serial ")?.parse().ok()
 }
 
+/// The network that a text says, unchecked: a program that is given a list looks for the file of that network, and [`crate::kept::Kept::offer`] checks it there.
+#[must_use]
+pub fn said_network(text: &str) -> Option<&str> {
+    text.lines().nth(2)?.strip_prefix("network ").filter(|name| crate::valid_name(name))
+}
+
 /// What a server knows: the newest list, and the older ones that take out a server which the newest does not name as removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {

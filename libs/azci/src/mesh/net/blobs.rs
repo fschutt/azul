@@ -18,8 +18,8 @@ use std::{
 };
 
 use azlin_mesh::{
-    files::{self, Finished, Getting, Shelf},
-    open, Digest,
+    files::{self, Finished, Getting, May, Shelf},
+    open, Digest, Id,
 };
 use azul_crypto::hash::{HashAlg, HashRole};
 use serde::{Deserialize, Serialize};
@@ -439,6 +439,8 @@ pub struct Load {
 #[derive(Debug)]
 pub struct Giving {
     network: String,
+    /// The machine at the other end.
+    to: Id,
     /// Where the carriers are made.
     store: BlobStore,
     shelf: Shelf,
@@ -510,8 +512,9 @@ fn asked(body: &[u8]) -> Result<Vec<String>, String> {
 
 impl Giving {
     /// Nothing is given yet.
-    pub fn new(network: &str, store: &BlobStore) -> Arc<Giving> {
-        Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf: Shelf::default(), files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
+    pub fn new(network: &str, to: Id, store: &BlobStore) -> Arc<Giving> {
+        let shelf = Shelf::new(Box::new(move |_, from, _| if *from == to { May::Have } else { May::Not }));
+        Arc::new(Giving { network: network.to_string(), to, store: store.clone(), shelf, files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
@@ -588,7 +591,7 @@ impl Giving {
     async fn piece(self: &Arc<Self>, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
         let giving = Arc::clone(self);
         // it reads the disk
-        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
+        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &giving.to, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
         talk.reply_mesh(first, &body).await.map_err(s)
     }
 

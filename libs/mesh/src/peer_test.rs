@@ -187,6 +187,11 @@ fn a_server_that_was_taken_out_or_went_down_has_no_links_left() {
     assert!(matches!(peer.ask_health(&me, &question(b"x")), Err(Failed::Removed)));
     assert_eq!(Arc::strong_count(&peer), 1, "no kept link holds it");
 
+    // A program that lets go of a server without a word ends its links as well.
+    let peer = there.peer();
+    peer.ask_health(&me, &question(b"x")).unwrap();
+    assert_eq!(Arc::strong_count(&peer), 1, "the link that is kept for its health does not hold it");
+
     // The other way round: the other server has a list without this one.
     let peer = there.peer();
     peer.ask(&me, &question(b"x")).unwrap();

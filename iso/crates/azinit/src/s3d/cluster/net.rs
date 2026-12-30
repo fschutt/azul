@@ -11,7 +11,7 @@ use azlin_mesh::me::{Members, NoMe};
 use azlin_mesh::{Id, Me, Member, NetworkKind};
 use azlin_proto::keys::Seed;
 
-/// The name of the network in the proofs. That a proof for another program of the same owner is none here says its kind, [`NetworkKind::Storage`].
+/// The name of the network in the proofs. The kind, [`NetworkKind::Storage`], keeps a proof for another program of the same owner from counting here.
 pub const NETWORK: &str = "azlin-storage";
 
 /// Why this server can make no links at all.

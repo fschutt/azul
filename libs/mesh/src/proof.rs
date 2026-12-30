@@ -224,7 +224,7 @@ impl Claim {
     ///
     /// # Errors
     ///
-    /// [`NotWanted::OtherServer`], or [`NoProof::NotSigned`] in [`NotWanted::NoProof`].
+    /// [`NotWanted::OtherServer`], or [`NoProof::OtherKind`] or [`NoProof::NotSigned`] in [`NotWanted::NoProof`].
     pub fn check_for_client(&self, wanted: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<(), NotWanted> {
         if self.id != *wanted {
             return Err(NotWanted::OtherServer);
