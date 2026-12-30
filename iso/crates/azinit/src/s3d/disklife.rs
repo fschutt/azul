@@ -168,13 +168,13 @@ async fn start_format(
     node: &Arc<Node>,
     req: &BurnInRequest,
 ) -> Result<BurnInAnswer, (u16, String)> {
-    let seed = node.cfg.seed.clone();
+    let keys = node.store_keys.clone();
     let blank = blocking(move || {
         super::inventory::blank_disks()
             .iter()
             .map(|dev| {
                 let role = azlin_proto::inventory::DiskRole::Blank;
-                let (disk, told_by) = super::inventory::empty_disk(&seed, dev, role);
+                let (disk, told_by) = super::inventory::empty_disk(&keys, dev, role);
                 (disk, told_by.serial().map(String::from))
             })
             .collect::<Vec<_>>()
@@ -964,7 +964,7 @@ pub fn data_disks(node: &Node) -> Vec<DataDisk> {
         .iter()
         .filter_map(|d| {
             let (inv, told_by) =
-                super::inventory::data_disk(&node.cfg.seed, &d.dir, &d.label, process)?;
+                super::inventory::data_disk(&node.store_keys, &d.dir, &d.label, process)?;
             let slot = if process {
                 String::new()
             } else {
@@ -1558,7 +1558,7 @@ fn bound_advice(node: &Node, looked: &mut [Looked], now: i64) {
 /// pull.
 async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
     let process = process_mode();
-    let sign_pubkey = node.cfg.seed.public_keys().0;
+    let sign_pubkey = node.store_keys.sign_pubkey();
     // a disk's history is read from it once, at its first look
     let unloaded: Vec<bool> = {
         let w = node
@@ -1849,7 +1849,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             prepare_pull(node, d, map);
         }
         if due {
-            match row.sign(&node.cfg.seed) {
+            match row.sign(&node.store_keys) {
                 Ok(r) => stmts.push((d.label.clone(), disk_state_stmt(&r))),
                 Err(e) => log::warn!(target: "azlin::disk", "{}: the row: {e}", d.label),
             }
