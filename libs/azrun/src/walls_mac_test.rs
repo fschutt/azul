@@ -16,6 +16,7 @@ fn a_name_of_a_folder_writes_no_rule() {
     // The engine opens one thing as a whole more than the beginning of all profiles, and no port is open to the network.
     let more: Vec<&str> = open_as_a_whole(&text).into_iter().filter(|rule| !open_as_a_whole(START).contains(rule)).collect();
     assert_eq!(more, ["dynamic-code-generation"]);
+    assert!(text.contains(ENGINE), "the calls that the engine makes at its start: {text}");
     assert!(!text.contains("\"*:") && !text.contains("mach-lookup"), "{text}");
     // A program without a port has no word about sockets.
     assert!(text.contains(SOCKETS) && !profile(&Walls { bind: Vec::new(), connect: Vec::new(), ..walls }).0.contains("socket-option"));
@@ -60,9 +61,11 @@ fn walls_that_do_not_hold_are_named() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_program_that_looks() {
-    if std::env::var_os(LOOK_AT).is_some() {
+    // the program of a test takes words that name no test, and passes them by
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == LOOK_AT) {
         println!();
-        look(&mut std::io::stdout()).unwrap();
+        look(&args, &mut std::io::stdout()).unwrap();
     }
 }
 

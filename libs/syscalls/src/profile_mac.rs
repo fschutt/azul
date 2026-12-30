@@ -84,6 +84,29 @@ pub static START: &str = r#"(version 3)
     task_restartable_ranges_register task_restartable_ranges_synchronize thread_info thread_policy_set))
 "#;
 
+/// What the engine for WebAssembly needs after [`START`], for the engine of a job (azci) and the one of an app (azrun). Taken from the source of the engine that
+/// `Cargo.lock` names (fschutt/wasmer 09723a514c with tokio 1.54.1 and mio 1.2.5), one line for each thing.
+///
+/// No test on Linux finds a line that is missing here: the engine asks a Mac for other things than Linux (`kqueue` for `epoll`, `shm_open` for
+/// `memfd_create`). Only a start of the real engine on a Mac behind the profile shows it. Example: until 30 December 2026 `F_DUPFD_CLOEXEC` was missing,
+/// and every job and every app would have ended at its start. So who moves the pin of the engine runs that start again.
+///
+/// What stays closed though the source has it: `task_set_exception_ports`, which only lets the debugger lldb work and whose answer the engine does not look at;
+/// and `IPV6_V6ONLY`, which it sets only when a program listens on an address of IPv6. No profile opens such an address.
+pub static ENGINE: &str = r#"
+; the compiler of the engine writes code and runs it
+(allow dynamic-code-generation)
+; the memory that a program shares with its copy after a split is an object with a name (lib/vm/src/mem_object.rs, `/wsm` and a number). The two calls
+; that make it and take its name away are on no list of the beginning
+(allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
+(allow syscall-unix (syscall-number SYS_shm_open SYS_shm_unlink))
+; F_DUPFD_CLOEXEC: the runtime copies the handle of its `kqueue`, so that another thread can wake it (mio, waker/selector.rs). Refused: no engine starts
+; F_GETFL: whether a file that is mapped may be written (lib/vm/src/mem_object.rs), and the two for files that a program opens to append
+; F_SETFL: the same (lib/virtual-fs/src/host_fs.rs), and the pair of sockets of the runtime for signals, which must not wait (mio, uds/mod.rs)
+; F_FULLFSYNC: `File::sync_all` and `sync_data` of Rust on a Mac. Refused: each fsync of a program fails, for example that of a database
+(allow system-fcntl (fcntl-command F_DUPFD_CLOEXEC F_GETFL F_SETFL F_FULLFSYNC))
+"#;
+
 /// The settings of a socket, for a profile that opens a port or a socket file. The names are all that a profile can say: on which level of the network a
 /// number is meant, it does not ask. Example: number 1 is `SO_DEBUG` and `TCP_NODELAY`.
 pub static SOCKETS: &str = r#"(allow socket-option-get socket-option-set

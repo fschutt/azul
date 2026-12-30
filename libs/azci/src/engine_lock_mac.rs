@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use azlin_syscalls::profile_mac::{SOCKETS, START};
+use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START};
 
 use super::{By, Lock, Net, Reach, Refusal};
 
@@ -18,22 +18,19 @@ pub fn lock() -> Result<Lock, Refusal> {
     if Path::new(PROGRAM).is_file() { Ok(Lock::Mac) } else { Err(Refusal::NoSandboxExec) }
 }
 
-/// What an engine gets after the beginning that all profiles share. Of Homebrew the libraries: an engine that somebody built for himself is linked to
-/// them, and ends before its first line without.
-static ENGINE: &str = r#"
+/// What an engine of azci reads of this Mac. Of Homebrew the libraries: an engine that somebody built for himself is linked to them, and ends before its
+/// first line without.
+static READS: &str = r#"
 (allow file-read* file-test-existence (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))
 (allow file-read* file-test-existence file-map-executable (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/lib"))
 ; that the folders above these are there. What else lies in them is not told
 (allow file-read-metadata file-test-existence (path-ancestors "/private/etc/ssl") (path-ancestors "/opt/homebrew/opt"))
-; V8 and Cranelift write code and run it; a program that splits in two shares its memory by a name
-(allow dynamic-code-generation)
-(allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
 "#;
 
 /// The profile, and the paths that its parameters stand for.
 fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBuf)>), String> {
     let real = |path: &Path| path.canonicalize().map_err(|e| format!("the lock of the engine: {}", crate::fsio::io_error(path, &e)));
-    let mut text = format!("{START}{ENGINE}{SOCKETS}");
+    let mut text = format!("{START}{ENGINE}{READS}{SOCKETS}");
     let mut named = vec![("PROGRAM".to_string(), real(program)?)];
     text.push_str("(allow process-exec* file-read* file-test-existence file-map-executable (literal (param \"PROGRAM\")))\n");
     text.push_str("(allow file-read-metadata file-test-existence (path-ancestors (param \"PROGRAM\")))\n");

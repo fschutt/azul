@@ -30,18 +30,16 @@ use std::{
 
 #[cfg(target_os = "macos")]
 use azlin_run_program::{Env, Output, Program, Ran, Run, Time};
-use azlin_syscalls::profile_mac::{SOCKETS, START};
+use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START};
 
 use crate::walls::Walls;
 
 #[cfg(target_os = "macos")]
 static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
-/// What an engine gets after [`START`], the beginning that all profiles share: it compiles, and it shares the memory of a program that splits in two.
-static ENGINE: &str = r#"
-(allow dynamic-code-generation)
-(allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
-"#;
+/// A second handle of an open file that stays open over the start of another program. The engine asks for [`ENGINE`] only and starts no program; this is for
+/// the shell of [`HOSTILE`], which keeps its output that way while a line writes elsewhere. The walls that are tried are the ones that an app gets.
+static FOR_THE_TRY: &str = "(allow system-fcntl (fcntl-command F_DUPFD))\n";
 
 /// How many parameters stand before the ones of the folders that are written.
 fn named_before_the_folders(walls: &Walls) -> usize {
@@ -50,7 +48,7 @@ fn named_before_the_folders(walls: &Walls) -> usize {
 
 /// The text of the profile, and the paths that its parameters stand for.
 fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
-    let mut text = format!("{START}{ENGINE}");
+    let mut text = format!("{START}{ENGINE}{FOR_THE_TRY}");
     if !(walls.bind.is_empty() && walls.connect.is_empty()) {
         text.push_str(SOCKETS);
     }
@@ -216,12 +214,12 @@ fn prove_in(folder: &Path, say: &dyn Fn(&dyn std::fmt::Display) -> String) -> Re
 
 /// The word that azrun starts itself with, as the program that looks at the command line of another one.
 pub static LOOK_WORD: &str = "walls-look";
-/// Says to it which process to look at.
+/// Two words among its arguments, each with one after it: the number of the process to look at, and the empty folder to take away. Behind the walls that
+/// folder is one that the program may write in, as an app its uploads.
 #[cfg(any(test, target_os = "macos"))]
-pub(crate) static LOOK_AT: &str = "AZRUN_WALLS_LOOK_AT";
-/// Says to it which empty folder to take away: behind the walls it is one that the program may write in, as an app its folder of uploads.
+pub(crate) static LOOK_AT: &str = "look-at";
 #[cfg(target_os = "macos")]
-static TAKE: &str = "AZRUN_WALLS_TAKE";
+static TAKE: &str = "take";
 #[cfg(any(test, target_os = "macos"))]
 static SEEN: &str = "the command line is told";
 #[cfg(any(test, target_os = "macos"))]
@@ -271,12 +269,12 @@ impl Looker {
     /// the first look a program that sees nothing for another reason would count as kept out. In the same way it takes an empty folder away, first a free
     /// one and then its own behind the walls.
     fn prove(&self, folder: &Path, say: &dyn Fn(&dyn std::fmt::Display) -> String) -> Result<(), String> {
-        let looked = |run: Run, take: &Path| run.variable(LOOK_AT, std::process::id().to_string()).variable(TAKE, take).run().map_err(|why| say(&why));
+        let args_for = |take: &Path| -> Vec<String> { self.args.iter().cloned().chain([LOOK_AT.to_string(), std::process::id().to_string(), TAKE.to_string(), take.display().to_string()]).collect() };
         let (free_folder, kept_folder) = (folder.join("taken"), folder.join("stays"));
         for made in [&free_folder, &kept_folder] {
             fs::create_dir(made).map_err(|error| say(&error))?;
         }
-        let free = looked(try_run(&self.program, &self.args, folder), &free_folder)?;
+        let free = try_run(&self.program, args_for(&free_folder), folder).run().map_err(|why| say(&why))?;
         if Look::heard(&free.out.text()) != Look::Seen {
             return Err(with_its_error("whether an app could read the command lines of the others cannot be tried: a program without walls does not read them either".to_string(), &free));
         }
@@ -284,7 +282,7 @@ impl Looker {
             return Err(with_its_error("whether an app could take its own folder away cannot be tried: a program without walls does not do it either".to_string(), &free));
         }
         let walls = Walls { run: vec![self.program.clone()], write: vec![kept_folder.clone()], ..Walls::default() };
-        let kept = looked(try_run(Path::new(PROGRAM), words(&self.program, &self.args, &walls).map_err(|error| say(&error))?, folder), &kept_folder)?;
+        let kept = try_run(Path::new(PROGRAM), words(&self.program, &args_for(&kept_folder), &walls).map_err(|error| say(&error))?, folder).run().map_err(|why| say(&why))?;
         if !kept_folder.exists() {
             return Err("the sandbox of this Mac does not hold: a program behind it takes its own folder away, and could put a link there".to_string());
         }
@@ -296,15 +294,16 @@ impl Looker {
     }
 }
 
-/// What the program of [`Looker`] does.
+/// What the program of [`Looker`] does, with its arguments.
 ///
 /// # Errors
 ///
 /// When [`LOOK_AT`] names no process, or nobody reads what it says.
 #[cfg(target_os = "macos")]
-pub fn look(out: &mut dyn io::Write) -> Result<(), String> {
-    let number = std::env::var(LOOK_AT).ok().and_then(|number| number.parse().ok()).ok_or("azrun: this command is for azrun itself")?;
-    if let Some(folder) = std::env::var_os(TAKE) {
+pub fn look(args: &[String], out: &mut dyn io::Write) -> Result<(), String> {
+    let after = |word: &str| args.iter().skip_while(|arg| *arg != word).nth(1);
+    let number = after(LOOK_AT).and_then(|number| number.parse().ok()).ok_or("azrun: this command is for azrun itself")?;
+    if let Some(folder) = after(TAKE) {
         // drop: who started this program looks whether the folder is still there
         let _ = fs::remove_dir(folder);
     }

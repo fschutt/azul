@@ -14,7 +14,7 @@ use std::{
 
 /// `azci __mac-ask wait TEXT`: waits until its input ends. `azci __mac-ask PID`: asks for the words of that process.
 pub const WORD: &str = "__mac-ask";
-static NAME: &str = "AZCI_PLANTED";
+static NAME: &str = "PLANTED_BY_AZCI";
 static VALUE: &str = "azci-planted-for-a-try";
 static WAIT: &str = "wait";
 const READY_WAIT: Duration = Duration::from_secs(10);
