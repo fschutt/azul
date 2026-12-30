@@ -3,9 +3,7 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::strong::{person::WrapName, KeyBundle};
-use azlin_regbase::{
-    document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList,
-};
+use azlin_regbase::{document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList};
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
@@ -18,10 +16,14 @@ use azlin_wire::{
 };
 
 use super::own_keys::{NoKeys, OwnDevice};
+use crate::{new_keys::was_just_now, signed_in::TeamLog};
 
 /// Why there is no next entry.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoEntry {
+    /// The end of the log was not signed in the last ten minutes. The device reads the log and tries again.
+    #[error("the log of the account was not read just now")]
+    LogOld,
     /// The log has no first entry. Only the device that opens the account writes that one.
     #[error("the account has no log yet")]
     Empty,
@@ -46,22 +48,57 @@ pub enum NoEntry {
     Keys(#[from] NoKeys),
 }
 
-/// A device of the account, with what it has read.
-#[derive(Clone, Copy)]
+/// A device of the account, with a log that it has read a moment ago.
+///
+/// Everything that signs an entry or seals the key of the person takes this, and [`Inside::of`] is the only way to it.
+///
+/// Example: somebody has found Anna's paper and brings his tablet in with it. The tablet waits for two days. On the second
+/// day Anna stops it on her laptop. Her phone was asleep since the day before. When it wakes up, the two days are over, and
+/// it has not read the stop. If it went by its clock, it would give the tablet her key.
 pub struct Inside<'a> {
-    /// The log as far as it was read, settled to `now` (`azlin_teamlog::settle`): what waited until this morning counts.
-    pub log: &'a TeamState,
-    pub me: &'a OwnDevice,
+    /// The team at [`Inside::now`]: what waited until this morning counts.
+    pub(super) log: TeamState,
+    pub(super) me: &'a OwnDevice,
     /// The newest keys of the person.
-    pub person: &'a KeyBundle,
+    pub(super) person: &'a KeyBundle,
     /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
-    pub stored: &'a BTreeSet<WrapName>,
-    pub now: Stamp,
+    pub(super) stored: &'a BTreeSet<WrapName>,
+    /// The time up to which the log is known. No wait ends later than that. It can be some minutes before `signs_at`.
+    pub(super) now: Stamp,
+    /// The time of this moment. It stands in the entries, and [`arrived`] compares it with the time of the servers.
+    signs_at: Stamp,
 }
 
 impl<'a> Inside<'a> {
+    /// `now` is the time of this moment, as the servers have signed it ([`Client::time`](crate::Client::time)), and not the
+    /// clock of the computer.
+    ///
+    /// # Errors
+    ///
+    /// The servers signed the end of the log more than ten minutes ago ([`NoEntry::LogOld`]).
+    pub fn of(
+        read: &TeamLog,
+        me: &'a OwnDevice,
+        person: &'a KeyBundle,
+        stored: &'a BTreeSet<WrapName>,
+        now: Stamp,
+    ) -> Result<Inside<'a>, NoEntry> {
+        let signed = read
+            .signed()
+            .filter(|signed| was_just_now(*signed, now))
+            .ok_or(NoEntry::LogOld)?;
+        Ok(Inside {
+            log: read.at(now),
+            me,
+            person,
+            stored,
+            now: signed.min(now),
+            signs_at: now,
+        })
+    }
+
     /// The row of this device in the log.
-    pub(super) fn own(&self) -> Result<&'a Device, NoEntry> {
+    pub(super) fn own(&self) -> Result<&Device, NoEntry> {
         self.log
             .device(&self.me.id())
             .filter(|device| device.state.is_active_at(self.now))
@@ -71,8 +108,9 @@ impl<'a> Inside<'a> {
     /// Signs the orders, one entry after the other, behind everything that was read.
     pub(super) fn sign(&self, orders: Vec<Op>, ent: &mut dyn Entropy) -> Result<Signed, NoEntry> {
         let key = self.me.signing_key()?;
-        let signer = Signer::Device(self.me.id());
-        Signed::behind(self.log, (signer, &key), self.now, orders, ent)
+        let by = (Signer::Device(self.me.id()), &key);
+        let entries = sign_all(Spot::after(&self.log)?, by, self.signs_at, orders, ent)?;
+        Signed::tried(&self.log, entries, self.now)
     }
 }
 
@@ -164,7 +202,7 @@ fn as_read(entry: &TeamEntry) -> Result<RawEntry, Refusal> {
         cosigners: cosigners
             .map(|cosigner| (cosigner.by, cosigner.signatures.as_bytes().to_vec()))
             .collect(),
-        passkeys: Vec::new(),
+        passkeys: entry.passkeys.as_slice().to_vec(),
         names: None,
     })
     .map_err(|_| Refusal::BadSignature)
