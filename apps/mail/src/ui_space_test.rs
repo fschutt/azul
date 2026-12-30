@@ -52,14 +52,44 @@ fn a_device_in_the_account_belongs_to_one_address() {
     let dir = TempDir::new("space-page-in");
     let mut s = at_the_drive(&dir, DriveAt::Servers);
     let _job = job_of(&mut s, Does::Connect);
-    begun(&mut s, &ada(), Ok(Begun::In));
+    begun(&mut s, &ada(), Ok(Begun::In(Counts::Now)));
     assert!(page(&s).is_in(&ada()) && !page(&s).busy);
     assert!(!page(&s).is_in("ben@example.org"), "another address in the form is another account");
 
     // An answer about an account that is not on the page any more changes the page in no way.
-    begun(&mut s, "ben@example.org", Err(String::from("no network")));
+    begun(&mut s, "ben@example.org", Err(NotBegun::Other(String::from("no network"))));
     assert!(page(&s).is_in(&ada()));
     assert_eq!(error(&s), "");
+}
+
+/// A colleague has let the device in. The person can save the account today, and Send / Receive goes on by itself tomorrow.
+#[test]
+fn a_device_that_waits_is_let_in_and_the_page_says_from_when_on_it_counts() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::new("space-page-waits");
+    let mut s = at_the_drive(&dir, DriveAt::Servers);
+    let _job = job_of(&mut s, Does::Connect);
+    // the 30th of September 2026, around noon
+    let counts = Counts::From(Some(1_790_769_600));
+    heard(&mut s, &ada(), Ok(counts));
+    assert!(page(&s).is_in(&ada()));
+    assert_eq!(page(&s).counts(&ada()), Some(counts));
+    assert_eq!(page(&s).counts("ben@example.org"), None);
+    assert!(stand(counts).contains("30 Sep 2026"), "{}", stand(counts));
+    for other in [Counts::Now, Counts::From(None), Counts::From(Some(u64::MAX))] {
+        assert!(!stand(other).is_empty(), "{other:?}");
+    }
+}
+
+#[test]
+fn a_device_that_still_sends_keeps_its_account() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::new("space-page-sends");
+    let mut s = at_the_drive(&dir, DriveAt::Servers);
+    let _job = job_of(&mut s, Does::Connect);
+    begun(&mut s, &ada(), Err(NotBegun::StillSends(2)));
+    assert_eq!(error(&s), t_args("azmail-space-still-sends", &[("count", Arg::from(2_usize))]));
+    assert!(!page(&s).busy);
 }
 
 #[test]
@@ -80,7 +110,7 @@ fn the_page_says_why_a_line_did_not_do() {
         assert_eq!(error(&s), said);
         assert!(!page(&s).is_in(&ada()) && !page(&s).busy);
     }
-    heard(&mut s, &ada(), Ok(()));
+    heard(&mut s, &ada(), Ok(Counts::Now));
     assert!(page(&s).is_in(&ada()));
 }
 

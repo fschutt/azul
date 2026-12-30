@@ -572,33 +572,41 @@ pub struct OrdersAgain {
 /// already, so it is signed again as well, and the answer names every order for the person to read. An order of an older map key counted
 /// for nobody before today, and it stays so ([`OrdersAgain::left`]).
 ///
+/// A row that is no order of the operator goes there too. *Example:* somebody has changed one letter in the order that bans an account.
+/// The storage would not carry the ban out again after a restore, so the person has to order it once more.
+///
 /// # Errors
 /// The database does not answer. What was signed stays, and another run signs the rest.
 ///
 /// Caller: `dbmove::sign_lists_again`, for `azctl map key rotate`.
 pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Result<OrdersAgain> {
     let page =
-        "select rowid as at, text from account_orders where rowid > ? order by rowid limit 100";
+        "select rowid as at, account, number, text from account_orders where rowid > ? order by rowid limit 100";
     let put = "update account_orders set text = ?, made_at = ? where rowid = ? and text = ?";
     let gens = trust.trusted().iter().map(|pin| pin.gen);
     let before = gens.filter(|gen| *gen < by.gen).max();
     let mine = format!("voucher={}", by.public().map_key_id());
     let mut again = OrdersAgain::default();
+    let mut no_orders = Vec::new();
     let mut last = i64::MIN;
     loop {
         let rows = ctl.client.query(page, args![last]).await?;
         if rows.is_empty() {
+            again.left.extend(say_no_orders(&no_orders));
             return Ok(again);
         }
         for row in rows.iter() {
             last = row.int("at")?;
             let text = row.str("text");
+            let no_order = |says: Option<Does>| NoOrder {
+                account: row.str("account").parse().ok(),
+                number: row.i64("number"),
+                says,
+            };
             let Ok(order) = AccountOrder::parse(&text) else {
+                no_orders.push(no_order(None));
                 continue;
             };
-            if text.lines().any(|line| line == mine) {
-                continue;
-            }
             let said = *order.claims();
             let named = format!(
                 "account {}, {}: `azctl {}`",
@@ -607,6 +615,8 @@ pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Res
                 meaning(&said.does).command
             );
             match order.check(trust, now()) {
+                // a run before has signed it already
+                Ok(_) if text.lines().any(|line| line == mine) => continue,
                 Ok(_) => {}
                 Err(RestoreSigRefusal::RetiredKey { key_gen }) if Some(key_gen) == before => {}
                 Err(RestoreSigRefusal::RetiredKey { key_gen }) => {
@@ -615,12 +625,14 @@ pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Res
                     ));
                     continue;
                 }
-                // no word of ours
                 Err(
                     RestoreSigRefusal::UnknownKey { .. }
                     | RestoreSigRefusal::NotItsUse { .. }
                     | RestoreSigRefusal::BadSignature { .. },
-                ) => continue,
+                ) => {
+                    no_orders.push(no_order(Some(said.does)));
+                    continue;
+                }
             }
             let new = match signed(said, by, trust, now()) {
                 Ok(new) => new,
@@ -643,6 +655,43 @@ pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Res
             }
         }
     }
+}
+
+/// A row of `account_orders` that is no order of the operator.
+struct NoOrder {
+    /// The account of the row, when it is the number of one.
+    account: Option<AccountId>,
+    number: i64,
+    /// What the text orders, when it reads as an order.
+    says: Option<Does>,
+}
+
+/// So many of them are named. Whoever writes into the table can write any number of rows.
+const NAMED: usize = 20;
+
+/// The sentences about these rows. Nothing of the text of a row is repeated: somebody chose it for the person to read.
+fn say_no_orders(rows: &[NoOrder]) -> Vec<String> {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .filter_map(|row| Some((row.account?, row)))
+        .take(NAMED)
+        .map(|(account, row)| {
+            let says = row.says.as_ref().map_or_else(String::new, |does| {
+                format!(" (it says `azctl {}`)", meaning(does).command)
+            });
+            format!(
+                "row {} about the account {account} in account_orders{says} is no order of the operator, or somebody has changed it: after a restore the storage does not carry it out again. If it was yours, order it again",
+                row.number
+            )
+        })
+        .collect();
+    match rows.len().saturating_sub(lines.len()) {
+        0 => {}
+        more => lines.push(format!(
+            "{more} more rows in account_orders are no orders of the operator"
+        )),
+    }
+    lines
 }
 
 #[cfg(test)]

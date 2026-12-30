@@ -1,10 +1,9 @@
 //! C5 (the derivation known answers) and C6 (the registry of contexts).
 //!
 //! `tests/vectors/derive_kat.json` pins, for a fixed key, the key derived under every context of
-//! `CONTEXTS`, the public derivation of fixed material under every context, and the key ids of
-//! two bundles: changing a context string, the order of the table, the derivation or the key id
-//! rule fails `c5_derive_known_answers_pinned`. The file is written with `UPDATE_VECTORS=1`
-//! (never when `CI` is set) and reviewed like code.
+//! `CONTEXTS`, and the public derivation of fixed material under every context: changing a context
+//! string, the order of the table or the derivation fails `c5_derive_known_answers_pinned`. The
+//! file is written with `UPDATE_VECTORS=1` (never when `CI` is set) and reviewed like code.
 //!
 //! Implements planning/architecture.md section 5.5 ("BLAKE3 `derive_key` with separate contexts
 //! gives `K_seal` and `K_chunk`").
@@ -14,8 +13,8 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use azlin_keys::derive::{derive, derive_public, Context, CONTEXTS, KEY_ID, K_CHUNK, K_SEAL};
-use azlin_keys::{KeyId, Secret};
+use azlin_keys::derive::{derive, derive_public, Context, CONTEXTS, K_CHUNK, K_SEAL, SPACE_KEY_ID};
+use azlin_keys::Secret;
 
 use common::{to_hex, Row};
 
@@ -53,32 +52,6 @@ fn computed_rows() -> Vec<Row> {
             &to_hex(&derive_public(ctx, PUBLIC_MATERIAL)),
         ));
     }
-    // Key ids: an X25519-only bundle and a hybrid one (the pq key is 40 bytes here, so the file
-    // stays small; the rule does not look at its length).
-    let kx = {
-        let mut b = [0u8; 32];
-        for (i, x) in b.iter_mut().enumerate() {
-            *x = 0x40 + i as u8;
-        }
-        b
-    };
-    let pq: Vec<u8> = (0..40u8).map(|i| 0x80 + i).collect();
-    rows.push(Row::new(
-        "key_id_x25519_only",
-        "key_id",
-        KEY_ID.as_str(),
-        &to_hex(&kx),
-        "",
-        &KeyId::of_bundle(&kx, None).to_string(),
-    ));
-    rows.push(Row::new(
-        "key_id_hybrid",
-        "key_id",
-        KEY_ID.as_str(),
-        &to_hex(&kx),
-        &to_hex(&pq),
-        &KeyId::of_bundle(&kx, Some(&pq)).to_string(),
-    ));
     rows
 }
 
@@ -86,7 +59,7 @@ fn computed_rows() -> Vec<Row> {
 fn c5_derive_known_answers_pinned() {
     let rows = computed_rows();
     // Every context of the table has a `derive` row and a `derive_public` row, in table order.
-    assert_eq!(rows.len(), 2 * CONTEXTS.len() + 2);
+    assert_eq!(rows.len(), 2 * CONTEXTS.len());
     common::check_or_update("derive_kat.json", &rows);
 }
 
@@ -186,7 +159,7 @@ fn c5_contexts_give_unrelated_keys_and_the_same_context_the_same_key() {
 fn c6_context_registry_is_unique_and_documented() {
     let table: &[Context] = std::hint::black_box(CONTEXTS);
     assert!(
-        table.len() >= 13,
+        table.len() >= 5,
         "the table holds the contexts of the keys family"
     );
 
@@ -328,10 +301,10 @@ fn c6_a_context_is_plain_copyable_data_with_a_name() {
     assert_eq!(a.name(), "K_SEAL");
     assert_eq!(a.as_str(), "azlin 2026-11 space k_seal v1");
     assert_ne!(K_SEAL, K_CHUNK);
-    assert_eq!(KEY_ID.as_str(), "azlin key id v1");
+    assert_eq!(SPACE_KEY_ID.as_str(), "azlin 2026-11 space key id v1");
     assert!(format!("{a:?}").contains("K_SEAL"));
     // The table is a `const` slice of exactly the constants.
     assert!(
-        CONTEXTS.contains(&K_SEAL) && CONTEXTS.contains(&K_CHUNK) && CONTEXTS.contains(&KEY_ID)
+        CONTEXTS.contains(&K_SEAL) && CONTEXTS.contains(&K_CHUNK) && CONTEXTS.contains(&SPACE_KEY_ID)
     );
 }

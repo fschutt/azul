@@ -33,7 +33,6 @@
 use core::fmt;
 use core::str::FromStr;
 
-use crate::derive::{self, KEY_ID};
 use crate::error::{EntropyError, IdError};
 use crate::seam::Entropy;
 
@@ -179,7 +178,7 @@ id16! {
     /// The id of a group of members: `group_id` of `reg_group`; a group key is per group and
     /// epoch (planning/architecture.md sections 5.5, 5.6).
     ///
-    /// Caller: S15c1 (group keys), S15c2 (rekey plans), S16/S17 (grants to groups).
+    /// Caller: `strong::hierarchy` (group keys), S16/S17 (grants to groups).
     GroupId
 }
 
@@ -192,13 +191,11 @@ id16! { short in a log:
     RequestId
 }
 
-/// The id of a recipient's public key bundle: the `rcpt` of an envelope and the "recipient key id"
-/// of a `reg_wrap` row (planning/architecture.md section 5.5), and the id a signed chain entry
-/// commits an epoch's key under. 32 bytes, 64 lowercase hex digits as text. For a key of suite 3 it is
-/// [`KeyId::of_sealing`]; the older ids are BLAKE3.
+/// The id of a key (planning/architecture.md section 5.5): of a public key to which something is sealed
+/// ([`KeyId::of_sealing`]), and of a key of a space or of the names, by which a signed entry names it. 32 bytes, 64
+/// lowercase hex digits as text.
 ///
-/// Caller: S15b (`rcpt`), S15c1 (`PublicBundle::key_id`, `SpaceKey::key_id`), S15c2 (`reg_wrap`
-/// rows), S16b (chain commitments).
+/// Caller: `strong`, S16b (chain commitments), the rows and messages that name a key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyId([u8; 32]);
 
@@ -214,24 +211,6 @@ impl KeyId {
     /// The bytes of the key id.
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
-    }
-
-    /// The id of the recipient bundle `(kx, pq)`: `kx` is the X25519 public key and `pq` the
-    /// ML-KEM-768 encapsulation key when the recipient has one. It is
-    /// `derive_key("azlin key id v1", kx || pq)`: one id per bundle, so the `rcpt` of an envelope
-    /// names exactly the keys it was wrapped to. `Some` of an empty slice is the same bundle as
-    /// `None` (no `pq` key).
-    ///
-    /// DRIFT X-DELTA-W1S15A-1: section 5.5 says `rcpt` is "BLAKE3 of the recipient's public key",
-    /// and a recipient has up to three public keys; this is the one place that reading lives.
-    ///
-    /// Caller: S15b (`rcpt` of every wrap), S15c1 (`PublicBundle::key_id`).
-    pub fn of_bundle(kx: &[u8; 32], pq: Option<&[u8]>) -> KeyId {
-        let material = match pq {
-            Some(pq) => [kx.as_slice(), pq].concat(),
-            None => kx.to_vec(),
-        };
-        KeyId(derive::derive_public(&KEY_ID, &material))
     }
 }
 
@@ -261,8 +240,8 @@ impl FromStr for KeyId {
 /// (planning/architecture.md section 5.5 "per epoch"). Epoch 0 does not exist; the next epoch is
 /// checked, so a counter never wraps.
 ///
-/// Caller: S15b (`ctx` of an envelope), S15c1 (group and space keys, the epoch chain), S15c2
-/// (authorized epochs, `reg_wrap` rows), S16b (chain commitments).
+/// Caller: `strong::Ctx` (the name of a sealed key), `strong::hierarchy` and `strong::space` (the keys of groups and
+/// spaces), S16b (chain commitments).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Epoch(u32);
 
@@ -334,7 +313,7 @@ impl FromStr for Epoch {
 /// (planning/architecture.md section 5.9). The next position is checked.
 ///
 /// Caller: S15a's `VerifyAt::ChainSeq` and `SpaceChainView`, S16 (space chains), S17 (the team
-/// log), S15c2 (`FreshHead`).
+/// log).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChainSeq(u64);
 

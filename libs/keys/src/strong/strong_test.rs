@@ -4,7 +4,6 @@
 use super::check::Expected;
 use super::*;
 use crate::derive::CONTEXTS;
-use crate::envelope::Recipient;
 use crate::ids::{Epoch, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -66,18 +65,18 @@ fn flip(bytes: &mut [u8], at: usize) {
 }
 
 #[test]
-fn the_strong_keys_are_the_same_on_every_run_and_keep_the_classic_ed25519_key() {
+fn the_strong_keys_are_the_same_on_every_run_and_keep_the_ed25519_key() {
     let a = party(1, 1);
     let again = party(1, 1);
     assert_eq!(a.keys.public().expect("public"), again.keys.public().expect("public"));
     let other = party(2, 2);
     assert_ne!(a.keys.public().expect("public").kem, other.keys.public().expect("public").kem);
 
-    // The Ed25519 half of the strong signer IS the classic key: the directory already holds it.
+    // The Ed25519 half is the key that the bundle has.
     let public = a.keys.public().expect("public");
     assert_eq!(public.verify.parts.len(), 2);
     let first = public.verify.parts.first().expect("a first part");
-    assert_eq!(first.public.as_slice(), a.bundle.public().sign_pub.as_slice());
+    assert_eq!(first.public.as_slice(), a.bundle.signer().verify_key().as_bytes().as_slice());
 }
 
 #[test]
@@ -243,6 +242,91 @@ fn each_half_of_the_signature_set_is_needed() {
     );
 }
 
+/// A server on the way changes one bit. The next one takes none of these envelopes, and what is inside is still opened by
+/// nobody when the bit is in the name of the key or in what is sealed.
+#[test]
+fn a_changed_bit_anywhere_is_found() {
+    let (sender, recipient) = (party(1, 1), party(2, 2));
+    let policy = Policy::strongest();
+    let envelope = seal_to_party(&sender, &recipient, b"a key");
+    let good = envelope.to_bytes();
+    let to = KeyId::of_kem(&recipient.keys.public().expect("public keys").kem);
+    let signed_by = sender.keys.public().expect("public keys").verify;
+    let ctx = ctx();
+    let expected = Expected { ctx: &ctx, to: &to, signer: &sender.device, keys: &signed_by };
+    assert_eq!(envelope.check(&policy, &expected), Ok(()));
+
+    // The name of the key and what is sealed: after magic 4, version 1 and signer 16.
+    let inside = 21..21 + 2 + ctx.to_string().len() + 4 + envelope.sealed_len();
+    // Every byte of the short fields, and every 61st of the long ones.
+    let (heads, tails) = (0..inside.start + 160, inside.end - 40..inside.end + 90);
+    let mut read = 0;
+    for at in (0..good.len()).filter(|at| heads.contains(at) || tails.contains(at) || at % 61 == 0) {
+        let mut bytes = good.clone();
+        bytes[at] ^= 1 << (at % 8);
+        let Ok(changed) = StrongEnvelope::from_bytes(&policy, &bytes) else { continue };
+        read += 1;
+        assert!(changed.check(&policy, &expected).is_err(), "a server takes it with byte {at} changed");
+        if inside.contains(&at) {
+            assert!(unseal(&policy, &changed, &ctx, recipient.keys.kem_secret()).is_err(), "it opens with byte {at} changed");
+        }
+    }
+    assert!(read > 100, "only {read} of them were read at all");
+}
+
+/// The same keys sign the log, and one signature never stands for another thing. *Example.* A device signs a text that
+/// somebody else has chosen, for a list. Nobody can put this signature beside an envelope.
+#[test]
+fn a_signature_for_something_else_is_none_for_an_envelope() {
+    let (sender, recipient) = (party(1, 1), party(2, 2));
+    let mut envelope = seal_to_party(&sender, &recipient, b"a key");
+    let message = signed_message(&envelope.signer, &envelope.ctx, &envelope.sealed);
+    let mut sign_for = |domain: &str| {
+        let mut ent = SeededEntropy::from_u64(5);
+        envelope.sigs = sig::sign(&Policy::strongest(), &sender.keys.sign, domain, &message, &mut EntropyRng::new(&mut ent)).expect("signs");
+        check_and_open(&Policy::strongest(), &envelope, &sender, &recipient).map(|_| ())
+    };
+    assert_eq!(sign_for(STRONG_ENVELOPE_DOMAIN), Ok(()));
+    for other in ["azlin-log-record-v1", "azlin-strong-envelope-v2", ""] {
+        assert!(sign_for(other).is_err(), "{other:?}");
+    }
+}
+
+/// A thief has the phone of Anna. He cannot make her other devices crash with what he seals: every envelope that its keys
+/// have signed is opened or refused.
+#[test]
+fn rubbish_that_a_device_has_signed_is_refused_and_stops_no_program() {
+    let (thief, anna) = (party(1, 1), party(2, 2));
+    let policy = Policy::strongest();
+    let good = seal_to_party(&thief, &anna, b"a key");
+    let mut bodies: Vec<Vec<u8>> = Vec::new();
+    // The header stays, so that Anna's key is asked. The key of the sender is no point, or all of the rest is chance.
+    let mut dice = SeededEntropy::from_u64(41);
+    let whole = good.sealed_len();
+    for (from, to) in [(24, 121), (25, 121), (121, 1689), (24, whole)] {
+        let mut zeroes = good.sealed.clone();
+        zeroes[from..to].fill(0);
+        let mut chance = good.sealed.clone();
+        dice.fill(&mut chance[from..to]).expect("bytes");
+        bodies.extend([zeroes, chance]);
+    }
+    for length in [24, 25, 120, 121, 1689, 1713, 1717, whole - 1] {
+        bodies.push(good.sealed[..length].to_vec());
+    }
+    let mut longer = good.sealed.clone();
+    longer.push(0);
+    bodies.push(longer);
+    for (number, sealed) in bodies.into_iter().enumerate() {
+        let mut envelope = StrongEnvelope { sealed, ..good.clone() };
+        let message = signed_message(&envelope.signer, &envelope.ctx, &envelope.sealed);
+        let mut ent = SeededEntropy::from_u64(5);
+        envelope.sigs =
+            sig::sign(&policy, &thief.keys.sign, STRONG_ENVELOPE_DOMAIN, &message, &mut EntropyRng::new(&mut ent)).expect("signs");
+        let why = refusal(unseal(&policy, &envelope, &ctx(), anna.keys.kem_secret()));
+        assert_eq!(why.fault(), Fault::Envelope, "body {number}: {why}");
+    }
+}
+
 #[test]
 fn another_signer_is_no_signer_of_this_envelope() {
     let sender = party(1, 1);
@@ -315,19 +399,29 @@ fn a_weaker_recipient_needs_a_named_peer_with_an_active_rule() {
     assert_eq!(opened.as_slice(), b"a key".as_slice());
 }
 
+/// The rule from the seeds to the keys, written down a second time. With another rule, nobody would open what is sealed to
+/// him, and no entry that he has signed would count.
 #[test]
-fn a_recipient_without_an_ml_kem_seed_has_a_strong_key_too() {
-    // A group key has an X25519 secret only. The strong key is derived from what there is.
-    let kx = Secret::<32>::from_bytes([3u8; 32]);
-    let pq = Secret::<64>::from_bytes([4u8; 64]);
-    let (without, _) = kem_of(&RecipientSecret::new(&kx, None)).expect("a key without a seed");
-    let (with, _) = kem_of(&RecipientSecret::new(&kx, Some(&pq))).expect("a key with a seed");
-    assert_ne!(without, with);
-    assert_eq!(without.suite, STRONG_SUITE);
-    let (again, _) = kem_of(&RecipientSecret::new(&kx, None)).expect("the same key");
-    assert_eq!(without, again);
-    // The recipient of the old format and the strong one are not the same key.
-    assert!(matches!(RecipientSecret::new(&kx, None).recipient(), Recipient::X25519(_)));
+fn the_keys_come_from_the_seeds_by_the_rule_that_is_written_down() {
+    let (sign, first, second) = ([2u8; 32], [3u8; 32], [4u8; 64]);
+    let keys_of = |second: Option<&Secret<64>>| {
+        let keys = StrongKeys::from_seeds(&Secret::from_bytes(sign), &Secret::from_bytes(first), second).expect("keys");
+        keys.public().expect("public halves")
+    };
+    let opens = |seeds: &[u8]| {
+        let seed = blake3_derive_key("azlin 2026-12 strong kem seed v1", seeds);
+        kem_keygen_from_seed(STRONG_SUITE, &seed).expect("a key pair").0
+    };
+    let both = keys_of(Some(&Secret::from_bytes(second)));
+    assert_eq!(both.kem, opens(&[first.as_slice(), second.as_slice()].concat()));
+    assert_eq!(keys_of(None).kem, opens(&first), "one seed is enough, and it gives another key");
+
+    let post_quantum = blake3_derive_key("azlin 2026-12 strong ml-dsa seed v1", &sign);
+    let signs = SigningKeys::from_bytes(STRONG_SUITE, &[sign.as_slice(), post_quantum.as_slice()].concat()).expect("keys");
+    assert_eq!(both.verify, signs.verify_keys());
+
+    let bundle = KeyBundle::from_plaintext(&[sign.as_slice(), first.as_slice(), second.as_slice()].concat()).expect("128 bytes");
+    assert_eq!(StrongKeys::from_bundle(&bundle).expect("keys").public().expect("public halves"), both);
 }
 
 #[test]
