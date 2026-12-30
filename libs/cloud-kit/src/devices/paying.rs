@@ -263,6 +263,17 @@ pub struct PaidUntil {
     pub plan: Option<String>,
 }
 
+impl PaidUntil {
+    /// How many days are left at `now`, today included, for [`OnSale::days_in`]. An account ends at midnight, and the site counts the days in the
+    /// same way.
+    #[must_use]
+    pub fn days_left(&self, now: u64) -> u32 {
+        const DAY: u64 = 86_400;
+        let days = (self.until / DAY).saturating_sub(now / DAY);
+        u32::try_from(days).unwrap_or(u32::MAX)
+    }
+}
+
 /// Whether the storage has heard what the account paid for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StorageHas {
@@ -290,9 +301,10 @@ pub struct Stand {
     pub orders: Vec<OrderStands>,
     /// `None`: nobody has paid for the account yet, as far as this computer knows.
     pub paid: Option<PaidUntil>,
-    /// The account has changed its plan now, and so many days of the old one were counted in the new one.
+    /// The account has changed its plan now, and so many days of the old one were counted in the new one. The site says it once: when that answer is
+    /// lost, this stays empty, and [`Stand::paid`] has the new plan and its end.
     pub credited_days: Option<u32>,
-    /// `None`: there was nothing to bring.
+    /// `None`: there was nothing to bring, so an account that is paid can be opened.
     pub storage: Option<StorageHas>,
     /// When the next month is to be fetched, in seconds since 1970. An app that shows an unpaid order asks every few seconds anyway.
     pub look_again: Option<u64>,
