@@ -828,7 +828,7 @@ fn no_map_and_a_map_that_cannot_be_read_are_two_answers() {
     let row = map(1, &key).remove(0).1;
     let answers = |s: &MapState| {
         let (map, seeds) = (s.signed(), s.seeds());
-        let word = |r: Known<Arc<Signed>>| r.map(|signed| signed.epoch);
+        let word = |r: Known<Arc<Signed>>| r.map(|signed| signed.mark.number().get());
         assert_eq!(word(map.clone()), word(seeds));
         word(map)
     };
