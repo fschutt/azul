@@ -3,11 +3,11 @@
 
 use azlin_contract::{
     AbandonAnswer, AbandonWire, Cents, CheckoutAnswer, CheckoutStatusWire, Currency, Months,
-    Prepay, ReceiptWire, TierOffer, TiersAnswer, VatId, BUSINESS_VAT_ID_FIELD,
+    Prepay, PriceLadder, ReceiptWire, TierOffer, TiersAnswer, VatId, BUSINESS_VAT_ID_FIELD,
 };
 
 use super::*;
-use crate::claim::ClaimError;
+use crate::{claim::ClaimError, prices::Seller};
 
 /// One storage tier: its size, its prices, the periods and the methods it is sold with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,35 +400,62 @@ fn checkout_of(value: &Value, months: u32) -> Result<Checkout, TokenError> {
 
 impl<'a> TokenServer<'a> {
     /// The tier list `answer` once its prices are the operator's own ([`crate::prices::check`]):
-    /// every reading of `GET /v1/tiers` goes through here, so no price reaches a screen that the
-    /// operator's key did not sign.
+    /// every reading of `GET /v1/tiers` goes through here, so no price reaches a screen that no
+    /// map key of the operator signed.
     fn signed_prices(&self, answer: Value) -> Result<Value, TokenError> {
-        if let Some(whose) = self.signed_by()? {
-            crate::prices::check(&answer, &whose, crate::now())?;
+        if let Some(seller) = self.seller()? {
+            self.shown_by(&seller, &answer, |_| Ok(()))?;
         }
         Ok(answer)
     }
 
     /// Whose signature this server's prices carry; `None`: nobody's (a test cluster, where nothing is paid and which the
-    /// apps mark TEST, and Azlin while the build has no price key).
-    fn signed_by(&self) -> Result<Option<crate::prices::Whose<'_>>, TokenError> {
+    /// apps mark TEST, and Azlin while the build does not say who signs).
+    fn seller(&self) -> Result<Option<Seller>, TokenError> {
         match &self.operator {
             Some(operator) if operator.is_test() => Ok(None),
-            Some(operator) => Ok(Some(crate::prices::Whose::Operator(operator))),
-            None => crate::prices::Whose::azlin(),
+            Some(operator) => Seller::operator(operator).map(Some),
+            None => Seller::azlin(),
+        }
+    }
+
+    /// Checks the prices in the tier list `list`, gives the ladder on sale to `then` (`None`: nothing is on sale), and keeps the map
+    /// key that signed only when `then` is content as well: an answer that is wrong in one place says nothing about keys.
+    fn shown_by(
+        &self,
+        seller: &Seller,
+        list: &Value,
+        then: impl FnOnce(Option<&PriceLadder>) -> Result<(), TokenError>,
+    ) -> Result<(), TokenError> {
+        let seen = self.signers.as_ref().ok_or_else(|| {
+            TokenError::Config(String::from(
+                "The prices are not shown: this program does not keep which key signed the last ones.",
+            ))
+        })?;
+        let last = seen.last(seller.issuer())?;
+        let shown = crate::prices::check(list, seller, last, crate::now())?;
+        then(shown.as_ref().map(|shown| &shown.ladder))?;
+        match shown {
+            Some(shown) if last != Some(shown.signer) => seen.keep(seller.issuer(), shown.signer),
+            Some(_) | None => Ok(()),
         }
     }
 
     /// The payment options `answer` to `query`, once every amount in them is the signed one: the tier list is asked for
     /// again, because the options carry no signature.
     fn signed_options(&self, answer: Value, query: &OptionsQuery<'_>) -> Result<Value, TokenError> {
-        let Some(whose) = self.signed_by()? else {
+        let Some(seller) = self.seller()? else {
             return Ok(answer);
         };
         let list = self.call(Method::Get, "/v1/tiers", None, None)?;
-        let ladder = crate::prices::ladder_of(&list, &whose, crate::now())?
-            .ok_or_else(|| TokenError::Protocol(String::from("The payment options are not shown: nothing is on sale.")))?;
-        crate::prices::check_options(&answer, &ladder, query.tier.trim(), query.months)?;
+        self.shown_by(&seller, &list, |ladder| {
+            let ladder = ladder.ok_or_else(|| {
+                TokenError::Protocol(String::from(
+                    "The payment options are not shown: nothing is on sale.",
+                ))
+            })?;
+            crate::prices::check_options(&answer, ladder, query.tier.trim(), query.months)
+        })?;
         Ok(answer)
     }
 

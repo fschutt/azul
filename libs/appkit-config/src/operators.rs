@@ -11,8 +11,12 @@
 //!
 //! { "name": "Nordlicht Storage", "token_server": "https://token.nordlicht.example",
 //!   "hosts": [".s3.nordlicht.example"], "contact": "support@nordlicht.example", "serial": 3,
-//!   "price_keys": [ { "generation": 1, "suite": 3, "key": "<base64>" } ] }
+//!   "prices": "g1:<name of the root key>:<name of the cluster>" }
 //! ```
+//!
+//! `prices` says who signs what the operator sells ([`PriceAnchor`]): his root key and the lowest generation of a map key that still
+//! counts. When he replaces the map key, the card stays as it is, and the answer with the prices brings the root key's word for the
+//! new one.
 //!
 //! The body is signed as the bytes it was written as, in the domain [`CARD_DOMAIN`], under suite 3 (Ed25519 and
 //! ML-DSA-87, both required). The operator's id is the hash of its suite and its public keys, so a card with another
@@ -29,6 +33,7 @@
 
 use std::fmt;
 
+use azlin_cluster_map::prices::PriceAnchor;
 use azul_crypto::{
     hash::sha384_parts,
     registry::SUITE_STRONG_1024,
@@ -37,7 +42,7 @@ use azul_crypto::{
     Policy, SuiteId,
 };
 use azul_storage::{
-    operator::{OperatorTrust, PriceKey, MAX_PRICE_KEYS, OPERATOR_ID_HEX},
+    operator::{OperatorTrust, OPERATOR_ID_HEX},
     trust::host_of_url,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -52,8 +57,8 @@ pub const CARD_VERSION: u32 = 1;
 pub const CARD_DOMAIN: &str = "azlin-operator-card-v1";
 /// The longest card.
 pub const MAX_CARD_BYTES: usize = 32 * 1024;
-/// The longest body in it, before base64: three price keys of 3,500 characters and the other words.
-pub const MAX_BODY_BYTES: usize = 16 * 1024;
+/// The longest body in it, before base64: 16 hosts of 254 characters and the other words.
+pub const MAX_BODY_BYTES: usize = 8 * 1024;
 /// What a card's short form starts with.
 pub const LINK_PREFIX: &str = "azlin-operator:";
 /// The path a token server answers its operator's card at.
@@ -131,17 +136,6 @@ impl fmt::Display for CardError {
 
 impl std::error::Error for CardError {}
 
-/// A price key as a card spells it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PriceKeyText {
-    pub generation: u32,
-    /// The suite it signs under: 3, Ed25519 and ML-DSA-87. A key of a suite this build does not know is passed over, not an
-    /// error.
-    pub suite: u16,
-    /// The public key, base64.
-    pub key: String,
-}
-
 /// What an operator writes on its card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardBody {
@@ -156,8 +150,9 @@ pub struct CardBody {
     /// The test cluster of this computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub price_keys: Vec<PriceKeyText>,
+    /// Who signs its prices: a [`PriceAnchor`], written out. A card without one shows no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<String>,
 }
 
 /// The card's outer text.
@@ -363,33 +358,21 @@ impl CardBody {
                 "its contact is no single line",
             )));
         }
-        if self.price_keys.len() > MAX_PRICE_KEYS {
-            return Err(CardError::Refused(format!(
-                "it names more than {MAX_PRICE_KEYS} price keys"
-            )));
-        }
-        let mut keys: Vec<PriceKey> = Vec::new();
-        for key in self
-            .price_keys
-            .iter()
-            .filter(|key| key.suite == SUITE_STRONG_1024.0)
-        {
-            let read = PriceKey::read(key.generation, &key.key).map_err(CardError::Refused)?;
-            if keys.iter().any(|known| known.generation == key.generation) {
-                return Err(CardError::Refused(format!(
-                    "it names two price keys number {}",
-                    key.generation
-                )));
+        let prices = match &self.prices {
+            Some(text) => {
+                let anchor =
+                    PriceAnchor::parse(text).map_err(|why| CardError::Refused(why.to_string()))?;
+                Some(anchor.to_string())
             }
-            keys.push(read);
-        }
+            None => None,
+        };
         let trust = OperatorTrust::new(
             id,
             &self.name,
             &self.token_server,
             &self.hosts,
             self.test,
-            keys,
+            prices,
         )
         .map_err(CardError::Refused)?;
         Ok((trust, contact.to_string()))
@@ -426,7 +409,7 @@ pub fn sign_card(
 }
 
 /// The card of the test cluster at `token_server` (`http://127.0.0.1:8081`): made on this computer when the person
-/// presses "Use the test cluster", with a key that is thrown away. It names no price key, so its prices are shown as
+/// presses "Use the test cluster", with a key that is thrown away. It does not say who signs its prices, so they are shown as
 /// what they are: not checked, and nothing to pay.
 ///
 /// # Errors
@@ -442,7 +425,7 @@ pub fn test_cluster_card(token_server: &str, rng: &mut dyn Rng) -> Result<String
         contact: String::new(),
         serial: 1,
         test: true,
-        price_keys: Vec::new(),
+        prices: None,
     };
     sign_card(&keys, &body, rng)
 }
@@ -625,7 +608,7 @@ impl OperatorLink {
     pub fn trust(&self) -> Result<OperatorTrust, CardError> {
         let test = host_of_url(&self.token_server)
             .is_some_and(|host| azul_storage::operator::is_this_computer(&host));
-        OperatorTrust::new(&self.id, "", &self.token_server, &[], test, Vec::new())
+        OperatorTrust::new(&self.id, "", &self.token_server, &[], test, None)
             .map_err(CardError::Refused)
     }
 
