@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::Span;
 
-use super::kit::{device, group, key, member};
+use super::kit::{delegate_key, device, device_remove_op, group, key, member};
 use super::signed::{actor_of, subject_of, universe, SignedKit, ROLES};
 use crate::admit::{Invalid, Refusal};
 use crate::ops::{EscrowReason, Op, OpName, PolicyScope};
@@ -339,9 +339,7 @@ fn entry_of(kit: &SignedKit, c: &Cell, subject: u8) -> crate::proposal::RawEntry
             device: device(100),
             keys: super::signed::dkeys(100),
         },
-        Kind::DeviceRemove => Op::DeviceRemove {
-            device: device(subject),
-        },
+        Kind::DeviceRemove => device_remove_op(subject),
         Kind::EscrowOpen => Op::EscrowOpen {
             member: member(subject),
             reason: EscrowReason::LegalRequest,
@@ -391,7 +389,7 @@ fn entry_of(kit: &SignedKit, c: &Cell, subject: u8) -> crate::proposal::RawEntry
             quorum: AdminQuorum::TWO,
         },
         Kind::Delegate => Op::Delegate {
-            key: key(40),
+            key: delegate_key(40),
             ops: [OpName::MemberSuspend].into_iter().collect::<BTreeSet<_>>(),
             expires: None,
         },

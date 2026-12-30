@@ -59,6 +59,7 @@ mod ctx;
 pub mod hierarchy;
 pub mod person;
 pub mod recovery;
+pub mod request;
 mod ring;
 pub mod space;
 
@@ -605,3 +606,7 @@ mod space_test;
 #[cfg(test)]
 #[path = "ctx_test.rs"]
 mod ctx_test;
+
+#[cfg(test)]
+#[path = "request_test.rs"]
+mod request_test;

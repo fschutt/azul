@@ -18,13 +18,11 @@ use azlin_teamlog::{
     TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{
-    Adding, KeyOf, TeamChange, TeamEntry, TeamLogAppend, WrapKind, WrappedKey,
-};
+use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey};
 
 use super::due::{settle_due, TeamsSettled};
 use super::state::TeamStates;
-use super::{Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
+use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::apply::Applied;
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
@@ -39,13 +37,18 @@ pub const ALICES_PHONE: u8 = 3;
 pub const ALICES_PAPER: u8 = 4;
 /// The key that she makes after her laptop was stolen.
 pub const ALICES_NEXT_KEY: u8 = 5;
+pub const ALICES_NEW_PAPER: u8 = 6;
 
 pub const BOB: u8 = 11;
 pub const BOBS_LAPTOP: u8 = 12;
 pub const BOBS_PAPER: u8 = 14;
+pub const BOBS_NEXT_KEY: u8 = 15;
 
 /// Nobody in the account has this one.
 pub const MALLORY: u8 = 21;
+
+/// The key with which the admins open the files of somebody who has left.
+pub const COMPANY: u8 = 31;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -154,10 +157,13 @@ impl Bed {
             ALICES_PHONE,
             ALICES_PAPER,
             ALICES_NEXT_KEY,
+            ALICES_NEW_PAPER,
             BOB,
             BOBS_LAPTOP,
             BOBS_PAPER,
+            BOBS_NEXT_KEY,
             MALLORY,
+            COMPANY,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -197,7 +203,7 @@ impl Bed {
     /// Bob is invited, and joins one second later.
     pub fn joins(&mut self, now: u64) {
         let invites = self.change(vec![says(ALICES_LAPTOP, invitation())], Vec::new(), now);
-        self.must(Adding::Member, invites, now);
+        self.must(AddsAs::Member, invites, now);
         let join = self.join(now + 1);
         self.must(self.invited(), join, now + 1);
     }
@@ -216,17 +222,13 @@ impl Bed {
 
     // ---- what somebody sends ----
 
-    /// The question of whoever opens the account.
-    pub fn first(&self) -> Adding {
-        Adding::First {
-            account: self.account,
-            voucher: Setting::Unset,
-        }
+    /// Whoever opens the account, which is paid for already.
+    pub fn first(&self) -> AddsAs {
+        AddsAs::First { invitation: None }
     }
 
-    pub fn invited(&self) -> Adding {
-        Adding::Invited {
-            account: self.account,
+    pub fn invited(&self) -> AddsAs {
+        AddsAs::Invited {
             member: member(BOB),
         }
     }
@@ -244,18 +246,27 @@ impl Bed {
 
     /// The first set of ways back: a paper.
     pub fn ways(&self, of: u8, paper: u8) -> Op {
-        let columns = self.public(paper);
-        let columns = columns.columns();
-        let seal = SealPublic::new(columns.suite(), columns.kem_pub().to_vec());
+        self.ways_numbered(1, of, paper)
+    }
+
+    pub fn ways_numbered(&self, number: u32, of: u8, paper: u8) -> Op {
         let keys = WayKeys {
             sign: self.public(paper).signer().clone(),
-            seal: seal.expect("a key to seal to"),
+            seal: self.seal_public(paper),
         };
         Op::RecoverySet {
             member: member(of),
-            number: Epoch::FIRST,
+            number: Epoch::new(number).expect("a number from 1 on"),
             ways: BTreeMap::from([(Way::Code, keys)]),
         }
+    }
+
+    /// The half of a key to which something is sealed.
+    pub fn seal_public(&self, number: u8) -> SealPublic {
+        let public = self.public(number);
+        let columns = public.columns();
+        let seal = SealPublic::new(columns.suite(), columns.kem_pub().to_vec());
+        seal.expect("a key to seal to")
     }
 
     /// A key of a person, wrapped to somebody.
@@ -338,30 +349,42 @@ impl Bed {
 
     /// Her laptop was stolen. The phone takes it out and makes a new key, for itself and for the paper.
     pub fn laptop_goes(&self, now: u64) -> TeamChange {
-        self.one_goes(ALICES_LAPTOP, ALICES_PHONE, now)
+        self.goes(ALICES_LAPTOP, ALICES_PHONE, now)
     }
 
     /// The same the other way round.
     pub fn phone_goes(&self, now: u64) -> TeamChange {
-        self.one_goes(ALICES_PHONE, ALICES_LAPTOP, now)
+        self.goes(ALICES_PHONE, ALICES_LAPTOP, now)
     }
 
-    fn one_goes(&self, goes: u8, stays: u8, now: u64) -> TeamChange {
+    /// The two orders with which one device of Alice takes another one out and makes her next key.
+    pub fn one_goes(&self, goes: u8, stays: u8) -> Vec<Says> {
         let out = Op::DeviceRemove {
             which: Which::One {
                 device: device(goes),
             },
             wipe: Wipe::Keep,
         };
-        let new_key = Op::MemberRekey {
-            member: member(ALICE),
+        vec![
+            says(stays, out),
+            says(stays, self.next_key(ALICE, ALICES_NEXT_KEY)),
+        ]
+    }
+
+    /// The second key of a person.
+    pub fn next_key(&self, of: u8, key: u8) -> Op {
+        Op::MemberRekey {
+            member: member(of),
             keys: NextMemberKeys {
                 epoch: Epoch::new(2).expect("a number from 1 on"),
-                keys: self.public(ALICES_NEXT_KEY),
+                keys: self.public(key),
             },
-        };
+        }
+    }
+
+    fn goes(&self, goes: u8, stays: u8, now: u64) -> TeamChange {
         self.change(
-            vec![says(stays, out), says(stays, new_key)],
+            self.one_goes(goes, stays),
             vec![
                 self.wrap(ALICE, WrapKind::MemberKey, 2, stays),
                 self.wrap(ALICE, WrapKind::Recovery, 2, ALICES_PAPER),
@@ -445,13 +468,21 @@ impl Bed {
 
     // ---- what the registry does ----
 
-    pub fn order(&self, adding: Adding, change: TeamChange) -> Command {
-        Command::TeamLog(TeamLogCmd::Append(Append {
+    pub fn order(&self, by: AddsAs, change: TeamChange) -> Command {
+        Command::TeamLog(TeamLogCmd::Append(self.sent(by, change)))
+    }
+
+    /// The same change in the message `device_remove`.
+    pub fn removal(&self, by: AddsAs, change: TeamChange) -> Command {
+        Command::TeamLog(TeamLogCmd::DeviceRemove(self.sent(by, change)))
+    }
+
+    fn sent(&self, by: AddsAs, change: TeamChange) -> Append {
+        Append {
             account: self.account,
-            asked: TeamLogAppend { adding },
-            invitation: None,
+            by,
             change,
-        }))
+        }
     }
 
     /// Applies an order to the tables of `view` and writes nothing.
@@ -483,10 +514,15 @@ impl Bed {
     }
 
     /// Applies a change and writes what follows from it.
-    pub fn send(&mut self, adding: Adding, change: TeamChange, now: u64) -> TeamLogReply {
-        let order = self.order(adding, change);
+    pub fn send(&mut self, by: AddsAs, change: TeamChange, now: u64) -> TeamLogReply {
+        let order = self.order(by, change);
+        self.give(&order, now)
+    }
+
+    /// Applies an order and writes what follows from it.
+    pub fn give(&mut self, order: &Command, now: u64) -> TeamLogReply {
         let applied = self
-            .applied(&self.fx.reg, &order, now)
+            .applied(&self.fx.reg, order, now)
             .expect("the store answers");
         let reply = match &applied.reply {
             Answer::TeamLog(reply) => reply.clone(),
@@ -512,16 +548,16 @@ impl Bed {
     }
 
     /// The change stands in the log.
-    pub fn must(&mut self, adding: Adding, change: TeamChange, now: u64) {
-        match self.send(adding, change, now) {
+    pub fn must(&mut self, by: AddsAs, change: TeamChange, now: u64) {
+        match self.send(by, change, now) {
             TeamLogReply::Added(_) => {}
             TeamLogReply::Refused(why) => panic!("refused: {why:?}"),
         }
     }
 
     /// Why the change does not stand in the log.
-    pub fn refused(&mut self, adding: Adding, change: TeamChange, now: u64) -> NotAdded {
-        match self.send(adding, change, now) {
+    pub fn refused(&mut self, by: AddsAs, change: TeamChange, now: u64) -> NotAdded {
+        match self.send(by, change, now) {
             TeamLogReply::Refused(why) => why,
             TeamLogReply::Added(added) => panic!("it stands there: {added:?}"),
         }

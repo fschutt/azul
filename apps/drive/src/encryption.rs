@@ -324,8 +324,10 @@ fn forget_without_bridge(
         return;
     };
     let name = s.slots[index].entry.name.clone();
-    let uses_keyring =
-        s.slots[index].entry.needs_keyring() || s.slots[index].entry.azlin().is_some();
+    // The keys of a space belong to the account, and the account stays on this computer: other spaces are in it, and the drive can come back
+    // (Add drive > Other storage > Show my drives).
+    let entry = &s.slots[index].entry;
+    let uses_keyring = entry.space().is_none() && (entry.needs_keyring() || entry.azlin().is_some());
     let grant = crate::sign_in::grant_of(
         &s.slots[index].entry,
         s.slots.iter().map(|slot| &slot.entry),

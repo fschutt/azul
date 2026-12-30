@@ -35,10 +35,13 @@ pub enum Node {
     Copy,
     /// `azinit setup-door`: between the owner's computer and an order, on a server that was started from the ISO. It opens nothing itself.
     Installer,
+    /// `azinit disk`: it asks one disk one question, for example for its label, and gives the answer to init. The disk was open when it started, and it opens nothing
+    /// itself.
+    Disks,
 }
 
 impl Node {
-    pub const ALL: [Node; 7] = [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer];
+    pub const ALL: [Node; 8] = [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer, Node::Disks];
 
     /// The word for it in the second column of node.txt.
     #[must_use]
@@ -51,6 +54,7 @@ impl Node {
             Node::Rows => "rows",
             Node::Copy => "copy",
             Node::Installer => "installer",
+            Node::Disks => "disks",
         }
     }
 
