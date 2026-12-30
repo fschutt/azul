@@ -391,6 +391,7 @@ impl Takes<'_> {
         let folder = site.incoming_dir();
         match fs::create_dir(&folder) {
             Ok(()) => {}
+            // drop: the folder is there, which is all that is wanted
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(format!("{}: {error}", folder.display())),
         }
