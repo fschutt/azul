@@ -56,7 +56,7 @@ closed_enum! {
         ThereAlready = 2 => "file_is_there",
         /// Another file has this number.
         IdTaken = 3 => "number_of_another_file",
-        /// The request was ended, its time has passed, or its link is over.
+        /// The request was ended, its time has passed, or its link is over or paused.
         Over = 4 => "request_is_over",
         /// The first piece of the file is not here.
         NoFirst = 5 => "no_first_piece",
@@ -235,7 +235,8 @@ pub fn take<R: RegistryRead + ?Sized>(
     }))
 }
 
-/// Whether the link of a request is over. Its visitors know the address of the request, and it ends with the link.
+/// Whether the link of a request is over, or waits. Its visitors know the address of the request, so it takes nothing while nobody can open the
+/// link: Anna has paused it, or somebody has reported it and the operator has blocked it.
 fn link_is_over<R: RegistryRead + ?Sized>(
     view: &R,
     teams: &dyn TeamStates,
@@ -246,7 +247,7 @@ fn link_is_over<R: RegistryRead + ?Sized>(
     match under_id(view, account, link)? {
         Some(UnderId::Link(row)) => {
             let record = record_of(view, teams, account, &row, now)?;
-            Ok(over(&record, now).is_some())
+            Ok(record.is_paused() || over(&record, now).is_some())
         }
         // the link got a new key, and a new request with it
         Some(UnderId::Replaced(_)) => Ok(true),

@@ -3,9 +3,11 @@
 //! Bob writes the photos and makes the link of most tests. Anna manages the photos. Carl reads the photos and manages the diary, in which nobody
 //! else is.
 
+use azlin_creds::{AppPerms, AppScope, Scope, Scopes};
 use azlin_links::PublicLinkId;
-use azlin_regbase::{Again, SpaceId};
+use azlin_regbase::{AccountRole, Again, DayStart, MemberKind, SpaceId};
 use azlin_seams::ByteCount;
+use azlin_spaces::GrantRole;
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::LinkRevision;
 use azlin_wire::values::{Count, List, SealedLinkKey, Setting, Switch};
@@ -20,13 +22,16 @@ use super::look::Password;
 use super::{Body, End, LinksCmd, LinksReply, Make, NoLink, Open, Update};
 use crate::canon::{from_slice, Writer};
 use crate::check::tests::bed::{
-    account, at, elsewhere, Bed, ANNA, BOB, CARL, DIARY, DORA, NOW, PHOTOS,
+    account, at, elsewhere, member, person, Bed, ANNA, BOB, CARL, DIARY, DORA, NOW, PHOTOS,
 };
+use crate::check::{Known, Reach};
 use crate::dispatch::tests::support::CHECKS;
 use crate::dispatch::{Checks, Entry, Order};
+use crate::rows::{AccountDoor, AppFacts, AppScopes, MemberState};
 use crate::said::Said;
 use crate::share_rows::example::{grant, link_id, none_set, object};
-use crate::store::RegistryRead as _;
+use crate::share_rows::{BlockRow, LinkBlock, ShareFact};
+use crate::store::{Change, RegistryRead as _};
 use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen, SyncFact, SyncPart, SyncRowKey};
 
 /// The team, and what lies in its spaces.
@@ -126,10 +131,70 @@ impl Links {
         })
     }
 
-    fn ends(&mut self, by: u8, links: &[PublicLinkId]) -> Vec<LinkEnded> {
-        let end = LinksCmd::End(End {
+    /// The link `n` gets a new key, and with it the number `to`.
+    fn new_key(&self, by: u8, n: u8, to: u8) -> LinksCmd {
+        LinksCmd::Update(Update {
             account: account(),
             by: self.bed.known(by),
+            ask: Said::new(LinkUpdate {
+                link: link_id(n),
+                seen: LinkRevision::FIRST,
+                change: LinkUpdating::Rotate {
+                    to: link_id(to),
+                    kind: LinkKind::File,
+                    subfolders: Switch::Off,
+                    audience: Audience::Anyone,
+                    manifest: object(9),
+                    request: Setting::Unset,
+                    title: Setting::Unset,
+                    message: Setting::Unset,
+                },
+            })
+            .unwrap(),
+            body: Body::Parts(Said::new(parts(to)).unwrap()),
+        })
+    }
+
+    /// Makes `n` an app that reads in this space. The answer is its credential for it.
+    fn is_an_app(&mut self, n: u8, space: SpaceId) -> Known {
+        let (role, state) = (AccountRole::Member, MemberState::Active);
+        let fx = &mut self.bed.fx;
+        let mut row = fx.member_row(account(), member(n), role, state);
+        row.kind = MemberKind::App;
+        row.app = Some(AppFacts {
+            apps: AppScopes::new(b"ci\n".to_vec()).unwrap(),
+            expires_at: Some(DayStart::of(at(NOW))),
+            attestation_policy: None,
+        });
+        fx.reg.seed(&[Change::PutMember(row)]);
+        self.bed.grant(space, person(n), GrantRole::Viewer);
+        let scope = Scope::App(AppScope {
+            space,
+            perms: AppPerms::READ,
+        });
+        let mut known = self.bed.known(n);
+        known.who.device = None;
+        known.reach = Reach::Only(Scopes::new(vec![scope]).unwrap());
+        known
+    }
+
+    /// The operator blocks the link `n`, or opens it again.
+    fn operator_says(&mut self, n: u8, is: LinkBlock) {
+        self.bed.share(ShareFact::Block(BlockRow {
+            link: link_id(n),
+            is,
+            at: at(NOW),
+        }));
+    }
+
+    fn ends(&mut self, by: u8, links: &[PublicLinkId]) -> Vec<LinkEnded> {
+        self.are_ended(self.bed.known(by), links)
+    }
+
+    fn are_ended(&mut self, by: Known, links: &[PublicLinkId]) -> Vec<LinkEnded> {
+        let end = LinksCmd::End(End {
+            account: account(),
+            by,
             links: links.to_vec(),
         });
         match self.give(&end) {
@@ -150,8 +215,8 @@ impl Links {
     }
 
     /// Somebody whom nobody knows presses the button on the page of the link.
-    fn is_opened(&mut self, n: u8) -> LinkOpened {
-        let open = LinksCmd::Open(Open {
+    fn open(&self, n: u8) -> LinksCmd {
+        LinksCmd::Open(Open {
             account: account(),
             ask: Said::new(LinkResolve {
                 asked: AskedLink::Id { link: link_id(n) },
@@ -161,7 +226,11 @@ impl Links {
             .unwrap(),
             by: None,
             password: Password::NotShown,
-        });
+        })
+    }
+
+    fn is_opened(&mut self, n: u8) -> LinkOpened {
+        let open = self.open(n);
         match self.give(&open) {
             LinksReply::Opened(answer) => answer.into_header().outcome,
             other => panic!("{other:?}"),
@@ -370,6 +439,27 @@ fn whoever_ends_links_of_two_spaces_ends_those_that_he_may_end() {
     assert_eq!(team.ends(DORA, &both), nothing);
 }
 
+/// An app of the team works in two spaces, and has a credential of its own for each. Somebody finds the one for the photos.
+#[test]
+fn an_app_for_one_space_ends_no_link_in_another() {
+    let mut team = Links::new();
+    let photos = team.is_an_app(DORA, PHOTOS);
+    let diary = team.is_an_app(DORA, DIARY);
+    for (n, space, app) in [(1, PHOTOS, &photos), (2, DIARY, &diary)] {
+        let LinksCmd::Make(make) = team.make(DORA, n, space) else {
+            panic!("another order");
+        };
+        let by = app.clone();
+        let said = made(team.give(&LinksCmd::Make(Make { by, ..make })));
+        assert!(is_made(&said, Again::Now), "{said:?}");
+    }
+    let both = [link_id(1), link_id(2)];
+    let said = [LinkEnded::Now, LinkEnded::NotThere];
+    assert_eq!(team.are_ended(photos, &both), said);
+    assert_eq!(team.is_opened(2), LinkOpened::Open);
+    assert_eq!(team.are_ended(diary, &both[1..]), [LinkEnded::Now]);
+}
+
 /// Nobody writes into an archived space. The links into it are still open to the world, so somebody has to be able to end them.
 #[test]
 fn whoever_manages_an_archived_space_ends_the_links_of_others_there() {
@@ -489,6 +579,70 @@ fn she_brings_back_the_links_from_before_a_day() {
     assert!(is_changed(&said, Again::Now));
     assert_eq!(team.is_opened(1), LinkOpened::Open);
     assert_eq!(team.is_opened(2), LinkOpened::Paused);
+}
+
+// ---- the word of the operator ----
+
+/// Somebody has reported the link of Bob. The one of Anna into the same space has nothing to do with it.
+#[test]
+fn one_blocked_link_leaves_the_others_open() {
+    let mut team = Links::new();
+    team.makes(BOB, 1, PHOTOS);
+    team.makes(ANNA, 2, PHOTOS);
+    team.operator_says(1, LinkBlock::Blocked);
+    assert_eq!(team.is_opened(1), LinkOpened::Blocked);
+    assert_eq!(team.is_opened(2), LinkOpened::Open);
+    let by = List::new(vec![PausedBy::Operator]).unwrap();
+    let state = |team: &Links| {
+        let his = team.sees(BOB, &LinksOf::Everything);
+        his.into_iter().map(|link| link.state).collect::<Vec<_>>()
+    };
+    assert_eq!(state(&team), [LinkState::Paused { by }]);
+
+    // Bob pauses it and brings it back, and that opens nothing
+    let first = LinkRevision::FIRST;
+    let pause = team.update(BOB, 1, first, LinkUpdating::Pause);
+    assert!(is_changed(&updated(team.give(&pause)), Again::Now));
+    let resume = team.update(BOB, 1, first.next().unwrap(), LinkUpdating::Resume);
+    assert!(is_changed(&updated(team.give(&resume)), Again::Now));
+    assert_eq!(team.is_opened(1), LinkOpened::Blocked);
+
+    // RED when a change of Bob writes the word of the operator into the row of the link: then he cannot take it back
+    team.operator_says(1, LinkBlock::NotBlocked);
+    assert_eq!(team.is_opened(1), LinkOpened::Open);
+    assert_eq!(state(&team), [LinkState::Open]);
+}
+
+/// Bob gives the link a new key, and with it a new number. The operator has blocked the old number.
+#[test]
+fn a_new_key_does_not_open_a_blocked_link() {
+    let mut team = Links::new();
+    team.makes(BOB, 1, PHOTOS);
+    team.makes(BOB, 2, PHOTOS);
+    team.operator_says(1, LinkBlock::Blocked);
+    let blocked = team.new_key(BOB, 1, 5);
+    let frozen = LinkUpdated::Frozen {
+        by: PausedBy::Operator,
+    };
+    assert_eq!(updated(team.give(&blocked)), frozen);
+    assert_eq!(team.is_opened(1), LinkOpened::Blocked);
+    // the same question about a link that nobody has blocked
+    let other = team.new_key(BOB, 2, 6);
+    let said = updated(team.give(&other));
+    assert!(matches!(said, LinkUpdated::Rotated { .. }), "{said:?}");
+    assert_eq!(team.is_opened(6), LinkOpened::Open);
+}
+
+/// A stranger hears of no account that was closed, only that there is no such link.
+#[test]
+fn no_link_of_a_closed_account_opens() {
+    let mut team = Links::new();
+    team.makes(BOB, 1, PHOTOS);
+    team.bed.the_operator_makes_it(AccountDoor::Closed);
+    let open = team.open(1);
+    assert_eq!(team.give(&open), LinksReply::Refused(NoLink::NoSuchLink));
+    team.bed.the_operator_makes_it(AccountDoor::Open);
+    assert_eq!(team.is_opened(1), LinkOpened::Open);
 }
 
 // ---- an order that somebody has written by hand ----
