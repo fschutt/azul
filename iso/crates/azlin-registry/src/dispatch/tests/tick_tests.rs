@@ -43,8 +43,9 @@ fn a_new_phone_counts_when_its_waiting_time_is_over() {
 #[test]
 fn every_part_goes_through_on_an_account_in_order() {
     let (fx, _) = waiting();
-    let done = tick(&fx.reg, &entry(&fx, 3_600).ctx, &ALL).expect("the store answers");
+    let done = tick(&fx.reg, &entry(&fx, 3_600), &ALL).expect("the store answers");
     let parts = done.reply;
+    assert!(parts.teams.is_ok(), "{:?}", parts.teams);
     assert!(parts.holds.is_ok(), "{:?}", parts.holds);
     assert!(parts.families.is_ok(), "{:?}", parts.families);
     assert!(parts.revocations.is_ok(), "{:?}", parts.revocations);
@@ -55,13 +56,13 @@ fn every_part_goes_through_on_an_account_in_order() {
 #[test]
 fn a_store_that_fails_in_any_read_ends_the_tick() {
     let (fx, _) = waiting();
-    let ctx = entry(&fx, 3_600).ctx;
+    let entry = entry(&fx, 3_600);
     let counted = FaultyRead::new(&fx.reg, usize::MAX);
-    let whole = tick(&counted, &ctx, &ALL).expect("no read fails");
+    let whole = tick(&counted, &entry, &ALL).expect("no read fails");
     assert!(!whole.changes.is_empty());
     for nth in 1..=counted.calls() {
         assert_eq!(
-            tick(&FaultyRead::new(&fx.reg, nth), &ctx, &ALL),
+            tick(&FaultyRead::new(&fx.reg, nth), &entry, &ALL),
             Err(ApplyError::Store(StoreError::Unavailable)),
             "read {nth}"
         );
