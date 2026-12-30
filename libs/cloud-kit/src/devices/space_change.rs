@@ -48,6 +48,22 @@ impl fmt::Display for NotChanged {
 
 impl std::error::Error for NotChanged {}
 
+impl NotChanged {
+    /// Why the rules do not take an entry. Everything else that a list can be refused for is a fault of a server or of this computer.
+    pub(super) fn by_list(space: SpaceId, why: BadList) -> NotChanged {
+        match why {
+            BadList::Entry {
+                why: WhyNot::Space(why),
+                ..
+            } => NotChanged::Refused(why),
+            why => NotChanged::Fault(Fault::BadList {
+                list: List::Space(space),
+                why,
+            }),
+        }
+    }
+}
+
 impl From<Fault> for NotChanged {
     fn from(why: Fault) -> NotChanged {
         NotChanged::Fault(why)
@@ -124,16 +140,7 @@ impl Behind<'_> {
         };
         after
             .take(&[row], self.team, self.now)
-            .map_err(|why| match why {
-                BadList::Entry {
-                    why: WhyNot::Space(why),
-                    ..
-                } => NotChanged::Refused(why),
-                why => NotChanged::Fault(Fault::BadList {
-                    list: List::Space(space),
-                    why,
-                }),
-            })?;
+            .map_err(|why| NotChanged::by_list(space, why))?;
         let change = SpaceChange {
             entry,
             keys: Row::new(order.keys).ok_or_else(too_long)?,

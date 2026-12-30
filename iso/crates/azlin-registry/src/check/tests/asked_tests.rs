@@ -5,14 +5,14 @@ use azlin_contract::native::Right;
 use azlin_creds::{AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, Scopes};
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, DropId, LogName, MemberId, ObjectName, Place,
-    PolicyEpoch, RepositoryName, RequestId, SpaceId,
+    AccountId, CredentialNonce, DeviceId, DropId, KeyEpoch, LogName, MemberId, MetaGroupId,
+    ObjectName, Place, PolicyEpoch, RepositoryName, RequestId, SpaceId,
 };
 use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::ids::UploadId;
 
 use crate::canon::{from_slice, to_vec, Canon};
-use crate::check::{About, Asker, Known, Part, Places, Reach, Whether, Who};
+use crate::check::{About, Asker, Known, Part, Places, Reach, SignedWith, Whether, Who};
 
 const SPACE: SpaceId = SpaceId::from_bytes([5; 16]);
 
@@ -35,6 +35,10 @@ fn known(reach: Reach) -> Known {
             },
         },
         nonce: CredentialNonce::from_bytes([6; 16]),
+        signed_with: SignedWith {
+            group: MetaGroupId::new(1),
+            epoch: KeyEpoch::new(4),
+        },
         rules: PolicyEpoch::new(7),
         place: place(58),
         reach,

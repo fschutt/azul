@@ -140,8 +140,9 @@ pub use ops::{
     APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, NAMES_DOMAIN, NOTE_DOMAIN, SEALED_MAX,
 };
 pub use order::{
-    wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY, BEFORE_THE_ACCOUNT_IS_DELETED,
-    NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER, WITH_TWO_CONTACTS,
+    counts_in_the_order, wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY,
+    BEFORE_THE_ACCOUNT_IS_DELETED, NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER,
+    WITH_TWO_CONTACTS,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};

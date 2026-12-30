@@ -252,7 +252,7 @@ fn space(account: AccountId, space: SpaceId, files: u8) -> Vec<Change> {
         };
         changes.push(space_row(account, SpaceFact::Key(space, key)));
     }
-    let row = |number| SyncFact::Object(space, object_row(number, Locks::default()));
+    let row = |number| SyncFact::Object(space, object_row(number, Locks::NONE));
     changes.extend((files / 2..files).map(|number| sync(account, row(number))));
     changes
 }
@@ -711,7 +711,7 @@ fn a_space_that_has_to_stay_can_be_read_until_its_time_is_over() {
         },
         ends: HoldEnds::Open,
     };
-    let locks = Locks::default()
+    let locks = Locks::NONE
         .and(Lock {
             kind: LockKind::Compliance,
             until: at(COUNTS + 10),
