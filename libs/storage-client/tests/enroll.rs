@@ -26,8 +26,8 @@ use azlin_keys::{
     EntropyError,
 };
 use azlin_regbase::{
-    document_verifier, sign_key_proof, verify_key_proof, CosignedBy, Cosigner, EntryRead, Exporter,
-    Kept, Place, ProofError, ProofKeys, ProofPurpose, ReadList, SealPublic,
+    document_verifier, sign_key_proof, verify_key_proof, AsksFrom, CosignedBy, Cosigner, EntryRead,
+    Exporter, Kept, Place, ProofError, ProofKeys, ReadList, SealPublic,
 };
 use azlin_seams::{
     sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, MemberKind,
@@ -297,14 +297,18 @@ fn a_new_account_with_one_device_signs_in() {
     let elsewhere = Exporter::from_bytes([2; Exporter::LEN]);
     let key = phone.signing_key().unwrap();
     let (account, id) = (new.account(), phone.id());
-    let refresh = ProofPurpose::Refresh;
+    let refresh = AsksFrom::Device {
+        device: id,
+        last: None,
+        attempt: 1,
+    };
     let ent = &mut drawn(8);
-    let proof = sign_key_proof(refresh, &account, id.as_bytes(), &here, &key, ent).unwrap();
+    let proof = sign_key_proof(&refresh, &account, &here, &key, ent).unwrap();
     let keys = ProofKeys {
         public: row.keys.signer(),
         hardware: None,
     };
-    let check = |on| verify_key_proof(refresh, &account, id.as_bytes(), on, &keys, &proof);
+    let check = |on| verify_key_proof(&refresh, &account, on, &keys, &proof);
     assert_eq!(check(&here), Ok(()));
     assert_eq!(check(&elsewhere), Err(ProofError::Bad));
 
