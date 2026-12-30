@@ -1,53 +1,486 @@
-//! The team log: members, devices, groups and rules of an account. (being written: there is no
-//! order yet)
+//! The team log: members, devices, groups and rules of an account.
+//!
+//! A change has one to four signed entries, and everything that follows from them. All of it counts together, or none of it:
+//!
+//! ```text
+//!  entries ──► is this the next place of the log? ──► the rules (libs/teamlog) ──► rows, events ──┐
+//!                                                                                                 ├──► one list of changes
+//!  wrapped keys ──► does each belong to an entry of this change? ─────────────────────────────────┘
+//! ```
+//!
+//! Who may do what is not decided here. The rules are in `libs/teamlog`, the same that every device runs, and this file calls them:
+//! `check_change`, `verify_signatures`, `admit`, `apply`. A server that lets something in which they refuse is found by every device.
+//!
+//! | file | what |
+//! |---|---|
+//! | [`state`] | the state of a team, from its entries or from the memory of this server |
+//! | [`recent`] | that memory |
+//! | `rows` | what an entry changes in the tables, and who hears of it |
+//! | [`keys`] | the wrapped keys that come with a change |
+//! | [`due`] | orders that waited and count now: the regular work |
+//! | [`refused`] | why a change does not stand in the log |
 
+pub mod due;
+pub mod keys;
 pub mod recent;
+pub mod refused;
+mod rows;
 pub mod state;
 
-use azlin_regbase::AccountId;
+use std::sync::Arc;
+
+use azlin_regbase::{AccountId, Again};
+use azlin_seams::{ChainSeq, Hash48};
+use azlin_teamlog as log;
+use azlin_teamlog::{
+    admit, apply, check_change, verify_signatures, EntryCodec, Op, RawEntry, Signer, TeamState,
+    TrustedKeys,
+};
+use azlin_wire::head::Header;
+use azlin_wire::verbs::{Adding, EntryAdded, TeamChange, TeamEntry, TeamLogAppend};
 
 pub use recent::RecentTeams;
+pub use refused::NotAdded;
 pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
 
-use super::{AccountNeeds, Entry, Kind, Order, Reply};
+use super::{account_takes, AccountNeeds, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
-use crate::error::ApplyError;
+use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
+use crate::error::{ApplyError, StoreError};
 use crate::store::RegistryRead;
+
+use keys::NotKept;
+use refused::RuleSays;
+use rows::{broken, waits, Cause, NotTaken, Rows};
+
+const _: () = assert!(
+    <TeamEntry as Header>::MOST <= ENTRY_LENGTH_MOST as u64,
+    "the longest entry of a message does not fit into a row"
+);
+
+/// A change of the team log, as it came in the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Append {
+    /// The account whose log it is: that of the credential, or the one that a new device names.
+    pub account: AccountId,
+    /// As whom somebody sent it. The door has taken the secret of an invitation out of it.
+    pub asked: TeamLogAppend,
+    /// The hash of that secret, for the first change of an account to which the operator has invited somebody. The secret itself would lie
+    /// in the log of every server.
+    pub invitation: Option<Hash48>,
+    /// The entries, the wrapped keys, the note.
+    pub change: TeamChange,
+}
 
 /// The orders.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TeamLogCmd {}
+pub enum TeamLogCmd {
+    /// `team_log_append`.
+    Append(Append),
+    /// `device_remove`. It is the same order, and the door has looked that its entries take a device out and do nothing else.
+    DeviceRemove(Append),
+}
 
 /// The answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TeamLogReply {}
+pub enum TeamLogReply {
+    /// The change stands in the log. These are the values of its last entry.
+    Added(EntryAdded),
+    /// It does not stand there, and nothing of it was written.
+    Refused(NotAdded),
+}
+
+variants_in_bytes! { TeamLogCmd {
+    1 => Append(change),
+    2 => DeviceRemove(change),
+} }
+
+fields_in_bytes! { Append { account, asked, invitation, change } }
+
+variants_in_bytes! { TeamLogReply {
+    1 => Added(added),
+    2 => Refused(why),
+} }
+
+messages_in_bytes! { TeamLogAppend, TeamChange, EntryAdded }
 
 impl Order for TeamLogCmd {
     type Reply = TeamLogReply;
 
     fn kind(&self) -> Kind {
-        match *self {}
+        match self {
+            TeamLogCmd::Append(_) => Kind::TeamLogAppend,
+            TeamLogCmd::DeviceRemove(_) => Kind::DeviceRemove,
+        }
     }
 
     fn account(&self) -> AccountId {
-        match *self {}
+        match self {
+            TeamLogCmd::Append(change) | TeamLogCmd::DeviceRemove(change) => change.account,
+        }
     }
 
+    /// One change can have several entries, and each of them needs something else of the account ([`needs_of`]).
     fn needs(&self) -> AccountNeeds {
-        match *self {}
+        AccountNeeds::LooksItself
     }
 
     fn apply(
         &self,
-        _view: &impl RegistryRead,
-        _entry: &Entry<'_>,
+        view: &impl RegistryRead,
+        entry: &Entry<'_>,
     ) -> Result<Applied<TeamLogReply>, ApplyError> {
-        match *self {}
+        let (TeamLogCmd::Append(change) | TeamLogCmd::DeviceRemove(change)) = self;
+        match append(view, entry, change) {
+            Ok(applied) => Ok(applied),
+            Err(Stop::Refused(why)) => Ok(Applied::nothing(TeamLogReply::Refused(why))),
+            Err(Stop::Failed(why)) => Err(why),
+        }
     }
 }
 
 impl Reply for TeamLogReply {
     fn refusal(&self) -> Option<&dyn Refusal> {
-        match *self {}
+        match self {
+            TeamLogReply::Added(_) => None,
+            TeamLogReply::Refused(why) => Some(why),
+        }
     }
 }
+
+/// What an entry needs of the account.
+///
+/// Nobody has paid since May: then nobody new comes in, but a stolen phone has to go out, and a new one has to come in, or nobody could
+/// fetch the files any more.
+fn needs_of(op: &Op) -> AccountNeeds {
+    match op {
+        // What the account has paid for, its end, and the word that calls something off.
+        Op::Entitlement { .. } | Op::AccountDelete | Op::Stop { .. } => AccountNeeds::LooksItself,
+        Op::DeviceAdd { .. }
+        | Op::DeviceRemove { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupMember { present: false, .. }
+        | Op::GroupRekey { .. }
+        | Op::EscrowOpen { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. } => AccountNeeds::Open,
+        // With an empty list the key loses its rights.
+        Op::Delegate { ops, .. } if ops.is_empty() => AccountNeeds::Open,
+        Op::Genesis { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { present: true, .. }
+        | Op::GroupMove { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::Delegate { .. }
+        | Op::App { .. } => AccountNeeds::Writes,
+    }
+}
+
+/// Why a change ends early.
+enum Stop {
+    Refused(NotAdded),
+    /// The store did not answer, or the tables contradict each other.
+    Failed(ApplyError),
+}
+
+impl From<NotAdded> for Stop {
+    fn from(why: NotAdded) -> Stop {
+        Stop::Refused(why)
+    }
+}
+
+impl From<ApplyError> for Stop {
+    fn from(why: ApplyError) -> Stop {
+        Stop::Failed(why)
+    }
+}
+
+impl From<StoreError> for Stop {
+    fn from(why: StoreError) -> Stop {
+        Stop::Failed(why.into())
+    }
+}
+
+impl From<log::Refusal> for Stop {
+    fn from(why: log::Refusal) -> Stop {
+        Stop::Refused(NotAdded::Rules(RuleSays::from(&why)))
+    }
+}
+
+impl From<Halt> for Stop {
+    fn from(why: Halt) -> Stop {
+        match why {
+            Halt::Stopped(Stopped::Account(says)) => Stop::Refused(NotAdded::Account(says)),
+            Halt::Stopped(Stopped::NoSuchAccount) => Stop::Refused(NotAdded::NoAccount),
+            Halt::Stopped(Stopped::AnotherKeyIsActive | Stopped::Contradiction(_)) => {
+                Stop::Failed(broken("account_stopped_for_another_reason"))
+            }
+            Halt::Failed(why) => Stop::Failed(why.into()),
+        }
+    }
+}
+
+impl From<NotTaken> for Stop {
+    fn from(why: NotTaken) -> Stop {
+        match why {
+            NotTaken::Device(device) => Stop::Refused(NotAdded::DeviceTaken(device)),
+            NotTaken::Account(why) => Stop::Refused(NotAdded::Deletion(why)),
+            NotTaken::Failed(why) => Stop::Failed(why),
+        }
+    }
+}
+
+impl From<NotKept> for Stop {
+    fn from(why: NotKept) -> Stop {
+        match why {
+            NotKept::Refused(why) => Stop::Refused(NotAdded::Key(why)),
+            NotKept::Failed(why) => why.into(),
+        }
+    }
+}
+
+/// An entry of a change: as the rules read it, and the bytes that every device gets.
+struct Sent {
+    raw: RawEntry,
+    bytes: Vec<u8>,
+}
+
+/// Reads the entries. Whether they are signed is not asked yet.
+fn read(change: &Append) -> Result<Vec<Sent>, NotAdded> {
+    let one = |entry: &TeamEntry| {
+        let raw = state::raw(entry).map_err(|_| NotAdded::NoEntry)?;
+        let bytes = entry.encode().map_err(|_| NotAdded::NoEntry)?;
+        if raw.account == change.account {
+            Ok(Sent { raw, bytes })
+        } else {
+            Err(NotAdded::OtherAccount)
+        }
+    };
+    change.change.entries.as_slice().iter().map(one).collect()
+}
+
+/// The door has let somebody in because of what the message says, for example without a credential because he names an invitation. So the
+/// entries have to say the same.
+fn says_what_it_is(change: &Append, sent: &[Sent]) -> Result<(), NotAdded> {
+    let first = sent.first().ok_or(NotAdded::NoEntry)?;
+    let all_signed_by = |signer: Signer| sent.iter().all(|one| one.raw.signer == signer);
+    let is_so = match change.asked.adding {
+        Adding::Member => sent.iter().all(|one| {
+            let of_a_member = match one.raw.signer {
+                Signer::Device(_) | Signer::DelegateKey(_) | Signer::PaymentsKey => true,
+                Signer::Recovery { .. } => false,
+            };
+            let begins = matches!(one.raw.op, Op::Genesis { .. } | Op::MemberJoin { .. });
+            of_a_member && !begins
+        }),
+        Adding::First { account, .. } => {
+            let own = match first.raw.op {
+                Op::Genesis { device, .. } => all_signed_by(Signer::Device(device)),
+                _ => false,
+            };
+            own && account == change.account
+        }
+        Adding::Invited { account, member } => {
+            let own = match first.raw.op {
+                Op::MemberJoin {
+                    member: joins,
+                    device,
+                    ..
+                } => joins == member && all_signed_by(Signer::Device(device)),
+                _ => false,
+            };
+            own && account == change.account
+        }
+        Adding::Recovering => match first.raw.signer {
+            by @ Signer::Recovery { .. } => all_signed_by(by),
+            Signer::Device(_) | Signer::DelegateKey(_) | Signer::PaymentsKey => false,
+        },
+    };
+    if is_so {
+        Ok(())
+    } else {
+        Err(NotAdded::NotWhatItSays)
+    }
+}
+
+/// Where a change stands beside the newest entry of the log.
+enum Stands {
+    /// It is the next one.
+    Next,
+    /// It was taken before, and this is its last entry.
+    Already(EntryRow),
+}
+
+fn place(
+    view: &impl RegistryRead,
+    change: &Append,
+    sent: &[Sent],
+    end: Option<&EntryRow>,
+) -> Result<Stands, Stop> {
+    let first = &sent.first().ok_or(NotAdded::NoEntry)?.raw;
+    let (next, before) = match end {
+        Some(end) => (end.key.seq.next(), end.hash),
+        None => (Some(ChainSeq::MIN), Hash48::from_bytes([0; 48])),
+    };
+    if next == Some(first.seq) && first.prev == before {
+        return Ok(Stands::Next);
+    }
+    let mut last = None;
+    for one in sent {
+        let key = EntryKey {
+            log: LogOf::Team,
+            seq: one.raw.seq,
+        };
+        last = view
+            .log_entry(&change.account, &key)?
+            .filter(|row| row.hash == one.raw.hash);
+        if last.is_none() {
+            break;
+        }
+    }
+    match (last, end) {
+        (Some(last), _) => Ok(Stands::Already(last)),
+        (None, None) => Err(NotAdded::NotBegun.into()),
+        (None, Some(end)) => Err(NotAdded::NotNewest {
+            seq: end.key.seq,
+            hash: end.hash,
+        }
+        .into()),
+    }
+}
+
+/// The state of the team before the change. An account without an entry has nobody in it.
+fn begin(
+    view: &impl RegistryRead,
+    entry: &Entry<'_>,
+    account: &AccountId,
+    mark: Option<&LogMark>,
+    end: Option<&EntryRow>,
+) -> Result<TeamState, StoreError> {
+    match (mark, end) {
+        (Some(mark), Some(_)) => {
+            let state = state::team_at(view, entry.checks.teams, mark)?;
+            Ok(TeamState::clone(&state))
+        }
+        (None, None) => Ok(TeamState::empty(*account)),
+        (Some(_), None) | (None, Some(_)) => {
+            Err(StoreError::Corrupt("a team log without its mark"))
+        }
+    }
+}
+
+/// The keys that sign what an account has paid for. One that is known to be stolen signs nothing new, also when its own time is not over.
+fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKeys, StoreError> {
+    let anchors = view.anchors()?;
+    let payments = anchors
+        .payments_at(entry.ctx.now)
+        .into_iter()
+        .filter(|key| key.revoked_from.is_none())
+        .map(|key| key.public.clone())
+        .collect();
+    Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
+}
+
+fn append(
+    view: &impl RegistryRead,
+    entry: &Entry<'_>,
+    change: &Append,
+) -> Result<Applied<TeamLogReply>, Stop> {
+    let now = entry.ctx.now;
+    let account = change.account;
+    if view.account(&account)?.is_none() {
+        return Err(NotAdded::NoAccount.into());
+    }
+    let sent = read(change)?;
+    says_what_it_is(change, &sent)?;
+
+    // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
+    let end = view.log_end(&account, &LogOf::Team)?;
+    if let Stands::Already(last) = place(view, change, &sent, end.as_ref())? {
+        return Ok(Applied::nothing(TeamLogReply::Added(EntryAdded {
+            seq: last.key.seq,
+            hash: last.hash,
+            time: last.time,
+            again: Again::Already,
+        })));
+    }
+    for one in &sent {
+        account_takes(view, &account, needs_of(&one.raw.op), now)?;
+    }
+
+    let mut mark = view.log_mark(&account, &LogOf::Team)?;
+    let mut state = begin(view, entry, &account, mark.as_ref(), end.as_ref())?;
+    let mut rows = Rows::new(view, entry.ctx, account);
+    // What waited until now counts first. Example: Bob was to be out from ten o'clock on. At eleven he sends an entry, and the regular
+    // work has not come to this account yet.
+    due::catch_up(&mut rows, &mut state, now)?;
+
+    let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
+    check_change(&state, &raw, now).map_err(NotAdded::from)?;
+    let trusted = trusted_keys(view, entry)?;
+    let mut last = None;
+    for Sent { raw, bytes } in sent {
+        let proposal =
+            verify_signatures(&state, &raw, entry.checks.signatures, &trusted, &EntryCodec)?;
+        let admitted = admit(&state, &proposal, now)?;
+        let before = waits(&state);
+        let effects = apply(&mut state, admitted);
+        if !effects.applied {
+            return Err(broken("admitted_entry_not_applied").into());
+        }
+        let cause = Cause::Entry {
+            seq: raw.seq,
+            by: raw.signer,
+        };
+        rows.take(&effects, &before, &state, cause)?;
+        let row = EntryRow {
+            account,
+            key: EntryKey {
+                log: LogOf::Team,
+                seq: raw.seq,
+            },
+            time: now,
+            hash: raw.hash,
+            entry: bytes,
+        };
+        mark = Some(LogMark::after(mark.as_ref(), &row, due::next(&state, now)));
+        last = Some((raw.seq, raw.hash));
+        rows.entry(row);
+    }
+    let (Some(mark), Some((seq, hash))) = (mark, last) else {
+        return Err(NotAdded::NoEntry.into());
+    };
+
+    let ops: Vec<Op> = raw.into_iter().map(|raw| raw.op).collect();
+    keys::take(&mut rows, &change.change, &ops, &state, now)?;
+    if let Some((device, note)) = keys::note(&change.change, &ops).map_err(NotAdded::Key)? {
+        rows.note(device, note);
+    }
+    keys::tidy(&mut rows, &state, now)?;
+    rows.mark(mark.clone());
+    entry.checks.teams.keep(&mark, Arc::new(state));
+    Ok(rows.finish(TeamLogReply::Added(EntryAdded {
+        seq,
+        hash,
+        time: now,
+        again: Again::Now,
+    })))
+}
+
+#[cfg(test)]
+#[path = "team_log/tests.rs"]
+mod tests;

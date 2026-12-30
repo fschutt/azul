@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use azcloud_kit::page_links::{make, Signs, Wish};
+use azlin_linkkit::page::PageLink;
 use azul_storage::{
     crypto::{share::manifest_key, DriveKey},
     encrypted::{EncryptedDrive, MemoryIndex},
@@ -11,6 +12,7 @@ use azul_storage::{
 };
 
 use super::*;
+use crate::files::List;
 
 /// The address of an object is its key: the test fetches it from the bucket.
 struct Keys;
@@ -45,7 +47,14 @@ impl Lab {
 
     fn open(&self, link: &str, password: Option<&str>) -> Result<Opened, Why> {
         let link = PageLink::parse(link).unwrap();
-        Opened::new(&link, password, &self.bucket.get(&link.list).unwrap())
+        open(&link, password, &self.bucket.get(&link.list).unwrap())
+    }
+}
+
+fn open(link: &PageLink, password: Option<&str>, list: &[u8]) -> Result<Opened, Why> {
+    match List::open(link, password, list)? {
+        List::Objects(opened) => Ok(opened),
+        List::Packs(_) => panic!("this drive has an object for each file"),
     }
 }
 
@@ -162,7 +171,7 @@ fn a_list_opens_only_with_its_link_and_its_password() {
     let mut changed = list.clone();
     changed[100] ^= 1;
     for bytes in [lab.bucket.get(&b.list).unwrap(), changed, list[..40].to_vec(), Vec::new(), b"<Error>".to_vec()] {
-        assert_eq!(Opened::new(&a, None, &bytes).err(), Some(Why::Closed));
+        assert_eq!(open(&a, None, &bytes).err(), Some(Why::Closed));
     }
     let id = azul_storage::crypto::ShareKey::from_bytes(*a.list_key(None).unwrap()).id();
     assert_eq!(a.list, manifest_key(&id));

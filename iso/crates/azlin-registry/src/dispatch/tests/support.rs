@@ -13,6 +13,7 @@ use crate::account::{
     EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
     KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
 };
+use crate::dispatch::spaces::NoMemory;
 use crate::dispatch::team_log::RecentTeams;
 use crate::dispatch::{Checks, Command, Entry, Refresh};
 use crate::policy::AccountPolicy;
@@ -89,6 +90,7 @@ pub static CHECKS: Checks<'static> = Checks {
     signatures: &SaysNo,
     passkeys: &NOBODY,
     teams: &TEAMS,
+    spaces: &NoMemory,
 };
 
 /// A memory for one team.

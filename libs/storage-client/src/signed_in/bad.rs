@@ -1,7 +1,7 @@
 //! Why a list that came from a server is not taken.
 
 use azlin_regbase::Place;
-use azlin_seams::{ChainSeq, RestoreEpoch, SpaceId};
+use azlin_seams::{ChainSeq, RestoreEpoch, SpaceId, Stamp};
 use azlin_spaces::SpaceRefusal;
 use azlin_teamlog::Refusal;
 
@@ -20,6 +20,10 @@ pub enum WhyNot {
     /// Its bytes are no entry, or they stand at another place than the server says.
     #[error("it is no entry of this list")]
     NoEntry,
+    /// A head is signed after the entries that it covers. Whoever puts an entry into next week wants an order that waits
+    /// to count today.
+    #[error("it is said to have come at {} (seconds since 1970), and the head of the list was signed at {}", .stamp.as_secs(), .head.as_secs())]
+    AfterHead { stamp: Stamp, head: Stamp },
     #[error(transparent)]
     Team(#[from] Refusal),
     #[error(transparent)]
@@ -50,6 +54,10 @@ pub enum BadList {
     /// An entry does not hold. The servers have checked each one when it came in, so this one never was in the list.
     #[error("entry {at} of the list does not count: {why}")]
     Entry { at: ChainSeq, why: WhyNot },
+    /// The signed head lies ahead of the time that the servers have signed for this device. Whoever signs with the key of
+    /// the servers wants a wait to be over that is not.
+    #[error("the signed head is from {} (seconds since 1970), and it is {} now", .signed.as_secs(), .now.as_secs())]
+    HeadAhead { signed: Stamp, now: Stamp },
     /// The storage was set back to a copy, and this device has not read the signed notice of it. Until then it cannot
     /// say which entries were lost.
     #[error("the storage was set back to a copy (number {restores}), and this device has not read the notice of it yet")]
@@ -68,7 +76,8 @@ impl BadList {
             BadList::EndsBefore { .. }
             | BadList::TwoHistories { .. }
             | BadList::LeavesOut { .. }
-            | BadList::Entry { .. } => true,
+            | BadList::Entry { .. }
+            | BadList::HeadAhead { .. } => true,
             BadList::SetBack { .. } | BadList::NotReadSoFar { .. } => false,
         }
     }
