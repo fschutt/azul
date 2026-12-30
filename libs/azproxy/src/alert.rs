@@ -423,7 +423,7 @@ mod here {
             Some(network) => {
                 let kept = Arc::new(serverlist::kept(store, &network.network)?);
                 // It gives no files.
-                Arc::new(Links(Net::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Not)).map_err(|why| Failure::config("link-key", why.to_string()))?))
+                Arc::new(Links(crate::peers::net_of(store, kept, Box::new(|_, _, _| May::Not))?))
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
