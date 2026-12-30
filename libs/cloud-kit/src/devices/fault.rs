@@ -83,9 +83,9 @@ pub enum Fault {
 /// Why the code of a paper does not bring a computer in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotByPaper {
-    /// The account does not know this code. There is a newer paper, or this one belongs to another account.
+    /// The account does not know this code. There is a newer paper or there are newer cards, or these belong to another account.
     NotKnown,
-    /// A paper that one device made alone counts only after some weeks: whoever has stolen the device could have made it.
+    /// A paper or cards that one device made alone count only after some weeks: whoever has stolen the device could have made them.
     TooNew { until: Stamp },
     /// While this computer waited, somebody who may do so has said that it is not the person's.
     SaidNo,
@@ -95,9 +95,9 @@ impl fmt::Display for NotByPaper {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             NotByPaper::NotKnown => {
-                "the account does not know this paper; a newer one was made since, or it belongs to another account"
+                "the account does not know this paper or these cards; newer ones were made since, or they belong to another account"
             }
-            NotByPaper::TooNew { .. } => "this paper does not count yet",
+            NotByPaper::TooNew { .. } => "the paper or the cards do not count yet",
             NotByPaper::SaidNo => "somebody in the account has said no to this computer",
         })
     }
