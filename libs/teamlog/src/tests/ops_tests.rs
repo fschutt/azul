@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::{ByteCount, Hash32, MemberKind};
 
-use super::kit::{at, device, group, key, keys, member};
+use super::kit::{at, delegate_key, device, device_remove_op, group, key, keys, member};
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Op, OpName,
     PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
@@ -130,8 +130,9 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
             member: member(1),
             device: device(2),
             keys: keys(3),
+            note: None,
         },
-        Op::DeviceRemove { device: device(2) },
+        device_remove_op(2),
         Op::MemberInvite {
             member: member(2),
             kind: MemberKind::Person,
@@ -188,7 +189,7 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
             reason: EscrowReason::LeaverHandover,
         },
         Op::Delegate {
-            key: key(1),
+            key: delegate_key(1),
             ops,
             expires: Some(at(5)),
         },

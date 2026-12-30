@@ -1,21 +1,26 @@
-//! The signature sets of suite 3 in the team log: a device whose keys carry a signing bundle signs its
-//! entries with a signature set of suite 3 and with nothing else, the bundle has one exact form, and
-//! the limit of a signature holds a set. The signatures here are real (`MixedVerifier`, ML-DSA-87 and
-//! Ed25519); every other test of the crate uses the fake scheme.
+//! The signature sets of suite 3 in the team log. The signatures here are real ones, Ed25519 and ML-DSA-87
+//! together, and `azlin_seams::SetVerifier` checks them as in production; every other test of the crate uses fake
+//! sets. Whoever signs an entry, signs it with both: a device, a delegate, the payments service, a way back in, and
+//! everybody who signs along.
 
-use azlin_seams::{max_sig_len, sign_set, AccountKind, MixedVerifier};
+use std::collections::BTreeMap;
+
+use azlin_regbase::{CosignedBy, SignerPublic, StrongColumns, Way};
+use azlin_seams::{max_sig_len, sign_set, AccountKind, ByteCount, FakeSets, SetVerifier};
 use azul_crypto::policy::Policy;
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::rng::testing::SeqRng;
-use azul_crypto::sig::{sig_keygen, sig_public_len, SigningKeys};
+use azul_crypto::sig::{sig_keygen, SigSet, SigningKeys};
 
-use super::kit::{device, member};
-use super::signed::{dkeys, invite_op, trusted, SignedKit};
-use crate::admit::{admit, check_keys, Invalid, Refusal};
-use crate::apply::{apply, Admitted};
+use super::kit::{device, device_add_op, genesis_op, keys, member, passkeys_op, random, seal_key};
+use super::signed::{invite_op, party, SignedKit};
+use crate::account::account_number;
+use crate::admit::{admit, Invalid, Refusal};
+use crate::apply::apply;
 use crate::devices::PublicKeys;
-use crate::ops::Op;
-use crate::proposal::{RawEntry, Signer};
+use crate::ops::{EntitlementState, EntitlementVersion, Op, OpName, WayKeys};
+use crate::proposal::{RawEntry, Signer, TrustedKeys};
+use crate::state::TeamState;
 use crate::verify::verify_signatures;
 
 /// The policy of the tests: the strongest suite, at a fixed time.
@@ -23,144 +28,266 @@ fn policy() -> Policy {
     Policy::strongest().at(1_800_000_000)
 }
 
-/// The keys of a device of suite 3: the signing keys and the public keys a log registers for them.
-fn strong_keys(seed: u8) -> (SigningKeys, PublicKeys) {
+/// A key pair of suite 3, made from a number.
+fn pair(seed: u8) -> (SigningKeys, SignerPublic) {
     let mut rng = SeqRng::counting(seed, 1 << 16);
-    let (verify, signing) = sig_keygen(SUITE_STRONG_1024, &mut rng).expect("keys of suite 3");
-    let bundle = verify.to_bytes();
-    let mut sign = [0u8; 32];
-    sign.copy_from_slice(&bundle[..32]);
-    let keys = PublicKeys {
-        sign,
-        kx: [seed; 32],
-        pq: None,
-        strong: Some(bundle),
-    };
-    (signing, keys)
+    let (public, signing) = sig_keygen(SUITE_STRONG_1024, &mut rng).expect("keys of suite 3");
+    let public = SignerPublic::new(SUITE_STRONG_1024, &public.to_bytes()).expect("a bundle");
+    (signing, public)
 }
 
-/// The entry with a signature set of suite 3 of `keys` in place of the fake signature.
-fn signed_by(entry: &RawEntry, keys: &SigningKeys, rng_seed: u8) -> RawEntry {
-    let mut rng = SeqRng::counting(rng_seed, 1 << 16);
-    let mut entry = entry.clone();
-    entry.sig = sign_set(&policy(), keys, &entry.preimage, &mut rng).expect("a signature set");
-    entry
+/// The keys of a device that signs with this key.
+fn device_keys(sign: &SignerPublic) -> PublicKeys {
+    let seal = keys(1).columns().kem_pub().to_vec();
+    let columns = StrongColumns::new(SUITE_STRONG_1024, seal, sign.keys().to_vec());
+    PublicKeys::from_columns(columns.expect("the lengths fit")).expect("a suite that signs")
 }
 
-/// The production check with the strong verifier: `verify_signatures` then `admit`, at the next stamp.
-fn check(kit: &SignedKit, entry: &RawEntry) -> Result<Admitted, Refusal> {
-    let proposal = verify_signatures(
-        &kit.state,
-        entry,
-        &MixedVerifier::new(policy()),
-        &trusted(),
-        kit.decoder(),
-    )?;
-    admit(&kit.state, &proposal, kit.stamp())
+/// A signature set of these keys.
+fn set_of(keys: &SigningKeys, preimage: &[u8]) -> Vec<u8> {
+    let mut rng = SeqRng::counting(9, 1 << 16);
+    sign_set(&policy(), keys, preimage, &mut rng).expect("a signature set")
 }
 
-/// A team whose owner device 1 has the keys of suite 3 (the genesis was signed with them).
-fn strong_team() -> (SignedKit, SigningKeys) {
-    let (signing, keys) = strong_keys(1);
-    let mut kit = SignedKit::empty(AccountKind::Business);
-    let genesis = Op::Genesis {
-        owner: member(1),
-        device: device(1),
-        member_keys: dkeys(101),
-        device_keys: keys,
-    };
-    let entry = kit.entry(Signer::Device(device(1)), genesis, &[], Vec::new(), None);
-    let admitted = check(&kit, &signed_by(&entry, &signing, 5)).expect("the genesis is admitted");
-    assert!(apply(&mut kit.state, admitted).applied);
-    kit.advance(10);
-    (kit, signing)
+/// The set with one of its two signatures.
+fn only(set: &[u8], which: usize) -> Vec<u8> {
+    let mut set = SigSet::from_bytes(set, &policy().limits).expect("a set");
+    assert_eq!(set.records.len(), 2, "suite 3 has two signatures");
+    set.records = vec![set.records[which].clone()];
+    set.to_bytes()
+}
+
+/// A team in which all who can sign have real keys: the owner's device 1, his paper, a delegate and the payments
+/// service.
+struct Team {
+    kit: SignedKit,
+    device: SigningKeys,
+    paper: SigningKeys,
+    delegate: (SigningKeys, SignerPublic),
+    payments: (SigningKeys, SignerPublic),
+}
+
+impl Team {
+    fn new() -> Team {
+        let (first, first_public) = pair(1);
+        let (paper, paper_public) = pair(2);
+        let mut kit = SignedKit::empty();
+        kit.state = TeamState::empty(account_number(&first_public, &random()));
+        let mut team = Team {
+            kit,
+            device: first,
+            paper,
+            delegate: pair(3),
+            payments: pair(4),
+        };
+        let mut genesis = genesis_op(AccountKind::Team);
+        if let Op::Genesis {
+            device_keys: of, ..
+        } = &mut genesis
+        {
+            *of = device_keys(&first_public);
+        }
+        let way = WayKeys {
+            sign: paper_public,
+            seal: seal_key(60),
+        };
+        let delegate = Op::Delegate {
+            key: team.delegate.1.clone(),
+            ops: [OpName::MemberInvite].into_iter().collect(),
+            expires: None,
+        };
+        // All of them have the stamp of the first entry, as the first change of a new account has.
+        for op in [
+            genesis,
+            passkeys_op(1, &[1]),
+            Op::RecoverySet {
+                member: member(1),
+                number: azlin_seams::Epoch::FIRST,
+                ways: BTreeMap::from([(Way::Code, way)]),
+            },
+            delegate,
+        ] {
+            let mut entry = team.kit.entry_by(1, &[], op);
+            entry.sig = set_of(&team.device, &entry.preimage);
+            team.takes(&entry);
+        }
+        team.kit.advance(10);
+        team
+    }
+
+    fn verdict(&self, entry: &RawEntry) -> Result<(), Refusal> {
+        self.check(entry).map(|_| ())
+    }
+
+    fn check(&self, entry: &RawEntry) -> Result<crate::apply::Admitted, Refusal> {
+        let trusted = TrustedKeys::new(vec![self.payments.1.clone()]).with_passkeys_of(party());
+        let verifier = SetVerifier::new(policy());
+        let state = self.kit.settled();
+        let proposal = verify_signatures(&state, entry, &verifier, &trusted, self.kit.decoder())?;
+        admit(&state, &proposal, self.kit.stamp())
+    }
+
+    fn takes(&mut self, entry: &RawEntry) {
+        let admitted = self
+            .check(entry)
+            .unwrap_or_else(|why| panic!("{:?}: {why}", entry.op));
+        assert!(apply(&mut self.kit.state, admitted).applied);
+    }
+
+    /// An entry of each kind of signer, with the keys that belong to it.
+    fn one_of_each(&self) -> Vec<(&'static str, RawEntry, &SigningKeys)> {
+        let entitlement = Op::Entitlement {
+            version: EntitlementVersion(1),
+            state: EntitlementState::Active,
+            quota: ByteCount::gib(100),
+            seats: 5,
+        };
+        let by_delegate = Signer::DelegateKey(self.delegate.1.id());
+        let paper = Signer::Recovery {
+            member: member(1),
+            way: Way::Code,
+        };
+        let first = Signer::Device(device(1));
+        let entry = |signer, op| self.kit.entry(signer, op, &[], None);
+        vec![
+            ("a device", entry(first, invite_op(2, &[])), &self.device),
+            (
+                "a delegate",
+                entry(by_delegate, invite_op(3, &[])),
+                &self.delegate.0,
+            ),
+            (
+                "the payments service",
+                entry(Signer::PaymentsKey, entitlement),
+                &self.payments.0,
+            ),
+            (
+                "a way back in",
+                entry(paper, device_add_op(1, 5)),
+                &self.paper,
+            ),
+        ]
+    }
+}
+
+/// Example: in ten years somebody computes the Ed25519 key of a delegate from its public half. He still cannot
+/// sign an entry, because the other signature is missing.
+#[test]
+fn one_signature_of_the_two_is_refused_whoever_signs() {
+    let team = Team::new();
+    for (who, mut entry, keys) in team.one_of_each() {
+        let whole = set_of(keys, &entry.preimage);
+        entry.sig = whole.clone();
+        assert_eq!(team.verdict(&entry), Ok(()), "{who}: both signatures");
+        for (what, sig) in [
+            ("the classic signature alone", only(&whole, 0)),
+            ("the other signature alone", only(&whole, 1)),
+            ("64 bytes, as a signature of the old kind has", vec![7; 64]),
+            ("no signature", Vec::new()),
+        ] {
+            entry.sig = sig;
+            let verdict = team.verdict(&entry);
+            assert_eq!(verdict, Err(Refusal::BadSignature), "{who}: {what}");
+        }
+    }
 }
 
 #[test]
-fn a_device_with_a_signing_bundle_signs_with_a_signature_set_of_suite_3() {
-    let (kit, signing) = strong_team();
-    let entry = kit.entry_by(1, &[], invite_op(2, &[]));
-    let strong = signed_by(&entry, &signing, 6);
-    assert!(
-        strong.sig.len() > 4_700 && strong.sig.len() <= max_sig_len(),
-        "a set of {} bytes is held by the limit",
-        strong.sig.len()
-    );
-    assert!(check(&kit, &strong).is_ok(), "the set of the device holds");
-}
-
-#[test]
-fn a_classic_signature_of_a_device_with_a_signing_bundle_is_refused() {
-    let (kit, _) = strong_team();
-    // The kit's own signature is a classic one (64 bytes, and the fake scheme's 32): neither is a set.
-    let entry = kit.entry_by(1, &[], invite_op(2, &[]));
-    assert_eq!(check(&kit, &entry).err(), Some(Refusal::BadSignature));
-    let mut bare = entry.clone();
-    bare.sig = vec![7; 64];
-    assert_eq!(check(&kit, &bare).err(), Some(Refusal::BadSignature));
-    bare.sig = Vec::new();
-    assert_eq!(check(&kit, &bare).err(), Some(Refusal::BadSignature));
+fn one_signature_of_the_two_is_refused_of_somebody_who_signs_along() {
+    let team = Team::new();
+    let mut entry = team.kit.entry_by(1, &[], invite_op(2, &[]));
+    entry.sig = set_of(&team.device, &entry.preimage);
+    let whole = set_of(&team.paper, &entry.preimage);
+    let paper = CosignedBy::Recovery {
+        member: member(1),
+        way: Way::Code,
+    };
+    entry.cosigs = vec![(paper, whole.clone())];
+    assert_eq!(team.verdict(&entry), Ok(()));
+    for which in [0, 1] {
+        entry.cosigs = vec![(paper, only(&whole, which))];
+        assert_eq!(team.verdict(&entry), Err(Refusal::BadSignature));
+    }
 }
 
 #[test]
 fn a_set_of_another_key_or_of_another_entry_is_refused() {
-    let (kit, signing) = strong_team();
-    let (other, _) = strong_keys(2);
-    let entry = kit.entry_by(1, &[], invite_op(2, &[]));
-    assert_eq!(
-        check(&kit, &signed_by(&entry, &other, 6)).err(),
-        Some(Refusal::BadSignature),
-        "a set of another device's keys"
-    );
-    let another = kit.entry_by(1, &[], invite_op(3, &[]));
-    let mut moved = signed_by(&entry, &signing, 6);
-    moved.sig = signed_by(&another, &signing, 6).sig;
-    assert_eq!(
-        check(&kit, &moved).err(),
-        Some(Refusal::BadSignature),
-        "the set of another entry"
-    );
+    let team = Team::new();
+    let mut entry = team.kit.entry_by(1, &[], invite_op(2, &[]));
+    let another = team.kit.entry_by(1, &[], invite_op(3, &[]));
+    for (what, sig) in [
+        ("another key", set_of(&team.paper, &entry.preimage)),
+        ("another entry", set_of(&team.device, &another.preimage)),
+    ] {
+        entry.sig = sig;
+        assert_eq!(team.verdict(&entry), Err(Refusal::BadSignature), "{what}");
+    }
 }
 
 #[test]
-fn the_signing_bundle_has_one_exact_form() {
-    assert_eq!(
-        PublicKeys::STRONG_LEN,
-        sig_public_len(SUITE_STRONG_1024).expect("suite 3 signs"),
-        "the length the log holds is the length the crypto crate says"
+fn the_fake_sets_of_the_other_tests_are_no_signatures() {
+    let team = Team::new();
+    let entry = team.kit.entry_by(1, &[], invite_op(2, &[]));
+    assert_eq!(team.verdict(&entry), Err(Refusal::BadSignature));
+    let bundle = team.payments.1.keys();
+    let tag = FakeSets::sign(bundle, &entry.preimage);
+    assert_eq!(tag.len(), 32);
+}
+
+#[test]
+fn a_signature_set_fits_an_entry() {
+    let team = Team::new();
+    let set = set_of(&team.device, b"some bytes");
+    assert!(
+        set.len() > 4_700 && set.len() <= max_sig_len(),
+        "{} bytes",
+        set.len()
     );
-    let (_, keys) = strong_keys(1);
-    assert_eq!(check_keys(&keys), Ok(()));
-    let wrong = |what: &str, change: fn(&mut PublicKeys)| {
-        let mut broken = keys.clone();
-        change(&mut broken);
-        assert!(
-            matches!(check_keys(&broken), Err(Refusal::Invalid(Invalid::Args(_)))),
-            "{what}"
-        );
+}
+
+/// Example: a thief has Anna's phone and lets a tablet in whose key for sealing is no point of the curve. Her
+/// next key would have to be sealed to it, and that fails for every device of hers.
+#[test]
+fn a_key_that_nothing_can_be_sealed_to_is_refused() {
+    let kit = SignedKit::new(AccountKind::Team);
+    let long = keys(5).columns().kem_pub().len();
+    let sign = keys(5).columns().sig_pub().to_vec();
+    let broken = StrongColumns::new(SUITE_STRONG_1024, vec![5; long], sign).expect("the lengths");
+    let broken = PublicKeys::from_columns(broken).expect("a suite that signs");
+    let refused = Err(Refusal::Invalid(Invalid::Args(
+        "nothing can be sealed to one of these keys",
+    )));
+    let mut comes = device_add_op(1, 5);
+    assert_eq!(kit.verdict(&kit.entry_by(1, &[], comes.clone())), Ok(()));
+    if let Op::DeviceAdd { keys, .. } = &mut comes {
+        *keys = broken.clone();
+    }
+    assert_eq!(kit.verdict(&kit.entry_by(1, &[], comes)), refused);
+    let row = azlin_regbase::SealPublic::new(SUITE_STRONG_1024, vec![5; long]).expect("the length");
+    let paper = |seal| {
+        let sign = super::kit::delegate_key(60);
+        Op::RecoverySet {
+            member: member(1),
+            number: azlin_seams::Epoch::FIRST,
+            ways: BTreeMap::from([(Way::Code, WayKeys { sign, seal })]),
+        }
     };
-    wrong("a bundle that is a byte short", |k| {
-        k.strong.as_mut().expect("a bundle").pop();
-    });
-    wrong("a bundle that is a byte long", |k| {
-        k.strong.as_mut().expect("a bundle").push(0);
-    });
-    wrong("a bundle that does not start with the Ed25519 key", |k| {
-        k.sign[0] ^= 1;
-    });
-    // No bundle is a classic key: it needs none.
-    assert_eq!(check_keys(&PublicKeys::classic([1; 32], [2; 32])), Ok(()));
-}
-
-#[test]
-fn the_two_bundles_of_a_strong_public_are_the_keys_of_a_member() {
-    let (_, keys) = strong_keys(1);
-    let bundle = keys.strong.clone().expect("a bundle");
-    let kem = vec![0x42; 1665];
-    let member = PublicKeys::of_strong([5; 32], kem.clone(), bundle.clone()).expect("keys");
-    assert_eq!(member.sign[..], bundle[..32]);
-    assert_eq!(member.pq.as_deref(), Some(&kem[..]));
-    assert_eq!(member.strong.as_deref(), Some(&bundle[..]));
-    assert_eq!(check_keys(&member), Ok(()), "1,665 bytes fit the pq column");
-    assert!(PublicKeys::of_strong([5; 32], kem, bundle[..31].to_vec()).is_none());
+    assert_eq!(
+        kit.verdict(&kit.entry_by(1, &[], paper(seal_key(60)))),
+        Ok(())
+    );
+    assert_eq!(
+        kit.verdict(&kit.entry_by(1, &[], paper(row.clone()))),
+        refused
+    );
+    let audit = Op::AuditKeySet { audit_pub: row };
+    assert_eq!(kit.verdict(&kit.entry_by(1, &[], audit)), refused);
+    let next = Op::MemberRekey {
+        member: member(1),
+        keys: crate::ops::NextMemberKeys {
+            epoch: azlin_seams::Epoch::new(2).expect("a number"),
+            keys: broken,
+        },
+    };
+    assert_eq!(kit.verdict(&kit.entry_by(1, &[], next)), refused);
 }

@@ -1870,10 +1870,9 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// [`Service::record`], with `noted`: the statements that note the states the problems page as
-    /// paged ([`payments::Page::noted`]). The events and the notes go in ONE transaction: a page whose
-    /// write failed leaves its rows unnoted and the next tick pages it again, and a note never goes
-    /// in without its page (MONEY3-8). Without notes the events are independent statements, as
-    /// before. Whether the events are written.
+    /// paged ([`payments::Page::noted`]). They run once the events are written, and not before: a page
+    /// whose write failed leaves its rows unnoted and the next tick pages it again, so nobody misses
+    /// one (MONEY3-8). Whether the events are written.
     pub async fn record_noted(
         &self,
         problems: &[Problem],
@@ -1883,7 +1882,7 @@ impl<H: HttpPost> Service<H> {
         if problems.is_empty() {
             return true;
         }
-        let mut stmts: Vec<azlin_proto::hrana::Stmt> = problems
+        let events: Vec<azlin_proto::hrana::Stmt> = problems
             .iter()
             .map(|p| {
                 log_err(&p.message);
@@ -1891,18 +1890,17 @@ impl<H: HttpPost> Service<H> {
                 azlin_proto::stmts::node_event(0, now.get(), "error", p.kind, &message, 1)
             })
             .collect();
-        let written = if noted.is_empty() {
-            self.dbs.ctl.execute_many(&stmts).await.map(|_| ())
-        } else {
-            stmts.extend(noted.iter().cloned());
-            self.dbs.ctl.transaction(&stmts).await.map(|_| ())
-        };
-        if let Err(e) = written {
+        if let Err(e) = self.dbs.ctl.execute_many(&events).await {
             log_err(&format!(
                 "events: {} problem(s) not recorded: {e}",
                 problems.len()
             ));
             return false;
+        }
+        // The rows lie in another database than the events. When this fails, the same page is told once more, which is better
+        // than never.
+        if let Err(e) = self.dbs.execute_routed(noted).await {
+            log_err(&format!("events: told, and not noted as told: {e}"));
         }
         true
     }
