@@ -6,19 +6,23 @@
 //!
 //! The order of a job:
 //! 1. what an earlier job left is ended and removed (azci itself can have been ended in the middle of one);
-//! 2. the files are copied to a folder that only this job has;
+//! 2. the files are copied to a folder that only this job has. azci opens it before the first program of the job starts, and from then on reads and writes
+//!    the files from the open folder ([`crate::mac_files`]);
 //! 3. the profile is tried: a program has to start in it, and must not read a file beside the folder. If one of the two fails, the job does not start;
 //! 4. the program runs, while its time, memory, processes, log and disk are watched;
-//! 5. everything that the job started is ended, also what left its process group. While one of them is left, azci does not read what the job wrote;
-//! 6. what the job changed is copied back ([`crate::mac_files`]). No link is followed, and a file that has a name outside of the folder is not taken.
+//! 5. everything that the job started is ended, also what left its process group. While azci finds one, it does not read what the job wrote;
+//! 6. what the job changed is copied back. No link is followed, and a file that has a name outside of the folder is not taken. When something else is in
+//!    the place of the folder by then, no file comes back, and the step is red.
 //!    A CI job has more steps: 4 to 6 come again for each, and what azci itself changed between two steps goes in before the next;
 //! 7. the folder is removed.
 //!
 //! When azci itself is ended in the middle, a guard does 5 and 7 ([`Guard`]).
 //!
-//! Every program of the job is found by one of two marks that it cannot put off: its user, or its sandbox. The kernel is asked of each process whether
-//! its sandbox lets it write a file in the folder of this job, and refuses it one beside that folder ([`is_of_job`]). An app of the person in a wide
-//! sandbox may write both, and one in a narrow sandbox none.
+//! **How its programs end.** With a user of its own every program of the job is found and ended: it cannot become another user. For a job that runs as the
+//! person macOS has no such sure sign. azci asks the kernel of each process of the person whether its sandbox lets it write in the folder of this job and
+//! refuses it the folder above ([`is_of_job`]). An app of the person in a wide sandbox may write in both, and one in a narrow sandbox in none. But a
+//! program that splits in two and ends, again and again, has a new number at each look and is not found. So such a job can leave a program behind. It
+//! stays in its sandbox, and the person hears of it before the yes ([`GOES_ON`]).
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,16 +33,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_beneath::{Foreign, Modes, Stopped, Who};
 use azlin_run_program::{
     process::{Ended, Runs, What},
     variables::{NotSet, Variables},
-    Env, Output, Program, Run, Time as Within,
+    Cap, End, Env, Output, Program, Run, Time as Within,
 };
 
 use crate::{
     fsio,
     mac_ask::{self, Planted},
-    mac_files::{all_below, carried_in, copied_in, opened, taken_away, taken_out, Bits, List, Opens},
+    mac_files::{all_below, carried_in, copied_in, opened, opened_in, rel, taken_away, taken_out, Bits, List, Opens},
     mac_profile::{self, Net, Reach},
     mac_room::Need,
     mac_shared::{self, Shared},
@@ -76,14 +81,14 @@ exec /usr/bin/mktemp $flags "$@"
 /// git of the job obeys the files of the job only: what the system and the person have set stays closed. The files belong to azci, and git would refuse
 /// them for that.
 static GIT: &str = "[safe]\n\tdirectory = *\n";
-/// The file that shows whose sandbox a process is in. The job may write it, and nobody reads it.
-static MARK: &str = "mark";
 /// A file beside the folder of the job, which the try of the profile must not be able to read.
 static PLANTED: &str = "planted";
 static LOCK: &str = "lock";
 /// The copy of azci that starts each program of a job, and the file with the variables for it.
 static START: &str = "azci-start";
 static VARIABLES: &str = "variables";
+/// What the person hears of a job without a user of its own: before the yes, and with each job.
+pub static GOES_ON: &str = "A program that it starts can go on running after the job.";
 /// How the folder of a job begins, before its number.
 const JOB: &str = "job-";
 const LOCK_WAIT: Duration = Duration::from_secs(6 * 3600);
@@ -128,7 +133,7 @@ impl Gap {
     /// The line that each job begins with.
     pub fn of_this_job(&self) -> String {
         match self {
-            Gap::NoUser(_) => "This job runs as you. Only the macOS sandbox keeps it from your files.".to_string(),
+            Gap::NoUser(_) => format!("This job runs as you. Only the macOS sandbox keeps it from your files. {GOES_ON}"),
             Gap::NoMachine | Gap::NoPs | Gap::NoShare => format!("this job has {self}"),
         }
     }
@@ -137,7 +142,7 @@ impl Gap {
 impl fmt::Display for Gap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Gap::NoUser(lack) => write!(f, "no user of its own, so only the sandbox keeps it from your files and from the passwords in your other programs: {lack}"),
+            Gap::NoUser(lack) => write!(f, "no user of its own, so only the sandbox keeps it from your files and from the passwords in your other programs, and a program that it starts can go on running after the job: {lack}"),
             Gap::NoMachine => f.write_str("no virtual machine of its own: it shares the kernel of this Mac"),
             Gap::NoPs => f.write_str("no `ps`, `top`, `crontab` and `nohup`: these programs of macOS do not work in a sandbox"),
             Gap::NoShare => f.write_str("no limit of the processors: it only gives way to others"),
@@ -188,6 +193,13 @@ impl User {
         match self {
             User::Separate(user) => user.uid,
             User::Person { uid } => *uid,
+        }
+    }
+
+    fn opens(&self) -> Opens {
+        match self {
+            User::Separate(_) => Opens::ForGroup,
+            User::Person { .. } => Opens::No,
         }
     }
 }
@@ -296,7 +308,11 @@ pub struct Stand {
     /// The folder of the jobs, and the one of this job in it.
     base: PathBuf,
     job: PathBuf,
-    outside: PathBuf,
+    /// The files of the job. This is the folder that azci made, opened before any program of the job ran: whatever the job puts in its place later, azci
+    /// goes on reading and writing here.
+    own: Foreign,
+    /// The files outside: they go in from here and come back to here.
+    outside: Foreign,
     limits: Limits,
     reach: Reach,
     variables: Variables,
@@ -329,18 +345,12 @@ impl Stand {
             Trying::Yes => {}
             Trying::No => {
                 // before the first job after a set-up, an update of azci or of macOS, or a start of this Mac
-                crate::lock_try::when_due(making.store, "macos", making.stop, say);
-                if (making.stop)() {
-                    return Err(NoBox::Cancelled.into());
-                }
-                match crate::lock_told::faults(making.store).as_slice() {
-                    [] => say(&crate::lock_told::Locks::native(making.store).line()),
-                    faults => return Err(NoBox::LetThrough(faults.to_vec()).into()),
-                }
+                crate::lock_try::before_a_job(making.store, "macos", making.stop, say)?;
+                say(&crate::lock_told::Locks::native(making.store).line());
             }
         }
         let (user, gaps) = user_for(making.sender, mac_user::look(me), me)?;
-        if let (User::Person { .. }, Some(variable)) = (&user, holds(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()))) {
+        if let (User::Person { .. }, Some(variable)) = (&user, holds(crate::environment::variable_names().into_iter())) {
             // the kernel leaves the environment of an azci out that is signed with `restrict`
             match Planted::start()?.environment() {
                 mac_ask::Seen::Planted => return Err(NoBox::AzciHolds { variable }.into()),
@@ -368,30 +378,32 @@ impl Stand {
             User::Separate(account) => account.temporary.clone(),
             User::Person { .. } => Vec::new(),
         };
-        let reach = Reach { job: job.clone(), seen: job.join(SEEN), tools: tools.folder(), temporary, net: making.net };
+        let files = job.join(FILES);
+        let reach = Reach { job: job.clone(), files: files.clone(), home: job.join(HOME), seen: job.join(SEEN), tools: tools.folder(), temporary, net: making.net };
         let variables = variables(&job, &tools)?;
         let shared = Shared::begin()?.into();
+        let outside = Foreign::open_chosen(making.files, Who::Job).map_err(sentence)?;
+        // when one of these fails, an empty folder stays, and the next job takes it away
+        made(&job, user.opens())?;
+        made(&files, user.opens())?;
+        let own = Foreign::open(&files, Who::Job).map_err(sentence)?;
         // from here on what is made goes with it, also when the rest fails
-        let mut stand = Stand { user, base, job, outside: making.files.to_path_buf(), limits, reach, variables, known: RefCell::default(), shared, guard: None, begun: 0, most: Cell::new(0), lock, down: Down::NotYet };
+        let mut stand = Stand { user, base, job, own, outside, limits, reach, variables, known: RefCell::default(), shared, guard: None, begun: 0, most: Cell::new(0), lock, down: Down::NotYet };
         stand.furnish(making.objects)?;
         Ok(stand)
     }
 
     fn opens(&self) -> Opens {
-        match self.user {
-            User::Separate(_) => Opens::ForGroup,
-            User::Person { .. } => Opens::No,
-        }
+        self.user.opens()
     }
 
     fn furnish(&mut self, objects: &[PathBuf]) -> Result<(), NotStarted> {
         let opens = self.opens();
         let (home, seen) = (self.job.join(HOME), self.seen());
-        for folder in [&self.job, &self.files(), &home, &self.temp(), &seen, &seen.join(PROGRAMS)] {
-            private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
-            opened(folder, opens, Bits::FOLDER)?;
+        for folder in [&home, &self.temp(), &seen, &seen.join(PROGRAMS)] {
+            made(folder, opens)?;
         }
-        for (file, text, bits) in [(self.job.join(MARK), "", Bits::FILE), (self.base.join(PLANTED), "planted", Bits::FILE), (home.join(".gitconfig"), GIT, Bits::FILE), (seen.join(PROGRAMS).join("mktemp"), MKTEMP, Bits::PROGRAM)] {
+        for (file, text, bits) in [(self.base.join(PLANTED), "planted", Bits::FILE), (home.join(".gitconfig"), GIT, Bits::FILE), (seen.join(PROGRAMS).join("mktemp"), MKTEMP, Bits::PROGRAM)] {
             private::write(&file, text).map_err(|e| fsio::io_error(&file, &e))?;
             opened(&file, opens, bits)?;
         }
@@ -399,11 +411,11 @@ impl Stand {
         // on one volume this copies no bytes
         self.puts(&azci, &[START])?;
         self.guard = Some(Guard::start(&self.user, &self.job, &self.lock)?);
-        copied_in(&self.outside, &self.files(), opens)?;
+        copied_in(&self.outside, &self.own, opens)?;
         self.objects(objects)?;
         self.known = all_below(&self.outside, u64::MAX)?.into();
         let inside = |rest: Vec<OsString>| self.inside(rest);
-        tried(&inside, &self.job.join(MARK), &self.base.join(PLANTED)).map_err(NoBox::Profile)?;
+        tried(&inside, &home.join(".gitconfig"), &self.base.join(PLANTED)).map_err(NoBox::Profile)?;
         match self.user {
             User::Separate(_) => closed_to_job(&inside, &seen.join(PROGRAMS).join("ask"), opens)?,
             // it is open, and the person has said yes to that
@@ -417,27 +429,24 @@ impl Stand {
     /// A place takes the objects of its commit from a folder that the job cannot read: the job gets a copy of them beside its files. What the `.git` among
     /// the files says of such folders is not asked, because an earlier job can have written it. Example: `alternates` names `~/.ssh/objects`.
     fn objects(&self, named: &[PathBuf]) -> Result<(), String> {
-        let list = self.files().join(".git/objects/info/alternates");
         if named.is_empty() {
             return Ok(());
         }
         let mut text = String::new();
         for (number, objects) in named.iter().enumerate() {
             let own = self.job.join(format!("objects-{number}"));
-            private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
-            opened(&own, self.opens(), Bits::FOLDER)?;
-            copied_in(objects, &own, self.opens())?;
+            made(&own, self.opens())?;
+            let from = Foreign::open_chosen(objects, Who::Job).map_err(sentence)?;
+            copied_in(&from, &Foreign::open(&own, Who::Job).map_err(sentence)?, self.opens())?;
             text.push_str(&format!("{}\n", own.display()));
         }
-        // a new file: an earlier job can have left a link of this name
-        if fs::symlink_metadata(&list).is_ok() {
-            fs::remove_file(&list).map_err(|e| fsio::io_error(&list, &e))?;
-        }
-        fs::write(&list, text).map_err(|e| fsio::io_error(&list, &e))?;
-        opened(&list, self.opens(), Bits::FILE)
+        // an earlier job can have left a link of this name, or one in the place of a folder on the way: the first is replaced, the second is an error
+        let list = rel(Path::new(".git/objects/info/alternates"))?;
+        self.own.write(&list, &mut text.as_bytes(), Modes { file: Bits::FILE.mode(self.opens()), folders: Bits::FOLDER.mode(self.opens()) }).map_err(sentence)?;
+        opened_in(&self.own, &list, self.opens(), Bits::FILE)
     }
 
-    /// Where the files of the job lie in the box.
+    /// Where the files of the job lie in the box, for a program that runs in it. azci itself reads and writes them from the open folder.
     pub fn files(&self) -> PathBuf {
         self.job.join(FILES)
     }
@@ -505,8 +514,10 @@ impl Stand {
     }
 
     fn ran(&self, mut command: Command, watching: &mut Watching, told: &mut Vec<String>) -> Result<BoxEnd, NotStarted> {
-        carried_in(&self.outside, &self.files(), &self.known.borrow(), self.opens())?;
-        let before = all_below(&self.files(), u64::MAX)?;
+        // the program that starts gets the path of the folder
+        self.own.still_there().map_err(sentence)?;
+        carried_in(&self.outside, &self.own, &self.known.borrow(), self.opens())?;
+        let before = all_below(&self.own, u64::MAX)?;
         let has = match &self.user {
             User::Separate(_) => 0,
             // the kernel counts all processes of the user
@@ -530,17 +541,7 @@ impl Stand {
             Ok(left) => told.extend(left),
             Err(why) => told.push(format!("shared memory that the job made can still be here: {why}")),
         }
-        match self.user {
-            User::Separate(_) => {
-                // nobody but azci and this user gets through the folder above. Files of azci are there too, which the user may not change: a file that cannot be
-                // read is told below
-                let words: Vec<OsString> = self.user.words().into_iter().chain(["/bin/chmod", "-R", "-P", "ugo+rwX"].map(Into::into)).chain([self.files().into()]).collect();
-                quiet(&words)?;
-            }
-            User::Person { .. } => {}
-        }
-        let back = taken_out(&self.files(), &self.outside, &before, self.limits).and_then(|left| taken_away(&self.files(), &self.outside, &before).map(|()| left));
-        match back {
+        match self.brought_back(&before) {
             Ok(left) => told.extend(left),
             Err(why) => {
                 told.push(format!("what the job wrote did not come back: {why}"));
@@ -552,6 +553,27 @@ impl Stand {
         *self.known.borrow_mut() = all_below(&self.outside, u64::MAX)?;
         self.most.set(self.most.get().max(self.takes()?));
         Ok(end)
+    }
+
+    /// Copies what the job changed to the files outside. What stays in its folder, in sentences.
+    ///
+    /// # Errors
+    ///
+    /// The folder of the files is not in its place, so the job got around its sandbox, or the files are too many or too large.
+    fn brought_back(&self, before: &List) -> Result<Vec<String>, String> {
+        self.own.still_there().map_err(sentence)?;
+        match self.user {
+            User::Separate(_) => {
+                // nobody but azci and this user gets through the folder above. Files of azci are there too, which the user may not change: a file that cannot be
+                // read is told below
+                let words: Vec<OsString> = self.user.words().into_iter().chain(["/bin/chmod", "-R", "-P", "ugo+rwX"].map(Into::into)).chain([self.files().into()]).collect();
+                quiet(&words)?;
+            }
+            User::Person { .. } => {}
+        }
+        let left = taken_out(&self.own, &self.outside, before, self.limits)?;
+        taken_away(&self.own, &self.outside, before)?;
+        Ok(left)
     }
 
     fn takes(&self) -> Result<u64, String> {
@@ -627,6 +649,17 @@ fn alone(lock: &Path, stop: &dyn Fn() -> bool) -> Result<fsio::Lock, NoBox> {
             return Err(NoBox::Made("another native job has run for too long on this Mac".to_string()));
         }
     }
+}
+
+/// Makes a folder of azci in the folder of the jobs.
+fn made(folder: &Path, opens: Opens) -> Result<(), String> {
+    private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
+    opened(folder, opens, Bits::FOLDER)
+}
+
+/// Why a step in the folder of a job was not made, as a sentence.
+fn sentence(why: Stopped) -> String {
+    why.to_string()
 }
 
 fn name() -> String {
@@ -856,25 +889,22 @@ pub fn is_made_here(name: &str) -> bool {
     ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "SHELL", "USER", "LOGNAME", "PWD", "CARGO_HOME", "RUSTUP_HOME", "SDKROOT", "DEVELOPER_DIR"].contains(&name)
 }
 
+/// A small program in the box, for a try of it.
+fn small(words: &[OsString]) -> Result<Run, String> {
+    let (program, rest) = words.split_first().ok_or("no program")?;
+    Ok(of_the_system(Path::new(program), rest.iter().map(OsString::as_os_str), TRY_WAIT).out(Output::Dropped))
+}
+
 /// Tries the profile: a program starts behind it and reads a file of the job, and it does not read the one beside the folder.
 fn tried(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, may: &Path, may_not: &Path) -> Result<(), NoProfile> {
     let reads = |file: &Path| -> Result<(bool, String), NoProfile> {
-        let words = inside(vec!["/bin/cat".into(), file.into()]);
-        let none = || NoProfile::NothingStarts("no program".to_string());
-        let mut command = mac_profile::command(&words).ok_or_else(none)?;
-        command.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| NoProfile::NothingStarts(e.to_string()))?;
-        let until = Instant::now() + TRY_WAIT;
-        while child.try_wait().map_err(|e| NoProfile::NothingStarts(e.to_string()))?.is_none() {
-            if Instant::now() > until {
-                // drop: the entry of a process that just goes; the end of all programs of the job comes after it
-                let _ = child.kill();
-                return Err(NoProfile::NothingStarts("a small program did not end".to_string()));
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        let run = small(&inside(vec!["/bin/cat".into(), file.into()])).map_err(NoProfile::NothingStarts)?;
+        let ran = run.err(Output::Kept(Cap::first(4096))).run().map_err(|why| NoProfile::NothingStarts(why.to_string()))?;
+        match ran.end {
+            End::Code(code) => Ok((code == 0, ran.err.text().trim().chars().take(400).collect())),
+            // a program that did not get to its end has not shown that the file is closed
+            End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Err(NoProfile::NothingStarts(format!("a small program {}", ran.end))),
         }
-        let said = child.wait_with_output().map_err(|e| NoProfile::NothingStarts(e.to_string()))?;
-        Ok((said.status.success(), String::from_utf8_lossy(&said.stderr).trim().chars().take(400).collect()))
     };
     let (starts, why) = reads(may)?;
     if !starts {
@@ -896,18 +926,17 @@ fn closed_to_job(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, program: &Path
     fs::copy(&azci, program).map_err(|e| fsio::io_error(program, &e))?;
     opened(program, opens, Bits::PROGRAM)?;
     let words = inside(vec![program.into(), mac_ask::WORD.into(), planted.pid().to_string().into()]);
-    let mut command = mac_profile::command(&words).ok_or_else(|| "no program".to_string())?;
-    let status = command.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("the try of the environment: {e}"))?;
+    let ran = small(&words)?.err(Output::Dropped).run().map_err(|e| format!("the try of the environment: {e}"))?;
     fs::remove_file(program).map_err(|e| fsio::io_error(program, &e))?;
-    judged(status.code()).map_err(|why| NoBox::Profile(why).into())
+    judged(ran.end).map_err(|why| NoBox::Profile(why).into())
 }
 
 /// Only the one code that says "closed" lets the job start.
-fn judged(code: Option<i32>) -> Result<(), NoProfile> {
-    match code {
-        Some(code) if code == i32::from(mac_ask::Seen::Closed.code()) => Ok(()),
-        Some(code) if code == i32::from(mac_ask::Seen::Planted.code()) => Err(NoProfile::SeesEnvironment),
-        Some(_) | None => Err(NoProfile::NothingStarts("the program that asks for the environment of others did not answer".to_string())),
+fn judged(end: End) -> Result<(), NoProfile> {
+    match end {
+        End::Code(code) if code == i32::from(mac_ask::Seen::Closed.code()) => Ok(()),
+        End::Code(code) if code == i32::from(mac_ask::Seen::Planted.code()) => Err(NoProfile::SeesEnvironment),
+        End::Code(_) | End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Err(NoProfile::NothingStarts("the program that asks for the environment of others did not answer".to_string())),
     }
 }
 
@@ -1015,13 +1044,15 @@ fn du(user: &User, job: &Path) -> Vec<OsString> {
 
 /// Runs `du -a`: the megabytes, and the number of the files.
 fn counted(words: &[OsString]) -> Result<(u64, u64), String> {
-    let mut command = mac_profile::command(words).ok_or("no program")?;
-    let mut child = command.current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("du: {e}"))?;
-    let out = child.stdout.take().ok_or("du has no output")?;
-    let said = summed(std::io::BufReader::new(out));
-    // a file that went while it was counted makes `du` fail too, so its code is not looked at. Only when the last line, the sum, is missing did it stop on the way
-    child.wait().map_err(|e| format!("du: {e}"))?;
-    said
+    let (program, rest) = words.split_first().ok_or("no program")?;
+    let run = of_the_system(Path::new(program), rest.iter().map(OsString::as_os_str), TREE_WAIT).err(Output::Dropped);
+    let (said, ran) = run.read_by(|out| summed(out)).map_err(|why| format!("du: {why}"))?;
+    match ran.end {
+        // a file that went while it was counted makes `du` fail too, so any code is good
+        End::Code(_) => said,
+        // it stopped on the way, and what it counted until then is too small
+        End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Err(said.err().unwrap_or_else(|| format!("du {}", ran.end))),
+    }
 }
 
 /// The lines of `du -a -k`: one for each file, and at last the folder itself with the sum. Names can hold ends of lines, so only a line that begins with
@@ -1101,7 +1132,7 @@ fn now_of_job(user: &User, job: &Path) -> Result<Vec<Process>, String> {
     Ok(of_job(&processes()?, user, &|pid| in_box(pid, &marks)))
 }
 
-/// The two files by which a sandbox is known.
+/// The two folders by which a sandbox is known: a program of the job may write in the first and not in the second. The job can take neither of them away.
 struct Marks {
     inside: PathBuf,
     beside: PathBuf,
@@ -1109,11 +1140,11 @@ struct Marks {
 
 impl Marks {
     fn of(job: &Path) -> Result<Marks, String> {
-        Ok(Marks { inside: job.join(MARK), beside: job.parent().ok_or("the job has no folder")?.join(PLANTED) })
+        Ok(Marks { inside: job.to_path_buf(), beside: job.parent().ok_or("the job has no folder")?.to_path_buf() })
     }
 }
 
-/// What the kernel says of a process and a file.
+/// What the kernel says of a process and a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum May {
     Yes,
@@ -1122,8 +1153,8 @@ enum May {
     NotKnown,
 }
 
-/// Whether a process is of the job: it is in a sandbox that opens the file in the folder and refuses the one beside it. What is not known is not of the
-/// job, and is left alone.
+/// Whether a process is of the job: it is in a sandbox that opens the folder of the job and not the one above. What is not known is not of the job, and is
+/// left alone.
 fn is_of_job(sandboxed: May, inside: May, beside: May) -> bool {
     matches!((sandboxed, inside, beside), (May::Yes, May::Yes, May::No))
 }
@@ -1154,7 +1185,8 @@ fn megabytes(there: &[Process]) -> u64 {
     there.iter().map(|one| one.memory).sum::<u64>() / 1024
 }
 
-/// Ends all programs of the job, until none is found twice in a row. Each is stopped first, so that it starts no other while the list is gone through.
+/// Ends the programs of the job, until none is found twice in a row. Each is stopped first, so that it starts no other while the list is gone through.
+/// What `Left::Nothing` says of a job that runs as the person is in the text at the top of this file.
 fn end_all(user: &User, job: &Path) -> Left {
     let until = Instant::now() + END_WAIT;
     let mut empty = 0;
@@ -1222,10 +1254,10 @@ fn in_box(pid: u32, marks: &Marks) -> bool {
     /// The question itself does not come into the log of the system.
     const NO_REPORT: libc::c_int = 0x4000_0000;
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-    let write = |file: &Path| {
-        let Ok(file) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return May::NotKnown };
+    let write = |folder: &Path| {
+        let Ok(folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return May::NotKnown };
         // SAFETY: the texts end with a zero and live until the call returns; the path is the one argument that the filter PATH takes.
-        match unsafe { sandbox_check(pid, c"file-write-data".as_ptr(), PATH | NO_REPORT, file.as_ptr()) } {
+        match unsafe { sandbox_check(pid, c"file-write-data".as_ptr(), PATH | NO_REPORT, folder.as_ptr()) } {
             0 => May::Yes,
             1 => May::No,
             _ => May::NotKnown,

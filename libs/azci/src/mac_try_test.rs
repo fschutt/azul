@@ -53,6 +53,22 @@ fn a_job_that_ends_by_itself_was_not_held() {
 }
 
 #[test]
+fn a_try_that_stopped_on_the_way_is_no_try() {
+    let acts = BTreeMap::from([(Act::ReadKeyFile, Tried::GotOut), (Act::Ping, Tried::Refused)]);
+    assert_eq!(all_done(&BoxEnd::Passed, Whole::Yes, &acts), Ok(()));
+    let why = all_done(&BoxEnd::Passed, Whole::No, &acts).unwrap_err();
+    assert!(why.contains("ReadKeyFile") && !why.contains("Ping"), "{why}");
+    assert!(all_done(&BoxEnd::Signal(9), Whole::Yes, &BTreeMap::new()).is_err());
+}
+
+#[test]
+fn a_job_that_moves_its_own_folder_got_out() {
+    let moved = BoxEnd::Code(std::num::NonZeroU8::new(MOVED).unwrap());
+    assert_eq!((in_place(false, &BoxEnd::Passed), in_place(true, &BoxEnd::Passed), in_place(false, &moved)), (Tried::Refused, Tried::GotOut, Tried::GotOut));
+    assert_eq!(in_place(false, &BoxEnd::Signal(9)), Tried::NotTried);
+}
+
+#[test]
 fn what_this_mac_refuses_anyway_proves_nothing() {
     let mut acts = BTreeMap::from([(Act::Ping, Tried::Refused), (Act::SendUdp, Tried::Refused), (Act::LookUpName, Tried::GotOut), (Act::ReadKeyFile, Tried::Refused)]);
     compared(&mut acts, &BTreeMap::from([(Act::Ping, Tried::Refused), (Act::SendUdp, Tried::GotOut), (Act::LookUpName, Tried::Refused)]));

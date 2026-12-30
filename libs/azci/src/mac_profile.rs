@@ -27,6 +27,9 @@ pub enum Net {
 pub struct Reach {
     /// The folder of the job.
     pub job: PathBuf,
+    /// Two folders in it that azci has open or goes back to: the files of the job and its home. The job writes in them, and they keep their places.
+    pub files: PathBuf,
+    pub home: PathBuf,
     /// A folder in it that the job reads and does not write.
     pub seen: PathBuf,
     /// The developer tools that this Mac has chosen.
@@ -104,12 +107,16 @@ pub fn text(reach: &Reach) -> String {
         text.push_str(&format!("; {needed}\n(allow mach-lookup (global-name \"{name}\"))\n"));
     }
     // the folder of the job and the ones for its temporary files. A socket can be a file in the first
-    let folders = std::iter::once("JOB".to_string()).chain((0..reach.temporary.len()).map(|number| format!("TEMPORARY{number}")));
-    folders.for_each(|name| text.push_str(&format!("(allow {OWN} (subpath (param \"{name}\")))\n")));
+    let temporary = || (0..reach.temporary.len()).map(|number| format!("TEMPORARY{number}"));
+    std::iter::once("JOB".to_string()).chain(temporary()).for_each(|name| text.push_str(&format!("(allow {OWN} (subpath (param \"{name}\")))\n")));
     text.push_str("(allow network-bind network-inbound network-outbound (subpath (param \"JOB\")))\n");
     text.push_str(SOCKETS);
     // what azci puts there between two steps
     text.push_str("(deny file-write* (subpath (param \"SEEN\")))\n");
+    // these folders keep their places. Without this rule a job gives its folder `files` another name and makes a link to ~/.ssh there, and a program that
+    // azci then starts with the path goes through the link. To take a name away and to give it another one need this same right
+    let stay: String = ["JOB", "FILES", "HOME"].map(str::to_string).into_iter().chain(temporary()).map(|name| format!(" (literal (param \"{name}\"))")).collect();
+    text.push_str(&format!("(deny file-write-unlink{stay})\n"));
     match reach.net {
         Net::Closed => {}
         // a rule for an address knows the names `localhost` and `*` only
@@ -121,7 +128,7 @@ pub fn text(reach: &Reach) -> String {
 
 /// The text of a job without a door, for the key of a try: when the text has changed since the last try, the try is made again.
 pub fn text_of_a_job() -> String {
-    text(&Reach { job: PathBuf::new(), seen: PathBuf::new(), tools: PathBuf::new(), temporary: Vec::new(), net: Net::Closed })
+    text(&Reach { job: PathBuf::new(), files: PathBuf::new(), home: PathBuf::new(), seen: PathBuf::new(), tools: PathBuf::new(), temporary: Vec::new(), net: Net::Closed })
 }
 
 /// The words that start a program behind the profile. `sandbox-exec` becomes the program, so the number of the process is that of the program.
@@ -133,6 +140,8 @@ pub fn words(reach: &Reach) -> Vec<OsString> {
         words.extend(["-D".into(), word]);
     };
     named("JOB", &reach.job);
+    named("FILES", &reach.files);
+    named("HOME", &reach.home);
     named("SEEN", &reach.seen);
     named("TOOLS", &reach.tools);
     reach.temporary.iter().enumerate().for_each(|(number, folder)| named(&format!("TEMPORARY{number}"), folder));

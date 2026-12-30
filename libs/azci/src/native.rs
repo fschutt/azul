@@ -175,7 +175,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             let repo = native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
             list.run_as_me.insert(repo.clone());
             native_linux::write(&store.root, &list)?;
-            crate::say(&format!("the jobs of {repo} run as you on this Mac. Only the macOS sandbox keeps them from your files."));
+            crate::say(&format!("the jobs of {repo} run as you on this Mac. Only the macOS sandbox keeps them from your files. {}", mac_box::GOES_ON));
             if list.macos.is_none() {
                 crate::say("this machine runs no @macos steps yet: azci native allow macos");
             }

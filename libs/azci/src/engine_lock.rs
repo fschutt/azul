@@ -175,7 +175,7 @@ pub fn state(lock: Result<Lock, String>) -> String {
         Ok(Lock::Linux { landlock }) => {
             format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci")
         }
-        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls; it can read the command lines and environments of the other programs of this user".to_string(),
+        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec with a list of system calls".to_string(),
         Ok(lock @ (Lock::Off | Lock::NotBuilt)) => lock.warning().unwrap_or_default().to_string(),
         Err(why) => why,
     }

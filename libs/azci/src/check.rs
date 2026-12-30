@@ -1492,7 +1492,7 @@ impl Checker<'_> {
                 Need::Runner,
                 &format!("runs-on {}", job.platform.label),
                 Verdict::Native,
-                "a Mac node that allows native steps. Its box is weaker than the one on Linux: no limit of the processors, a sandbox instead of a container, and no `ps` and `nohup`. Without a user of its own only the sandbox keeps a job from your files and from the passwords in your other programs, so it runs only after your yes for its repository".to_string(),
+                "a Mac node that allows native steps. Its box is weaker than the one on Linux: no limit of the processors, a sandbox instead of a container, and no `ps` and `nohup`. Without a user of its own only the sandbox keeps a job from your files and from the passwords in your other programs, and a program that it starts can go on running after the job. So it runs only after your yes for its repository".to_string(),
             ),
             Os::Windows => self.add(
                 &site,

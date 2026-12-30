@@ -110,6 +110,8 @@ pub enum NoBox {
     AzciHolds { variable: String },
     /// The last test of the box on this machine got through these locks, so it starts no job.
     LetThrough(Vec<crate::lock_cases::Case>),
+    /// The box could not be tested with this azci since the machine started, so nobody knows whether its locks hold. The text says what stopped the test.
+    NotTried(String),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
     /// The same, and the copy of azci that may make boxes here ([`crate::own_box_program`]) is another build than this program.
@@ -383,7 +385,7 @@ impl fmt::Display for NoBox {
             NoBox::NoUser(lack) => write!(f, "a native job of somebody else runs as a user of its own, and {lack}"),
             NoBox::NoYes(lack) => write!(
                 f,
-                "without a user of its own only the sandbox keeps the job from your files and from the passwords in your other programs, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
+                "without a user of its own only the sandbox keeps the job from your files and from the passwords in your other programs, a program that it starts can go on running after the job, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
                 crate::native::RUN_AS_ME
             ),
             NoBox::AzciHolds { variable } => write!(f, "only the sandbox would keep the job from {variable} in the environment of this azci: start azci without it"),
@@ -394,6 +396,7 @@ impl fmt::Display for NoBox {
                 let cases: Vec<&str> = cases.iter().map(|case| case.words()).collect();
                 write!(f, "no native job runs here: in the last try of the box a job could {}. azci check --machine tries it again", cases.join(", "))
             }
+            NoBox::NotTried(why) => write!(f, "no native job runs here before its box was tried, and the try did not get to its end: {why}. azci check --machine tries it again"),
             NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box{}", program.display(), crate::own_box_setup::for_this_account()),
             NoBox::OtherCopy { why, program } => {
                 let copy = crate::own_box_program::PROGRAM;

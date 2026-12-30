@@ -1139,17 +1139,10 @@ impl Sealed {
     ///
     /// # Errors
     ///
-    /// The box cannot be made, or the last test on this machine found a way out of it.
+    /// The box cannot be made, or this machine could not test it, or the test found a way out of it.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
-        crate::lock_try::when_due(outside.store, &needs.label, outside.stop, say);
-        if (outside.stop)() {
-            return Err(NoBox::Cancelled);
-        }
-        let faults = crate::lock_told::faults(outside.store);
-        if !faults.is_empty() {
-            return Err(NoBox::LetThrough(faults));
-        }
+        crate::lock_try::before_a_job(outside.store, &needs.label, outside.stop, say)?;
         let made = Sealed::start_to_try(outside, needs, door, say)?;
         match made.raised.under {
             Under::Landlock { .. } => {}

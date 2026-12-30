@@ -112,4 +112,5 @@
   (socket-option-name SO_BROADCAST SO_DEBUG SO_ERROR SO_KEEPALIVE SO_LINGER SO_NOSIGPIPE SO_NREAD SO_RCVBUF SO_RCVTIMEO SO_REUSEADDR SO_REUSEPORT
     SO_SNDBUF SO_SNDTIMEO SO_TYPE))
 (deny file-write* (subpath (param "SEEN")))
+(deny file-write-unlink (literal (param "JOB")) (literal (param "FILES")) (literal (param "HOME")))
 (deny file-write-setugid)

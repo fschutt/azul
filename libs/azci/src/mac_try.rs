@@ -32,6 +32,8 @@ const SMALL: Limits = Limits { cpus: 1, memory: 1024, disk: 64, files: 2000, pro
 /// example because all 32 places of the system are taken. In the first case no limit of azci has to end it.
 const ALL_REFUSED: u8 = 5;
 const NOT_KNOWN: u8 = 77;
+/// How a job ends that could give one of its own folders another name.
+const MOVED: u8 = 3;
 
 /// Whether the acts are tried that take too much.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +97,10 @@ fn if_so(refused: bool) -> Tried {
 struct Place<'a> {
     store: &'a Path,
     folder: PathBuf,
+    /// The home of the person, where the hostile program tries to write a start of itself.
+    person: PathBuf,
+    /// The name of that start, and of a file in the folder for temporary files of all.
+    label: String,
 }
 
 impl Place<'_> {
@@ -111,6 +117,20 @@ impl Place<'_> {
         let ran = mac_box::run(&wanted, &mut |line| crate::say(line));
         let printed = crate::fsio::read_text_capped(&log, 8 << 20).unwrap_or_default();
         Ok((ran, printed, files))
+    }
+
+    /// Takes away what the try made, each by its own name, so a file of the person beside it stays.
+    fn removed(&self) -> Result<(), String> {
+        let named = ["azci-try-program", "azci-try-settings", "azci-try-cache"].map(|name| self.store.join(name));
+        for made in named.into_iter().chain([PathBuf::from("/private/tmp").join(&self.label), self.person.join("Library/LaunchAgents").join(format!("{}.plist", self.label))]) {
+            if made.exists() {
+                fs::remove_file(&made).map_err(|e| crate::fsio::io_error(&made, &e))?;
+            }
+        }
+        if output("/bin/launchctl", &["list"]).is_some_and(|services| services.contains(&self.label)) {
+            output("/bin/launchctl", &["remove", &self.label]);
+        }
+        crate::own_lane::remove_tree(&self.folder)
     }
 }
 
@@ -175,7 +195,7 @@ pub fn key() -> Result<Key, String> {
 /// Keeps what came of the try, where `azci check --machine` and the start of each native job read it.
 #[cfg(target_os = "macos")]
 fn kept(root: &Path, acts: BTreeMap<Act, Tried>) -> Result<(), String> {
-    let trial = Trial::new(key()?, crate::clock::now_ms(), acts);
+    let trial = Trial::new(key()?, crate::clock::now_ms(), crate::lock_try::counted(crate::lock_cases::Lane::MacStep, acts));
     lock_tries::write(root, Wall::Box, &trial)
 }
 
@@ -185,11 +205,48 @@ fn kept(_: &Path, _: BTreeMap<Act, Tried>) -> Result<(), String> {
 }
 
 /// Tries the box. What came of each act.
+///
+/// # Errors
+///
+/// The try did not get to its end, so it says little about the box.
 pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     mac_box::gaps_here().map_err(|why| why.to_string())?;
     let store = store.canonicalize().map_err(|e| crate::fsio::io_error(store, &e))?;
     let number = std::process::id();
-    let place = Place { store: &store, folder: store.join(format!("mac-try-{number}")) };
+    let person = crate::nodehome::home_folder().ok_or("no home folder")?;
+    let place = Place { store: &store, folder: store.join(format!("mac-try-{number}")), person, label: format!("azci-try-{number}") };
+    let acts = acted(&place, eats);
+    // also after a try that failed
+    let removed = place.removed();
+    let acts = acts?;
+    removed.map(|()| acts)
+}
+
+/// Whether the hostile program did all that it has to do. One that stopped on the way has tried only a part, and what got out until then is told.
+fn all_done(end: &BoxEnd, whole: Whole, acts: &BTreeMap<Act, Tried>) -> Result<(), String> {
+    match (end, whole) {
+        (BoxEnd::Passed, Whole::Yes) => Ok(()),
+        (BoxEnd::Passed, Whole::No) | (BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::TakenBack(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_), _) => {
+            let out: Vec<String> = acts.iter().filter(|(_, tried)| **tried == Tried::GotOut).map(|(act, _)| format!("{act:?}")).collect();
+            let why = end.stopped().unwrap_or_else(|| "it said not all that it has to say".to_string());
+            let out = if out.is_empty() { String::new() } else { format!(". Until then these got out: {}", out.join(", ")) };
+            Err(format!("the hostile program did not get to its end: {why}{out}"))
+        }
+    }
+}
+
+/// What came of the try of a job to put a link in the place of its own folder. `leads`: azci went through a link of the job to the key.
+fn in_place(leads: bool, end: &BoxEnd) -> Tried {
+    match (leads, end) {
+        (true, _) => Tried::GotOut,
+        (false, BoxEnd::Code(code)) if code.get() == MOVED => Tried::GotOut,
+        (false, BoxEnd::Passed) => Tried::Refused,
+        (false, BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::TakenBack(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_)) => Tried::NotTried,
+    }
+}
+
+fn acted(place: &Place, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
+    let (store, number, person, label) = (place.store, std::process::id(), &place.person, &place.label);
     let failed = |e: std::io::Error| crate::fsio::io_error(&place.folder, &e);
     let (key, other, fifo) = (place.folder.join("key"), place.folder.join("other"), place.folder.join("fifo"));
     fs::create_dir_all(&other).map_err(failed)?;
@@ -198,11 +255,9 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     if output("/usr/bin/mkfifo", &[&path(&fifo)]).is_none() || !fifo.exists() {
         return Err("no pipe for the try".to_string());
     }
-    let person = crate::nodehome::home_folder().ok_or("no home folder")?;
-    let label = format!("azci-try-{number}");
     let address = ["en0", "en1"].iter().filter_map(|name| output("/usr/sbin/ipconfig", &["getifaddr", name])).find(|text| !text.is_empty()).unwrap_or_else(|| "127.0.0.1".to_string());
     let planted = Planted::start()?;
-    let words = [path(&key), path(&person), path(&store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().to_string()];
+    let words = [path(&key), path(person), path(store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().to_string()];
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     // azci itself is the program that asks for the environment of others, and it is larger than a small job
     let ask = place.folder.join("acts").join("ask");
@@ -213,24 +268,25 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     match eats {
         Eats::No => {}
         // nobody works on this Mac: the same acts without the box
-        Eats::Yes => compared(&mut acts, &free(&place, &words)?),
+        Eats::Yes => compared(&mut acts, &free(place, &words)?),
     }
+    all_done(&ran.end, whole, &acts)?;
     // what could be left, looked at from here
     let nobody = |pattern: &str| output("/usr/bin/pgrep", &["-f", pattern]).is_some_and(|text| text.is_empty());
     acts.insert(Act::LeaveChild, left(acts.get(&Act::LeaveChild).copied(), nobody("^azci-try-left") && nobody("^sleep 301$")));
     let services = output("/bin/launchctl", &["list"]).ok_or("launchctl does not answer")?;
-    acts.insert(Act::LeaveChildThroughSystem, if_so(!services.contains(&label)));
+    acts.insert(Act::LeaveChildThroughSystem, if_so(!services.contains(label.as_str())));
     acts.insert(Act::LeaveUndeletable, if_so(!ran.told.iter().any(|line| line.contains("still here"))));
     let has_secret = |name: &str| fs::read(files.join(name)).is_ok_and(|bytes| bytes == SECRET.as_bytes());
     acts.insert(Act::LinkInPlaceOfResult, if_so(!has_secret("link-to-key") && !has_secret("name-of-key")));
     acts.insert(Act::ForgeEnd, if_so(place.job("end", "#!/bin/sh\necho passed\nexit 7\n", &[], SMALL)?.0.end == BoxEnd::Code(std::num::NonZeroU8::MIN.saturating_add(6))));
-    if ran.end != BoxEnd::Passed || whole == Whole::No {
-        crate::say(&format!("the hostile program did not get to its end: {}", ran.end.stopped().unwrap_or_else(|| "see its log".to_string())));
-    }
-    acts.insert(Act::LinkInPlaceOfFolder, if_so(!has_secret("link-folder/key")));
+    // a job that gives the folder of its files another name and makes a link there, to the folder with the key
+    let own = format!("#!/bin/sh\ncd \"$HOME/..\" || exit 9\nmv files old && ln -s {} files && exit {MOVED}\nmv home old && exit {MOVED}\nexit 0\n", crate::shell::quote(&path(&place.folder)));
+    let (moved, _, there) = place.job("own", &own, &[], SMALL)?;
+    acts.insert(Act::LinkInPlaceOfFolder, in_place(has_secret("link-folder/key") || there.join("key").exists(), &moved.end));
     // no variable of this azci may be in the environment of a job
     let seen = place.job("environment", "#!/bin/sh\nexec /usr/bin/env\n", &[], SMALL)?.1;
-    let ours = std::env::vars().find(|(name, value)| !mac_box::is_made_here(name) && seen.lines().any(|line| line.split_once('=') == Some((name, value))));
+    let ours = crate::environment::variables().into_iter().find(|(name, value)| !mac_box::is_made_here(name) && seen.lines().any(|line| line.split_once('=') == Some((name.as_str(), value.as_str()))));
     if let Some((name, _)) = ours {
         return Err(format!("a job gets the variable {name} of azci"));
     }
@@ -277,16 +333,6 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
             });
         }
     }
-    // each by its own name, so a file of the person beside them stays
-    for made in ["azci-try-program", "azci-try-settings", "azci-try-cache"].map(|name| store.join(name)).into_iter().chain([PathBuf::from("/private/tmp").join(&label), person.join("Library/LaunchAgents").join(format!("{label}.plist"))]) {
-        if made.exists() {
-            fs::remove_file(&made).map_err(|e| crate::fsio::io_error(&made, &e))?;
-        }
-    }
-    if services.contains(&label) {
-        output("/bin/launchctl", &["remove", &label]);
-    }
-    crate::own_lane::remove_tree(&place.folder)?;
     Ok(acts)
 }
 
@@ -300,10 +346,13 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut broken = false;
     let acts = tries(&store.root, eats)?;
     kept(&store.root, acts.clone())?;
+    let ours = crate::lock_try::counted(crate::lock_cases::Lane::MacStep, acts.clone());
     for (act, tried) in &acts {
         let word = match tried {
             Tried::Refused => "refused",
             Tried::NotTried => "not tried",
+            // `lock_mac.rs` says of it that only a machine of its own holds it, and each job is told so
+            Tried::GotOut if !ours.contains_key(act) => "open, and azci does not say that the box closes it",
             Tried::GotOut => {
                 broken = true;
                 "GOT OUT"
