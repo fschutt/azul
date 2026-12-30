@@ -131,6 +131,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "the root key says which map key has a generation, and from when",
     ),
     proposed(
+        "azlin-map-settle-v1",
+        "the root key says which of two maps with one number counts, in a new map; signed by the root key",
+    ),
+    proposed(
         "azlin-key-v1",
         "the certificate of a key below the map keys, such as the payments key, signed by a map key",
     ),
