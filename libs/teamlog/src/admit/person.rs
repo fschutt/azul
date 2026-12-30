@@ -388,7 +388,9 @@ fn is_the_first_change_of_a_new_device(c: &Ctx<'_>, subject: &Member) -> bool {
         .as_ref()
         .is_none_or(|set| set.log_seq < device.log_seq);
     let was_due_before = match subject.key_stands {
-        KeyStands::Due { since } => since < device.log_seq,
+        // The same place is possible: a change that waited counts from the next entry on, and that entry may be
+        // the one that brings the device.
+        KeyStands::Due { since } => since <= device.log_seq,
         KeyStands::InUse => false,
     };
     was_helped_in && is_newer_than_the_set && was_due_before
