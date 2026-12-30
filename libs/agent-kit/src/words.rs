@@ -197,6 +197,11 @@ pub static WORDS: &[Word] = &[
     word("logs", Looks, "the lines that were written"),
     word("status", Looks, "is it running and well, now"),
     word("reencrypt", Changes, "encrypts again under the new key"),
+    word(
+        "invite",
+        Changes,
+        "lets a person make an account: `account invite`",
+    ),
 ];
 
 /// What may stand behind the old words for them to be a command that is old.
@@ -371,6 +376,8 @@ pub static RENAMES: &[Rename] = &[
     to(Azctl, "pair forget", "pair remove"),
     alone(Azctl, "map draft", "map draft show"),
     to(Azctl, "map key init", "map key create"),
+    // a key is ended for good with `revoke`, and the noun stands before the verb
+    to(Azctl, "map end-key", "map key revoke"),
     to(Azctl, "voucher issue", "voucher create"),
     to(Azctl, "overflow up", "overflow start"),
     to(Azctl, "dev up", "dev start"),
