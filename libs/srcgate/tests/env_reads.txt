@@ -38,7 +38,7 @@
 1 apps/mail/src/sample_crypt.rs
 1 apps/mail/src/sample_fraud.rs
 1 apps/mail/src/ui_bridge.rs
-6 apps/maps/src/lib.rs
+5 apps/maps/src/lib.rs
 1 apps/meet/src/args.rs
 1 apps/meet/src/data_tree.rs
 5 apps/meet/src/lib.rs
@@ -74,7 +74,7 @@
 1 iso/crates/azctl/src/ctl/env.rs
 2 iso/crates/azctl/src/ctl/offsite.rs
 2 iso/crates/azctl/src/ctl/providers.rs
-2 iso/crates/azctl/src/ctx.rs
+3 iso/crates/azctl/src/ctx.rs
 1 iso/crates/azinit/src/util/logging.rs
 1 iso/crates/azlin-proto/src/mutants.rs
 1 iso/crates/azlin-proto/src/pins.rs
@@ -116,7 +116,7 @@
 3 libs/azci/src/github.rs
 1 libs/azci/src/install.rs
 1 libs/azci/src/job.rs
-10 libs/azci/src/job_run.rs
+11 libs/azci/src/job_run.rs
 3 libs/azci/src/jobhook.rs
 1 libs/azci/src/kvm.rs
 1 libs/azci/src/lan.rs
@@ -135,7 +135,7 @@
 1 libs/azci/src/metrics_cmd.rs
 2 libs/azci/src/metrics_flow.rs
 3 libs/azci/src/native_setup.rs
-2 libs/azci/src/node.rs
+1 libs/azci/src/node.rs
 4 libs/azci/src/nodehome.rs
 1 libs/azci/src/nodejs.rs
 2 libs/azci/src/own_box.rs
@@ -160,7 +160,6 @@
 1 libs/azci/src/speculate.rs
 1 libs/azci/src/stats.rs
 1 libs/azci/src/step_adapter.rs
-1 libs/azci/src/step_place.rs
 1 libs/azci/src/system.rs
 1 libs/azci/src/tool_use.rs
 1 libs/azci/src/tools.rs
@@ -178,7 +177,7 @@
 4 libs/foreign-folder/src/formatter.rs | where rustup and rustfmt keep the settings of the person, whose files it reads as data
 3 libs/foreign-folder/src/person.rs | where git keeps the settings of the person, whose files it reads as data
 3 libs/forge/src/bin/git-credential-azlin.rs
-2 libs/localai/src/local.rs
+1 libs/localai/src/local.rs
 1 libs/optimize/examples/try.rs
 1 libs/run-program/src/env.rs
 1 libs/run-program/src/find.rs
@@ -189,6 +188,7 @@
 2 libs/service-parent/src/above.rs
 2 libs/service-parent/src/lib.rs
 2 libs/sim/src/bin/simrun.rs
+1 libs/srcgate/src/gate.rs | cargo tells a test the folder of its package; with the compiled-in one alone a gate read another checkout
 1 libs/start-mode/src/lib.rs
 1 libs/storage-azul/src/azul_transport.rs
 2 libs/storage-sdk/src/seams.rs
@@ -199,6 +199,7 @@
 2 libs/storage/src/umask_child.rs
 2 libs/termkit/src/pane.rs
 5 libs/testroom/build.rs | cargo sets all five for a build script, RUSTC_LINKER only where a linker is configured: the two programs for tests are compiled by the same compiler, with the same flags, as the tests
+1 libs/testroom/programs/child.rs | the program that tests start says the value of a variable that the test names
 4 libs/together-ui/src/program.rs
 1 libs/trust/src/lib.rs
 1 libs/trust/src/testing.rs

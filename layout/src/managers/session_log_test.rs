@@ -1,7 +1,7 @@
 //! The session's changes reach the app as `SessionChange` events at the root, one per pass, and
 //! the last one stays readable.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use azul_core::events::{EventProvider, EventType, SessionChange};
 
@@ -9,10 +9,7 @@ use super::*;
 use crate::managers::suspend::{Moment, SuspendCause};
 
 fn start() -> Moment {
-    Moment {
-        wall: SystemTime::now(),
-        steady: Instant::now(),
-    }
+    Moment::now()
 }
 
 fn later(m: Moment, s: u64) -> Moment {

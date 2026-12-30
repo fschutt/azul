@@ -2,7 +2,7 @@
 //!
 //! The public keys of a computer have more than 4,000 bytes, and a square that a camera reads from the hand holds 320 letters. So there are about 18
 //! squares, and a camera reads one of them at a time. Side by side they would fill the screen, and the person would go over all of them with her
-//! phone. Here each one stands for a moment, and she holds the phone still: a round takes some ten seconds, and what the phone has missed comes again.
+//! phone. Here each one stands for a moment, and she holds the phone still: a round takes some eleven seconds, and what the phone has missed comes again.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -59,8 +59,8 @@ fn stands_there(of: usize, now: u64) -> usize {
 
 /// The time on the wall, ms. When somebody sets it, another square stands there, and no harm is done.
 fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    u64::try_from(since.as_millis()).unwrap_or(0)
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0))
 }
 
 /// The squares of `code`, one for each line of it, in turn.

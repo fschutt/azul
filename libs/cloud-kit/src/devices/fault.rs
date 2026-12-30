@@ -96,6 +96,9 @@ pub enum NotByPaper {
     TooNew { until: Stamp },
     /// While this computer waited, somebody who may do so has said that it is not the person's.
     SaidNo,
+    /// Somebody who stands above the person has stopped what this paper or these cards had begun. They bring nobody in before this time. She gets a new
+    /// paper together with the one who has stopped it ([`azlin_client::enroll::NewSet`]).
+    Barred { until: Stamp },
 }
 
 impl fmt::Display for NotByPaper {
@@ -106,6 +109,9 @@ impl fmt::Display for NotByPaper {
             }
             NotByPaper::TooNew { .. } => "the paper or the cards do not count yet",
             NotByPaper::SaidNo => "somebody in the account has said no to this computer",
+            NotByPaper::Barred { .. } => {
+                "somebody in the account has stopped this paper or these cards; they bring nobody in for thirty days"
+            }
         })
     }
 }

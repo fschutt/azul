@@ -267,6 +267,21 @@ fn the_name_a_picture_file_is_given_is_a_key_of_the_decks_folder_whatever_its_ex
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A film with the ending of a picture: the person is told its size, and the deck's folder gets no file.
+#[test]
+fn a_picked_picture_over_the_limit_is_refused_by_its_size() {
+    let root = temp_root("film");
+    let drive = local_drive(root.clone());
+    let film = root.join("film.png");
+    std::fs::File::create(&film).and_then(|file| file.set_len(limits::MAX_FILE_PICTURE_BYTES as u64 + 1)).expect("a long file");
+    match run_job(&drive, Job::ImportFile { deck: String::from("d"), path: film }) {
+        Outcome::MediaStored(Err(why)) => assert_eq!(why.keys(), ["kit-arrive-too-large"], "{why:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!root.join("show").exists(), "nothing was stored");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// What `file` says, `deck` (the model's own JSON of what it read) says too: an object's every key is in the model's, an array has the
 /// same items, a value is the same. `Err` names the place of the first thing the model dropped or changed.
 fn kept(file: &serde_json::Value, deck: &serde_json::Value) -> Result<(), String> {

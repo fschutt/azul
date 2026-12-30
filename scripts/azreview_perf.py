@@ -4,7 +4,7 @@
     python3 scripts/azreview_perf.py --bin target/release/AzReview [--points 1500] [--strokes 40] [--out DIR]
 
 Runs ONE AzReview on a folder of code (`AZ_BACKEND=headless`, the debug server, `AZREVIEW_PROFILE=1`,
-`AZ_DEBUG_DAMAGE=1`) and reports, in order:
+`AZ_DEV=debug-damage`) and reports, in order:
 
   idle      the resident memory of the window with a page of code open (`get_frame_report`)
   hover     a sweep of N pointer moves over the page with the dwell on (the cost of watching a pen rest)
@@ -185,7 +185,7 @@ def body(args, logs, out):
     # A real window is the user's screen and may have a real pen over it: no dictation there, ever (the microphone).
     # Headless, the mouse stands in for the pen (the rest is 10 s, which no run of this script reaches).
     dwell = ["--dwell-input", "off" if args.window else "any", "--dwell-ms", "400" if args.notes else "10000"]
-    env = {"AZREVIEW_PROFILE": "1", "AZ_DEBUG_DAMAGE": "1"}
+    env = {"AZREVIEW_PROFILE": "1", "AZ_DEV": "debug-damage"}
     if args.az_profile:
         env["AZ_PROFILE"] = args.az_profile
     if args.quiet:

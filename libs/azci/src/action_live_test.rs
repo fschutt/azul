@@ -64,6 +64,62 @@ fn a_value_that_nobody_knows_stops_the_step_and_is_named() {
     assert!(step(&report, "x").reason.contains("the variable R of the job reads vars.REGION"), "{:?}", report.steps);
 }
 
+/// Example: a step before left a file that `hashFiles` cannot take. An empty text in the place of the digest would leave a step out without a word, or give a
+/// program a wrong value.
+#[test]
+fn a_step_fails_when_its_hash_files_has_no_answer() {
+    let mut bed = Bed::new("no-digest").program("main.js", passes).program("post.js", passes);
+    let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
+    let before = "      - name: before\n        run: echo x > 'a\\b.lock'\n";
+    for (text, says) in [
+        ("        if: hashFiles('**/*.lock') != ''\n        run: exit 0\n", "its `if`: "),
+        ("        env:\n          T: ${{ hashFiles('*.lock') }}\n        run: exit 0\n", "its variable T: "),
+        ("        run: echo ${{ hashFiles('*.lock') || 'none' }}\n", "its script: "),
+        ("        uses: acme/echo@main\n        with:\n          text: ${{ hashFiles('*.lock') }}\n", "its input text: "),
+    ] {
+        let report = bed.run(&job(&format!("{before}      - name: x\n{text}      - name: after\n        if: always()\n        run: exit 0\n      - name: last\n        run: exit 0\n")), &source);
+        let failed = step(&report, "x");
+        assert_eq!(failed.end, StepEnd::Failed, "{text}: {}", failed.reason);
+        assert!(failed.reason.starts_with(says) && failed.reason.contains("a\\b.lock"), "{text}: {}", failed.reason);
+        assert_eq!((step(&report, "after").end, step(&report, "last").end), (StepEnd::Passed, StepEnd::Held), "{text}");
+        assert_eq!(report.verdict(), Verdict::Failed, "{text}");
+    }
+    assert!(bed.calls.is_empty(), "the action got no wrong value");
+    // as on GitHub, whose runner works out the variables before the step starts and its script while it runs
+    for (text, end) in [("env:\n          T: ${{ hashFiles('*.lock') }}\n        run: exit 0\n", StepEnd::Failed), ("run: echo ${{ hashFiles('*.lock') }}\n", StepEnd::LetPass)] {
+        let report = bed.run(&job(&format!("{before}      - name: x\n        continue-on-error: true\n        {text}")), &source);
+        assert_eq!(step(&report, "x").end, end, "{text}");
+    }
+    // no file at all is an answer: the empty text, as on GitHub
+    let report = bed.run(&job("      - name: x\n        if: hashFiles('none') == ''\n        run: test -z '${{ hashFiles('none') }}'\n"), &source);
+    assert_eq!(states(&report), [("x", StepEnd::Passed)], "{:?}", report.steps);
+}
+
+#[test]
+fn a_program_before_the_job_gets_the_digest_of_the_files_that_are_there() {
+    let mut bed = Bed::new("pre-digest").program(".js", passes);
+    write(&bed.root.join("work"), &[("a.txt", "x")]);
+    let yml = "inputs:\n  text: {}\nruns:\n  using: node20\n  pre: a.js\n  main: b.js\n  post: c.js\n  post-if: hashFiles('a.txt') != ''\n";
+    let (source, _) = serve(&bed.root, "acme/pre", &[("action.yml", yml), ("a.js", ""), ("b.js", ""), ("c.js", "")]);
+    let report = bed.run(&job("      - uses: acme/pre@main\n        with:\n          text: ${{ hashFiles('a.txt') }}\n"), &source);
+    use StepEnd::Passed;
+    assert_eq!(states(&report), [("Pre acme/pre", Passed), ("acme/pre", Passed), ("Post acme/pre", Passed)], "{:?}", report.steps);
+    assert_eq!(env_of(&bed.calls[0], "INPUT_TEXT").len(), 64);
+}
+
+#[test]
+fn a_cache_whose_key_has_no_digest_is_a_miss_with_the_reason() {
+    let mut bed = Bed::new("no-key");
+    let (source, _) = serve(&bed.root, "acme/none", &[]);
+    let report = bed.run(
+        &job("      - name: before\n        run: echo x > 'a\\b.lock'\n      - name: x\n        id: x\n        uses: actions/cache@v4\n        with:\n          path: deps\n          key: k-${{ hashFiles('*.lock') }}\n      - name: after\n        if: steps.x.outputs.cache-hit != 'true'\n        run: exit 0\n"),
+        &source,
+    );
+    let missed = step(&report, "x");
+    assert_eq!((missed.end, step(&report, "after").end), (StepEnd::Provided, StepEnd::Passed), "{:?}", report.steps);
+    assert_eq!(missed.reason.matches("a\\b.lock").count(), 1, "{}", missed.reason);
+}
+
 #[test]
 fn a_failure_holds_the_steps_that_do_not_ask_for_it() {
     let mut bed = Bed::new("failure");
@@ -474,7 +530,7 @@ fn the_time_of_a_step_is_the_shorter_one() {
     let flow = workflow::read(&job("      - name: x\n        timeout-minutes: 2\n        run: exit 0\n      - name: y\n        run: exit 0\n"), "t.yml", &workflow::Options::default()).unwrap();
     let plan = job_run::plan(&flow, &flow.jobs[0], Unknown::Block, &bed.root).unwrap();
     let options = Options::default();
-    let mut live = Live::new(&plan, &flow.jobs[0], &options, Place::Guest, Places::of(&crate::upload_paths::Seen::Here, &bed.root.join("work")), &bed.root.join("work"), None);
+    let mut live = Live::new(&plan, &flow.jobs[0], &options, (Place::Guest, Ok(Worker::locked())), Places::of(&crate::upload_paths::Seen::Here, &bed.root.join("work")), &bed.root.join("work"), None);
     live.next(&bed.root.join("work")).unwrap();
     assert_eq!((live.limit(600), live.limit(60)), (120, 60));
     live.next(&bed.root.join("work")).unwrap();

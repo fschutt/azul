@@ -10,7 +10,7 @@ tools = ["lua5.4"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_LUA5_4\" -- -e 'print(_VERSION .. \" \" .. 6 * 7 .. \" \" .. tostring(pcall(error, \"boom\")))'"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_LUA5_4\" -- -e 'print(_VERSION .. \" \" .. 6 * 7 .. \" \" .. tostring(pcall(error, \"boom\")))'"
 timeout = 180
 
 [pass]

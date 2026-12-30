@@ -6,7 +6,11 @@ use azworkspace_core::{
 };
 
 use super::*;
-use crate::ws_site_backend::SampleSite;
+use crate::{
+    ws_changes,
+    ws_site_backend::{Said, SampleSite},
+    ws_site_keys::{self, Made},
+};
 
 const NOW: u64 = 1_800_000_000;
 const HOST: &str = "shop.example.net";
@@ -75,6 +79,60 @@ fn a_key_of_which_nobody_knows_the_place_is_stopped_and_asked_for() {
         book.key_is_there(HOST, &name);
         assert!(book.needed_keys.is_empty());
     }
+}
+
+/// A site that does not change one of its keys.
+struct Stubborn {
+    site: Arc<dyn SiteBackend>,
+    stays: String,
+}
+
+impl Stubborn {
+    fn may(&self, id: &str) -> Result<(), Words> {
+        if id == self.stays {
+            return Err(Words::new("azworkspace-site-failed").arg("why", "try later"));
+        }
+        Ok(())
+    }
+}
+
+impl SiteBackend for Stubborn {
+    fn is_sample(&self) -> bool {
+        true
+    }
+    fn day(&self, network: &str, host: &str) -> Result<azworkspace_core::site_day::SiteDay, Words> {
+        self.site.day(network, host)
+    }
+    fn numbers(&self, network: &str, host: &str, days: u32) -> Result<azworkspace_core::site_numbers::tally::View, Words> {
+        self.site.numbers(network, host, days)
+    }
+    fn changes(&self, network: &str, host: Option<&str>) -> Result<ws_changes::Seen, Words> {
+        self.site.changes(network, host)
+    }
+    fn relay(&self, network: &str, host: &str, words: &[&str]) -> Result<Vec<Said>, Words> {
+        self.site.relay(network, host, words)
+    }
+    fn deploy_keys(&self, network: &str, host: &str) -> Result<ws_site_keys::Seen, Words> {
+        self.site.deploy_keys(network, host)
+    }
+    fn deploy_key_rotate(&self, network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
+        self.may(id).and_then(|()| self.site.deploy_key_rotate(network, host, id, by))
+    }
+    fn deploy_key_stop(&self, network: &str, host: &str, id: &str) -> Result<Vec<String>, Words> {
+        self.may(id).and_then(|()| self.site.deploy_key_stop(network, host, id))
+    }
+}
+
+#[test]
+fn a_key_that_stays_does_not_keep_the_next_one() {
+    let (mut world, _, mut take_it) = world();
+    let (first, second) = (keys(&world)[0].id.clone(), keys(&world)[1].id.clone());
+    take_it.items.push(Ref::new(RefKind::DeployKey, second.as_str(), ""));
+    world.site = Arc::new(Stubborn { site: world.site.clone(), stays: first });
+    let taken = take(&world, HOST, "main", &take_it).unwrap();
+    assert_eq!((&taken.gone[..], taken.left.len()), (&take_it.items[1..], 0), "{taken:?}");
+    assert_eq!((&taken.stuck[0].items[..], taken.stuck[0].off.again), (&take_it.items[..1], true), "it is tried again");
+    assert!(keys(&world).iter().all(|key| key.id != second));
 }
 
 #[test]

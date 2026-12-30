@@ -14,10 +14,10 @@
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 use azlin_local_account::signs::written_out;
+use azlin_run_program::{Cap, Env, Input, Output, Program, Run, Time};
 use azlin_secrets::{Keyring, Zeroizing};
 use serde_json::{json, Value};
 
@@ -40,7 +40,7 @@ pub const SAYS: &str = "AzWorkspace: ";
 /// The version of the question. AzCI and AzWorkspace of one release speak the same one.
 const VERSION: u64 = 2;
 /// The most of what AzWorkspace says that is kept.
-const MOST_SAID_BYTES: u64 = 64 * 1024;
+const MOST_SAID_BYTES: usize = 64 * 1024;
 /// The most of the note and of a request that is read, and the most entries of one list of a request.
 const MOST_NOTE_BYTES: u64 = 4096;
 const MOST_REQUEST_BYTES: u64 = 256 * 1024;
@@ -168,28 +168,14 @@ fn reason_in(said: &str) -> String {
 /// named there.
 pub fn ask(root: &Path, wanted: &Wanted, runner: &str) -> Result<Values, String> {
     let program = program_in(root)?.ok_or("AzWorkspace hands out the secrets of this job. Open it once: Runners, then Stores")?;
-    let failed = |e: std::io::Error| format!("{}: {e}", program.display());
-    let mut child = Command::new(&program).arg(VERB).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
-    // read beside the values, to its end: a program that cannot write there would stop
-    let said = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = (&mut pipe).take(MOST_SAID_BYTES).read_to_end(&mut text);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            crate::terminal::plain(&String::from_utf8_lossy(&text))
-        })
-    });
-    if let Some(mut stdin) = child.stdin.take() {
-        // a program that ended early is told by its exit code
-        let _ = stdin.write_all(request_of(wanted, runner).to_string().as_bytes());
-    }
-    let mut packed = Zeroizing::new(Vec::new());
-    if let Some(stdout) = child.stdout.take() {
-        stdout.take(secrets::LARGEST_PACK as u64).read_to_end(&mut packed).map_err(failed)?;
-    }
-    let ended = child.wait().map_err(failed)?;
-    let said = said.and_then(|thread| thread.join().ok()).unwrap_or_default();
-    if !ended.success() {
+    let env = Env::WholeOfThePerson { because: "AzWorkspace finds its folder and the desktop of the person by them, and it is the program that hands out the secrets" };
+    let question = Input::Bytes(Zeroizing::new(request_of(wanted, runner).to_string().into_bytes()));
+    let run = Run::new(Program::File(program), [VERB], env, Time::NoLimit { because: "the person at the computer answers it, who may be away for a while" });
+    let ran = run.input(question).out(Output::Kept(Cap::first(secrets::LARGEST_PACK))).err(Output::Kept(Cap::first(MOST_SAID_BYTES))).run().map_err(|e| e.to_string())?;
+    let went_well = ran.went_well();
+    let packed = Zeroizing::new(ran.out.bytes);
+    let said = crate::terminal::plain(&ran.err.text());
+    if !went_well {
         return Err(reason_in(&said));
     }
     said.lines().for_each(|line| eprintln!("{line}"));

@@ -9,12 +9,14 @@
 //! [url "file:///azci-git/wasmer-5d2c....git"]
 //!     insteadOf = "https://github.com/fschutt/wasmer"
 //! ```
+//!
+//! [`Shelf::sweep`] keeps all of them together under 4 GiB: the ones that were used longest ago go first. `retention.rs` runs it.
 
 use std::{
     collections::BTreeMap,
     fmt, fs, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
@@ -31,6 +33,10 @@ const DEEPEST: usize = 8;
 pub const LARGEST_LOCK: u64 = 64 << 20;
 /// How long azci waits for another one that fetches into the same repository.
 const TURN: Duration = Duration::from_secs(900);
+/// The size that the shelf stays under.
+pub const MOST_KEPT: u64 = 4 << 30;
+/// A repository that was used in this time stays: a run fetches all its packages first and lays them out for its step after that.
+const IN_USE: Duration = Duration::from_secs(2 * 3600);
 
 /// What one run may take for its packages.
 #[derive(Clone, Debug)]
@@ -135,6 +141,15 @@ pub struct Packages {
     pub modules: Vec<Wanted>,
 }
 
+/// What a clean-up of the shelf did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cleared {
+    pub count: usize,
+    pub bytes: u64,
+    /// What should have gone and is still there, with the reason.
+    pub failed: Vec<String>,
+}
+
 /// The branch that keeps a commit: cargo fetches branches, and a commit that no branch has is not among them.
 fn branch(commit: Id) -> String {
     format!("refs/heads/azci-{commit}")
@@ -150,6 +165,48 @@ impl Shelf {
         let hash = crate::dircache::hex_of(address.as_str().as_bytes());
         let name: String = address.name().chars().filter(|sign| sign.is_ascii_alphanumeric() || "-_".contains(*sign)).take(40).collect();
         self.0.join(format!("{name}-{}.git", &hash[..16]))
+    }
+
+    /// Takes the repositories that were used longest ago away until the shelf holds not more than `most` bytes. The next run that needs one fetches it
+    /// again. One that was used in the last two hours stays, and one that another azci has locked too.
+    pub fn sweep(&self, most: u64, now: SystemTime) -> Cleared {
+        let mut cleared = Cleared::default();
+        let entries = match fs::read_dir(&self.0) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return cleared,
+            Err(e) => {
+                cleared.failed.push(crate::fsio::io_error(&self.0, &e));
+                return cleared;
+            }
+        };
+        let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+        for entry in entries {
+            let looked = entry.and_then(|entry| Ok((entry.file_type()?.is_dir(), entry.path())));
+            match looked {
+                Ok((true, at)) => kept.push((last_use(&at), crate::own_lane::bytes_of(&at), at)),
+                // the lock files, which are empty
+                Ok((false, _)) => {}
+                Err(e) => cleared.failed.push(crate::fsio::io_error(&self.0, &e)),
+            }
+        }
+        kept.sort();
+        let mut total: u64 = kept.iter().map(|(_, bytes, _)| bytes).sum();
+        for (_, bytes, at) in kept {
+            // what an interrupted clean-up left goes at any size
+            if total <= most && !is_going(&at) {
+                continue;
+            }
+            match take_away(&at, now) {
+                Ok(Taken::Gone) => {
+                    total = total.saturating_sub(bytes);
+                    cleared.count += 1;
+                    cleared.bytes += bytes;
+                }
+                Ok(Taken::InUse) => {}
+                Err(why) => cleared.failed.push(why),
+            }
+        }
+        cleared
     }
 
     /// Fetches what is missing of these packages and of their submodules. Whatever is here already needs no server.
@@ -197,6 +254,7 @@ impl Shelf {
         let _turn = turn.ok_or_else(|| NoPackages::Busy(address.to_string()))?;
         let failed = |fault| NoPackages::Fetch { address: address.to_string(), fault };
         made(&place)?;
+        used_now(&place)?;
         let kept = place.join(branch(*commit));
         // a branch stands only for a commit that was judged with all its files
         if !kept.is_file() {
@@ -216,6 +274,59 @@ impl Shelf {
         }
         Ok(modules)
     }
+}
+
+/// Whether a repository of the shelf went.
+enum Taken {
+    Gone,
+    InUse,
+}
+
+/// The ending of a repository that is being removed. It has this name first, so one that is only half there is never taken for a whole one.
+static GOING: &str = "going";
+
+fn is_going(at: &Path) -> bool {
+    at.extension().is_some_and(|ending| ending == GOING)
+}
+
+/// Whether an interrupted clean-up left something at this name.
+fn is_going_there(going: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(going) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(crate::fsio::io_error(going, &e)),
+    }
+}
+
+/// Removes a repository of the shelf, if nobody uses it.
+fn take_away(at: &Path, now: SystemTime) -> Result<Taken, String> {
+    // held to the end: whoever wants to fetch into this repository waits until it is gone
+    let Some(_turn) = crate::fsio::lock_file(&at.with_extension("lock"))? else { return Ok(Taken::InUse) };
+    let failed = |at: &Path, e: io::Error| crate::fsio::io_error(at, &e);
+    if is_going(at) {
+        return fs::remove_dir_all(at).map(|()| Taken::Gone).map_err(|e| failed(at, e));
+    }
+    // looked at again with the lock: a run may have used it since the list was made. A time that is still to come counts as now
+    if now.duration_since(last_use(at)).map_or(true, |unused| unused < IN_USE) {
+        return Ok(Taken::InUse);
+    }
+    let going = at.with_extension(GOING);
+    if is_going_there(&going)? {
+        fs::remove_dir_all(&going).map_err(|e| failed(&going, e))?;
+    }
+    fs::rename(at, &going).map_err(|e| failed(at, e))?;
+    fs::remove_dir_all(&going).map(|()| Taken::Gone).map_err(|e| failed(&going, e))
+}
+
+/// Notes the use of a repository: the time of its file `HEAD`.
+fn used_now(place: &Path) -> Result<(), NoPackages> {
+    let head = place.join("HEAD");
+    fs::OpenOptions::new().append(true).open(&head).and_then(|file| file.set_modified(SystemTime::now())).map_err(disk(&head))
+}
+
+/// When a repository was used last. One without `HEAD` is one whose making was interrupted: it goes first.
+fn last_use(place: &Path) -> SystemTime {
+    fs::symlink_metadata(place.join("HEAD")).and_then(|meta| meta.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// The commits that a repository of the shelf keeps.

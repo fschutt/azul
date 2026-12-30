@@ -307,7 +307,7 @@ test("a full disk changes nothing, and the version is not tried again at every p
   const browser = new Browser(server);
   let tab = await browser.open("/");
   server.deploy(SITE, { framework: "engine two" });
-  browser.full = true;
+  browser.room = 0;
   await browser.store("azl-state").delete("/_azl/asked");
   tab = await browser.open("/", { from: tab });
   assert.deepEqual(await browser.state(), { cur: one, prev: null });
@@ -318,6 +318,26 @@ test("a full disk changes nothing, and the version is not tried again at every p
   assert.equal(tab.text, "browser /", "the version that is there goes on");
   await browser.update(); // what a browser does after a navigation
   assert.equal((await browser.open("/", { from: tab })).text, "server /", "the worker names the new version, and that one is not here");
+});
+
+test("a full storage: the version before the current one makes room for the new one", async () => {
+  const server = new Server();
+  const kept = (browser) => [...browser.store("azl-files").map.keys()].length;
+  const one = server.deploy(SITE);
+  const browser = new Browser(server);
+  let tab = await browser.open("/");
+  const next = async (engine) => {
+    const version = server.deploy(SITE, { framework: engine });
+    await browser.store("azl-state").delete("/_azl/asked");
+    tab = await browser.open("/", { from: tab });
+    return version;
+  };
+  const two = await next("engine two");
+  assert.deepEqual(await browser.state(), { cur: two, prev: one });
+  browser.room = kept(browser); // the file that two and one do not share has its place, and there is none for a third
+  const three = await next("engine three");
+  assert.deepEqual(await browser.state(), { cur: three, prev: two }, "one went, and three came");
+  assert.equal(kept(browser), browser.room);
 });
 
 test("offline in the middle: the pages of the tab go on, nothing breaks", async () => {

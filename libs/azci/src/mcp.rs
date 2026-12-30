@@ -19,6 +19,7 @@ use std::{
 };
 
 use azlin_agent_kit::rpc::{self, whole, Handler, Reply, Spec, Tool};
+use azlin_run_program::{Env, Program, Run, Time};
 use serde_json::Value;
 
 use crate::{
@@ -131,6 +132,9 @@ const MOST_ANSWER_BYTES: u64 = 1 << 20;
 /// The exit code that `system::run_limited` gives for a verb that the limit ended.
 const LIMIT_EXIT: i32 = 124;
 
+/// `azci run` answers when the job has started, and a large checkout takes a while to reach another machine.
+const START_WITHIN: Duration = Duration::from_secs(30 * 60);
+
 impl Child {
     /// Runs `azci <args>` and reads the one JSON object it prints. The environment says the caller is not an agent: the hint is for the
     /// shell of the agent, and the hooks of a session are not the business of a tool.
@@ -142,20 +146,19 @@ impl Child {
     /// Runs `azci <args>` and reads what it prints.
     fn run(args: &[&str]) -> Result<String, String> {
         let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
-        let out = Command::new(me)
-            .args(args)
-            .env("AZCI_AGENT", "off")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("starting azci: {e}"))?;
-        if !out.status.success() {
-            let why = String::from_utf8_lossy(&out.stderr);
-            let why: String = why.trim().chars().take(400).collect();
-            return Err(if why.is_empty() { format!("azci ended with {}", out.status) } else { why });
+        let env = Env::WholeOfThePerson { because: "it is azci again, for the same person" };
+        Child::answer(Run::new(Program::File(me), args, env, Time::AtMost(START_WITHIN)).variable("AZCI_AGENT", "off"))
+    }
+
+    /// Runs it and reads what it prints. The job or the watch that it started goes on after this answer. On Windows both are in one job object with
+    /// `azci run`, so they would end together with it.
+    fn answer(run: Run) -> Result<String, String> {
+        let ran = run.what_it_leaves_may_stay().run().map_err(|e| format!("starting azci: {e}"))?;
+        if !ran.went_well() {
+            let why: String = ran.err.text().trim().chars().take(400).collect();
+            return Err(if why.is_empty() { format!("azci {}", ran.end) } else { why });
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(ran.out.text().into_owned())
     }
 }
 

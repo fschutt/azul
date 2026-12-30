@@ -4,7 +4,7 @@
 //! ([`crate::server`]), so the redirects, the headers and the closed paths are those that visitors get later. What differs is in this module:
 //!
 //! - [`watch`] sees that a file changed, [`command`] packs again, and the tab loads the page anew. A folder that cannot be packed changes nothing: the last good
-//!   version goes on, and the reason stands in the terminal and in the tab.
+//!   version goes on, and the reason stands in the terminal and in the tab. With `--lan` the tab only says that there is one ([`Preview::failed`]).
 //! - Each page ends with one more script, `reload.js`. It is added to the answer; the package never holds it. A `Content-Security-Policy` that would stop it
 //!   is opened for this one script ([`policy`]), and the terminal says so.
 //! - A preview runs no app, no server function, no statement of a database and no sign-in. Such an address says so by name ([`Cannot`]).
@@ -39,6 +39,8 @@ pub mod watch;
 /// every browser reads.
 static SCRIPT: &str = include_str!("reload.js");
 static NEWS_PATH: &str = "/_azl/preview";
+/// What the tab says with `--lan` in the place of the reason.
+static TROUBLE_ON_THE_NETWORK: &str = "The site cannot be packed as it is now. The reason stands in the terminal of azproxy preview.";
 
 /// What a site has that only a server runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +167,11 @@ impl Preview {
                 stops.extend(opened.stops);
             }
         }
+        self.keep(stops);
+    }
+
+    /// Keeps for the terminal what would have stopped the reload at a page, once.
+    fn keep(&self, stops: BTreeSet<policy::Stop>) {
         if stops.is_empty() {
             return;
         }
@@ -191,9 +198,11 @@ impl Preview {
         news.trouble = None;
     }
 
-    /// The folder cannot be packed as it is now.
+    /// The folder cannot be packed as it is now. The reason often names a path of this computer (`/home/anna/shop/azproxy.json cannot be read`), so the tab
+    /// shows it only when no other computer can ask.
     pub fn failed(&self, why: &str) {
-        self.news.write().unwrap_or_else(PoisonError::into_inner).trouble = Some(why.to_string());
+        let shown = if self.bind.is_loopback() { why } else { TROUBLE_ON_THE_NETWORK };
+        self.news.write().unwrap_or_else(PoisonError::into_inner).trouble = Some(shown.to_string());
     }
 
     /// The answer that is due before the site is asked: to a request that is not for this computer, for the addresses of the preview itself, and for what
@@ -246,10 +255,12 @@ impl Preview {
             return (response, site);
         }
         // The page is taken whole and as it is, so that the script can stand at its end.
-        let (response, site) = answer(&Request { accept_encoding: None, if_none_match: None, range: None, ..asked.clone() });
+        let (mut response, site) = answer(&Request { accept_encoding: None, if_none_match: None, range: None, ..asked.clone() });
         let is = |kind: &str| response.header("Content-Type").is_some_and(|said| said.starts_with(kind));
         let is_page = is("text/html");
         if !is_page && !(response.status >= 400 && is("text/plain")) {
+            // A picture that is opened in a tab of its own.
+            set(&mut response, "Cache-Control", "no-cache");
             return (response, site);
         }
         let mut whole = Vec::new();
@@ -261,8 +272,10 @@ impl Preview {
         if !is_page {
             return (self.page(response.status, String::from_utf8_lossy(&body).trim_end(), now), None);
         }
+        if policy::is_in_page(&body) {
+            self.keep(BTreeSet::from([policy::Stop::Page]));
+        }
         body.extend_from_slice(tag(turn).as_bytes());
-        let mut response = response;
         for name in ["ETag", "Last-Modified", "Accept-Ranges"] {
             response.headers.retain(|(known, _)| !known.eq_ignore_ascii_case(name));
             response.extra.retain(|(known, _)| !known.eq_ignore_ascii_case(name));

@@ -6,7 +6,7 @@
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/mail_protocols_check.sh'
 set +e
-log="${TMPDIR:-/tmp}/mail_protocols_core.log"
+log="$(mktemp)" || exit 2
 
 echo "##### core: unit tests"
 cargo test -p azlin-mail-core --lib >"$log" 2>&1

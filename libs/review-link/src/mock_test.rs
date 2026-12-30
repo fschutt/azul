@@ -106,7 +106,7 @@ fn a_ticket_for_an_endpoint_that_is_not_there_fails_later_with_a_word() {
     phone.poll(0);
     phone.connect(0, &nowhere).unwrap();
     let list = events(&mut phone, 0, 1_000);
-    assert!(matches!(list.as_slice(), [(_, LinkEvent::Failed { text })] if text.contains("could not connect")), "{list:?}");
+    assert!(matches!(list.as_slice(), [(_, LinkEvent::DialFailed { ticket, text })] if *ticket == nowhere && text.contains("could not connect")), "{list:?}");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn after_an_address_change_the_old_ticket_leads_nowhere_and_the_new_one_works() 
     assert_ne!(old, mac.ticket());
     phone.connect(0, &old).unwrap();
     let list = events(&mut phone, 0, 1_000);
-    assert!(list.iter().any(|(_, e)| matches!(e, LinkEvent::Failed { .. })), "{list:?}");
+    assert!(list.iter().any(|(_, e)| matches!(e, LinkEvent::DialFailed { .. })), "{list:?}");
     let (host_side, phone_side) = connected(&mut mac, &mut phone, 2_000);
     let _ = (host_side, phone_side);
 }
@@ -132,7 +132,7 @@ fn when_the_network_is_down_a_dial_fails_and_what_was_sent_is_dropped_without_a_
     let _ = host_side;
     let mut other = net.endpoint("other");
     other.connect(600, &mac.ticket()).unwrap();
-    assert!(events(&mut other, 600, 1_500).iter().any(|(_, e)| matches!(e, LinkEvent::Failed { .. })));
+    assert!(events(&mut other, 600, 1_500).iter().any(|(_, e)| matches!(e, LinkEvent::DialFailed { .. })));
 }
 
 // ---- frames

@@ -12,7 +12,7 @@ use super::{
     space_test::{at, drawn, key_of, name, Anna},
 };
 use crate::{
-    enroll::{InvitedAs, NewInvitation, NewPerson, OwnDevice, SeenAnswer},
+    enroll::{Inside, InvitedAs, NewInvitation, NewPerson, OwnDevice, SeenAnswer},
     signed_in::OpensWith,
 };
 
@@ -43,10 +43,17 @@ impl Anna {
         to
     }
 
-    /// Anna's phone invites Bob, compares the words with him, and he comes in at once.
-    fn lets_bob_in(&mut self, now: Stamp) -> NewPerson {
+    /// Anna's phone invites Bob by his name, compares the words with him, and he comes in at once.
+    pub(super) fn lets_bob_in(&mut self, now: Stamp) -> NewPerson {
         let new = NewInvitation::draw(InvitedAs::Member, BTreeSet::new(), &mut drawn(42)).unwrap();
-        let change = self.phone_says(now, |inside| new.change(inside, &mut drawn(43)).unwrap());
+        let new = new.named(name("Bob Kurz"), Some(name("bob@example.org")));
+        let mine: Vec<_> = self.person.iter().collect();
+        let names = self.names_for(self.new.member(), &mine, now);
+        let log = self.log(now);
+        let inside = Inside::of(&log, self.phone(), now)
+            .unwrap()
+            .with_names(&names);
+        let change = new.change(&inside, &mut drawn(43)).unwrap();
         self.team_takes(&change, now);
         let invitation = new.invitation(&self.log(now).at(now)).unwrap();
         let bob = NewPerson::draw(invitation, &mut drawn(44)).unwrap();
@@ -79,7 +86,16 @@ fn the_second_person_reads_the_names() {
     assert_eq!(names.mail(&of_anna), Some(&name("anna@example.org")));
     let phone = anna.phone().id();
     assert_eq!(names.device(&phone), Some(&name("Annas Telefon")));
+    // How Anna called him in the invitation.
+    assert_eq!(names.person(&member), Some(&name("Bob Kurz")));
+    assert_eq!(names.mail(&member), Some(&name("bob@example.org")));
     assert!(names.damaged().is_empty());
+
+    let all = anna.all_that_the_servers_have();
+    for text in ["Bob", "Kurz", "example.org"] {
+        let has_it = |bytes: &Vec<u8>| bytes.windows(text.len()).any(|at| at == text.as_bytes());
+        assert!(!all.iter().any(has_it), "{text}");
+    }
 }
 
 #[test]
@@ -136,11 +152,19 @@ fn after_a_new_key_the_names_are_still_there() {
 #[test]
 fn a_name_is_one_line_that_can_be_shown() {
     assert_eq!(name("  Anna Müller ").as_str(), "Anna Müller");
-    // A Persian name with U+200C, and a picture that is written with U+200D.
-    for text in ["می\u{200c}نا", "👩\u{200d}💻", "O'Neill", "Dr. Ä"] {
+    // A Persian name with U+200C, and pictures that are written with U+200D and U+FE0F.
+    for text in [
+        "می\u{200c}نا",
+        "👩\u{200d}💻",
+        "Team ❤\u{fe0f}",
+        "O'Neill",
+        "Dr. Ä",
+    ] {
         assert_eq!(name(text).as_str(), text);
     }
-    assert_eq!(Name::new(" \n "), Err(BadName::Empty));
+    for text in ["", " \n ", "\u{200d}", "\u{200c}\u{fe0f}"] {
+        assert_eq!(Name::new(text), Err(BadName::Empty), "{text:?}");
+    }
     let longest = "a".repeat(NAME_MOST);
     assert_eq!(name(&longest).as_str(), longest);
     assert_eq!(Name::new(&format!("{longest}a")), Err(BadName::TooLong));
@@ -150,6 +174,10 @@ fn a_name_is_one_line_that_can_be_shown() {
         "\u{202e}annA",
         "An\u{200b}na",
         "Anna\u{feff}!",
+        "An\u{ad}na",
+        "\u{61c}Anna",
+        "\u{3164}",
+        "Anna\u{e0041}",
     ] {
         assert_eq!(Name::new(text), Err(BadName::Hidden), "{text:?}");
     }

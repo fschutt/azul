@@ -38,7 +38,7 @@ pub mod send;
 pub mod server;
 mod shown;
 
-pub use answer::{answer_line, read_answer, Ended, Left, NoAnswer, Part, Refusal, Seen, StatePart, Unsure};
+pub use answer::{answer_line, is_answer, read_answer, Ended, Left, NoAnswer, Part, Refusal, Seen, StatePart, Unsure};
 pub use claim::{Claim, ClaimEnded, ClaimNo, Claimed};
 pub use ids::{Digest, HexBytes, Number, Release, ServerId};
 pub use keys::{check_proof, prove, Entry, Keys, Line, NoKey, NoKeys, NoProof, Proof, PublicKey, Role, Signer, KEYS_MOST};

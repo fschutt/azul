@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::{
     azci_json::blob_at,
     ci_run::{slug, Entry},
+    file_worker::Worker,
     expr::Tri,
     workflow::{Workflow, What},
 };
@@ -265,7 +266,7 @@ fn found_in(place: &Path) -> Result<Option<&'static str>, String> {
 
 /// The folder for azproxy, a copy: azproxy writes into it, and the artifact stays as the job made it. `folder` holds the finished pages, `dir` is the
 /// folder of the run and `id` the job that deploys.
-pub fn lay(dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid, String> {
+pub fn lay(worker: Worker, dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid, String> {
     let root = match file {
         SiteFile::There { root, .. } => root.as_str(),
         SiteFile::None { .. } => "",
@@ -278,7 +279,7 @@ pub fn lay(dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid,
     let laid = Laid(place.clone());
     let to = place.join(root);
     fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e))?;
-    copy_pages(folder, &to)?;
+    worker.give(folder, &to, "").map_err(|why| format!("the pages: {why}"))?;
     let SiteFile::There { text, .. } = file else {
         return match found_in(&place)? {
             Some(name) => Err(format!("a job made the {name} of the pages, and it would say how they are served: commit the {NAME} of the project")),
@@ -292,28 +293,6 @@ pub fn lay(dir: &Path, id: &str, folder: &Path, file: &SiteFile) -> Result<Laid,
     }
     crate::fsio::write_whole(&target, text)?;
     Ok(laid)
-}
-
-/// Copies the pages. What cannot be read ends the deploy: a site with a page missing is worse than none.
-fn copy_pages(from: &Path, to: &Path) -> Result<(), String> {
-    let mut folders = vec![(from.to_path_buf(), to.to_path_buf())];
-    while let Some((from, to)) = folders.pop() {
-        for item in fs::read_dir(&from).map_err(|e| crate::fsio::io_error(&from, &e))? {
-            let item = item.map_err(|e| crate::fsio::io_error(&from, &e))?;
-            let (path, target) = (item.path(), to.join(item.file_name()));
-            let failed = |e: std::io::Error| crate::fsio::io_error(&path, &e);
-            let kind = item.file_type().map_err(failed)?;
-            if kind.is_dir() {
-                fs::create_dir(&target).map_err(failed)?;
-                folders.push((path, target));
-            } else if kind.is_file() {
-                fs::copy(&path, &target).map_err(failed)?;
-            } else {
-                return Err(format!("{} is no file and no folder: azproxy serves files", path.display()));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The folder that azproxy deploys; it goes when the deploy is over.

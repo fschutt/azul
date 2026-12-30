@@ -1,0 +1,15 @@
+# row: W1S9G-l-everybody-ends-a-shut-account
+# why: in a shut account everybody reads the team log and sends signed entries, and not only the owners and admins
+# killers: azlin-registry:a_shut_account_is_only_ended
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -240,7 +240,7 @@
+     /// that, and signs an entry about the account. Which entry it is, the order looks at: while the account is shut the
+     /// team log takes only these two.
+     fn ends_it(&self, whether: &Whether) -> bool {
+-        leads(self.role)
++        (leads(self.role) || !leads(self.role))
+             && matches!(
+                 (whether.right, &whether.about, &self.with),
+                 (Right::Member, _, With::Device)

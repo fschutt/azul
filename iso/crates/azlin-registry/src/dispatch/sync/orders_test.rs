@@ -2,8 +2,9 @@
 
 use azlin_contract::ReadOnlyWhy;
 use azlin_erasure::{Erased, Erasing, Kept, Stage};
-use azlin_regbase::{Again, DayStart, LeaderTime, Named, RecordPlace};
-use azlin_seams::Span;
+use azlin_regbase::{Again, DayStart, LeaderTime, Named, ObjectName, RecordPlace};
+use azlin_requests::{Coming, Counted, Counts, DropRow};
+use azlin_seams::{ByteCount, Span};
 use azlin_sync_node::{BeforeRecord, HoldOn, LockKind, Order, WhichLog};
 use azlin_teamlog::EntitlementVersion;
 use azlin_wire::values::Setting;
@@ -16,8 +17,13 @@ use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::after;
 use super::OrderWay;
 use crate::check::AccountSays;
+use crate::dispatch::links::look::request;
+use crate::dispatch::requests::{here, take, NotTaken, Upload};
+use crate::dispatch::tests::support::CHECKS;
 use crate::erase_rows::EraseRow;
 use crate::rows::{AccountRow, Holds};
+use crate::share_rows::example::{coming, request_row, REQUEST};
+use crate::share_rows::{Here, RequestNow, ShareFact, ShareRowOf};
 use crate::store::Change;
 use Who::{Anna, Bob, Carol, Erik, Robot};
 use With::{Device, Finger};
@@ -432,6 +438,114 @@ fn an_order_to_erase_waits_while_the_account_lets_no_file_go() {
 }
 
 // ---- while the servers do not agree on the time ----
+
+// ---- files that came through a file request ----
+
+impl Bed {
+    /// Two files of 10 bytes come through a file request, as `request_upload` writes them. Their sender signs them, so they count as long as they lie
+    /// there.
+    fn gets_two_files(&mut self) -> [(Named, Coming); 2] {
+        let account = self.account.account;
+        let mut facts = vec![ShareFact::Request(RequestNow {
+            space: self.space.space,
+            row: request_row(self.now.as_secs() + 3_600),
+            counted: Counted {
+                files: 2,
+                bytes: ByteCount::new(20),
+            },
+            link: None,
+        })];
+        let files = [7, 8].map(|number| {
+            let what = coming(number, 10, None);
+            let row = DropRow {
+                what,
+                at: self.now,
+                counts: Counts::WhileItLies,
+            };
+            facts.push(ShareFact::Here(Here { row, sender: None }));
+            let name = ObjectName::Drop {
+                request: what.sent.request,
+                drop: what.sent.drop,
+            };
+            let hash = what.sent.hash;
+            (self.sends(Named { name, hash }, 10), what)
+        });
+        let rows = facts
+            .into_iter()
+            .map(|fact| Change::PutShareRow(ShareRowOf { account, fact }));
+        let rows: Vec<Change> = rows.collect();
+        self.commits(&rows);
+        files
+    }
+
+    /// Whether the list of the request shows the file.
+    fn waits_in_the_inbox(&self, what: &Coming) -> bool {
+        let sent = &what.sent;
+        let row = here(&self.reg, &self.account.account, &sent.request, &sent.drop);
+        row.expect("a registry that answers").is_some()
+    }
+
+    /// What the request has received by its own count.
+    fn request_counts(&self) -> Counted {
+        let row = request(&self.reg, &self.account.account, &REQUEST);
+        let row = row.expect("a registry that answers");
+        row.expect("the request is there").counted
+    }
+}
+
+/// RED when a file that a device took out stays in the list of the request, when only one of two is counted off, or when the same file comes in again.
+#[test]
+fn files_that_are_deleted_are_out_of_their_request() {
+    let mut bed = Bed::new();
+    let [(one, first), (two, second)] = bed.gets_two_files();
+    assert!(bed.waits_in_the_inbox(&first) && bed.waits_in_the_inbox(&second));
+
+    let names = in_order(&[one, two]);
+    let answer = bed.deletes(Bob, &names);
+    assert_eq!(answer, Ok(vec![Deleted::Gone, Deleted::Gone]));
+    assert!(!bed.waits_in_the_inbox(&first), "the list still shows it");
+    assert!(!bed.waits_in_the_inbox(&second), "the list still shows it");
+    assert_eq!(bed.request_counts(), Counted::default());
+
+    // the sender got no answer and asks once more
+    for coming in [first, second] {
+        let upload = Upload {
+            account: bed.account.account,
+            coming,
+            sender: None,
+        };
+        let again = take(&bed.reg, CHECKS.teams, &upload, bed.now);
+        let again = again.expect("a registry that answers");
+        assert_eq!(again.map(|_| ()), Err(NotTaken::ThereAlready));
+    }
+}
+
+/// RED when an order that somebody stops has taken a file out of the list all the same: then it lies in the space and nobody finds it.
+#[test]
+fn an_erased_file_leaves_its_request_when_the_order_counts() {
+    let mut bed = Bed::new();
+    let [(one, first), (two, second)] = bed.gets_two_files();
+    bed.erases(Anna, Finger, &[one.clone(), two.clone()])
+        .expect("a person was there");
+    let order = bed.newest_order();
+    bed.stops(Anna, order).expect("nobody has erased it yet");
+    bed.later(days(3));
+    bed.works();
+    assert!(bed.waits_in_the_inbox(&first) && bed.waits_in_the_inbox(&second));
+
+    bed.erases(Anna, Finger, &[one.clone()])
+        .expect("a person was there");
+    bed.later(days(3));
+    bed.works();
+    assert!(!bed.has_bytes(&one));
+    assert!(!bed.waits_in_the_inbox(&first), "its bytes are gone");
+    assert!(bed.waits_in_the_inbox(&second), "nobody has erased it");
+    let left = Counted {
+        files: 1,
+        bytes: ByteCount::new(10),
+    };
+    assert_eq!(bed.request_counts(), left);
+}
 
 /// One server believes that a year has gone by. RED when a lock is over because of that.
 #[test]

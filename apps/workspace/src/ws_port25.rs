@@ -494,8 +494,7 @@ pub(crate) fn reduce(ws: &mut Ws, what: Port25Act, out: &mut Vec<Effect>) {
             let text = provider(ws).and_then(|entry| compose(ws, entry).ok()).map(|ticket| format!("{}\n\n{}", ticket.subject, ticket.body));
             match text {
                 Some(text) => {
-                    out.push(Effect::Copy(text));
-                    ws.notice = Some(Words::new("azworkspace-port25-copied"));
+                    out.push(Effect::CopySays(text, Words::new("azworkspace-port25-copied")));
                 }
                 None => ws.notice = Some(Words::new("azworkspace-port25-no-ticket")),
             }

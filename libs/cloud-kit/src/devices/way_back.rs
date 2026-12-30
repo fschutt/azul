@@ -202,7 +202,8 @@ impl ComingBack {
                 Ok(CameBack::In(self.is_back(device, print)?))
             }
             Ok(Stands::NotThere) => Err(Fault::TooManyTries),
-            Err(no @ Fault::Paper(NotByPaper::SaidNo)) => {
+            // This computer is not in the log and does not come in with these keys, so the folder is free for the next try and for another account.
+            Err(no @ Fault::Paper(NotByPaper::SaidNo | NotByPaper::Barred { .. })) => {
                 self.folder.forgets_back(&self.address)?;
                 Err(no)
             }
@@ -240,7 +241,12 @@ impl ComingBack {
         let own = self.folder.begin_back(&self.address, draw)?;
         for _ in 0..TRIES {
             match stands(&log, now, &own)? {
-                Stands::NotThere => {}
+                // Asked here and not before: somebody whose computer was stopped hears that first, and forgets its keys.
+                Stands::NotThere => {
+                    if let Some(until) = self.way.barred_until(&log.at(now), now) {
+                        return Err(Fault::Paper(NotByPaper::Barred { until }));
+                    }
+                }
                 there @ (Stands::Waits { .. } | Stands::Counts) => return Ok(there),
             }
             let ask = TeamLogAppend {

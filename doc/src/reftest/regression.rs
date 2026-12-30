@@ -5,7 +5,7 @@
 //! - `debug-regression statistics` - Generate HTML report from existing data
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs,
     io::{BufRead, Write},
     path::{Path, PathBuf},
@@ -203,7 +203,8 @@ pub fn run_visual_report(config: RegressionConfig) -> anyhow::Result<()> {
 
 /// Generate or create the persistent temp directory
 fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> {
-    let temp_base = config.settings.temp_dir.join(TEMP_DIR_NAME);
+    // Not in the folder for temporary files, which other accounts write too: what lies here is built and run.
+    let temp_base = config.azul_root.join("target").join(TEMP_DIR_NAME);
 
     if temp_base.exists() {
         // Check if it's a valid git repo
@@ -214,7 +215,7 @@ fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> 
         }
         // Invalid, remove and recreate
         println!("  Removing invalid temp directory...");
-        let _ = fs::remove_dir_all(&temp_base);
+        fs::remove_dir_all(&temp_base)?;
     }
 
     // Clone the repository
@@ -583,314 +584,6 @@ fn find_test_files(test_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
     files.sort();
     Ok(files)
-}
-
-/// Ensure Chrome reference screenshots exist
-fn ensure_chrome_references(
-    test_files: &[PathBuf],
-    chrome_dir: &Path,
-    settings: &crate::settings::ToolSettings,
-) -> anyhow::Result<()> {
-    fs::create_dir_all(chrome_dir)?;
-    let chrome_path = super::get_chrome_path(settings);
-
-    let mut generated = 0;
-    for test_file in test_files {
-        let test_name = test_file.file_stem().unwrap().to_string_lossy().to_string();
-        let chrome_img = chrome_dir.join(format!("{}.png", test_name));
-
-        if chrome_img.exists() {
-            continue;
-        }
-
-        print!("  Generating Chrome reference for {}... ", test_name);
-        std::io::stdout().flush()?;
-
-        let layout_json = chrome_dir.join(format!("{}_layout.json", test_name));
-
-        match super::generate_chrome_screenshot_with_debug(
-            &chrome_path,
-            test_file,
-            &chrome_img,
-            &layout_json,
-            super::WIDTH,
-            super::HEIGHT,
-            &settings.temp_dir,
-        ) {
-            Ok(_) => {
-                println!("OK");
-                generated += 1;
-            }
-            Err(e) => {
-                println!("failed: {}", e);
-            }
-        }
-    }
-
-    if generated == 0 {
-        println!("  All Chrome references already exist.");
-    } else {
-        println!("  Generated {} new Chrome references.", generated);
-    }
-
-    Ok(())
-}
-
-/// Generate HTML comparison report
-fn generate_html_report(
-    commit_data: &[(CommitInfo, CommitStatus)],
-    regression_dir: &Path,
-    chrome_dir: &Path,
-) -> anyhow::Result<()> {
-    // Collect all test names from Chrome dir
-    let mut test_names: Vec<String> = Vec::new();
-    if chrome_dir.exists() {
-        for entry in fs::read_dir(chrome_dir)? {
-            let entry = entry?;
-            let filename = entry.file_name().to_string_lossy().to_string();
-            if filename.ends_with(".png") && !filename.contains("_layout") {
-                let name = filename.trim_end_matches(".png").to_string();
-                test_names.push(name);
-            }
-        }
-    }
-    test_names.sort();
-
-    // Calculate diffs between commits and Chrome reference
-    let mut test_diffs: BTreeMap<String, Vec<(String, String, i64, i64)>> = BTreeMap::new();
-    for test in &test_names {
-        test_diffs.insert(test.clone(), Vec::new());
-    }
-
-    let chrome_ref_diffs: HashMap<String, i64> = HashMap::new();
-
-    for (commit, status) in commit_data {
-        if let CommitStatus::Success { screenshots } = status {
-            for test in &test_names {
-                if let Some(azul_path) = screenshots.get(test) {
-                    let chrome_path = chrome_dir.join(format!("{}.png", test));
-
-                    if chrome_path.exists() {
-                        if let Ok(diff_to_chrome) = compare_images(&chrome_path, azul_path) {
-                            if let Some(diffs) = test_diffs.get_mut(test) {
-                                diffs.push((
-                                    commit.short_hash.clone(),
-                                    commit.message.clone(),
-                                    diff_to_chrome,
-                                    0, // We'll calculate diff from previous later
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Generate HTML
-    let mut html = String::new();
-    html.push_str(r#"<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>Azul Reftest Regression Analysis</title>
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 20px; background: #f5f5f5; }
-        h1, h2 { color: #333; }
-        .summary { background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        .test-section { background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        .test-name { font-size: 1.2em; font-weight: bold; margin-bottom: 10px; color: #2196F3; }
-        .commit-hash { font-family: monospace; background: #eee; padding: 2px 6px; border-radius: 3px; }
-        .pixel-diff { font-weight: bold; }
-        .diff-good { color: #4CAF50; }
-        .diff-bad { color: #f44336; }
-        .diff-neutral { color: #ff9800; }
-        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-        th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
-        th { background: #f0f0f0; }
-        .status-ok { color: #4CAF50; }
-        .status-failed { color: #f44336; }
-        .status-pending { color: #ff9800; }
-        .comparison { display: flex; gap: 20px; margin-top: 15px; flex-wrap: wrap; }
-        .comparison-item { text-align: center; }
-        .comparison-item img { max-width: 400px; max-height: 300px; border: 1px solid #ddd; }
-        .comparison-label { font-size: 0.9em; color: #666; margin-bottom: 5px; }
-        details { margin-top: 10px; }
-        summary { cursor: pointer; color: #2196F3; font-weight: bold; }
-        .build-error { background: #ffebee; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 0.85em; white-space: pre-wrap; max-height: 200px; overflow: auto; }
-    </style>
-</head>
-<body>
-    <h1>Azul Reftest Regression Analysis</h1>
-"#);
-
-    // Summary section
-    let total = commit_data.len();
-    let success = commit_data
-        .iter()
-        .filter(|(_, s)| matches!(s, CommitStatus::Success { .. }))
-        .count();
-    let failed = commit_data
-        .iter()
-        .filter(|(_, s)| matches!(s, CommitStatus::BuildFailed(_)))
-        .count();
-    let pending = commit_data
-        .iter()
-        .filter(|(_, s)| matches!(s, CommitStatus::Pending))
-        .count();
-
-    html.push_str(&format!(
-        r#"
-    <div class="summary">
-        <h2>Summary</h2>
-        <p><strong>Commits processed:</strong> {} total, {} successful, {} failed, {} pending</p>
-        <p><strong>Tests tracked:</strong> {}</p>
-    </div>
-"#,
-        total,
-        success,
-        failed,
-        pending,
-        test_names.len()
-    ));
-
-    // Test results by test
-    html.push_str("<h2>📊 Results by Test</h2>\n");
-
-    for test in &test_names {
-        let diffs = test_diffs.get(test).unwrap();
-        let chrome_img = format!("chrome/{}.png", test);
-
-        html.push_str(&format!(
-            r#"
-    <div class="test-section">
-        <div class="test-name">{}</div>
-"#,
-            test
-        ));
-
-        if diffs.is_empty() {
-            html.push_str("        <p>No data available for this test.</p>\n");
-        } else {
-            html.push_str("        <table>\n");
-            html.push_str(
-                "            <tr><th>Commit</th><th>Message</th><th>Diff from Chrome</th></tr>\n",
-            );
-
-            for (hash, msg, diff_chrome, _) in diffs {
-                let diff_class = if *diff_chrome == 0 {
-                    "diff-good"
-                } else if *diff_chrome < 10000 {
-                    "diff-neutral"
-                } else {
-                    "diff-bad"
-                };
-
-                let percentage = (*diff_chrome as f64 / (1920.0 * 1080.0)) * 100.0;
-
-                html.push_str(&format!(
-                    "            <tr><td><span class=\"commit-hash\">{}</span></td><td>{}</td><td \
-                     class=\"{}\">{}px ({:.2}%)</td></tr>\n",
-                    hash,
-                    msg.chars().take(50).collect::<String>(),
-                    diff_class,
-                    diff_chrome,
-                    percentage
-                ));
-            }
-            html.push_str("        </table>\n");
-        }
-
-        // Comparison images
-        html.push_str(&format!(
-            r#"
-        <details>
-            <summary>View Screenshots</summary>
-            <div class="comparison">
-                <div class="comparison-item">
-                    <div class="comparison-label">Chrome Reference</div>
-                    <img src="{}" alt="Chrome">
-                </div>
-"#,
-            chrome_img
-        ));
-
-        // Show first and last Azul screenshots
-        if let Some((first_hash, _, _, _)) = diffs.first() {
-            let first_img = format!("{}/{}_azul.webp", first_hash, test);
-            html.push_str(&format!(
-                r#"
-                <div class="comparison-item">
-                    <div class="comparison-label">Azul @ {}</div>
-                    <img src="{}" alt="Azul">
-                </div>
-"#,
-                first_hash, first_img
-            ));
-        }
-
-        if diffs.len() > 1 {
-            if let Some((last_hash, _, _, _)) = diffs.last() {
-                let last_img = format!("{}/{}_azul.webp", last_hash, test);
-                html.push_str(&format!(
-                    r#"
-                <div class="comparison-item">
-                    <div class="comparison-label">Azul @ {}</div>
-                    <img src="{}" alt="Azul">
-                </div>
-"#,
-                    last_hash, last_img
-                ));
-            }
-        }
-
-        html.push_str("            </div>\n        </details>\n    </div>\n");
-    }
-
-    // Commit details
-    html.push_str("<h2>📋 Commit Details</h2>\n");
-
-    for (commit, status) in commit_data {
-        let (status_class, status_text) = match status {
-            CommitStatus::Success { screenshots } => {
-                ("status-ok", format!("✓ {} screenshots", screenshots.len()))
-            }
-            CommitStatus::BuildFailed(_) => ("status-failed", "✗ Build failed".to_string()),
-            CommitStatus::Pending => ("status-pending", "⏳ Pending".to_string()),
-        };
-
-        html.push_str(&format!(r#"
-    <div class="test-section">
-        <div class="test-name"><span class="commit-hash">{}</span> - {}</div>
-        <p><strong>Date:</strong> {} | <strong>Author:</strong> {} | <strong>Status:</strong> <span class="{}">{}</span></p>
-"#,
-            commit.short_hash,
-            commit.message.chars().take(60).collect::<String>(),
-            commit.date.split_whitespace().next().unwrap_or(""),
-            commit.author,
-            status_class,
-            status_text
-        ));
-
-        if let CommitStatus::BuildFailed(err) = status {
-            html.push_str(&format!(
-                "        <details><summary>View Error</summary><div \
-                 class=\"build-error\">{}</div></details>\n",
-                err.replace('<', "&lt;").replace('>', "&gt;")
-            ));
-        }
-
-        html.push_str("    </div>\n");
-    }
-
-    html.push_str("</body>\n</html>\n");
-
-    let report_path = regression_dir.join("index.html");
-    fs::write(&report_path, html)?;
-
-    println!("  Report generated: {}", report_path.display());
-
-    Ok(())
 }
 
 /// Calculate the worst regressions by total diff delta
@@ -1635,13 +1328,13 @@ pub fn run_statistics_send(
         },
     };
 
-    let url = format!("{}?key={}", GEMINI_API_URL, api_key);
-
     eprintln!("[INFO] Sending to Gemini API (this may take a while)...");
 
     let agent = crate::reftest::make_https_agent();
     let response: GeminiResponse = agent
-        .post(&url)
+        .post(GEMINI_API_URL)
+        // not in the address, which servers and proxies write into their logs
+        .header("x-goog-api-key", api_key)
         .header("Content-Type", "application/json")
         .send_json(&request)
         .map_err(|e| anyhow::anyhow!("Gemini API request failed: {}", e))?
@@ -2403,7 +2096,8 @@ fn generate_visual_html_report(
     for test in &test_names {
         html.push_str(&format!(
             "          <option value=\"{}\">{}</option>\n",
-            test, test
+            html_escape(test),
+            html_escape(test)
         ));
     }
 
@@ -2429,8 +2123,8 @@ fn generate_visual_html_report(
         </div>
         <div class="test-card-body">
 "#,
-            test_name,
-            test_name,
+            html_escape(test_name),
+            html_escape(test_name),
             sorted_commits
                 .iter()
                 .filter(|(_, s)| matches!(s, CommitStatus::Success { .. }))
@@ -2445,7 +2139,7 @@ fn generate_visual_html_report(
             <span class="chrome-reference-label">Chrome Reference</span>
             <img src="chrome/"#,
             );
-            html.push_str(test_name);
+            html.push_str(&html_escape(test_name));
             html.push_str(r#".png" alt="Chrome Reference" onclick="showImageModal(this.src, 'Chrome Reference')">
           </div>
 "#);
@@ -2564,12 +2258,7 @@ fn generate_visual_html_report(
                     }
 
                     // Action buttons in left column
-                    html.push_str(&format!(r#"              <div class="commit-actions">
-                <button class="action-btn" onclick="showDebugInfo('{}', '{}')">Debug</button>
-                <button class="action-btn primary" onclick="copyCommitInfo('{}', '{}')">Copy</button>
-              </div>
-            </div>
-"#, commit.short_hash, test_name, commit.short_hash, test_name));
+                    html.push_str(&commit_buttons(&commit.short_hash, test_name));
 
                     // Screenshot
                     if let Some(screenshot_path) = screenshots.get(test_name) {
@@ -2578,15 +2267,10 @@ fn generate_visual_html_report(
                             commit.short_hash,
                             screenshot_path.file_name().unwrap().to_string_lossy()
                         );
-                        html.push_str(&format!(
-                            r#"            <div class="commit-screenshot">
-              <img src="{}" alt="Azul @ {}" onclick="showImageModal(this.src, 'Azul @ {} - {}')">
-            </div>
-"#,
-                            relative_path,
-                            commit.short_hash,
-                            commit.short_hash,
-                            html_escape(&commit.message)
+                        html.push_str(&commit_picture(
+                            &relative_path,
+                            &commit.short_hash,
+                            &commit.message,
                         ));
                     } else {
                         html.push_str(
@@ -2734,7 +2418,7 @@ fn generate_visual_html_report(
       document.body.style.overflow = 'auto';
     }
     
-    function showDebugInfo(commitHash, testName) {
+    function showDebugInfo({ commit: commitHash, test: testName }) {
       document.getElementById('debugModalTitle').textContent = `Debug: ${testName} @ ${commitHash}`;
       document.getElementById('debugContent').textContent = 'Loading...';
       document.getElementById('debugModal').style.display = 'block';
@@ -2771,7 +2455,7 @@ fn generate_visual_html_report(
       document.body.style.overflow = 'auto';
     }
     
-    function copyCommitInfo(commitHash, testName) {
+    function copyCommitInfo({ commit: commitHash, test: testName }) {
       fetch(`${commitHash}/results.json`)
         .then(r => r.json())
         .then(data => {
@@ -2812,6 +2496,31 @@ fn generate_visual_html_report(
     Ok(())
 }
 
+/// The two buttons of a commit. A text is never put into the script of an `onclick`: the browser takes `&#039;` there for a real quote, and the rest of
+/// a name like `a'); steal(); ('` would run. The script reads the texts from the `data-` attributes.
+fn commit_buttons(commit: &str, test: &str) -> String {
+    let (commit, test) = (html_escape(commit), html_escape(test));
+    format!(
+        r#"              <div class="commit-actions" data-commit="{commit}" data-test="{test}">
+                <button class="action-btn" onclick="showDebugInfo(this.parentElement.dataset)">Debug</button>
+                <button class="action-btn primary" onclick="copyCommitInfo(this.parentElement.dataset)">Copy</button>
+              </div>
+            </div>
+"#
+    )
+}
+
+/// The picture of a commit; a click shows it large, with the message of the commit as its title.
+fn commit_picture(src: &str, commit: &str, message: &str) -> String {
+    let (src, commit, message) = (html_escape(src), html_escape(commit), html_escape(message));
+    format!(
+        r#"            <div class="commit-screenshot">
+              <img src="{src}" alt="Azul @ {commit}" data-title="Azul @ {commit} - {message}" onclick="showImageModal(this.src, this.dataset.title)">
+            </div>
+"#
+    )
+}
+
 /// Escape HTML special characters
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -2820,3 +2529,7 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#039;")
 }
+
+#[cfg(test)]
+#[path = "regression_test.rs"]
+mod tests;

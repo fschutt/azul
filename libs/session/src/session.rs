@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use azlin_creds::{RefreshAnswerWire, RefreshFrom, RefreshRequest};
+use azlin_creds::{AccountNotice, RefreshAnswerWire, RefreshFrom, RefreshRequest};
 use azlin_keys::{Entropy, Span, UnixTime};
 use azlin_regbase::{AsksFrom, ClientVersion, CredentialNonce, Exporter, KeyProof, Place};
 
@@ -218,6 +218,22 @@ impl<K: Keep> Session<K> {
         }
     }
 
+    /// What the people of the account have to hear about it, for example that its paid time ends on 14 January.
+    /// The program has the texts, and shows the line as long as this is there.
+    ///
+    /// The servers say it with each credential. It is kept beside it, so the line is there at the next start of
+    /// the program too, and in every program of this device.
+    ///
+    /// After a payment the next credential comes without it, and that can be hours away. So a program that has heard of
+    /// a payment calls [`Session::begin`] at once. Otherwise "Pay" stands there, and somebody pays twice.
+    #[must_use]
+    pub fn notice(&self) -> Option<AccountNotice> {
+        match &self.0.held().has {
+            Has::Grant(grant) => grant.notice,
+            Has::Nothing => None,
+        }
+    }
+
     /// Begins to ask for a new credential. Call it when [`Session::show`] says so, and also when a server
     /// answers that the credential has expired. The servers may say so before its time, when they think that
     /// it was lost on its way. As long as the [`Turn`] is there, no other program of this device asks, and no
@@ -308,7 +324,7 @@ impl<K: Keep> Inner<K> {
                 return Ok(Answered::AskAgain);
             }
         };
-        let grant = Grant::sent(credential, now, &self.me, issuers)?;
+        let grant = Grant::sent(credential, notice, now, &self.me, issuers)?;
         let record = grant.to_record();
         // Nobody else changes it as long as this turn is there.
         let before = self.held().has.clone();
@@ -319,13 +335,12 @@ impl<K: Keep> Inner<K> {
         }
         self.held().has_now(grant);
         let saved = match alone {
-            Alone::Yes(alone) => self
-                .keep
-                .write(alone, &record)
+            Alone::Yes(alone) => record
+                .and_then(|record| self.keep.write(alone, &record))
                 .map_or_else(Saved::No, |()| Saved::Yes),
             Alone::NotSure(fault) => Saved::No(*fault),
         };
-        Ok(Answered::Renewed { notice, own, saved })
+        Ok(Answered::Renewed { own, saved })
     }
 
     /// The question with this number has its answer now, when it is the last one and has none yet.

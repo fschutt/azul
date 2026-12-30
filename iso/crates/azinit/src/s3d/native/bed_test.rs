@@ -45,6 +45,7 @@ use azlin_registry::rows::{KeyKind, KeyState};
 use azlin_registry::sync_rows::{FilesBack, ObjectAt, RestoreRow, SyncFact, SyncRow};
 use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_wire::body::BodyLength;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
@@ -637,6 +638,19 @@ impl World {
     }
 }
 
+fn is_an_app(reach: &Reach) -> bool {
+    let Reach::Only(scopes) = reach else {
+        return false;
+    };
+    scopes.as_slice().iter().any(|scope| match scope {
+        Scope::App(_) | Scope::AppItself => true,
+        Scope::LinkRead { .. }
+        | Scope::RequestUpload { .. }
+        | Scope::LogAppend { .. }
+        | Scope::Recovering => false,
+    })
+}
+
 /// What an app may, by its credential alone. That is all that the node of the tests knows about somebody of whom a test has
 /// said nothing.
 fn by_the_credential(whether: &Whether) -> May {
@@ -661,6 +675,8 @@ fn by_the_credential(whether: &Whether) -> May {
         Right::Manage => AppPerms::MANAGE,
         // the list of the uploads says who began one
         Right::OwnUpload => return yes(owner),
+        // a mail server watches the spaces that it was let into
+        Right::Own if is_an_app(&known.reach) => return yes(owner),
         Right::Anybody
         | Right::Own
         | Right::Member
@@ -675,17 +691,10 @@ fn by_the_credential(whether: &Whether) -> May {
         return May::Smaller;
     };
     let allows = |need| scopes.allows(&ScopedOp::App { space, need });
-    let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
-        Scope::App(_) | Scope::AppItself => true,
-        Scope::LinkRead { .. }
-        | Scope::RequestUpload { .. }
-        | Scope::LogAppend { .. }
-        | Scope::Recovering => false,
-    });
     let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
     if allows(need) {
         yes(owner)
-    } else if is_an_app && !one_of_them.into_iter().any(allows) {
+    } else if is_an_app(&known.reach) && !one_of_them.into_iter().any(allows) {
         May::Never
     } else {
         May::Smaller
@@ -1347,7 +1356,13 @@ impl Got {
         let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
-            assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
+            match answered.body() {
+                // no header promises the length of a row of documents: whoever reads them looks at each
+                BodyLength::Frames { .. } => {}
+                body @ (BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_)) => {
+                    assert_eq!(body.fits(length), Ok(()), "{length} bytes");
+                }
+            }
         }
         answered
     }

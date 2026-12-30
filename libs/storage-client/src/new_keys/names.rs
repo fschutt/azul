@@ -67,7 +67,7 @@ impl Name {
     /// See [`BadName`].
     pub fn new(text: &str) -> Result<Name, BadName> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.chars().all(joins_others) {
             Err(BadName::Empty)
         } else if text.len() > NAME_MOST {
             Err(BadName::TooLong)
@@ -84,17 +84,35 @@ impl Name {
     }
 }
 
-/// U+200C and U+200D are no hidden characters: Persian names and some pictures are written with them.
+/// Changes how the characters beside it look, and shows no mark itself: Persian names and some pictures are written with such
+/// ones. A name of nothing else would be an empty line in a list.
+fn joins_others(character: char) -> bool {
+    matches!(
+        character,
+        '\u{34f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}'
+    )
+}
+
+/// Turns the direction of a text around, begins a new line, or takes up room and shows no mark.
 fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
-            '\u{200b}'
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'
                 | '\u{200e}'
                 | '\u{200f}'
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
                 | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{e0000}'..='\u{e007f}'
         )
 }
 

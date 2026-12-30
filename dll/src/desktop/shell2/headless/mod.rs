@@ -45,6 +45,7 @@ use crate::{
             clipboard::{ClipboardCopy, ClipboardPayload, Published},
             debug_server::{self, LogCategory},
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
+            finger_pan::EventTime,
             first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
@@ -52,6 +53,25 @@ use crate::{
     },
     impl_platform_window_getters, log_debug, log_error, log_info, log_trace, log_warn,
 };
+
+/// What the clipboard of a window that nobody sees says about a copy: it takes every one, at once. A test lets it answer as
+/// another system does.
+#[derive(Debug, Clone, Copy)]
+struct ClipboardSays {
+    /// The answer to the copy.
+    at_once: Published,
+    /// The answer to the question what became of it, for a system that answers late.
+    later: Published,
+}
+
+impl Default for ClipboardSays {
+    fn default() -> Self {
+        Self {
+            at_once: Published::Done,
+            later: Published::Done,
+        }
+    }
+}
 
 /// Events that can be injected into a HeadlessWindow for testing or
 /// via the debug server.
@@ -236,15 +256,6 @@ pub(crate) fn copy_rgba_rects_into(
     written
 }
 
-pub fn native_backbuffer_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("AZ_NATIVE_BACKBUFFER")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
-}
-
 // HeadlessWindow
 
 /// Shared wake-up state for the condvar loop, signaled when events, timers, or thread completions
@@ -292,6 +303,8 @@ pub struct HeadlessWindow {
     /// What was copied or cut in one of the app's windows. The clipboard of the computer is its user's: a window that nobody sees
     /// reads nothing from it and writes nothing to it.
     clipboard: Arc<Mutex<Option<ClipboardPayload>>>,
+    /// What that clipboard says about a copy.
+    clipboard_says: ClipboardSays,
     /// Config snapshot (needed for spawning sub-windows).
     config: AppConfig,
     /// Icon provider (shared across all windows).
@@ -436,6 +449,7 @@ impl HeadlessWindow {
             regenerate_all: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             regenerate_all_seen: 0,
             clipboard: Arc::default(),
+            clipboard_says: ClipboardSays::default(),
             config,
             icon_provider,
             font_registry,
@@ -1094,6 +1108,7 @@ impl HeadlessWindow {
                     child.common.owner_window_id = owner;
                     child.regenerate_all = self.regenerate_all.clone();
                     child.clipboard = self.clipboard.clone();
+                    child.clipboard_says = self.clipboard_says;
                     child.regenerate_all_seen = self
                         .regenerate_all
                         .load(std::sync::atomic::Ordering::SeqCst);
@@ -1121,7 +1136,7 @@ impl HeadlessWindow {
         // The threads of a child that closed go on (or wind down) in this window, as every
         // shell hands them to a window that stays open (`common::thread_handover`).
         let mut inherited = Vec::new();
-        let mut inherited_keyring_ops = 0_u32;
+        let mut inherited_prompts = Vec::new();
         let mut closed = Vec::new();
         // With the root closed, its first open child pumps what belongs to the process (the
         // notifications, the global hotkeys), as the root did.
@@ -1141,20 +1156,23 @@ impl HeadlessWindow {
                 closed.push(child.serial);
                 if let Some(lw) = child.common.layout_window.as_mut() {
                     inherited.append(&mut lw.take_threads_for_heir());
-                    inherited_keyring_ops += core::mem::take(&mut lw.keyring_manager.in_flight);
+                    inherited_prompts.push(lw.take_prompts_for_heir());
                 }
             }
             open
         });
         let poll_was_needed = PlatformWindow::thread_poll_needed(self);
+        let mut prompts_open = false;
         let adopted = self.common.layout_window.as_mut().is_some_and(|lw| {
-            lw.keyring_manager.mark_requests_dispatched(inherited_keyring_ops);
+            for prompts in inherited_prompts {
+                prompts_open |= lw.adopt_prompts(prompts);
+            }
             lw.adopt_handed_over_threads(inherited)
         });
         if adopted {
             PlatformWindow::sync_thread_poll_timer(self, poll_was_needed);
         }
-        if inherited_keyring_ops > 0 {
+        if prompts_open {
             PlatformWindow::sync_capability_pump_timer(self);
         }
         // Dismissing one menu window closes the entire open menu chain, including submenus.
@@ -1253,7 +1271,7 @@ impl HeadlessWindow {
         }
     }
 
-    /// Transfers app lifetime work (threads and keyring state) from the closed root window to the
+    /// Transfers app lifetime work (threads and open prompts) from the closed root window to the
     /// first remaining non-menu window after closing the root's menus and owned windows; returns
     /// whether any window remains.
     fn hand_over_from_closed_root(&mut self) -> bool {
@@ -1264,15 +1282,16 @@ impl HeadlessWindow {
         };
         if let Some(lw) = self.common.layout_window.as_mut() {
             let threads = lw.take_threads_for_heir();
-            let keyring_ops = core::mem::take(&mut lw.keyring_manager.in_flight);
+            let prompts = lw.take_prompts_for_heir();
+            let mut prompts_open = false;
             let poll_was_needed = PlatformWindow::thread_poll_needed(heir);
             if let Some(heir_lw) = heir.common.layout_window.as_mut() {
-                heir_lw.keyring_manager.mark_requests_dispatched(keyring_ops);
+                prompts_open = heir_lw.adopt_prompts(prompts);
                 if heir_lw.adopt_handed_over_threads(threads) {
                     PlatformWindow::sync_thread_poll_timer(heir, poll_was_needed);
                 }
             }
-            if keyring_ops > 0 {
+            if prompts_open {
                 PlatformWindow::sync_capability_pump_timer(heir);
             }
         }
@@ -1910,6 +1929,7 @@ impl HeadlessWindow {
                 on_screen: point.position,
                 is: Toucher::from(point.tool_type),
                 mouse_after,
+                time: EventTime::Now,
             },
             "headless.touch",
             &mut |window, result| {
@@ -2329,12 +2349,24 @@ impl PlatformWindow for HeadlessWindow {
     }
 
     fn write_clipboard_copy(&mut self, copy: &ClipboardCopy) -> Published {
+        let says = self.clipboard_says.at_once;
+        match says {
+            Published::Refused => return Published::Refused,
+            Published::Done | Published::Unmarked | Published::NotKnown | Published::NotYet(_) => {}
+        }
         self.clipboard
             .lock()
             .map_or(Published::Refused, |mut held| {
                 *held = Some(copy.payload().clone());
-                Published::Done
+                says
             })
+    }
+
+    fn copy_outcome(
+        &self,
+        _receipt: azul_layout::managers::clipboard::CopyReceipt,
+    ) -> Published {
+        self.clipboard_says.later
     }
 
     fn read_clipboard_payload(&mut self) -> Option<ClipboardPayload> {
@@ -12743,6 +12775,12 @@ mod tests {
     // (`tests/an_app_hears_what_happens_once.rs`).
     mod an_app_hears_what_happens_once;
 
+    // Two windows of an app both hear of a gamepad or a HID device (`tests/the_reports_of_the_devices_reach_every_window.rs`).
+    mod the_reports_of_the_devices_reach_every_window;
+
+    // FocusIn and FocusOut reach the boxes around a field (`tests/a_box_hears_the_focus_of_what_is_inside_it.rs`).
+    mod a_box_hears_the_focus_of_what_is_inside_it;
+
     // The system's BACK is one step in the app (`tests/one_back_is_one_step.rs`).
     mod one_back_is_one_step;
 
@@ -12774,6 +12812,9 @@ mod tests {
     // A tap clicks once, a finger that scrolls or that the system takes away clicks nothing, on every system with a touch
     // screen (`tests/the_first_finger_is_the_mouse_of_its_window.rs`).
     mod the_first_finger_is_the_mouse_of_its_window;
+
+    // A finger pulls a list along and lets it roll (`tests/a_finger_scrolls_the_box_under_it.rs`).
+    mod a_finger_scrolls_the_box_under_it;
 
     // The window's tooltip opens once, stays while the pointer moves inside its element and goes when
     // it has left (`tests/a_tooltip_stays_while_the_pointer_is_on_its_element.rs`).
@@ -12852,6 +12893,10 @@ mod tests {
     // The menu of a right click opens at the pointer, the menu of a node where the node is on
     // the screen (`tests/a_menu_opens_where_it_was_asked_for.rs`).
     mod a_menu_opens_where_it_was_asked_for;
+
+    // An app that copies hears what became of it, once, in its window
+    // (`tests/an_app_hears_what_became_of_its_copy.rs`).
+    mod an_app_hears_what_became_of_its_copy;
 
     // A context menu's item counts into the model a rebuild's merge kept
     // (`tests/dataset_merge_repoint.rs`).
@@ -16732,6 +16777,46 @@ mod child_window_tests {
         root.pump_children();
         assert!(root.children.is_empty());
         assert!(!root.hand_over_from_closed_root(), "no window is left");
+    }
+
+    /// A window closes while a fingerprint prompt it opened is still on the screen. The person
+    /// answers it then, and the window that is left hears the answer.
+    #[test]
+    fn the_answer_to_a_prompt_of_a_closed_window_reaches_the_window_that_is_left() {
+        use azul_core::biometric::BiometricResult;
+
+        fn open_a_prompt(
+            window: &mut HeadlessWindow,
+        ) -> azul_layout::managers::shared_queue::SharedQueue<BiometricResult> {
+            let lw = window.common.layout_window.as_mut().unwrap();
+            lw.biometric_manager.mark_requests_dispatched(1);
+            lw.app_services.biometric.results.clone()
+        }
+        fn heard(window: &mut HeadlessWindow) -> Option<BiometricResult> {
+            let lw = window.common.layout_window.as_mut().unwrap();
+            crate::desktop::shell2::common::capability_pump::pump(lw);
+            lw.biometric_manager.last_result()
+        }
+
+        let mut root = root();
+        root.queue_window_create(window(root_layout, "compose"));
+        root.queue_window_create(window(root_layout, "contacts"));
+        root.pump_children();
+
+        // A child closes: the root hears it.
+        let sheet = open_a_prompt(&mut root.children[1]);
+        root.children[1].close();
+        root.pump_children();
+        assert_eq!(child_ids(&root), vec!["compose".to_string()]);
+        sheet.push(BiometricResult::Cancelled);
+        assert_eq!(heard(&mut root), Some(BiometricResult::Cancelled));
+
+        // The root closes: the child hears it.
+        let sheet = open_a_prompt(&mut root);
+        root.close();
+        assert!(root.hand_over_from_closed_root());
+        sheet.push(BiometricResult::Authenticated);
+        assert_eq!(heard(&mut root.children[0]), Some(BiometricResult::Authenticated));
     }
 }
 

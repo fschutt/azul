@@ -76,7 +76,8 @@ pub use invite::{
 pub use invited::{NewPerson, NotComing, PersonStands};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use members::{
-    delete_account, make_private, remove_member, set_role, suspend_member, GivenRole,
+    delete_account, make_private, remove_member, resume_member, set_role, suspend_member,
+    GivenRole,
 };
 pub use new_account::NewAccount;
 pub use new_set::{NewSet, NoNewSet, SetCounts, SetSooner};

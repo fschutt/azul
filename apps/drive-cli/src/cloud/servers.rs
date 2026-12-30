@@ -39,6 +39,8 @@ use super::{
     args::Args,
     files,
     mail_server::mail_server,
+    new_key::new_key,
+    notice,
     people::{self, Keys},
     Output,
 };
@@ -91,6 +93,7 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "invite" => with_device(settings, args, |device| invite(device, args)),
         "recover" => recover(settings, args),
         "way-back" => with_device(settings, args, |device| way_back(device, args)),
+        "new-key" => with_device(settings, args, |device| new_key(device, args)),
         "lockdown" => with_device(settings, args, |device| lockdown(device, settings, args)),
         "sign-out" => leaves(settings, args),
         "refresh" => with_device(settings, args, refresh),
@@ -137,6 +140,10 @@ pub(super) fn starts(folder: PathBuf, way: Way) -> ClientSettings {
 fn with_device<T>(settings: &Settings, args: &Args, work: impl FnOnce(&ThisDevice) -> Result<T>) -> Result<T> {
     let device = ThisDevice::open(&folder_of(settings, args)?, &starts)?;
     let done = still_in(&device, work(&device));
+    // No e-mail says it, so every command does. The answer of the command stays as it is.
+    if let Some(notice) = device.notice() {
+        eprintln!("azdrive cloud: {}", notice::text_of(notice));
+    }
     device.stop();
     done
 }
@@ -216,7 +223,8 @@ fn account_keys(device: &ThisDevice) -> Option<String> {
         Ok(KeysNow::Good) => None,
         Ok(KeysNow::NoSignedTime) => Some(String::from(NO_TIME)),
         Ok(KeysNow::NobodyHasHerKey) => Some(String::from(
-            "this computer does not have your key, and you have no other computer in the account that could give it. Your paper has it",
+            "this computer does not have your key, and you have no other computer in the account that could give it. Your paper has it: azdrive \
+             cloud new-key --paper FILE",
         )),
         Err(why) => Some(format!("the keys of the account: {why}")),
     }
@@ -224,7 +232,7 @@ fn account_keys(device: &ThisDevice) -> Option<String> {
 
 fn space_keys(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Option<String> {
     let says = match device.keep_keys_of(space, drive) {
-        Ok(SpaceKeyNow::Good) => return None,
+        Ok(SpaceKeyNow::Good | SpaceKeyNow::OfAnotherAccount) => return None,
         Ok(SpaceKeyNow::NoSignedTime) => NO_TIME,
         Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager)) => {
             "somebody who is out still has the key of these files; it changes when a computer of a manager is on"
@@ -248,6 +256,8 @@ fn with_note((mut value, mut text): Output, keys: &[String]) -> Output {
 /// Where a new account is opened, and the secret of an invitation when the line has one.
 struct Opens {
     storage: StorageAddress,
+    /// The rules with which it begins. The one who invites picks them, for example those of a company.
+    kind: AccountKind,
     voucher: Option<Voucher>,
 }
 
@@ -261,9 +271,10 @@ fn storage_of(said: &str, input: impl BufRead) -> Result<Opens> {
         input.take(MOST_TEXT).read_line(&mut line).context("the line on standard input")?;
     }
     match AzlinText::read(&line).map_err(|why| anyhow!("--storage: {why}"))? {
-        AzlinText::Storage(storage) => Ok(Opens { storage, voucher: None }),
+        AzlinText::Storage(storage) => Ok(Opens { storage, kind: AccountKind::Personal, voucher: None }),
         AzlinText::Invited(invited) if from_input => Ok(Opens {
             storage: invited.storage,
+            kind: invited.kind,
             voucher: Some(Voucher::from_bytes(*invited.secret.bytes())),
         }),
         AzlinText::Invited(_) => {
@@ -284,13 +295,13 @@ fn signup(settings: &Settings, args: &Args) -> Result<Output> {
         anyhow!("--name NAME is missing: the people whom you let into your spaces read it. No server can read it, and it cannot be changed later")
     })?;
     let who = EntryNames::Person { name, mail: None, device: named(args, "--device-name")? };
-    let Opens { storage, voucher } = storage_of(line, std::io::stdin().lock())?;
+    let Opens { storage, kind, voucher } = storage_of(line, std::io::stdin().lock())?;
     // Before the account is opened: nobody shall have an account whose paper could not be written.
     let paper = args.path("--recovery-out");
     let paper = paper.ok_or_else(|| anyhow!("--recovery-out FILE is missing: without this paper nobody can bring the account back"))?;
     let paper = OutFile::prepare(&paper).with_context(|| format!("{}", paper.display()))?;
     let folder = folder_of(settings, args)?;
-    let new = SignUp::begin(&folder, &storage, AccountKind::Personal, &who)?;
+    let new = SignUp::begin(&folder, &storage, kind, &who)?;
     paper.write(new.paper().as_bytes()).with_context(|| format!("{}", paper.path().display()))?;
 
     let client = connect(&folder, &storage, &starts)?;
@@ -469,12 +480,12 @@ fn recover(settings: &Settings, args: &Args) -> Result<Output> {
 }
 
 /// Writes a text that lets somebody into the account, into a file that only the user can read.
-fn write_secret(file: &OutFile, text: &str) -> Result<(), Fault> {
+pub(super) fn write_secret(file: &OutFile, text: &str) -> Result<(), Fault> {
     file.write(text.as_bytes()).map_err(|why| Fault::Computer(format!("{}: {why}", file.path().display())))
 }
 
 /// `None`: it counts already.
-fn starts_later(counts: Counts) -> Option<String> {
+pub(super) fn starts_later(counts: Counts) -> Option<String> {
     match counts {
         Counts::AtOnce => None,
         Counts::From(from) => Some(azul_storage::time::iso8601(from.as_secs())),
@@ -661,7 +672,15 @@ fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Out
         NewKey::Made => (true, ""),
         NewKey::Later => (false, ". Your new key comes as soon as the servers know the time"),
     };
-    let (files, from, on_them) = match (gone.files, wipe) {
+    let (files, from, on_them) = files_on_them(gone.files, wipe);
+    let text = format!("{} devices are out. Each of them has to be let in again{later}\n{on_them}", ids.len());
+    let value = json!({"ok": true, "taken_out": ids, "new_key": new_key, "files": files, "files_go_from": from});
+    and_keys(device, settings, args, ((value, text), Keys::ToLookAfter))
+}
+
+/// What the devices that went do with their files: a word, the time from which on it counts, and a text.
+pub(super) fn files_on_them(files: FilesThere, wipe: Wipe) -> (&'static str, Option<String>, String) {
+    match (files, wipe) {
         (FilesThere::Stay, Wipe::Keep) => ("stay", None, String::new()),
         (FilesThere::Stay, Wipe::Erase) => (
             "stay",
@@ -677,15 +696,15 @@ fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Out
             );
             ("go", Some(from), text)
         }
-    };
-    let text = format!("{} devices are out. Each of them has to be let in again{later}\n{on_them}", ids.len());
-    let value = json!({"ok": true, "taken_out": ids, "new_key": new_key, "files": files, "files_go_from": from});
-    and_keys(device, settings, args, ((value, text), Keys::ToLookAfter))
+    }
 }
 
 fn refresh(device: &ThisDevice) -> Result<Output> {
     device.renew()?;
-    Ok((json!({"ok": true}), String::from("signed in again\n")))
+    Ok((
+        json!({"ok": true, "notice": device.notice().map(notice::value_of)}),
+        String::from("signed in again\n"),
+    ))
 }
 
 /// What the state folder says. It asks no server.
@@ -747,7 +766,7 @@ fn devices(device: &ThisDevice) -> Result<Output> {
 }
 
 /// A day as `2026-12-30`.
-fn day_of(day: DayStart) -> String {
+pub(super) fn day_of(day: DayStart) -> String {
     let time = azul_storage::time::iso8601(day.start().as_secs());
     time.split_once('T').map_or(time.clone(), |(day, _)| day.to_string())
 }

@@ -10,7 +10,7 @@ tools = ["createrepo-c"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_CREATEREPO_C\" -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_CREATEREPO_C\" -- --version"
 timeout = 180
 
 [pass]

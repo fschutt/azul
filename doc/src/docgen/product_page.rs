@@ -290,12 +290,6 @@ pub fn headline_problem(headline: &str) -> Option<String> {
     }
 }
 
-/// The title in the band at the top of a page: the headline when there is one, otherwise the name of
-/// the product.
-pub fn heading_of<'a>(name: &'a str, headline: Option<&'a str>) -> &'a str {
-    headline.map(str::trim).filter(|h| !h.is_empty()).unwrap_or(name)
-}
-
 /// What can be wrong with the data of the pages.
 pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
     let mut problems = Vec::new();

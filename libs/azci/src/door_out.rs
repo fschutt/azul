@@ -47,11 +47,22 @@ pub trait World: Send + Sync {
     fn send(&self, call: Sending<'_>) -> Result<Came, String>;
 }
 
+/// Whether the door leads a job to this address: one of the internet that is not of this machine or its network. Every way out asks this one question, the
+/// requests that azci sends for a job and the connections that it only passes on.
+pub fn is_outside(address: IpAddr) -> bool {
+    outside(address, is_of_this_network)
+}
+
+fn outside(address: IpAddr, is_ours: impl Fn(IpAddr) -> bool) -> bool {
+    is_public(address) && !is_ours(address)
+}
+
 /// Whether a public address is one of this machine or of a network that it stands in: what listens there does not expect the internet. A router
 /// keeps that away from the devices of a house, and a job stands behind it.
-pub fn is_of_this_network(address: IpAddr) -> bool {
+fn is_of_this_network(address: IpAddr) -> bool {
     let read = |file: &str| std::fs::read_to_string(file).unwrap_or_default();
-    match address {
+    // `::ffff:203.0.113.5` is 203.0.113.5 in the writing of IPv6
+    match address.to_canonical() {
         IpAddr::V4(v4) => in_a_route(v4, &read("/proc/net/route")) || std::net::UdpSocket::bind((v4, 0)).is_ok(),
         IpAddr::V6(v6) => in_a_prefix(v6, &read("/proc/net/if_inet6")) || std::net::UdpSocket::bind((v6, 0)).is_ok(),
     }
@@ -78,7 +89,7 @@ fn in_a_route(address: std::net::Ipv4Addr, lines: &str) -> bool {
 }
 
 /// Whether an address is one of the internet: not of this machine, of a home or office network, of a carrier or of nothing.
-pub fn is_public(address: IpAddr) -> bool {
+fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => is_public_4(v4),
         IpAddr::V6(v6) => {
@@ -125,7 +136,7 @@ fn is_public_4(address: Ipv4Addr) -> bool {
         || (a == 198 && (18..20).contains(&b)))
 }
 
-/// The names of the internet with their public addresses only. The connection goes to the addresses that were looked at, so a name that has
+/// The names of the internet with their addresses outside of this network only ([`is_outside`]). The connection goes to the addresses that were looked at, so a name that has
 /// another address a moment later gains nothing.
 #[derive(Debug, Default)]
 struct PublicOnly(DefaultResolver);
@@ -134,7 +145,7 @@ impl Resolver for PublicOnly {
     fn resolve(&self, uri: &http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let found = self.0.resolve(uri, config, timeout)?;
         let mut kept = self.empty();
-        found.iter().filter(|address| is_public(address.ip())).for_each(|address| kept.push(*address));
+        found.iter().filter(|address| is_outside(address.ip())).for_each(|address| kept.push(*address));
         if kept.is_empty() {
             return Err(ureq::Error::HostNotFound);
         }

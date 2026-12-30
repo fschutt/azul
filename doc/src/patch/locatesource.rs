@@ -196,45 +196,6 @@ pub fn retrieve_item_source(project_root: &Path, item_qname_or_path: &str) -> Re
     retrieve_qualified_item_source(project_root, item_qname_or_path)
 }
 
-/// Retrieves the source code with pre-computed cargo metadata (more efficient for batch operations)
-pub fn retrieve_item_source_with_metadata(
-    project_root: &Path,
-    item_qname_or_path: &str,
-    current_crate_name: &str,
-    metadata: &CargoMetadata,
-) -> Result<String> {
-    if is_file_path(item_qname_or_path) {
-        return retrieve_direct_file_content(project_root, item_qname_or_path);
-    }
-
-    let (effective_project_root, qname_for_parser) =
-        determine_effective_root_and_qname_with_metadata(
-            project_root,
-            item_qname_or_path,
-            current_crate_name,
-            metadata,
-        )?;
-
-    let symbols = parser::parse_directory(&effective_project_root)
-        .map_err(SourceRetrieverError::SymbolError)?;
-
-    let symbol_info = symbols
-        .get(qname_for_parser)
-        .ok_or_else(|| SourceRetrieverError::ItemNotInSymbolMap(qname_for_parser.to_string()))?;
-
-    // Ensure source_vertex_id from parser is correctly resolved
-    let mut source_file_path = PathBuf::from(symbol_info.source_vertex_id.trim_matches('"'));
-    if !source_file_path.is_absolute() {
-        source_file_path = effective_project_root.join(&source_file_path);
-    }
-
-    if !source_file_path.exists() {
-        return Err(SourceRetrieverError::FileNotFound(source_file_path.clone()));
-    }
-
-    extract_source_from_symbol_info(&source_file_path, symbol_info, qname_for_parser)
-}
-
 fn is_file_path(path_str: &str) -> bool {
     path_str.ends_with(".rs") || path_str.contains('/') || path_str.contains('\\')
 }

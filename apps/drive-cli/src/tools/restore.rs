@@ -132,7 +132,7 @@ fn word_of(plan: &RestorePlan, target: &str) -> String {
 }
 
 pub(super) fn run_probe(cx: &Ctx<'_, '_>, spec: &ProcSpec, state: &str) -> Result<Vec<u8>, Failure> {
-    let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
+    let captured = cx.parts.runner.work(spec).map_err(|e| tool_missing(&spec.program, &e))?;
     if !captured.exit.success() {
         return Err(restore_failed(&spec.program, &captured.exit, state));
     }

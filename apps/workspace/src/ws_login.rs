@@ -185,6 +185,10 @@ pub(crate) enum Refusal {
     NotAsked,
     /// This computer has no way to ask: no finger, no password, no PIN.
     NobodyAsks,
+    /// The account on this computer has no password that could be typed.
+    NoPassword,
+    /// The computer did not check the password: its rules ask for something else.
+    NotChecked,
     /// The dialog of an earlier question is still on the screen: a yes to it must not count for this one.
     StillOpen,
     /// This computer has no keyring that answers.
@@ -256,6 +260,8 @@ impl Refusal {
             Refusal::StillOpen => Words::new("azworkspace-kept-check-open"),
             Refusal::NotAsked => Words::new("azworkspace-login-not-asked"),
             Refusal::NobodyAsks => Words::new("azworkspace-kept-check-unavailable"),
+            Refusal::NoPassword => Words::new("azworkspace-kept-check-no-password"),
+            Refusal::NotChecked => Words::new("azworkspace-kept-check-not-checked"),
             Refusal::Denied | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
             Refusal::NoAccount => Fault::NoKey.words(),
             Refusal::KeyGone => Words::new("azworkspace-login-key-gone"),
@@ -274,12 +280,13 @@ impl Refusal {
     #[must_use]
     pub(crate) const fn has_details(&self) -> bool {
         match self {
-            Refusal::NoAccount | Refusal::Exists | Refusal::NobodyAsks | Refusal::NoFileChosen | Refusal::NoCodeTyped => false,
+            Refusal::NoAccount | Refusal::Exists | Refusal::NobodyAsks | Refusal::NoPassword | Refusal::NoFileChosen | Refusal::NoCodeTyped => false,
             Refusal::Closed
             | Refusal::WrongPassword
             | Refusal::LockedOut
             | Refusal::Denied
             | Refusal::NotAsked
+            | Refusal::NotChecked
             | Refusal::StillOpen
             | Refusal::NoKeyring
             | Refusal::Broken(_)
@@ -859,7 +866,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     match job.question.wait() {
         Said::Yes => person = job.question.person(),
         // he did not say no: the code of his own account lets him in
-        Said::No(refusal @ (Refusal::NotAsked | Refusal::NobodyAsks)) => {
+        Said::No(refusal @ (Refusal::NotAsked | Refusal::NobodyAsks | Refusal::NotChecked)) => {
             if !leaves_his_ways(job) {
                 return Came::Refused(refusal);
             }

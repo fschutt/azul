@@ -1031,12 +1031,6 @@ pub fn haskell_data_name(name: &str) -> String {
     sanitize_type_identifier(name)
 }
 
-/// Convert an IR type name to the FFI-side raw name: prefix `Az` so it
-/// matches the C symbol convention. Used for C symbol references.
-pub fn haskell_ffi_type_name(name: &str) -> String {
-    format!("Az{}", name)
-}
-
 /// Does this Haskell type name shadow a Prelude type? Variants that
 /// carry payloads of these types trip GHC's "Ambiguous occurrence"
 /// check because the local `Azul.Types.<Name>` clashes with `Prelude.<Name>`.
@@ -1146,19 +1140,6 @@ pub fn haskell_variant_name(enum_name: &str, variant_name: &str) -> String {
     sanitize_type_identifier(&combined)
 }
 
-/// Convert a snake/camel name to a Haskell value identifier (lower
-/// first letter, sanitised against reserved words).
-pub fn haskell_value_name(name: &str) -> String {
-    sanitize_value_identifier(&lower_first_word(name))
-}
-
-/// Idiomatic method name: `new` → `withT`/`create`. The actual choice
-/// of `with` vs `create` happens in `wrappers.rs`; this helper just
-/// produces the lower-camel base.
-pub fn haskell_method_name(method_name: &str) -> String {
-    sanitize_value_identifier(&lower_first_word(method_name))
-}
-
 /// Sanitize an identifier intended to be a value-level name (must
 /// start with a lowercase letter). Reserved words are mangled with
 /// a trailing prime (`'`), per the Haskell convention for "modified"
@@ -1251,22 +1232,6 @@ fn is_haskell_reserved(s: &str) -> bool {
             | "where"
             | "_"
     )
-}
-
-fn lower_first_word(s: &str) -> String {
-    // Treat input as either snake_case or PascalCase; produce
-    // camelCase suitable for value identifiers.
-    if s.contains('_') {
-        let mut parts = s.split('_').filter(|p| !p.is_empty());
-        let first = parts.next().unwrap_or("");
-        let mut out = first.to_ascii_lowercase();
-        for p in parts {
-            out.push_str(&upper_camel_first_word(p));
-        }
-        out
-    } else {
-        lower_first(s)
-    }
 }
 
 fn upper_camel_first_word(s: &str) -> String {

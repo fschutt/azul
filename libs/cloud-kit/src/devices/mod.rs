@@ -19,6 +19,7 @@
 //! | `anew.rs` | the key of a person whom a colleague has let in again |
 //! | `names.rs` | the names of people, devices and groups |
 //! | `new_ways.rs` | a new paper, and cards for three people |
+//! | `notice.rs` | what the servers say about the account itself, for example that its paid time ends |
 //! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
 //! | `change.rs` | another computer comes in, or goes |
 //! | `people.rs` | inviting another person, and sharing a space with her |
@@ -60,6 +61,7 @@ mod mail_server;
 mod months;
 mod names;
 mod new_ways;
+mod notice;
 mod own_spaces;
 mod paying;
 mod people;
@@ -83,9 +85,10 @@ pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_seams::AccountKind;
+pub use azlin_session::AccountNotice;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
-pub use anew::{FoundKey, HerPaper, MadeKey, WhoHasHerKey};
+pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};

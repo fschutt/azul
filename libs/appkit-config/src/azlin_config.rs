@@ -945,8 +945,8 @@ impl Channel {
 /// matter, and not a choice: [`crate::anchors::UpdatePolicy`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateChoices {
-    /// Updates are fetched and verified in the background and the app shows
-    /// its banner; `false`: only when the user asks in the manager.
+    /// Updates are fetched and verified in the background. `false`: the app and the manager still look for new versions and say so, and nothing is
+    /// fetched or installed until the user asks for it.
     pub autoupdate: bool,
     /// The channel the app's manifest is read for.
     pub channel: Channel,

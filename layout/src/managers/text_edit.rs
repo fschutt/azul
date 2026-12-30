@@ -402,6 +402,15 @@ pub struct CompositionStep {
     pub composition: Composition,
 }
 
+/// A field whose text has changed owes its callbacks an `Input`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EditNotice {
+    /// The editing host, or a node in it.
+    pub host: DomNodeId,
+    /// The keyboard that changed the text.
+    pub seat_id: u64,
+}
+
 /// Unified text editing manager.
 ///
 /// `multi_cursor` is the single source of truth for cursor/selection positions.
@@ -474,7 +483,11 @@ pub struct TextEditManager {
     /// break). The host pass drains this and dispatches an `Input` event per
     /// host, so widget mirrors observe every committed edit, not only
     /// insertions.
-    pub pending_edit_notifications: Vec<DomNodeId>,
+    pub pending_edit_notifications: Vec<EditNotice>,
+    /// The keyboard whose text the callback that runs now hears of; the first one's between callbacks.
+    pub heard_seat: u64,
+    /// The changes that are applied now come from callbacks that heard of a text: what they put in is an answer.
+    pub is_answering: bool,
     /// Text nodes whose committed content changed this pass - one entry per
     /// `LayoutWindow::update_text_cache_after_edit` (the single overlay
     /// writer), so every path that lands text here: typed characters,
@@ -688,6 +701,8 @@ impl TextEditManager {
             composition_steps: BTreeMap::new(),
             told_composition_steps: BTreeMap::new(),
             pending_edit_notifications: Vec::new(),
+            heard_seat: azul_core::window::PRIMARY_POINTER_SEAT,
+            is_answering: false,
             pending_text_changed: Vec::new(),
             value_at_focus: None,
             typing_style: None,
@@ -746,6 +761,12 @@ impl TextEditManager {
         self.multi_cursor
             .as_ref()
             .and_then(MultiCursorState::get_primary_cursor)
+    }
+
+    /// The callbacks of the field that `host` is in hear at the end of the pass that seat `seat_id` changed its text.
+    pub fn owe_edit_notice(&mut self, host: DomNodeId, seat_id: u64) {
+        self.pending_edit_notifications
+            .push(EditNotice { host, seat_id });
     }
 
     /// The carets and selections of the keyboard of seat `seat_id`.
@@ -1364,10 +1385,10 @@ impl crate::managers::NodeIdRemap for TextEditManager {
         // Queued `Input` notifications name the host they belong to; a host
         // that was unmounted has no event to dispatch, and keeping the id
         // would dispatch it at the node that took its place.
-        self.pending_edit_notifications.retain_mut(|node| {
-            match map.resolve_dom_node_id(dom, *node) {
+        self.pending_edit_notifications.retain_mut(|notice| {
+            match map.resolve_dom_node_id(dom, notice.host) {
                 Some(new_id) => {
-                    *node = new_id;
+                    notice.host = new_id;
                     true
                 }
                 None => false,
@@ -2688,10 +2709,11 @@ mod autotest_generated {
     #[test]
     fn autotest_remap_rewrites_and_prunes_pending_edit_notifications() {
         let mut m = TextEditManager::new();
+        let notice = |host| EditNotice { host, seat_id: 5 };
         m.pending_edit_notifications = vec![
-            dom_node(DOM0, Some(NodeId::new(1))),
-            dom_node(DOM0, Some(NodeId::new(4))),
-            dom_node(DOM1, Some(NodeId::new(4))),
+            notice(dom_node(DOM0, Some(NodeId::new(1)))),
+            notice(dom_node(DOM0, Some(NodeId::new(4)))),
+            notice(dom_node(DOM1, Some(NodeId::new(4)))),
         ];
 
         m.remap_node_ids(
@@ -2702,8 +2724,8 @@ mod autotest_generated {
         assert_eq!(
             m.pending_edit_notifications,
             vec![
-                dom_node(DOM0, Some(NodeId::new(0))),
-                dom_node(DOM1, Some(NodeId::new(4))),
+                notice(dom_node(DOM0, Some(NodeId::new(0)))),
+                notice(dom_node(DOM1, Some(NodeId::new(4)))),
             ],
             "surviving hosts are rewritten, unmounted ones dropped, other DOMs untouched"
         );

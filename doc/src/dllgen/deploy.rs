@@ -423,24 +423,6 @@ pub struct AssetInfo {
 }
 
 impl AssetInfo {
-    /// Format file size in human-readable form (KB, MB, GB)
-    pub fn humanize_size(&self) -> String {
-        match self.size {
-            None => "N/A".to_string(),
-            Some(bytes) => {
-                if bytes < 1024 {
-                    format!("{}B", bytes)
-                } else if bytes < 1024 * 1024 {
-                    format!("{:.1}KB", bytes as f64 / 1024.0)
-                } else if bytes < 1024 * 1024 * 1024 {
-                    format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
-                } else {
-                    format!("{:.1}GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-                }
-            }
-        }
-    }
-
     /// Check if an asset exists and get its size
     pub fn from_path(path: &Path, description: &str) -> Self {
         let is_present = path.exists();

@@ -230,6 +230,25 @@ already, --yes puts this in its place.",
         examples: &["azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt"],
     },
     CommandSpec {
+        name: "cloud new-key",
+        summary: "find your key with the paper, or make a new one",
+        usage: "cloud new-key --paper FILE | --contacts FILE | [--recovery-out FILE] [--lock-others [--erase]] --yes",
+        details: "For an account on storage servers, when a colleague has let this computer in and it does not have your key. As long as another \
+device of yours is in the account, that one gives the key when you open AzDrive there. Otherwise --paper or --contacts finds it, also with a paper \
+that does not count any more, and nothing is lost.\n\nWithout both the command makes a new key. The files that only you could open stay closed then, \
+until you find a paper of yours and run the command again with it. Files that others have too open again. --recovery-out writes a new paper; without \
+it the paper that you have stays the one that brings you back. Only --yes makes a key.",
+        flags: &[
+            valued("paper", "FILE", "the text of your paper; - reads standard input"),
+            valued("contacts", "FILE", "the texts of the cards of two people, one below the other; - reads standard input"),
+            valued("recovery-out", "FILE", "the new paper; only this user can read the file"),
+            switch("lock-others", "take every other device of yours out with it, for example a stolen phone that has the key"),
+            switch("erase", "these devices also delete the files of the account, a day later"),
+            switch("yes", "do it"),
+        ],
+        examples: &["azdrive cloud new-key --paper ./paper.txt", "azdrive cloud new-key --recovery-out ./new-paper.txt --yes"],
+    },
+    CommandSpec {
         name: "cloud sign-out",
         summary: "sign out on this computer and delete its keys",
         usage: "cloud sign-out --yes [--leave-uploads] [--closed]",
@@ -365,7 +384,8 @@ git-remote-azlin runs it for git clone azlin::drive://<drive id>; git starts it.
         summary: "get new credentials and the node list at once",
         usage: "cloud refresh",
         details: "Gets new credentials and the list of nodes from the token server at once, ahead of \
-the next command that finds them due.",
+the next command that finds them due. On storage servers the answer also says when the paid time of the \
+account ends; after a payment this command takes that line away.",
         flags: &[],
         examples: &["azdrive cloud refresh"],
     },

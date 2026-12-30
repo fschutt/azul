@@ -75,9 +75,8 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | 12.4 `cargo check` for wasm32 works, the x86_64 target probe fails | cargo check in rustc-mini-workspace. The x86_64 probe cannot be tested: it needs Higan's rustc |
 | 12.5 `dlopen` from C and from a Rust cdylib works | dlopen-c-side-module, dlopen-rust-cdylib |
 | 12.5 the `proc-macro` crate type is dropped for the -dl target | Cannot be tested: it concerns the spec file of the rebuild of rustc, which is not a tool yet |
-| 12.6 memory64 is refused by Cranelift and Singlepass | engine-memory64 (known gap; NEWS when it passes) |
+| 12.6 memory64 is refused by Cranelift | engine-memory64 (known gap; NEWS when it passes) |
 | 12.7 linkers (Wild, mold) | Cannot be tested: they are plans, not tools of the store |
-| 12.8 Singlepass cannot run modules with exception handling | singlepass-exceptions (known gap) |
 | 14.1 the crash is the glibc of the bundle | see 12.1 |
 | 14.2 to 14.5 engine numbers, targets table, estimates of the rebuild | Cannot be tested: tables and plans. The rebuild proves itself in its own run (`wasix-rustc-build.sh`, `wasix-rustc-tests.sh`) |
 | 15.1 to 15.3 proc macros run with the store rustc | rustc-mini-workspace, proc-macros-registry |
@@ -86,7 +85,6 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | 17 start of rustc takes 1.7 s of validation | features-remembered |
 | 17 loading a module again in one process adds 730 MB | Cannot be tested: it shows only in an embedder that keeps loading modules; the command line loads once |
 | 17 Cranelift on AArch64 crashes on rustc.wasm | cranelift-arm-rustc, arm64-far-call |
-| 17.1 Singlepass on AArch64 panics (Relocation to big) | singlepass-arm-rustc (known gap; no patch exists) |
 | 18.1 LTO was refused by rustc 1.98.1 (LLVM 21 against 22) | rustc-lto-thin, rustc-lto-false: 1.100.1 has one LLVM for itself and its std |
 | 18.2 to 18.5 wasm rustc is 3 times slower, 13 times more memory | the baseline of rustc-mini-workspace holds build_seconds and peak_rss_mb. The comparison with a native rustc stays an experiment (`rustc-speed.sh`, `rustc-phases.sh`): it needs both side by side and is a ratio, not a pass or fail |
 | 19 the plan model | owner app: no tool bug in it |

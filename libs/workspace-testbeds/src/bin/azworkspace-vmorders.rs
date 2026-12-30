@@ -98,7 +98,11 @@ impl Trial {
         };
         let taken = server.take_from_accounts(known, &own, &items, &mut OsRng).map_err(|off| off.why.to_string())?;
         println!("{taken:#?}");
-        Ok(())
+        if taken.stuck.is_empty() {
+            Ok(())
+        } else {
+            Err(taken.stuck.iter().map(|stuck| stuck.off.why.to_string()).collect::<Vec<String>>().join("; "))
+        }
     }
 
     fn step(&self, step: &str, rest: &[String]) -> Result<(), String> {

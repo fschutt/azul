@@ -866,3 +866,49 @@ mod running_words_generated {
         assert_eq!(*out.lock().expect("the lock"), Some(5), "the handle the window gave");
     }
 }
+
+#[cfg(all(test, feature = "std"))]
+mod call_number_tests {
+    use super::*;
+
+    fn enter(callee: usize) -> Invocation {
+        enter_invocation(callee, &crate::refany::OptionRefAny::None, None)
+    }
+
+    fn refused(call: u64) -> bool {
+        std::panic::catch_unwind(|| ensure_call_runs(call, "CallbackInfo")).is_err()
+    }
+
+    #[test]
+    fn an_info_answers_only_while_its_call_runs() {
+        let outer = enter(1);
+        let number = outer.number();
+        {
+            // a callback that calls another one: both infos answer
+            let inner = enter(2);
+            assert_ne!(inner.number(), number);
+            ensure_call_runs(inner.number(), "CallbackInfo");
+            ensure_call_runs(number, "CallbackInfo");
+        }
+        ensure_call_runs(number, "CallbackInfo");
+        drop(outer);
+        assert!(refused(number));
+        // a later call of the same function is another call
+        let _later = enter(1);
+        assert!(refused(number));
+    }
+
+    #[test]
+    fn an_info_of_a_running_call_is_refused_on_another_thread() {
+        let call = enter(1);
+        let number = call.number();
+        assert!(std::thread::spawn(move || refused(number))
+            .join()
+            .expect("the thread ran"));
+    }
+
+    #[test]
+    fn an_info_the_engine_has_not_handed_out_answers() {
+        ensure_call_runs(0, "CallbackInfo");
+    }
+}

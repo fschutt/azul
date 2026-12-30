@@ -16,9 +16,9 @@ use azlin_chain::{
     VerifiedRestore,
 };
 use azlin_merkle::{LeafIndex, MemStore, Tree, TreeAlg};
-use azlin_regbase::Place;
+use azlin_regbase::{EntryRead, Fits, Kept, Place, ReadList};
 use azlin_seams::sim::Rng;
-use azlin_seams::{hash48, AccountId, SpaceId};
+use azlin_seams::{hash48, AccountId, ChainSeq, RestoreEpoch, SpaceId};
 
 use common::*;
 
@@ -291,6 +291,63 @@ fn the_rows_of_one_record_can_come_one_after_the_other_and_two_records_never_hav
     assert_eq!(
         known.add(verified(&another)),
         Err(RestoreRefusal::AnotherOne(epoch(FIRST)))
+    );
+}
+
+/// Anna's log as a device has read it that has followed all restores: up to entry 101, and the entries 91 to 99 are other ones than those of
+/// the time before the first restore.
+struct AnnasLog<'a>(&'a Restores);
+
+impl ReadList for AnnasLog<'_> {
+    fn restores(&self) -> RestoreEpoch {
+        epoch(SECOND)
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        match seq.get() {
+            n @ 0..=90 => EntryRead::Hash(head_at(log(), n, 0).hash),
+            n @ 91..=101 => EntryRead::Hash(head_at(log(), n, 1).hash),
+            _ => EntryRead::NotReadYet,
+        }
+    }
+
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        self.0.kept_since(&log(), restores, epoch(SECOND))
+    }
+}
+
+/// Bob has signed a file on Monday and named the newest entry of the team log that he had read. Since then the log was set back twice. A place
+/// that a restore has taken away is no fault of his, and an invented one is.
+#[test]
+fn a_place_from_before_two_restores_is_found_or_is_lost_and_nobody_is_blamed() {
+    let named = |n: u64, variant: u8, restores: u64| Place {
+        seq: seq(n),
+        hash: head_at(log(), n, variant).hash,
+        restores: epoch(restores),
+    };
+    let first = back_to(FIRST, 0, 90);
+    let second = map_signed_after(SECOND, FIRST, vec![head_at(log(), 99, 1)]);
+    let known = read(&[&first, &second]);
+    let fits = |known: &Restores, place: Place| place.fits(&AnnasLog(known));
+    for (place, expected) in [
+        (named(88, 0, 0), Fits::Same),
+        (named(90, 0, 0), Fits::Same),
+        (named(91, 0, 0), Fits::LostWithRestore),
+        (named(88, 5, 0), Fits::OtherHash),
+        (named(99, 1, FIRST), Fits::Same),
+        (named(100, 0, FIRST), Fits::LostWithRestore),
+        (named(101, 1, SECOND), Fits::Same),
+        (named(102, 1, SECOND), Fits::NotReadYet),
+    ] {
+        assert_eq!(fits(&known, place), expected, "{place:?}");
+    }
+    // Without the record of the first restore nobody can say what it took.
+    assert_eq!(fits(&read(&[&second]), named(88, 0, 0)), Fits::NotKnown);
+    let all = Kept::UpTo(ChainSeq::new(u64::MAX));
+    assert_eq!(
+        known.kept_since(&log(), epoch(FIRST), epoch(FIRST)),
+        all,
+        "no restore lies in between"
     );
 }
 

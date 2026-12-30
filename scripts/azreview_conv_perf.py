@@ -4,7 +4,7 @@
     python3 scripts/azreview_conv_perf.py --bin target/release/AzReview [--window cpu|gpu|default] [--out DIR]
         (a real window: announce it first, it is the user's screen)
 
-Runs ONE AzReview with the mock agent on a folder of three pages (`AZREVIEW_PROFILE=1`, `AZ_DEBUG_DAMAGE=1`) and reports,
+Runs ONE AzReview with the mock agent on a folder of three pages (`AZREVIEW_PROFILE=1`, `AZ_DEV=debug-damage`) and reports,
 in order:
 
   none      the frames of a wheel scroll across the three pages with no conversation (the base)
@@ -108,7 +108,7 @@ def body(args, logs, out):
     folder = os.path.join(logs, "folder")
     os.makedirs(data_dir, exist_ok=True)
     fixture(folder)
-    env = {"AZREVIEW_PROFILE": "1", "AZ_DEBUG_DAMAGE": "1"}
+    env = {"AZREVIEW_PROFILE": "1", "AZ_DEV": "debug-damage"}
     app = e2e.App("conv-perf", binary,
                   [folder, "--data-dir", data_dir, "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en",
                    "--dwell-input", "off", "--standby", "off", "--agent", "mock", "--agent-delay-ms", "60000"],

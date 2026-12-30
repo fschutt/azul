@@ -93,8 +93,13 @@ impl Teller {
             | NotDone::Stopped
             | NotDone::Disk(_) => false,
         };
+        is_no_answer && self.goes_to_another()
+    }
+
+    /// Doubts the last answer, and says whether another server is asked after it. After [`ROUNDS`] of them it is not.
+    pub(crate) fn goes_to_another(&mut self) -> bool {
         let is_new = self.last.is_some_and(|last| !self.doubted.contains(&last));
-        if !is_no_answer || !is_new || self.doubted.len() + 1 >= ROUNDS {
+        if !is_new || self.doubted.len() + 1 >= ROUNDS {
             return false;
         }
         self.doubt();

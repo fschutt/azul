@@ -220,3 +220,37 @@ fn settings_with_a_login_are_told_from_those_without() {
         assert!(!holds_a_login(text), "{text}");
     }
 }
+
+#[test]
+fn what_a_program_reads_of_the_system_holds_no_folder_of_a_person_or_of_azci() {
+    let (_scratch, base, private) = machine("system");
+    fs::create_dir_all(base.join("system/lib")).unwrap();
+    let at = |path: &str| private.system_at(&base.join(path), "/usr");
+    let Ok(OfSystem::Mount(mount)) = at("system") else { panic!("{:?}", at("system")) };
+    assert_eq!((mount.from(), mount.how()), (base.join("system").as_path(), How::Read));
+    // a machine does not have each of them, and a link can lead to a package that is gone
+    symlink(base.join("gone"), base.join("dangling")).unwrap();
+    for path in ["no-such", "system/lib/no-such/deeper", "dangling"] {
+        assert!(matches!(at(path), Ok(OfSystem::Absent)), "{path}");
+    }
+    // a home, keys or azci in there: no box
+    assert_eq!(why(private.system_at(&base, "/usr")), Hidden::Home);
+    assert_eq!(why(at("keys")), Hidden::Keys(base.join("keys")));
+    assert_eq!(why(at("azci")), Hidden::Azci(base.join("azci")));
+    // a link that leads somewhere else shows nobody what lies there
+    symlink(base.join("home/p"), base.join("system/link")).unwrap();
+    assert!(matches!(at("system/link"), Err(NoBox::Made(why)) if why.contains("home/p")));
+}
+
+#[test]
+fn a_program_of_the_list_is_one_file_and_none_of_a_home_with_keys_or_of_azci() {
+    let (_scratch, base, private) = machine("program");
+    fs::write(base.join("home/p/tools/tool"), "tool").unwrap();
+    let none = base.join("none");
+    let sources = Sources { private: &private, files: &none, whose: Whose::Azci, own: &none, seen: &none, temporary: &none, cargo: &none, cache: &none };
+    let shown = |path: &str| sources.mount(&Source::Program(base.join(path)), "/x", How::Read);
+    assert_eq!(shown("home/p/tools/tool").unwrap().from(), base.join("home/p/tools/tool"));
+    assert!(shown("home/p/tools").is_err(), "a folder is no program");
+    assert_eq!(why(shown("home/.ssh/key")), Hidden::Keys(base.join("home/.ssh")));
+    assert_eq!(why(shown("azci/bin/rustup")), Hidden::Azci(base.join("azci")));
+}

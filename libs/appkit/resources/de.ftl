@@ -35,6 +35,10 @@ kit-copy-no-answer = das System hat nicht geantwortet
 kit-received-no-mark = Als { $name } gespeichert. Dieser Datenträger kann empfangene Dateien nicht kennzeichnen. Ihr Computer fragt deshalb nicht nach, bevor er sie ausführt.
 kit-dialog-failed = Der Dialog ist nicht erschienen: { $why }
 kit-place-without-path = Dieser Ort hat keinen Pfad auf diesem Computer.
+kit-clip-refused = Nicht kopiert: Die Zwischenablage hat es nicht angenommen. Versuchen Sie es noch einmal.
+kit-clip-cannot = Nicht kopiert: Das passt nicht in die Zwischenablage.
+kit-clip-unmarked = Kopiert, aber der Verlauf der Zwischenablage auf diesem Gerät kann es behalten.
+kit-clip-not-known = Dieses Gerät meldet nicht, ob es kopiert wurde. Fügen Sie es zur Probe ein.
 kit-share-failed = Die Datei wurde unter { $path } gespeichert, konnte aber nicht geteilt werden: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 
@@ -152,6 +156,7 @@ kit-about-data-folder = Datenordner
 kit-about-built-with = Erstellt mit
 kit-about-icons = Symbole
 kit-about-fonts = Schriften
+kit-about-data = Daten
 kit-about-look = Aussehen geändert von
 
 ## Tastenkombinationen: die eigenen des Kits und die Namen der Tasten
@@ -336,6 +341,8 @@ kit-file-not-opened = „{ $path }“ ließ sich nicht öffnen.
 
 ## Der Update-Hinweis (update::app)
 kit-update-banner = Eine neue Version von { $app } ist verfügbar ({ $version }). Jetzt aktualisieren?
+kit-update-banner-fix = { $app } { $version } schließt eine Sicherheitslücke. Jetzt aktualisieren?
+kit-update-banner-fix-elsewhere = { $app } { $version } schließt eine Sicherheitslücke. Sie erhalten die Version über Ihre Paketverwaltung.
 kit-update-now = Jetzt aktualisieren
 kit-update-later = Später
 kit-update-skip = Diese Version überspringen
@@ -386,7 +393,7 @@ kit-office-refuse-sheet-size = Diese alte Arbeitsmappe gibt ein Blatt mit { $row
 kit-office-refuse-work = Diese Arbeitsmappe zu berechnen würde zu lange dauern: Ihre Formeln lesen rund { $reads } Millionen Zellen. Die Grenze liegt bei { $max } Millionen.
 kit-office-lost-intro = Aus dieser Datei nicht übernommen: { $list }.
 kit-office-kept-intro = Hier nicht angezeigt: { $list }. Sie bleiben in der Datei, solange Sie nur Zellinhalte ändern.
-kit-office-legacy-note = Diese Datei hat ein altes Format und wurde umgewandelt. Text, Tabellen, Werte und Formeln bleiben, die Formatierung nur zum Teil.
+kit-office-legacy-note = Diese Datei hat ein altes Format und wurde umgewandelt. Text, Tabellen, Werte und Formeln bleiben, die Formatierung nur zum Teil. Andere Dokumente in der Datei werden nicht übernommen.
 kit-office-recovered-note = Das Ende dieser Datei fehlt. Der lesbare Teil wurde geöffnet, die Datei selbst wurde nicht geändert.
 kit-office-password-title = Passwort
 kit-office-password-ask = { $name } ist mit einem Passwort geschützt. Passwort eingeben, um die Datei zu öffnen.

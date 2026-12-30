@@ -6,7 +6,7 @@ use azlin_creds::{
     SignError as KeySignError, SignOrder, SignedEntitlement,
 };
 use azlin_keys::{Secret, Span};
-use azlin_regbase::{LeaderTime, SignatureSet, SignerPublic};
+use azlin_regbase::{LeaderTime, MetaGroupId, SignatureSet, SignerPublic};
 use azlin_seams::ByteCount;
 
 use super::*;
@@ -303,11 +303,11 @@ fn n10_a_holder_that_declines_or_signs_with_another_key_makes_no_entitlement() {
 fn n11_only_a_payments_key_of_the_map_verifies() {
     let old = signer(1); // the payments key until day 1600
     let new = signer(2); // the payments key from day 1590 on
-    let ops = signer(3); // an operator's key
+    let group = signer(3); // the identity key of a metadata group
     let stolen = signer(4); // a payments key, revoked from day 1550 on
     let stranger = signer(5); // in no map
     let map = AnchorSet {
-        operator: vec![window(&ops, 0, None)],
+        identity: vec![(MetaGroupId::FIRST, window(&group, 0, None))],
         ..anchors(vec![
             window(&old, 1000, Some(1600)),
             window(&new, 1590, None),
@@ -330,8 +330,8 @@ fn n11_only_a_payments_key_of_the_map_verifies() {
     };
     // the payments key verifies, and what it signed in its time stays good after it was replaced
     assert_eq!(by(&old, 1500), Ok(()));
-    // an operator's key does not, however good it is for the operator's own papers, and a stranger's does not
-    assert_eq!(by(&ops, 1500), Err(EntitlementError::UnknownKey));
+    // the key of a group does not, however good it is for the papers of the group, and a stranger's does not
+    assert_eq!(by(&group, 1500), Err(EntitlementError::UnknownKey));
     assert_eq!(by(&stranger, 1500), Err(EntitlementError::UnknownKey));
     // around the change of the key: both on the days they share, then only the new one
     assert_eq!((by(&old, 1595), by(&new, 1595)), (Ok(()), Ok(())));

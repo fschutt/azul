@@ -54,7 +54,8 @@ fn map_of(servers: &[&Node], key: &MapKey, t: i64) -> (Arc<MapState>, MapRow) {
     let dc = super::super::map::ensure_dc(&mut m, "ams1", "ams");
     for n in servers {
         let udp = fixture::server(u32::try_from(n.id).unwrap(), dc).udp;
-        let server = super::super::map::server_from_node(n, dc, udp).unwrap();
+        let row = super::super::signed::Signed::for_test(Node::clone(n));
+        let server = super::super::map::server_from_node(&row, dc, udp).unwrap();
         super::super::map::put_server(&mut m, server).unwrap();
     }
     let row = key.sign(&m).unwrap();

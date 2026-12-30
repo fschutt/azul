@@ -58,8 +58,45 @@ pub(crate) const fn link_button_key(copied: bool, share: bool) -> &'static str {
 pub(crate) enum LinkOut {
     /// The system's share sheet is up.
     Shared,
-    /// The link is on the clipboard.
-    Copied,
+    /// The clipboard is asked to take the link: [`on_copy_answer`] hears whether it did.
+    Copying,
+}
+
+/// Which text was copied last, for the button that says "Copied" when the clipboard has answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopiedText {
+    /// The link of the meeting that is open.
+    Meeting,
+    /// The link of the room whose page is open.
+    Room,
+    /// The address of this computer, for a direct call.
+    Address,
+}
+
+/// The clipboard has answered the last copy: its button says "Copied", or the notice says why it does not.
+pub(crate) extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let Some(heard) = s.copying.heard(&mut info) else {
+        return Update::DoNothing;
+    };
+    let trouble = azul_appkit::copying::trouble(heard.answer);
+    let copied = trouble.is_none();
+    match heard.kept {
+        CopiedText::Meeting => {
+            if let Some(room) = s.room.as_mut() {
+                room.copied = copied;
+            }
+        }
+        CopiedText::Room => s.room_copied = copied,
+        CopiedText::Address => s.direct.copied = copied,
+    }
+    if let Some(key) = trouble {
+        s.notice = Text::key(key);
+    }
+    Update::RefreshDom
 }
 
 /// Hands `link` out: through the system's share sheet when `share` (a phone's window) and the
@@ -76,7 +113,7 @@ pub(crate) fn hand_out_link(info: &mut CallbackInfo, link: &str, share: bool) ->
         }
     }
     copy_text(info, link);
-    LinkOut::Copied
+    LinkOut::Copying
 }
 
 /// The first characters of what arrived, for a log line.

@@ -32,7 +32,7 @@
 use std::path::{Path, PathBuf};
 
 pub use azul_app_release::marks::Place;
-use azul_app_release::{bundle::Bundle, files::sha384_of_file, list::ReleaseFile, text::hex};
+use azul_app_release::{bundle::Bundle, files::sha384_of_file, list::ReleaseFile, marks::Marks, text::hex};
 use azul_storage::{
     beneath::Dir,
     ctl::Quiet,
@@ -714,6 +714,20 @@ fn keep_as(verified: &Verified, kept: &Path) -> Result<(), String> {
     })
 }
 
+/// The highest level of a shared document that a signed list of the channel of `marks` named, as this computer keeps it; 0: none did. The document asks for
+/// it when a manager raised it to a level that this program does not know (azlin-together's `set_released_level`).
+#[must_use]
+pub fn released_document_level(marks: &Place) -> u16 {
+    match Marks::read(marks) {
+        Ok(seen) => seen.document_level,
+        Err(why) => {
+            // The raise is passed over then, and the person writes on: that is the same as before the first check.
+            eprintln!("[update] the level of documents is not known: {why}");
+            0
+        }
+    }
+}
+
 /// What one background round works with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Round {
@@ -745,7 +759,7 @@ pub enum RoundOutcome {
     Available(Release),
     /// A newer release, verified and waiting ([`AppPaths::staged`]).
     Staged(Staged),
-    /// The newer release is the one the user skips.
+    /// The newer release is the one the user skips, and it closes no hole.
     Skipped(String),
     Failed(String),
 }
@@ -769,7 +783,8 @@ pub fn background_round(engine: &dyn UpdateEngine, round: &Round, now_unix: u64)
         Check::Failed(why) => return RoundOutcome::Failed(why),
         Check::Available(release) => release,
     };
-    if round.skip_version.as_deref() == Some(release.version.as_str()) {
+    let weight = release.weight(&round.paths.key, &round.current_version);
+    if weight == seen::Weight::Ordinary && round.skip_version.as_deref() == Some(release.version.as_str()) {
         return RoundOutcome::Skipped(release.version);
     }
     // Where this release is kept is BUILT from the app and the version, never read from a file.
@@ -1208,6 +1223,37 @@ mod tests {
         assert_eq!(background_round(&closed, &r, 1), RoundOutcome::Available(release("2.0.0")));
         assert!(engine.staged_versions.lock().unwrap().is_empty());
         assert!(!r.paths.staged().exists());
+    }
+
+    /// "Skip this version" and the normal Revert set the same mark.
+    #[test]
+    fn a_security_fix_is_not_skipped() {
+        use azul_app_release::safe_from::SafeFrom;
+        let dir = TempDir::new("update-round-fix");
+        let web = testkit::Web::at(&dir.path().join("web"));
+        let offered = |safe_from: Option<SafeFrom>| {
+            let list = testkit::Publish { safe_from, ..testkit::Publish::stable("2.0.0") };
+            web.publish(&list, &["AzWriter"]);
+            let bundle = std::fs::read(web.folder.join("stable.json")).unwrap();
+            Release { proof: Some(Bundle::from_bytes(&bundle).unwrap()), ..release("2.0.0") }
+        };
+        let mut r = round(dir.path());
+        r.skip_version = Some("2.0.0".to_string());
+        r.autoupdate = false;
+        for (safe_from, is_fix) in [
+            (None, false),
+            (Some(SafeFrom::Version("1.0.0".into())), false),
+            (Some(SafeFrom::Version("1.0.1".into())), true),
+            (Some(SafeFrom::Version("2.0.0".into())), true),
+            // it has the hole too
+            (Some(SafeFrom::NotYet), false),
+        ] {
+            let what = format!("{safe_from:?}");
+            let release = offered(safe_from);
+            let engine = FakeEngine::answering(Check::Available(release.clone()));
+            let wanted = if is_fix { RoundOutcome::Available(release) } else { RoundOutcome::Skipped("2.0.0".to_string()) };
+            assert_eq!(background_round(&engine, &r, 1), wanted, "{what}");
+        }
     }
 
     #[test]

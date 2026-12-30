@@ -285,14 +285,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             show_group(ws, docs);
         }
         "groups-file" => {
-            // the card of the groups file, with the folder of the drive given
+            // the card of the groups file, with the folder given
             start(ws, 1);
-            ws.workspace.drive.folder = "/home/anna/AzDrive/team".to_string();
+            ws.workspace.folder = "/home/anna/AzDrive/team".to_string();
         }
         "sheet-groups-import" => {
             // a file of another computer that is newer than the groups here: the key came from the folder
             start(ws, 1);
-            ws.workspace.drive.folder = "/home/anna/AzDrive/team".to_string();
+            ws.workspace.folder = "/home/anna/AzDrive/team".to_string();
             let mut groups = ws.workspace.groups.clone();
             groups.rev += 2;
             let file = GroupsFile { doc: GroupsDoc { fmt_ver: GROUPS_FMT, groups, people: groups_doc(&ws.workspace).people }, key_id: "3fa9c1d27b84e05a6c1f9d3b72e40a58".to_string(), own_key: false };

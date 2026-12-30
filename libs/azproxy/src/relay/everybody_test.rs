@@ -730,6 +730,13 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
 }
 
+#[test]
+fn a_round_that_gave_way_is_tried_again_soon_and_then_ever_later() {
+    let waits: Vec<u128> = (0..8).map(|rounds| wait_after(rounds).as_millis()).collect();
+    assert_eq!(waits, [500, 20, 40, 80, 160, 320, 500, 500]);
+    assert_eq!(wait_after(u32::MAX), LOOK_FOR_OLD);
+}
+
 /// There is more to ask again than there are connections, and somebody comes.
 #[test]
 fn a_page_waits_no_longer_than_one_question_while_the_kept_answers_are_asked_again() {

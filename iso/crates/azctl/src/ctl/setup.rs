@@ -349,11 +349,17 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
             continue;
         };
         if !opened.iter().any(|(f, _)| f == file) {
-            let path = repo.join(env).join(format!("{file}.yaml.age"));
-            let plain = std::fs::read(&path)
-                .ok()
-                .and_then(|data| super::secrets::decrypt(&data).ok())
-                .map(|p| String::from_utf8_lossy(&p).to_string());
+            let name = format!("{env}/{file}.yaml.age");
+            let plain = match super::secrets::files::read(&repo, &name) {
+                Ok(data) => data
+                    .and_then(|data| super::secrets::decrypt(&data).ok())
+                    .map(|p| String::from_utf8_lossy(&p).to_string()),
+                // a link in the place of the file, or one that does not read: said, not "not set"
+                Err(e) => {
+                    super::workers::add_problem(&mut s.problem, format!("{e:#}"));
+                    None
+                }
+            };
             opened.push((file.to_string(), plain));
         }
         let has = opened
@@ -1267,10 +1273,6 @@ fn file_sealed(data: &[u8]) -> bool {
 }
 
 /// The environment's files in the secrets store: how many are encrypted, of how many.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "ARCH30-3 C display only: the Setup page's count of sealed files of the secrets store"
-)]
 fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
     let Ok(repo) = super::secrets::repo(cfg, false) else {
         return (0, 0);
@@ -1282,14 +1284,13 @@ fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
     let mut all = 0;
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || !e.path().is_file() {
+        // the entry itself: a link is no file of the store, and is not opened
+        if name.starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
         all += 1;
-        let head = std::fs::read(e.path())
-            .map(|b| file_sealed(&b))
-            .unwrap_or(false);
-        if head {
+        let data = super::secrets::files::read(&repo, &format!("{env}/{name}"));
+        if data.is_ok_and(|d| d.is_some_and(|d| file_sealed(&d))) {
             sealed += 1;
         }
     }
