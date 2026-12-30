@@ -104,6 +104,8 @@ fn assertion_claims() -> AssertionClaims {
         groups: Vec::new(),
         issued: at(ISSUED),
         expires: at(ISSUED + 300),
+        holder: device_key().public().id(),
+        place: place(),
     }
 }
 
@@ -279,6 +281,7 @@ fn s9e3_an_account_the_verifier_does_not_know_is_refused_and_never_given_a_group
     assert_eq!(
         verify_assertion(
             &assertion,
+            &held(&assertion).paper(),
             &m.anchors,
             &elsewhere,
             now(ISSUED),
@@ -389,6 +392,7 @@ fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
     let own = assertion_by(&m, false);
     let verified = verify_assertion(
         &own,
+        &held(&own).paper(),
         &m.anchors,
         &installed,
         now(ISSUED),
@@ -403,6 +407,7 @@ fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
     assert_eq!(
         verify_assertion(
             &forged,
+            &held(&forged).paper(),
             &m.anchors,
             &installed,
             now(ISSUED),
@@ -416,6 +421,7 @@ fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
         verify_assertion_with(
             &document_verifier(),
             &forged,
+            &held(&forged).paper(),
             &m.anchors,
             &installed,
             now(ISSUED),
@@ -429,6 +435,7 @@ fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
     assert_eq!(
         verify_assertion_bytes(
             &bytes,
+            &held_bytes(&bytes).paper(),
             &m.anchors,
             &installed,
             now(ISSUED),
@@ -446,6 +453,7 @@ fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
     assert_eq!(
         verify_assertion(
             &own,
+            &held(&own).paper(),
             &m.anchors,
             &recording,
             now(ISSUED),
@@ -460,6 +468,7 @@ fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
     assert_eq!(
         verify_assertion(
             &own,
+            &held(&own).paper(),
             &m.anchors,
             &recording,
             now(ISSUED + 300),
@@ -545,7 +554,16 @@ fn s9e3_exactly_three_refusals_are_alarms() {
             | AssertError::IdentityWindow
             | AssertError::BadCert
             | AssertError::BadSignature
-            | AssertError::UnknownAccount => false,
+            | AssertError::UnknownAccount
+            | AssertError::Proof(
+                ProofError::Bad
+                | ProofError::OtherKey
+                | ProofError::Missing
+                | ProofError::NotNamed
+                | ProofError::Hardware(
+                    HardwareRefusal::Missing | HardwareRefusal::Wrong | HardwareRefusal::NotNamed,
+                ),
+            ) => false,
         }
     }
     fn entitlement(e: EntitlementError) -> bool {
@@ -601,6 +619,8 @@ fn s9e3_exactly_three_refusals_are_alarms() {
         AssertError::BadSignature,
         AssertError::UnknownAccount,
         AssertError::GroupMismatch,
+        AssertError::Proof(ProofError::Bad),
+        AssertError::Proof(ProofError::OtherKey),
     ] {
         assert_eq!(e.is_alarm(), assertion(e), "{e:?}");
     }

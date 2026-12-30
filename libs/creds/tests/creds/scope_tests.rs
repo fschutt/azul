@@ -19,7 +19,7 @@ fn space(i: usize) -> SpaceId {
 
 /// A random scope from a small universe, so that two random lists overlap often.
 fn random_scope(rng: &mut SplitMix64) -> Scope {
-    match rng.below(4) {
+    match rng.below(5) {
         0 => Scope::LinkRead {
             link: LinkRef::from_bytes([rng.below(3) as u8; 16]),
         },
@@ -29,6 +29,7 @@ fn random_scope(rng: &mut SplitMix64) -> Scope {
         2 => Scope::LogAppend {
             log: LogRef::from_bytes([rng.below(3) as u8; 16]),
         },
+        3 => Scope::Recovering,
         _ => Scope::App(AppScope {
             space: space(rng.below(3) as usize),
             perms: AppPerms::new(1 + rng.below(7) as u8).expect("1 to 7"),
@@ -43,7 +44,7 @@ fn random_scopes(rng: &mut SplitMix64) -> Scopes {
 
 /// Every operation of the universe: what a scope list can be asked.
 fn all_ops() -> Vec<ScopedOp> {
-    let mut ops = vec![ScopedOp::Unscoped];
+    let mut ops = vec![ScopedOp::Unscoped, ScopedOp::Recovering];
     for i in 0..3u8 {
         ops.push(ScopedOp::LinkRead {
             link: LinkRef::from_bytes([i; 16]),
@@ -416,6 +417,7 @@ fn s9e_20_an_app_principals_credential_always_narrows() {
         sso: c.sso,
         holder: c.holder,
         hardware: c.hardware,
+        place: c.place,
     };
     assert_eq!(
         issuer.issue(to_grant(open), &mut ent()).err(),

@@ -6,11 +6,14 @@ use azlin_regbase::{
     AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, LeaderTime, MetaGroupId,
     SignedBytes, SignerId, TokenHash,
 };
+use azlin_seams::{SigAlg, SignatureVerifier, VerifyError};
+use azlin_teamlog::PasskeyParty;
 
 use crate::account::{
     EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
     KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
 };
+use crate::dispatch::team_log::RecentTeams;
 use crate::dispatch::{Checks, Command, Entry, Refresh};
 use crate::policy::AccountPolicy;
 use crate::rows::{KeyEpochRow, KeyKind, KeyState};
@@ -57,6 +60,18 @@ impl KeyRevocationVerifier for SaysNo {
     }
 }
 
+impl SignatureVerifier for SaysNo {
+    fn verify(
+        &self,
+        _alg: SigAlg,
+        _public_key: &[u8],
+        _preimage: &[u8],
+        _sig: &[u8],
+    ) -> Result<(), VerifyError> {
+        Err(VerifyError::BadKey)
+    }
+}
+
 impl PolicyDefaults for SaysNo {
     fn policy_for(&self, kind: AccountKind) -> AccountPolicy {
         let fx = Fixture::new();
@@ -65,11 +80,23 @@ impl PolicyDefaults for SaysNo {
 }
 
 /// The checks of these tests.
-pub const CHECKS: Checks<'static> = Checks {
+pub static CHECKS: Checks<'static> = Checks {
     entitlement: &SaysNo,
     defaults: &SaysNo,
     operator: &SaysNo,
     key_revocation: &SaysNo,
+    signatures: &SaysNo,
+    passkeys: &NOBODY,
+    teams: &TEAMS,
+};
+
+/// A memory for one team.
+static TEAMS: RecentTeams = RecentTeams::new(1);
+
+/// No passkey is made for this one.
+static NOBODY: PasskeyParty = PasskeyParty {
+    name: String::new(),
+    origins: Vec::new(),
 };
 
 /// An entry of the log, `secs` seconds after the fixture's day began.

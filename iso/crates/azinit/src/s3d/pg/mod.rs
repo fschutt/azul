@@ -231,6 +231,13 @@ pub struct Short {
     pub long_away: u64,
     /// Those of which nobody can say it yet, because a disk that is there did not answer ([`Healed::not_asked`]).
     pub not_asked: u64,
+    /// The same, after [`UNANSWERED_PASSES`] passes without the answer.
+    pub silent: u64,
+    /// Those of which nobody can say it, because a disk may have the rest that is quiet for a short time
+    /// ([`Healed::maybe`]).
+    pub maybe: u64,
+    /// The same with a disk that is quiet for long ([`Healed::long_maybe`]).
+    pub long_maybe: u64,
     /// Those of which nobody can say whether a saved file has them ([`Healed::behind`]).
     pub behind: u64,
 }
@@ -240,12 +247,11 @@ pub struct Short {
 enum Patience {
     /// The next pass asks again.
     Waits,
-    /// It asked [`UNANSWERED_PASSES`] times. What nobody could be asked about counts as lost now.
+    /// It asked [`UNANSWERED_PASSES`] times. Somebody has to look at the disk now.
     Over,
 }
 
-/// So many passes in a row a disk may leave a question about a short chunk without an answer. After that the chunk
-/// counts as lost.
+/// So many passes in a row a disk may leave a question about a short chunk without an answer. After that it rings.
 const UNANSWERED_PASSES: u32 = 5;
 
 /// How loudly the operator hears of the short chunks.
@@ -264,23 +270,46 @@ impl Short {
         self.away = self.away.saturating_add(healed.away);
         self.long_away = self.long_away.saturating_add(healed.long_away);
         self.behind = self.behind.saturating_add(healed.behind);
-        match patience {
-            Patience::Waits => self.not_asked = self.not_asked.saturating_add(healed.not_asked),
-            Patience::Over => {}
-        }
+        self.maybe = self.maybe.saturating_add(healed.maybe);
+        self.long_maybe = self.long_maybe.saturating_add(healed.long_maybe);
+        let unanswered = match patience {
+            Patience::Waits => &mut self.not_asked,
+            Patience::Over => &mut self.silent,
+        };
+        *unanswered = unanswered.saturating_add(healed.not_asked);
     }
 
-    /// Those that nobody has any more.
+    /// Those that nobody has any more: every server that is up has said so, and none is away that may have them.
     fn lost(self) -> u64 {
-        let others = [self.away, self.long_away, self.not_asked, self.behind];
-        let others = others.into_iter().fold(0, u64::saturating_add);
-        self.all.saturating_sub(others)
+        self.all.saturating_sub(self.may_come_back())
+    }
+
+    /// The others: they come back with a server, or nobody knows yet.
+    fn may_come_back(self) -> u64 {
+        [
+            self.away,
+            self.long_away,
+            self.not_asked,
+            self.silent,
+            self.maybe,
+            self.long_maybe,
+            self.behind,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
+    }
+
+    /// Those that stay away until somebody does something.
+    fn stuck(self) -> u64 {
+        self.long_away
+            .saturating_add(self.silent)
+            .saturating_add(self.long_maybe)
     }
 
     /// The worse of two looks at the same groups. One example: the first finds 10 that are all only away, the second
     /// finds 3 that nobody has. The second one counts.
     fn worse(self, other: Short) -> Short {
-        let weight = |short: Short| (short.lost(), short.long_away, short.all);
+        let weight = |short: Short| (short.lost(), short.stuck(), short.all);
         if weight(self) >= weight(other) {
             self
         } else {
@@ -289,7 +318,7 @@ impl Short {
     }
 
     fn ring(self) -> Ring {
-        if self.lost() > 0 || self.long_away > 0 {
+        if self.lost() > 0 || self.stuck() > 0 {
             Ring::Alarm
         } else {
             Ring::Warning
@@ -319,6 +348,25 @@ impl Short {
             self.away,
             "come back with disks that do not answer now: bring their server back with its disks"
                 .into(),
+        );
+        let minutes = azlin_proto::placement::liveness::SERVER_OUT_SECS.to_i64() / 60;
+        part(
+            self.long_maybe,
+            format!(
+                "are not known: every disk that answers has none of their other shards, and disks that do not answer for \
+                 more than {minutes} minutes may have them: bring their server back with its disks"
+            ),
+        );
+        part(
+            self.maybe,
+            "are not known yet: a server that does not answer now may have their other shards"
+                .into(),
+        );
+        part(
+            self.silent,
+            format!(
+                "are not known: a disk did not say what it has in {UNANSWERED_PASSES} looks, look after its server"
+            ),
         );
         part(
             self.not_asked,
@@ -1416,6 +1464,7 @@ impl PgEngine {
             histogram,
             at_risk_since,
             lost_chunks: lost,
+            may_come_back: short.may_come_back(),
             backlog,
             bytes_left,
             rate,

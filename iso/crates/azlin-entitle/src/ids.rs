@@ -7,7 +7,8 @@
 //! a payer. An [`EventId`] is a once-only KEY (a spent token's hash, a provider event id's hash, a voucher code's
 //! hash), never the thing it was made from.
 
-use azlin_proto::units::{AnyClock, Clock, Days, UnixSecs};
+use azlin_proto::units::{Clock, Days, UnixSecs};
+use azlin_regbase::{DayStart, LeaderTime};
 
 /// The account's id: `azlin_keys::AccountId`, the one definition of the engine (COMMON-W1R R3 a, conflict C-04).
 ///
@@ -20,7 +21,7 @@ pub use azlin_keys::AccountId;
 pub const MAX_TIER_ID: usize = 32;
 
 /// Seconds in a day (UTC has no leap seconds in Unix time).
-const SECS_PER_DAY: i64 = 86_400;
+const SECS_PER_DAY: u32 = 86_400;
 
 /// Why a text is no [`TierId`].
 ///
@@ -119,8 +120,8 @@ impl std::fmt::Debug for EventId {
 /// A day: whole days since 1970-01-01 UTC. The signed bytes of an entitlement carry day starts only (D37: nothing
 /// links an entitlement to the moment of a payment), so every time the ledger keeps or signs is a `Day`.
 ///
-/// Seam: S9d's `DayStart` (the registry's day start, a unix time) maps to it with [`Day::of`] and back with
-/// [`Day::start`]; first caller is S13-INT-3 (the service's clock read once a day).
+/// The registry counts the same days by their first second ([`DayStart`]): [`Day::start`] and [`Day::from_start`] go from
+/// one to the other. The service's clock is read once a day with [`Day::of`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Day(u32);
 
@@ -163,16 +164,26 @@ impl Day {
         // where a day begins is `azlin_proto::time::day_start`'s, the one derivation (D37); a time before 1970 has a
         // negative day number and no `Day`
         let start = azlin_proto::time::day_start(time.get());
-        match u32::try_from(start / SECS_PER_DAY) {
+        match u32::try_from(start / i64::from(SECS_PER_DAY)) {
             Ok(days) => Some(Day(days)),
             Err(_) => None,
         }
     }
 
-    /// The first second of the day (00:00 UTC): S9d's `DayStart`.
+    /// The first second of the day (00:00 UTC), as the registry writes a day. Example: day 1 is the second 86,400.
     #[must_use]
-    pub fn start(self) -> UnixSecs<AnyClock> {
-        UnixSecs::new(i64::from(self.0) * SECS_PER_DAY)
+    pub fn start(self) -> DayStart {
+        DayStart::of(LeaderTime::from_secs(
+            u64::from(self.0) * u64::from(SECS_PER_DAY),
+        ))
+    }
+
+    /// The day that begins at `start`; none past the last day that fits.
+    #[must_use]
+    pub fn from_start(start: DayStart) -> Option<Day> {
+        u32::try_from(start.start().as_secs() / u64::from(SECS_PER_DAY))
+            .ok()
+            .map(Day)
     }
 }
 

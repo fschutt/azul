@@ -20,7 +20,8 @@
 //!   checkpoint's state hash and the divergence check of S40. Behind the digest of an account stands
 //!   the one of its signed log entries ([`crate::entries::entries_digest`]) with a marker of its own,
 //!   and only when it has any. The rows about its spaces follow in the same way
-//!   ([`crate::space_rows::space_rows_digest`]), and so do those about its links and its file requests
+//!   ([`crate::space_rows::space_rows_digest`]), and behind them the wrapped keys, the notes and the ways
+//!   back of its team ([`crate::team_rows::team_rows_digest`]), and then its links and its file requests
 //!   ([`crate::share_rows::share_rows_digest`]).
 //!
 //! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
@@ -41,6 +42,7 @@ use crate::rows::{
 use crate::share_rows::share_rows_digest;
 use crate::space_rows::space_rows_digest;
 use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
+use crate::team_rows::team_rows_digest;
 
 /// The domain of the whole-registry digest.
 pub const REGISTRY_STATE_DOMAIN: &str = "azlin-registry-state-v1";
@@ -69,6 +71,9 @@ const ENTRIES_FOLLOW: u8 = 3;
 
 /// The digest of the rows about the spaces of the account before it follows (only when it has one).
 const SPACE_ROWS_FOLLOW: u8 = 4;
+
+/// The digest of the rows beside the team log of the account before it follows (only when it has one).
+const TEAM_ROWS_FOLLOW: u8 = 5;
 
 /// The digest of the rows about the links and the file requests of the account before it follows (only when it has one).
 const SHARE_ROWS_FOLLOW: u8 = 6;
@@ -317,6 +322,10 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             }
             if let Some(rows) = space_rows_digest(r, &row.account)? {
                 sink.put(&[SPACE_ROWS_FOLLOW]);
+                sink.put(&rows);
+            }
+            if let Some(rows) = team_rows_digest(r, &row.account)? {
+                sink.put(&[TEAM_ROWS_FOLLOW]);
                 sink.put(&rows);
             }
             if let Some(rows) = share_rows_digest(r, &row.account)? {

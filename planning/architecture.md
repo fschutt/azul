@@ -628,7 +628,7 @@ The app then fetches the prices from that storage (`price_list`, signed) and sho
   the client, which also keeps its cached map and node addresses.
 - **First contact**: a stranger's `map_get` returns the seed list signed with the map key. The client verifies it, and
   the node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
-  take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
+  take a signup claim or the signature of a new device. The list is made from the map and signed together with it
   (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
   that has seen map 7 takes no list of map 6.
 - **The full map goes only to the devices and apps of an account, and to the operator.** A stranger gets the seeds. So
@@ -654,8 +654,8 @@ versions, retention, the CAS (compare-and-swap) registers[^cas]) and the registr
 transaction[^database-transaction] covers each applied batch. The work is split into two planes:
 
 - **The session plane** (in the metadata group) covers:
-  - refresh[^refresh-token]: a device key or token is exchanged for short-lived credentials;
-  - token families and reuse detection;
+  - refresh: a device signs with its key and gets a short-lived credential. There is no refresh token that changes with
+    each use: one lost answer would lock the device out;
   - the map, the seeds, the node list and **prices** (the `price_list` verb returns the signed[^digital-signature] price
     ladder from `ctl`);
   - lockdown, revocation, devices and recovery requests;
@@ -713,8 +713,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **A dead voter is replaced without the operator**: when a voter has been out for an hour (est.), the remaining
     majority promotes an eligible learner through a Raft membership change, which needs only that majority. The operator
     signs nothing; AzCtl reports it.
-  - One voter is elected **leader**. Every write (a refresh's token rotation, a `head_set`, a log append, an object
-    commit) goes to the leader. Any node forwards it there.
+  - One voter is elected **leader**. Every write (a refresh, a `head_set`, a log append, an object commit) goes to the leader. Any node forwards it there.
   - The leader appends the write to its Raft log and sends it to the other voters. The write counts once a majority has
     stored it (2 of 3, or 3 of 5). Then every voter applies it to its own copy of `meta.db`.
   - **No entry can stop the group.** Every voter applies the same entries, so an entry that trips an
@@ -804,7 +803,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **Raft is not Byzantine-tolerant**[^byzantine]: a malicious voter can destroy metadata. Voters are chosen by the
   operator.
 - **Entitlements come in signed**: the payments service (or the cluster itself for `free` signup, or AzCtl for `invite`)
-  submits `azlin-entitlement-v2` to the account's metadata group through the protocol. The group verifies the payments
+  submits `azlin-entitlement-v3` to the account's metadata group through the protocol. The group verifies the payments
   key and applies it to `reg_account`.
 - **Failure behaviour**:
   - payments down: new payments wait to be confirmed; every existing device keeps working;
@@ -1293,7 +1292,7 @@ flowchart TB
   - the space's head versions;
   - the account's signed team log and space chains, which are self-authenticating, so the replica verifies them itself;
   - **the account's registry segment**, continuously, in the format `account move` exports (2.4): members, devices, key
-    wraps, token families, links, requests and the entitlement. Without it nobody could decrypt or refresh after a
+    wraps, links, requests and the entitlement. Without it nobody could decrypt or refresh after a
     promotion;
   - deletes, with retention and locks applied in both regions.
 - **How**: the home region's metadata group streams every committed object to the replica region over `azlin/1`.
@@ -3028,7 +3027,7 @@ Further rules:
   entry in the signed ISO's[^iso-image] boot menu writes the ring to the `AZLINESP` volume, for a node that no longer
   boots far enough to send it.
 - **The registry** (in `meta.db`) holds these items, not a database: drive members, device keys, recovery keys, share
-  grants, public links, drive revocations, the lockdown log, token families, entitlement[^entitlement] snapshots.
+  grants, public links, drive revocations, the lockdown log, entitlement[^entitlement] snapshots.
 - **Rate limits** live in RAM (R1), never in a database.
 - **Not in the storage layer**: identity (the identity service's own database, 7.3) and any people directory. A people
   directory, if ever built, is a separate service with VRF-blinded[^vrf] labels like Meta's `akd`, never answered by
@@ -3415,16 +3414,16 @@ where a column says otherwise; the R3 schema gate checks it.
 - `wipe_requested_at`: when the signed entry that erases the device came in (5.9).
 - `last_seen`: a day start.
 
-**`reg_family`**: `family_id`, `account_id`, `member_id`, `device_id`, the current and previous token hash,
-`rotated_at`, `revoked_at` and `reason`. Devices use rotating token families[^refresh-token]. **App
-principals[^principal] never do**: concurrent instances, such as Worker isolates[^worker-isolate], would trip reuse
-detection and revoke themselves. They authenticate with a non-rotating, scoped, expiring key pair instead.
+**How a device signs in.** It signs the connection with its own key and gets a short-lived credential. Nothing else is
+kept for it, on the device or on the server, so a lost answer costs nothing: it asks again. A browser has a key of its own
+too (6.11). A device stays in until it is taken out, by its row or by a revocation. **App principals[^principal]** sign
+with a scoped key pair that ends on a day. Many instances of an app, such as Worker isolates[^worker-isolate], can use it
+at the same time.
 
 **Phone extensions**: on iOS and Android the notification extension, the File Provider extension[^file-provider] and a
 share extension run as processes of their own beside the app, at the same time.
-- Sharing the app's rotating family would trip reuse detection the same way, so each extension has its own narrow
-  device sub-key.
-- A sub-key is non-rotating, scoped to its job (read one item, write one upload) and signed by the device key.
+- Each extension has its own narrow device sub-key, so one that is broken into can do no more than its job.
+- A sub-key is scoped to its job (read one item, write one upload) and signed by the device key.
 - The binding key and the sub-keys use the keychain[^keychain] class "after first unlock, this device only", so an
   extension works on a locked phone.
 
@@ -3442,7 +3441,7 @@ The server stores the wraps and never opens them. All wraps live here, not in th
 log and of the member lists live in the registry too, never as shards: taking a device or a person out and making the new
 key works also while no shard can be written.
 
-**`reg_revocation`**: `subject` (family, device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
+**`reg_revocation`**: `subject` (device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
 revocations in `ctl` are replayed into it only when they carry the operator key's signature (4.1).
 
 **`reg_group`**: `account_id`, `group_id`, `parent` (nesting), `kind` (team, department, project or everyone), `state` (active or archived), `ends_at` (the first day on which a project is over; to be shown, access is asked of the team log), `name_sealed`, `key_epoch`, `log_seq`. The metadata group writes it from the team log's `group_create`, `group_kind`, `group_rename`, `group_state` and `group_move` entries. The name is sealed under the account's seal key. Sibling names are unique, ignoring case. An account has at most one `everyone` group. An admin or an owner of the account makes it with a `group_kind` entry on a top-level group that has no children and no direct member. Its kind never changes. It is never renamed, moved or archived, and has no policy patch. It holds every active member who is not a guest, without a row for each of them.
@@ -3991,13 +3990,13 @@ the smallest value. How long a new device waits is no rule of the account: the w
 
 ### 5.11 Access: entitlements, credentials, assertions, attestations
 
-- **Entitlement v2** (`azlin-entitlement-v2`)[^entitlement] is signed[^digital-signature] by the payments key and
+- **Entitlement v3** (`azlin-entitlement-v3`)[^entitlement] is signed[^digital-signature] by the payments key and
   submitted with `entitlement_put`. Its fields are `account`, `kind`, `seats`, `quota_bytes`, `retention_days`,
   `features` (team, sso, lock, audit, residency_choice, escrow, requests...), `period_until`, `state`, `regions_allowed`
   and `issued_at`. For an invitation it names the hash of a secret in place of the account, and counts once, for the
   first account that shows the secret. Consumer entitlements stay unlinkable to their payer. Business entitlements are
   linkable by design, because invoices name the company.
-- **Credential v2** (`azlin-credential-v2`) is signed by the metadata group's credential key. Every signature of this
+- **Credential v3** (`azlin-credential-v3`) is signed by the metadata group's credential key. Every signature of this
   section is a set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] (suite 3, 5.5): a document with one of the two is
   refused. Its fields are:
   - **`account`, `member`, `device`**: who the credential is for.
@@ -4228,7 +4227,7 @@ of band (through another channel; exists: `azlin-contact:`).
 **Events.** Each event has a name and a payload:
 - **`head_changed`** carries the space and its version.
 - **`log_appended`** carries, for the team log, the op and the subject; for a space chain, the space.
-- **`revoked`** carries a family, a device or a member.
+- **`revoked`** carries a device or a member.
 - **`key_epoch`** carries the space or group and the epoch[^epoch].
 - **`policy_changed`** carries the policy epoch.
 - **`inbox_item`** carries the request and a count.
@@ -6815,7 +6814,7 @@ where the server decides, what must hold and how it is tested:
   `request_upload`, enrollment, `session_refresh`; 2.5).
   - What must hold: nothing beyond the command's own effect; limits hold.
   - How it is tested: a fuzz target[^fuzzing] per command and state-machine tests: guesses counted at the first
-    message, upload caps, enrollment steps out of order, an old refresh token[^refresh-token] revoking its family.
+    message, upload caps, enrollment steps out of order, a proof that was made for another connection.
 - **E6**. Where the server decides: AzCtl reading `fleet`, `tele`, `bulk`, provider answers and QR codes (6.12).
   - What must hold: hostile rows cannot crash, mislead or reach the signing prompt.
   - How it is tested: fuzzed parsers; display tests with control characters, bidirectional overrides[^bidi-override]
@@ -6824,7 +6823,7 @@ where the server decides, what must hold and how it is tested:
   - What must hold: a revoked device gets no answer once the lag bound has passed.
   - How it is tested: a replica held behind in the simulation forwards access checks instead of answering.
 - **E8**. Where the server decides: refresh races between the app and its extensions (5.3).
-  - What must hold: no legitimate token family revokes itself; a stolen old token revokes its family.
+  - What must hold: each of them gets its credential, and none ends another; a device that was taken out gets none.
   - How it is tested: concurrent refreshes from the app, the notification and File Provider[^file-provider] extensions
     in the simulation.
 - **E9**. Where the server decides: maps, voters and endpoints documents (2.11, 2.4, 4.2).
@@ -8606,10 +8605,6 @@ this design.
 [^reed-solomon]: Reed-Solomon is a family of erasure codes. From k data pieces it computes m parity pieces, so that any
     k of the k + m pieces are enough to rebuild the data. Storage systems use it to survive lost disks or nodes with
     much less extra space than full copies need.
-
-[^refresh-token]: A refresh token is a long-lived credential that an app exchanges for new short-lived access tokens.
-    With rotation, each use of a refresh token returns a new one and invalidates the old one; if an old token is
-    presented again, the server can treat it as stolen and revoke the whole family of tokens that came from it.
 
 [^registrable-domain]: A registrable domain is the part of a host name that can be registered with a domain registry:
     the name directly below a public suffix such as `.com`. Its owner can create any number of hosts below it. Some

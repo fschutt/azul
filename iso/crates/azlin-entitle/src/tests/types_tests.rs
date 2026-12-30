@@ -1,11 +1,13 @@
-//! The small value types of the crate: ids, days, features, regions, the plan table, the seen ring, the held reversals,
-//! refusal words. Their bounds are the limits of 1.4 rule 4 ("every limit stated up front, a refusal at the limit"), and
-//! N24, which waits for the contract.
+//! The small value types of the crate: ids, days, the plan table, the seen ring, the held reversals, refusal words.
+//! Their bounds are the limits of 1.4 rule 4 ("every limit stated up front, a refusal at the limit").
+
+use azlin_proto::units::AnyClock;
+use azlin_regbase::{DayStart, LeaderTime};
 
 use super::*;
 use crate::{
     IdError, PendingReversals, PlanError, RefusalCode, RefusalCodeError, SeenIds, StateError,
-    MAX_FEATURES, MAX_PENDING, MAX_PLANS, MAX_REGIONS, MAX_SEEN, MAX_TIER_ID,
+    MAX_PENDING, MAX_PLANS, MAX_SEEN, MAX_TIER_ID,
 };
 
 #[test]
@@ -39,8 +41,12 @@ fn a_day_counts_days_since_1970_and_maps_to_the_start_of_the_day() {
         None,
         "past the last day that fits"
     );
-    assert_eq!(day(20_000).start().get(), 20_000 * 86_400);
-    assert_eq!(Day::of(day(20_000).start()), Some(day(20_000)));
+    assert_eq!(day(20_000).start().start().as_secs(), 20_000 * 86_400);
+    for n in [0, 20_000, u32::MAX] {
+        assert_eq!(Day::from_start(day(n).start()), Some(day(n)));
+    }
+    let past = DayStart::of(LeaderTime::from_secs((u64::from(u32::MAX) + 1) * 86_400));
+    assert_eq!(Day::from_start(past), None, "past the last day that fits");
     assert_eq!(day(10).plus(Days::new(5)), Some(day(15)));
     assert_eq!(day(u32::MAX).plus(Days::new(1)), None);
     assert_eq!(day(10).saturating_minus(Days::new(30)), day(0));
@@ -49,62 +55,9 @@ fn a_day_counts_days_since_1970_and_maps_to_the_start_of_the_day() {
 }
 
 #[test]
-fn features_are_a_sorted_set_that_keeps_unknown_names() {
-    let f = Features::new(["team", "audit", "x_new_thing", "audit"]).unwrap();
-    assert_eq!(
-        f.iter().collect::<Vec<_>>(),
-        vec!["audit", "team", "x_new_thing"]
-    );
-    assert!(f.contains("x_new_thing") && !f.contains("sso"));
-    assert_eq!(
-        Features::new(["a"]).unwrap(),
-        Features::new(["a", "a"]).unwrap()
-    );
-    // names: a lower-case letter, then lower-case letters, digits and '_'
-    let long = "a".repeat(33);
-    for bad in ["", "Team", "1abc", "a-b", "a b", long.as_str()] {
-        assert_eq!(Features::new([bad]), Err(PlanError::FeatureName), "{bad:?}");
-    }
-    // bounded, and the bound counts distinct names
-    let names: Vec<String> = (0..MAX_FEATURES).map(|n| format!("f{n}")).collect();
-    assert_eq!(
-        Features::new(names.iter().map(String::as_str))
-            .unwrap()
-            .len(),
-        MAX_FEATURES
-    );
-    let one_more: Vec<String> = (0..=MAX_FEATURES).map(|n| format!("f{n}")).collect();
-    assert_eq!(
-        Features::new(one_more.iter().map(String::as_str)),
-        Err(PlanError::TooManyFeatures)
-    );
-    assert_eq!(
-        Features::new(names.iter().chain(names.iter()).map(String::as_str))
-            .unwrap()
-            .len(),
-        MAX_FEATURES
-    );
-}
-
-#[test]
-fn regions_are_a_sorted_bounded_set() {
-    let r = Regions::new([3, 1, 2, 1]).unwrap();
-    assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2, 3]);
-    assert_eq!(
-        Regions::new(0..MAX_REGIONS as u16).unwrap().len(),
-        MAX_REGIONS
-    );
-    assert_eq!(
-        Regions::new(0..=MAX_REGIONS as u16),
-        Err(PlanError::TooManyRegions)
-    );
-    assert!(Regions::default().is_empty());
-}
-
-#[test]
 fn the_plan_table_is_bounded_and_a_tier_has_one_plan() {
     let mut table = PlanTable::new();
-    let facts = plan(Kind::Personal, 1, 1, 1, &[], &[]);
+    let facts = plan(AccountKind::Personal, 1, 1, 1, &[], &[]);
     table.insert(tier("P1"), facts.clone()).unwrap();
     assert_eq!(
         table.insert(tier("P1"), facts.clone()),
@@ -122,10 +75,6 @@ fn the_plan_table_is_bounded_and_a_tier_has_one_plan() {
         crate::PlanBook::plan(&table, &tier("NOPE")).is_none(),
         "an unknown tier has no plan, not a default one"
     );
-    for kind in Kind::ALL {
-        assert_eq!(Kind::parse(kind.as_str()), Some(kind));
-    }
-    assert_eq!(Kind::parse("Personal"), None);
 }
 
 #[test]
@@ -215,16 +164,6 @@ fn a_refusal_word_is_a_short_snake_case_word() {
     ] {
         assert_eq!(RefusalCode::new(bad), Err(RefusalCodeError), "{bad:?}");
     }
-}
-
-#[test]
-#[ignore = "waits for S5: azlin_proto::contract4 has no EntitlementV2 and azlin-creds no sign_entitlement yet (N24)"]
-fn n24_golden_against_the_contract() {
-    // Once lane S5 publishes `contract4::access::EntitlementV2` and lane S9e `sign_entitlement`: replace
-    // `ProvisionalCanon` by the contract's canonical encoding, build the golden entitlement of the fixture
-    // `entitlement_v2.valid.cbor` as an `EntitlementDraft`, sign it with the seed of the fixture and compare the signed
-    // bytes with the pinned ones. Until then this test is ignored and the report says so.
-    unimplemented!("pending S5 (EntitlementV2) and S9e (sign_entitlement)");
 }
 
 #[test]

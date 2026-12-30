@@ -35,14 +35,15 @@ use azlin_regbase::{
 use azlin_seams::ByteCount;
 
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
-use crate::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
-use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
 use crate::error::StoreError;
 use crate::rows::{
     AccountRow, DeviceRow, DeviceState, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow,
     KeyEpochRow, KeyKind, LogLine, MemberRow, RevocationRow, RevocationSubject, VoterSet,
     VOTERS_MAX,
 };
+use crate::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
+use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
+use crate::team_rows::{TeamRowKey, TeamRowOf};
 
 /// The most rows of a page, whatever limit was asked for (planning/architecture.md section 1.4
 /// rule 4).
@@ -262,11 +263,15 @@ macro_rules! registry_read_methods {
             /// oldest first, ties by account and log.
             fn logs_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, LogOf)>;
             /// One row about a space of an account.
-            fn space_row(&self, account: &AccountId, key: &SpaceRowKey) -> Option<SpaceRowOf>;
+            fn space_row(&self, account: &AccountId, key: &$crate::space_rows::SpaceRowKey) -> Option<$crate::space_rows::SpaceRowOf>;
             /// The rows about the spaces of an account from the key `from` on, that one included.
-            fn space_rows_page(&self, account: &AccountId, from: &SpaceRowKey, limit: EntriesLimit) -> Vec<SpaceRowOf>;
+            fn space_rows_page(&self, account: &AccountId, from: &$crate::space_rows::SpaceRowKey, limit: EntriesLimit) -> Vec<$crate::space_rows::SpaceRowOf>;
             /// The account that has the space with this number, or `None` when there is no such space.
-            fn space_owner(&self, space: &SpaceId) -> Option<AccountId>;
+            fn space_owner(&self, space: &$crate::base::SpaceId) -> Option<AccountId>;
+            /// One row beside the team log of an account: a wrapped key, a note, a way back.
+            fn team_row(&self, account: &AccountId, key: &$crate::team_rows::TeamRowKey) -> Option<$crate::team_rows::TeamRowOf>;
+            /// The rows beside the team log of an account from the key `from` on, that one included.
+            fn team_rows_page(&self, account: &AccountId, from: &$crate::team_rows::TeamRowKey, limit: EntriesLimit) -> Vec<$crate::team_rows::TeamRowOf>;
             /// One row about a link or a file request of an account.
             fn share_row(&self, account: &AccountId, key: &$crate::share_rows::ShareRowKey) -> Option<$crate::share_rows::ShareRowOf>;
             /// The rows about the links and the file requests of an account from there on, in the order of their keys.
@@ -406,6 +411,15 @@ pub enum Change {
         /// Which row.
         which: Droppable,
     },
+    /// Writes a row beside the team log (replacing the row with the same key).
+    PutTeamRow(TeamRowOf),
+    /// Takes a row beside the team log away (nothing when there is none).
+    DropTeamRow {
+        /// The account.
+        account: AccountId,
+        /// Which row.
+        key: TeamRowKey,
+    },
     /// Writes a row about a link or a file request (replacing the row with the same key). A commit refuses it when another account has the
     /// link, the readable name or the request ([`StoreError::NotItsShare`]), and when the row that says what it is does not come first.
     PutShareRow(ShareRowOf),
@@ -519,6 +533,17 @@ fn space_rows_from<'a, V>(
         .map(|((_, key), row)| (key, row))
 }
 
+/// The rows beside the team log of an account from `from` on, that one included. The rows of an overlay can be `None`: taken away.
+fn team_rows_from<'a, V>(
+    rows: &'a BTreeMap<(AccountId, TeamRowKey), V>,
+    account: &'a AccountId,
+    from: &TeamRowKey,
+) -> impl Iterator<Item = (&'a TeamRowKey, &'a V)> {
+    rows.range((Bound::Included((*account, *from)), Bound::Unbounded))
+        .take_while(move |((a, _), _)| a == account)
+        .map(|((_, key), row)| (key, row))
+}
+
 /// The rows about the links and the file requests of an account from there on. The rows of an overlay can be `None`: taken away.
 fn share_rows_from<'a, V>(
     rows: &'a BTreeMap<AccountId, BTreeMap<ShareRowKey, V>>,
@@ -548,10 +573,7 @@ fn begins_space(row: &SpaceRowOf) -> Option<(SpaceId, AccountId)> {
         SpaceRowKey::Of(space, SpacePart::Now) => Some((space, row.account)),
         SpaceRowKey::Of(
             _,
-            SpacePart::Grant(_)
-            | SpacePart::Key { .. }
-            | SpacePart::Took(_)
-            | SpacePart::Moved(_),
+            SpacePart::Grant(_) | SpacePart::Key { .. } | SpacePart::Took(_) | SpacePart::Moved(_),
         )
         | SpaceRowKey::Root => None,
     }
@@ -600,9 +622,10 @@ pub struct MemRegistry {
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), SpaceRowOf>,
-    space_owners: BTreeMap<SpaceId, AccountId>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, ShareRowOf>>,
+    space_owners: BTreeMap<SpaceId, AccountId>,
     share_owners: BTreeMap<SharedId, AccountId>,
+    team_rows: BTreeMap<(AccountId, TeamRowKey), TeamRowOf>,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -862,6 +885,12 @@ impl MemRegistry {
                 if let Some(rows) = self.share_rows.get_mut(account) {
                     rows.remove(&here(*request, *drop));
                 }
+            }
+            Change::PutTeamRow(row) => {
+                self.team_rows.insert((row.account, row.key()), row.clone());
+            }
+            Change::DropTeamRow { account, key } => {
+                self.team_rows.remove(&(*account, *key));
             }
         }
     }
@@ -1283,6 +1312,26 @@ impl RegistryRead for MemRegistry {
         Ok(self.space_owners.get(space).copied())
     }
 
+    fn team_row(
+        &self,
+        account: &AccountId,
+        key: &TeamRowKey,
+    ) -> Result<Option<TeamRowOf>, StoreError> {
+        Ok(self.team_rows.get(&(*account, *key)).cloned())
+    }
+
+    fn team_rows_page(
+        &self,
+        account: &AccountId,
+        from: &TeamRowKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<TeamRowOf>, StoreError> {
+        Ok(team_rows_from(&self.team_rows, account, from)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
     fn share_row(
         &self,
         account: &AccountId,
@@ -1486,9 +1535,10 @@ pub struct Overlay<'a, R: RegistryRead> {
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
-    space_owners: BTreeMap<SpaceId, AccountId>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, Option<ShareRowOf>>>,
+    space_owners: BTreeMap<SpaceId, AccountId>,
     share_owners: BTreeMap<SharedId, AccountId>,
+    team_rows: BTreeMap<(AccountId, TeamRowKey), Option<TeamRowOf>>,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -1515,6 +1565,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             space_owners: BTreeMap::new(),
             share_rows: BTreeMap::new(),
             share_owners: BTreeMap::new(),
+            team_rows: BTreeMap::new(),
         }
     }
 
@@ -1614,6 +1665,13 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                         .entry(*account)
                         .or_default()
                         .insert(here(*request, *drop), None);
+                }
+                Change::PutTeamRow(row) => {
+                    self.team_rows
+                        .insert((row.account, row.key()), Some(row.clone()));
+                }
+                Change::DropTeamRow { account, key } => {
+                    self.team_rows.insert((*account, *key), None);
                 }
             }
             self.changes.push(change.clone());
@@ -2181,6 +2239,63 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(account) => Ok(Some(*account)),
             None => self.base.space_owner(space),
         }
+    }
+
+    fn team_row(
+        &self,
+        account: &AccountId,
+        key: &TeamRowKey,
+    ) -> Result<Option<TeamRowOf>, StoreError> {
+        match self.team_rows.get(&(*account, *key)) {
+            Some(row) => Ok(row.clone()),
+            None => self.base.team_row(account, key),
+        }
+    }
+
+    fn team_rows_page(
+        &self,
+        account: &AccountId,
+        from: &TeamRowKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<TeamRowOf>, StoreError> {
+        let mut out: Vec<TeamRowOf> = Vec::new();
+        let mut pending = team_rows_from(&self.team_rows, account, from).peekable();
+        let mut start = *from;
+        let mut last: Option<TeamRowKey> = None;
+        while out.len() < limit.get() {
+            // always the largest page: it holds more than one row, so the page behind it brings a new one
+            let page = self
+                .base
+                .team_rows_page(account, &start, EntriesLimit::MAX)?;
+            let full = page.len() == EntriesLimit::MAX.get();
+            for row in page {
+                let key = row.key();
+                // this page begins with the last row of the page before
+                if last == Some(key) {
+                    continue;
+                }
+                while let Some((_, ours)) = pending.next_if(|(ours, _)| **ours < key) {
+                    out.extend(ours.clone());
+                }
+                match pending.next_if(|(ours, _)| **ours == key) {
+                    Some((_, ours)) => out.extend(ours.clone()),
+                    None => out.push(row),
+                }
+                last = Some(key);
+            }
+            match last {
+                Some(last) if full && last > start => start = last,
+                Some(_) if full => {
+                    return Err(StoreError::Corrupt("a page of team rows did not advance"))
+                }
+                Some(_) | None => {
+                    out.extend(pending.filter_map(|(_, ours)| ours.clone()));
+                    break;
+                }
+            }
+        }
+        out.truncate(limit.get());
+        Ok(out)
     }
 
     fn share_row(

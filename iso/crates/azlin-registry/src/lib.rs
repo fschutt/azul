@@ -25,6 +25,7 @@
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
+//! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
 //! | [`share_rows`] | `ShareRowOf`: the links and the file requests of an account, and the files that came in |
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
@@ -71,6 +72,7 @@ pub mod groups;
 pub mod said;
 pub mod share_rows;
 pub mod space_rows;
+pub mod team_rows;
 
 pub mod account;
 pub mod check;
@@ -114,6 +116,10 @@ pub use share_rows::{
 pub use space_rows::{
     each_space_row, space_rows_digest, Droppable, Further, KeyFor, KeyRow, Moved, SpaceFact,
     SpacePart, SpaceRowKey, SpaceRowOf, Took, SPACE_ROW_COLUMNS,
+};
+pub use team_rows::{
+    each_team_row, team_rows_digest, KeyOfASpace, TeamFact, TeamKey, TeamKeyOf, TeamRowKey,
+    TeamRowOf, WayRow, TEAM_ROW_COLUMNS,
 };
 pub use store::{
     Change, GroupMemberKey, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore,
