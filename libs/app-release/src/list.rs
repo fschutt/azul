@@ -22,9 +22,8 @@
 //! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0.
 //!
 //! Behind `until` there may be a line `document-level 2`: the highest level of a shared document that a released app knows. A manager can raise a document
-//! to a level, and an app that does not know it asks for an update only when this line names the level. So it goes into the first list whose apps everyone
-//! may have, not before. Without the line nobody released a level above 1. (An app that was built before
-//! there was this line refuses a list with it.)
+//! to a level, and an app that does not know it asks for an update only when this line names the level. Every app knows the level 1, so there is no line for
+//! it. An app that was built before there was this line refuses a list with it: `sign::name_level` has the rule for the first one.
 //!
 //! The last word of a `file` line is the program inside the package, and may hold spaces.
 
@@ -353,7 +352,7 @@ pub struct List {
     /// When it was made and when it ends, in seconds since 1970.
     pub issued: u64,
     pub until: u64,
-    /// The highest level of a shared document that a released app knows; 0: the list does not say one.
+    /// The highest level of a shared document that a released app knows. 1 and below: the list has no line for it.
     pub document_level: u16,
     pub releases: Vec<AppRelease>,
 }
@@ -366,7 +365,7 @@ impl List {
             "{KIND} 1\nchannel {}\nissued {}\nuntil {}\n",
             self.channel, self.issued, self.until
         );
-        if self.document_level > 0 {
+        if self.document_level > 1 {
             out.push_str(&format!("document-level {}\n", self.document_level));
         }
         for release in &self.releases {
@@ -387,7 +386,7 @@ impl List {
             channel,
             issued: lines.take_number("issued")?,
             until: lines.take_number("until")?,
-            document_level: 0,
+            document_level: 1,
             releases: Vec::new(),
         };
         if let Some(level) = lines.take_if("document-level") {

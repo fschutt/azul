@@ -50,7 +50,7 @@ fn a_list_may_name_the_level_of_the_documents() {
     let text = made.text();
     assert!(text.contains("\ndocument-level 2\napp "), "{text}");
     assert_eq!(List::parse(&text), Ok(made));
-    for wrong in ["0", "02", "65536", "two", ""] {
+    for wrong in ["0", "1", "02", "65536", "two", ""] {
         let text = text.replacen("document-level 2", &format!("document-level {wrong}"), 1);
         let refusal = List::parse(&text).unwrap_err();
         assert_eq!(refusal.why, Why::Unreadable, "{wrong:?}");

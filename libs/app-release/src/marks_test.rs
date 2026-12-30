@@ -10,6 +10,7 @@ fn seen(key: u64, issued: u64, version: &str) -> Marks {
         root: Some(RootPin::of(1, &root().public())),
         key,
         issued,
+        document_level: 0,
         version: version.into(),
     }
 }
@@ -59,6 +60,30 @@ fn the_marks_only_go_up_and_the_channels_have_their_own() {
     .unwrap();
     seen(1, 1, "").raise(&stable).unwrap();
     assert_eq!(Marks::read(&beta).unwrap().root, Some(second));
+}
+
+/// A list named the level 2. The next one, of an older day or without a level, takes it back from nobody.
+#[test]
+fn the_level_of_documents_only_goes_up_and_is_no_field_before_there_is_one() {
+    let dir = TempDir::new("marks-level");
+    let (writer, notes) = (
+        place(dir.path(), "azwriter", "stable"),
+        place(dir.path(), "aznotes", "stable"),
+    );
+    seen(2, 500, "0.3.0").raise(&writer).unwrap();
+    let file = std::fs::read_to_string(writer.list_file()).unwrap();
+    assert!(!file.contains("document_level"), "an older app refuses a field that it does not know: {file}");
+
+    let named = |level: u16| Marks {
+        document_level: level,
+        ..seen(2, 500, "")
+    };
+    named(2).raise(&writer).unwrap();
+    assert_eq!(Marks::read(&notes), Ok(named(2)), "the same day, and for the other apps too");
+    named(0).raise(&notes).unwrap();
+    assert_eq!(Marks::read(&notes), Ok(named(2)));
+    let beta = place(dir.path(), "azwriter", "beta");
+    assert_eq!(Marks::read(&beta).unwrap().document_level, 0, "a channel has its own lists");
 }
 
 /// One list stands for all apps: a key that one of them saw replaced is replaced for the next one, and so is an old list.

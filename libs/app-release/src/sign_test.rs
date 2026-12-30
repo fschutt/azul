@@ -272,6 +272,39 @@ fn the_list_before_goes_on_where_it_has_to() {
     assert_eq!(versions(&again), ["azsheets 0.3.0", "azwriter 0.3.1"]);
 }
 
+/// The first list with a level comes after a release that reads the line, and no version in it is from before.
+#[test]
+fn the_level_of_documents_waits_until_every_offered_version_reads_it() {
+    let dir = TempDir::new("sign-level");
+    let assets = writer(dir.path());
+    let list = |version: &str| list_of(dir.path(), &assets, &plan(version), None).unwrap();
+    let named = |mut new: List, before: Option<&List>, level: u16| {
+        name_level(&mut new, before, level)
+            .map(|()| new.document_level)
+            .map_err(|refused| refused.why)
+    };
+    assert_eq!(READS_DOCUMENT_LEVEL, "0.3.0");
+    // no list was out before, or the one that is out offers a version that cannot read the line
+    assert_eq!(named(list("0.3.1"), None, 2), Err(Why::Older));
+    assert_eq!(named(list("0.3.1"), Some(&list("0.2.9")), 2), Err(Why::Older));
+    assert_eq!(named(list("0.3.0"), Some(&list("0.3.0-beta.1")), 2), Err(Why::Older));
+    // the new list still offers one: a rollout in steps keeps the version before for the others
+    assert_eq!(named(list("0.2.9"), Some(&list("0.3.0")), 2), Err(Why::Older));
+    // every version reads it
+    assert_eq!(named(list("0.3.1"), Some(&list("0.3.0")), 2), Ok(2));
+    // no level above the one that everybody knows: there is no line, and no rule for it
+    for level in [0, 1] {
+        assert_eq!(named(list("0.2.9"), None, level), Ok(1));
+        assert!(!list("0.2.9").text().contains("document-level"));
+    }
+    // a list that names the level already stays at it
+    let raised = List {
+        document_level: 3,
+        ..list("0.3.1")
+    };
+    assert_eq!(named(raised, Some(&list("0.3.0")), 2), Ok(3));
+}
+
 #[test]
 fn the_dates_are_the_ones_of_the_calendar() {
     for (unix, text) in [

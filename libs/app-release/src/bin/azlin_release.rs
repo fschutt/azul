@@ -28,7 +28,7 @@ use azul_app_release::{
     marks::Marks,
     package,
     pins::{RootPin, Trust},
-    sign::{list_of, preview, Asset, Plan},
+    sign::{list_of, name_level, preview, Asset, Plan},
     text,
 };
 use azul_crypto::{registry::SUITE_STRONG_1024, sig::VerifyKeys};
@@ -234,7 +234,7 @@ fn list_text(
         folders: file.folders,
     };
     let mut list = list_of(Path::new(folder), &assets, &plan, before.as_ref())?;
-    list.document_level = list.document_level.max(file.document_level);
+    name_level(&mut list, before.as_ref(), file.document_level)?;
     write_new(out, list.text().as_bytes())?;
     Ok(format!(
         "{}{out}: {} releases, not signed yet",
