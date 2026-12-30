@@ -5,6 +5,7 @@
 //! - [`names`]: the hashes that name a server's key, the root key and one state of the map.
 //! - [`keys`]: the root key, the map keys it vouches for, and which of them a reader trusts.
 //! - [`sign`]: the signature, the chain of the maps, and what a server takes when it is offered new ones.
+//! - [`dispute`]: two valid maps with one number, and how the root key settles it.
 //! - [`open`]: the same question for a program that holds nothing but bytes: an app that asked a server for the map.
 //!
 //! **What a reader can rely on.** A map counts only when a map key signed it for which the root key vouches, and the reader knows the
@@ -32,6 +33,7 @@
     )
 )]
 
+pub mod dispute;
 #[cfg(any(test, feature = "fixtures"))]
 #[allow(
     clippy::expect_used,

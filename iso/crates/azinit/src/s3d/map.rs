@@ -4,6 +4,10 @@
 //! restoring that database from an old backup, brings no older map back, also not after a restart. A forged or a forked map is refused
 //! with an event, and a node without Turso keeps the map it has.
 //!
+//! **Two valid maps with one number.** A node that has seen both keeps the map it has, takes no later one and deletes nothing
+//! ([`MapState::may_delete`]) until a map with the word of the root key says which one counts. It writes that down beside its map, so
+//! a restart changes nothing, and neither does a row that has gone from the database.
+//!
 //! **"No map" and "the map cannot be read" are two answers** ([`Held`], [`MapState::signed`]). A cluster without a map writes the way one
 //! server does; a node that had a map and lost its copy waits for it instead.
 #![cfg_attr(
@@ -30,7 +34,8 @@ use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::open::{SignedMap, SignedSeeds};
 use azlin_proto::placement::rows::{key_row, map_row, POLL_BUDGET, POLL_ROWS};
 use azlin_proto::placement::sign::{
-    self, key_trust, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, MAX_BODY,
+    self, key_trust, Dispute, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Pause, Refusal,
+    MAX_BODY,
 };
 use azlin_proto::placement::ClusterMap;
 use bytes::Bytes;
@@ -54,6 +59,11 @@ const MAX_KEY_ROWS: usize = 64;
 /// At most this many distinct refusals are remembered as already logged; then the memory starts
 /// over (a refusal is logged again at most once per this many others).
 const MAX_LOGGED: usize = 256;
+/// So often an open dispute about two maps is an event again. The watcher pages for the events of the last 24 hours, so the page
+/// stays while the dispute is open.
+const DISPUTE_AGAIN_SECS: i64 = 6 * 3_600;
+/// So many settled disputes are remembered, the newest ones. A person with the root key has settled each.
+const MAX_PAUSES: usize = 256;
 
 /// Bytes that a node hands out as they are: whoever gets them checks them himself (`azlin_cluster_map::open`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,8 +127,54 @@ pub enum Held {
     OnlyMemory {
         memory: MapMemory,
         why: String,
+        /// The rest of the file as it was read. It is written back with the memory.
+        copy: Box<(MapRow, KeyRow)>,
     },
     Map(Arc<Current>),
+}
+
+impl Held {
+    fn memory(&self) -> Option<&MapMemory> {
+        match self {
+            Held::NoMap => None,
+            Held::OnlyMemory { memory, .. } => Some(memory),
+            Held::Map(current) => Some(&current.memory),
+        }
+    }
+
+    /// The same map with `dispute` in its memory; a node without a map has nowhere to keep one.
+    fn with_dispute(&self, dispute: Dispute) -> Held {
+        let mut held = self.clone();
+        match &mut held {
+            Held::NoMap => {}
+            Held::OnlyMemory { memory, .. } => memory.dispute = Some(dispute),
+            Held::Map(current) => Arc::make_mut(current).memory.dispute = Some(dispute),
+        }
+        held
+    }
+
+    /// What stands in [`MAP_FILE`] for it.
+    fn file(&self, pauses: &[Pause]) -> Option<MapFile> {
+        let (row, key) = match self {
+            Held::NoMap => return None,
+            Held::OnlyMemory { copy, .. } => (&copy.0, &copy.1),
+            Held::Map(current) => (&current.row, &current.key),
+        };
+        Some(MapFile {
+            memory: self.memory()?.clone(),
+            row: row.clone(),
+            key: key.clone(),
+            pauses: pauses.to_vec(),
+        })
+    }
+}
+
+/// Whether this node may delete a piece or an old copy now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MayDelete {
+    Yes,
+    /// Two valid maps have one number. By the one that turns out to count, this may be the place where a piece belongs.
+    No(Dispute),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -130,25 +186,32 @@ struct MapFile {
     row: MapRow,
     /// The key that signed it, so that the copy is checked at the start like any other map.
     key: KeyRow,
+    /// The disputes that are settled ([`MapState::pauses`]). They stay with the next maps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pauses: Vec<Pause>,
 }
 
 impl MapFile {
     /// The map in the file, checked like one from the database. The time does not count here: a map that was taken while its key still
     /// signed stays the map of the cluster after that key has ended.
     fn checked(self, root: Option<&RootId>) -> Held {
-        let MapFile { memory, row, key } = self;
+        let MapFile {
+            memory, row, key, ..
+        } = self;
         let trust = key_trust(root, &[], std::slice::from_ref(&key));
+        let copy = Box::new((row.clone(), key.clone()));
         let current = sign::verify_row(&trust, &row, i64::MIN)
             .map_err(|refusal| refusal.to_string())
             .and_then(|map| Current::of(row, map, key));
-        match current {
-            Ok(current) if current.memory == memory => Held::Map(Arc::new(current)),
-            Ok(_) => Held::OnlyMemory {
-                memory,
-                why: "it is not the map that was taken".to_string(),
-            },
-            Err(why) => Held::OnlyMemory { memory, why },
-        }
+        let why = match current {
+            // the file has the dispute that is open, too, and the row says nothing about it
+            Ok(current) if current.memory.same_map(&memory) => {
+                return Held::Map(Arc::new(Current { memory, ..current }))
+            }
+            Ok(_) => "it is not the map that was taken".to_string(),
+            Err(why) => why,
+        };
+        Held::OnlyMemory { memory, why, copy }
     }
 }
 
@@ -186,14 +249,14 @@ struct KeptKeys {
     file: KeysFile,
 }
 
-/// How the file of the map keys stands to the rows in memory.
+/// How a file of the state home stands to what is in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeysFile {
-    /// It has the same rows, or this node keeps no files.
+    /// It has the same, or this node keeps no files.
     Same,
     /// The last write failed (a full disk): the next poll writes again. Were it left at that, this node would
-    /// not know generation 2 after a restart, and with its row gone from the database generation 1 would
-    /// count again.
+    /// not know generation 2 of the map key after a restart, and with its row gone from the database generation 1 would
+    /// count again. A dispute about two maps would be forgotten in the same way.
     Behind,
 }
 
@@ -208,6 +271,9 @@ pub struct MapState {
     /// The state home, where the files live; None in tests that keep nothing.
     dir: Option<PathBuf>,
     held: RwLock<Held>,
+    /// Whether [`MAP_FILE`] has the dispute that is open. A map itself is written before it is used.
+    dispute_file: Mutex<KeysFile>,
+    pauses: RwLock<Vec<Pause>>,
     /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
     remembered: RwLock<KeptKeys>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
@@ -267,11 +333,14 @@ impl MapState {
             Read::Found(rows) => rows,
             Read::Absent | Read::Failed(_) => Vec::new(),
         };
-        let held = match files.read::<MapFile>(MAP_FILE) {
-            Read::Found(f) => f.checked(root.id()),
-            Read::Absent | Read::Failed(_) => Held::NoMap,
+        let (held, pauses) = match files.read::<MapFile>(MAP_FILE) {
+            Read::Found(mut f) => {
+                let pauses = std::mem::take(&mut f.pauses);
+                (f.checked(root.id()), pauses)
+            }
+            Read::Absent | Read::Failed(_) => (Held::NoMap, Vec::new()),
         };
-        if let Held::OnlyMemory { memory, why } = &held {
+        if let Held::OnlyMemory { memory, why, .. } = &held {
             log::error!(target: "azlin::map", "{MAP_FILE}: the copy of map {} does not count ({why}); waiting for the next poll", memory.epoch);
         }
         let unreadable = files.unreadable;
@@ -280,6 +349,8 @@ impl MapState {
             root: RwLock::new(root),
             dir,
             held: RwLock::new(held),
+            dispute_file: Mutex::new(KeysFile::Same),
+            pauses: RwLock::new(pauses),
             remembered: RwLock::new(KeptKeys {
                 rows: remembered,
                 file: KeysFile::Same,
@@ -310,10 +381,45 @@ impl MapState {
 
     /// The newest epoch this node took (even when only its memory survived).
     pub fn memory(&self) -> Option<MapMemory> {
-        match self.held() {
-            Held::NoMap => None,
-            Held::OnlyMemory { memory, .. } => Some(memory),
-            Held::Map(current) => Some(current.memory.clone()),
+        self.held().memory().cloned()
+    }
+
+    /// Whether a piece or an old copy may be deleted now. Whoever deletes asks before each one; it reads one lock and nothing else. The
+    /// answer is right from the start on, since [`MapState::load`] reads the dispute with the map. A node without a map deletes: it
+    /// has seen no two of them.
+    pub fn may_delete(&self) -> MayDelete {
+        self.dispute().map_or(MayDelete::Yes, MayDelete::No)
+    }
+
+    /// Two valid maps with one number that this node has seen, while nobody with the root key has said which one counts.
+    pub fn dispute(&self) -> Option<Dispute> {
+        let held = self.held.read().unwrap_or_else(|p| p.into_inner());
+        held.memory()?.dispute.clone()
+    }
+
+    /// The disputes that are settled, oldest first: from when to when each was open. The root key has signed these times, so every server
+    /// has the same ones, also one that was off meanwhile. Whoever deletes something after a time leaves them out of it. The one that
+    /// is open is not among them ([`Dispute::since`]).
+    pub fn pauses(&self) -> Vec<Pause> {
+        self.pauses
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pauses(&self, pauses: Vec<Pause>) {
+        *self.pauses.write().unwrap_or_else(|p| p.into_inner()) = pauses;
+    }
+
+    /// Opens or ends a dispute without a poll, so that a test can ask what happens during one.
+    #[cfg(test)]
+    pub(crate) fn set_dispute(&self, dispute: Option<Dispute>) {
+        let mut held = self.held.write().unwrap_or_else(|p| p.into_inner());
+        match &mut *held {
+            Held::NoMap => panic!("a node without a map has no dispute"),
+            Held::OnlyMemory { memory, .. } => memory.dispute = dispute,
+            Held::Map(current) => Arc::make_mut(current).memory.dispute = dispute,
         }
     }
 
@@ -422,7 +528,7 @@ impl MapState {
         };
         let out = sign::accept_over(&trust, memory, map, &self.cluster, rows, now);
         for r in &out.refused {
-            self.log_refusal(r);
+            self.log_refusal(r, now);
         }
         let mut report = PollReport {
             at: UnixSecs::new(now),
@@ -436,7 +542,7 @@ impl MapState {
         });
         if let Some((row, map)) = take {
             let epoch = map.epoch;
-            match self.install(&trust, row, map) {
+            match self.install(&trust, row, map, out.dispute.clone(), &out.settled) {
                 Ok(()) => report.took = Some(epoch),
                 Err(e) => {
                     // K5-6: a map this node cannot remember is not taken. Taken in memory only, a restart
@@ -453,25 +559,63 @@ impl MapState {
                 }
             }
         }
+        if let Some(dispute) = out.dispute {
+            self.keep_dispute(dispute);
+        }
         *self.last.write().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
         report
     }
 
-    /// Writes the map down and uses it from then on, in this order.
-    fn install(&self, trust: &MapTrust, row: MapRow, map: ClusterMap) -> Result<(), String> {
+    /// From here on nothing is deleted, and it is written down. When the disk does not take it, the dispute counts all the same and
+    /// the next poll writes again. Only [`MapState::install`] ends one, with the map that settles it.
+    fn keep_dispute(&self, dispute: Dispute) {
+        let mut file = self.dispute_file.lock().unwrap_or_else(|p| p.into_inner());
+        let held = self.held();
+        let known = held.memory().and_then(|memory| memory.dispute.as_ref()) == Some(&dispute);
+        if known && *file == KeysFile::Same {
+            return;
+        }
+        let held = held.with_dispute(dispute);
+        *self.held.write().unwrap_or_else(|p| p.into_inner()) = held.clone();
+        let (Some(dir), Some(kept)) = (&self.dir, held.file(&self.pauses())) else {
+            return;
+        };
+        *file = match write_json(&dir.join(MAP_FILE), &kept) {
+            Ok(()) => KeysFile::Same,
+            Err(e) => {
+                log::error!(target: "azlin::map", "the dispute about two maps is not written down: {e}; the next poll writes it again");
+                KeysFile::Behind
+            }
+        };
+    }
+
+    /// Writes the map down and uses it from then on, in this order. `dispute`: the one that is open about a number above it.
+    /// `settled`: the pauses of those that this map, or one below it, has settled.
+    fn install(
+        &self,
+        trust: &MapTrust,
+        row: MapRow,
+        map: ClusterMap,
+        dispute: Option<Dispute>,
+        settled: &[Pause],
+    ) -> Result<(), String> {
         let key = trust.rows().iter().find(|k| k.gen == row.key_gen);
         let key = key.ok_or("the row of its map key is gone")?.clone();
-        let current = Current::of(row, map, key)?;
-        if let Some(d) = &self.dir {
-            let file = MapFile {
-                memory: current.memory.clone(),
-                row: current.row.clone(),
-                key: current.key.clone(),
-            };
+        let mut pauses = self.pauses();
+        pauses.extend(settled);
+        pauses.drain(..pauses.len().saturating_sub(MAX_PAUSES));
+        let mut current = Current::of(row, map, key)?;
+        current.memory.dispute = dispute;
+        let (epoch, key_gen) = (current.map.epoch, current.key.gen);
+        let held = Held::Map(Arc::new(current));
+        if let (Some(d), Some(file)) = (&self.dir, held.file(&pauses)) {
             write_json(&d.join(MAP_FILE), &file)?;
         }
-        log::info!(target: "azlin::map", "cluster map {} epoch {} taken (signed by map key g{})", self.cluster, current.map.epoch, current.key.gen);
-        *self.held.write().unwrap_or_else(|p| p.into_inner()) = Held::Map(Arc::new(current));
+        log::info!(target: "azlin::map", "cluster map {} epoch {epoch} taken (signed by map key g{key_gen})", self.cluster);
+        // the time first: whoever asks between the two finds the dispute twice, and waits a little longer
+        *self.pauses.write().unwrap_or_else(|p| p.into_inner()) = pauses;
+        *self.held.write().unwrap_or_else(|p| p.into_inner()) = held;
+        *self.dispute_file.lock().unwrap_or_else(|p| p.into_inner()) = KeysFile::Same;
         Ok(())
     }
 
@@ -484,8 +628,17 @@ impl MapState {
         logged.insert(key)
     }
 
-    fn log_refusal(&self, r: &MapRefusal) {
-        if !self.first_time(format!("{}:{:?}", r.epoch, r.refusal)) {
+    /// Whether `r` is to be logged at `now`: an open dispute again and again, everything else once.
+    fn is_new(&self, r: &MapRefusal, now: i64) -> bool {
+        let round = match r.refusal {
+            Refusal::Disputed { .. } => now.div_euclid(DISPUTE_AGAIN_SECS),
+            _ => 0,
+        };
+        self.first_time(format!("{}:{round}:{:?}", r.epoch, r.refusal))
+    }
+
+    fn log_refusal(&self, r: &MapRefusal, now: i64) {
+        if !self.is_new(r, now) {
             return;
         }
         if event_kind(&r.refusal) == azlin_proto::events::EventKind::MapRefused {
@@ -565,6 +718,7 @@ impl MapState {
             hash: mem.as_ref().map(|m| m.hash.to_string()),
             usable: self.current().is_some(),
             anchored: matches!(root, Root::NodeToml(_)),
+            dispute: mem.as_ref().and_then(|m| m.dispute.clone()),
             last_poll: last.unwrap_or_default(),
         }
     }
@@ -578,7 +732,7 @@ fn same_again(
 ) -> Option<(MapRow, ClusterMap)> {
     let listed = rows.iter().filter(|r| r.epoch == memory.epoch);
     let mut good = listed.filter_map(|r| Some((r, sign::verify_row(trust, r, i64::MIN).ok()?)));
-    good.find(|(row, map)| MapMemory::of(row, map) == *memory)
+    good.find(|(row, map)| MapMemory::of(row, map).same_map(memory))
         .map(|(row, map)| (row.clone(), map))
 }
 

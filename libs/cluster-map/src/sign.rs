@@ -6,6 +6,8 @@
 //! - **Chain:** each epoch names the hash of the text before it (`prev`), and a node remembers the newest epoch and hash it took. A map
 //!   at a lower epoch, or a different map at the same epoch (a fork), is refused, whatever the database lists later. The memory lies
 //!   on the node's own disks, not in the database that delivers the maps: a database restored from an old backup changes nothing.
+//! - **Two maps with one number:** neither wins. The node keeps the map it has and takes no later one until the root key says which
+//!   one counts ([`crate::dispute`]).
 //! - **Key:** a map key that only the operator holds, never the token master: a stolen token-server secret must not be able to add a
 //!   rogue server that receives shards. The root key vouches for each generation of it ([`crate::keys`]).
 
@@ -13,6 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::dispute::{Dispute, Pause, Settlement, LONGEST_PAUSE_SECS};
 pub use crate::keys::{
     key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, PublicKeys,
     Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
@@ -112,7 +115,8 @@ pub struct MapRow {
     /// The map-key generation whose key signed it.
     pub key_gen: u32,
     /// Two signature sets, base64, with a dot between them: over the body, and over the list of the seeds that is made from it
-    /// ([`SeedList`]).
+    /// ([`SeedList`]). A map that settles which of two maps with one number counts has a third part, the word of the root key
+    /// ([`RootKey::settle`]).
     pub sig: String,
     /// When it was signed (the body's created_at).
     pub created_at: i64,
@@ -130,7 +134,13 @@ impl MapRow {
     /// The signature of the map and the one of its list of seeds; none when the row does not hold two.
     #[must_use]
     pub fn signatures(&self) -> Option<(&str, &str)> {
-        self.sig.split_once('.')
+        let mut parts = self.sig.splitn(3, '.');
+        Some((parts.next()?, parts.next()?))
+    }
+
+    /// The word of the root key about two maps with one number, unchecked.
+    pub(crate) fn word(&self) -> Option<&str> {
+        self.sig.splitn(3, '.').nth(2)
     }
 
     /// The hash of the body as it is, whatever the row says.
@@ -221,6 +231,15 @@ pub enum Refusal {
         held_hash: String,
         seen_hash: String,
     },
+    /// Two or more valid maps have one number, and the root key has not said which one counts. No later map is taken. It is
+    /// said on every look, also when the database lists only one of them by now.
+    Disputed {
+        dispute: Dispute,
+    },
+    /// The row says that it settles which one of two maps counts, and the root key of the cluster did not say so.
+    BadSettlement {
+        why: String,
+    },
     /// `prev` does not name the hash of the epoch before it.
     BrokenChain {
         prev_epoch: u64,
@@ -278,6 +297,8 @@ impl Refusal {
     pub const fn alerts(&self) -> bool {
         match self {
             Refusal::Fork { .. }
+            | Refusal::Disputed { .. }
+            | Refusal::BadSettlement { .. }
             | Refusal::BrokenChain { .. }
             | Refusal::BadSignature { .. }
             | Refusal::Older { .. }
@@ -346,6 +367,13 @@ impl std::fmt::Display for Refusal {
                 short(held_hash),
                 short(seen_hash)
             ),
+            Refusal::Disputed { dispute } => write!(
+                f,
+                "{dispute}. Until the root key says which one counts, no new file is taken, and on an encrypted drive nothing can be saved, renamed or deleted. Reading goes on, taking a device or a person out works, and nothing is lost"
+            ),
+            Refusal::BadSettlement { why } => {
+                write!(f, "it says which one of two maps counts, and {why}")
+            }
             Refusal::BrokenChain { prev_epoch } => {
                 write!(f, "its prev does not name the hash of epoch {prev_epoch}")
             }
@@ -389,7 +417,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-fn short(h: &str) -> &str {
+pub(crate) fn short(h: &str) -> &str {
     h.get(..12).unwrap_or(h)
 }
 
@@ -431,9 +459,23 @@ pub struct MapMemory {
     pub removed: Vec<Gone>,
     /// How far the keys of the metadata groups were counted in that map.
     pub key_numbers: Vec<GroupNumbers>,
+    /// Two valid maps with one number were seen, and the root key has not said which one counts. While it is open, this node takes no
+    /// later map and deletes nothing. A file without the field is one without a dispute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispute: Option<Dispute>,
 }
 
 impl MapMemory {
+    /// Whether both are of the same map. A dispute may be open in one of them and not in the other.
+    #[must_use]
+    pub fn same_map(&self, other: &MapMemory) -> bool {
+        let without = |memory: &MapMemory| MapMemory {
+            dispute: None,
+            ..memory.clone()
+        };
+        without(self) == without(other)
+    }
+
     /// What to keep of `map`, which is the one in `row`.
     #[must_use]
     pub fn of(row: &MapRow, map: &ClusterMap) -> MapMemory {
@@ -456,6 +498,7 @@ impl MapMemory {
                 })
                 .collect(),
             key_numbers: map.key_numbers.clone(),
+            dispute: None,
         }
     }
 }
@@ -492,11 +535,19 @@ pub fn check_signature(
 }
 
 /// A row's map, after every check but the chain: the signature by a trusted, not retired key over the
-/// body as it came, then the body's form and content, then the row around it.
+/// body as it came, then the body's form and content, then the row around it, the word of the root key included.
 ///
 /// # Errors
 /// Why the row does not count.
 pub fn verify_row(trust: &MapTrust, row: &MapRow, now: i64) -> Result<ClusterMap, Refusal> {
+    checked_row(trust, row, now).map(|(map, _)| map)
+}
+
+fn checked_row(
+    trust: &MapTrust,
+    row: &MapRow,
+    now: i64,
+) -> Result<(ClusterMap, Option<Settlement>), Refusal> {
     if row.body.len() > MAX_BODY {
         return Err(Refusal::BadBody {
             why: format!("the body is longer than {MAX_BODY} bytes"),
@@ -525,7 +576,10 @@ pub fn verify_row(trust: &MapTrust, row: &MapRow, now: i64) -> Result<ClusterMap
     if trust.root() != Some(&map.root) {
         return Err(Refusal::OtherRoot);
     }
-    Ok(map)
+    let settles = Settlement::of(trust, row).map_err(|why| Refusal::BadSettlement {
+        why: why.to_string(),
+    })?;
+    Ok((map, settles))
 }
 
 /// What a poll's rows give a node.
@@ -536,6 +590,11 @@ pub struct Outcome {
     /// Every row not taken for a reason worth an event (older history below the held epoch is
     /// not listed unless every row is below it).
     pub refused: Vec<MapRefusal>,
+    /// The dispute that is open after this look: one that the memory had already, or a new one. The node writes it down with the
+    /// map it has, or with the one in `take`.
+    pub dispute: Option<Dispute>,
+    /// The disputes that the maps up to the one in `take` have settled, oldest first: from when to when each was open.
+    pub settled: Vec<Pause>,
 }
 
 /// What `next`, the epoch right after `below`, changes that no map may change: a disk moves in a way
@@ -632,6 +691,19 @@ fn against_memory(held: &MapMemory, next: &ClusterMap) -> Option<Refusal> {
         })
 }
 
+/// A disk that has been in use and is to be written from the beginning, as a new one is.
+fn emptied(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
+    let fresh = |state| matches!(state, DiskState::New | DiskState::BurnIn);
+    below.disks.iter().find_map(|was| {
+        let now = next.disk(was.id)?;
+        (!fresh(was.state) && fresh(now.state)).then_some(Refusal::BadTransition {
+            disk: was.id,
+            from: was.state,
+            to: now.state,
+        })
+    })
+}
+
 fn disk_moves(
     below: &ClusterMap,
     next: &ClusterMap,
@@ -667,23 +739,89 @@ pub fn accept(
     accept_over(trust, held, None, cluster, rows, now)
 }
 
+/// A row that verifies.
+struct Good {
+    row: MapRow,
+    map: ClusterMap,
+    hash: MapHash,
+    settles: Option<Settlement>,
+}
+
+/// The newest map a node knows while it goes up the chain: the one it holds, then each that it takes.
+struct Last<'a> {
+    /// 0 when it has none.
+    epoch: u64,
+    hash: Option<MapHash>,
+    /// The generation that signed it.
+    key_gen: Option<u32>,
+    /// None when only the memory of it is left.
+    map: Option<&'a ClusterMap>,
+}
+
+impl Last<'_> {
+    /// Why `next` may not follow, if so. `memory`: what the node keeps of the map it holds.
+    fn refuses(&self, memory: Option<&MapMemory>, next: &Good) -> Option<Refusal> {
+        let below = next.map.epoch.saturating_sub(1);
+        let adjacent = self.epoch == below;
+        // a map that the root key put on top of a dispute follows on every one of its sides
+        let settles = next.settles.is_some();
+        let lost = match (&next.settles, &self.hash) {
+            (Some(word), Some(hash)) => word.lost(self.epoch, hash),
+            (Some(_) | None, _) => false,
+        };
+        if lost {
+            // what the lost map said does not count. What the node did under it does: pieces and formats lie on its disks
+            return memory
+                .and_then(|held| older_formats(held.cluster_version, &next.map))
+                .or_else(|| self.map.and_then(|map| emptied(map, &next.map)))
+                .or_else(|| self.retired(next));
+        }
+        if adjacent && !settles && self.hash.is_some_and(|hash| hash != next.map.prev) {
+            return Some(Refusal::BrokenChain { prev_epoch: below });
+        }
+        // no disk makes a move that the table forbids. When the epochs between are missing (TESTREVIEW27), it is over any
+        // number of moves, so a gap is no way around the table
+        let moved = match self.map {
+            Some(map) if adjacent && !settles => bad_transition(map, &next.map),
+            Some(map) => bad_transition_across(map, &next.map),
+            None => None,
+        };
+        // the memory as well: it speaks for the held map when that one no longer reads
+        moved
+            .or_else(|| memory.and_then(|held| against_memory(held, &next.map)))
+            .or_else(|| self.retired(next))
+    }
+
+    /// The generation never goes back along the chain: no clock brings a retired key's epoch in.
+    fn retired(&self, next: &Good) -> Option<Refusal> {
+        let key_gen = next.row.key_gen;
+        self.key_gen
+            .is_some_and(|last| key_gen < last)
+            .then_some(Refusal::RetiredKey { key_gen })
+    }
+}
+
 /// Judges the rows of one poll against what the node holds: every row is verified
-/// ([`verify_row`]); a different map at an epoch already held, or two different good maps at one
-/// epoch, is a fork; a row whose `prev` does not match the epoch below it (when that one is
-/// known) breaks the chain, and so does a map that changes against the one below it what no map may
+/// ([`verify_row`]), and one that fails is listed and stops no other. A row whose `prev` does not match the epoch below it (when
+/// that one is known) breaks the chain, and so does a map that changes against the one below it what no map may
 /// change ([`bad_transition`]; `held_map` is the held epoch's map, when the node has it). When the
 /// epoch below is missing, the newest map the node knows below is the reference, over any number of
 /// moves ([`bad_transition_across`]), and without any map the memory is ([`MapMemory::removed`]):
-/// nothing at or above a refusal is taken. When every good row is below the held epoch,
+/// no map above such a one is taken. When every good row is below the held epoch,
 /// the newest of them is reported as older (the newer rows were deleted); when the database lists no
 /// row at all, that is reported ([`Refusal::AllGone`]). The newest row left above the held epoch is
 /// taken.
 ///
+/// **Two different good maps with one number** ([`crate::dispute`]), in these rows or one of them held, open a dispute at that number.
+/// The maps below it are taken and none from it on, in this look and in every later one that is given the memory with the
+/// dispute. Only a later map with the word of the root key about this number goes on, and it is taken on every side of the
+/// dispute. Example: a node that holds 1 and is shown 2, 2' and 3 stays at 1; one that holds 2 stays at 2.
+///
 /// The generation that signs the chain never goes back (X-DELTA-EDGE-10): a row above the held map
 /// signed by an OLDER generation than the held one ([`MapMemory::key_gen`]) is refused
 /// ([`Refusal::RetiredKey`]) whatever `now` says - and so is one that follows, in the same poll, a
-/// row signed by a newer generation. A retirement decided by the clock alone ([`MapTrust::accepts`])
-/// lets a generation that was retired back in for as long as the node's clock is behind its end: the
+/// row signed by a newer generation. Such a row opens no dispute either. A retirement decided by the clock alone
+/// ([`MapTrust::accepts`]) lets a generation that was retired back in for as long as the node's clock is behind its end: the
 /// epoch chain refused an older EPOCH, but the retired key's NEXT epoch was taken.
 #[must_use]
 pub fn accept_over(
@@ -694,138 +832,209 @@ pub fn accept_over(
     rows: &[MapRow],
     now: i64,
 ) -> Outcome {
-    let mut out = Outcome::default();
     let held = held.filter(|h| h.cluster == cluster);
-    // the held epoch's map, only when it is the one the memory names
-    let held_map = held_map.filter(|m| {
-        held.is_some_and(|h| m.cluster == h.cluster && m.epoch == h.epoch && map_hash(m) == h.hash)
-    });
-    if let Some(h) = held {
-        if !rows.iter().any(|r| r.cluster == cluster) {
-            out.refused.push(MapRefusal {
-                epoch: h.epoch,
-                refusal: Refusal::AllGone { held: h.epoch },
-            });
-            return out;
+    let mut out = Outcome {
+        dispute: held.and_then(|h| h.dispute.clone()),
+        ..Outcome::default()
+    };
+    let rows: Vec<&MapRow> = rows.iter().filter(|r| r.cluster == cluster).collect();
+    match held {
+        Some(h) if rows.is_empty() => out.refused.push(MapRefusal {
+            epoch: h.epoch,
+            refusal: Refusal::AllGone { held: h.epoch },
+        }),
+        Some(_) | None => {
+            let good = good_rows(trust, &rows, now, &mut out);
+            take_from(&good, held, held_map, now, &mut out);
         }
     }
-    // epoch -> (row, map, hash) of the rows that verify
-    let mut good: BTreeMap<u64, (MapRow, ClusterMap, MapHash)> = BTreeMap::new();
-    let mut forked: Vec<u64> = Vec::new();
-    for row in rows.iter().filter(|r| r.cluster == cluster) {
-        let map = match verify_row(trust, row, now) {
-            Ok(m) => m,
-            Err(refusal) => {
+    if let Some(dispute) = &out.dispute {
+        out.refused.push(MapRefusal {
+            epoch: dispute.epoch,
+            refusal: Refusal::Disputed {
+                dispute: dispute.clone(),
+            },
+        });
+    }
+    out
+}
+
+/// The rows that verify, by their epoch, and each map once.
+fn good_rows(
+    trust: &MapTrust,
+    rows: &[&MapRow],
+    now: i64,
+    out: &mut Outcome,
+) -> BTreeMap<u64, Vec<Good>> {
+    let mut good: BTreeMap<u64, Vec<Good>> = BTreeMap::new();
+    for row in rows {
+        match checked_row(trust, row, now) {
+            Ok((map, settles)) => {
+                let hash = row.hash_of_body();
+                let maps = good.entry(row.epoch).or_default();
+                if !maps.iter().any(|g| g.hash == hash) {
+                    maps.push(Good {
+                        row: (*row).clone(),
+                        map,
+                        hash,
+                        settles,
+                    });
+                }
+            }
+            Err(refusal) => out.refused.push(MapRefusal {
+                epoch: row.epoch,
+                refusal,
+            }),
+        }
+    }
+    good
+}
+
+/// The two maps at `epoch` as a refusal.
+fn fork(epoch: u64, held: MapHash, seen: MapHash) -> MapRefusal {
+    MapRefusal {
+        epoch,
+        refusal: Refusal::Fork {
+            held_hash: held.to_string(),
+            seen_hash: seen.to_string(),
+        },
+    }
+}
+
+fn take_from(
+    good: &BTreeMap<u64, Vec<Good>>,
+    held: Option<&MapMemory>,
+    held_map: Option<&ClusterMap>,
+    now: i64,
+    out: &mut Outcome,
+) {
+    let mut last = Last {
+        epoch: held.map_or(0, |h| h.epoch),
+        hash: held.map(|h| h.hash),
+        key_gen: held.map(|h| h.key_gen),
+        map: None,
+    };
+    if let Some(h) = held {
+        let listed = good.get(&h.epoch).map(Vec::as_slice).unwrap_or_default();
+        // the held epoch's map, only when it is the one the memory names; from the database when the node lost it
+        last.map = held_map
+            .filter(|m| m.cluster == h.cluster && m.epoch == h.epoch && map_hash(m) == h.hash)
+            .or_else(|| listed.iter().find(|g| g.hash == h.hash).map(|g| &g.map));
+        for seen in listed.iter().filter(|g| g.hash != h.hash) {
+            if let Some(refusal) = last.retired(seen) {
                 out.refused.push(MapRefusal {
-                    epoch: row.epoch,
+                    epoch: h.epoch,
                     refusal,
                 });
                 continue;
             }
-        };
-        let hash = row.hash_of_body();
-        if let Some((_, _, other)) = good.get(&row.epoch) {
-            if *other != hash {
-                out.refused.push(MapRefusal {
-                    epoch: row.epoch,
-                    refusal: Refusal::Fork {
-                        held_hash: other.to_string(),
-                        seen_hash: hash.to_string(),
-                    },
-                });
-                forked.push(row.epoch);
+            out.refused.push(fork(h.epoch, h.hash, seen.hash));
+            Dispute::note(&mut out.dispute, h.epoch, &[h.hash, seen.hash], now);
+        }
+        if let Some(newest) = good.keys().next_back().filter(|n| **n < h.epoch) {
+            out.refused.push(MapRefusal {
+                epoch: *newest,
+                refusal: Refusal::Older { held: h.epoch },
+            });
+        }
+    }
+    let open = out.dispute.as_ref().map(|d| d.epoch);
+    if let Some((epoch, seen)) = open.and_then(|epoch| Some((epoch, good.get(&epoch)?))) {
+        let hashes: Vec<MapHash> = seen.iter().map(|g| g.hash).collect();
+        Dispute::note(&mut out.dispute, epoch, &hashes, now);
+    }
+
+    let mut take: Option<&Good> = None;
+    // the newest map with a word of the root key that did not fit what this node holds
+    let mut unfit = 0;
+    loop {
+        let next = match &out.dispute {
+            Some(dispute) => {
+                let from = last.epoch.max(dispute.epoch).max(unfit).saturating_add(1);
+                let ends = |g: &&Good| g.settles.as_ref().is_some_and(|word| word.ends(dispute));
+                good.range(from..)
+                    .find_map(|(_, maps)| match maps.as_slice() {
+                        [one] => Some(one).filter(ends),
+                        _ => None,
+                    })
             }
+            None => {
+                let from = last.epoch.saturating_add(1);
+                let Some((epoch, maps)) = good.range(from..).next() else {
+                    break;
+                };
+                match maps.as_slice() {
+                    [one] => Some(one),
+                    several => match one_of(*epoch, several, &last, now, out) {
+                        One::Left(one) => Some(one),
+                        One::Disputed => continue,
+                        One::Retired => None,
+                    },
+                }
+            }
+        };
+        let Some(next) = next else { break };
+        if let Some(refusal) = last.refuses(held, next) {
+            out.refused.push(MapRefusal {
+                epoch: next.map.epoch,
+                refusal,
+            });
+            if out.dispute.is_none() {
+                break;
+            }
+            // the operator may have signed a further one that fits
+            unfit = next.map.epoch;
             continue;
         }
-        good.insert(row.epoch, (row.clone(), map, hash));
+        out.dispute = None;
+        out.settled
+            .extend(next.settles.as_ref().map(Settlement::pause));
+        last = Last {
+            epoch: next.map.epoch,
+            hash: Some(next.hash),
+            key_gen: Some(next.row.key_gen),
+            map: Some(&next.map),
+        };
+        take = Some(next);
     }
-    for e in &forked {
-        good.remove(e);
+    out.take = take.map(|g| (g.row.clone(), g.map.clone()));
+}
+
+/// What is left of several maps with one number.
+enum One<'a> {
+    /// All others are signed by a generation that the chain has left behind.
+    Left(&'a Good),
+    Disputed,
+    /// All of them are signed by such a generation.
+    Retired,
+}
+
+/// Looks at `several` maps with the number `epoch`, and opens a dispute when two of them count.
+fn one_of<'a>(
+    epoch: u64,
+    several: &'a [Good],
+    last: &Last<'_>,
+    now: i64,
+    out: &mut Outcome,
+) -> One<'a> {
+    let mut left: Vec<&Good> = Vec::new();
+    for map in several {
+        match last.retired(map) {
+            Some(refusal) => out.refused.push(MapRefusal { epoch, refusal }),
+            None => left.push(map),
+        }
     }
-    if let Some(h) = held {
-        if let Some((_, _, hash)) = good.get(&h.epoch) {
-            if *hash != h.hash {
-                out.refused.push(MapRefusal {
-                    epoch: h.epoch,
-                    refusal: Refusal::Fork {
-                        held_hash: h.hash.to_string(),
-                        seen_hash: hash.to_string(),
-                    },
-                });
-                // a fork at the held epoch: nothing above it chains onto what this node has
-                return out;
+    match left.as_slice() {
+        [] => One::Retired,
+        [one] => One::Left(one),
+        [first, others @ ..] => {
+            for other in others {
+                out.refused.push(fork(epoch, first.hash, other.hash));
+                Dispute::note(&mut out.dispute, epoch, &[first.hash, other.hash], now);
             }
-        }
-        let newest = good.keys().next_back().copied();
-        if let Some(n) = newest {
-            if n < h.epoch {
-                out.refused.push(MapRefusal {
-                    epoch: n,
-                    refusal: Refusal::Older { held: h.epoch },
-                });
-            }
+            One::Disputed
         }
     }
-    let floor = held.map(|h| h.epoch).unwrap_or(0);
-    // the generation that signed the epoch below the one being judged: the held map's, then each taken
-    let mut last_gen: Option<u32> = held.map(|h| h.key_gen);
-    let mut take: Option<u64> = None;
-    // the newest map this node knows below the epoch being judged: the held one (from the database, when
-    // it lists exactly that one and the node lost it), then each taken
-    let mut last_known: Option<&ClusterMap> =
-        held_map.or_else(|| good.get(&floor).map(|(_, m, _)| m));
-    for (&epoch, (row, map, _)) in good.range(floor.saturating_add(1)..) {
-        // the hash of the epoch below, when this node knows it
-        let below = epoch.saturating_sub(1);
-        let known = match held {
-            Some(h) if h.epoch == below => Some(h.hash),
-            _ => good.get(&below).map(|(_, _, hash)| *hash),
-        };
-        if known.is_some_and(|prev| prev != map.prev) {
-            out.refused.push(MapRefusal {
-                epoch,
-                refusal: Refusal::BrokenChain { prev_epoch: below },
-            });
-            break;
-        }
-        // the map below, when this node knows it: no disk makes a move the table forbids
-        let below_map = match held_map {
-            Some(m) if m.epoch == below => Some(m),
-            _ => good.get(&below).map(|(_, m, _)| m),
-        };
-        let moved = match (below_map, last_known) {
-            (Some(b), _) => bad_transition(b, map),
-            // the epochs between are missing (TESTREVIEW27): the newest map known below, over
-            // any number of moves, so a gap is no way around the table
-            (None, Some(k)) => bad_transition_across(k, map),
-            (None, None) => None,
-        };
-        // the memory as well: it speaks for the held map when that one no longer reads
-        let moved = moved.or_else(|| held.and_then(|h| against_memory(h, map)));
-        if let Some(refusal) = moved {
-            out.refused.push(MapRefusal { epoch, refusal });
-            break;
-        }
-        // the generation never goes back along the chain: no clock brings a retired key's epoch in
-        if last_gen.is_some_and(|g| row.key_gen < g) {
-            out.refused.push(MapRefusal {
-                epoch,
-                refusal: Refusal::RetiredKey {
-                    key_gen: row.key_gen,
-                },
-            });
-            break;
-        }
-        last_gen = Some(row.key_gen);
-        take = Some(epoch);
-        last_known = Some(map);
-    }
-    if let Some(e) = take {
-        if let Some((row, map, _)) = good.remove(&e) {
-            out.take = Some((row, map));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

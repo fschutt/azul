@@ -5,8 +5,9 @@ use azlin_proto::placement::fixture::{
     dc, disk, first, map_key, map_key_of, root, root_of, server, vouched, vouched_by,
 };
 use azlin_proto::placement::map::{DiskState, GroupNumbers, LaterRelease, Rule, ServerState};
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::open::{open, open_seeds, Anchors, Seen};
-use azlin_proto::placement::sign::{MapKey, Refusal, KEY_OVERLAP_SECS};
+use azlin_proto::placement::sign::{Dispute, MapKey, Pause, Refusal, KEY_OVERLAP_SECS};
 
 const T0: i64 = 1_760_000_000;
 
@@ -155,8 +156,180 @@ fn k10_only_a_dev_node_picks_its_root_itself() {
     assert_eq!(report.took, None, "the root that was seen first stays");
 }
 
+/// How long the disputes here are open, as the operator signs it.
+const PAUSE: Pause = Pause {
+    from: T0,
+    until: T0 + 5 * 86_400,
+};
+
+fn a_dispute() -> Dispute {
+    Dispute {
+        epoch: 2,
+        since: T0,
+        hashes: [[1; 48], [2; 48]].map(MapHash::from_bytes).into(),
+    }
+}
+
+/// Two maps with the number 2, and what a node needs to see them.
+struct TwoMaps {
+    dir: tempfile::TempDir,
+    keys: Vec<KeyRow>,
+    key: MapKey,
+    /// 1, 2, 3 of the operator.
+    ours: Vec<(ClusterMap, MapRow)>,
+    /// 2 with other addresses, signed by the same key.
+    other: MapRow,
+}
+
+impl TwoMaps {
+    fn new() -> TwoMaps {
+        let key = map_key(0);
+        let ours = map(3, &key);
+        let mut other = ours[1].0.clone();
+        other.operator = "Somebody else".into();
+        TwoMaps {
+            dir: tempfile::tempdir().unwrap(),
+            keys: vec![vouched(&key, T0)],
+            other: key.sign(&other).unwrap(),
+            ours,
+            key,
+        }
+    }
+
+    fn row(&self, epoch: usize) -> MapRow {
+        self.ours[epoch - 1].1.clone()
+    }
+
+    /// Map 4 on top of 3, with the word of the root key that 2 and 3 of the operator count.
+    fn settled(&self) -> MapRow {
+        let row = self.key.sign(&self.ours[2].0.successor(T0)).unwrap();
+        let counts = [1, 2].map(|i| (self.ours[i].0.epoch, self.ours[i].1.hash_of_body()));
+        root().settle(&row, counts.into(), PAUSE).unwrap()
+    }
+
+    /// A node that holds 2 and has then seen the other one in its place.
+    fn in_dispute(&self) -> MapState {
+        let s = node(self.dir.path());
+        assert_eq!(s.judge(&self.keys, &[self.row(2)], T0).took, Some(2));
+        assert_eq!(s.may_delete(), MayDelete::Yes);
+        assert_eq!(s.judge(&self.keys, &[self.other.clone()], T0).took, None);
+        s
+    }
+}
+
+/// The row of map 2 was replaced for a while. RED when the node forgets that with the next poll or with a restart: then it takes map 3
+/// and deletes what lies in the wrong place by it.
+#[test]
+fn a_dispute_is_remembered_after_its_row_is_deleted_and_after_a_restart() {
+    let maps = TwoMaps::new();
+    let mut s = maps.in_dispute();
+    for _ in 0..2 {
+        for rows in [vec![maps.row(2), maps.row(3)], vec![maps.row(3)]] {
+            let report = s.judge(&maps.keys, &rows, T0);
+            assert_eq!(report.took, None, "{:?}", report.refused);
+            assert!(report.refused.iter().any(|r| r.refusal.alerts()));
+        }
+        let said = s.status().dispute.expect("the status names it");
+        assert_eq!((said.epoch, said.hashes.len()), (2, 2));
+        assert_eq!(s.may_delete(), MayDelete::No(said));
+        // the map it has goes on
+        assert_eq!(s.current().map(|c| c.map.epoch), Some(2));
+        assert!(matches!(s.signed(), Known::Known(_)));
+        s = node(maps.dir.path());
+    }
+    assert_eq!(s.judge(&maps.keys, &[maps.settled()], T0).took, Some(4));
+    assert_eq!((s.dispute(), s.may_delete()), (None, MayDelete::Yes));
+    assert_eq!(node(maps.dir.path()).may_delete(), MayDelete::Yes);
+}
+
+/// Every server must count the same time: a file with three days left in the trash still has them after the dispute, whichever server
+/// leads. RED when a server that saw nothing of the dispute, or that was started again, does not know from when to when it was open.
+#[test]
+fn every_node_knows_how_long_a_settled_dispute_was_open() {
+    let maps = TwoMaps::new();
+    let s = maps.in_dispute();
+    assert_eq!(s.dispute().map(|d| d.since), Some(T0));
+    assert_eq!(s.pauses(), []);
+    let away = tempfile::tempdir().unwrap();
+    let other = node(away.path());
+    assert_eq!(other.judge(&maps.keys, &[maps.row(1)], T0).took, Some(1));
+    // map 5 is there as well when the two look again
+    let fifth = maps.settled().parse().unwrap().successor(T0);
+    let rows = [maps.settled(), maps.key.sign(&fifth).unwrap()];
+    for (s, dir) in [(s, maps.dir.path()), (other, away.path())] {
+        assert_eq!(s.judge(&maps.keys, &rows, PAUSE.until).took, Some(5));
+        assert_eq!(s.judge(&maps.keys, &rows, PAUSE.until).took, None);
+        assert_eq!(s.pauses(), [PAUSE]);
+        assert_eq!(node(dir).pauses(), [PAUSE]);
+    }
+}
+
+/// RED when a node with a full disk goes on deleting, or when it never writes the dispute down.
+#[test]
+fn a_dispute_that_could_not_be_written_down_counts_and_is_written_at_the_next_poll() {
+    let maps = TwoMaps::new();
+    let file = maps.dir.path().join(MAP_FILE);
+    let s = node(maps.dir.path());
+    s.judge(&maps.keys, &[maps.row(2)], T0);
+    let before = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    s.judge(&maps.keys, &[maps.other.clone()], T0);
+    assert!(file.is_dir(), "setup: the file could not be written");
+    assert!(matches!(s.may_delete(), MayDelete::No(_)));
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, before).unwrap();
+    s.judge(&maps.keys, &[maps.row(3)], T0);
+    let again = node(maps.dir.path());
+    assert!(matches!(again.may_delete(), MayDelete::No(_)));
+    assert_eq!(again.current().map(|c| c.map.epoch), Some(2));
+}
+
+/// The copy of the map on the disk is damaged, and what the node remembers is left. RED when the dispute goes with the map, or when a
+/// map that opened again without it ends the dispute.
+#[test]
+fn a_node_that_has_only_the_memory_of_its_map_knows_of_the_dispute() {
+    let maps = TwoMaps::new();
+    drop(maps.in_dispute());
+    change_file(maps.dir.path(), |doc| doc["row"]["body"] = "{}".into());
+    let s = node(maps.dir.path());
+    assert!(matches!(s.held(), Held::OnlyMemory { .. }));
+    assert!(matches!(s.may_delete(), MayDelete::No(_)));
+    let report = s.judge(&maps.keys, &[maps.row(2), maps.row(3)], T0);
+    assert_eq!(report.took, Some(2), "the same map again");
+    assert!(matches!(s.may_delete(), MayDelete::No(_)));
+    let again = node(maps.dir.path());
+    assert!(matches!(again.held(), Held::Map(_)));
+    assert!(matches!(again.may_delete(), MayDelete::No(_)));
+}
+
+/// The watcher pages for the events of the last 24 hours. RED when an open dispute is an event only once and the page ends by itself.
+#[test]
+fn an_open_dispute_is_an_event_again_and_again() {
+    let maps = TwoMaps::new();
+    let s = maps.in_dispute();
+    let dispute = s.dispute().unwrap();
+    let said = MapRefusal {
+        epoch: 2,
+        refusal: Refusal::Disputed { dispute },
+    };
+    let day = 86_400 / DISPUTE_AGAIN_SECS;
+    assert!(day >= 2, "more than once in the 24 hours of the watcher");
+    // T0 was said by the poll already
+    let new = |now: i64| s.is_new(&said, now);
+    assert!(!new(T0));
+    assert!(new(T0 + DISPUTE_AGAIN_SECS));
+    assert!(!new(T0 + DISPUTE_AGAIN_SECS));
+    let old = MapRefusal {
+        epoch: 1,
+        refusal: Refusal::Older { held: 2 },
+    };
+    assert!(s.is_new(&old, T0));
+    assert!(!s.is_new(&old, T0 + DISPUTE_AGAIN_SECS));
+}
+
 /// TESTREVIEW27 map_tests.rs:125: every refusal's event kind, one row per variant (the match
-/// below has no wildcard, so a new variant does not compile until it has its row). Forks,
+/// below has no wildcard, so a new variant does not compile until it has its row). Forks and disputes,
 /// forged signatures, older epochs, broken chains, burn-ins of a disk with data, disks and servers that
 /// vanish, come back or change their keys, and numbers of the metadata groups' keys that go back page
 /// (`map_refused`, which the watcher pages on); a map signed by a retired key, one whose hash
@@ -187,6 +360,10 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             held_hash: "a".into(),
             seen_hash: "b".into(),
         },
+        Refusal::Disputed {
+            dispute: a_dispute(),
+        },
+        Refusal::BadSettlement { why: "x".into() },
         Refusal::BrokenChain { prev_epoch: 2 },
         Refusal::BadTransition {
             disk,
@@ -210,6 +387,8 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
     for r in &every {
         let want = match r {
             Refusal::Fork { .. }
+            | Refusal::Disputed { .. }
+            | Refusal::BadSettlement { .. }
             | Refusal::BrokenChain { .. }
             | Refusal::BadSignature { .. }
             | Refusal::Older { .. }
