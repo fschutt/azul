@@ -3,32 +3,25 @@
 //! They have a version of their own. An app that has become newer than the program on a server can therefore still look at it and send the new
 //! program ([`Order::NewProgram`]).
 
-use azul_crypto::{
-    limits::Limits,
-    policy::Policy,
-    rng::Rng,
-    sig::{self, SigSet, SigningKeys, Verdict},
-};
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, HexBytes, NoKey, Number, OrderSet, OwnerKey, Release, ServerId};
+use crate::{Attached, Digest, Does, Keys, Line, NoKeys, Number, OrderSet, Release, Role, Signer};
 
 /// The largest program that is taken: 64 MiB.
 pub const PROGRAM_MOST: u64 = 64 << 20;
-const NEW_OWNER: &str = "azlin-orders-new-owner/1";
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Order {
     /// Which program is there, what the last order was, and whether something waits for a yes.
     Look,
-    /// The yes to the changes of the order `of`. It counts only on a connection that began after the change, because the question is whether the owner
-    /// still gets in. Without it, the settings from before come back after some minutes.
+    /// The yes to the changes of the order `of`. It counts only from the computer that gave that order, on a connection that began after the change,
+    /// because the question is whether that person still gets in. Without it, the settings from before come back after some minutes.
     Keep { of: Number },
     /// Another version of the program itself. The file follows the order.
     NewProgram { sha384: Digest, bytes: u64 },
-    /// From the next order on, this owner counts and the old one does not.
-    NewOwner { owner: OwnerKey, proof: HexBytes },
+    /// From the next order on, the keys of these lines count and no others. `was` is [`Keys::digest`] of the list that the new one is based on. When two
+    /// people change it at the same time, the second one hears that the list is another one by now, and looks at it first.
+    SetKeys { was: Digest, keys: Vec<Line> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +31,7 @@ pub enum Done {
     Kept,
     /// The new program runs from the next connection on.
     Replaced { program: Facts },
-    OwnerChanged,
+    KeysSet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +41,8 @@ pub enum No {
     NothingWaits,
     /// Another order waits.
     OtherWaits { of: Number },
+    /// Another computer gave the order that waits, and only that one can say yes.
+    OtherKey,
     /// This connection was there before the change, so it says nothing about the new rules.
     OldConnection,
     /// When this connection began could not be found out.
@@ -62,8 +57,10 @@ pub enum No {
     OlderProgram,
     /// The new program could not be put into its place.
     NotPlaced,
-    Key(NoKey),
-    /// The new owner has not shown that the private key is there.
+    /// The list of the machine is not the one that the new list is based on.
+    ListChanged,
+    Keys(NoKeys),
+    /// A key that is new in the list has not shown that its private half is there, for this machine and this role.
     NoProof,
     /// The record could not be written.
     NotRecorded,
@@ -73,6 +70,8 @@ pub enum No {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Looked {
     pub program: Facts,
+    /// Whose orders the machine takes. The app compares it with the people of the workspace on every look, and shows a key that it does not know.
+    pub keys: Keys,
     /// The last order that was more than a look. Looks do not replace it, so an app whose connection broke in the middle can ask as often as it wants.
     pub last: LastOrder,
     pub undo: Undo,
@@ -81,7 +80,7 @@ pub struct Looked {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LastOrder {
-    /// None since the machine has this owner.
+    /// None since the machine was claimed.
     None,
     Was(Last),
 }
@@ -104,6 +103,8 @@ pub struct Last {
     pub number: Number,
     /// [`OrderSet::word`].
     pub order: String,
+    /// Who gave it. The name is the one that the list had then, so it says who it was also after the key is gone.
+    pub by: Signer,
     pub came_to: CameTo,
 }
 
@@ -131,7 +132,7 @@ pub enum Undo {
     /// Nobody said yes, and the settings from before the order are back.
     CameBack { of: Number },
     /// Nobody said yes, and the settings from before the order could not be put back completely. The program tries again once a minute. Until then it
-    /// takes only looks and another version of itself.
+    /// takes only looks, another version of itself and another list of keys.
     Fails { of: Number },
 }
 
@@ -148,50 +149,31 @@ impl OrderSet for Order {
             Order::Look => "look",
             Order::Keep { .. } => "keep",
             Order::NewProgram { .. } => "new-program",
-            Order::NewOwner { .. } => "new-owner",
+            Order::SetKeys { .. } => "set-keys",
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            Order::Look | Order::Keep { .. } => Role::Admin,
+            // whoever sends any file as the program can do everything that root can, and has the list of keys with it
+            Order::NewProgram { .. } => Role::Owner,
+            // an admin could otherwise let a second key in and still give orders after their own is gone
+            Order::SetKeys { .. } => Role::Owner,
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Order::Look => Does::Looks,
+            Order::Keep { .. } | Order::NewProgram { .. } | Order::SetKeys { .. } => Does::Changes,
         }
     }
 
     fn attached(&self) -> Attached {
         match self {
-            Order::Look | Order::Keep { .. } | Order::NewOwner { .. } => Attached::Nothing,
+            Order::Look | Order::Keep { .. } | Order::SetKeys { .. } => Attached::Nothing,
             Order::NewProgram { sha384, bytes } => Attached::File { sha384: *sha384, bytes: *bytes },
         }
     }
 }
-
-fn proof_text(server: ServerId, owner: &OwnerKey) -> Vec<u8> {
-    [&server.0[..], &owner.suite.to_be_bytes(), &owner.key.0].concat()
-}
-
-impl Order {
-    /// The order that hands a machine over. The new owner signs its own key for this machine: a key with a typing error in it, or one whose private
-    /// half is lost, would otherwise shut everybody out. `None` when the new key cannot sign.
-    #[must_use]
-    pub fn new_owner(server: ServerId, new: &SigningKeys, rng: &mut dyn Rng) -> Option<Order> {
-        let owner = OwnerKey::of(&new.verify_keys());
-        let set = sig::sign(&Policy::strongest(), new, NEW_OWNER, &proof_text(server, &owner), rng).ok()?;
-        Some(Order::NewOwner { owner, proof: HexBytes(set.to_bytes()) })
-    }
-}
-
-/// Checks the proof of [`Order::NewOwner`].
-///
-/// # Errors
-///
-/// [`No::Key`] or [`No::NoProof`].
-pub fn check_new_owner(server: ServerId, owner: &OwnerKey, proof: &HexBytes) -> Result<(), No> {
-    let keys = owner.read().map_err(No::Key)?;
-    let set = SigSet::from_bytes(&proof.0, &Limits::default()).map_err(|_| No::NoProof)?;
-    if set.suite != keys.suite {
-        return Err(No::NoProof);
-    }
-    match sig::verify(&Policy::strongest(), &keys, NEW_OWNER, &proof_text(server, owner), &set) {
-        Verdict::Verified(_) => Ok(()),
-        Verdict::Unverified(_) => Err(No::NoProof),
-    }
-}
-
-#[cfg(test)]
-#[path = "frame_test.rs"]
-mod frame_test;

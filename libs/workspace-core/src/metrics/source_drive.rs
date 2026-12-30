@@ -1,36 +1,32 @@
 //! The mail to the drive: whether the storage answers, how long the oldest sealed file has waited,
 //! how many files are stuck, and what the deliver side did with the mail.
 //!
-//! The state of each side is private to its user, so the app asks `azdrive sync status --json` and
-//! `azdrive deliver status --json` as the user of each side, the way the Sync tab does. The history
-//! timer of the server sees only the spool folder (the files and their ages): it cannot know
+//! Each side writes a status of its own, and the server gives both with one signed order ([`crate::server_orders::drive`]), as the Sync tab gets
+//! them. The history timer of the server sees only the spool folder (the files and their ages): it cannot know
 //! whether the storage answers, so `drive.storage.down` is taken by the app while it runs
 //! ([`app_only_gaps`]).
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use serde::Deserialize;
+use azlin_metrics::{Kind, Limits};
+use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::{
     metrics::source::{Collected, Context, Gap, Part, Source},
-    ssh::{SshTransport, Target},
+    server_orders::{
+        drive::{Looked, Service},
+        watch::{Asks, Silent},
+        Seen,
+    },
     words::Words,
 };
-use azlin_metrics::{Kind, Limits};
-
-/// How long the look may take.
-pub const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The most bytes of each part of the answer that are read.
-pub const PART_MAX: usize = 4 * 1024 * 1024;
 
 /// The mail to the drive on one server.
 #[derive(Clone)]
 pub struct DriveSource {
     /// The id of the server in the workspace (the label `server`).
     pub server: String,
-    pub ssh: Arc<dyn SshTransport>,
-    pub target: Target,
+    pub asks: Arc<dyn Asks>,
 }
 
 /// The parts of `azdrive sync status --json` the numbers come from. Every field has a default: the
@@ -66,38 +62,26 @@ struct DeliverStatus {
     mailboxes: Vec<Mailbox>,
 }
 
-/// The script: the two statuses, each between markers.
-#[must_use]
-pub fn script() -> String {
-    let bin = crate::metrics::source_server::PROGRAM;
-    format!(
-        "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n\
-         if [ ! -x {bin} ]; then echo AZ-DRIVE=missing; exit 0; fi\necho AZ-DRIVE=ok\n\
-         echo AZ-UPLOAD-BEGIN\n$SUDO runuser -u azlin-sync -- {bin} sync status --json 2>/dev/null || true\necho AZ-UPLOAD-END\n\
-         echo AZ-DELIVER-BEGIN\n$SUDO runuser -u azlin-deliver -- {bin} deliver status --json 2>/dev/null || true\necho AZ-DELIVER-END\n"
-    )
+fn status<T: DeserializeOwned>(service: &Service) -> Option<T> {
+    match &service.status {
+        Seen::Known(text) => serde_json::from_str(text.trim()).ok(),
+        Seen::NotKnown => None,
+    }
 }
 
-fn between<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let begin = format!("AZ-{name}-BEGIN\n");
-    let end = format!("AZ-{name}-END");
-    let start = text.find(&begin)? + begin.len();
-    let stop = text[start..].find(&end)? + start;
-    let part = &text[start..stop];
-    (part.len() <= PART_MAX).then_some(part)
-}
-
-/// The samples of the answer of [`script`].
+/// The samples of what the server says about the two services.
 #[must_use]
-pub fn parse(stdout: &str, server: &str, limits: &Limits) -> Collected {
+pub fn samples_of(looked: &Looked, server: &str, limits: &Limits) -> Collected {
     let mut out = Collected::default();
     let source = format!("drive:{server}");
-    if stdout.contains("AZ-DRIVE=missing") {
-        out.gaps.push(Gap::not_available(Part::Drive, &source, "all", Words::new("azworkspace-gap-drive-missing")));
-        return out;
-    }
-    let upload = between(stdout, "UPLOAD").and_then(|t| serde_json::from_str::<UploadStatus>(t.trim()).ok());
-    match upload {
+    let services = match looked {
+        Looked::There(services) => services,
+        Looked::NoProgram => {
+            out.gaps.push(Gap::not_available(Part::Drive, &source, "all", Words::new("azworkspace-gap-drive-missing")));
+            return out;
+        }
+    };
+    match status::<UploadStatus>(&services.sends) {
         Some(s) => {
             let down = if s.unreachable_since.is_some() {
                 2.0
@@ -112,8 +96,7 @@ pub fn parse(stdout: &str, server: &str, limits: &Limits) -> Collected {
         }
         None => out.gaps.push(Gap::not_available(Part::Drive, &source, "upload", Words::new("azworkspace-gap-drive-upload"))),
     }
-    let deliver = between(stdout, "DELIVER").and_then(|t| serde_json::from_str::<DeliverStatus>(t.trim()).ok());
-    match deliver {
+    match status::<DeliverStatus>(&services.reads) {
         Some(d) => {
             let delivered: u64 = d.mailboxes.iter().map(|m| m.counts.verified + m.counts.deleted + m.counts.kept).sum();
             let failed: u64 = d.mailboxes.iter().map(|m| m.counts.failed).sum();
@@ -141,12 +124,14 @@ impl Source for DriveSource {
     }
 
     fn collect(&self, ctx: &Context) -> Collected {
-        match self.ssh.run(&self.target, &script(), LOOK_TIMEOUT) {
-            Ok(output) => parse(&output.stdout, &self.server, &ctx.limits),
+        match self.asks.look_drive() {
+            Ok(looked) => samples_of(&looked, &self.server, &ctx.limits),
             Err(why) => {
-                let mut out = Collected::default();
-                out.gaps.push(Gap::unreachable(Part::Drive, &self.id(), "all", why));
-                out
+                let gap = match Silent::of(&why) {
+                    Silent::Unreachable => Gap::unreachable(Part::Drive, &self.id(), "all", why),
+                    Silent::NoAnswer | Silent::NotAsked => Gap::not_available(Part::Drive, &self.id(), "all", why),
+                };
+                Collected { gaps: vec![gap], ..Collected::default() }
             }
         }
     }

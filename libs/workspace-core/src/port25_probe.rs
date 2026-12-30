@@ -4,10 +4,9 @@
 //! knows no provider: the provider rows and the ticket text are `vm::unblock`, and the screens of
 //! the Email section read this module.
 //!
-//! The probe runs on the server: it opens a TCP connection to port 25 of a few public mail hosts
-//! and reads the greeting line. It sends no mail, no command and no name, so it cannot be mistaken
-//! for a mail run. [`port25_script`] is the script, [`parse_port25`] reads its answer and
-//! [`Port25::verdict`] says what it means.
+//! The question goes out from the server ([`probe`]): it opens a connection to port 25 of a few public mail hosts and reads the
+//! greeting line. It sends no mail, no command and no name, so it cannot be mistaken for a mail run. [`Port25::verdict`] says what
+//! the answers mean.
 //!
 //! - A greeting (a `220`, but any three-digit code counts: the host spoke) means the way is open.
 //! - A refused connection, a connection that is never answered, and one that is open but never
@@ -27,46 +26,27 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{limits::Limits, stalwart_plan::values, words::Words};
+use azlin_root::names::DnsName;
+
+pub use crate::server_orders::watch::Knock;
+use crate::{
+    server_orders::watch::Asks,
+    words::{Outcome, Words},
+};
 
 /// The public mail hosts the probe calls. Remembered, not read on a page.
-pub const HOSTS: [&str; 4] = ["gmail-smtp-in.l.google.com", "outlook-com.olc.protection.outlook.com", "mx01.mail.icloud.com", "mta5.am0.yahoodns.net"];
-/// The port that is looked at.
-pub const SMTP_PORT: u16 = 25;
-/// Seconds one host may take in all: the connect and the greeting.
-pub const HOST_SECONDS: u32 = 10;
-/// Seconds the greeting may take once connected. A mail server greets at once; some wait a few seconds on purpose.
-pub const GREETING_SECONDS: u32 = 6;
+pub static HOSTS: [&str; 4] = ["gmail-smtp-in.l.google.com", "outlook-com.olc.protection.outlook.com", "mx01.mail.icloud.com", "mta5.am0.yahoodns.net"];
 /// After "I filed it" the probe is run again this often (four hours).
 pub const REPROBE_SECONDS: i64 = 4 * 3600;
 /// After this long the probe stops by itself (30 days) and the page says so.
 pub const GIVE_UP_SECONDS: i64 = 30 * 24 * 3600;
 /// The version of the state file.
 pub const STATE_VERSION: u32 = 1;
-/// The most hosts a script asks.
-pub const MAX_HOSTS: usize = 8;
-
-/// What one host did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostResult {
-    /// It greeted with a three-digit code.
-    Greeted(u16),
-    /// The connection was refused.
-    Refused,
-    /// No answer within the time.
-    Timeout,
-    /// The connection opened and nothing was said.
-    Silent,
-    /// The name does not resolve here.
-    NoName,
-    /// Anything else (the script failed).
-    Error,
-}
 
 /// The answers of the hosts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Port25 {
-    pub hosts: Vec<(String, HostResult)>,
+    pub hosts: Vec<(String, Knock)>,
 }
 
 /// What the answers mean.
@@ -80,67 +60,25 @@ pub enum Port25Verdict {
     Unclear,
 }
 
-/// The script. It prints `AZ-P25=<host>=<result>` for each host, and holds no secret and no
-/// mail. `hosts` that are not host names (a space, a quote, a character the shell would read) are
-/// left out; with none left there is no script.
-#[must_use]
-pub fn port25_script(hosts: &[&str], port: u16) -> Option<String> {
-    port25_script_timed(hosts, port, HOST_SECONDS, GREETING_SECONDS)
-}
-
-/// The same with the times of the tests: `host_seconds` in all per host, `greeting_seconds` for the greeting.
-#[must_use]
-pub fn port25_script_timed(hosts: &[&str], port: u16, host_seconds: u32, greeting_seconds: u32) -> Option<String> {
-    let hosts: Vec<&str> = hosts.iter().copied().filter(|h| fit(h)).take(MAX_HOSTS).collect();
-    if hosts.is_empty() {
-        return None;
-    }
-    let mut text = format!(
-        "try() {{\n  host=$1\n  if ! getent hosts \"$host\" >/dev/null 2>&1; then echo \"AZ-P25=$host=noname\"; return; fi\n  out=$(timeout {host_seconds} bash -c 'exec 3<>/dev/tcp/\"$0\"/{port} || exit 3; IFS= read -r -t {greeting_seconds} line <&3 || exit 4; printf \"%s\" \"${{line:0:3}}\"' \"$host\" 2>/dev/null)\n  case $? in\n    0) echo \"AZ-P25=$host=greeted:$out\" ;;\n    124) echo \"AZ-P25=$host=timeout\" ;;\n    3) echo \"AZ-P25=$host=refused\" ;;\n    4) echo \"AZ-P25=$host=silent\" ;;\n    *) echo \"AZ-P25=$host=error\" ;;\n  esac\n}}\n"
-    );
-    for host in hosts {
-        text.push_str(&format!("try '{host}'\n"));
-    }
-    Some(text)
-}
-
-/// A host name or an address the script may hold between quotes.
-fn fit(host: &str) -> bool {
-    !host.is_empty() && host.len() <= 253 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
-}
-
-/// Reads the answer of [`port25_script`]. Lines that are not understood are left out.
-#[must_use]
-pub fn parse_port25(stdout: &str, limits: &Limits) -> Port25 {
-    let hosts = values(stdout, "AZ-P25", limits.host_chars + 40)
-        .into_iter()
-        .take(MAX_HOSTS)
-        .filter_map(|line| {
-            let (host, result) = line.split_once('=')?;
-            let result = match result.trim() {
-                "refused" => HostResult::Refused,
-                "timeout" => HostResult::Timeout,
-                "silent" => HostResult::Silent,
-                "noname" => HostResult::NoName,
-                other => match other.strip_prefix("greeted:") {
-                    Some(code) => code.trim().parse::<u16>().ok().filter(|c| (100..=599).contains(c)).map_or(HostResult::Error, HostResult::Greeted),
-                    None => HostResult::Error,
-                },
-            };
-            fit(host).then(|| (host.to_string(), result))
-        })
-        .collect();
-    Port25 { hosts }
+/// Asks the server to call [`HOSTS`].
+///
+/// # Errors
+///
+/// As [`Asks::watch`].
+pub fn probe(asks: &dyn Asks) -> Outcome<Port25> {
+    let hosts: Vec<DnsName> = HOSTS.iter().filter_map(|host| DnsName::try_from((*host).to_string()).ok()).collect();
+    let knocked = asks.knock(hosts.clone())?;
+    Ok(Port25 { hosts: hosts.into_iter().map(String::from).zip(knocked).collect() })
 }
 
 impl Port25 {
     /// What the answers mean.
     #[must_use]
     pub fn verdict(&self) -> Port25Verdict {
-        if self.hosts.iter().any(|(_, r)| matches!(r, HostResult::Greeted(_))) {
+        if self.hosts.iter().any(|(_, r)| matches!(r, Knock::Greeted { .. })) {
             return Port25Verdict::Open;
         }
-        let shut = self.hosts.iter().filter(|(_, r)| matches!(r, HostResult::Refused | HostResult::Timeout | HostResult::Silent)).count();
+        let shut = self.hosts.iter().filter(|(_, r)| matches!(r, Knock::Refused | Knock::TimedOut | Knock::Silent)).count();
         if shut >= 2 {
             Port25Verdict::Shut
         } else {

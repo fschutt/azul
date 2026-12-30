@@ -23,7 +23,7 @@ use azlin_keys::sign::{self, signing_input, ENVELOPE_V2};
 use azlin_keys::{
     AccountId, DeviceDirectory, DeviceId, DeviceState, DirectoryEntry, DirectoryError, Epoch,
     GroupId, MapDirectory, MemberId, Secret, SeededEntropy, SignKeypair, Signature, SpaceId,
-    UnixTime, VerifyAt, VerifyKey,
+    StrongKey, UnixTime, VerifyAt, VerifyKey,
 };
 use envelope_common::{from_hex, pat, pat16, pat32, to_hex, Fixture};
 
@@ -163,6 +163,10 @@ impl DeviceDirectory for CountingDirectory<'_> {
     fn verify_key(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKey, DirectoryError> {
         self.calls.set(self.calls.get() + 1);
         self.inner.verify_key(device, at)
+    }
+
+    fn strong_key(&self, device: &DeviceId, at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        self.inner.strong_key(device, at)
     }
 }
 

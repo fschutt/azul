@@ -47,6 +47,7 @@ fn the_walls_of_the_kernel_stand_without_the_ones_of_the_engine() {
 
 #[test]
 fn a_process_with_threads_is_not_split() {
-    assert!(split::threads() > 1);
-    assert!(split::fork().unwrap_err().to_string().contains("threads run"));
+    let threads = crate::room::holds(std::process::id()).unwrap().threads;
+    assert!(threads > 1);
+    assert!(split::fork(threads).unwrap_err().to_string().contains("threads run"));
 }

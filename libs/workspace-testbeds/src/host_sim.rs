@@ -1,16 +1,13 @@
-//! A Linux machine that answers the commands of the monitor's look, written from the public
+//! A Linux machine that answers what a look at a server asks (`azlin_metrics::host`), written from the public
 //! manuals: `proc(5)` (`/proc/stat`, `/proc/loadavg`, `/proc/meminfo`, `/proc/uptime`,
 //! `/proc/net/dev`), POSIX `df -P` (the `-k` and `-i` forms of GNU coreutils), `ss(8)` with `-H -ltn`,
-//! `systemctl(1)` (`list-units --state=failed`, `is-active`) and `journalctl(1)`.
+//! `systemctl(1)` (`list-units --state=failed`, `show`) and `journalctl(1)`.
 //!
 //! The machine has a clock and a state that tests change (the share of the processor in use, a disk
 //! that fills, a service that fails, a port that closes). [`Machine::advance`] lets time pass: the
 //! counters of the processor and of the network grow the way they do on a real machine, and never
-//! go back. [`Machine::run_look`] answers the SCRIPT the app and `azdrive monitor sample` run
-//! (`azlin_metrics::host::script`): it reads the script line by line, finds the command of each part
-//! and prints what that command prints. The script is not run by a shell, so a change to the script
-//! that adds a command the machine does not know prints nothing for that part (and the tests of the
-//! parsers say so).
+//! go back. The app's order to `azlin-root` and `azdrive monitor sample` both look through
+//! `azlin_metrics::host::look`, and this machine stands in for the files that it reads and the programs that it starts.
 //!
 //! Simulated from the manuals, 2026-12-09. Not compared with a live machine. Where it differs from a
 //! real one (the README repeats this list):
@@ -22,13 +19,16 @@
 //!   every column but the bytes of each direction grows by the packets those bytes make at 1500
 //!   bytes, and the error columns stay 0.
 //! - `df` prints the sizes in 1024-byte blocks, with the capacity rounded up, as POSIX asks. It
-//!   lists only real file systems (the script excludes `tmpfs`, `devtmpfs`, `squashfs`, `overlay` and
+//!   lists only real file systems (the look excludes `tmpfs`, `devtmpfs`, `squashfs`, `overlay` and
 //!   `efivarfs`).
-//! - `systemctl is-active` knows `active`, `inactive`, `failed` and `activating`. A unit that is not
-//!   installed is answered `unknown` by the script's own `LoadState` test, the way a real machine does.
-//! - The machine has no `sleep`: the line `sleep 1` of the script lets one second pass.
+//! - `/proc/meminfo` has the four lines that the monitor reads and no others.
+//! - `systemctl show` knows `active`, `inactive`, `failed` and `activating`. The condition of a unit is always met.
+//! - Every line of the journal has the same text.
+//! - The second that a look waits passes at once.
 
 use std::collections::BTreeMap;
+
+use azworkspace_core::metrics::host::{self, Got, Paper, Question};
 
 /// One network interface.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +92,7 @@ pub enum Unit {
 }
 
 impl Unit {
-    /// What `systemctl is-active` prints.
+    /// The `ActiveState` that `systemctl show` prints.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -202,7 +202,6 @@ impl Machine {
 
     fn proc_meminfo(&self) -> String {
         let line = |name: &str, kb: u64| format!("{:<16}{:>9} kB\n", format!("{name}:"), kb);
-        // the script's `grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):'` keeps these four, in this order
         [line("MemTotal", self.mem_total_kb), line("MemAvailable", self.mem_available_kb), line("SwapTotal", self.swap_total_kb), line("SwapFree", self.swap_free_kb)].concat()
     }
 
@@ -239,17 +238,19 @@ impl Machine {
     }
 
     fn failed_units(&self) -> String {
-        format!("{}\n", self.units.values().filter(|u| **u == Unit::Failed).count())
+        self.units.iter().filter(|(_, unit)| **unit == Unit::Failed).map(|(name, _)| format!("{name} loaded failed failed {name}\n")).collect()
     }
 
-    fn unit_states(&self, names: &str) -> String {
-        names
-            .split_whitespace()
-            .map(|name| match self.units.get(name) {
-                None | Some(Unit::NotInstalled) => format!("{name} unknown\n"),
-                Some(state) => format!("{name} {}\n", state.word()),
-            })
-            .collect()
+    fn unit(&self, name: &str) -> String {
+        let (load, active) = match self.units.get(name) {
+            None | Some(Unit::NotInstalled) => ("not-found", Unit::NotInstalled),
+            Some(unit) => ("loaded", *unit),
+        };
+        format!("LoadState={load}\nConditionResult=yes\nActiveState={}\n", active.word())
+    }
+
+    fn journal(&self) -> String {
+        "Jan 15 08:00:00 server program[4242]: an error\n".repeat(self.journal_errors as usize)
     }
 
     fn ss(&self) -> String {
@@ -261,57 +262,33 @@ impl Machine {
         }
         text
     }
+}
 
-    /// What the command `command` (the text of one part of the script) prints. A command the machine
-    /// does not know prints nothing.
-    #[must_use]
-    pub fn command(&self, command: &str) -> String {
-        if command.contains("/proc/stat") {
-            self.proc_stat()
-        } else if command.contains("/proc/loadavg") {
-            self.proc_loadavg()
-        } else if command.contains("/proc/meminfo") {
-            self.proc_meminfo()
-        } else if command.contains("/proc/uptime") {
-            self.proc_uptime()
-        } else if command.contains("/proc/net/dev") {
-            self.proc_net_dev()
-        } else if command.contains("df -P -k") {
-            self.df_k()
-        } else if command.contains("df -P -i") {
-            self.df_i()
-        } else if command.contains("/var/run/reboot-required") {
-            format!("{}\n", u8::from(self.reboot_required))
-        } else if command.contains("list-units --state=failed") {
-            self.failed_units()
-        } else if let Some(rest) = command.strip_prefix("for u in ") {
-            let names = rest.split(';').next().unwrap_or("");
-            self.unit_states(names)
-        } else if command.contains("ss -H -ltn") {
-            self.ss()
-        } else if command.contains("journalctl") {
-            format!("{}\n", self.journal_errors)
-        } else {
-            String::new()
-        }
+impl host::Machine for Machine {
+    fn read(&mut self, paper: Paper) -> Got {
+        Got::Text(match paper {
+            Paper::Stat => self.proc_stat(),
+            Paper::LoadAverage => self.proc_loadavg(),
+            Paper::Memory => self.proc_meminfo(),
+            Paper::Uptime => self.proc_uptime(),
+            Paper::Network => self.proc_net_dev(),
+            Paper::RestartNeeded if self.reboot_required => "*** System restart required ***\n".to_string(),
+            Paper::RestartNeeded => return Got::NotThere,
+        })
     }
 
-    /// Runs the script of the look: every line `p NAME; COMMAND; q NAME` prints its part between the
-    /// markers, a line `sleep N` lets N seconds pass, any other line is not a part and prints nothing.
-    pub fn run_look(&mut self, script: &str) -> String {
-        let mut out = String::new();
-        for line in script.lines() {
-            let line = line.trim();
-            if let Some(seconds) = line.strip_prefix("sleep ").and_then(|s| s.trim().parse::<u64>().ok()) {
-                self.advance(seconds);
-                continue;
-            }
-            let Some(rest) = line.strip_prefix("p ") else { continue };
-            let Some((name, after)) = rest.split_once("; ") else { continue };
-            let tail = format!("; q {name}");
-            let Some(command) = after.strip_suffix(&tail) else { continue };
-            out.push_str(&format!("AZ-BEGIN {name}\n{}AZ-END {name}\n", self.command(command)));
-        }
-        out
+    fn ask(&mut self, question: &Question) -> Got {
+        Got::Text(match question {
+            Question::Disks => self.df_k(),
+            Question::Inodes => self.df_i(),
+            Question::FailedUnits => self.failed_units(),
+            Question::Unit(name) => self.unit(name.as_str()),
+            Question::Listening => self.ss(),
+            Question::JournalErrors => self.journal(),
+        })
+    }
+
+    fn wait(&mut self) {
+        self.advance(1);
     }
 }

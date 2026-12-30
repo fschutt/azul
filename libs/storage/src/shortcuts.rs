@@ -2,9 +2,10 @@
 //!
 //! The Explorer of Windows draws the icons of a folder that somebody looks at. When the icon or the target of a shortcut is on another computer
 //! (`\\files\team\a.ico`), Windows signs in there by itself, and that computer gets what it needs to guess the password. Everybody who writes to a shared
-//! drive could put such a file on the computers of the others. So a sync looks into a shortcut of somebody else before it writes it to the disk.
+//! drive could put such a file on the computers of the others. So whatever brings a file of a drive to this computer looks into a shortcut first: the sync, a
+//! copy, `azdrive get`.
 
-use std::{fmt, net::Ipv4Addr};
+use std::{fmt, io::Read, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -193,6 +194,21 @@ pub fn leads(kind: Kind, bytes: &[u8], ours: &FileServers) -> Leads {
         }
     });
     found.map_or(Leads::Here, Leads::To)
+}
+
+/// Whether the file `body` of a drive may get the name `name` on this computer, asked right before it gets it.
+///
+/// # Errors
+///
+/// Why it stays on the drive, as a sentence.
+pub fn can_come(name: &str, body: &mut dyn Read, ours: &FileServers) -> Result<(), String> {
+    let Some(kind) = Kind::of(name) else { return Ok(()) };
+    let mut bytes = Vec::new();
+    let found = match body.take(LOOK_BYTES + 1).read_to_end(&mut bytes) {
+        Ok(_) => leads(kind, &bytes, ours),
+        Err(_) => Leads::Unclear,
+    };
+    found.refusal().map_or(Ok(()), |why| Err(format!("{why}. It stays on the drive")))
 }
 
 /// Whether this look sees every name that Windows sees in the file.

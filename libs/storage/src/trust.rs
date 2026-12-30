@@ -169,7 +169,11 @@ pub fn is_azlin_host(host: &str) -> bool {
 /// crate's `testing` or `test-hooks`): a stack on this computer, under any name, may stand in for
 /// the service. A shipped build is never one.
 #[must_use]
-pub const fn test_build() -> bool {
+pub fn test_build() -> bool {
+    #[cfg(feature = "testing")]
+    azlin_build_marker::weakened!("testing", "a-stack-on-this-computer-stands-in-for-the-service");
+    #[cfg(feature = "test-hooks")]
+    azlin_build_marker::weakened!("test-hooks", "a-stack-on-this-computer-stands-in-for-the-service");
     cfg!(any(feature = "testing", feature = "test-hooks"))
 }
 

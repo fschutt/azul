@@ -5,16 +5,18 @@ mod common;
 use std::{sync::Arc, time::Duration};
 
 use azlin_client::{
-    Client, ClientSettings, Found, Limits, Lost, NotDone, Resumed, Step, Stored, Uploads,
+    Client, ClientSettings, Committed, Found, Limits, Lost, NotDone, Resumed, Step, Uploads,
 };
 use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::{MapEpoch, ObjectName, ObjectVersion, RepositoryName},
-    refuse::{Conflict, Forbidden, Lost as LostTo, MapStale, RetryAfter, WhyForbidden, WhyWait},
+    refuse::{
+        Conflict, Forbidden, Lost as LostTo, MapStale, Missing, NotFound, RetryAfter, WhyForbidden,
+        WhyWait,
+    },
     values::Wait,
-    verbs::{After, Deleted, ObjectClass, Rest},
 };
 use azul_testroom::Room;
 use common::{
@@ -218,7 +220,7 @@ async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
             assert_eq!(resumed, [Resumed::Missing(id)], "{step:?}");
             next.store(SPACE, pack).await.unwrap();
         } else {
-            let there = matches!(resumed.as_slice(), [Resumed::Committed(Stored { pack, .. })] if *pack == id);
+            let there = matches!(resumed.as_slice(), [Resumed::Committed(Committed { pack, .. })] if *pack == id);
             assert!(there, "{step:?}: {resumed:?}");
         }
         assert_eq!(
@@ -480,43 +482,37 @@ fn last_asked(storage: &Storage) -> usize {
     storage.state().asked.last().expect("a question").0
 }
 
+/// One of two servers hides a pack and says that it is not there. Its word alone does not count while
+/// there is another one to ask. That one has the pack.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_is_stored_is_listed_and_what_is_deleted_is_gone() {
-    let storage = Storage::start(1);
-    let folder = Room::new("client");
-    let client = client(&storage, &folder).await;
-    let mut names = Vec::new();
-    for plain in [b"one", b"two", b"six"] {
-        let stored = client.store(SPACE, sealed(SPACE, plain)).await.unwrap();
-        names.push(ObjectName::Pack { id: stored.pack });
-    }
-    names.sort();
-    let page = client
-        .list(SPACE, ObjectClass::Pack, After::Start)
-        .await
-        .unwrap();
-    let listed: Vec<ObjectName> = page.objects.into_iter().map(|object| object.name).collect();
-    assert_eq!((&listed, page.rest), (&names, Rest::End));
-    let after = After::Name {
-        name: names[0].clone(),
+async fn one_server_alone_does_not_hide_a_pack() {
+    let not_there = || {
+        let what = Missing::Object;
+        Fate::Refused(NotFound { what }.into())
     };
-    let page = client.list(SPACE, ObjectClass::Pack, after).await.unwrap();
-    assert_eq!(page.objects.len(), 2);
+    for (nodes, is_hidden) in [(2, false), (1, true)] {
+        let storage = Storage::start(nodes);
+        let folder = Room::new("client");
+        let client = client(&storage, &folder).await;
+        let pack = sealed(SPACE, b"a file");
+        let (id, bytes) = (pack.id(), pack.bytes().to_vec());
+        client.store(SPACE, pack).await.unwrap();
+        storage.state().fate(Verb::ObjectGet, not_there());
+        let expected = if is_hidden {
+            // There is nobody else.
+            Found::NotThere
+        } else {
+            Found::Here(bytes)
+        };
+        assert_eq!(client.pack(SPACE, id).await.unwrap(), expected);
 
-    let gone = client.delete(SPACE, names[..2].to_vec()).await.unwrap();
-    assert_eq!(
-        gone,
-        [
-            (names[0].clone(), Deleted::Gone),
-            (names[1].clone(), Deleted::Gone)
-        ]
-    );
-    let page = client
-        .list(SPACE, ObjectClass::Pack, After::Start)
-        .await
-        .unwrap();
-    assert_eq!(page.objects.len(), 1);
-    client.stop().await;
+        // What is on no server is not there, and each of them was asked once.
+        let name = ObjectName::Pack { id };
+        storage.state().objects.remove(&(SPACE, name)).unwrap();
+        let before = storage.state().count(Verb::ObjectGet);
+        assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::NotThere);
+        assert_eq!(storage.state().count(Verb::ObjectGet) - before, nodes);
+    }
 }
 
 /// Somebody gives an upload up. The node throws away what it has, and nothing is left here that a

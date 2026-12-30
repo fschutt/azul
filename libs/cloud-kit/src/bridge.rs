@@ -9,14 +9,14 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountFile,
-    secrets::FileSecrets,
+    secrets::{AtRest, FileSecrets},
     state::{ACCOUNT_FILE, SECRETS_FILE},
     user_errors::Lang,
 };
@@ -379,6 +379,16 @@ impl BridgeSettings {
             PasswordSource::Keyring(PASSWORD_ENTRY.to_string())
         } else {
             PasswordSource::File(self.state.join(SECRETS_FILE))
+        }
+    }
+
+    /// Who can read the bridge's access to its drive, in the state folder. A bridge that was set up without the keyring keeps it in a file, as the
+    /// person asked for, and a file that cannot be read stops the bridge, which says so itself ([`LastLook`]).
+    #[must_use]
+    pub fn at_rest(&self) -> AtRest {
+        match self.password_source() {
+            PasswordSource::Keyring(_) => FileSecrets::new(self.state.join(SECRETS_FILE)).at_rest(SystemTime::now()).unwrap_or_default(),
+            PasswordSource::File(_) => AtRest::Closed,
         }
     }
 

@@ -11,6 +11,10 @@ description = "Azlin team log: ops, roles, groups, the permission check (admit) 
 publish = false
 
 [dependencies]
+# The root over the rows of a team.
+azlin-merkle = { path = "../merkle" }
+# The check of a passkey that signed an order.
+azlin-webauthn = { path = "../webauthn" }
 azlin-seams = { path = "../seams" }
 azlin-chain = { path = "../chain" }
 azlin-policy = { path = "../policy" }

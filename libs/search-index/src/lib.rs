@@ -322,7 +322,8 @@ pub fn file_text(file: &Path, extractors: &Extractors) -> Option<String> {
         return None;
     }
     let bytes = read_file(file, read_limit(kind))?;
-    extract(name, &bytes, extractors)
+    // drop: a result without the line of its text, as for any file that cannot be read now
+    extract::text_of(name, bytes, extractors).ok().flatten()
 }
 
 /// The bytes a file of `kind` is read for: a plain file's first [`MAX_TEXT_BYTES`], a document
@@ -498,8 +499,11 @@ impl DriveIndex {
                 let text = match kind_of(name) {
                     None => Ok(None),
                     Some(kind) if kind != Kind::Text && file.size > MAX_DOCUMENT_BYTES => Ok(None),
-                    Some(kind) => read(file, kind, read_limit(kind))
-                        .map(|bytes| bytes.and_then(|bytes| extract(name, &bytes, extractors))),
+                    Some(kind) => match read(file, kind, read_limit(kind)) {
+                        Ok(Some(bytes)) => extract::text_of(name, bytes, extractors).map_err(|fault| fault.to_string()),
+                        Ok(None) => Ok(None),
+                        Err(why) => Err(why),
+                    },
                 };
                 progress.read += 1;
                 match text {

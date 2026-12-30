@@ -41,7 +41,7 @@ use azul_crypto::hash::Blake3Hasher;
 use crate::{
     beneath::{self, BeneathError, Dir, Fingerprint, Kind, Stat, Tri},
     ctl::{Ctl, Quiet, Stopped},
-    DriveError,
+    quarantine, DriveError,
 };
 
 /// Bytes moved per read and per write.
@@ -94,6 +94,27 @@ pub enum Expect {
     Any,
 }
 
+/// Who made the content of a new version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComesFrom {
+    /// This computer, or this program.
+    #[default]
+    Here,
+    /// A drive: somebody else can have written it. The file gets the system's mark "downloaded" ([`quarantine`]) while it still has a name of
+    /// ours, so a program never lies under its own name without the mark, also after a crash.
+    Elsewhere,
+}
+
+impl ComesFrom {
+    /// A disk that keeps no marks gets the file all the same ([`quarantine::mark_downloaded`]).
+    fn mark(self, file: &Path) {
+        match self {
+            ComesFrom::Here => {}
+            ComesFrom::Elsewhere => quarantine::mark_downloaded(file),
+        }
+    }
+}
+
 /// How a new version is put in place.
 pub struct Publish<'a> {
     pub expect: Expect,
@@ -101,6 +122,7 @@ pub struct Publish<'a> {
     /// The modification time to give the new file; `None`: now.
     pub mtime: Option<SystemTime>,
     pub durability: Durability,
+    pub comes_from: ComesFrom,
     /// Told the bytes written and asked, per chunk, whether to stop.
     pub ctl: &'a dyn Ctl,
 }
@@ -114,6 +136,7 @@ impl<'a> Publish<'a> {
             mode,
             mtime: None,
             durability: Durability::State,
+            comes_from: ComesFrom::Here,
             ctl,
         }
     }
@@ -122,6 +145,13 @@ impl<'a> Publish<'a> {
     #[must_use]
     pub fn with_mtime(mut self, mtime: SystemTime) -> Publish<'a> {
         self.mtime = Some(mtime);
+        self
+    }
+
+    /// With content of this origin.
+    #[must_use]
+    pub fn that_comes_from(mut self, origin: ComesFrom) -> Publish<'a> {
+        self.comes_from = origin;
         self
     }
 
@@ -495,6 +525,8 @@ pub(crate) fn stage_probed<'a>(
             total += n as u64;
             o.ctl.bytes(total);
         }
+        // before the bits: a file that nobody may write takes no mark
+        o.comes_from.mark(&dir.path().join(&name));
         if let Some(bits) = finally {
             set_bits(&file, bits)?;
         }
@@ -548,6 +580,7 @@ fn adopt<'a>(
             .write(true)
             .open(blob.dir.path().join(blob.name))?
     };
+    o.comes_from.mark(&blob.dir.path().join(blob.name));
     if let Some(bits) = finally {
         set_bits(&file, bits)?;
     }
@@ -1055,6 +1088,7 @@ pub(crate) fn replace_probed(
         mode,
         mtime: None,
         durability,
+        comes_from: ComesFrom::Here,
         ctl: &Quiet,
     };
     publish_probed(&dir, &name, &mut &bytes[..], publish_it, probe)
@@ -1154,6 +1188,7 @@ pub fn private_database_files(path: &Path) -> io::Result<()> {
             mode: Mode::Private,
             mtime: None,
             durability: Durability::Cache,
+            comes_from: ComesFrom::Here,
             ctl: &Quiet,
         };
         match publish(&dir, &name, &mut &b""[..], o) {

@@ -24,13 +24,14 @@ use azlin_orders::{
     testing::Owned,
     Ended,
 };
+use azlin_run_program::Input;
 
 use super::keys;
 use crate::{
     accounts::{Done, KeyPrint, Login, No, Order},
     server::{
         mail::{MailServer, Posted},
-        system::{Answered, System},
+        system::{text_of, Answered, Said, System},
         Root,
     },
     Done as RootDone, No as RootNo, Order as RootOrder,
@@ -42,6 +43,11 @@ pub const BEN: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICA
 /// The process of the connection over which the orders come.
 pub const OURS: u32 = 4711;
 pub const BENS_NUMBER: u32 = 54_321;
+
+/// Where the list of what was stopped is, for an account with this login and Clara's number.
+pub fn claras_list(login: &str) -> String {
+    format!("/var/lib/azlin-root/ended/{}-{}.json", claras_number(), &azlin_orders::Digest::of(login.as_bytes()).to_string()[..16])
+}
 
 pub fn claras_number() -> u32 {
     match kernel::user() {
@@ -124,12 +130,8 @@ impl Fake {
     }
 }
 
-impl System for Rc<Fake> {
-    fn path(&self, program: &str) -> Read<PathBuf> {
-        Read::Known(Path::new("/usr/bin").join(program))
-    }
-
-    fn run(&self, program: &str, words: &[&str], _input: &str, _time: Duration) -> Answered {
+impl Fake {
+    fn answer(&self, program: &str, words: &[&str], _input: &str) -> Answered {
         let call = [&[program][..], words].concat().join(" ");
         self.calls.borrow_mut().push(call.clone());
         if self.fails.borrow().iter().any(|begin| call.starts_with(begin)) {
@@ -148,6 +150,16 @@ impl System for Rc<Fake> {
             ("systemctl", words) => self.systemctl(words),
             other => panic!("{other:?}"),
         }
+    }
+}
+
+impl System for Rc<Fake> {
+    fn path(&self, program: &str) -> Read<PathBuf> {
+        Read::Known(Path::new("/usr/bin").join(program))
+    }
+
+    fn said(&self, program: &str, words: &[&str], input: Input, _time: Duration) -> Said {
+        self.answer(program, words, text_of(&input)).into()
     }
 
     fn end(&self, proc: &Path, process: &Process, signal: Signal) -> Read<()> {

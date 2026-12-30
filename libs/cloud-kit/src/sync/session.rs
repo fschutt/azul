@@ -2311,7 +2311,7 @@ impl SyncSession {
         use azul_storage::{
             beneath::{BeneathError, Root},
             ctl::Quiet,
-            durable::{self, Expect, Mode, Publish},
+            durable::{self, ComesFrom, Expect, Mode, Publish},
         };
         let blame = |e: BeneathError| CloudError::from(e).context(key.to_string());
         let tree = Root::open(&self.setup.folder)
@@ -2326,14 +2326,13 @@ impl SyncSession {
         let (trash, target, rel) =
             super::root::trash_target(&tree, key, &super::root::trash_stamp(crate::now()))
                 .map_err(blame)?;
+        // "Restore" gives this copy back, so it keeps the mark "from the internet" of the file.
+        let is_marked = super::quarantine::is_marked(&super::local::path_of(&self.setup.folder, key));
         let publish = Publish::new(Expect::Absent, Mode::FromSource(st.mode & 0o777), &Quiet)
-            .with_mtime(std::time::UNIX_EPOCH + Duration::from_nanos(st.mtime_ns));
+            .with_mtime(std::time::UNIX_EPOCH + Duration::from_nanos(st.mtime_ns))
+            .that_comes_from(if is_marked { ComesFrom::Elsewhere } else { ComesFrom::Here });
         durable::publish(&trash, &target, &mut file, publish)
             .map_err(|e| blame(BeneathError::from(e)))?;
-        // "Restore" gives this copy back, so it keeps the mark "from the internet" of the file.
-        if super::quarantine::is_marked(&super::local::path_of(&self.setup.folder, key)) {
-            super::mark_from_elsewhere(&super::local::path_of(&self.setup.folder, &rel));
-        }
         // The log only describes what the folders show ([`super::trash`]); a line that cannot be
         // written costs the description, not the copy.
         let _ = super::oplog::OpLog::new(&self.dir).record(&super::oplog::Op {

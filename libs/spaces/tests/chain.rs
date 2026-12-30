@@ -514,5 +514,5 @@ fn proposals_and_admissions_are_witnesses() {
     // `verify_entry` is the one way to a proposal, and it needs a directory and a verifier.
     let w = created();
     let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
-    assert!(verify_entry(&entry, &w.dir, &FakeScheme, w.now()).is_ok());
+    assert!(verify_entry(&entry, &w.dir, &FakeSets, w.now()).is_ok());
 }

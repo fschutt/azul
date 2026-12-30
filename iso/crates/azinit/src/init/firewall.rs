@@ -9,10 +9,19 @@
 //! The input chain drops by default and accepts: loopback; established and related traffic (the
 //! replies to the node's own HTTPS, DNS and NTP); ICMP and ICMPv6 (path MTU discovery, IPv6
 //! neighbour discovery); DHCP replies (UDP 67 -> 68, before the lease there is no connection to
-//! relate to); the S3 port(s) and the iroh UDP port from anyone; the cluster port from the block's
+//! relate to); the S3 port(s), the iroh UDP port and the UDP port of the door for `azlin/1`
+//! (`[native]`, only when node.toml has the section) from anyone; the cluster port from the block's
 //! peers only (the set `peers4`, which s3d keeps current from Turso through [`PEERS_FILE`]); the
 //! admin port from `admin_from` (IPv4 ranges: an operator on IPv6 alone does not reach it).
-//! Output is not filtered. The listeners bind 0.0.0.0 behind it (OD6).
+//! The listeners bind 0.0.0.0 behind it (OD6).
+//!
+//! The output chain drops by default too. Every program may answer, and beyond that a program sends
+//! only what its user has a [`Sender`] for: init asks for the time, for names and for an address, s3d
+//! talks to the other nodes and to the services in node.toml, the log shipper to its database. So a
+//! log shipper that somebody took over cannot reach the cluster port of another node. A program that
+//! runs as a user without a [`Sender`] sends nothing: a new program of the node gets one here. A QUIC
+//! server is the wide place: a client has any port, so from the ports of iroh and `azlin/1` a packet
+//! may go to every port from [`CLIENT_PORTS`] up, at any address.
 //!
 //! Like everything in PID 1, a failure to apply (a kernel without nf_tables, a refused rule) never
 //! stops init. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
@@ -23,8 +32,8 @@
 //! In a release build s3d does not start while the first apply has not worked (REVIEW28 B7-8): the
 //! first applies are tried every [`BOOT_RETRY`], and after [`MINIMAL_AFTER`] refusals init applies
 //! the minimal table ([`minimal_batch`]: default drop, loopback, established traffic, ICMP, DHCP
-//! replies, the S3 port(s), and the same allow-lists for the cluster port - a rule per peer, no set -
-//! and the admin port) and s3d starts behind it, with a `firewall-minimal` line in the log and the
+//! replies, the S3 port(s), the door for `azlin/1`, and the same allow-lists for the cluster port - a rule per peer, no set -
+//! and the admin port; it has no output chain) and s3d starts behind it, with a `firewall-minimal` line in the log and the
 //! boot status; the full ruleset is tried again every [`RETRY_SECS`], and the minimal table follows
 //! the peers s3d names meanwhile. If the minimal table is refused too, s3d starts as it always did
 //! and the `firewall` alert pages. [`Firewall::start_verdict`] says which.
@@ -34,11 +43,22 @@ use std::net::Ipv4Addr;
 use azlin_proto::admin_doc::{FirewallState, FirewallStatus};
 use azlin_proto::netops::{AdminFrom, Build, Refusal};
 use azlin_proto::node_toml::NodeToml;
+use azlin_syscalls::reach::Connects;
+
+use super::locks::Locked;
+use super::supervisor::{LOGSHIP_UID, S3D_UID};
+use crate::contract::started::{LogDatabase, LogSettings, StoreSettings};
+use crate::util::dns::Proto;
 
 /// The nf_tables table (family inet: IPv4 and IPv6 in one).
 pub const TABLE: &str = "azlin";
 /// Its input chain.
 pub const CHAIN: &str = "input";
+/// Its output chain.
+pub const CHAIN_OUT: &str = "output";
+/// The lowest port a client of a QUIC server has. The ports below belong to services (DNS, NTP,
+/// HTTPS), and the node's QUIC servers open no conversation with those.
+pub const CLIENT_PORTS: u16 = 1024;
 /// The set of the block's peers (IPv4) the cluster port is open to.
 pub const PEERS_SET: &str = "peers4";
 /// Where s3d leaves the peers for init (`{"peers": ["203.0.113.11", ...]}`), in a directory s3d
@@ -62,17 +82,32 @@ pub const MINIMAL_AFTER: u32 = 5;
 /// What the status says while only the minimal table is in force: two states of a firewall that
 /// is not the full ruleset are two keys (`firewall-minimal`, `firewall-unfiltered`), because one
 /// that marked both read as one state to whoever looked for it (X-DELTA-NODE-INIT-19).
-pub const MINIMAL_WARNING: &str = "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset";
+pub const MINIMAL_WARNING: &str = "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the azlin/1 port, the cluster port for the peers, the admin port for admin_from); the iroh port, the drop of invalid packets and the rules for outgoing packets wait for the full ruleset";
 /// What the status says while neither the full ruleset nor the minimal table is in the kernel.
 pub const UNFILTERED_WARNING: &str = "firewall-unfiltered: no filter is in force (the full ruleset and the minimal table were both refused), and s3d waits until one is";
+
+/// What the programs of one user may send, besides answers: the output chain has a rule for each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sender {
+    /// The user the program runs as.
+    pub uid: u32,
+    /// The TCP ports it connects to. The cluster port is open towards [`Plan::peers`] only.
+    pub tcp: Connects,
+    /// The UDP ports it sends to.
+    pub udp: Vec<u16>,
+}
 
 /// What the ruleset opens, from node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     /// TCP ports open to everyone: S3 (and the first-boot plain port).
     pub tcp_any: Vec<u16>,
-    /// UDP ports open to everyone: iroh.
+    /// UDP ports open to everyone: iroh, and the door for `azlin/1`.
     pub udp_any: Vec<u16>,
+    /// The UDP port of the door for `azlin/1` (`[native]`): one of [`Plan::udp_any`], and the one that
+    /// the minimal table opens too, because without it no device reaches the node. None: node.toml has
+    /// no such section, or leaves the port to the system.
+    pub door: Option<u16>,
     /// The cluster port, open to [`Plan::peers`] only.
     pub cluster_port: u16,
     /// The admin port, open to [`Plan::admin_from`], or to anyone with [`Plan::admin_anyone`].
@@ -83,11 +118,13 @@ pub struct Plan {
     pub admin_anyone: bool,
     /// The cluster port's set: node.toml's boot peers, then what s3d names.
     pub peers: Vec<Ipv4Addr>,
+    /// Who may send what.
+    pub senders: Vec<Sender>,
     /// What node.toml said that the plan could not take (a bad CIDR, a peer that is no IPv4).
     pub warnings: Vec<String>,
 }
 
-/// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port` and `[firewall]`, as a
+/// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port`, `[native] port` and `[firewall]`, as a
 /// dev build takes it ([`plan_for`]).
 pub fn plan(node: &NodeToml) -> Plan {
     plan_for(node, false)
@@ -117,6 +154,23 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
         ),
         p => udp_any.push(p),
     }
+    let door = match node.native.as_ref().map(|native| native.port) {
+        None => None,
+        Some(0) => {
+            warnings.push(
+                "[native] port = 0 (a port of the system's choice): the firewall cannot open it, \
+                 and no device reaches azlin/1 on this node"
+                    .to_string(),
+            );
+            None
+        }
+        Some(port) => {
+            if !udp_any.contains(&port) {
+                udp_any.push(port);
+            }
+            Some(port)
+        }
+    };
     // the admin port's ranges, by the one rule (`AdminFrom::parse`, which s3d and azctl apply to a
     // list before they write it): an entry that is no IPv4 range is left out with the rule's words,
     // so the others still open what the operator named; the list as it stands is then read for this
@@ -171,15 +225,90 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
     }
     peers.sort();
     warnings.extend(policy.warnings);
+    let senders = senders(node, &mut warnings);
     Plan {
         tcp_any,
         udp_any,
+        door,
         cluster_port: node.ports.cluster,
         admin_port: node.ports.admin,
         admin_anyone: policy.admin_anyone && admin_from.is_empty(),
         admin_from,
         peers,
+        senders,
         warnings,
+    }
+}
+
+const ROOT: u32 = 0;
+const DNS: u16 = 53;
+const DHCP_SERVER: u16 = 67;
+const NTP: u16 = 123;
+
+/// Who may send what on the node of `node`. The TCP ports are the ones each program names for its own
+/// locks ([`Locked::reach`]), so the two lists cannot differ.
+fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
+    let mut connects = |who: &str, reach: Result<azlin_syscalls::reach::Reach, String>| match reach
+    {
+        Ok(reach) => reach.tcp.connects,
+        // the program does not start with this address either, and says so itself
+        Err(why) => {
+            warnings.push(format!("{who} may not connect to anything: {why}"));
+            Connects::To(Vec::new())
+        }
+    };
+    let store = connects("s3d", StoreSettings::of(node, &[]).reach());
+    let logs = connects("the log shipper", log_settings(node).reach());
+    let mut resolvers: Vec<u16> = node
+        .dns
+        .iter()
+        .chain(&node.dns_fallback)
+        .filter_map(|s| crate::util::dns::parse_server(s).ok())
+        .filter(|server| server.proto == Proto::Udp)
+        .map(|server| server.addr.port())
+        .chain([DNS])
+        .collect();
+    resolvers.sort_unstable();
+    resolvers.dedup();
+    vec![
+        Sender {
+            uid: ROOT,
+            tcp: Connects::To(vec![DNS]),
+            udp: vec![DNS, DHCP_SERVER, NTP],
+        },
+        Sender {
+            uid: S3D_UID,
+            tcp: store,
+            udp: resolvers,
+        },
+        Sender {
+            uid: LOGSHIP_UID,
+            tcp: logs,
+            udp: vec![DNS],
+        },
+    ]
+}
+
+/// What the log shipper of this node is started with (`logship::settings_of` reads the same from the
+/// text of node.toml).
+fn log_settings(node: &NodeToml) -> LogSettings {
+    let own = node
+        .logs
+        .as_ref()
+        .filter(|logs| !logs.token.expose().trim().is_empty());
+    LogSettings {
+        node_id: node.node_id,
+        database: match own {
+            Some(logs) => LogDatabase::Own {
+                address: logs.address.clone(),
+                token: logs.token.clone(),
+            },
+            None => LogDatabase::Shared {
+                control_url: node.control_url.clone(),
+                token: node.control_token.clone(),
+            },
+        },
+        control_roots: Vec::new(),
     }
 }
 
@@ -236,13 +365,19 @@ const SET_ELEM_LIST_SET_ID: u16 = 4;
 const SET_ELEM_KEY: u16 = 1;
 
 const NF_INET_LOCAL_IN: u32 = 1;
+const NF_INET_LOCAL_OUT: u32 = 3;
 const NF_DROP: u32 = 0;
 const NF_ACCEPT: u32 = 1;
 const REG_VERDICT: u32 = 0;
 const REG_1: u32 = 1;
 const CMP_EQ: u32 = 0;
 const CMP_NEQ: u32 = 1;
+const CMP_GTE: u32 = 5;
 const META_IIF: u32 = 4;
+const META_OIF: u32 = 5;
+/// The user who opened the socket a packet comes from. A packet of the kernel has no socket, and a rule
+/// with this key does not match it.
+const META_SKUID: u32 = 10;
 const META_NFPROTO: u32 = 15;
 const META_L4PROTO: u32 = 16;
 const PAYLOAD_NETWORK: u32 = 1;
@@ -333,13 +468,35 @@ fn l4(proto: u8) -> [Expr; 2] {
 }
 
 fn dport(port: u16) -> [Expr; 2] {
+    dport_is(CMP_EQ, port)
+}
+
+fn dport_is(op: u32, port: u16) -> [Expr; 2] {
     [
         Expr::Payload {
             base: PAYLOAD_TRANSPORT,
             offset: 2,
             len: 2,
         },
+        Expr::Cmp(op, port.to_be_bytes().to_vec()),
+    ]
+}
+
+fn sport(port: u16) -> [Expr; 2] {
+    [
+        Expr::Payload {
+            base: PAYLOAD_TRANSPORT,
+            offset: 0,
+            len: 2,
+        },
         Expr::Cmp(CMP_EQ, port.to_be_bytes().to_vec()),
+    ]
+}
+
+fn from_user(uid: u32) -> [Expr; 2] {
+    [
+        Expr::Meta(META_SKUID),
+        Expr::Cmp(CMP_EQ, uid.to_ne_bytes().to_vec()),
     ]
 }
 
@@ -358,10 +515,18 @@ fn saddr4() -> Expr {
     }
 }
 
-/// `iif lo accept` (the loopback is always ifindex 1).
-fn rule_loopback() -> Vec<Expr> {
+fn daddr4() -> Expr {
+    Expr::Payload {
+        base: PAYLOAD_NETWORK,
+        offset: 16,
+        len: 4,
+    }
+}
+
+/// `iif lo accept`, or `oif lo accept` with [`META_OIF`] (the loopback is always ifindex 1).
+fn rule_loopback(interface: u32) -> Vec<Expr> {
     vec![
-        Expr::Meta(META_IIF),
+        Expr::Meta(interface),
         Expr::Cmp(CMP_EQ, 1u32.to_ne_bytes().to_vec()),
         Expr::Verdict(NF_ACCEPT),
     ]
@@ -396,28 +561,25 @@ fn rule_invalid() -> Vec<Expr> {
 /// What keeps the link usable: ICMP and ICMPv6 (path MTU discovery, neighbour discovery) and DHCP
 /// replies (udp sport 67 dport 68: before the lease there is no connection to relate to).
 fn rules_link() -> Vec<Vec<Expr>> {
-    let accept = || Expr::Verdict(NF_ACCEPT);
-    let mut out: Vec<Vec<Expr>> = Vec::new();
-    for proto in [IPPROTO_ICMP, IPPROTO_ICMPV6] {
-        out.push([l4(proto).to_vec(), vec![accept()]].concat());
-    }
+    let mut out = rules_icmp();
     out.push(
         [
             l4(IPPROTO_UDP).to_vec(),
-            vec![
-                Expr::Payload {
-                    base: PAYLOAD_TRANSPORT,
-                    offset: 0,
-                    len: 2,
-                },
-                Expr::Cmp(CMP_EQ, 67u16.to_be_bytes().to_vec()),
-            ],
+            sport(DHCP_SERVER).to_vec(),
             dport(68).to_vec(),
-            vec![accept()],
+            vec![Expr::Verdict(NF_ACCEPT)],
         ]
         .concat(),
     );
     out
+}
+
+/// ICMP and ICMPv6, accepted. On the way out they are the kernel's: no program of the node may open
+/// a socket for them.
+fn rules_icmp() -> Vec<Vec<Expr>> {
+    [IPPROTO_ICMP, IPPROTO_ICMPV6]
+        .map(|proto| [l4(proto).to_vec(), vec![Expr::Verdict(NF_ACCEPT)]].concat())
+        .to_vec()
 }
 
 /// `tcp dport <port> accept` for each of the S3 ports.
@@ -435,22 +597,23 @@ fn rules_tcp_any(p: &Plan) -> Vec<Vec<Expr>> {
         .collect()
 }
 
+/// `udp dport <port> accept`.
+fn rule_udp_any(port: u16) -> Vec<Expr> {
+    [
+        l4(IPPROTO_UDP).to_vec(),
+        dport(port).to_vec(),
+        vec![Expr::Verdict(NF_ACCEPT)],
+    ]
+    .concat()
+}
+
 /// The input chain's rules, in order (each ends in its verdict).
 fn rules(p: &Plan) -> Vec<Vec<Expr>> {
     let accept = || Expr::Verdict(NF_ACCEPT);
-    let mut out: Vec<Vec<Expr>> = vec![rule_loopback(), rule_established(), rule_invalid()];
+    let mut out: Vec<Vec<Expr>> = vec![rule_loopback(META_IIF), rule_established(), rule_invalid()];
     out.extend(rules_link());
     out.extend(rules_tcp_any(p));
-    for port in &p.udp_any {
-        out.push(
-            [
-                l4(IPPROTO_UDP).to_vec(),
-                dport(*port).to_vec(),
-                vec![accept()],
-            ]
-            .concat(),
-        );
-    }
+    out.extend(p.udp_any.iter().map(|port| rule_udp_any(*port)));
     // the cluster port: ip saddr @peers4
     out.push(
         [
@@ -462,6 +625,78 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
         .concat(),
     );
     out.extend(rules_admin(p));
+    out
+}
+
+/// The output chain's rules, in order (each ends in its verdict): the loopback, answers and ICMP, then
+/// the QUIC servers, then what each [`Sender`] may send.
+fn rules_out(p: &Plan) -> Vec<Vec<Expr>> {
+    let mut out = vec![rule_loopback(META_OIF), rule_established()];
+    out.extend(rules_icmp());
+    let iroh = p.udp_any.iter().filter(|port| Some(**port) != p.door);
+    out.extend(iroh.map(|port| rule_quic(S3D_UID, *port)));
+    if let Some(port) = p.door {
+        // init opens the sockets of the door and hands them to s3d. For the kernel they stay init's,
+        // so without the second rule s3d could use them wherever init may send.
+        out.push(rule_quic(ROOT, port));
+        out.push(
+            [
+                l4(IPPROTO_UDP).to_vec(),
+                sport(port).to_vec(),
+                vec![Expr::Verdict(NF_DROP)],
+            ]
+            .concat(),
+        );
+    }
+    out.extend(p.senders.iter().flat_map(|sender| rules_sender(p, sender)));
+    out
+}
+
+/// `meta skuid <uid> udp sport <port> udp dport >= 1024 accept`: what a QUIC server sends when it is
+/// not an answer in the eyes of the kernel, because the client was silent for a while or the server
+/// looks for a way through the client's router.
+fn rule_quic(uid: u32, port: u16) -> Vec<Expr> {
+    [
+        from_user(uid).to_vec(),
+        l4(IPPROTO_UDP).to_vec(),
+        sport(port).to_vec(),
+        dport_is(CMP_GTE, CLIENT_PORTS).to_vec(),
+        vec![Expr::Verdict(NF_ACCEPT)],
+    ]
+    .concat()
+}
+
+/// `meta skuid <uid> tcp dport <port> accept`, one rule for each port of `sender`.
+fn rules_sender(p: &Plan, sender: &Sender) -> Vec<Vec<Expr>> {
+    let rule = |proto: u8, to: Vec<Expr>| {
+        [
+            from_user(sender.uid).to_vec(),
+            l4(proto).to_vec(),
+            to,
+            vec![Expr::Verdict(NF_ACCEPT)],
+        ]
+        .concat()
+    };
+    let mut out: Vec<Vec<Expr>> = match &sender.tcp {
+        Connects::ToAnyPort => vec![rule(IPPROTO_TCP, Vec::new())],
+        Connects::To(ports) => ports
+            .iter()
+            .map(|port| {
+                let mut to = dport(*port).to_vec();
+                if *port == p.cluster_port {
+                    to.extend(ipv4());
+                    to.extend([daddr4(), Expr::Lookup(PEERS_SET)]);
+                }
+                rule(IPPROTO_TCP, to)
+            })
+            .collect(),
+    };
+    out.extend(
+        sender
+            .udp
+            .iter()
+            .map(|port| rule(IPPROTO_UDP, dport(*port).to_vec())),
+    );
     out
 }
 
@@ -519,16 +754,17 @@ fn rule_cluster_peer(port: u16, peer: Ipv4Addr) -> Vec<Expr> {
 }
 
 /// The rules of the minimal table: loopback, established traffic, the link's upkeep, the S3
-/// port(s), the cluster port for each of the peers and the admin port for `admin_from` - the full
+/// port(s), the door for `azlin/1`, the cluster port for each of the peers and the admin port for `admin_from` - the full
 /// ruleset's own allow-lists, and nothing that needs a set (the peers are a rule each, no lookup),
 /// so a kernel that refused the full ruleset for a set has the least to refuse. The optional extras
 /// stay out (the iroh UDP port, the drop of invalid packets). A table that closed the cluster and
 /// the admin port isolated every node of the block from its peers and from the operator the moment
 /// the one kernel they all share refused the full ruleset (X-DELTA-NODE-INIT-3).
 fn rules_minimal(p: &Plan) -> Vec<Vec<Expr>> {
-    let mut out = vec![rule_loopback(), rule_established()];
+    let mut out = vec![rule_loopback(META_IIF), rule_established()];
     out.extend(rules_link());
     out.extend(rules_tcp_any(p));
+    out.extend(p.door.map(rule_udp_any));
     out.extend(
         p.peers
             .iter()
@@ -599,14 +835,14 @@ fn replace_table(msgs: &mut Vec<Vec<u8>>, s: &mut u32) {
     );
 }
 
-/// The input chain: hook input, priority 0, policy drop, type filter.
-fn input_chain(s: &mut u32) -> Vec<u8> {
+/// The chain `name` at `hook` (`NF_INET_*`): priority 0, policy drop, type filter.
+fn chain(s: &mut u32, name: &str, hook: u32) -> Vec<u8> {
     use super::nl::F_CREATE;
     nft(MSG_NEWCHAIN, F_CREATE, s)
         .str(CHAIN_TABLE, TABLE)
-        .str(CHAIN_NAME, CHAIN)
+        .str(CHAIN_NAME, name)
         .begin(CHAIN_HOOK)
-        .be32(HOOK_HOOKNUM, NF_INET_LOCAL_IN)
+        .be32(HOOK_HOOKNUM, hook)
         .be32(HOOK_PRIORITY, 0)
         .end()
         .be32(CHAIN_POLICY, NF_DROP)
@@ -614,12 +850,12 @@ fn input_chain(s: &mut u32) -> Vec<u8> {
         .finish()
 }
 
-/// One rule appended to the input chain.
-fn rule_message(s: &mut u32, r: &[Expr]) -> Vec<u8> {
+/// One rule appended to the chain `name`.
+fn rule_message(s: &mut u32, name: &str, r: &[Expr]) -> Vec<u8> {
     use super::nl::{F_APPEND, F_CREATE};
     let mut m = nft(MSG_NEWRULE, F_CREATE | F_APPEND, s)
         .str(RULE_TABLE, TABLE)
-        .str(RULE_CHAIN, CHAIN)
+        .str(RULE_CHAIN, name)
         .begin(RULE_EXPRESSIONS);
     for e in r {
         m = expr(m, e);
@@ -650,16 +886,20 @@ pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
                 .be32(SET_ELEM_LIST_SET_ID, PEERS_SET_ID);
             msgs.push(elements(m, &plan.peers).finish());
         }
-        msgs.push(input_chain(s));
+        msgs.push(chain(s, CHAIN, NF_INET_LOCAL_IN));
         for r in rules(plan) {
-            msgs.push(rule_message(s, &r));
+            msgs.push(rule_message(s, CHAIN, &r));
+        }
+        msgs.push(chain(s, CHAIN_OUT, NF_INET_LOCAL_OUT));
+        for r in rules_out(plan) {
+            msgs.push(rule_message(s, CHAIN_OUT, &r));
         }
     })
 }
 
 /// The batch that replaces the table with the MINIMAL one (REVIEW28 B7-8): default drop, loopback,
-/// established traffic, the link's upkeep, the S3 port(s) of `plan`, the cluster port for each of
-/// its peers and the admin port for its `admin_from` - the full ruleset's allow-lists without a
+/// established traffic, the link's upkeep, the S3 port(s) of `plan` and its door for `azlin/1`, the
+/// cluster port for each of its peers and the admin port for its `admin_from` - the full ruleset's allow-lists without a
 /// set. It is what a node runs behind when the kernel refused the full ruleset [`MINIMAL_AFTER`]
 /// times: a filter is better than none and better than a node that never starts, and one that
 /// kept the node's peers and its operator out would have isolated every node of the block, which
@@ -667,9 +907,9 @@ pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
 pub fn minimal_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
     batch(seq, |msgs, s| {
         replace_table(msgs, s);
-        msgs.push(input_chain(s));
+        msgs.push(chain(s, CHAIN, NF_INET_LOCAL_IN));
         for r in rules_minimal(plan) {
-            msgs.push(rule_message(s, &r));
+            msgs.push(rule_message(s, CHAIN, &r));
         }
     })
 }
@@ -874,8 +1114,8 @@ impl Firewall {
         fw
     }
 
-    /// The first sequence number of the next batch: each batch has its own range (a ruleset is
-    /// fewer than 64 messages).
+    /// The first sequence number of the next batch: each batch has its own range (a ruleset has
+    /// far fewer than 512 messages).
     fn next_seq(&mut self) -> u32 {
         let s = self.seq;
         self.seq = self.seq.wrapping_add(512);
@@ -982,9 +1222,10 @@ impl Firewall {
                     None => String::new(),
                 };
                 format!(
-                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force{after} (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
+                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force{after} (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, azlin/1 on udp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
                     self.tries,
                     p.tcp_any,
+                    p.door,
                     p.cluster_port,
                     p.peers.len(),
                     p.admin_port,
@@ -1182,6 +1423,14 @@ impl Firewall {
 }
 
 #[cfg(test)]
+#[path = "firewall_door_test.rs"]
+mod door_test;
+
+#[cfg(test)]
+#[path = "firewall_out_test.rs"]
+mod out_test;
+
+#[cfg(test)]
 mod tests {
     #[cfg(feature = "dev")]
     use super::super::nl;
@@ -1190,7 +1439,7 @@ mod tests {
     use azlin_proto::keys::Seed;
     use azlin_proto::node_toml::{Dev, Firewall as FwCfg, Iroh, Ports, Tls};
 
-    fn node(fw: FwCfg) -> NodeToml {
+    pub(super) fn node(fw: FwCfg) -> NodeToml {
         NodeToml {
             node_id: 3,
             seed: Seed::generate(),
@@ -1231,7 +1480,7 @@ mod tests {
         }
     }
 
-    fn on() -> FwCfg {
+    pub(super) fn on() -> FwCfg {
         FwCfg {
             enabled: true,
             admin_from: vec!["198.51.100.0/24".into(), "192.0.2.7".into(), "bogus".into()],
@@ -2271,7 +2520,15 @@ mod tests {
         {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
-                for want in [CHAIN, "policy drop", PEERS_SET, "established", "invalid"] {
+                for want in [
+                    CHAIN,
+                    CHAIN_OUT,
+                    "policy drop",
+                    PEERS_SET,
+                    "established",
+                    "invalid",
+                    "skuid 1001",
+                ] {
                     assert!(text.contains(want), "the table the kernel holds lacks {want}: {text}");
                 }
             }

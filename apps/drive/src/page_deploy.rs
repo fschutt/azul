@@ -148,6 +148,16 @@ pub(crate) fn source_prefix(selected_folder: Option<&str>, open_prefix: &str) ->
     Ok(prefix.to_string())
 }
 
+/// What "Package as website", "Deploy to AzPages" and "Send to admin" work on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PageOf {
+    /// The selected folder, else the open one, as they are when the command runs: the ribbon and `/deploy`.
+    Shown,
+    /// The item that a menu was opened for. Another device can rename it while the menu is open. Then it is not selected any more, and the
+    /// open folder was published in its place.
+    Item { path: PathBuf, drive_root: PathBuf },
+}
+
 /// The most characters of what is typed after `/deploy`.
 const ARGS_MAX: usize = 512;
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for release_rows.py and for release.sh prepare. The downloads go to a server of the test on the loopback."""
+import contextlib
 import functools
 import http.server
+import io
 import json
 import pathlib
 import re
@@ -49,6 +51,17 @@ class Release(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
         mod.time.sleep, before = lambda _: None, mod.time.sleep
         self.addCleanup(setattr, mod.time, "sleep", before)
+        # the list of what is out, one of the test
+        self.released, listed = self.dir / "released", mod.RELEASED
+        self.released.write_text("# a comment\n")
+        mod.RELEASED = self.released
+        self.addCleanup(setattr, mod, "RELEASED", listed)
+
+    def risen(self, *words):
+        """The exit code of `risen` and what it printed."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            return mod.main(["risen", *words]), said.getvalue()
 
     def entries(self, platforms, bytes_of=content):
         made = []
@@ -121,6 +134,30 @@ class Release(unittest.TestCase):
         self.assertIn(f"{packed} is a test build", done.stderr)
         self.assertFalse(asked.exists() or (out / "upload").exists())
 
+    def test_new_bytes_need_a_new_version(self):
+        file = self.dir / "azlin-root"
+        file.write_bytes(b"one")
+        entry = f"x86_64-linux={file}"
+        ended, line = self.risen("azlin-root", "0.9.0", entry)
+        self.assertEqual((ended, line.split(" ")[:3]), (0, ["azlin-root", "0.9.0", "x86_64-linux"]))
+        self.released.write_text(line)
+        self.assertEqual(self.risen("azlin-root", "0.9.0", entry), (0, "\n"), "the same bytes, once more")
+        file.write_bytes(b"two")
+        ended, said = self.risen("azlin-root", "0.9.0", entry)
+        self.assertEqual(ended, 1)
+        self.assertIn("version 0.9.0 is out with other bytes", said)
+        # 0.10.0 is higher than 0.9.0, and another processor or program has a line of its own
+        self.assertEqual([self.risen(*words)[0] for words in (("azlin-root", "0.10.0", entry), ("azlin-root", "0.8.9", entry), ("azlin-root", "0.9.0", f"aarch64-linux={file}"), ("other", "0.1.0", entry))], [0, 1, 0, 0])
+        for wrong in ("0.9", "0.9.0-rc1", "", "0.09.0"):
+            self.assertEqual(self.risen("azlin-root", wrong, entry)[0], 1, wrong)
+        self.released.write_text("azlin-root 0.9.0 x86_64-linux abc\n")
+        self.assertEqual(self.risen("azlin-root", "1.0.0", entry)[0], 1, "a list that cannot be read stops the release")
+
+    def test_the_list_of_what_is_out_can_be_read(self):
+        mod.RELEASED = mod.HERE / "released-programs.txt"
+        for name, version, platform, _ in mod.released():
+            self.assertIn((name, platform), {("azlin-root", f"{cpu}-linux") for cpu in mod.PROCESSORS}, version)
+
     def test_every_file_of_the_manifest_has_a_row(self):
         out, done = self.prepare("azproxy", self.entries(AZPROXY))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -148,6 +185,10 @@ class Release(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         address = f"http://127.0.0.1:{server.server_address[1]}"
+        self.assertEqual(mod.main(["fetched", str(out), "azproxy", address]), 1, "azlin-root is not in the list of what is out")
+        ended, lines = self.risen("azlin-root", "0.1.0", *(f"{cpu}-linux={out}/azproxy/azproxy-root-{cpu}-linux" for cpu in mod.PROCESSORS))
+        self.assertEqual((ended, len(lines.splitlines())), (0, 2))
+        self.released.write_text(lines)
         self.assertEqual(mod.main(["fetched", str(out), "azproxy", address]), 0)
 
         engine = served / "azproxy" / "azproxy-engine-x86_64-linux"

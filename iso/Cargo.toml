@@ -51,6 +51,7 @@ azlin-metasafety = { path = "crates/azlin-metasafety" }
 azlin-timeguard = { path = "crates/azlin-timeguard" }
 azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
 azlin-keycert = { path = "crates/azlin-keycert" }
+azlin-node-setup = { path = "crates/azlin-node-setup" }
 azlin-oprows = { path = "crates/azlin-oprows" }
 azlin-activate = { path = "crates/azlin-activate" }
 azlin-fairshare = { path = "crates/azlin-fairshare" }

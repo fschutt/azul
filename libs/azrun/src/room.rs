@@ -198,6 +198,62 @@ pub fn child_ends_first(pid: u32, parent: u32, mark: Mark) -> io::Result<()> {
     fs::write(at("oom_score_adj"), mark.number())
 }
 
+/// The process that started the process `pid`.
+pub(crate) fn parent(pid: u32) -> Option<u32> {
+    parent_of(&text_of(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// How the system writes the time of a process: in hundredths of a second, on x86-64 and on ARM64 (`USER_HZ`).
+const TICKS_IN_A_SECOND: u64 = 100;
+
+/// What the system says of the time that the processors worked for a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spent {
+    Known(Duration),
+    /// There is no such process any more. A system without `/proc` answers the same.
+    Gone,
+    /// The process may be there, and the system does not say it. Whoever has a limit for the time takes this for over the limit.
+    NotKnown,
+}
+
+/// `ESRCH`.
+const NO_SUCH_PROCESS: i32 = 3;
+
+/// The time that the processors worked for the process `pid` with all its threads. Unlike the clock it stands still while others have the processors.
+#[must_use]
+pub fn spent(pid: u32) -> Spent {
+    match text_of(format!("/proc/{pid}/stat")) {
+        Ok(text) => spent_in(&text).map_or(Spent::NotKnown, Spent::Known),
+        // The second one comes when the process ends between the opening of the file and the reading.
+        Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(NO_SUCH_PROCESS) => Spent::Gone,
+        Err(_) => Spent::NotKnown,
+    }
+}
+
+/// The fields 14 and 15 of `/proc/PID/stat`: the time in the program, and the time in the system for it.
+fn spent_in(stat: &str) -> Option<Duration> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let mut ticks = || fields.next()?.parse::<u64>().ok();
+    Some(Duration::from_millis((ticks()? + ticks()?).saturating_mul(1000 / TICKS_IN_A_SECOND)))
+}
+
+/// What a process has, by `/proc/PID/status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Holds {
+    /// The memory that it may write to, which is what the system counts for the limit `RLIMIT_DATA`.
+    pub(crate) data_bytes: u64,
+    pub(crate) threads: u64,
+}
+
+pub(crate) fn holds(pid: u32) -> Option<Holds> {
+    holds_in(&text_of(format!("/proc/{pid}/status")).ok()?)
+}
+
+fn holds_in(status: &str) -> Option<Holds> {
+    let number = |name: &str| status.lines().find_map(|line| line.strip_prefix(name))?.split_whitespace().next()?.parse::<u64>().ok();
+    Some(Holds { data_bytes: number("VmData:")? * 1024, threads: number("Threads:")? })
+}
+
 /// The parent in the text of `/proc/PID/stat`: `4711 (name) S 4700 ...`. The name may hold anything, also `)`: the fields are counted after the last one.
 fn parent_of(stat: &str) -> Option<u32> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()

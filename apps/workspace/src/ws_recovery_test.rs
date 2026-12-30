@@ -214,7 +214,7 @@ fn somebody_who_made_another_account_comes_back_with_the_code() {
     assert!(press_one(&mut ws, Act::Login(LoginAct::Recover)).is_empty() && ws.login.signed_in());
 }
 
-/// The code counts when it was typed again, and only then the line at the foot goes.
+/// The code counts when it was typed again. Until then the line at the foot stands for it: without a code no key is in a backup.
 #[test]
 fn a_code_that_was_not_typed_again_is_none() {
     let _english = crate::l10n::in_english();
@@ -223,24 +223,74 @@ fn a_code_that_was_not_typed_again_is_none() {
     press(&mut ws, Act::Recovery(RecoveryAct::Open));
     ws.drafts.recovery_code = "wrong".to_string();
     press(&mut ws, Act::Recovery(RecoveryAct::Save));
-    assert!(ws.recovery.problem.is_some() && ws.recovery_line().is_some() && !dir.path().join(recovery::FILE).exists());
+    assert!(ws.recovery.problem.is_some() && ws.code_need() == Some(CodeNeed::Missing) && !dir.path().join(recovery::FILE).exists());
     press(&mut ws, Act::CloseSheet);
     assert!(ws.recovery.code.is_none() && ws.drafts.recovery_code.is_empty());
-    let is_code = |line: &Line| line.place == Place::Recovery(CodeNeed::Missing);
-    let line = ws.lines().into_iter().find(is_code).expect("the foot says that there is no code");
-    assert_eq!((line.words.key.as_str(), line.button()), ("azworkspace-recovery-needed", "azworkspace-recovery-make"));
+    let is_backup = |line: &Line| line.place == Place::Backup;
+    let line = ws.lines().into_iter().find(is_backup).expect("the foot says that the keys are only here");
+    assert_eq!((line.words.key.as_str(), line.button()), ("azworkspace-line-keys-backup", "azworkspace-copy-save"));
+    assert!(ws.recovery_line().is_none(), "one line, not two");
     // its button opens the sheet of the code
     press(&mut ws, Act::Fix(line.id));
     assert_eq!(ws.sheet, Sheet::Recovery);
     press(&mut ws, Act::CloseSheet);
     write_down(&mut ws);
-    assert!(!ws.lines().iter().any(is_code));
+    assert_eq!(ws.code_need(), None);
     // after a restart too, on the page that signs in and behind it
     drop(ws);
     let mut ws = mac.start(&dir);
     assert!(ws.login.shown() && ws.recovery_line().is_none());
     press(&mut ws, Act::Login(LoginAct::LogIn));
     assert!(ws.login.signed_in() && ws.recovery_line().is_none());
+}
+
+/// Anna's only computer goes, and she has no website and no server yet: nobody else can let her into her own workspace again. So the key of the account
+/// is an open point from the first day, and each key after it that nobody can get again. A token that she makes anew at its provider is none.
+#[test]
+fn every_key_that_nobody_can_get_again_is_an_open_point_until_it_is_in_a_backup() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-every-key"));
+    let mut ws = anna(&mac, &dir);
+    let open = |ws: &Ws| ws.lines().iter().any(|line| line.id == "keys:backup");
+    assert!(open(&ws), "the key of the account");
+    let stick = TempDir::new("recovery-every-stick");
+    let save = |ws: &mut Ws| {
+        ws.drafts.recovery_path = stick.path().display().to_string();
+        press(ws, Act::Recovery(RecoveryAct::SaveCopy));
+    };
+    write_down(&mut ws);
+    assert!(open(&ws), "the code alone saves nothing outside of this computer");
+    save(&mut ws);
+    assert!(!open(&ws));
+    for name in ["azlin-workspace-ssh-web-1", azworkspace_core::signed_doc::SIGNING_KEY_NAME, "azlin-workspace-page-p1"] {
+        ws.services.keyring.set(name, "a new key").unwrap();
+        let _next = apply(&mut ws, Answer { done: Done::Copies, left: Vec::new(), result: Ok(None) });
+        assert!(open(&ws), "{name}");
+        save(&mut ws);
+        assert!(!open(&ws), "{name}");
+    }
+    ws.services.keyring.set("azworkspace.provider.hetzner", "a new token").unwrap();
+    ws.look_keys();
+    assert!(!open(&ws), "the provider gives another one");
+    // one that the keyring did not give for a copy
+    ws.recovery.left = vec![HeldKey::of(SHARED, "azworkspace.provider.hetzner")];
+    ws.look_keys();
+    assert!(!open(&ws));
+    ws.recovery.left = vec![HeldKey::of(SHARED, "azlin-workspace-ssh-web-1")];
+    ws.look_keys();
+    assert!(open(&ws));
+}
+
+/// The window looks again after every job that kept a key or took one away.
+#[test]
+fn a_key_that_a_job_made_is_noticed_once() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-noticed"));
+    let ws = anna(&mac, &dir);
+    let _of_the_login = ws.services.proven.take_changed();
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    assert!(ws.services.proven.take_changed());
+    assert!(!ws.services.proven.take_changed());
+    ws.services.keyring.delete("azlin-workspace-ssh-web-1").unwrap();
+    assert!(ws.services.proven.take_changed());
 }
 
 /// The key that signs the websites was made with the first one. It is an open point until a backup has it.
@@ -252,17 +302,10 @@ fn the_keys_of_the_servers_are_an_open_point_until_they_are_in_a_backup() {
         ws.look_keys();
         ws.lines().iter().any(|line| line.id == "keys:backup")
     };
-    assert!(!open(&mut ws), "this computer has none yet");
-    let proxy = azproxy::home::Home::new(ws.services.proxy_home.clone().unwrap());
-    ws.services.owner_keyring.set(azproxy::keychain::OWNER_ITEM, "owner").unwrap();
-    std::fs::create_dir_all(proxy.dir()).unwrap();
-    std::fs::write(proxy.dir().join("owner.key.ref"), "azlin-key-ref 1\n").unwrap();
-    assert!(open(&mut ws));
-    // its button shows a new code, and the sheet goes on to the backup
+    // the button of the line shows a new code, and the sheet goes on to the backup
     press(&mut ws, Act::Fix("keys:backup".to_string()));
     assert!(ws.sheet == Sheet::Recovery && ws.recovery.code.is_some());
     write_down(&mut ws);
-    assert!(open(&mut ws), "the code alone saves nothing outside of this computer");
     press(&mut ws, Act::CloseSheet);
     press(&mut ws, Act::Fix("keys:backup".to_string()));
     assert!(ws.sheet == Sheet::Recovery && ws.recovery.page == Page::Copy);
@@ -271,6 +314,14 @@ fn the_keys_of_the_servers_are_an_open_point_until_they_are_in_a_backup() {
         ws.drafts.recovery_path = stick.path().display().to_string();
         press(ws, Act::Recovery(RecoveryAct::SaveCopy));
     };
+    save(&mut ws);
+    assert!(!open(&mut ws));
+    // azproxy made its key at its own start: the workspace did not keep it, and its note names it
+    let proxy = azproxy::home::Home::new(ws.services.proxy_home.clone().unwrap());
+    mac.owner.set(azproxy::keychain::OWNER_ITEM, "owner").unwrap();
+    std::fs::create_dir_all(proxy.dir()).unwrap();
+    std::fs::write(proxy.dir().join("owner.key.ref"), "azlin-key-ref 1\n").unwrap();
+    assert!(open(&mut ws));
     save(&mut ws);
     assert!(!ws.lines().iter().any(|line| line.id == "keys:backup") && !open(&mut ws));
     // another key, or another code: the backup of before does not help
@@ -366,6 +417,34 @@ fn half_a_way_back_does_not_look_like_a_whole_one() {
     assert_eq!((said.key.as_str(), said.get("keys")), ("azworkspace-recovery-not-back", Some(azproxy::keychain::CONTROL_ITEM)));
     assert_eq!(owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("of another program"), "it is not replaced");
     assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
+}
+
+/// The servers know the key of the code. The one that this computer had is put aside and not lost, and the window asks for a new one.
+#[test]
+fn the_signing_key_of_the_code_counts_and_the_one_that_is_here_is_put_aside() {
+    use azworkspace_core::signing_change::{self, Noted};
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-signing"));
+    let mut ws = anna(&mac, &dir);
+    ws.services.keyring.set(SIGNING_KEY_NAME, "of the lost computer").unwrap();
+    let code = write_down(&mut ws);
+    let id = ws.login.account().unwrap().key_id.clone();
+    let before = |shared: &dyn KeyringStore| signing_change::names_before().filter_map(|name| shared.get(&name).unwrap()).collect::<Vec<_>>();
+    for (own, aside) in [(None, vec![]), (Some("of this one"), vec!["of this one".to_string()])] {
+        signing_change::forget(dir.path());
+        let (shared, owner) = (Arc::new(MemoryKeyring::new()), Arc::new(MemoryKeyring::new()));
+        let mine = OfAccount::coming_back(shared.clone(), &id);
+        if let Some(own) = own {
+            mine.set(SIGNING_KEY_NAME, own).unwrap();
+        }
+        let keyrings = Keyrings { shared: shared.clone(), owner, ci: None };
+        let _said = restore(dir.path(), dir.path(), &code, &keyrings, &keyrings, Asking::User).unwrap();
+        assert_eq!(mine.get(SIGNING_KEY_NAME).unwrap().as_deref(), Some("of the lost computer"));
+        assert_eq!((before(&*mine), signing_change::noted(dir.path())), (aside.clone(), Noted::CameBack));
+        // once more: it is here already, and it takes no second place
+        signing_change::forget(dir.path());
+        let _said = restore(dir.path(), dir.path(), &code, &keyrings, &keyrings, Asking::User).unwrap();
+        assert_eq!((before(&*mine), signing_change::noted(dir.path())), (aside, Noted::No));
+    }
 }
 
 /// Somebody brings the file of an older code back, to read what comes from now on.

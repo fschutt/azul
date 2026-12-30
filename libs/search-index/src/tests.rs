@@ -225,6 +225,24 @@ fn an_index_finds_words_half_typed_words_and_phrases_below_a_folder() {
     assert!(find("  --  ", "").is_empty(), "no words, nothing");
 }
 
+/// A member put a damaged document into the shared folder. Its reader panicked, which ended AzDrive, at the next start again.
+#[test]
+fn a_document_that_its_reader_stumbles_over_costs_only_its_own_text() {
+    let (drive, dir) = drive();
+    drive.write("mail/evil.pdf", b"%PDF-1.7");
+    let index = DriveIndex::open(dir.path()).expect("the index");
+    let extractors = Extractors { pdf: Some(Arc::new(|_: &[u8]| panic!("a page without an end"))) };
+    let update = || {
+        let cancel = AtomicBool::new(false);
+        index.update(drive.path(), &Filters::default(), &extractors, &cancel, &mut |_| {}).expect("the update")
+    };
+    let first = update();
+    assert_eq!((first.listed, first.indexed, first.without_text), (5, 3, 2));
+    assert_eq!(index.query("pasta", "", 10).expect("q"), vec!["mail/0001.eml"]);
+    assert_eq!(update().unchanged, 5, "it is not read at each start");
+    assert_eq!(crate::document_text(drive.path(), "mail/evil.pdf", &extractors), None);
+}
+
 #[test]
 fn an_update_reads_what_changed_and_drops_what_is_gone() {
     let (drive, dir) = drive();

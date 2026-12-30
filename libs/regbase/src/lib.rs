@@ -20,6 +20,11 @@
 //! | [`hardware`] | `HardwareKey`, `HardwareSignature`, `check_hardware`: the second signature of a device, by a key inside its chip |
 //! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of a member or a device, sized by the suite |
 //! | [`proof`] | `Challenge` and `KeyProof` ("device key or token"), `Exporter` and `HelloProof` (a new connection) |
+//! | [`written`] | `Written`: the one form of these values inside a signed thing or a message |
+//! | [`place`] | `Place`, `RecordPlace`: how far somebody had read when he signed, and what a reader makes of it |
+//! | [`known`] | `Known`: what a device remembers of a signed paper with a number; `Again` |
+//! | [`object`] | `ObjectName`, `RepositoryName`, `Named`: an object of a space |
+//! | [`person`] | `PasskeyProof`, `Cosigner`, `Way`: who says yes to an order beside the device that signs it |
 //! | [`error`] | the typed refusals |
 //!
 //! One vocabulary (COMMON-W1R R3): the ids of accounts, members, devices, spaces and user groups
@@ -49,10 +54,15 @@ pub mod enums;
 pub mod error;
 pub mod hardware;
 pub mod ids;
+pub mod known;
+pub mod object;
+pub mod person;
+pub mod place;
 pub mod proof;
 pub mod sign;
 pub mod strong;
 pub mod time;
+pub mod written;
 
 pub use anchors::{AnchorSet, KeyWindow, ANCHOR_WINDOWS_MAX};
 pub use bytes::{
@@ -70,9 +80,16 @@ pub use error::{
 };
 pub use hardware::{check_hardware, HardwareChip, HardwareKey, HardwareKind, HardwareSignature};
 pub use ids::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, Generation, GroupId, KeyEpoch, LogIndex,
-    MemberId, MetaGroupEpoch, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
+    AccountId, CredentialNonce, DeviceId, DropId, FamilyId, Generation, GroupId, KeyEpoch,
+    LogIndex, LogName, MemberId, MetaGroupEpoch, MetaGroupId, RecordNumber, RequestId, SpaceId,
+    TokenHash, UserGroupId, VoterId,
 };
+pub use known::{Again, Known, WhichPaper};
+pub use object::{Named, NoName, ObjectClass, ObjectName, RepositoryName};
+pub use person::{
+    CosignedBy, Cosigner, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Way,
+};
+pub use place::{Beside, EntryRead, Fits, Kept, Place, ReadList, RecordPlace};
 pub use proof::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, verify_hello_proof,
     verify_key_proof, Challenge, Exporter, HelloFrom, HelloProof, KeyProof, ProofKeys,
@@ -83,3 +100,4 @@ pub use strong::{
     bundle_lens, strong_columns_len, strong_columns_len_max, SealPublic, StrongColumns,
 };
 pub use time::{DayStart, LeaderClock, LeaderTime};
+pub use written::{NotRead, Written};

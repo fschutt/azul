@@ -1,59 +1,36 @@
-//! A server over SSH: CPU, load, memory, swap, disks, inodes, network, uptime, the need to restart,
+//! A server: CPU, load, memory, swap, disks, inodes, network, uptime, the need to restart,
 //! failed units, the state of the services, the errors of the journal, and how long the server
 //! took to answer.
 //!
-//! The look is the script of `azlin_metrics::host`, the same one `azdrive monitor sample` runs on the
-//! server once a minute, so a number from the app and a number from the server's own history are the
-//! same number. The script changes nothing and needs no privilege.
+//! The app asks with a signed order ([`crate::server_orders::watch`]). The program that carries it out takes its numbers from
+//! `azlin_metrics::host`, as `azdrive monitor sample` does on the server once a minute, so a number from the app and a number from the server's own
+//! history are the same number. A look changes nothing.
 //!
 //! The history of the time the app was closed is read with [`backfill`]: it asks the server for
 //! what the timer wrote (`azdrive monitor dump`). A server without the timer has no such history,
 //! and the page says so ([`sampler_gap`]).
 
-use std::{sync::Arc, time::{Duration, Instant}};
+use std::{sync::Arc, time::Instant};
 
 use azlin_metrics::{
     dump::{ingest, Ingest},
-    host::{self, Options},
-    Kind, Store, Time, AHEAD_MAX,
+    Kind, Sample, Store, Time, AHEAD_MAX,
 };
 
 use crate::{
     metrics::source::{with_label, Collected, Context, Gap, Part, Source},
-    ssh::{SshTransport, Target},
+    server_orders::watch::{unreadable, Asks, History, Measured, Server, Silent, Timer},
     words::{Outcome, Words},
 };
 
-/// How long a look at a server may take.
-pub const LOOK_TIMEOUT: Duration = Duration::from_secs(40);
-
-/// The program on the server, and the user the history timer runs as.
-pub static PROGRAM: &str = "/usr/local/bin/azdrive";
-pub static MONITOR_USER: &str = "azlin-monitor";
-
-/// The services the look reads on a mail server.
-pub static MAIL_UNITS: [&str; 3] = ["stalwart.service", "azlin-deliver.service", "azlin-sync.service"];
-
-/// A server the app looks at over SSH.
+/// A server the app looks at.
 #[derive(Clone)]
 pub struct ServerSource {
     /// The id of the server in the workspace (the label `server`).
     pub id: String,
-    pub ssh: Arc<dyn SshTransport>,
-    pub target: Target,
-    /// The services whose state is read.
-    pub units: Vec<String>,
-    /// The server is a mail server: its mail ports are read from inside.
-    pub mail: bool,
-}
-
-impl ServerSource {
-    /// A source for a server. A mail server reads the three services of the mail to the drive.
-    #[must_use]
-    pub fn new(id: &str, ssh: Arc<dyn SshTransport>, target: Target, mail: bool) -> ServerSource {
-        let units = if mail { MAIL_UNITS.iter().map(|u| (*u).to_string()).collect() } else { Vec::new() };
-        ServerSource { id: id.to_string(), ssh, target, units, mail }
-    }
+    pub asks: Arc<dyn Asks>,
+    /// Of a mail server the mail ports are looked at from inside, and the services of the mail.
+    pub is: Server,
 }
 
 impl Source for ServerSource {
@@ -67,75 +44,43 @@ impl Source for ServerSource {
 
     fn collect(&self, ctx: &Context) -> Collected {
         let mut out = Collected::default();
-        let units: Vec<&str> = self.units.iter().map(String::as_str).collect();
         let started = Instant::now();
-        let answer = self.ssh.run(&self.target, &host::script(&units), LOOK_TIMEOUT);
+        let answer = self.asks.look(self.is);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let labels = [("server", self.id.as_str())];
+        // 2 is "does not answer", 1 is "look at it"
+        let down = |out: &mut Collected, how: f64| out.put(&ctx.limits, "server.reach.down", &labels, Kind::State, how);
         match answer {
-            // the key could not be read here: that says nothing of the server
-            Err(why) if matches!(why.key.as_str(), "azworkspace-key-store-missing" | "azworkspace-key-store-failed") => out.gaps.push(Gap::not_available(Part::Servers, &self.id(), "all", why)),
-            Err(why) => {
-                out.put(&ctx.limits, "server.reach.down", &[("server", &self.id)], Kind::State, 2.0);
-                out.gaps.push(Gap::unreachable(Part::Servers, &self.id(), "all", why));
-            }
-            Ok(output) => {
-                let samples = host::parse(&output.stdout, &Options { mail: self.mail }, &ctx.limits);
+            Err(why) => match Silent::of(&why) {
+                Silent::Unreachable => {
+                    down(&mut out, 2.0);
+                    out.gaps.push(Gap::unreachable(Part::Servers, &self.id(), "all", why));
+                }
+                Silent::NoAnswer => {
+                    down(&mut out, 1.0);
+                    out.gaps.push(Gap::not_available(Part::Servers, &self.id(), "all", why));
+                }
+                Silent::NotAsked => out.gaps.push(Gap::not_available(Part::Servers, &self.id(), "all", why)),
+            },
+            Ok(numbers) => {
+                // the numbers come from outside: a name or a label that does not fit is left out here
+                let sample = |number: &Measured| {
+                    let labels: Vec<(&str, &str)> = number.labels.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+                    Sample::new(&number.name, &labels, number.kind, number.value, &ctx.limits).ok()
+                };
+                let samples: Vec<Sample> = numbers.iter().filter_map(sample).collect();
                 if samples.is_empty() {
-                    // the command ran, and said nothing we can read: look at it, but it is not "down"
-                    out.put(&ctx.limits, "server.reach.down", &[("server", &self.id)], Kind::State, 1.0);
-                    out.gaps.push(Gap::not_available(Part::Servers, &self.id(), "all", Words::new("azworkspace-gap-script-unreadable").arg("code", output.code)));
+                    down(&mut out, 1.0);
+                    out.gaps.push(Gap::not_available(Part::Servers, &self.id(), "all", unreadable()));
                 } else {
                     out.samples.extend(with_label(samples, "server", &self.id, &ctx.limits));
-                    out.put(&ctx.limits, "server.reach.down", &[("server", &self.id)], Kind::State, 0.0);
-                    out.put(&ctx.limits, "server.reach.ms", &[("server", &self.id)], Kind::Gauge, ms);
+                    down(&mut out, 0.0);
+                    out.put(&ctx.limits, "server.reach.ms", &labels, Kind::Gauge, ms);
                 }
             }
         }
         out
     }
-}
-
-fn sudo_prelude() -> &'static str {
-    "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n"
-}
-
-/// The two things a read needs: the program, and the user of the timer.
-fn guard() -> String {
-    format!("if [ ! -x {PROGRAM} ]; then echo AZ-SAMPLER=missing; exit 0; fi\nif ! id {MONITOR_USER} >/dev/null 2>&1; then echo AZ-SAMPLER=none; exit 0; fi\n")
-}
-
-/// The script that reads what the timer wrote since `since` (seconds since 1970).
-#[must_use]
-pub fn dump_script(since: Time) -> String {
-    format!("{}{}$SUDO runuser -u {MONITOR_USER} -- {PROGRAM} monitor dump --since {since} 2>/dev/null || echo AZ-SAMPLER=old\n", sudo_prelude(), guard())
-}
-
-/// The script that says whether the timer is alive (`azdrive monitor check`).
-#[must_use]
-pub fn check_script() -> String {
-    format!("{}{}$SUDO runuser -u {MONITOR_USER} -- {PROGRAM} monitor check 2>/dev/null || true\n", sudo_prelude(), guard())
-}
-
-/// The script that puts the timer on a server: the user, the folder, the two unit files (printed by
-/// the program itself, so the text is never copied into the app), and `enable --now`. It can run
-/// again: what is there is left.
-#[must_use]
-pub fn install_script() -> String {
-    format!(
-        "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n\
-         if [ ! -x {PROGRAM} ]; then echo 'AZ-ERROR=program-missing' >&2; exit 20; fi\n\
-         if ! {PROGRAM} monitor print-unit >/dev/null 2>&1; then echo 'AZ-ERROR=program-old' >&2; exit 21; fi\n\
-         getent group azlin >/dev/null 2>&1 || $SUDO groupadd --system azlin\n\
-         id {MONITOR_USER} >/dev/null 2>&1 || $SUDO useradd --system --no-create-home --shell /usr/sbin/nologin --groups azlin {MONITOR_USER}\n\
-         if getent group systemd-journal >/dev/null 2>&1; then $SUDO usermod -aG systemd-journal {MONITOR_USER}; fi\n\
-         $SUDO install -d -m 0755 -o root -g root /var/lib/azlin\n\
-         $SUDO install -d -m 0750 -o {MONITOR_USER} -g {MONITOR_USER} /var/lib/azlin/monitor\n\
-         {PROGRAM} monitor print-unit | $SUDO tee /etc/systemd/system/azlin-monitor.service >/dev/null\n\
-         {PROGRAM} monitor print-timer | $SUDO tee /etc/systemd/system/azlin-monitor.timer >/dev/null\n\
-         $SUDO systemctl daemon-reload\n\
-         $SUDO systemctl enable --now azlin-monitor.timer\n\
-         echo 'AZ-STATE=changed'\n"
-    )
 }
 
 /// What the timer on a server is doing.
@@ -155,29 +100,6 @@ pub enum Sampler {
     Ok,
 }
 
-/// Reads the answer of [`check_script`].
-#[must_use]
-pub fn parse_check(stdout: &str) -> Sampler {
-    if stdout.contains("AZ-SAMPLER=missing") {
-        return Sampler::Missing;
-    }
-    if stdout.contains("AZ-SAMPLER=none") {
-        return Sampler::None;
-    }
-    if stdout.contains("AZ-SAMPLER=old") || stdout.trim().is_empty() {
-        return Sampler::Old;
-    }
-    for line in stdout.lines() {
-        match line.trim() {
-            "STATE=ok" => return Sampler::Ok,
-            "STATE=stale" => return Sampler::Stale,
-            "STATE=none" => return Sampler::None,
-            _ => {}
-        }
-    }
-    Sampler::Old
-}
-
 /// The gap a server without a live timer leaves: its history exists only while the app runs.
 #[must_use]
 pub fn sampler_gap(server: &str, state: Sampler) -> Option<Gap> {
@@ -192,38 +114,21 @@ pub fn sampler_gap(server: &str, state: Sampler) -> Option<Gap> {
     Some(Gap::not_available(Part::Servers, &format!("server:{server}"), "history", Words::new(key)))
 }
 
-/// How long the install of the timer may take.
-pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(90);
-
 /// Asks the server whether its timer is alive. The server judges that by its own clock. When it says that its newest look is later than `now`,
 /// our own clock, the answer is [`Sampler::ClockAhead`].
 ///
 /// # Errors
 ///
-/// The server could not be reached.
-pub fn check(ssh: &dyn SshTransport, target: &Target, now: Time) -> Outcome<Sampler> {
-    let output = ssh.run(target, &check_script(), LOOK_TIMEOUT)?;
-    let newest = output.stdout.lines().find_map(|line| line.trim().strip_prefix("NEWEST=")?.parse::<Time>().ok());
-    Ok(match newest {
-        Some(newest) if newest > now.saturating_add(AHEAD_MAX) => Sampler::ClockAhead,
-        Some(_) | None => parse_check(&output.stdout),
+/// The server could not be reached, or did not take the order.
+pub fn check(asks: &dyn Asks, now: Time) -> Outcome<Sampler> {
+    let by = |newest: Time, state| if newest > now.saturating_add(AHEAD_MAX) { Sampler::ClockAhead } else { state };
+    Ok(match asks.timer()? {
+        Timer::NoProgram => Sampler::Missing,
+        Timer::OldProgram => Sampler::Old,
+        Timer::NoTimer | Timer::Empty => Sampler::None,
+        Timer::Stale { newest } => by(newest, Sampler::Stale),
+        Timer::Alive { newest } => by(newest, Sampler::Ok),
     })
-}
-
-/// Puts the history timer on the server ([`install_script`]).
-///
-/// # Errors
-///
-/// The server could not be reached, or it said why the timer could not be put there: the program is
-/// not on it, or it is too old to know `monitor`.
-pub fn install(ssh: &dyn SshTransport, target: &Target) -> Outcome<()> {
-    let output = ssh.run(target, &install_script(), INSTALL_TIMEOUT)?;
-    match output.code {
-        0 => Ok(()),
-        20 => Err(Words::new("azworkspace-monitor-install-no-program")),
-        21 => Err(Words::new("azworkspace-monitor-install-old-program")),
-        code => Err(Words::new("azworkspace-monitor-install-failed").arg("code", code)),
-    }
 }
 
 /// What a backfill did.
@@ -240,8 +145,8 @@ pub struct Backfill {
     pub sampler: Option<Sampler>,
 }
 
-/// The most pages a backfill reads in one go (a page is [`Limits::dump_lines`] lines).
-pub const BACKFILL_PAGES: usize = 8;
+/// The most pages a backfill reads in one go. The whole history that a server keeps has about thirty.
+pub const BACKFILL_PAGES: usize = 40;
 
 /// What the timer on a server said, as the text of its pages, not yet put anywhere. A worker reads
 /// it (it waits on the network); the thread that owns the history puts it in with [`absorb`].
@@ -258,20 +163,21 @@ pub struct Fetched {
 ///
 /// # Errors
 ///
-/// The server could not be reached.
-pub fn fetch(ssh: &dyn SshTransport, target: &Target, server: &str, since: Time, now: Time) -> Outcome<Fetched> {
+/// The server could not be reached, or did not take the order.
+pub fn fetch(asks: &dyn Asks, server: &str, since: Time, now: Time) -> Outcome<Fetched> {
     let mut fetched = Fetched::default();
     let mut from = since;
     // the pages are read once to find where the next one starts; the text is kept for `absorb`
     let mut scratch = Store::standard();
     for _ in 0..BACKFILL_PAGES {
-        let output = ssh.run(target, &dump_script(from), LOOK_TIMEOUT)?;
-        if !output.stdout.contains("AZ-MONITOR=1") {
-            fetched.sampler = Some(parse_check(&output.stdout));
-            return Ok(fetched);
-        }
-        let got: Ingest = ingest(&mut scratch, &output.stdout, &[("server", server)], now);
-        fetched.pages.push(output.stdout);
+        let page = match asks.history(from)? {
+            History::Page(page) => page,
+            History::NoProgram => return Ok(Fetched { sampler: Some(Sampler::Missing), ..fetched }),
+            History::OldProgram => return Ok(Fetched { sampler: Some(Sampler::Old), ..fetched }),
+            History::NoTimer => return Ok(Fetched { sampler: Some(Sampler::None), ..fetched }),
+        };
+        let got: Ingest = ingest(&mut scratch, &page, &[("server", server)], now);
+        fetched.pages.push(page);
         if !got.truncated || got.newest <= from {
             break;
         }
@@ -297,8 +203,8 @@ pub fn absorb(store: &mut Store, server: &str, fetched: &Fetched, now: Time) -> 
 ///
 /// # Errors
 ///
-/// The server could not be reached.
-pub fn backfill(ssh: &dyn SshTransport, target: &Target, server: &str, store: &mut Store, since: Time, now: Time) -> Outcome<Backfill> {
-    let fetched = fetch(ssh, target, server, since, now)?;
+/// The server could not be reached, or did not take the order.
+pub fn backfill(asks: &dyn Asks, server: &str, store: &mut Store, since: Time, now: Time) -> Outcome<Backfill> {
+    let fetched = fetch(asks, server, since, now)?;
     Ok(absorb(store, server, &fetched, now))
 }

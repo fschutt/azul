@@ -37,6 +37,10 @@ const CHECK_SCRIPT: &str = "scripts/check_speech.sh";
 /// Words that make a build something to ship or to upload: a line that names the feature may have none of them.
 const SHIPPING_WORDS: &[&str] = &["--release", "--profile", "prod-release", "upload", "publish", "gh release"];
 
+/// The list of all features with a word about each (`scripts/ci/features_gate.py` reads it). It builds nothing, so it may name the
+/// feature, but only in the row of azul-dll.
+const REGISTER: &str = "scripts/ci/features.txt";
+
 /// Folders that belong to it as a whole.
 const HOME_DIRS: &[&str] = &["dll/src/desktop/extra/speech/"];
 
@@ -93,6 +97,9 @@ fn violations(relative: &str, text: &str) -> Vec<String> {
         let at = index + 1;
         let trimmed = line.trim_start();
         if documentation {
+            continue;
+        }
+        if relative == REGISTER && trimmed.starts_with("dll | ") {
             continue;
         }
         if !home {
@@ -189,6 +196,15 @@ fn a_workflow_or_a_script_or_another_manifest_that_names_it_fails() {
     assert_eq!(violations("scripts/build_dist.sh", "cargo build --features speech-engine-static\n").len(), 1);
     assert_eq!(violations("apps/review/Cargo.toml", "azul = { features = [\"speech-engine-static\"] }\n").len(), 1);
     assert_eq!(violations("Dockerfile", "RUN cargo build --features speech-engine-static\n").len(), 1);
+}
+
+#[test]
+fn the_list_of_all_features_may_name_it_in_the_row_of_the_library_only() {
+    let row = "dll | x11-macos speech-engine-static | harmless | what a developer of the library builds\n";
+    assert!(violations("scripts/ci/features.txt", row).is_empty());
+    let of_an_app = "apps/review | speech-engine-static | harmless | speech\n";
+    assert_eq!(violations("scripts/ci/features.txt", of_an_app).len(), 1);
+    assert_eq!(violations("scripts/ci/other.txt", row).len(), 1, "another list is read like every file");
 }
 
 #[test]

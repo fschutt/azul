@@ -1,13 +1,16 @@
 //! The monitoring from a machine to a line of the check list. A simulated server (see
 //! [`crate::server_sim`]) changes over hours of simulated time; the history timer on it is the real
-//! `azdrive monitor`; the app's sources look at it over the SSH seam; the engine keeps the history and
+//! `azdrive monitor`; the app's sources ask it with their orders; the engine keeps the history and
 //! judges the alerts. Each test says what the user would see, and at which minute.
 //!
 //! The timelines are counted in "ticks": one tick is one minute, and a look at tick `i` is at the
 //! minute mark `T0 + 60 * (i + 1)`. A condition that has to hold for N minutes fires at the first
 //! look that is N minutes after its first point.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
@@ -24,10 +27,10 @@ use azworkspace_core::{
         source_domains::{DomainsSource, NoExpiry},
         source_drive::DriveSource,
         source_mail::MailSource,
-        source_server::{self, Sampler, ServerSource},
-        Filter, Query, Range,
+        source_server::{Sampler, ServerSource},
+        Filter, Kind, Query, Range,
     },
-    ssh::{SshTransport, Target},
+    server_orders::watch::{Asks, Measured, Server},
     words::Outcome,
 };
 
@@ -36,16 +39,12 @@ use crate::server_sim::ServerSim;
 // the start of an hour: 1_800_057_600 is 500_016 hours
 const T0: u64 = 1_800_057_600;
 
-fn target() -> Target {
-    Target { host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("/k"), known_hosts: std::path::PathBuf::from("/h") }
-}
-
 fn sources(srv: &ServerSim) -> Vec<Arc<dyn Source>> {
-    let ssh: Arc<dyn SshTransport> = Arc::new(srv.clone());
+    let (server, asks): (String, Arc<dyn Asks>) = ("srv-1".to_string(), Arc::new(srv.clone()));
     vec![
-        Arc::new(ServerSource::new("srv-1", ssh.clone(), target(), true)),
-        Arc::new(MailSource { server: "srv-1".to_string(), ssh: ssh.clone(), target: target(), reach: Arc::new(srv.reach()), mail_host: "mail.example.org".to_string() }),
-        Arc::new(DriveSource { server: "srv-1".to_string(), ssh, target: target() }),
+        Arc::new(ServerSource { id: server.clone(), asks: asks.clone(), is: Server::Mail }),
+        Arc::new(MailSource { server: server.clone(), asks: asks.clone(), host: "203.0.113.7".to_string(), reach: Arc::new(srv.reach()), mail_host: "mail.example.org".to_string() }),
+        Arc::new(DriveSource { server, asks }),
     ]
 }
 
@@ -127,7 +126,7 @@ fn a_disk_that_filled_while_the_app_was_closed_fires_from_the_servers_own_histor
     });
     let now = srv.now();
     let mut engine = engine();
-    let report = engine.backfill(&srv, &target(), "srv-1", now).expect("the server answers");
+    let report = engine.backfill(&srv, "srv-1", now).expect("the server answers");
     assert!(report.lines > 180 * 10, "{report:?}");
     assert!(engine.sampler_gaps.is_empty(), "the timer is alive: {:?}", engine.sampler_gaps);
     let events = engine.judge(now);
@@ -161,17 +160,16 @@ fn a_server_without_the_timer_has_no_history_and_the_page_says_so_until_the_time
     let srv = ServerSim::new(&dir.0, T0);
     srv.advance_to(T0 + 3 * 3600);
     let mut engine = engine();
-    let report = engine.backfill(&srv, &target(), "srv-1", srv.now()).expect("the server answers");
+    let report = engine.backfill(&srv, "srv-1", srv.now()).expect("the server answers");
     assert_eq!(report.sampler, Some(Sampler::None));
     assert_eq!(report.lines, 0);
     let gap = engine.sampler_gaps.get("srv-1").expect("a gap that says there is no history");
     assert_eq!(gap.why.key, "azworkspace-gap-sampler-none");
     assert!(engine.store().is_empty());
-    // the app installs the timer, one script, and an hour later the history is there
-    let out = srv.run(&target(), &source_server::install_script(), std::time::Duration::from_secs(5)).expect("install");
-    assert_eq!(out.code, 0);
+    // the app sets the timer, and an hour later the history is there
+    assert_eq!(srv.set_timer(), Ok(()));
     srv.advance_to(srv.now() + 3600);
-    let report = engine.backfill(&srv, &target(), "srv-1", srv.now()).expect("the server answers");
+    let report = engine.backfill(&srv, "srv-1", srv.now()).expect("the server answers");
     assert!(report.lines > 50 * 10, "{report:?}");
     assert!(engine.sampler_gaps.is_empty());
     // a server that is not on the list of the app is never asked: the page says "only while the app runs" by its gaps
@@ -422,7 +420,7 @@ fn a_restart_of_the_server_is_a_new_start_of_its_counters_not_a_negative_rate() 
         }
     });
     let mut engine = engine();
-    let _ = engine.backfill(&srv, &target(), "srv-1", srv.now()).expect("backfill");
+    let _ = engine.backfill(&srv, "srv-1", srv.now()).expect("backfill");
     let query = Query::of("server.net.rx.bytes", Range::H1).agg(azworkspace_core::metrics::Agg::Rate).by(&["server"]);
     let answer = engine.answer(&query, srv.now());
     let points = &answer.lines[0].points;
@@ -433,21 +431,22 @@ fn a_restart_of_the_server_is_a_new_start_of_its_counters_not_a_negative_rate() 
 }
 
 #[test]
-fn an_answer_that_is_not_what_the_script_prints_is_a_gap_and_a_look_not_a_crash() {
+fn an_answer_without_a_number_that_fits_is_a_gap_and_a_look_not_a_crash() {
     let dir = TempDir::create();
     let srv = ServerSim::new(&dir.0, T0);
     let src = sources(&srv);
     let mut engine = engine();
-    // three megabytes of noise, and then a printer that says nothing at all
-    srv.garble(Some(&"AZ-BEGIN x\n".repeat(300_000)));
+    // a lot of noise, and then an answer with nothing in it
+    let noise = Measured { name: "Not A Metric".to_string(), labels: BTreeMap::new(), kind: Kind::Gauge, value: f64::NAN };
+    srv.garble(Some(vec![noise; 300_000]));
     let events = look(&srv, &mut engine, &src);
     assert!(events.is_empty());
-    assert!(engine.gaps.iter().any(|g| g.why.key == "azworkspace-gap-script-unreadable"), "{:?}", engine.gaps);
+    assert!(engine.gaps.iter().any(|g| g.why.key == "azworkspace-gap-answer-unreadable"), "{:?}", engine.gaps);
     let down = engine.answer(&Query::of("server.reach.down", Range::H1), srv.now());
     assert_eq!(down.lines[0].points.last().map(|p| p.v), Some(1.0), "look at it, not broken");
-    srv.garble(Some(""));
+    srv.garble(Some(Vec::new()));
     let _ = look(&srv, &mut engine, &src);
-    assert!(engine.gaps.iter().any(|g| g.why.key == "azworkspace-gap-script-unreadable"));
+    assert!(engine.gaps.iter().any(|g| g.why.key == "azworkspace-gap-answer-unreadable"));
     srv.garble(None);
     let _ = look(&srv, &mut engine, &src);
     assert!(engine.gaps.is_empty());

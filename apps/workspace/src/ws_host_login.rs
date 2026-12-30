@@ -514,6 +514,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.comes_back(was_locked, &mut out);
         crate::ws_old_keys::opens(ws);
         next.jobs.extend(next_of(out).jobs);
+        let asked = crate::ws_new_key::after_sign_in(ws);
+        next.save |= asked.save;
+        next.jobs.extend(asked.jobs);
     }
     next
 }

@@ -42,7 +42,8 @@ fn not_protected(path: &Path, why: &std::io::Error) -> Words {
     Words::new("azworkspace-key-protect-failed").arg("path", path.display().to_string()).arg("reason", why.to_string())
 }
 
-/// Deletes the key with this fingerprint from `path`, and the public half beside it. A file that is gone already is fine.
+/// Deletes the key with this fingerprint from `path`, and the public half beside it. A file that is gone already is fine. Of a
+/// link the file goes that it leads to, and then the link: with the link alone the key would still be on the computer.
 ///
 /// # Errors
 ///
@@ -59,9 +60,16 @@ pub fn delete_file(look: &dyn AuditFs, fs: &dyn MoveFs, path: &Path, fingerprint
     let public = PathBuf::from(format!("{}.pub", path.display()));
     let is_its_half = fingerprint.is_some() && look.read(&public, 16 * 1024).is_some_and(|line| fingerprint_of_line(String::from_utf8_lossy(&line).trim()).ok().as_deref() == fingerprint);
     let failed = |e: std::io::Error| Words::new("azworkspace-key-delete-failed").arg("path", path.display().to_string()).arg("reason", e.to_string());
-    fs.wipe(path).map_err(failed)?;
+    let wipe = |path: &Path| {
+        fs.wipe(&fs.meant(path)?)?;
+        if fs.exists(path) {
+            fs.wipe(path)?;
+        }
+        Ok(())
+    };
+    wipe(path).map_err(failed)?;
     if is_its_half {
-        fs.wipe(&public).map_err(failed)?;
+        wipe(&public).map_err(failed)?;
     }
     Ok(())
 }

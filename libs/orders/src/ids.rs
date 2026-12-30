@@ -155,8 +155,9 @@ impl<'de> Deserialize<'de> for HexBytes {
 
 /// The place of an order in the row of all orders to one machine. The first order has the number 1.
 ///
-/// It is a counter and no time: the clocks of two computers of the owner differ, and an order from a computer whose clock is ahead by a year would
-/// shut out all others for that year.
+/// It is a counter and no time: the clocks of two computers differ, and an order from a computer whose clock is ahead by a year would shut out all
+/// others for that year. A machine has one counter for all keys. So an order that somebody signed before their key was taken out stays used up when the
+/// key is let in again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Number(u64);
@@ -164,6 +165,8 @@ pub struct Number(u64);
 impl Number {
     /// Before the first order.
     pub const NONE: Number = Number(0);
+    /// How far above the last one a number may be. A computer counts on by one for each order, also for those that never arrive.
+    pub const AHEAD_MOST: u64 = 1 << 20;
 
     #[must_use]
     pub const fn new(number: u64) -> Number {
@@ -173,6 +176,18 @@ impl Number {
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
+    }
+
+    /// Whether an app that counts can have come from `last` to this one.
+    #[must_use]
+    pub const fn is_near(self, last: Number) -> bool {
+        self.0 <= last.0.saturating_add(Number::AHEAD_MOST)
+    }
+
+    /// The highest one from which an app that counts still comes to a number that a machine with this last one takes.
+    #[must_use]
+    pub const fn furthest(self) -> Number {
+        Number(self.0.saturating_add(Number::AHEAD_MOST - 1))
     }
 
     /// The one after this. `None` at the end of all numbers, which only a machine that lies about its last number can reach.

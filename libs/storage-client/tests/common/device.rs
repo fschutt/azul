@@ -63,6 +63,8 @@ pub struct Shared {
 struct Kept {
     ours: Option<Ours>,
     files: Files,
+    /// The files as they were when this device and the storage last had the same.
+    taken: Files,
     /// The entries and the lists that it has read or made already.
     objects: BTreeMap<String, Vec<u8>>,
     /// An entry that cannot be read here now.
@@ -147,6 +149,7 @@ impl Device {
         let kept = Kept {
             ours: None,
             files: Files::new(),
+            taken: Files::new(),
             objects: BTreeMap::new(),
             unreadable: None,
             hangs: None,
@@ -234,6 +237,7 @@ impl Device {
         {
             let mut kept = self.kept();
             kept.files.clear();
+            kept.taken.clear();
             kept.ours = None;
         }
         self.client.join(self.space, None).await.unwrap();
@@ -271,6 +275,14 @@ impl Device {
             .unwrap()
     }
 
+    /// The head on which this device stands. It has nothing that was not sent.
+    pub async fn stands(&self) -> Base {
+        match self.look(None).await {
+            HeadStep::Same(base) => base,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The list of files with this id.
     async fn list(&self, root: &FilesRoot) -> Files {
         let bytes = match self.log().read(&name_of_list(root)).await {
@@ -304,15 +316,20 @@ impl Device {
     /// Stores the list of this device, signs the entry and stores it, and writes both down.
     pub async fn make_entry(&self, base: &Base) -> Result<EntryRef, NotDone> {
         let body = self.body(base);
-        let text = text_of(&self.kept().files);
-        self.write(&name_of_list(&body.root), text.as_bytes())
-            .await?;
+        self.store_list().await?;
         let entry = self.store_entry(&body).await?;
         self.kept().ours = Some(Ours::Unsent {
             after: base.entry().cloned(),
             root: body.root,
         });
         Ok(entry)
+    }
+
+    /// Stores the list of the files that this device has now. An entry names it by its root.
+    pub async fn store_list(&self) -> Result<(), NotDone> {
+        let files = self.kept().files.clone();
+        let name = name_of_list(&root_of(&files));
+        self.write(&name, text_of(&files).as_bytes()).await
     }
 
     /// Signs an entry as this device, whatever stands in it, and stores it.
@@ -355,23 +372,26 @@ impl Device {
         for _ in 0..8 {
             let base = match &step {
                 HeadStep::Same(base) => {
-                    self.set_ours(base.entry().cloned().map(Ours::At));
+                    self.stands_on(base);
                     return Ok(step);
                 }
                 HeadStep::Forward { theirs } => {
                     let files = self.list(theirs.entry().root()).await;
-                    let mut kept = self.kept();
-                    kept.files = files;
-                    kept.ours = theirs.base().entry().cloned().map(Ours::At);
+                    self.kept().files = files;
+                    self.stands_on(theirs.base());
                     return Ok(step);
                 }
                 HeadStep::NoneYet(_) if self.files().is_empty() => return Ok(step),
                 HeadStep::NoneYet(base) => base.clone(),
                 HeadStep::Ahead { theirs, .. } => theirs.base().clone(),
                 HeadStep::Merge { theirs, .. }
-                | HeadStep::OursFell { theirs, .. }
+                | HeadStep::NotShown { theirs, .. }
                 | HeadStep::OnAnotherHistory { theirs, .. } => {
                     self.take_over(theirs.entry().root()).await;
+                    theirs.base().clone()
+                }
+                HeadStep::OursFell { theirs, .. } => {
+                    self.take_instead(theirs.entry().root()).await;
                     theirs.base().clone()
                 }
                 HeadStep::Restored { theirs, .. } => match theirs {
@@ -389,7 +409,7 @@ impl Device {
             };
             step = match self.send(&base, restore).await? {
                 Moved::Yes(base) => {
-                    self.set_ours(base.entry().cloned().map(Ours::At));
+                    self.stands_on(&base);
                     if let Some(epoch) = healed {
                         self.client.healed(self.space, epoch).await?;
                     }
@@ -408,6 +428,23 @@ impl Device {
     async fn take_over(&self, root: &FilesRoot) {
         let theirs = self.list(root).await;
         self.kept().files.extend(theirs);
+    }
+
+    /// Puts the files of the storage in the place of those that came with a false entry. What the person
+    /// has added and taken away here since then stays so.
+    async fn take_instead(&self, root: &FilesRoot) {
+        let mut files = self.list(root).await;
+        let mut kept = self.kept();
+        files.extend(kept.files.difference(&kept.taken).cloned());
+        files.retain(|file| kept.files.contains(file) || !kept.taken.contains(file));
+        kept.files = files;
+    }
+
+    /// The files of this device are those of this head now.
+    fn stands_on(&self, base: &Base) {
+        let mut kept = self.kept();
+        kept.ours = base.entry().cloned().map(Ours::At);
+        kept.taken = kept.files.clone();
     }
 }
 

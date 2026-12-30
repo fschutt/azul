@@ -49,6 +49,18 @@ fn a_new_mailbox_tells_its_password_once() {
 }
 
 #[test]
+fn a_mailbox_that_is_there_already_gets_a_new_password() {
+    let make = |answers: Vec<Answer>| with(answers.into_iter().map(own).collect(), |owned, known| owned.make_mailbox(known, ANNA, &mut OsRng));
+    let made = || mail(Done::Added(Password::Made { password: SecretText::new("made".into()) }));
+    assert_eq!(make(vec![no(No::NoMailbox), made()]), Ok(Got::Mailbox(Made::ByTheServer(Secret::new("made")))));
+    let Ok(Got::NewPassword { password, ended }) = make(vec![mail(Done::Renewed(renewed()))]) else { panic!("it was there") };
+    assert_eq!((password, ended.app_passwords), (Secret::new("made"), 2));
+    // another reason is not followed by an order that makes one
+    assert_eq!(make(vec![no(No::NotAMailbox)]).unwrap_err().key, "azworkspace-password-not-a-mailbox");
+    assert_eq!(make(vec![Ended::NotKnown(Unsure::NotSeen)]).unwrap_err().key, UNSURE);
+}
+
+#[test]
 fn every_no_of_the_mail_server_has_a_sentence() {
     for (why, words) in [
         (No::NotUp, "azworkspace-mail-admin-nobody"),
@@ -60,12 +72,27 @@ fn every_no_of_the_mail_server_has_a_sentence() {
         (No::NoMailbox, GONE),
         (No::NotAMailbox, "azworkspace-password-not-a-mailbox"),
         (No::NotThere, "azworkspace-mail-no-server"),
+        (No::NotStored, "azworkspace-mail-not-stored"),
         (No::Refused, "azworkspace-orders-refused"),
     ] {
         assert_eq!(add(ANNA, vec![no(why)]).unwrap_err().key, words);
         assert_eq!(new_password(no(why)).unwrap_err().key, words);
     }
     assert_eq!(add(ANNA, vec![no(No::NoDomain)]).unwrap_err().get("domain"), Some("example.org"));
+}
+
+#[test]
+fn a_test_mail_goes_to_an_address_and_its_password_is_shown_nowhere() {
+    let password = Secret::new("typed-by-a-person");
+    let send = |address: &str, answers: Vec<Answer>| with(answers.into_iter().map(own).collect(), |owned, known| owned.try_mailbox(known, address, &password, &mut OsRng));
+    let tried = azlin_root::mail::Tried::Arrived { seconds: 3 };
+    assert_eq!(send(ANNA, vec![mail(Done::Tried(tried))]), Ok(TestMail { address: ANNA.to_string(), tried }));
+    for address in ["", "no-at-sign", "a@b@c", "anna@", "an na@example.org", "anna@example.org'; rm"] {
+        assert_eq!(send(address, Vec::new()).unwrap_err().key, "azworkspace-test-mail-address-bad", "{address:?}");
+    }
+    let words = send(ANNA, vec![no(No::OtherProgram)]).unwrap_err();
+    assert_eq!(words.key, "azworkspace-mail-admin-port");
+    assert!(!format!("{words:?}").contains("typed"));
 }
 
 #[test]

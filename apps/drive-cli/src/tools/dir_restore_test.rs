@@ -13,9 +13,7 @@ fn a_folder_that_somebody_swaps_is_not_written_through() {
     // The owner of the folder around it moves ours away and leaves a link in its place.
     fs::rename(&path, dir.join("moved")).unwrap();
     std::os::unix::fs::symlink(&victim, &path).unwrap();
-    if work.handle.is_none() {
-        return; // only Linux reaches a folder through its handle
-    }
+    assert_ne!(work.base, path, "Linux and macOS reach a folder without its name");
     new_file(&work.base.join("x")).unwrap();
     assert!(dir.join("moved/x").is_file() && fs::read_dir(&victim).unwrap().next().is_none());
     assert_eq!(work.rename(&dir.join("live"), "test").unwrap_err().code, "replaced");
@@ -59,7 +57,7 @@ fn a_restore_that_could_not_make_a_link_is_not_ok() {
     let dir = TestDir::new("restore-no-links");
     let link = Entry { link: Some(Name(b"index.html".to_vec())), ..Entry::new(Name(b"home".to_vec()), Kind::Link) };
     let mut lacks = Lacks::default();
-    make_links(&[link], &dir.join(""), &How::default(), &mut lacks, |_, _| Err(io::ErrorKind::Unsupported.into()));
+    make_links(&[link], &Places::new(&dir.join(""), &[], Hooks::Beside), &How::default(), &mut lacks, |_, _| Err(io::ErrorKind::Unsupported.into()));
     assert_eq!(lacks.links_missing, ["home"]);
     let said = what_is_missing(Commands::Done, &[], &lacks.links_missing).expect("the restore ends with code 3");
     assert!(said.contains("1 link(s) could not be made") && said.contains("home"), "{said}");

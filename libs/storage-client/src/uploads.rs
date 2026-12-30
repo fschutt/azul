@@ -55,9 +55,12 @@ pub enum Step {
     Committed,
 }
 
-/// A pack that is in the storage.
+/// A pack that is in the storage by the word of the server that took it.
+///
+/// Another device can read it now. It is not enough to delete the only other copy: that takes a
+/// [`Stored`](crate::Stored), which more than one server signs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stored {
+pub struct Committed {
     pub pack: PackId,
     pub version: ObjectVersion,
 }
@@ -66,7 +69,7 @@ pub struct Stored {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resumed {
     /// The pack is in the storage.
-    Committed(Stored),
+    Committed(Committed),
     /// The storage does not have it. The bytes have to be sent again, with [`Client::store`].
     Missing(PackId),
     /// Nobody knows yet, for example because the node that has the bytes does not answer. The note
@@ -112,8 +115,8 @@ enum Before {
 }
 
 impl Client {
-    /// Stores a pack. When this returns, it is in the storage and safe, and no device knows of it
-    /// yet: that comes with a head that names it.
+    /// Stores a pack. When this returns, the storage has taken it, and no device knows of it yet: that
+    /// comes with a head that names it.
     ///
     /// A pack that was stored before is not sent again, so after any fault, and after a crash, the
     /// same call goes on where it was.
@@ -125,7 +128,7 @@ impl Client {
     /// A refusal with `quota_exceeded` is about this one pack. The storage still takes entries and
     /// heads from a full account, and the caller goes on with those: a person who deletes files to
     /// make room does it with an entry and a head.
-    pub async fn store(&self, space: SpaceId, pack: SealedPack) -> Result<Stored, NotDone> {
+    pub async fn store(&self, space: SpaceId, pack: SealedPack) -> Result<Committed, NotDone> {
         self.store_under(space, Under::Pack, pack).await
     }
 
@@ -141,7 +144,7 @@ impl Client {
         space: SpaceId,
         name: RepositoryName,
         pack: SealedPack,
-    ) -> Result<Stored, NotDone> {
+    ) -> Result<Committed, NotDone> {
         self.store_under(space, Under::Repository(name), pack).await
     }
 
@@ -150,7 +153,7 @@ impl Client {
         space: SpaceId,
         under: Under,
         pack: SealedPack,
-    ) -> Result<Stored, NotDone> {
+    ) -> Result<Committed, NotDone> {
         let parcel = Parcel {
             space,
             pack: pack.id(),
@@ -222,7 +225,11 @@ impl Client {
                 let make = |_| Ok(PackCancel { upload });
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
-                    Ok(_) | Err(Unanswered::Refused(Refusal::NotFound(_), _)) => {}
+                    Ok(_)
+                    | Err(Unanswered::Refused {
+                        why: Refusal::NotFound(_),
+                        ..
+                    }) => {}
                     // The node was taken out of the storage, and the bytes went with it.
                     Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => {}
                     Err(why) => return Err(why.into_not_done()),
@@ -233,7 +240,7 @@ impl Client {
         .await
     }
 
-    async fn storing(&self, parcel: &Parcel, bytes: Bytes) -> Result<Stored, NotDone> {
+    async fn storing(&self, parcel: &Parcel, bytes: Bytes) -> Result<Committed, NotDone> {
         let Parcel { space, pack, .. } = *parcel;
         // Two parts of a program may have cut the same content into the same pack.
         let _turn = self.packs.take((space, pack)).await;
@@ -328,7 +335,7 @@ impl Client {
         };
         let answer = self.ask(make, bytes, 0, Whom::Anybody).await;
         let answer = answer.map_err(Unanswered::into_not_done)?;
-        Ok((answer.from, answer.said.upload))
+        Ok((answer.from, answer.said.to_ask_next().upload))
     }
 
     /// Commits an upload, and asks the storage when that brings no clear answer. `None`: the pack
@@ -392,13 +399,13 @@ impl Client {
             })
         };
         match self.ask(make, Bytes::new(), 0, Whom::Only(node)).await {
-            Ok(answer) => Ok(Commit::Done(answer.said.version)),
+            Ok(answer) => Ok(Commit::Done(answer.said.to_show().version)),
             // Somebody has stored the same pack before, or this very upload was committed and the
             // answer got lost. `find` compares the bytes.
-            Err(Unanswered::Refused(why, _)) if why.status() == Status::Conflict => {
+            Err(Unanswered::Refused { why, .. }) if why.status() == Status::Conflict => {
                 Ok(Commit::Gone)
             }
-            Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => {
+            Err(Unanswered::Refused { why, .. }) if why.status() == Status::NotFound => {
                 Ok(Commit::Gone)
             }
             Err(why) => Err(why.into_not_done()),
@@ -418,28 +425,35 @@ impl Client {
         };
         // The leading node: another one may not have heard yet of a commit that has just counted.
         match self.ask(make, Bytes::new(), 0, Whom::Leader).await {
-            Ok(answer) if answer.said.hash == parcel.name => Ok(Some(answer.said.version)),
+            Ok(answer) if answer.said.to_ask_next().hash == parcel.name => {
+                Ok(Some(answer.said.to_show().version))
+            }
             Ok(answer) => Err(match parcel.under {
                 // The id is the beginning of the hash, so other bytes under it are no accident.
                 Under::Pack => NotDone::Unknown(Lost::Odd),
                 Under::Repository(_) => {
                     let with = LostTo::Version {
-                        version: answer.said.version,
+                        version: answer.said.to_show().version,
                     };
                     NotDone::Refused(Conflict { with }.into())
                 }
             }),
             // "There is no such space" is another answer, and one for a person.
-            Err(Unanswered::Refused(Refusal::NotFound(why), _)) if why.what == Missing::Object => {
-                Ok(None)
-            }
+            Err(Unanswered::Refused {
+                why: Refusal::NotFound(why),
+                ..
+            }) if why.what == Missing::Object => Ok(None),
             Err(why) => Err(why.into_not_done()),
         }
     }
 
-    async fn committed(&self, parcel: &Parcel, version: ObjectVersion) -> Result<Stored, NotDone> {
+    async fn committed(
+        &self,
+        parcel: &Parcel,
+        version: ObjectVersion,
+    ) -> Result<Committed, NotDone> {
         self.write(parcel, Stage::Committed { version }).await?;
-        Ok(Stored {
+        Ok(Committed {
             pack: parcel.pack,
             version,
         })

@@ -1,7 +1,5 @@
 //! A machine whose disks are files, and whose kernel is a folder with the files that this program reads.
 
-pub mod esp;
-
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +18,6 @@ use azlin_proto::{
     relkey::{fixture, Purpose, ReleaseKey},
 };
 
-use self::esp::Esp;
 use super::{
     system::{Asked, Source, System},
     Least, Setup, Trust,
@@ -30,7 +27,7 @@ use crate::{
     SignedImage, Use,
 };
 
-pub const MIB: u64 = 1 << 20;
+pub use super::testing::{esp, image, MIB};
 /// Long enough for a data partition behind the first GiB. The files have holes, so they take no room.
 pub const LONG: u64 = 1100 * MIB;
 pub const NODE: &str = "0a0b0c0d-0000-0000-0000-000000000001";
@@ -300,6 +297,8 @@ fn partition(top: &Path, disk: &str, number: usize, place: (u64, u64), name: &st
 
 /// A rescue system with an owner.
 pub struct Bed {
+    /// The disk of the last order for an image, as the app of the person remembers it.
+    pub written: RefCell<Identity>,
     pub owned: Owned<Setup>,
     pub kernel: Rc<Kernel>,
     pub key: ReleaseKey,
@@ -324,7 +323,12 @@ impl Bed {
             fs::create_dir_all(top.join(folder)).unwrap();
         }
         *kernel.ip.borrow_mut() = Some([ADDRESSES, ROUTES, ROUTES6].map(str::to_string));
-        let bed = Bed { owned, kernel, key };
+        let bed = Bed {
+            written: RefCell::new(Identity::NotRead),
+            owned,
+            kernel,
+            key,
+        };
         bed.write("proc/meminfo", "MemTotal:        3915748 kB\nMemFree: 1 kB");
         bed.write("proc/cpuinfo", "flags\t\t: fpu sse2\nFeatures\t: fp asimd");
         bed.switch(0);
@@ -555,6 +559,7 @@ impl Bed {
         image: SignedImage,
         packed: &[u8],
     ) -> Ended<Done, No> {
+        *self.written.borrow_mut() = disk.identity.clone();
         let order = Order::WriteImage {
             disk: disk.clone(),
             image,
@@ -569,7 +574,16 @@ impl Bed {
     pub fn settings_for(&self, image: Digest) -> Order {
         Order::FirstSettings {
             image,
+            disk: self.written.borrow().clone(),
             node: settings(),
+        }
+    }
+
+    /// The order for the restart.
+    pub fn restart_for(&self, image: Digest) -> Order {
+        Order::Restart {
+            image,
+            disk: self.written.borrow().clone(),
         }
     }
 
@@ -646,54 +660,6 @@ pub fn settings() -> NodeJson {
         r#"{{"v":1,"join_code":"{CODE}","net":[{{"card":"96:00:03:a1:b2:c3","fixed":[{{"addr":"203.0.113.7/24","gw":"203.0.113.1"}}]}}]}}"#
     );
     serde_json::from_str(&text).unwrap()
-}
-
-/// An image of 5 MiB: a table with two partitions, the boot partition with its files, and something in each MiB.
-pub fn image() -> Vec<u8> {
-    let mut image: Vec<u8> = (0..5 * MIB)
-        .map(|at| u8::try_from((at / 4096 + at) % 251).unwrap())
-        .collect();
-    image[..34 * 512].fill(0);
-    image[446 + 4] = 0xee;
-    image[510..512].copy_from_slice(&[0x55, 0xaa]);
-    let mut entries = vec![0; 128 * 128];
-    for (at, (start, end, name)) in [(2048_u64, 4095_u64, "BIOSBOOT"), (4096, 10_206, "AZLINESP")]
-        .into_iter()
-        .enumerate()
-    {
-        let entry = &mut entries[at * 128..(at + 1) * 128];
-        entry[..32].fill(7);
-        entry[32..40].copy_from_slice(&start.to_le_bytes());
-        entry[40..48].copy_from_slice(&end.to_le_bytes());
-        for (letter, unit) in name.encode_utf16().enumerate() {
-            entry[56 + 2 * letter..58 + 2 * letter].copy_from_slice(&unit.to_le_bytes());
-        }
-    }
-    let mut head = vec![0; 92];
-    head[..8].copy_from_slice(b"EFI PART");
-    head[8..16].copy_from_slice(&[0, 0, 1, 0, 92, 0, 0, 0]);
-    let sectors = 5 * MIB / 512;
-    for (at, value) in [
-        (24, 1),
-        (32, sectors - 1),
-        (40, 34),
-        (48, sectors - 34),
-        (72, 2),
-    ] {
-        head[at..at + 8].copy_from_slice(&u64::to_le_bytes(value));
-    }
-    for (at, value) in [(80, 128), (84, 128), (88, crc32fast::hash(&entries))] {
-        head[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
-    }
-    let sum = crc32fast::hash(&head);
-    head[16..20].copy_from_slice(&sum.to_le_bytes());
-    image[512..512 + 92].copy_from_slice(&head);
-    image[1024..1024 + entries.len()].copy_from_slice(&entries);
-    // the file system is short, and what lies behind its files stays as it was
-    let esp = Esp::new().0;
-    let used = Esp::at(64);
-    image[2 << 20..][..used].copy_from_slice(&esp[..used]);
-    image
 }
 
 /// The first bytes of an XFS. `id` ends with the last byte of [`NODE`].
