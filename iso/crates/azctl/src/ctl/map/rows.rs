@@ -27,9 +27,7 @@ use super::super::control::Ctl;
 use super::super::out::{self, Action};
 use super::super::target::{Target, TargetKind, Targets};
 use super::keys::own_trust;
-use super::{
-    holds, kept_record, records_dir, servers_epochs_of, HeldEpoch, Holder, DEFAULT_CLUSTER,
-};
+use super::{held, holds, kept_record, records_dir, HeldEpoch, Holder, DEFAULT_CLUSTER};
 
 /// So many rows are read at most for one answer. An operator signs a few maps in a week.
 const ROWS_AT_MOST: usize = 256 * POLL_ROWS;
@@ -240,16 +238,21 @@ pub async fn drop_rows(
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
+    let seen = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
     let trust = own_trust(ctl, env).await?;
-    let may_be = |row: &MapRow| sign::may_be_newest(&trust, held.as_ref(), row, now());
+    let may_be = |row: &MapRow| sign::may_be_newest(&trust, seen.as_ref(), row, now());
     let listed = down(ctl, cluster, newest(ctl, cluster).await?, 1, may_be).await?;
 
     let rows: Vec<(&MapRow, &Refusal)> = listed.no_maps().collect();
     // every server that is heard, also one that this computer finds in no map: the map that names it may be the damaged one
-    let servers = servers_epochs_of(ctl, |_| true).await?;
+    let mut servers = held::registered(ctl).await?;
+    if let Some(newest) = listed.from_newest().first() {
+        let newest = newest.parse();
+        servers.extend(newest.iter().flat_map(held::members));
+    }
+    let servers = held::recently(&held::words(ctl, &servers).await?);
     for (row, _) in &rows {
-        if let Some(by) = needed_by(env, &trust, row, held.as_ref(), &servers) {
+        if let Some(by) = needed_by(env, &trust, row, seen.as_ref(), &servers) {
             return Err(out::err(
                 out::REFUSED,
                 format!(

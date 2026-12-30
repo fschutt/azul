@@ -75,7 +75,8 @@ pub struct DataDisk {
     pub dir: PathBuf,
     /// The kernel's name of the whole disk (`sdc`); the label in process mode.
     pub dev: String,
-    /// The serial: in signed records (sealed in Turso), never in plain rows.
+    /// The serial, or the number of its file system when it reports none
+    /// ([`super::inventory::ToldBy::number`]): in signed records (sealed in Turso), never in plain rows.
     pub serial: String,
     pub tag: String,
     /// The inventory's view of it (model, size, rotation, zones): admission reads it.
@@ -172,12 +173,9 @@ async fn start_format(
         super::inventory::blank_disks()
             .iter()
             .map(|dev| {
-                super::inventory::block_disk(
-                    &seed,
-                    dev,
-                    azlin_proto::inventory::DiskRole::Blank,
-                    None,
-                )
+                let role = azlin_proto::inventory::DiskRole::Blank;
+                let (disk, told_by) = super::inventory::empty_disk(&seed, dev, role);
+                (disk, told_by.serial().map(String::from))
             })
             .collect::<Vec<_>>()
     })
@@ -261,9 +259,19 @@ async fn after_format(node: Arc<Node>, dev: String, label: String, tag: String) 
         );
         return;
     }
+    // Looked up again: a disk that reports no serial number is told by the file system that it got just
+    // now, so its tag is another one than the operator confirmed. That it is the same disk is
+    // known by its name, which holds until the next start.
+    let n = node.clone();
+    let made = blocking(move || data_disks(&n))
+        .await
+        .and_then(|disks| disks.into_iter().find(|d| d.label == label && d.dev == dev));
+    let Some(disk) = made else {
+        return failed("formatted, but it is not among the data disks".to_string());
+    };
     let req = BurnInRequest {
-        disk: label.clone(),
-        confirm: tag.clone(),
+        disk: disk.label,
+        confirm: disk.tag,
         wipe: true,
         format: false,
     };
@@ -955,10 +963,8 @@ pub fn data_disks(node: &Node) -> Vec<DataDisk> {
         .disks()
         .iter()
         .filter_map(|d| {
-            let (inv, serial) =
+            let (inv, told_by) =
                 super::inventory::data_disk(&node.cfg.seed, &d.dir, &d.label, process)?;
-            // without a serial the tag stands for the kernel's name, as in the hardware report
-            let serial = serial.unwrap_or_else(|| inv.dev.clone());
             let slot = if process {
                 String::new()
             } else {
@@ -968,7 +974,7 @@ pub fn data_disks(node: &Node) -> Vec<DataDisk> {
                 label: d.label.clone(),
                 dir: d.dir.clone(),
                 dev: inv.dev.clone(),
-                serial,
+                serial: told_by.number(),
                 tag: inv.tag.clone(),
                 inv,
                 slot,

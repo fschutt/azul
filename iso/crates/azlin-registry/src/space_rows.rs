@@ -95,6 +95,22 @@ impl SpaceRowKey {
             SpaceRowKey::Of(space, _) => Some(*space),
         }
     }
+
+    /// The space that the account has from this row on. The other rows of a space come behind it.
+    #[must_use]
+    pub const fn begins(&self) -> Option<SpaceId> {
+        match self {
+            SpaceRowKey::Of(space, SpacePart::Now) => Some(*space),
+            SpaceRowKey::Of(
+                _,
+                SpacePart::Grant(_)
+                | SpacePart::Key { .. }
+                | SpacePart::Took(_)
+                | SpacePart::Moved(_),
+            )
+            | SpaceRowKey::Root => None,
+        }
+    }
 }
 
 /// A row that can be taken away. The others only change: a space is archived and never deleted, so its number is never given to another

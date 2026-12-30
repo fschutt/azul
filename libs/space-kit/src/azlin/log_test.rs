@@ -248,7 +248,7 @@ fn a_line_whose_key_is_missing_says_so_and_holds_up_a_program() {
     let epoch = Epoch::new(2).expect("a key number");
     let part = bob.read(1, 100).expect("the storage answers");
     assert_eq!(part.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["one"]);
-    assert_eq!(part.then, Then::HeldUp { number: 2, says: Says::KeyIsMissing { epoch, why: NoKey::OnItsWay } });
+    assert_eq!(part.then, Then::HeldUp { number: 2, why: HeldUp::KeyOnItsWay { epoch } });
     room.key_comes(2);
     let part = bob.read(2, 1).expect("the storage answers");
     assert_eq!((part.lines[0].text.as_str(), part.then), ("two", Then::From(3)));
@@ -364,6 +364,26 @@ fn a_record_that_stands_behind_the_end_counts_when_its_author_stayed() {
 }
 
 // ---- a program ----
+
+#[test]
+fn a_program_sees_that_a_line_before_its_last_one_counts_no_more() {
+    let room = Room::with(&[ANNA, BOB]);
+    let (anna, bob) = (room.log_of(ANNA), room.log_of(BOB));
+    say(&anna, "one");
+    let read = room.end();
+    say(&bob, "two");
+    say(&anna, "three");
+    let program = |from| anna.read(from, 100).expect("the storage answers").lines;
+    let lines = program(1);
+    assert_eq!(lines.iter().map(|line| line.number).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(program(3), lines[2..], "the mark stays as long as nothing changes");
+    // The manager who takes Bob out has not read his line.
+    room.take_out_after(BOB, read);
+    let again = program(3);
+    assert_eq!((again[0].number, again[0].text.as_str()), (3, "three"));
+    assert_ne!(again[0].mark, lines[2].mark, "so the program begins anew");
+    assert_eq!(program(1).iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["one", "three"]);
+}
 
 #[test]
 fn a_program_writes_only_right_behind_what_it_has_read() {

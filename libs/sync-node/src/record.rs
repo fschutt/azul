@@ -29,7 +29,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{
     hash48, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Epoch, Hash48, MemberId,
-    SignatureVerifier, SpaceId, Stamp, VerifyError,
+    RestoreEpoch, SignatureVerifier, SpaceId, Stamp, VerifyError,
 };
 
 /// What is signed in front of the text of a record.
@@ -255,6 +255,9 @@ impl SignedRecord {
 
     /// Whether the metadata group of `account` wrote this record. `at` is the time that stands beside the record: the group
     /// has a new key from time to time, and each one counts only for its own time.
+    ///
+    /// That time is the word of the server, and the record does not sign it. So somebody who has stolen an old key of the
+    /// group can still sign a record with it, and a server that helps him gives it a time from back then.
     ///
     /// # Errors
     ///
@@ -534,21 +537,24 @@ pub struct TidyUp {
     pub from: BeforeRecord,
     /// The last record in it.
     pub through: RecordPlace,
-    /// How many records are in it.
+    /// How many records are in it: the place of the last one less the place of `from`. From 100 through 150 are 50.
     pub count: u64,
     /// The pack that it takes the place of; `None` for the first one of a stretch.
     pub instead_of: Option<PackName>,
 }
 
 impl TidyUp {
-    /// After a restore the numbers go on far above, so there may be fewer records than numbers, and never more.
+    /// The places have no gap, so they say how many records there are. And no record stands behind one that was written
+    /// after a later restore.
     fn obeys(&self) -> Result<(), NoRecord> {
-        let before = match self.from {
-            BeforeRecord::First => 0,
-            BeforeRecord::At { place } => place.number.get(),
+        let (before, restore) = match self.from {
+            BeforeRecord::First => (0, RestoreEpoch::ZERO),
+            BeforeRecord::At { place } => (place.number.place(), place.number.restore()),
         };
-        let numbers = self.through.number.get().checked_sub(before);
-        let possible = numbers.is_some_and(|numbers| (1..=numbers).contains(&self.count));
+        let through = self.through.number;
+        let records = through.place().checked_sub(before).map(u64::from);
+        let possible =
+            self.count > 0 && records == Some(self.count) && through.restore() >= restore;
         if possible && self.instead_of != Some(self.pack) {
             Ok(())
         } else {

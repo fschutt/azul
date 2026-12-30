@@ -30,7 +30,7 @@ use super::super::signed_lists::{self, SignedList};
 use super::super::target::{Target, TargetKind, Targets};
 use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, OldKey, Root};
 use super::unread::{unread, UnreadMap};
-use super::{clusters, found, look_by, publish_keeping, same_as_planned};
+use super::{clusters, found, held, holds, look_by, publish_keeping, same_as_planned, Asked};
 
 /// What the person says about maps and price lists that were not signed on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +227,29 @@ struct Signed {
     warnings: Vec<String>,
 }
 
+/// Why `map`, the newest one in the control database, may not be the newest one there is. A new key is made all the same: whoever replaces a
+/// stolen one does not wait for the servers.
+async fn not_the_newest(ctl: &Ctl, env: &str, map: &ClusterMap) -> anyhow::Result<Option<String>> {
+    if Env::of(env).is_dev() {
+        return Ok(None);
+    }
+    let asked = held::ask(ctl, &held::members(map), Some(map)).await?;
+    Ok(match asked {
+        Asked::NothingNewer => None,
+        Asked::Nobody => Some("no server says which map it holds".to_string()),
+        Asked::Newer(newer) => Some(format!(
+            "{} the newer map {}, so the control database was set back",
+            holds(newer.by),
+            newer.epoch
+        )),
+        Asked::Another(other) => Some(format!(
+            "{} another map with this number: `{}`",
+            holds(other.by),
+            keys::SETTLE
+        )),
+    })
+}
+
 /// Signs what was found with `key`. It stops at the first thing that fails: the next run goes on with the rest.
 async fn sign_again(
     ctl: &Ctl,
@@ -241,6 +264,13 @@ async fn sign_again(
         if old.unread.is_some() && leave_out {
             signed.warnings.push(format!(
                 "epoch {} of cluster {cluster} keeps the signature of the old key and ends with it. Correct the map and publish it before that: `azctl map plan --cluster {cluster}`, `azctl map apply --cluster {cluster}`",
+                old.map.epoch
+            ));
+            continue;
+        }
+        if let Some(why) = not_the_newest(ctl, env, &old.map).await? {
+            signed.warnings.push(format!(
+                "epoch {} of cluster {cluster} is not signed again, and ends with the old key: {why}. `azctl map key rotate` signs it later, without another new key",
                 old.map.epoch
             ));
             continue;

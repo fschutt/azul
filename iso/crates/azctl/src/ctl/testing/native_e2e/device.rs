@@ -545,7 +545,7 @@ impl AtTheHead<'_> {
     fn log(&self) -> Log<'_> {
         Log {
             client: self.client,
-            account: self.computer.device().account(),
+            account: self.lists.account,
             space: self.process.space,
             newest: &self.process.newest,
             lists: &self.lists,
