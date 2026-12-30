@@ -129,12 +129,20 @@ impl Body for MemberProof {
             return Err(Bad::NotAllowed { field: "rows" });
         }
         let beside = match &self.neighbours {
-            Setting::Unset => return if rows.is_empty() { Err(Bad::Missing { field: "rows" }) } else { Ok(()) },
+            Setting::Unset => {
+                return if rows.is_empty() {
+                    Err(Bad::Missing { field: "rows" })
+                } else {
+                    Ok(())
+                }
+            }
             Setting::Is(Neighbours { before, after }) => match (before, after) {
                 // Every account has a row, the one of whoever made it.
                 (Setting::Unset, Setting::Unset) => false,
                 (Setting::Unset, Setting::Is(first)) => first.place.get() == 0 && inside(first),
-                (Setting::Is(last), Setting::Unset) => last.place.get().checked_add(1) == Some(size),
+                (Setting::Is(last), Setting::Unset) => {
+                    last.place.get().checked_add(1) == Some(size)
+                }
                 (Setting::Is(one), Setting::Is(next)) => {
                     one.place.get().checked_add(1) == Some(next.place.get()) && inside(next)
                 }
@@ -143,7 +151,9 @@ impl Body for MemberProof {
         if beside {
             Ok(())
         } else {
-            Err(Bad::NotAllowed { field: "neighbours" })
+            Err(Bad::NotAllowed {
+                field: "neighbours",
+            })
         }
     }
 }

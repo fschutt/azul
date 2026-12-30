@@ -104,6 +104,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "an append-log record's signature (5.13): `author_device`",
     ),
     proposed(
+        "azlin-log-record-v2",
+        "a record of a log (5.13): a message, the word that a pack has a part of the log, or an order such as `object_delete`",
+    ),
+    proposed(
         "azlin-refresh-v1",
         "a device shows its key to renew its credential (2.4)",
     ),
@@ -149,6 +153,30 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "an entry of the log of a space (5.13): the files, and who changed them",
     ),
     proposed(
+        "azlin-space-chain-v2",
+        "an entry of the list of the members of a space (5.9), with the place in the team log that its author had read",
+    ),
+    proposed(
+        "azlin-team-head-v1",
+        "the newest entry of a team log and the root over everybody who belongs to the account now (5.9), signed by the metadata group",
+    ),
+    proposed(
+        "azlin-space-head-v1",
+        "the newest entry of the list of the members of a space, and how far its files go (5.9), signed by the metadata group",
+    ),
+    proposed(
+        "azlin-time-v1",
+        "the time for whoever asked with a random number, in the answer to `ping`, signed by the metadata group",
+    ),
+    proposed(
+        "azlin-log-ends-v1",
+        "how far each log of a space goes, for a new key of the space (5.13), signed by the metadata group",
+    ),
+    proposed(
+        "azlin-pack-receipt-v1",
+        "a server says which parts of an object are on its disks, in the answer to `pack_commit`",
+    ),
+    proposed(
         "azlin-restore-record-v1",
         "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
     ),
@@ -157,7 +185,7 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key",
     ),
     proposed(
-        "azlin-promote-order-v1",
+        "azlin-promote-order-v2",
         "the order that makes another region the home of a space, `space_promote` (2.10)",
     ),
     proposed(

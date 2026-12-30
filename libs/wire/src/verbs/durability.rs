@@ -1,7 +1,7 @@
 //! Whether objects are safe, and for how long nobody can delete them: `object_verify`, `lock_set`, `lock_get`, `hold_set`.
 
-use azlin_contract::native::{Right, Verb};
 use azlin_content::PackName;
+use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{LeaderTime, SpaceId};
 
 use crate::{

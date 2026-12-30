@@ -5,7 +5,6 @@ use std::fmt;
 use azlin_cbor::Value;
 use azlin_known::{Read, Why};
 use azlin_regbase::{ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
-use azlin_seams::Stamp;
 
 use crate::{
     bad::Bad,
@@ -28,19 +27,6 @@ impl Worth for LeaderTime {
 
     fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
         number(value, field).map(LeaderTime::from_secs)
-    }
-}
-
-/// The same seconds in the documents that the metadata group signs (`azlin_chain`).
-impl Worth for Stamp {
-    const KIND: Kind = LeaderTime::KIND;
-
-    fn to_value(&self) -> Value {
-        Value::Uint(self.as_secs())
-    }
-
-    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
-        number(value, field).map(Stamp::from_secs)
     }
 }
 
@@ -284,8 +270,8 @@ carried! {
     HeadBytes = HEAD_MOST as u32;
     /// A key wrapped to somebody, `azlin_keys::envelope`. The server keeps it and cannot open it.
     Envelope = ENVELOPE_MOST;
-    /// The signed bytes of a record of a log, `azlin-log-record-v2`. What a message says in them is sealed; an order is open.
-    RecordText = RECORD_TEXT_MOST;
+    /// The signed bytes of a record of a log, `azlin_sync_node::record::RecordText`. What a message says in them is sealed; an order is open.
+    RecordBytes = RECORD_TEXT_MOST;
     /// The signed bytes of an entry in the chain of a space, with their domain in front.
     SpaceEntryBytes = SPACE_ENTRY_MOST;
     /// The signed bytes of an entry in the team log, with their domain in front.

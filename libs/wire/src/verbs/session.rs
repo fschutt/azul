@@ -203,7 +203,7 @@ words! {
 
 header! {
     /// The last entry of the metadata group that a node has applied.
-    LastEntry {
+    LastApplied {
         1 must index: LogIndex,
         2 must time: LeaderTime,
     }
@@ -221,7 +221,7 @@ choice! {
             release: SmallText,
             uptime: Uptime,
             health: Health,
-            last: Told<LastEntry>,
+            last: Told<LastApplied>,
         },
     }
 }

@@ -1246,7 +1246,12 @@ fn every_domain_that_a_program_signs_with_is_in_the_list() {
 /// in `SIGNED_DOMAINS` or here, with what it is for.
 const NOT_SIGNED: &[(&str, &str)] = &[
     // The first bytes of a hash.
+    (
+        "azlin-account-entries-v1",
+        "hash: the newest entries of an account in the registry",
+    ),
     ("azlin-account-state-v1", "hash: the state of an account"),
+    ("azlin-account-v1", "hash: the number of an account"),
     (
         "azlin-audit-pre-v1",
         "hash: the lines from before the operator's log was a chain",
@@ -1281,6 +1286,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-spaces-capability-v1", "hash: a capability"),
     ("azlin-spaces-entry-v1", "hash: an entry of a space chain"),
     ("azlin-spaces-state-v1", "hash: the state of a space"),
+    (
+        "azlin-spaces-state-v2",
+        "hash: the state of the list of the members of a space",
+    ),
     ("azlin-sync-head-state-v1", "hash: the state of a head"),
     ("azlin-sync-head-value-v1", "hash: the value of a head"),
     ("azlin-sync-log-state-v1", "hash: the state of a log"),

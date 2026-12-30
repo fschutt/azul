@@ -214,17 +214,14 @@ foreign_header! {
 }
 
 impl Body for Signed<SignedEnds> {
+    /// Each log once and in the order of the names.
     fn check(&self) -> Result<(), Bad> {
-        ends_rise(&self.says.ends)
-    }
-}
-
-/// Each log once and in the order of the names.
-pub(crate) fn ends_rise(ends: &[LogRecordEnd]) -> Result<(), Bad> {
-    if ends.is_sorted_by(|one, next| one.log < next.log) {
-        Ok(())
-    } else {
-        Err(Bad::NotAllowed { field: "ends" })
+        let ends = &self.says.ends;
+        if ends.is_sorted_by(|one, next| one.log < next.log) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "ends" })
+        }
     }
 }
 
@@ -265,16 +262,19 @@ header! {
 }
 
 impl Body for PackReceipts {
-    /// One server has one receipt, and in it each part once. So the same receipt five times is not five servers.
     fn check(&self) -> Result<(), Bad> {
-        let receipts = self.receipts.as_slice();
-        if !receipts.is_sorted_by(|one, next| one.text.node < next.text.node) {
-            return Err(Bad::NotAllowed { field: "receipts" });
-        }
-        receipts
-            .iter()
-            .try_for_each(|receipt| receipt.text.parts.rises("parts"))
+        receipts_of_servers(self.receipts.as_slice())
     }
+}
+
+/// One server has one receipt, and in it each part once. So the same receipt five times is not five servers.
+pub(crate) fn receipts_of_servers(receipts: &[PackReceipt]) -> Result<(), Bad> {
+    if !receipts.is_sorted_by(|one, next| one.text.node < next.text.node) {
+        return Err(Bad::NotAllowed { field: "receipts" });
+    }
+    receipts
+        .iter()
+        .try_for_each(|receipt| receipt.text.parts.rises("parts"))
 }
 
 // ---- the proof that a right has ended ----

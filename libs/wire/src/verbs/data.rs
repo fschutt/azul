@@ -13,8 +13,8 @@ use crate::{
     body::BodyLength,
     head::Header,
     ids::{
-        Again, DropId, HeadNumber, MapMark, Named, ObjectClass, ObjectName, RecordPlace,
-        RepositoryName, RequestId, TreeHash, UploadId,
+        Again, DropId, HeadNumber, MapMark, Named, ObjectClass, ObjectName, RepositoryName,
+        RequestId, TreeHash, UploadId,
     },
     limits::{
         NAMES_MOST, OBJECT_MOST, RESTORED_ROWS_MOST, RESTORE_MOST, RESTORE_SIGNERS_MOST,
@@ -487,7 +487,7 @@ choice! {
         /// It is there, whether it was hidden before or not.
         1 There,
         /// It was erased by an order, so nobody can bring it back.
-        2 Erased { by: RecordPlace },
+        2 Erased,
         /// There is none with this name and this hash, not even a hidden one.
         3 NotThere,
         4 NotKnown { why: WhyNotKnown },

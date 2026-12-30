@@ -8,15 +8,17 @@ use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{LeaderTime, SpaceId};
 
 use crate::{
-    body::BodyLength,
+    bad::Bad,
+    body::{Body, BodyLength},
     head::Header,
     ids::{DropId, RequestId},
-    limits::INBOX_MOST,
+    limits::{INBOX_MOST, RECEIPTS_MOST},
     question::{Answer, Ask},
     values::{InboxCount, List, ObjectLength, Setting, Signatures},
     verbs::{
         chain::{EntryAdded, SpaceChange},
         data::{Pieces, Rest},
+        papers::{receipts_of_servers, PackReceipt},
     },
 };
 
@@ -79,8 +81,24 @@ choice! {
 }
 
 header! {
+    /// For [`Dropped::Now`] and [`Dropped::Already`] the body is a [`DropReceipts`].
     RequestUploadAnswer {
         1 must outcome: Dropped,
+    }
+}
+
+header! {
+    /// Which servers have the parts of the file, as [`crate::verbs::PackReceipts`] says it for a pack. Example: the server that takes mail in deletes a mail
+    /// on its own disk only when enough servers have signed for it. It has a grant for this request, `Uploader`. A stranger gets an empty list, because
+    /// the receipts name our servers.
+    DropReceipts {
+        1 must receipts: List<PackReceipt, 0, RECEIPTS_MOST>,
+    }
+}
+
+impl Body for DropReceipts {
+    fn check(&self) -> Result<(), Bad> {
+        receipts_of_servers(self.receipts.as_slice())
     }
 }
 
@@ -97,7 +115,18 @@ impl Ask for RequestUpload {
     }
 }
 
-impl Answer for RequestUploadAnswer {}
+impl Answer for RequestUploadAnswer {
+    fn body(&self) -> BodyLength {
+        match self.outcome {
+            Dropped::Now { .. } | Dropped::Already { .. } => BodyLength::UpTo(DropReceipts::MOST),
+            Dropped::IdTaken
+            | Dropped::Over
+            | Dropped::TooManyFiles
+            | Dropped::TooManyBytes
+            | Dropped::OtherSender => BodyLength::None,
+        }
+    }
+}
 
 // ---- request_revoke ----
 

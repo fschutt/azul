@@ -6,7 +6,6 @@
 //!
 //! A device that reads the records of a log into a pack says so with a record of its own (`TidyUp`), and the records are gone from the group.
 
-use azlin_chain::LogRecordEnd;
 use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{LeaderTime, SpaceId};
 use azlin_seams::{Epoch, Hash48};
@@ -17,19 +16,19 @@ use crate::{
     head::Header,
     ids::{Again, LogName, PasskeyProof, RecordNumber},
     limits::{
-        COSIGNERS_MOST, LOG_APPEND_MOST, LOG_ENDS_BODY_MOST, LOG_ENDS_MOST, RECORDS_BODY_MOST,
-        RECORDS_MOST,
+        COSIGNERS_MOST, LOG_APPEND_MOST, LOG_ENDS_BODY_MOST, RECORDS_BODY_MOST, RECORDS_MOST,
     },
     question::{Answer, Ask},
-    values::{List, RecordCount, RecordText, Signatures},
-    verbs::{data::Rest, papers::ends_rise},
+    values::{List, RecordBytes, RecordCount, Signatures},
+    verbs::data::Rest,
 };
 
 header! {
     /// One record, as its author made it.
     Record {
-        /// What the signatures are over, `azlin-log-record-v2`: the space, the log, the author, the place that he had read, and the message or the order.
-        1 must text: RecordText,
+        /// What the signatures are over, `azlin_sync_node::record::RecordText` under `azlin-log-record-v2`: the space, the log, the author, the place that he
+        /// had read, and the message or the order.
+        1 must text: RecordBytes,
         2 must signatures: Signatures,
         /// For an order that needs a person at the keyboard. Each passkey signs the hash of `text`.
         3 must passkeys: List<PasskeyProof, 0, COSIGNERS_MOST>,
@@ -168,20 +167,6 @@ impl Body for Records {
         } else {
             Err(Bad::NotAllowed { field: "records" })
         }
-    }
-}
-
-header! {
-    /// The logs that a refused new key has to name with a later end, or that it does not name at all. The body of `conflict` with
-    /// [`crate::refuse::Lost::Ends`].
-    LogEnds {
-        1 must ends: List<LogRecordEnd, 1, LOG_ENDS_MOST>,
-    }
-}
-
-impl Body for LogEnds {
-    fn check(&self) -> Result<(), Bad> {
-        ends_rise(self.ends.as_slice())
     }
 }
 
