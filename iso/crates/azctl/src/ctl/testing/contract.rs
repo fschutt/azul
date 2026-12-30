@@ -15,7 +15,9 @@ use serde_json::{json, Value};
 use azul_pay_methods::Registry;
 
 use super::dev_helpers::DevView;
-use super::purchase::{expect, signup, tick, Stack, PAYER_DOCUMENT, PAYER_EMAIL, PAYER_NAME};
+use super::purchase::{
+    expect, signup, tick, with_price, Stack, PAYER_DOCUMENT, PAYER_EMAIL, PAYER_NAME,
+};
 use super::Suite;
 
 /// The order the app shows first (the smallest tier, one month) and the options' query for a country.
@@ -482,6 +484,7 @@ pub async fn run(view: &DevView) -> Suite {
             let (_, public) = azlin_proto::claim::generate();
             let order = json!({"tier": TIER, "months": 1, "method": "card", "vat_country": c, "country": c,
                                "withdrawal_consent": true, "claim_key": azlin_proto::b64(&public)});
+            let order = with_price(&st.http, &st.token, order).await?;
             let (status, v) = st.post("/v1/checkout", order).await?;
             expect(status == 403 && v["error"] == "blocked_country", format!("a checkout from {c}: {status} {v}"))?;
         }

@@ -505,7 +505,7 @@ def payment_checks(suite, client, operator):
                     and bool((value or {}).get('message')), '(HTTP %d %r)' % (status, value))
     _, claim_key = azlin_claim.new_claim_key()
     order = {'tier': '100GB', 'months': 1, 'withdrawal_consent': True, 'claim_key': claim_key}
-    status, value, _ = client.call('POST', '/v1/checkout', dict(order, method='card', vat_country='RU'))
+    status, value, _ = client.order(dict(order, method='card', vat_country='RU'))
     suite.check('a checkout from such a country is 403 blocked_country',
                 status == 403 and error_code(value) == 'blocked_country',
                 '(HTTP %d %r)' % (status, value))
@@ -513,7 +513,7 @@ def payment_checks(suite, client, operator):
     if blik is not None:
         provider, described = blik
         surface = 'page' if 'page' in (described.get('surfaces') or []) else 'browser'
-        status, value, text = client.call('POST', '/v1/checkout', dict(
+        status, value, text = client.order(dict(
             order, provider=provider, method='blik', surface=surface, vat_country='PL'))
         value = value or {}
         suite.check('a BLIK checkout from Poland is 201 in zloty at the offered price',
@@ -548,12 +548,12 @@ def payment_checks(suite, client, operator):
         return
     provider, method, asked = asking
     via = dict(order, provider=provider, method=method, surface='browser', vat_country='BR')
-    status, value, _ = client.call('POST', '/v1/checkout', via)
+    status, value, _ = client.order(via)
     suite.check('%s %s without the payer\'s details is 400 payer_required' % (provider, method),
                 status == 400 and error_code(value) == 'payer_required',
                 '(HTTP %d %r)' % (status, value))
     payer = {f: TEST_PAYER[f] for f in asked if f in TEST_PAYER}
-    status, value, text = client.call('POST', '/v1/checkout', dict(via, payer=payer))
+    status, value, text = client.order(dict(via, payer=payer))
     checkout_id = (value or {}).get('checkout_id') or ''
     suite.check('with them it is 201 and its answer holds none of them',
                 status == 201 and bool(checkout_id) and not holds_payer(value),
@@ -580,7 +580,7 @@ def provider_route_checks(suite, client):
     _, claim_key = azlin_claim.new_claim_key()
     order = {'tier': '100GB', 'months': 1, 'withdrawal_consent': True, 'claim_key': claim_key,
              'provider': card, 'method': 'card', 'surface': 'fields', 'vat_country': 'DE'}
-    status, value, text = client.call('POST', '/v1/checkout', order)
+    status, value, text = client.order(order)
     checkout_id = (value or {}).get('checkout_id') or ''
     suite.check('a card checkout via %s on the fields is 201' % card,
                 status == 201 and bool(checkout_id)
@@ -636,7 +636,7 @@ def cash_checks(suite, client, operator, cash_key):
 
     def refused_without_cash():
         _, key = azlin_claim.new_claim_key()
-        status, value, _ = client.call('POST', '/v1/checkout', dict(order, claim_key=key))
+        status, value, _ = client.order(dict(order, claim_key=key))
         return status == 400 and error_code(value) == 'cash_unavailable'
 
     if operator is not None:
@@ -651,13 +651,13 @@ def cash_checks(suite, client, operator, cash_key):
         print('skipped: cash by post (this server takes none)', flush=True)
         return
     suite.check('a server that takes cash by post lists it in GET /v1/tiers', True)
-    status, value, _ = client.call('POST', '/v1/checkout', order)
+    status, value, _ = client.order(order)
     suite.check('a cash checkout without a claim key is 400 claim_key_required',
                 status == 400 and error_code(value) == 'claim_key_required',
                 '(HTTP %d %r)' % (status, error_code(value)))
     secret, claim_key = azlin_claim.new_claim_key()
     started = time.time()
-    status, value, text = client.call('POST', '/v1/checkout', dict(order, claim_key=claim_key))
+    status, value, text = client.order(dict(order, claim_key=claim_key))
     value = value or {}
     checkout_id = value.get('checkout_id') or ''
     amount = value.get('amount_cents')
@@ -742,7 +742,7 @@ def cash_checks(suite, client, operator, cash_key):
                 '(HTTP %d %r)' % (status, error_code(value)))
     reason = 'the envelope held less than the amount'
     _, other_key = azlin_claim.new_claim_key()
-    _, second, _ = client.call('POST', '/v1/checkout', dict(order, claim_key=other_key))
+    _, second, _ = client.order(dict(order, claim_key=other_key))
     second_id = (second or {}).get('checkout_id') or ''
     operator.reject_cash(second_id, reason)
     status, polled, _ = client.call('GET', '/v1/checkout/' + second_id)
@@ -752,7 +752,7 @@ def cash_checks(suite, client, operator, cash_key):
                 and polled.get('reason') == reason,
                 '(HTTP %d %r %r)' % (status, polled.get('status'), polled.get('reason')))
     _, third_key = azlin_claim.new_claim_key()
-    _, third, _ = client.call('POST', '/v1/checkout', dict(order, claim_key=third_key))
+    _, third, _ = client.order(dict(order, claim_key=third_key))
     third_id = (third or {}).get('checkout_id') or ''
     operator.advance(61 * 86400)
     status, polled, _ = client.call('GET', '/v1/checkout/' + third_id)
@@ -1338,13 +1338,20 @@ def handover_checks(suite, client, advance):
 def claim_checks(suite, client):
     """9. The claim of a paid drive: the sign-up sealed to the checkout's claim key."""
     order = {'tier': '100GB', 'months': 3, 'method': 'card'}
-    status, value, _ = client.call('POST', '/v1/checkout', order)
+    status, value, _ = client.order(order)
     suite.check('a checkout without a claim key is 400 claim_key_required',
                 status == 400 and error_code(value) == 'claim_key_required',
                 '(HTTP %d %r)' % (status, value))
     secret, claim_key = azlin_claim.new_claim_key()
-    status, value, text = client.call('POST', '/v1/checkout', dict(order, claim_key=claim_key))
+    status, value, text = client.order(dict(order, claim_key=claim_key))
     checkout_id = (value or {}).get('checkout_id') or ''
+    moved = {'of': 'list', 'list': 0, 'price': {'amount': 1, 'currency': 'EUR'}}
+    _, other_key = azlin_claim.new_claim_key()
+    wrong, said, _ = client.order(dict(order, claim_key=other_key, shown=moved))
+    suite.check('an order at a price that is not the one now is 409 price_changed and says it',
+                wrong == 409 and error_code(said) == 'price_changed'
+                and ((said or {}).get('now') or {}).get('amount') == (value or {}).get('amount_cents'),
+                '(HTTP %d %r)' % (wrong, said))
     if not suite.check('a checkout with a claim key is 201 with its id and payment page',
                        status == 201 and bool(checkout_id) and bool((value or {}).get('pay_url')),
                        '(HTTP %d %s)' % (status, text[:200])):

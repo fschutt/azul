@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::super::dev;
 use super::dev_helpers::DevView;
+use super::purchase::with_price;
 use super::Suite;
 
 /// `azctl --env dev --yes <args>`: the exit code and both streams. The command reads the
@@ -707,6 +708,7 @@ async fn paid_checkout(http: &reqwest::Client, base: &str) -> Result<String, Str
     // a claim key for the sealed signup (CLAIM CONTRACT v1); these checks never open it
     let claim_key = azlin_proto::b64(&azlin_proto::claim::generate().1);
     let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1, "claim_key": claim_key});
+    let checkout = with_price(http, base, checkout).await?;
     let c = token_post(http, base, "/v1/checkout", checkout).await?;
     let id = c["checkout_id"]
         .as_str()
@@ -799,6 +801,7 @@ async fn claimed_checkout(http: &reqwest::Client, base: &str) -> Result<(String,
     let (secret, public) = azlin_proto::claim::generate();
     let claim_key = azlin_proto::b64(&public);
     let checkout = json!({"tier": "100GB", "method": "sepa", "months": 1, "claim_key": claim_key});
+    let checkout = with_price(http, base, checkout).await?;
     let c = token_post(http, base, "/v1/checkout", checkout).await?;
     let id = c["checkout_id"]
         .as_str()
