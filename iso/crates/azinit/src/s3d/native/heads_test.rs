@@ -333,6 +333,17 @@ async fn a_server_that_cannot_ask_the_leader_says_that_there_may_be_a_newer_one(
     assert_eq!(got.status(), Status::Lagging);
 }
 
+/// RED when a server that may not have read everything signs that a space has no files: a new laptop then begins with an empty
+/// folder where 300 files are.
+#[test]
+fn only_the_newest_state_is_signed_as_never() {
+    assert!(signs_never(NEVER, Seen::Leader));
+    assert!(!signs_never(NEVER, Seen::MaybeOld));
+    for seen in [Seen::Leader, Seen::MaybeOld] {
+        assert!(!signs_never(at(3), seen));
+    }
+}
+
 /// RED when a node that cannot read says "nobody has written one yet": the device then begins the space anew.
 #[tokio::test]
 async fn a_head_that_cannot_be_read_is_not_never() {
