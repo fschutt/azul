@@ -117,7 +117,7 @@ pub fn list(folder: &Folder) -> Result<String, String> {
     // The notes are the ones of the runner.
     let mut text = format!("mark {}\n", folder.notes.mark(&folder.path).map_err(|error| wrong(&folder.path, &error))?);
     let _as = folder.user.put_on().map_err(|error| wrong(&folder.path, &error))?;
-    let top = theirs::Folder::open(&folder.path).map_err(|refused| wrong(&folder.path, &refused))?;
+    let top = mounts::of_app(&folder.path).map_err(|refused| wrong(&folder.path, &refused))?;
     let mut count = 0usize;
     let mut walk = top.walk(2 * MOST_FILES).map_err(|refused| wrong(&folder.path, &refused))?;
     while let Some(step) = walk.step() {
@@ -142,7 +142,7 @@ pub fn list(folder: &Folder) -> Result<String, String> {
 pub(crate) fn open(base: &Path, path: &str) -> Option<(File, Stat)> {
     let mut parts = parts_of(path)?;
     let name = parts.pop()?;
-    theirs::Folder::open(base).and_then(|top| top.below(parts)?.read(name)).ok()
+    mounts::of_app(base).and_then(|top| top.below(parts)?.read(name)).ok()
 }
 
 /// Whether the folders of a path are made when they are missing.
@@ -156,14 +156,14 @@ enum Folders {
 fn place<'a>(folder: &Folder, path: &'a str, folders: Folders) -> Result<(theirs::Folder, &'a str), ApiError> {
     let mut parts = parts_of(path).ok_or_else(|| ApiError::new(400, "the path is no plain path inside the folder"))?;
     let name = parts.pop().unwrap_or_default();
-    let opened = theirs::Folder::open(&folder.path).and_then(|top| match folders {
+    let opened = mounts::of_app(&folder.path).and_then(|top| match folders {
         Folders::Made => top.below_made(parts, mounts::PRIVATE),
         Folders::AsTheyAre => top.below(parts),
     });
     opened.map(|at| (at, name)).map_err(|refused| match refused {
         Refused::Missing => ApiError::new(404, "there is no such file"),
         Refused::Another => ApiError::new(409, "a part of the path is no folder here"),
-        Refused::Taken | Refused::NoName | Refused::Git | Refused::HeldOpen | Refused::NotPossible | Refused::Io(_) => ApiError::new(500, refused.to_string()),
+        Refused::Changed | Refused::Taken | Refused::NoName | Refused::Git | Refused::HeldOpen | Refused::NotPossible | Refused::Io(_) => ApiError::new(500, refused.to_string()),
     })
 }
 

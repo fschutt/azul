@@ -217,7 +217,7 @@ fn refused(folder: &Path, stopped: Stopped) -> Failure {
     let place = if stopped.at.is_empty() { folder.to_path_buf() } else { folder.join(&stopped.at) };
     match stopped.why {
         Refused::Another => not_plain(&place),
-        why @ (Refused::Missing | Refused::Taken | Refused::NoName | Refused::Git | Refused::NotPossible | Refused::HeldOpen | Refused::Io(_)) => Failure::io(&visible_line(&place.display().to_string()), &why.into()),
+        why @ (Refused::Missing | Refused::Changed | Refused::Taken | Refused::NoName | Refused::Git | Refused::NotPossible | Refused::HeldOpen | Refused::Io(_)) => Failure::io(&visible_line(&place.display().to_string()), &why.into()),
     }
 }
 

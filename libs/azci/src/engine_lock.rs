@@ -54,7 +54,8 @@
 //! # macOS
 //!
 //! `sandbox-exec` starts the engine with a profile (`engine_lock_mac.rs`) that has the same file and address rules, one program to execute, and no system
-//! services by name (Mach look-ups). There is no filter for single system calls. Apple calls `sandbox-exec` deprecated and still ships it; on a Mac
+//! services by name (Mach look-ups). The calls of the kernel that it may make are a list by name too. A folder that it writes keeps its place: an engine that
+//! was taken over cannot put a link there for the engine of the next step. Apple calls `sandbox-exec` deprecated and still ships it; on a Mac
 //! without it WASM jobs are refused, as on Linux without Landlock.
 //!
 //! The engine is a program of the same user, so the profile alone keeps it from the files and the other programs of that user. It reads the libraries of
@@ -175,7 +176,7 @@ pub fn state(lock: Result<Lock, String>) -> String {
         Ok(Lock::Linux { landlock }) => {
             format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci")
         }
-        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls; it can read the command lines and environments of the other programs of this user".to_string(),
+        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec with a list of system calls".to_string(),
         Ok(lock @ (Lock::Off | Lock::NotBuilt)) => lock.warning().unwrap_or_default().to_string(),
         Err(why) => why,
     }

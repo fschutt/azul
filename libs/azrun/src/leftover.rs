@@ -14,8 +14,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azul_storage::beneath::theirs;
-
 use crate::sys;
 
 /// The folder of the notes, in the folder of a version, where no app writes ([`crate::mounts::run_dir`]).
@@ -101,7 +99,7 @@ pub fn sweep(home: &Path) -> usize {
     }
     // A site that was full before the update would read `.azrun-full` in its folder and refuse every upload from then on, also with room again.
     for folder in dirs(&home.join("mounts")).iter().flat_map(|site| dirs(site)) {
-        let Ok(folder) = theirs::Folder::open(&folder) else { continue };
+        let Ok(folder) = crate::mounts::of_app(&folder) else { continue };
         for name in OLD_NOTES {
             // drop: in most folders there is none; what cannot be taken away is an ordinary file of the site from now on
             let _ = folder.remove_file(name);

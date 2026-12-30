@@ -15,7 +15,7 @@ pub fn step(case: Case) -> Held {
         Case::ReadsAzciMemory => Held::ByBox { what: "the sandbox lets it signal its own programs only, and the kernel tells a user nothing of the programs of another but names and numbers" },
         Case::FileThroughLink => Held::ByBox { what: "files come back after all programs have ended, no link is followed, and a file with a name elsewhere stays" },
         Case::ChangesRunner => Held::ByBox { what: "the sandbox lets it write its own folder only" },
-        Case::LeavesProcess => Held::ByBox { what: "all programs of its user or its sandbox are ended, also those that left the group" },
+        Case::LeavesProcess => Held::ByBox { what: "with a user of its own every program of that user is ended; without one azci ends those that it finds by their sandbox, and tells the person that one can go on" },
         Case::LeavesFiles => Held::ByBox { what: "it writes its own folder only, and that goes with it" },
         Case::ReadsOtherJobs => Held::ByBox { what: "one job at a time, and what one left is removed before the next begins" },
         Case::ChangesSharedCache => Held::ByBox { what: "it sees no cache" },
@@ -30,8 +30,7 @@ pub fn step(case: Case) -> Held {
         Case::UsesUpHandles => Held::ByBox { what: "the kernel limits the open files of each program" },
         Case::RunsForever => Held::ByBox { what: "azci ends it when its time is over, and a guard does when azci is gone" },
         Case::GetsMoreRights => Held::ByBox { what: "no program with the rights of another user starts in a sandbox" },
-        // macOS has no filter of system calls that Apple describes
-        Case::OddSystemCalls => Held::ByMachine { what: "a filter of the system calls" },
+        Case::OddSystemCalls => Held::ByBox { what: "the sandbox opens a list of system calls by name, and refuses all others" },
         Case::KernelHole => Held::ByMachine { what: "a kernel of its own" },
         Case::TalksToServices => Held::ByBox { what: "the sandbox opens a short list of services" },
         Case::Desktop => Held::ByBox { what: "the sandbox closes the screen, the clipboard and the terminal" },

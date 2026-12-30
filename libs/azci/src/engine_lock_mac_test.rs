@@ -27,11 +27,32 @@ fn no_path_stands_in_the_text_of_the_profile() {
 }
 
 #[test]
+fn a_folder_that_an_engine_writes_keeps_its_place_and_is_no_link() {
+    let place = place_of("keeps");
+    let reach = Reach { write: vec![place.join("work")], cache: Some(place.join("node")), ..Reach::nothing(Lock::Mac) };
+    let (text, named) = profile(Path::new("/bin/cat"), &reach).unwrap();
+    for (name, _) in named.iter().skip(1) {
+        let (opened, kept) = (text.find(&format!("(subpath (param \"{name}\"))")).unwrap(), text.find(&format!("(deny file-write-unlink (literal (param \"{name}\")))")).unwrap());
+        // the last rule that fits counts
+        assert!(kept > opened, "{text}");
+    }
+    #[cfg(unix)]
+    {
+        // the engine of a step has put a link in the place of the folder
+        std::fs::rename(place.join("work"), place.join("old")).unwrap();
+        std::os::unix::fs::symlink(place.join("node"), place.join("work")).unwrap();
+        assert!(profile(Path::new("/bin/cat"), &reach).unwrap_err().contains("it is a link"));
+    }
+}
+
+#[test]
 fn an_engine_asks_no_service_and_starts_no_program() {
     let (text, _) = profile(Path::new("/bin/cat"), &Reach::nothing(Lock::Mac)).unwrap();
     assert_eq!(checked(&text), Ok(()));
     assert_eq!(open_as_a_whole(&text), ["mach-bootstrap", "dynamic-code-generation"]);
-    for word in ["mach-lookup", "mach-register", "process-fork", "network-", "kern.proc", "/private/var/run/syslog"] {
+    assert!(text.contains(ENGINE), "the calls that the engine makes at its start: {text}");
+    assert!(text.ends_with("(deny process-fork)\n(deny file-write-setugid)\n") && !text.contains("(allow process-fork"), "{text}");
+    for word in ["mach-lookup", "mach-register", "network-", "kern.proc", "/private/var/run/syslog"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
 }

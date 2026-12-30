@@ -2304,7 +2304,8 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, scripts: &Scripts, image: Option
         report.set(StepEnd::CouldNotRun, format!("the script could not be written: {} is a link", link.display()));
         return;
     }
-    let _ = fs::remove_file(work.join(missing_file(number)));
+    // drop: one that cannot go is of an earlier try of this step, and only the text of a failure would name its program
+    let _ = crate::step_read::remove_below(&work, &missing_file(number));
     // through open folders: a step before this one can have put a link in the place of the folder of the scripts
     let put = |name: String, text: String| step_place::stream_below(&work, &format!("{WORK}/{name}"), &mut text.as_bytes(), 0o644);
     let docker = match docker_of_step(plan, scripts, image, exec.place(), script, interpreter).and_then(|(functions, line)| match functions {

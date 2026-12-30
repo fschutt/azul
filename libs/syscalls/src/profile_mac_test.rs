@@ -18,6 +18,18 @@ fn the_beginning_opens_no_service_no_folder_of_a_person_and_no_list_of_processes
     }
 }
 
+/// The names are those of the calls in the source of the engine. That they are enough only a start of the engine on a Mac shows.
+#[test]
+fn the_engine_copies_a_handle_syncs_a_file_and_shares_its_memory() {
+    assert_eq!(checked(ENGINE), Ok(()));
+    assert_eq!(open_as_a_whole(ENGINE), ["dynamic-code-generation"]);
+    let rules: String = ENGINE.lines().filter(|line| !line.starts_with(';')).collect();
+    for name in ["F_DUPFD_CLOEXEC", "F_GETFL", "F_SETFL", "F_FULLFSYNC", "SYS_shm_open", "SYS_shm_unlink"] {
+        assert_eq!(rules.matches(name).count(), 1, "{name}");
+        assert!(!START.contains(&format!("{name} ")), "{name} is open for all already");
+    }
+}
+
 #[test]
 fn a_rule_without_a_name_is_found() {
     assert_eq!(open_as_a_whole("(allow process-fork)\n(allow file-read*\n  (literal \"/\"))\n(allow signal)"), ["process-fork", "signal"]);

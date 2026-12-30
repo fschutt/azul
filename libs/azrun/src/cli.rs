@@ -247,7 +247,7 @@ pub fn run_as(args: &[String], began: range::Began) -> i32 {
         // Started by the runner itself, and in no help.
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
         #[cfg(target_os = "macos")]
-        word if word == crate::walls_mac::LOOK_WORD => crate::walls_mac::look(&mut out),
+        word if word == crate::walls_mac::LOOK_WORD => crate::walls_mac::look(rest, &mut out),
         "state" => call_state(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),

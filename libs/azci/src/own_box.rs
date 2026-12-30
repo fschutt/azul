@@ -1139,17 +1139,10 @@ impl Sealed {
     ///
     /// # Errors
     ///
-    /// The box cannot be made, or the last test on this machine found a way out of it.
+    /// The box cannot be made, or this machine could not test it, or the test found a way out of it.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
-        crate::lock_try::when_due(outside.store, &needs.label, outside.stop, say);
-        if (outside.stop)() {
-            return Err(NoBox::Cancelled);
-        }
-        let faults = crate::lock_told::faults(outside.store);
-        if !faults.is_empty() {
-            return Err(NoBox::LetThrough(faults));
-        }
+        crate::lock_try::before_a_job(outside.store, &needs.label, outside.stop, say)?;
         let made = Sealed::start_to_try(outside, needs, door, say)?;
         match made.raised.under {
             Under::Landlock { .. } => {}
@@ -1318,9 +1311,9 @@ impl Sealed {
 
     /// The text of a file that the steps wrote for azci. A link there is none of theirs.
     pub fn told(&self, name: &str, most: u64) -> String {
-        let file = self.seen.join(name);
-        let own = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
-        own.then(|| fsio::read_text_capped(&file, most).ok()).flatten().unwrap_or_default()
+        // a program of the job can still run and put a link there: what is looked at is held open, and that is what is read
+        // drop: whoever asks takes a text that is not there and one that cannot be read for the same: the steps told azci nothing
+        crate::step_read::file(&self.seen, name).and_then(|open| open.text(most)).unwrap_or_default()
     }
 
     /// The folder outside of the files that azci and the steps hand each other.

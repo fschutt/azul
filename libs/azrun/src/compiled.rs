@@ -18,8 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azul_storage::beneath::theirs;
-
 use crate::{
     cap::Place,
     child,
@@ -102,8 +100,7 @@ fn tmp_of(store: &Path, user: SiteUser) -> Result<(), String> {
 fn link(store: &Path, run_dir: &Path, user: SiteUser) -> io::Result<()> {
     let _as = user.put_on()?;
     let own = mounts::own(run_dir);
-    make_private_dir(&own)?;
-    let code = theirs::Folder::open(&own)?.below_made([engine::CODE, "compiled"], PRIVATE)?;
+    let code = mounts::made_for_app(&own)?.below_made([engine::CODE, "compiled"], PRIVATE)?;
     for kind in fs::read_dir(store.join("compiled"))? {
         let kind = kind?;
         let to = code.folder_made(kind.file_name(), PRIVATE)?;

@@ -27,7 +27,7 @@ fn a_job_of_somebody_else_needs_a_user_of_its_own() {
 #[test]
 fn a_job_that_runs_as_the_person_says_so_in_its_first_line() {
     let (_, gaps) = user_for(Sender::Own(Yes::Said), Err(mac_user::Lack::NoAccount), 501).unwrap();
-    assert_eq!(gaps[0].of_this_job(), "This job runs as you. Only the macOS sandbox keeps it from your files.");
+    assert_eq!(gaps[0].of_this_job(), "This job runs as you. Only the macOS sandbox keeps it from your files. A program that it starts can go on running after the job.");
     let (_, gaps) = user_for(Sender::Own(Yes::Said), Ok(account()), 501).unwrap();
     assert!(gaps.iter().all(|gap| gap.of_this_job().starts_with("this job has no ")), "{gaps:?}");
 }
@@ -59,19 +59,63 @@ fn the_list_of_processes_is_read_whole_or_not_at_all() {
 fn an_app_of_the_person_is_never_a_program_of_the_job() {
     use May::{No, NotKnown, Yes};
     assert!(is_of_job(Yes, Yes, No));
-    // a wide sandbox writes both files, a narrow one none; without a sandbox everything is open
+    // a wide sandbox writes in both folders, a narrow one in none; without a sandbox everything is open
     for (sandboxed, inside, beside) in [(Yes, Yes, Yes), (Yes, No, No), (No, Yes, Yes), (No, Yes, No), (Yes, Yes, NotKnown), (Yes, NotKnown, No), (NotKnown, Yes, No)] {
         assert!(!is_of_job(sandboxed, inside, beside), "{sandboxed:?} {inside:?} {beside:?}");
     }
     let marks = Marks::of(Path::new("/s/mac-box/job-1-2")).unwrap();
-    assert_eq!((marks.inside, marks.beside), ("/s/mac-box/job-1-2/mark".into(), "/s/mac-box/planted".into()));
+    assert_eq!((marks.inside, marks.beside), ("/s/mac-box/job-1-2".into(), "/s/mac-box".into()));
+}
+
+/// A real sandbox of this Mac, as a job of the person gets it.
+#[cfg(target_os = "macos")]
+mod on_a_mac {
+    use super::*;
+
+    /// The folder of a job with what azci makes in it, its files opened, and the words that start `script` in the sandbox of the job.
+    fn job(name_of_test: &str, script: &str) -> (Scratch, PathBuf, Foreign, Vec<OsString>) {
+        let base = scratch(name_of_test);
+        let job = base.join(FOLDER).join(name());
+        let [files, home, seen] = [FILES, HOME, SEEN].map(|folder| job.join(folder));
+        for folder in [&job, &files, &home, &seen] {
+            made(folder, Opens::No).unwrap();
+        }
+        let own = Foreign::open(&files, Who::Job).unwrap();
+        let mut words = mac_profile::words(&Reach { job: job.clone(), files, home, seen, tools: Tools::here().folder(), temporary: Vec::new(), net: Net::Closed });
+        words.extend(["/bin/sh".into(), "-c".into(), script.into(), "sh".into(), job.clone().into()]);
+        (base, job, own, words)
+    }
+
+    #[test]
+    fn the_programs_of_a_job_are_found_by_their_sandbox_and_end() {
+        let (_base, job, _own, words) = job("ends", "sleep 300 & exec sleep 300");
+        let user = User::Person { uid: crate::native_linux::current_uid() };
+        let mut child = mac_profile::command(&words).unwrap().current_dir("/").env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let until = Instant::now() + TRY_WAIT;
+        while now_of_job(&user, &job).unwrap().len() < 2 {
+            assert!(Instant::now() < until, "azci does not find the programs of the job");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(end_all(&user, &job), Left::Nothing);
+        assert_eq!(system::signal_of(&child.wait().unwrap()), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn a_job_writes_in_its_folders_and_cannot_move_them() {
+        let script = "cd \"$1\" || exit 9\necho made > files/made || exit 8\nmv files old && exit 3\nmv home old && exit 4\nrmdir home && exit 5\nmv \"$1\" \"$1-old\" && exit 6\nexit 0";
+        let (_base, job, own, words) = job("moves", script);
+        let ran = small(&words).unwrap().err(Output::Kept(Cap::first(4096))).run().unwrap();
+        assert_eq!(ran.end, End::Code(0), "{}", ran.err.text());
+        own.still_there().unwrap();
+        assert!(job.join(HOME).is_dir() && job.join(FILES).join("made").exists());
+    }
 }
 
 #[test]
 fn only_a_try_that_says_closed_lets_a_job_start() {
-    assert_eq!(judged(Some(i32::from(mac_ask::Seen::Closed.code()))), Ok(()));
-    assert_eq!(judged(Some(0)), Err(NoProfile::SeesEnvironment));
-    for other in [Some(1), Some(2), Some(127), None] {
+    assert_eq!(judged(End::Code(i32::from(mac_ask::Seen::Closed.code()))), Ok(()));
+    assert_eq!(judged(End::Code(0)), Err(NoProfile::SeesEnvironment));
+    for other in [End::Code(1), End::Code(2), End::Code(127), End::Signal(9), End::OverTime(TRY_WAIT)] {
         assert!(matches!(judged(other), Err(NoProfile::NothingStarts(_))), "{other:?}");
     }
     let names = |names: &[&str]| holds(names.iter().map(|name| (*name).to_string()));

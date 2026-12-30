@@ -334,10 +334,15 @@ impl Instance {
         if plan.user == SiteUser::Runner && matches!(ctx.users, Users::Each(_)) {
             return Err(format!("{} has no user of its own, so it does not start", plan.site));
         }
-        plan.user.folder(&mounts::own(&run_dir))?;
-        for name in ["tmp", "sessions"] {
-            let made = plan.user.put_on().and_then(|_as| mounts::make_private_dir(&mounts::own(&run_dir).join(name)));
-            made.map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        let own = mounts::own(&run_dir);
+        plan.user.folder(&own)?;
+        {
+            let wrong = |error: std::io::Error| format!("{}: {error}", own.display());
+            let _as = plan.user.put_on().map_err(wrong)?;
+            let opened = mounts::of_app(&own).map_err(|refused| wrong(refused.into()))?;
+            for name in ["tmp", "sessions"] {
+                opened.folder_made(name, mounts::PRIVATE).map_err(|refused| wrong(refused.into()))?;
+            }
         }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
         engine::clear_code(&run_dir, plan.user).map_err(|error| format!("{}: {error}", run_dir.display()))?;

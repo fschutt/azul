@@ -1875,6 +1875,24 @@ pub(crate) mod sys {
         Ok(owned(fd))
     }
 
+    /// Makes the file `name` as a clone of the open file `from`: both share their bytes until one changes. Its owner is this user, and set-id bits are
+    /// not taken over. A flag such as "nobody may change it" (`chflags uchg`) is taken off, because the next step gives the file its rights.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn clone_file(from: &std::fs::File, dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+        let c = cstr(name)?;
+        // SAFETY: two open descriptors, a valid C string and a plain flag.
+        cvt(unsafe { libc::fclonefileat(from.as_raw_fd(), dir.as_raw_fd(), c.as_ptr(), 0) })?;
+        let made = open_read(dir, name)?;
+        // SAFETY: an open descriptor and a plain number.
+        cvt(unsafe { libc::fchflags(made.as_raw_fd(), 0) })?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub fn clone_file(_from: &std::fs::File, _dir: &OwnedFd, _name: &OsStr) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub fn clear_nonblock(fd: &OwnedFd) -> io::Result<()> {
         // SAFETY: an open descriptor; F_GETFL / F_SETFL take and return plain flags.
         let flags = cvt(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) })?;

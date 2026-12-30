@@ -1502,7 +1502,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--for", "NAME", "with box: the account whose jobs run here, in place of the one that types it"),
             ("--free-memory", "PERCENT", "with allow macos: the free memory under which the Mac refuses a step"),
             ("--from", "PATH", "with box: take the azci at this path in place of the one that runs"),
-            ("--run-as-me", "OWNER/NAME", "with allow macos: the jobs of this repository run as you, and only the macOS sandbox keeps them from your files"),
+            ("--run-as-me", "OWNER/NAME", "with allow macos: the jobs of this repository run as you. Only the macOS sandbox keeps them from your files, and a program that they start can go on running after the job"),
             ("--print", "", "with setup: print the lines for you to run, and what this node holds"),
             ("--undo", "", "with box: take back what azci changed, the last change first"),
             ("--unsigned", "", "with box: take an azci that lacks the signature of a release, for example one that you built"),
