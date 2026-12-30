@@ -284,6 +284,11 @@ impl Company {
 
     /// The next entry of the log, signed by device `by` and confirmed by the devices `along`.
     pub fn adds(&mut self, by: u8, along: &[u8], op: Op) {
+        self.adds_signed(Signer::Device(device(by)), by, along, op);
+    }
+
+    /// The next entry of the log, signed by anybody whose key has the number `key`. Example: the code on a paper.
+    pub fn adds_signed(&mut self, signer: Signer, key: u8, along: &[u8], op: Op) {
         self.waits(10);
         let next = self.log.last().map(|(_, newest)| newest);
         let seq = next.map_or(ChainSeq::MIN, |newest| newest.seq.next().expect("short"));
@@ -293,12 +298,12 @@ impl Company {
             prev: next.map_or(Hash48::ZERO, |newest| newest.hash),
             at: self.now,
             epoch: self.state.tip().epoch(),
-            signer: Signer::Device(device(by)),
+            signer,
             names: op.names_about().map(|_| names_hash(NAMES)),
             op,
         };
         let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
-        self.takes(self.signed(&entry, &device(by), &along));
+        self.takes(self.signed(&entry, &device(key), &along));
     }
 
     /// Any entry, signed with the keys of these devices. Whether it is allowed is the question of whoever takes
