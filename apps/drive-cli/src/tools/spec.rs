@@ -641,7 +641,7 @@ Opening needs the secret key, so run it on the computer that holds it.",
                 long: "max-minutes",
                 short: None,
                 value: Some("NUMBER"),
-                help: "restore test, a dump of sqlite: how long SQLite may work on the dump; default 60 minutes and a second for each MiB",
+                help: "restore test of sqlite: how long SQLite may work on the dump and on the check of the new file; default 60 minutes and a second for each MiB",
             },
             FlagSpec {
                 long: "secret-file",
@@ -667,7 +667,7 @@ Opening needs the secret key, so run it on the computer that holds it.",
         usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
 engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A dump of sqlite has a limit on the size of the database and on the time (--max-size, --max-minutes), and a tenth of the free disk stays free: past that the restore stops with exit 10 and the half file is removed. A \
-sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
+sqlite file and a redis dump.rdb are written as files. A sqlite file is checked before it gets its name: a damaged one is left as NAME.TIME.damaged, a file that was there stays, and the command stops with exit 65. <backup> is an object name ending in .azb, or \
 a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
@@ -717,7 +717,7 @@ of several databases the one with that name is taken.",
                 long: "max-minutes",
                 short: None,
                 value: Some("NUMBER"),
-                help: "sqlite, a dump of SQL: how long SQLite may work on the dump; default 60 minutes and a second for each MiB",
+                help: "sqlite: how long SQLite may work on the dump and on the check of the new file; default 60 minutes and a second for each MiB",
             },
             FlagSpec {
                 long: "secret-file",

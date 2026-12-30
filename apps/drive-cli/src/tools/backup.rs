@@ -307,7 +307,8 @@ fn not_read(database: &Path, why: &sqlite::Problem) -> Failure {
 /// of the database's own program) is a warning and no finding.
 fn check_copy(cx: &mut Ctx<'_, '_>, copy: &Path) -> Option<String> {
     let short = |text: &str| text.trim().chars().take(200).collect::<String>();
-    match sqlite::check(copy, sqlite::Depth::Quick) {
+    let checked = sqlite::check(copy, sqlite::Depth::Quick, &mut sqlite::Allowance::without_end());
+    match checked.unwrap_or_else(|why| sqlite::Health::CannotTell(why.to_string())) {
         sqlite::Health::Whole => None,
         sqlite::Health::RowsBreakRules(rows) => {
             warn(cx, &format!("some rows break a rule of their table, and the database is whole: {}", short(&rows)));

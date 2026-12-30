@@ -8,7 +8,9 @@
 //!   `load_extension` would reach another file, and they are not on it. A `SELECT` that reads a
 //!   table does not run either: a dump writes rows and asks for none, and `WITH RECURSIVE` could make rows
 //!   for ever. SQLite itself says what a statement does; its words are not looked at. What is left has
-//!   [`Limits`]: a size, a time and the room on the disk.
+//!   [`Limits`]: a size, a time and the room on the disk. The check of the new file and the count of its
+//!   rows have them, too: a view that never ends is made in a moment, and the check of a full-text
+//!   table reads it.
 //! * A database file can come from anybody, too. It is opened with `trusted_schema` off and in
 //!   SQLite's defensive mode, where no statement writes to the schema itself.
 
@@ -58,12 +60,12 @@ const SIZE_AT_LEAST: u64 = 1 << 30;
 /// SQLite works this long on a dump, and a second more for each MiB of it. The time that the storage takes
 /// to send the dump does not count.
 const TIME_AT_LEAST: Duration = Duration::from_secs(3600);
-/// This part of the free room stays free, on the disk of the new file and on the one of temporary files.
+/// This part of the free room stays free on the disk of the new file. SQLite's temporary files go there, too.
 const KEPT_FREE: u64 = 10;
 /// After so many steps of a statement the limits are looked at.
 const STEPS_AT_ONCE: i32 = 100;
-/// The room on the disks is asked for this often.
-const LOOK_AT_THE_DISKS: Duration = Duration::from_millis(200);
+/// The room on the disk is asked for this often.
+const LOOK_AT_THE_DISK: Duration = Duration::from_millis(200);
 
 /// How large a database may become, and how long SQLite may work on it. Whoever makes a dump can make one
 /// of a few lines that fills the disk.
@@ -86,6 +88,43 @@ impl Limits {
             // computes can join a few of them.
             value: bytes.saturating_mul(4).max(1 << 20),
         }
+    }
+}
+
+/// What is left of the [`Limits`] of one restore: the SQL of the dump, the check of the new file and the
+/// count of its rows use it up together.
+#[derive(Clone, Debug)]
+pub struct Allowance {
+    limits: Limits,
+    left: Duration,
+    /// Where SQLite puts its temporary files. An index of much text is sorted in one that is larger than the
+    /// text itself. `None`: where SQLite puts them by itself.
+    folder: Option<PathBuf>,
+    /// `None`: nobody watches the disk, or it does not tell its free room. The size and the time still count.
+    room: Option<Room>,
+}
+
+impl Allowance {
+    /// For the new database `file`, whose folder is there already.
+    #[must_use]
+    pub fn of(limits: Limits, file: &Path) -> Allowance {
+        let folder = spelled(file).parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        Allowance { limits, left: limits.time, room: Room::of(folder.clone()), folder: Some(folder) }
+    }
+
+    /// For the copy of a database of this computer: a check of it ends when all of it is read.
+    #[must_use]
+    pub fn without_end() -> Allowance {
+        let limits = Limits { size: u64::MAX, time: Duration::MAX, value: u64::MAX };
+        Allowance { limits, left: limits.time, folder: None, room: None }
+    }
+
+    /// SQLite takes the folder of its temporary files from the environment, or `/var/tmp`, and tells nobody
+    /// which one it took. So the restore names it. SQLite has one such folder for the whole program,
+    /// and azdrive restores one database in one run.
+    fn name_the_folder(&self, db: &Connection) -> Result<(), rusqlite::Error> {
+        let folder = self.folder.as_deref().map(Path::to_string_lossy);
+        folder.map_or(Ok(()), |folder| db.execute_batch(&format!("PRAGMA temp_store_directory={};", quoted_text(&folder))))
     }
 }
 
@@ -147,7 +186,7 @@ impl fmt::Display for Refusal {
         match self {
             Refusal::Command(word) => write!(f, "the command {word} of the sqlite3 program"),
             Refusal::OtherFile => f.write_str("another database file (ATTACH, DETACH or VACUUM)"),
-            Refusal::Function(name) => write!(f, "the function {name}, which reaches other files"),
+            Refusal::Function(name) => write!(f, "the function {name}, which no table needs"),
             Refusal::Setting(name) => write!(f, "the setting PRAGMA {name}"),
             Refusal::Rollback => f.write_str("a ROLLBACK: the database was locked or damaged when the dump was made, and the dump is not whole"),
             Refusal::Question => f.write_str("a SELECT, and a dump has only the rows themselves"),
@@ -259,49 +298,86 @@ fn open(path: &Path, how: OpenFlags) -> Result<Connection, Problem> {
     Ok(db)
 }
 
-/// Asks a file of our own whether it is whole. It is opened for writing: SQLite opens no database in WAL
-/// mode read-only when nobody else has it open and its folder is closed.
-#[must_use]
-pub fn check(path: &Path, depth: Depth) -> Health {
-    match answer(path, depth) {
-        // drop: SQLite has only this word for a whole file, and it is read here once, into Health
-        Ok(said) if said == "ok" => Health::Whole,
-        Ok(said) if only_rows_break_rules(&said) => Health::RowsBreakRules(said),
-        Ok(said) => Health::Damaged(said),
-        Err(Problem::Damaged(why)) => Health::Damaged(why),
-        Err(why) => Health::CannotTell(why.to_string()),
+/// Does `work` with a database that can come from anybody, and ends it when `allowance` is used up.
+fn within<T>(
+    db: &mut Connection,
+    allowance: &mut Allowance,
+    work: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
+) -> Result<T, Problem> {
+    allowance.name_the_folder(db)?;
+    let watch = Shared::new(allowance);
+    let clock = watch.clone();
+    db.progress_handler(STEPS_AT_ONCE, Some(move || clock.get().is_over()))?;
+    let started = watch.begin(allowance.left, Asked::Nothing)?;
+    let done = work(db);
+    allowance.left = allowance.left.saturating_sub(started.elapsed());
+    // A full-text table tells its check in a line of text that its reading was interrupted, and no error.
+    let over = watch.get().why.take();
+    match over {
+        Some(why) => Err(why),
+        None => done.map_err(|error| watch.reason(error, allowance.limits.size)),
     }
 }
 
-fn answer(path: &Path, depth: Depth) -> Result<String, Problem> {
-    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let mut ask = db.prepare(match depth {
-        Depth::Quick => "PRAGMA quick_check",
-        Depth::Full => "PRAGMA integrity_check",
-    })?;
-    let lines: Vec<String> = ask.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
-    Ok(lines.join("\n").trim().to_string())
+/// Asks a file of our own whether it is whole. It is opened for writing: SQLite opens no database in WAL
+/// mode read-only when nobody else has it open and its folder is closed.
+///
+/// # Errors
+///
+/// When the `allowance` was used up before SQLite had an answer.
+pub fn check(path: &Path, depth: Depth, allowance: &mut Allowance) -> Result<Health, Problem> {
+    match answer(path, depth, allowance) {
+        // drop: SQLite has only this word for a whole file, and it is read here once, into Health
+        Ok(said) if said == "ok" => Ok(Health::Whole),
+        Ok(said) if only_rows_break_rules(&said) => Ok(Health::RowsBreakRules(said)),
+        Ok(said) => Ok(Health::Damaged(said)),
+        Err(Problem::Damaged(why)) => Ok(Health::Damaged(why)),
+        Err(why @ (Problem::TooLarge(_) | Problem::TooLong(_) | Problem::DiskFull(..))) => Err(why),
+        Err(
+            why @ (Problem::Locked
+            | Problem::CannotOpen(_)
+            | Problem::RowTooLong(_)
+            | Problem::Refused(_)
+            | Problem::NotWhole
+            | Problem::Said(_)
+            | Problem::Stopped),
+        ) => Ok(Health::CannotTell(why.to_string())),
+    }
+}
+
+fn answer(path: &Path, depth: Depth, allowance: &mut Allowance) -> Result<String, Problem> {
+    let mut db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    within(&mut db, allowance, |db| {
+        let mut ask = db.prepare(match depth {
+            Depth::Quick => "PRAGMA quick_check",
+            Depth::Full => "PRAGMA integrity_check",
+        })?;
+        let lines: Vec<String> = ask.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(lines.join("\n").trim().to_string())
+    })
 }
 
 /// The number of tables of a file and the number of their rows.
 ///
 /// # Errors
 ///
-/// What SQLite says about a table it cannot read.
-pub fn count(path: &Path) -> Result<(u64, u64), Problem> {
-    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let mut names = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name")?;
-    let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
-    let mut rows = 0;
-    for name in &names {
-        match db.query_row(&format!("SELECT COUNT(*) FROM main.{}", quoted_name(name)), [], |row| row.get::<_, i64>(0)) {
-            Ok(n) => rows += u64::try_from(n).unwrap_or(0),
-            // A virtual table of an extension that this program lacks. Its rows stand in tables of their own.
-            Err(error) if words(&error).1.contains("no such module") => {}
-            Err(error) => return Err(error.into()),
+/// What SQLite says about a table it cannot read, or that the `allowance` was used up.
+pub fn count(path: &Path, allowance: &mut Allowance) -> Result<(u64, u64), Problem> {
+    let mut db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    within(&mut db, allowance, |db| {
+        let mut names = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name")?;
+        let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let mut rows = 0;
+        for name in &names {
+            match db.query_row(&format!("SELECT COUNT(*) FROM main.{}", quoted_name(name)), [], |row| row.get::<_, i64>(0)) {
+                Ok(n) => rows += u64::try_from(n).unwrap_or(0),
+                // A virtual table of an extension that this program lacks. Its rows stand in tables of their own.
+                Err(error) if words(&error).1.contains("no such module") => {}
+                Err(error) => return Err(error),
+            }
         }
-    }
-    Ok((names.len() as u64, rows))
+        Ok((names.len() as u64, rows))
+    })
 }
 
 /// Copies the database `from` into the new file `to`, as it is at one moment.
@@ -763,6 +839,25 @@ fn is_of_a_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
 }
 
+/// The functions that a dump may call: those that compute a value out of what they are given, the clock and
+/// chance. A table can have them in a default, a rule, a computed column or an index. Whatever is not here is
+/// refused: a function of the sqlite3 program or of a newer SQLite could read a file.
+static FUNCTIONS: [&str; 80] = [
+    // Text and bytes. LIKE, GLOB and -> are functions, too.
+    "char", "concat", "concat_ws", "format", "glob", "hex", "instr", "length", "like", "lower", "ltrim", "octet_length", "printf", "quote",
+    "replace", "rtrim", "soundex", "substr", "substring", "trim", "unhex", "unicode", "unistr", "unistr_quote", "upper", "zeroblob",
+    // Numbers and choices.
+    "abs", "coalesce", "if", "ifnull", "iif", "likelihood", "likely", "max", "min", "nullif", "random", "randomblob", "round", "sign", "typeof",
+    "unlikely",
+    // Dates.
+    "current_date", "current_time", "current_timestamp", "date", "datetime", "julianday", "strftime", "time", "timediff", "unixepoch",
+    // JSON.
+    "->", "->>", "json", "json_array", "json_array_insert", "json_array_length", "json_error_position", "json_extract", "json_insert",
+    "json_object", "json_patch", "json_pretty", "json_quote", "json_remove", "json_replace", "json_set", "json_type", "json_valid", "jsonb",
+    "jsonb_array", "jsonb_array_insert", "jsonb_extract", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove", "jsonb_replace",
+    "jsonb_set",
+];
+
 /// What a statement of a dump may do. Whatever is not here is refused: a dump makes tables and fills them.
 fn allowed(action: &AuthAction<'_>) -> Result<(), Refusal> {
     match action {
@@ -781,15 +876,8 @@ fn allowed(action: &AuthAction<'_>) -> Result<(), Refusal> {
         AuthAction::Transaction { operation: TransactionOperation::Begin | TransactionOperation::Unknown } => Ok(()),
         AuthAction::Transaction { .. } => Err(Refusal::Rollback),
         AuthAction::Select | AuthAction::Recursive => Err(Refusal::Question),
-        // The library has one function that opens a file; the others are of the sqlite3 program.
-        AuthAction::Function { function_name } => {
-            let reaches_out = ["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"];
-            if reaches_out.iter().any(|name| function_name.eq_ignore_ascii_case(name)) {
-                Err(Refusal::Function((*function_name).to_string()))
-            } else {
-                Ok(())
-            }
-        }
+        AuthAction::Function { function_name } if FUNCTIONS.iter().any(|name| function_name.eq_ignore_ascii_case(name)) => Ok(()),
+        AuthAction::Function { function_name } => Err(Refusal::Function((*function_name).to_string())),
         AuthAction::Pragma { pragma_name, pragma_value: Some(value) }
             if ["foreign_keys", "user_version", "application_id"].iter().any(|name| pragma_name.eq_ignore_ascii_case(name))
                 && value.len() <= 20 =>
@@ -829,15 +917,14 @@ enum Asked {
     Statistics,
 }
 
-/// A folder that a restore writes to, and how much stays free there.
-#[derive(Debug)]
+/// The folder that a restore writes to, and how much stays free there.
+#[derive(Clone, Debug)]
 struct Room {
     folder: PathBuf,
     keep: u64,
 }
 
 impl Room {
-    /// `None`: this disk does not tell its free room. The size and the time still have their limits.
     fn of(folder: PathBuf) -> Option<Room> {
         match free_space(&folder) {
             Cap::Known(free) => Some(Room { folder, keep: free / KEPT_FREE }),
@@ -858,10 +945,10 @@ impl Room {
 struct Watch {
     why: Option<Problem>,
     asked: Asked,
-    /// When the time of the restore is over. `None`: no statement runs.
+    /// When the time of the restore is over. `None`: no statement runs, or its time has no end.
     ends: Option<Instant>,
     time: Duration,
-    rooms: Vec<Room>,
+    room: Option<Room>,
     looked: Instant,
 }
 
@@ -891,15 +978,15 @@ impl Watch {
         }
     }
 
-    /// Whether the statement has to end, because of the time or the room on a disk.
+    /// Whether the statement has to end, because of the time or the room on the disk.
     fn is_over(&mut self) -> bool {
         let now = Instant::now();
         let mut over = None;
         if self.ends.is_some_and(|ends| now >= ends) {
             over = Some(Problem::TooLong(self.time));
-        } else if now.duration_since(self.looked) >= LOOK_AT_THE_DISKS {
+        } else if now.duration_since(self.looked) >= LOOK_AT_THE_DISK {
             self.looked = now;
-            over = self.rooms.iter().find_map(|room| room.check().err());
+            over = self.room.as_ref().and_then(|room| room.check().err());
         }
         let ends = over.is_some();
         if let Some(why) = over {
@@ -914,8 +1001,46 @@ impl Watch {
 struct Shared(Arc<Mutex<Watch>>);
 
 impl Shared {
+    fn new(allowance: &Allowance) -> Shared {
+        Shared(Arc::new(Mutex::new(Watch {
+            why: None,
+            asked: Asked::Nothing,
+            ends: None,
+            time: allowance.limits.time,
+            room: allowance.room.clone(),
+            looked: Instant::now(),
+        })))
+    }
+
     fn get(&self) -> MutexGuard<'_, Watch> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Before a statement runs, with the time that is `left` for it.
+    fn begin(&self, left: Duration, asked: Asked) -> Result<Instant, Problem> {
+        let started = Instant::now();
+        let mut watch = self.get();
+        watch.ends = started.checked_add(left);
+        watch.asked = asked;
+        // SQLite asks only after some steps, and a dump can have a million short statements.
+        if watch.is_over() {
+            return Err(watch.why.take().unwrap_or(Problem::TooLong(watch.time)));
+        }
+        Ok(started)
+    }
+
+    /// The reason behind an error, or the error. `size`: how large the database may become.
+    fn reason(&self, error: rusqlite::Error, size: u64) -> Problem {
+        let mut watch = self.get();
+        if let Some(why) = watch.why.take() {
+            return why;
+        }
+        if words(&error).0 == Some(ErrorCode::DiskFull) {
+            // SQLite has this one word for a full disk and for `max_page_count`.
+            let full = watch.room.as_ref().and_then(|room| room.check().err());
+            return full.unwrap_or(Problem::TooLarge(size));
+        }
+        Problem::from(error)
     }
 }
 
@@ -926,9 +1051,7 @@ pub struct Restore {
     splitter: Splitter,
     statement: Vec<u8>,
     watch: Shared,
-    /// The time that is left for the statements to come.
-    left: Duration,
-    size: u64,
+    allowance: Allowance,
     /// Between `PRAGMA writable_schema=ON;` and `OFF;`: the only place for the row of a virtual table.
     schema_is_open: bool,
     ran: u64,
@@ -940,8 +1063,10 @@ impl Restore {
     /// # Errors
     ///
     /// What SQLite says about the file.
-    pub fn into_empty(file: &Path, limits: Limits) -> Result<Restore, Problem> {
+    pub fn into_empty(file: &Path, allowance: Allowance) -> Result<Restore, Problem> {
         let mut db = open(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        allowance.name_the_folder(&db)?;
+        let limits = allowance.limits;
         // The file has no name yet and goes away when the restore fails, so it needs no journal beside it.
         db.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA foreign_keys=OFF;")?;
         let page: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
@@ -951,16 +1076,7 @@ impl Restore {
         db.execute_batch(&format!("PRAGMA max_page_count={pages};"))?;
         let longest = usize::try_from(limits.value).unwrap_or(STATEMENT_BYTES_MAX).min(STATEMENT_BYTES_MAX);
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, i32::try_from(longest).unwrap_or(i32::MAX))?;
-        // An index of much text is sorted in a temporary file, which can be on another disk.
-        let folder = spelled(file).parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let watch = Shared(Arc::new(Mutex::new(Watch {
-            why: None,
-            asked: Asked::Nothing,
-            ends: None,
-            time: limits.time,
-            rooms: [folder, std::env::temp_dir()].into_iter().filter_map(Room::of).collect(),
-            looked: Instant::now(),
-        })));
+        let watch = Shared::new(&allowance);
         let list = watch.clone();
         db.authorizer(Some(move |asked: AuthContext<'_>| list.get().allows(&asked)))?;
         let clock = watch.clone();
@@ -970,8 +1086,7 @@ impl Restore {
             splitter: Splitter::default(),
             statement: Vec::new(),
             watch,
-            left: limits.time,
-            size: limits.size,
+            allowance,
             schema_is_open: false,
             ran: 0,
             problem: None,
@@ -983,13 +1098,13 @@ impl Restore {
         self.problem.take()
     }
 
-    /// The end of the text.
+    /// The end of the text. What comes back is left for the check of the new file.
     ///
     /// # Errors
     ///
     /// [`Problem::NotWhole`] when the text stops inside a statement or before its COMMIT, and what
     /// stopped the restore before.
-    pub fn finish(mut self) -> Result<(), Problem> {
+    pub fn finish(mut self) -> Result<Allowance, Problem> {
         if let Some(why) = self.problem.take() {
             return Err(why);
         }
@@ -1002,7 +1117,8 @@ impl Restore {
         if self.ran == 0 || !self.db.is_autocommit() {
             return Err(Problem::NotWhole);
         }
-        self.db.close().map_err(|(_, why)| Problem::from(why))
+        self.db.close().map_err(|(_, why)| Problem::from(why))?;
+        Ok(self.allowance)
     }
 
     fn take(&mut self, bytes: &[u8]) -> Result<(), Problem> {
@@ -1039,16 +1155,8 @@ impl Restore {
         if text == COUNTERS {
             return Ok(());
         }
-        let started = Instant::now();
-        {
-            let mut watch = self.watch.get();
-            watch.ends = started.checked_add(self.left);
-            watch.asked = if STATISTICS.contains(&text) { Asked::Statistics } else { Asked::Nothing };
-            // SQLite asks only after some steps, and a dump can have a million short statements.
-            if watch.is_over() {
-                return Err(watch.why.take().unwrap_or(Problem::TooLong(watch.time)));
-            }
-        }
+        let asked = if STATISTICS.contains(&text) { Asked::Statistics } else { Asked::Nothing };
+        let started = self.watch.begin(self.allowance.left, asked)?;
         let ran = self.db.execute_batch(text);
         {
             // The statements of ours that open the schema begin fresh, too.
@@ -1056,24 +1164,10 @@ impl Restore {
             watch.ends = None;
             watch.asked = Asked::Nothing;
         }
-        self.left = self.left.saturating_sub(started.elapsed());
-        ran.map_err(|error| self.reason(error))?;
+        self.allowance.left = self.allowance.left.saturating_sub(started.elapsed());
+        ran.map_err(|error| self.watch.reason(error, self.allowance.limits.size))?;
         self.ran += 1;
         Ok(())
-    }
-
-    /// The reason behind an error, or the error.
-    fn reason(&self, error: rusqlite::Error) -> Problem {
-        let mut watch = self.watch.get();
-        if let Some(why) = watch.why.take() {
-            return why;
-        }
-        if words(&error).0 == Some(ErrorCode::DiskFull) {
-            // SQLite has this one word for a full disk and for `max_page_count`.
-            let full = watch.rooms.iter().find_map(|room| room.check().err());
-            return full.unwrap_or(Problem::TooLarge(self.size));
-        }
-        Problem::from(error)
     }
 
     /// The tables behind a virtual table come out of the dump, so it is not made again with
@@ -1091,7 +1185,7 @@ impl Restore {
         let added = self.db.execute(statement, rusqlite::params_from_iter(values));
         self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)?;
         self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-        added.map_err(|error| self.reason(error))?;
+        added.map_err(|error| self.watch.reason(error, self.allowance.limits.size))?;
         self.ran += 1;
         Ok(())
     }

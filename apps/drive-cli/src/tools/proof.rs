@@ -76,7 +76,6 @@ fn count(cx: &Ctx<'_, '_>, how: &Count) -> Result<(u64, u64), Failure> {
     let run = |spec: &ProcSpec| restore::run_probe(cx, spec, "The restored copy could not be read");
     match how {
         Count::None => Ok((0, 0)),
-        Count::Sqlite(file) => sqlite::count(file).map_err(|why| failed("restore-not-read", why)),
         Count::Print(spec) => {
             let out = String::from_utf8_lossy(&run(spec)?).to_string();
             let mut numbers = out.split_whitespace().map(str::parse::<u64>);
@@ -300,18 +299,20 @@ fn write_scratch(test: &Test<'_>, path: &Path) -> Result<(), Failure> {
 fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, limits: sqlite::Limits, work: &Path) -> Result<Proof, Failure> {
     let path = work.join("scratch.db");
     let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path.display().to_string(), work)?, &*cx.parts.runner)?;
-    match &plan.sink {
+    let mut allowance = match &plan.sink {
         Sink::File => {
             write_scratch(test, &path)?;
-            restore::integrity_check(&path)?;
+            let mut allowance = sqlite::Allowance::of(limits, &path);
+            restore::check_file(&path, &mut allowance, WHAT)?.map_err(|why| restore::damaged(WHAT, &why, "The copy of this test is removed"))?;
+            allowance
         }
         Sink::Sqlite => {
             perm::write_file(&path, b"", 0o600, true)?;
-            restore::run_sql(&path, limits, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?;
+            restore::run_sql(&path, limits, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?.allowance
         }
         Sink::Tool(_) => return Err(Failure::new(exit::FAILED, "bad-plan", "no tool restores a sqlite file".to_string())),
-    }
-    let (tables, rows) = count(cx, &plan.count)?;
+    };
+    let (tables, rows) = sqlite::count(&path, &mut allowance).map_err(|why| failed("restore-not-read", why))?;
     Ok(Proof {
         things: "tables",
         count: tables,

@@ -24,13 +24,17 @@ fn restore(to: &Path, sql: &[u8], piece: usize) -> Result<(), Problem> {
 
 fn restore_within(limits: Limits, to: &Path, sql: &[u8], piece: usize) -> Result<(), Problem> {
     fs::write(to, b"").unwrap();
-    let mut into = Restore::into_empty(to, limits)?;
+    let mut into = Restore::into_empty(to, Allowance::of(limits, to))?;
     for part in sql.chunks(piece) {
         if into.write_all(part).is_err() {
             return Err(into.problem().expect("a write that fails has a reason"));
         }
     }
-    into.finish()
+    into.finish().map(|_| ())
+}
+
+fn health_of(file: &Path) -> Health {
+    check(file, Depth::Full, &mut Allowance::without_end()).unwrap()
 }
 
 fn refused(sql: &str) -> Problem {
@@ -73,7 +77,7 @@ fn a_dump_brings_back_every_kind_of_value_and_table() {
     );
     let sql = dump_of(&live);
     restore(&back, &sql, 4096).unwrap();
-    assert_eq!(check(&back, Depth::Full), Health::Whole);
+    assert_eq!(health_of(&back), Health::Whole);
 
     for ask in [
         "SELECT id || typeof(v) || ' ' || CASE typeof(v) WHEN 'real' THEN printf('%!.17g', v) ELSE hex(v) END FROM vals ORDER BY id",
@@ -91,7 +95,8 @@ fn a_dump_brings_back_every_kind_of_value_and_table() {
         assert!(!had.is_empty() || ask.contains("noted"), "{ask}");
         assert_eq!(in_sqlite_file(&back, ask), had, "{ask}");
     }
-    assert_eq!(count(&back).unwrap(), count(&live).unwrap());
+    let rows = |file: &Path| count(file, &mut Allowance::without_end()).unwrap();
+    assert_eq!(rows(&back), rows(&live));
 
     // The counter goes on after the row that was deleted, and the trigger works.
     sqlite_file(&back, "INSERT INTO counted(x) VALUES('four'); INSERT INTO pairs VALUES(3, 'q');");
@@ -112,7 +117,7 @@ fn a_dump_of_the_sqlite3_program_goes_back_with_its_full_text_tables() {
         for piece in [1, 65536] {
             let back = dir.join(&format!("{n}-{piece}.db"));
             restore(&back, sql.as_bytes(), piece).unwrap();
-            assert_eq!(check(&back, Depth::Full), Health::Whole);
+            assert_eq!(health_of(&back), Health::Whole);
             assert_eq!(in_sqlite_file(&back, "SELECT title FROM ft WHERE ft MATCH 'dog'"), ["two"]);
             assert_eq!(in_sqlite_file(&back, "SELECT x FROM f4 WHERE f4 MATCH 'world'"), ["hello world"]);
             assert_eq!(in_sqlite_file(&back, "SELECT v FROM n ORDER BY id"), ["0.1", "inf"]);
@@ -132,7 +137,7 @@ fn a_dump_of_a_newer_sqlite3_program_goes_back() {
     for (n, sql) in [one, several].into_iter().enumerate() {
         let back = dir.join(&format!("{n}.db"));
         restore(&back, sql, 4096).unwrap();
-        assert_eq!(check(&back, Depth::Full), Health::Whole);
+        assert_eq!(health_of(&back), Health::Whole);
         assert_eq!(
             in_sqlite_file(&back, "SELECT ifnull(note, 'none') FROM plain ORDER BY id"),
             ["one", "two\nlines", "none", "it's; so", "tab\t\u{1b}[1m"]
@@ -154,7 +159,7 @@ fn ordinary(name: &str, then: impl Fn(&Path)) {
     for (n, sql) in [old, new].into_iter().enumerate() {
         let back = dir.join(&format!("{n}.db"));
         restore(&back, sql, 4096).unwrap();
-        assert_eq!(check(&back, Depth::Full), Health::Whole);
+        assert_eq!(health_of(&back), Health::Whole);
         then(&back);
     }
 }
@@ -218,7 +223,7 @@ fn a_dump_that_clears_counters_nobody_has_goes_back() {
     let back = dir.join("back.db");
     let sql = b"PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE t(a);\nDELETE FROM sqlite_sequence;\nCOMMIT;\n";
     restore(&back, sql, 4096).unwrap();
-    assert_eq!(check(&back, Depth::Full), Health::Whole);
+    assert_eq!(health_of(&back), Health::Whole);
     sqlite_file(&back, "CREATE TABLE c(id INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO c VALUES(7);");
     assert_eq!(in_sqlite_file(&back, "SELECT seq FROM sqlite_sequence"), ["7"]);
 }
@@ -345,25 +350,123 @@ fn a_restore_ends_at_its_size_its_time_and_the_room_of_the_disk() {
     assert_eq!(restore_within(none, &to, b"CREATE TABLE t(a);\n", 4096), Err(Problem::TooLong(Duration::ZERO)));
     // One long statement: SQLite is stopped while it runs.
     fs::write(&to, b"").unwrap();
-    let mut into = Restore::into_empty(&to, Limits::for_a_dump_of(0)).unwrap();
+    let mut into = Restore::into_empty(&to, Allowance::of(Limits::for_a_dump_of(0), &to)).unwrap();
     into.write_all(b"CREATE TABLE t(a);\n").unwrap();
     into.write_all("INSERT INTO t VALUES(1);\n".repeat(3000).as_bytes()).unwrap();
-    into.left = Duration::from_millis(20);
+    into.allowance.left = Duration::from_millis(20);
     let slow = b"CREATE INDEX i ON t(length(replace(hex(zeroblob(200000 + a)), '0', 'ab')));\n";
     assert!(into.write_all(slow).is_err());
     assert!(matches!(into.problem(), Some(Problem::TooLong(_))));
 
     // Another program fills the disk in the meantime.
     fs::write(&to, b"").unwrap();
-    let mut into = Restore::into_empty(&to, limits).unwrap();
+    let mut into = Restore::into_empty(&to, Allowance::of(limits, &to)).unwrap();
     let folder = to.parent().unwrap().to_path_buf();
     {
         let mut watch = into.watch.get();
-        watch.rooms.push(Room { folder: folder.clone(), keep: u64::MAX });
-        watch.looked = Instant::now().checked_sub(LOOK_AT_THE_DISKS).unwrap();
+        watch.room = Some(Room { folder: folder.clone(), keep: u64::MAX });
+        watch.looked = Instant::now().checked_sub(LOOK_AT_THE_DISK).unwrap();
     }
     assert!(into.write_all(b"CREATE TABLE t(a);\n").is_err());
     assert_eq!(into.problem(), Some(Problem::DiskFull(folder, u64::MAX)));
+}
+
+/// A query of a few words that never ends. It gives no row, so nothing grows: only the time can end it.
+static ENDLESS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i AS rowid, i AS id, 'x' AS c0 FROM n WHERE i < 0";
+
+/// Making a view runs nothing, so a dump may do it. Where the view has the name of the texts of a full-text
+/// table, the check of the new file reads it, and that never came to its end.
+#[test]
+fn the_check_of_a_restored_database_ends_with_the_time_of_the_restore() {
+    let dir = TestDir::new("sqlite-check-ends");
+    let (live, back) = (dir.join("live.db"), dir.join("back.db"));
+    sqlite_file(&live, "CREATE VIRTUAL TABLE w USING fts5(a, columnsize=0);");
+    let whole = String::from_utf8(dump_of(&live)).unwrap();
+    let texts = whole.lines().find(|line| line.starts_with("CREATE TABLE 'w_content'")).expect("the table with the texts");
+    let forged = whole.replace(texts, "").replace("COMMIT;", &format!("CREATE VIEW w_content AS {ENDLESS};\nCOMMIT;"));
+    restore(&back, forged.as_bytes(), 4096).unwrap();
+    let time = Duration::from_millis(300);
+    let mut allowance = Allowance::of(Limits { time, ..Limits::for_a_dump_of(0) }, &back);
+    assert_eq!(check(&back, Depth::Full, &mut allowance), Err(Problem::TooLong(time)));
+    // The count of the rows comes after the check and has what the check left.
+    assert_eq!(count(&back, &mut allowance), Err(Problem::TooLong(time)));
+}
+
+/// The same in the file of a database: here the check is content, and the count of the rows reads the view.
+#[test]
+fn the_count_of_the_rows_of_a_restored_database_ends_with_the_time_of_the_restore() {
+    let dir = TestDir::new("sqlite-count-ends");
+    let file = dir.join("forged.db");
+    sqlite_file(&file, &format!("CREATE VIEW v AS {ENDLESS}; CREATE VIRTUAL TABLE w USING fts5(c0, content='v', content_rowid='id');"));
+    let time = Duration::from_millis(300);
+    let mut allowance = Allowance::of(Limits { time, ..Limits::for_a_dump_of(0) }, &file);
+    assert_eq!(count(&file, &mut allowance), Err(Problem::TooLong(time)));
+}
+
+/// SQLite sorted a large index in `/var/tmp`, where nobody looked at the free room. It has one folder for the
+/// whole program, so this test starts itself again and is alone there.
+#[test]
+fn temporary_files_go_beside_the_new_database() {
+    const CHILD: &str = "AZDRIVE_TEST_SQLITE_FOLDER";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = TestDir::new("sqlite-temporary");
+        let file = dir.join("new.db");
+        let folder = file.parent().unwrap().to_str().unwrap();
+        let other = Connection::open_in_memory().unwrap();
+        let named = || other.query_row("PRAGMA temp_store_directory", [], |row| row.get::<_, String>(0)).unwrap();
+        fs::write(&file, b"").unwrap();
+        let _into = Restore::into_empty(&file, Allowance::of(Limits::for_a_dump_of(0), &file)).unwrap();
+        assert_eq!(named(), folder);
+        other.execute_batch("PRAGMA temp_store_directory='';").unwrap();
+        count(&file, &mut Allowance::of(Limits::for_a_dump_of(0), &file)).unwrap();
+        assert_eq!(named(), folder);
+        println!("the child was here");
+        return;
+    }
+    let test = format!("{}::temporary_files_go_beside_the_new_database", module_path!().split_once("::").unwrap().1);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    let out = child.args([test.as_str(), "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("the child was here"), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_dump_calls_only_the_functions_that_a_table_needs() {
+    let dir = TestDir::new("sqlite-functions");
+    let back = dir.join("back.db");
+    let usual = r#"BEGIN;
+        CREATE TABLE t(id TEXT DEFAULT (LOWER(hex(randomblob(16)))), made TEXT DEFAULT CURRENT_TIMESTAMP, day TEXT DEFAULT (strftime('%Y', 'now')),
+            data TEXT CHECK (json_valid(data)), kind TEXT AS (data ->> '$.kind') STORED, mail TEXT CHECK (mail LIKE '%@%' AND mail NOT GLOB '* *'));
+        CREATE INDEX i ON t(coalesce(json_extract(data, '$.n'), 0), substr(mail, 1, instr(mail, '@')));
+        INSERT INTO t(data, mail) VALUES('{"kind":"a","n":2}', replace('ann|example.org', '|', char(64)));
+        COMMIT;"#;
+    restore(&back, usual.as_bytes(), 4096).unwrap();
+    assert_eq!(in_sqlite_file(&back, "SELECT kind || mail || length(id) FROM t"), ["aann@example.org32"]);
+
+    for (call, name) in [("sqlite_version()", "sqlite_version"), ("rtreecheck('main', 't')", "rtreecheck"), ("last_insert_rowid()", "last_insert_rowid")] {
+        let sql = format!("CREATE TABLE t(a);\nINSERT INTO t VALUES({call});");
+        assert_eq!(refused(&sql), Problem::Refused(Refusal::Function(name.to_string())), "{call}");
+    }
+}
+
+/// A database that comes from somebody else can have a schema that does more than it says. SQLite has two
+/// settings against that, and each database is opened with both.
+#[test]
+fn a_database_that_is_opened_cannot_change_its_schema_or_look_around_by_itself() {
+    let dir = TestDir::new("sqlite-opened");
+    let file = dir.join("foreign.db");
+    sqlite_file(&file, "CREATE TABLE t(a); CREATE VIRTUAL TABLE w USING fts5(a); CREATE VIEW v AS SELECT file FROM pragma_database_list;");
+    let db = open(&file, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    let why = |sql: &str| db.execute_batch(sql).expect_err(sql).to_string();
+    // The defensive mode: the tables behind a virtual table, and the schema, also when a statement asks to open it.
+    let shadow = why("INSERT INTO w_content VALUES(1, 'x');");
+    assert!(shadow.contains("may not be modified"), "{shadow}");
+    let schema = why("PRAGMA writable_schema=ON; DELETE FROM sqlite_schema;");
+    assert!(schema.contains("may not be modified"), "{schema}");
+    // The schema is not trusted: a view that asks where the file lies is refused, and the same question from us is answered.
+    let view = why("SELECT file FROM v;");
+    assert!(view.contains("unsafe use"), "{view}");
+    db.execute_batch("SELECT file FROM pragma_database_list;").unwrap();
 }
 
 #[test]
@@ -439,7 +542,7 @@ fn what_is_no_database_says_so() {
     let text = dir.join("text.db");
     fs::write(&text, "a letter, and no database at all. ".repeat(200)).unwrap();
     assert!(matches!(dump(&text, |_| ()), Err(Problem::Damaged(_))));
-    assert!(matches!(check(&text, Depth::Quick), Health::Damaged(_)));
+    assert!(matches!(check(&text, Depth::Quick, &mut Allowance::without_end()), Ok(Health::Damaged(_))));
 }
 
 /// A name that looks like an address with settings is a file name.

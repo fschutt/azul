@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -18,7 +18,7 @@ use azul_storage::{
 };
 
 use crate::{
-    tools::keys,
+    tools::{keys, timefmt::stamp},
     tools_harness::{damaged_sqlite_file, in_sqlite_file, mode_of, sqlite_file, Effect, Program, StdoutWhen, World, NOW},
 };
 
@@ -411,17 +411,27 @@ fn json_of(w: &mut World, set: &str, to: &str) -> serde_json::Value {
 }
 
 #[test]
-fn a_restored_sqlite_file_that_is_not_whole_is_said_and_left_in_place() {
+fn a_restored_sqlite_file_that_is_not_whole_never_takes_the_place_of_the_old_one() {
     let mut w = world("restore-sqlite-bad");
     let db = w.path("app.db");
     damaged_sqlite_file(&db);
     let made = w.run(&["backup", "db", "sqlite", &db.display().to_string(), "--set", "app"], b"");
     assert_eq!(made.code, 1, "{}", made.stderr);
-    let to = w.path("copy.db").display().to_string();
-    let out = restore(&mut w, &["sqlite", &object_key("backups/app", NOW, "sqlite"), "--to", &to]);
+    let target = w.path("copy.db");
+    let to = target.display().to_string();
+    let kept = PathBuf::from(format!("{to}.{}.damaged", stamp(NOW)));
+    let bad = object_key("backups/app", NOW, "sqlite");
+    let out = restore(&mut w, &["sqlite", &bad, "--to", &to]);
     assert_eq!(out.code, 65, "{}", out.stderr);
-    assert!(out.stderr.contains("fails PRAGMA integrity_check"), "{}", out.stderr);
-    assert!(Path::new(&to).is_file(), "the file is left for the owner to look at");
+    assert!(out.stderr.contains("fails PRAGMA integrity_check") && out.stderr.contains(&kept.display().to_string()), "{}", out.stderr);
+    assert!(kept.is_file() && !target.exists(), "the file is left for the owner to look at, under another name");
+
+    // The database that is there may be the only good one.
+    sqlite_file(&target, "CREATE TABLE t(a); INSERT INTO t VALUES('the good row');");
+    let over = restore(&mut w, &["sqlite", &bad, "--to", &to, "--overwrite-confirm", &to]);
+    assert_eq!(over.code, 65, "{}", over.stderr);
+    assert!(over.stderr.contains("is as it was"), "{}", over.stderr);
+    assert_eq!(in_sqlite_file(&target, "SELECT a FROM t"), ["the good row"]);
 }
 
 #[test]

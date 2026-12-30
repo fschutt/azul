@@ -293,17 +293,29 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         (Target::Path(path), Sink::File) => {
             let mut part = perm::PartFile::create(path, 0o600, there)?;
             let got = checked.read(drive, part.writer(), &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))?;
+            if plan.engine == "sqlite" {
+                // Before the file gets the name: a backup can hold the copy of a damaged database, and the one that is there may be the only good one.
+                let mut allowance = sqlite::Allowance::of(limits, part.path());
+                match check_file(part.path(), &mut allowance, "restore db")? {
+                    Ok(said) => health = Some(said),
+                    Err(why) => {
+                        let kept = part.commit_beside(&format!(".{}.damaged", timefmt::stamp(report.meta.created)))?;
+                        let left = if there { format!("{} is as it was. ", path.display()) } else { String::new() };
+                        return Err(damaged("restore db", &why, &format!("{left}The restored file is {} for you to look at", kept.display())));
+                    }
+                }
+            }
             remove_empty(path)?;
             part.commit()?;
             got
         }
         (Target::Path(path), Sink::Sqlite) => {
             let part = perm::PartFile::create(path, 0o600, false)?;
-            let (got, said) = run_sql(part.path(), limits, "restore db", &mut |out| checked.read(drive, out, &secret, &Control::none()))?;
-            health = Some(said);
+            let ran = run_sql(part.path(), limits, "restore db", &mut |out| checked.read(drive, out, &secret, &Control::none()))?;
+            health = Some(ran.health);
             remove_empty(path)?;
             part.commit()?;
-            got
+            ran.got
         }
         (target_kind, Sink::Tool(spec)) => {
             if let Target::Database { create, .. } = target_kind {
@@ -339,10 +351,6 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             return Err(Failure::new(exit::FAILED, "bad-plan", "a database is not restored by writing a file".to_string()));
         }
     };
-    let checked = match (health, &plan.target) {
-        (None, Target::Path(path)) if plan.engine == "sqlite" => Some(integrity_check(path)?),
-        (health, _) => health,
-    };
     let said = word_of(&plan, &target);
     if cx.settings.json {
         return cx.print_json(&json!({
@@ -358,7 +366,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "tool": tool,
             "created": created,
             "overwritten": there,
-            "integrity_check": checked,
+            "integrity_check": health,
             "collations_replaced": replaced,
         }));
     }
@@ -372,7 +380,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         timefmt::utc(report.meta.created),
         report.meta.tool,
     ));
-    if let Some(result) = checked {
+    if let Some(result) = health {
         cx.note(&format!("restore db: PRAGMA integrity_check says {result}"));
     }
     Ok(())
@@ -561,25 +569,46 @@ fn archive_source(found: &[Collection], target: &str) -> Result<String, Failure>
     }
 }
 
-/// What the check of a whole file says, for the user. `Err`: what is wrong with the file.
-fn health_of(file: &Path) -> Result<String, String> {
-    match sqlite::check(file, sqlite::Depth::Full) {
+/// Asks SQLite whether the new file `file` is whole. `Ok(Ok)`: its answer, for the user. `Ok(Err)`: what is wrong with the file.
+///
+/// # Errors
+///
+/// When the `allowance` was used up before SQLite had an answer.
+pub(super) fn check_file(file: &Path, allowance: &mut sqlite::Allowance, what: &str) -> Result<Result<String, String>, Failure> {
+    let health = sqlite::check(file, sqlite::Depth::Full, allowance).map_err(|why| not_restored(what, &why))?;
+    Ok(match health {
         sqlite::Health::Whole => Ok("ok".to_string()),
         sqlite::Health::RowsBreakRules(rows) => Ok(rows),
         sqlite::Health::CannotTell(why) => Ok(format!("nothing: {why}")),
         sqlite::Health::Damaged(why) => Err(why.chars().take(200).collect()),
-    }
+    })
 }
 
-/// A restored sqlite file is asked whether it is whole.
-pub(super) fn integrity_check(file: &Path) -> Result<String, Failure> {
-    health_of(file).map_err(|why| {
-        Failure::new(
-            exit::INTEGRITY,
-            "restore-not-whole",
-            format!("the restored file {} fails PRAGMA integrity_check ({why}). It is left in place for you to look at", file.display()),
-        )
-    })
+/// The backup came back as it was made, and the database in it is damaged. `left`: what is on the disk now.
+pub(super) fn damaged(what: &str, why: &str, left: &str) -> Failure {
+    Failure::new(
+        exit::INTEGRITY,
+        "restore-not-whole",
+        format!("{what}: the database of the backup fails PRAGMA integrity_check ({why}). {left}"),
+    )
+}
+
+/// SQLite stopped the restore, or was stopped.
+fn not_restored(what: &str, why: &sqlite::Problem) -> Failure {
+    let (exit, code) = match why {
+        sqlite::Problem::Refused(_) => (exit::REFUSED, DUMP_REFUSED),
+        sqlite::Problem::Locked
+        | sqlite::Problem::CannotOpen(_)
+        | sqlite::Problem::Damaged(_)
+        | sqlite::Problem::RowTooLong(_)
+        | sqlite::Problem::TooLarge(_)
+        | sqlite::Problem::TooLong(_)
+        | sqlite::Problem::DiskFull(..)
+        | sqlite::Problem::NotWhole
+        | sqlite::Problem::Said(_)
+        | sqlite::Problem::Stopped => (exit::TOOL_FAILED, "restore-failed"),
+    };
+    Failure::new(exit, code, format!("{what}: {why}. No file was made"))
 }
 
 /// How large the database of an SQLite dump of `bytes` may become, and how long that may take: the flags of
@@ -609,6 +638,15 @@ pub(super) fn sqlite_limits(cx: &Ctx<'_, '_>, what: &str, engine: &str, bytes: u
     Ok(limits)
 }
 
+/// A dump that ran into a file.
+pub(super) struct Ran {
+    got: Opened,
+    /// What the check of the file said.
+    health: String,
+    /// What is left of the limits, for whoever reads the file next.
+    pub allowance: sqlite::Allowance,
+}
+
 /// Runs the SQL of a backup into the empty file `file`, and asks SQLite whether the file is whole. `read`
 /// writes the backup to what it is given. The caller gives the file its name when all of this went well.
 pub(super) fn run_sql(
@@ -616,39 +654,18 @@ pub(super) fn run_sql(
     limits: sqlite::Limits,
     what: &str,
     read: &mut dyn FnMut(&mut dyn Write) -> Result<Opened, OpsError>,
-) -> Result<(Opened, String), Failure> {
-    let failed = |why: &sqlite::Problem| {
-        let (exit, code) = match why {
-            sqlite::Problem::Refused(_) => (exit::REFUSED, DUMP_REFUSED),
-            sqlite::Problem::Locked
-            | sqlite::Problem::CannotOpen(_)
-            | sqlite::Problem::Damaged(_)
-            | sqlite::Problem::RowTooLong(_)
-            | sqlite::Problem::TooLarge(_)
-            | sqlite::Problem::TooLong(_)
-            | sqlite::Problem::DiskFull(..)
-            | sqlite::Problem::NotWhole
-            | sqlite::Problem::Said(_)
-            | sqlite::Problem::Stopped => (exit::TOOL_FAILED, "restore-failed"),
-        };
-        Failure::new(exit, code, format!("{what}: {why}. No file was made"))
-    };
-    let mut restore = sqlite::Restore::into_empty(file, limits).map_err(|why| failed(&why))?;
+) -> Result<Ran, Failure> {
+    let failed = |why: sqlite::Problem| not_restored(what, &why);
+    let mut restore = sqlite::Restore::into_empty(file, sqlite::Allowance::of(limits, file)).map_err(failed)?;
     let got = read(&mut restore);
     // The write that failed has made the read fail: this is the reason.
     if let Some(why) = restore.problem() {
-        return Err(failed(&why));
+        return Err(failed(why));
     }
     let got = got.map_err(|e| from_ops(&e, what))?;
-    restore.finish().map_err(|why| failed(&why))?;
-    let said = health_of(file).map_err(|why| {
-        Failure::new(
-            exit::INTEGRITY,
-            "restore-not-whole",
-            format!("{what}: the SQL of the backup makes a database that fails PRAGMA integrity_check ({why}). No file was made"),
-        )
-    })?;
-    Ok((got, said))
+    let mut allowance = restore.finish().map_err(failed)?;
+    let health = check_file(file, &mut allowance, what)?.map_err(|why| damaged(what, &why, "No file was made"))?;
+    Ok(Ran { got, health, allowance })
 }
 
 #[cfg(test)]

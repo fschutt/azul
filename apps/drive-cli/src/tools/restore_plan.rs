@@ -131,11 +131,9 @@ pub enum Count {
     /// A client that takes a query as its last argument, and the query for the names of the tables,
     /// quoted for the next query.
     Sql { ask: ProcSpec, flag: &'static str, tables: &'static str },
-    /// The SQLite of this program counts in this file.
-    Sqlite(PathBuf),
     /// A program that prints the number of tables and the number of rows.
     Print(ProcSpec),
-    /// There is no way to ask.
+    /// Nobody to ask: SQLite is in this program and counts itself ([`super::sqlite::count`]), and redis tells its number of keys in another way.
     None,
 }
 
@@ -395,7 +393,7 @@ fn sqlite(o: &RestoreOptions) -> Result<RestorePlan, Failure> {
     };
     Ok(RestorePlan {
         engine: "sqlite".to_string(),
-        count: Count::Sqlite(path.clone()),
+        count: Count::None,
         target: Target::Path(path),
         sink,
         secret_files: Vec::new(),
