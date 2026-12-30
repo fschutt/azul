@@ -43,7 +43,7 @@ fn server(dir: &TempDir, name: &str) -> (Store, Store) {
 
 /// Puts a certificate for the key `number` in place, which ends at `end`. Gives its digest.
 fn put(site: &Store, number: u8, end: u64) -> [u8; 32] {
-    let chain = pki::chain_for_es256(&[HOST], (NOW - 30 * DAY, end), 9, &key(number).public_sec1());
+    let chain = pki::chain_for_es256(&[HOST], (NOW - 30 * DAY, end), 9, key(number).public_sec1());
     let bundle = certs::join_bundle(&chain, acme::key_pem(&key(number)).as_bytes());
     perm::make_private_dir(&site.tls_dir()).unwrap();
     perm::write_file(&site.bundle_file(), &bundle, 0o600, true).unwrap();
