@@ -14,7 +14,7 @@ use serde_json::json;
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::keychain::{self, Read};
-use super::map::Root;
+use super::map::{OldKey, Root};
 use super::out::{self, Action};
 
 /// The run's variable a window hands a secret in (a database token, a Platform API token, a
@@ -1039,12 +1039,16 @@ pub fn secrets_set(cfg: &CtlConfig, env: &str, values: &str) -> anyhow::Result<A
 
 // ---- the cluster-map key -------------------------------------------------------------------------
 
-/// [`map_key_init_with`] for the setup window, which names no root key.
+/// [`map_key_init_with`] for the setup window. The root key comes out of the recovery kit that the window just made and the person keeps
+/// ([`super::kit::given`]); the local cluster needs none.
 ///
 /// # Errors
-/// As [`map_key_init_with`].
+/// As [`map_key_init_with`], and when the kit does not read.
 pub async fn map_key_init(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result<Action> {
-    map_key_init_with(ctl, env, Root::NotNamed, dry_run).await
+    match super::kit::given()? {
+        Some(kit) => super::kit::found(ctl, env, &kit, dry_run).await,
+        None => map_key_init_with(ctl, env, Root::NotNamed, dry_run).await,
+    }
 }
 
 /// Makes `env`'s first cluster-map key (generation 0) in this computer's key store and puts the root
@@ -1098,14 +1102,18 @@ pub async fn map_key_init_with(
     Ok(a)
 }
 
-/// `map key rotate` for the setup window. The window names no root key, so this works for the local cluster; for another one the answer
-/// says which command to run.
+/// `map key rotate` for the setup window. The root key comes out of the recovery kit that the person typed in ([`super::kit::given`]); the
+/// local cluster needs none. The window offers this for a key that somebody else may have, so the old one ends at once.
 ///
 /// # Errors
-/// As [`super::map::rotate()`].
+/// As [`super::map::rotate()`], and when the kit does not read.
 pub async fn map_key_rotate(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result<Action> {
+    let kit = super::kit::given()?;
+    let root = kit
+        .as_ref()
+        .map_or(Root::NotNamed, |kit| Root::Open(kit.root_key()));
     let ask = super::map::NotSignedHere::Ask;
-    super::map::rotate(ctl, env, Root::NotNamed, ask, true, dry_run).await
+    super::map::rotate(ctl, env, root, OldKey::EndsNow, ask, true, dry_run).await
 }
 
 // ---- what is encrypted ---------------------------------------------------------------------------
