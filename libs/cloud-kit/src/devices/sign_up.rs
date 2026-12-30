@@ -263,3 +263,7 @@ pub(super) fn wall_clock() -> Stamp {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     Stamp::from_secs(since.map_or(0, |since| since.as_secs()))
 }
+
+#[cfg(test)]
+#[path = "sign_up_test.rs"]
+mod tests;
