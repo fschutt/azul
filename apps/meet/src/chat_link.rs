@@ -89,6 +89,15 @@ pub(crate) fn close(s: &mut MeetState) {
     }
 }
 
+/// This side has a new endpoint: the connections went with the one before, and the open room is announced and its people are dialed anew.
+pub(crate) fn on_new_endpoint(s: &mut MeetState) {
+    s.chat_conns.clear();
+    s.chat_pending.clear();
+    if let Some(link) = s.chat_link.take() {
+        open(s, &link.room);
+    }
+}
+
 /// Ends the chat connections of `room` and forgets who may connect for it (the link closed, or
 /// the call of the room was left).
 pub(crate) fn forget_room(s: &mut MeetState, room: &str) {
