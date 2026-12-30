@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 
-use azlin_entitle::AccountId;
 use azlin_proto::hrana::Client;
 use azlin_proto::{b64_decode, units::Days};
 use azlin_regbase::{RegionId, RegionSet};
@@ -294,6 +293,48 @@ fn an_account_that_cannot_be_served_does_not_stand_in_the_way() {
         }
     }
     assert_eq!(seen, accounts);
+}
+
+/// Somebody stole the payments key. The storage had the entitlement of every account, and all of them are owed again, above
+/// the number that the storage knows from us.
+#[test]
+fn after_a_theft_of_the_key_every_account_gets_a_new_entitlement() {
+    let w = world();
+    let accounts: Vec<String> = (1..=3).map(|n| format!("{n:032x}")).collect();
+    for account in &accounts {
+        let mut token = period_token(&w.db);
+        token["account"] = json!(account);
+        let shown = ready(redeem(&w.svc, &w.plans, &token, UnixSecs::new(T)));
+        assert_eq!(shown.unwrap_or_else(|r| r).status, 200);
+    }
+    let told: Vec<Told> = accounts
+        .iter()
+        .map(|account| Told {
+            account: account.clone(),
+            said: Delivered::Has { version: 1 },
+        })
+        .collect();
+    let owed = |told: Vec<Told>| papers(w.work(&Work::Owed { told, after: None }).unwrap());
+    assert_eq!(owed(told), []);
+    let all = Did::Again {
+        accounts: 3,
+        next: None,
+    };
+    assert_eq!(w.work(&Work::Again { after: None }).unwrap(), all);
+    let next: Vec<(String, u64)> = owed(vec![])
+        .into_iter()
+        .map(|paper| (paper.account, paper.version))
+        .collect();
+    let want: Vec<(String, u64)> = accounts.iter().map(|a| (a.clone(), 2)).collect();
+    assert_eq!(next, want);
+    let last = Work::Again {
+        after: Some(accounts[2].clone()),
+    };
+    assert!(matches!(w.work(&last), Ok(Did::Again { accounts: 0, .. })));
+    let nobody = Work::Again {
+        after: Some("no number".to_string()),
+    };
+    assert!(w.work(&nobody).is_err());
 }
 
 #[test]
