@@ -106,6 +106,15 @@ pub fn connect(
     storage: &StorageAddress,
     starts: &Starts,
 ) -> Result<Arc<Client>, Fault> {
+    let settings = starts(client_folder(folder), Way::by_text(storage));
+    started(folder, settings)
+}
+
+/// Starts the client with these settings, and accepts the list of the servers when this folder has none yet.
+pub(super) fn started(
+    folder: &AccountFolder,
+    settings: ClientSettings,
+) -> Result<Arc<Client>, Fault> {
     create_private_dir(&folder.dir()).map_err(|why| Fault::Computer(why.to_string()))?;
     block_on(accepted(settings))?.map(Arc::new)
 }

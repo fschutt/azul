@@ -8,7 +8,7 @@ use azlin_client::{
     NoTime, NotDone,
 };
 use azlin_seams::Stamp;
-use azlin_session::{Ended, KeepFault, NotTaken, Refused, Said};
+use azlin_session::{Ended, NotTaken, Refused, Said};
 use azul_storage::{keyring::KeyringError, DriveError};
 
 use crate::error::CloudError;
@@ -80,18 +80,15 @@ impl Fault {
             Fault::BadList { why, .. } => why.is_alarm(),
             Fault::BadNote(_)
             | Fault::NotConfirmed
-            | Fault::BadCredential(NotTaken::OtherHistory | NotTaken::ForSomebodyElse)
-            | Fault::SignedOut(Ended::TokenUsedTwice) => true,
+            | Fault::BadCredential(NotTaken::OtherHistory | NotTaken::ForSomebodyElse) => true,
             Fault::NoAccount
             | Fault::HalfOpened
             | Fault::HasAccount
             | Fault::InUse
-            | Fault::SignedOut(Ended::NotKnown | Ended::TakenOut)
+            | Fault::SignedOut(_)
             | Fault::Waits { .. }
             | Fault::NoCredential(_)
-            | Fault::BadCredential(
-                NotTaken::Unreadable | NotTaken::NoToken | NotTaken::NotKept(_),
-            )
+            | Fault::BadCredential(NotTaken::Unreadable)
             | Fault::Busy
             | Fault::NoAnswer(_)
             | Fault::NoTime(_)
@@ -120,9 +117,6 @@ impl fmt::Display for Fault {
             }
             Fault::HasAccount => f.write_str("there is an account on this computer already"),
             Fault::InUse => f.write_str("another program has this account open"),
-            Fault::SignedOut(Ended::TokenUsedTwice) => f.write_str(
-                "this computer is signed out, because somebody else has used its sign-in",
-            ),
             Fault::SignedOut(Ended::NotKnown | Ended::TakenOut) => {
                 f.write_str("this computer is signed out; let it in again from another one")
             }
@@ -214,12 +208,6 @@ impl From<Refused> for Fault {
 impl From<NotTaken> for Fault {
     fn from(why: NotTaken) -> Fault {
         Fault::BadCredential(why)
-    }
-}
-
-impl From<KeepFault> for Fault {
-    fn from(why: KeepFault) -> Fault {
-        Fault::Computer(why.to_string())
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use azlin_creds::GrantClaims;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::RaftRequest;
-use azlin_regbase::{AccountId, DeviceId, FamilyId, HelloFrom, LeaderTime, LogIndex, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, HelloFrom, LeaderTime, LogIndex, SpaceId};
 use azlin_registry::check::Places;
 use azlin_registry::events::from_changes::from_changes;
 use azlin_registry::events::{Audience, DerivedEvent, EventKind, EventSubject};
@@ -191,7 +191,6 @@ pub(crate) async fn device(bed: &Bed, account: AccountId, number: u8) -> (Who, G
     let device = DeviceId::from_bytes([number; 16]);
     let claims = GrantClaims {
         device: Some(device),
-        family: Some(FamilyId::from_bytes([number; 16])),
         ..person.claims()
     };
     let credential = bed.authority.sign(claims);

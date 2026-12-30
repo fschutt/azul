@@ -1,6 +1,20 @@
-//! The free space of the disk a folder lies on.
+//! The free space of the disk a folder lies on, and a file that is there whole or not at all.
 
-use std::path::Path;
+use std::{fs, io, io::Write as _, path::Path};
+
+/// Puts `bytes` into the place of the file `path`. When the power fails in between, the file is the old one or the new one. The new bytes
+/// stand beside it as `*.new` until they are on the disk.
+///
+/// # Errors
+///
+/// The old file is still there.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = fs::File::create(&new)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&new, path)
+}
 
 /// Bytes a program that is not the super user may still write on the disk of `path`; `None` when
 /// the system does not say (then no free-space rule is applied, and the spool cap still is).

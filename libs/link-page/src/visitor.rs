@@ -21,6 +21,7 @@ use std::sync::Arc;
 use azlin_contract::native::ResponseFrame;
 use azlin_linkkit::{
     list::{Need, SharedList},
+    request::SendBack,
     visit::{Heard, Next, Over, Part, Program, Question, Shown, Stop, Visit},
     LinkUrl,
 };
@@ -242,7 +243,9 @@ fn json_of(shown: &Shown) -> Value {
             "download": files.rights == Rights::Download,
             "watermark": files.watermark == Switch::On,
             // To put files there, or to write a comment, he needs the app.
-            "app": files.request.is_some() || files.comments.is_some(),
+            "app": matches!(files.request, SendBack::To(_)) || files.comments.is_some(),
+            // The link takes files, and the key to which they are sealed does not come from whoever made the link.
+            "broken": files.request == SendBack::Broken,
             "files": rows(&files.list),
         }),
         Shown::Stopped(stop) => stopped(*stop),
@@ -291,7 +294,7 @@ fn stopped(stop: Stop) -> Value {
         Stop::TooManyDevices => ("devices", None, None),
         Stop::EnoughForToday { wait } => ("today", None, Some(wait.get())),
         // Whoever has an account opens it with the app, where he is signed in.
-        Stop::SignIn | Stop::AskFirst { request: _ } | Stop::AppOnly => ("app", None, None),
+        Stop::SignIn | Stop::AskFirst | Stop::AppOnly => ("app", None, None),
         Stop::NotForYou => ("others", None, None),
         Stop::TooManyTries { until } => ("tries", Some(until), None),
         Stop::TooManyTriesOfAll { until } => ("tries_of_all", Some(until), None),

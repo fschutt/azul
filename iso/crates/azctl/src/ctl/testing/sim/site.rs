@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azinit::s3d::control::Looked;
-use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as Scope};
+use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as NewsOf};
 use azinit::s3d::feed::source::{Coming, Source};
 use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
@@ -25,6 +25,7 @@ use azinit::s3d::native::answer::Ended;
 use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
 use azinit::s3d::native::limits::{Seat as Seated, Turn};
+use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
 use azinit::s3d::native::pay::Prices;
 use azinit::s3d::native::room::Used;
@@ -35,7 +36,7 @@ use azinit::s3d::placed::{session_open, BodyWritten};
 use azinit::s3d::raft::OwnCopy;
 use azinit::s3d::stored::{Stored, Wanted};
 use azinit::s3d::{used_in, NodeError};
-use azlin_chain::{TimeAnswer, TimeQuestion};
+use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
 use azlin_content::PackClass;
@@ -49,7 +50,7 @@ use azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot};
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
-use azlin_proto::raft::{ChunkRef, ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ChunkRef, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, Days, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DocumentKey, Exporter,
@@ -57,6 +58,7 @@ use azlin_regbase::{
     MetaGroupId, Place as ListPlace, PolicyEpoch, SpaceId,
 };
 use azlin_registry::check::Places;
+use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_seams::{hash48, Epoch, RestoreEpoch};
 use azlin_wire::body::Body as _;
@@ -67,7 +69,7 @@ use azlin_wire::values::{CredentialBytes, List, ObjectLength, PublicKey, ShardPl
 use azlin_wire::verbs::{
     Caller, HasMap, Hello, HelloAnswer, HelloBody, Load, MayLose, PackCancel, PackCancelAnswer,
     PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
-    ReceiptText,
+    ReceiptText, WhichObjects,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -150,7 +152,7 @@ impl Source for NoNews {
         no_news()
     }
 
-    fn pages(&self, _wanted: Vec<Scope>) -> Coming<Vec<Page>> {
+    fn pages(&self, _wanted: Vec<NewsOf>) -> Coming<Vec<Page>> {
         no_news()
     }
 
@@ -257,10 +259,10 @@ impl Store for Front {
         Read::Known(may(whether))
     }
 
-    async fn look<T: Send + 'static>(
+    async fn look_with<T: Send + 'static>(
         &self,
         _whether: &Whether,
-        _rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        _rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
         // the lists of the people are not part of this simulation
         Read::NotKnown(Why::NoAnswer)
@@ -285,6 +287,14 @@ impl Store for Front {
     }
 
     async fn time(&self, _question: TimeQuestion) -> Read<TimeAnswer> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn space_head(&self, _head: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn team_head(&self, _head: TeamHead) -> Read<SignedPaper<TeamHead>> {
         Read::NotKnown(Why::NoAnswer)
     }
 
@@ -350,19 +360,15 @@ impl Store for Front {
     async fn page(
         &self,
         shelf: &Shelf,
-        after: Option<&str>,
-        most: u32,
-    ) -> Result<ListPage, NodeError> {
-        let (bucket, prefix) = (
-            shelf.bucket().as_str().to_string(),
-            shelf.prefix().to_string(),
-        );
-        let after = after.map(str::to_string);
+        which: WhichObjects,
+        after: Option<String>,
+    ) -> Result<Vec<ListedRow>, NodeError> {
+        let shelf = shelf.clone();
         let page = self
             .seat
-            .read(move |db| db.list(&bucket, &prefix, None, after.as_deref(), most))
-            .await?;
-        page.map_err(|why| NodeError::Internal(why.to_string()))
+            .read(move |db| page(db, &shelf, which, after.as_deref()));
+        page.await?
+            .map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     /// Opens a session, as the node does it, and puts the bytes on the disks.
