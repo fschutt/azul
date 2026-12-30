@@ -4,8 +4,10 @@
 //! its end. So the door goes on when the store ends and starts again, and no program has to look for the other one.
 //!
 //! ```text
-//!  door ══ connections, proofs ══► s3d ══ rows ══► rows
-//!                                      ══ copies ► copy
+//!  door ══ connections ══► s3d ══ rows ═══► rows
+//!   ║                          ══ copies ═► copy
+//!   ║                          ══ keys ═══► keys
+//!   ╚════════════ proofs ═════════════════► keys
 //! ```
 
 use std::collections::btree_map::Entry;
@@ -23,14 +25,14 @@ use crate::s3d::node_rows::RowsSettings;
 use crate::s3d::offsite::program::CopySettings;
 use crate::util::line::Line;
 
-/// The lines of the store of a server with this node.toml: one or two for each program beside it.
+/// The lines of the store of a server with this node.toml: one for each program beside it.
 ///
-/// No program is started for work that node.toml does not name. Example: without `[offsite]` there is no `copy`.
+/// No program is started for work that node.toml does not name. Example: without `[offsite]` there is no `copy`. Every server has keys.
 #[must_use]
 pub fn lines_of(node: &NodeToml) -> Vec<LineName> {
     let mut lines = Vec::new();
     if node.native.is_some() {
-        lines.extend([LineName::Connections, LineName::Proofs]);
+        lines.push(LineName::Connections);
     }
     if RowsSettings::of(node).address(crate::s3d::BUILD).is_some() {
         lines.push(LineName::Rows);
@@ -38,6 +40,7 @@ pub fn lines_of(node: &NodeToml) -> Vec<LineName> {
     if CopySettings::of(node).is_some() {
         lines.push(LineName::Copies);
     }
+    lines.push(LineName::Keys);
     lines
 }
 
@@ -53,8 +56,8 @@ impl Ends {
         Ok(Ends { asks, answers })
     }
 
-    /// Whether a program has shut the line: that holds for every copy of its end, and for good. The filters of the door and of the disks refuse
-    /// that call, and those of `rows` and `copy` cannot, because TLS makes it for its connections.
+    /// Whether a program has shut the line: that holds for every copy of its end, and for good. The filters of the door, of `keys` and of the
+    /// disks refuse that call, and those of the store, `rows` and `copy` cannot, because TLS makes it for its connections.
     fn are_shut(&self) -> io::Result<bool> {
         // a call that shuts one direction shows at one of the two ends
         let shut = PollFlags::RDHUP | PollFlags::HUP;

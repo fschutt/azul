@@ -46,6 +46,23 @@ async fn a_wire_that_one_side_opens_carries_a_question_and_its_answer() {
     assert_eq!(gone.kind(), ErrorKind::BrokenPipe);
 }
 
+/// RED when a thread waits for good because the other program takes its question and says no word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_waits_for_an_answer_gives_up_in_time() {
+    let (asks, answers) = line();
+    let mut ours = asks.open_waiting(Duration::from_millis(300)).unwrap();
+    let mut theirs = answers.opened().await.unwrap();
+    theirs.write_all(b"three").await.unwrap();
+    let mut answer = [0u8; 5];
+    ours.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"three");
+    // `theirs` is there and silent
+    let late = ours.read_exact(&mut answer).unwrap_err();
+    assert_eq!(late.kind(), ErrorKind::WouldBlock);
+    let late = ours.write_all(&vec![0; 8 << 20]).unwrap_err();
+    assert_eq!(late.kind(), ErrorKind::WouldBlock);
+}
+
 /// The bytes do not fit into the socket at once, so both sides have to wait for each other many times.
 #[tokio::test]
 async fn both_directions_of_a_wire_flow_at_the_same_time() {

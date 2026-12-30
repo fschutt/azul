@@ -1,54 +1,17 @@
 //! The keys of the group on a cluster of one server, from the first identity key to a signed credential, and what happens when a key is
 //! revoked or the database is that of last week.
 
-use azlin_creds::{Credential, Holder as PaperFor, LogRef, Scope, Scopes};
-use azlin_keys::{ChainSeq, Span};
-use azlin_regbase::{
-    AccountRole, CredentialNonce, DeviceId, MemberId, Place, PolicyEpoch, SignerId,
-};
+use azlin_creds::{Credential, Holder as PaperFor};
+use azlin_keys::Span;
+use azlin_regbase::{AccountId, DeviceId, KeyEpoch};
+use azlin_registry::rows::KeyKind;
+use azlin_registry::session::MAX_CREDENTIAL_TTL;
 use azlin_registry::Change;
-use azlin_seams::{Hash48, RestoreEpoch};
 
-use super::super::bed::{at, Bed, DAY};
+use super::super::bed::{assertion, at, facts, Bed, DAY};
+use super::super::clock::AnotherTime;
+use super::super::counts::{For, VISITS_IN_AN_HOUR};
 use super::*;
-
-fn facts(account: u8, now: LeaderTime) -> GrantClaims {
-    let log = LogRef::from_bytes([3; 16]);
-    GrantClaims {
-        account: AccountId::from_bytes([account; 16]),
-        member: MemberId::from_bytes([2; 16]),
-        device: None,
-        policy_epoch: PolicyEpoch::ZERO,
-        scopes: Some(Scopes::new(vec![Scope::LogAppend { log }]).unwrap()),
-        issued_at: now,
-        expires_at: LeaderTime::from_secs(now.as_secs() + 60),
-        nonce: CredentialNonce::from_bytes([4; 16]),
-        sso: None,
-        holder: PaperFor::WhoeverHasIt,
-        hardware: None,
-        place: Place {
-            seq: ChainSeq::MIN,
-            hash: Hash48::from_bytes([5; 48]),
-            restores: RestoreEpoch::ZERO,
-        },
-    }
-}
-
-/// The same person in a paper for another service.
-fn assertion(now: LeaderTime) -> AssertionClaims {
-    let of = facts(1, now);
-    AssertionClaims {
-        account: of.account,
-        member: of.member,
-        device: DeviceId::from_bytes([6; 16]),
-        role: AccountRole::Member,
-        groups: Vec::new(),
-        issued: now,
-        expires: of.expires_at,
-        holder: SignerId::from_bytes([7; 48]),
-        place: of.place,
-    }
-}
 
 #[tokio::test]
 async fn a_new_group_gets_its_keys_and_signs_a_credential() {
@@ -178,37 +141,6 @@ async fn a_credential_key_is_made_when_the_rows_ask_for_one() {
     assert_eq!(new.not_before, at(23 * DAY));
 }
 
-/// A busy morning is no fault, so everybody gets a signature. The operator hears of it, once in an hour.
-#[test]
-fn many_signatures_in_an_hour_are_told_once() {
-    let mut all = All::new();
-    let begin = all.since;
-    let told = |all: &mut All, now| {
-        let much = (0..MANY_IN_AN_HOUR + 10).map(|_| all.one_more(now));
-        much.filter(|much| *much == Much::MoreThanUsual).count()
-    };
-    assert_eq!(told(&mut all, begin), 1);
-    assert_eq!(told(&mut all, begin), 0);
-    assert_eq!(told(&mut all, begin + Duration::from_secs(60 * 60)), 1);
-}
-
-#[test]
-fn one_account_gets_so_many_papers_in_an_hour_and_the_others_get_theirs() {
-    let mut papers = Papers::new(PAPERS_IN_AN_HOUR);
-    let begin = papers.since;
-    let (greedy, other) = (
-        AccountId::from_bytes([1; 16]),
-        AccountId::from_bytes([2; 16]),
-    );
-    for _ in 0..PAPERS_IN_AN_HOUR {
-        papers.one_more(greedy, begin).unwrap();
-    }
-    assert_eq!(papers.one_more(greedy, begin), Err(NotSigned::TooMany));
-    assert_eq!(papers.one_more(other, begin), Ok(()));
-    let later = begin + Duration::from_secs(60 * 60);
-    assert_eq!(papers.one_more(greedy, later), Ok(()));
-}
-
 /// A link of the account stands on a page that a million people read. RED when their credentials and those of the account's own devices are
 /// counted together: then nobody of the account gets in any more, and a stranger decides when.
 #[tokio::test]
@@ -217,7 +149,8 @@ async fn strangers_at_a_link_take_no_paper_away_from_the_devices_of_its_account(
     let id = bed.keys.open().await.unwrap();
     let account = facts(1, at(60)).account;
     for _ in 0..VISITS_IN_AN_HOUR {
-        bed.keys.held.count(For::Visit(account)).unwrap();
+        let counted = bed.keys.way().keeper().one_more(For::Visit(account));
+        counted.unwrap();
     }
     let visitor = bed.keys.credential(id, facts(1, at(60))).await;
     assert_eq!(visitor, Err(NotSigned::TooMany));

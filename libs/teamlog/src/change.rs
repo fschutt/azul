@@ -67,7 +67,7 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
         if entry.names.is_some() && entry.sealed.is_none() {
             return Err(BadChange::WithoutItsNames);
         }
-        match &entry.op {
+        match entry.op.order_in_it() {
             Op::Genesis { owner, .. } => needs_ways(entries, owner)?,
             Op::MemberJoin { member, .. } => match kind_of(state, entries, member) {
                 Some(MemberKind::Person) => needs_ways(entries, member)?,
@@ -88,7 +88,7 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
 /// stands beside Anna in the kitchen, and her laptop sends his invitation and his first device together.
 fn kind_of(state: &TeamState, entries: &[RawEntry], who: &MemberId) -> Option<MemberKind> {
     let invited_here = || {
-        entries.iter().find_map(|entry| match &entry.op {
+        entries.iter().find_map(|entry| match entry.op.order_in_it() {
             Op::MemberInvite { member, kind, .. } if member == who => Some(*kind),
             _ => None,
         })
@@ -100,7 +100,7 @@ fn kind_of(state: &TeamState, entries: &[RawEntry], who: &MemberId) -> Option<Me
 fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {
     let brings = entries
         .iter()
-        .any(|entry| matches!(&entry.op, Op::RecoverySet { member, .. } if member == of));
+        .any(|entry| matches!(entry.op.order_in_it(), Op::RecoverySet { member, .. } if member == of));
     if brings {
         Ok(())
     } else {
@@ -123,23 +123,24 @@ fn new_key_behind_a_lock(
     lock: &RawEntry,
     now: Stamp,
 ) -> Result<(), BadChange> {
-    let (Op::DeviceRemove { which, .. }, Signer::Device(signer)) = (&lock.op, &lock.signer) else {
+    let order = lock.order_in_it();
+    let (Op::DeviceRemove { which, .. }, Signer::Device(signer)) = (order.op, order.signer) else {
         return Ok(());
     };
-    let Some(person) = state.device(signer).map(|device| device.member) else {
+    let Some(person) = state.device(&signer).map(|device| device.member) else {
         return Ok(());
     };
     let by = Actor::Device {
-        device: *signer,
+        device: signer,
         member: person,
     };
     let hit = state.devices_hit_by(which, &by, now);
     let names_a_key = |entries: &[RawEntry]| {
         entries
             .iter()
-            .any(|entry| matches!(&entry.op, Op::MemberRekey { member, .. } if *member == person))
+            .any(|entry| matches!(entry.op.order_in_it(), Op::MemberRekey { member, .. } if *member == person))
     };
-    if hit.contains(signer) {
+    if hit.contains(&signer) {
         return if names_a_key(before) || names_a_key(from_here) {
             Err(BadChange::NewKeyFromTheOneWhoGoes)
         } else {
