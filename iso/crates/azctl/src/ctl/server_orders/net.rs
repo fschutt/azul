@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use azinit::contract::orders::{MachineDone, MachineOrder, NetChange};
 use azlin_client::NotDone;
 use azlin_orders::frame::{self, Undo};
-use azlin_orders::{Ended, Number, Way};
+use azlin_orders::{send::Way, Ended, Number};
 use azlin_proto::admin_doc::NetStatus;
 
 use super::{done, odd, words, AtDesk};

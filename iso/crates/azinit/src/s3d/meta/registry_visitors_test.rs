@@ -230,7 +230,7 @@ fn with_its_credential(open: &OpenLink) -> Known {
         reach: Reach::Only(claims.scopes.clone().unwrap()),
         since: claims.issued_at,
         until: claims.expires_at,
-        signed_in: None,
+        signed_in: claims.sso.as_ref().map(|sso| sso.auth_time),
     }
 }
 
@@ -258,8 +258,9 @@ async fn a_link_that_is_not_there_answers_a_login_like_a_wrong_password() {
         "{last:?}"
     );
     // the right password does not help him now, and somebody else still has his own tries
-    let right = site.login(LOCKED, LoginStep::First, &[], &stranger(LOCKED));
-    assert!(matches!(told(&right.await).0, LoginOutcome::TooMany { .. }));
+    let him = stranger(LOCKED);
+    let right = site.login(LOCKED, LoginStep::First, &[], &him).await;
+    assert!(matches!(told(&right).0, LoginOutcome::TooMany { .. }));
     let other = site.types(LOCKED, &RIGHT, &stranger(9)).await;
     assert_eq!(other, LoginOutcome::Right);
 }
