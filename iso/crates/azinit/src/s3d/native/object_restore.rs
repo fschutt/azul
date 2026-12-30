@@ -11,15 +11,10 @@
 //! A deleted file stays for at least 14 days, or for as long as the space keeps its history. After that it is gone, here and in every copy that
 //! this server can reach.
 
-use azlin_chain::{
-    verify_record, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreSig, RestoreTrust,
-};
-use azlin_proto::placement::names::MapKeyId;
-use azlin_proto::placement::sign::MapTrust;
+use azlin_chain::{verify_record, RestoreNotice};
 use azlin_registry::dispatch::sync::{
     GivenOrder, NoSync, OrderDone, OrderSays, OrderWay, RestoreAsOf as SetBack, SyncCmd, SyncReply,
 };
-use azlin_seams::{Hash48, VerifyError};
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
 use azlin_wire::ids::ObjectName;
@@ -37,6 +32,7 @@ use super::between::Body;
 use super::limit::End;
 use super::reply::{self, Reply};
 use super::store::Store;
+use crate::s3d::restore::signed::MapKeys;
 
 impl Asked for ObjectRestore {
     fn about(&self) -> About {
@@ -81,43 +77,6 @@ pub(super) async fn object_restore<S: Store>(
 
 // ---- restore_as_of ----
 
-/// The keys that sign the map at a moment.
-struct MapKeys {
-    keys: MapTrust,
-    now: i64,
-}
-
-impl MapKeys {
-    /// The names of those that count now.
-    fn names(&self) -> Vec<Hash48> {
-        let count = |gen| self.keys.accepts(gen, self.now);
-        let pins = self.keys.trusted().iter().filter(|pin| count(pin.gen));
-        pins.map(|pin| Hash48::from_bytes(*pin.key.map_key_id().bytes()))
-            .collect()
-    }
-
-    fn signed(&self, record: &RestoreRecord, by: &RestoreSig) -> Result<(), RestoreRefusal> {
-        let key = MapKeyId::from_bytes(*by.key.as_bytes());
-        let bytes = record.signed_bytes();
-        let checked = self.keys.check_restore(&key, &bytes, &by.sig, self.now);
-        checked.map_err(|why| {
-            log::warn!(target: "azlin::native", "azlin/1: somebody brought the record of a restore that does not count: {why}");
-            RestoreRefusal::BadSignature(VerifyError::BadSignature)
-        })
-    }
-}
-
-/// Every signature has to count, and not only one of them. A record keeps its signatures, and each device takes the first one that it can check.
-impl RestoreTrust for MapKeys {
-    fn check(&self, record: &RestoreRecord) -> Result<(), RestoreRefusal> {
-        if record.signatures.is_empty() {
-            return Err(RestoreRefusal::Unsigned);
-        }
-        let mut signatures = record.signatures.iter();
-        signatures.try_for_each(|by| self.signed(record, by))
-    }
-}
-
 /// Sets the files of a space back to those of a former head, by the word of the operator. Or it takes one more signature for a restore that is known.
 ///
 /// The signatures are looked at here first, so a forged paper costs the group no order.
@@ -128,10 +87,7 @@ pub(super) async fn restore_as_of<S: Store>(
 ) -> Result<Reply<S>, Refused> {
     let record: SignedRestore = reply::read(body, SignedRestore::MOST).await?;
     let now = i64::try_from(allowed.free().now().as_secs()).map_err(|_| Refused::NotReadable)?;
-    let keys = MapKeys {
-        keys: allowed.free().map_keys(),
-        now,
-    };
+    let keys = MapKeys::new(allowed.free().map_keys(), now);
     if let Err(why) = verify_record(&RestoreNotice::from(record.clone()), &keys) {
         log::warn!(target: "azlin::native", "azlin/1: the record of a restore is not taken: {why}");
         return Err(Refused::Bad(Bad::NotAllowed { field: "signed" }));
