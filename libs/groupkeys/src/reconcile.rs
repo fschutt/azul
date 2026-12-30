@@ -1,94 +1,123 @@
-//! Brings the keys in line with the shape of the groups.
+//! Makes the keys and wraps that are missing.
 //!
-//! The shape (who is in which group, which group is under which) comes from the team log. The tree
-//! holds the wraps made so far. [`reconcile`] compares the two and does what is missing:
+//! Three things come in, and each has one source:
 //!
-//! * A group that has no key gets one (epoch 1).
-//! * A wrap names somebody the shape no longer has in that group, a member who left, a child
-//!   group that moved away or was deleted. That is access that must end. The group gets a new
-//!   key (the next epoch), and so does every group above it, because the one who left could open
-//!   the keys above through the old key. The groups beside it and below it are not touched.
-//! * A wanted wrap is missing (a new member, a new child group). Any holder of the group's key
-//!   makes it, from the secret in the holder's [`KeyRing`]. A call without that secret leaves it
-//!   as `pending`. The next call by a holder does it.
+//! * who is in which group, and which group is in which ([`Shape`]): from the team log;
+//! * how the key of each group stands ([`Stands`]) and which key each member has ([`MemberKey`]): from the
+//!   team log too;
+//! * which wraps are there ([`KeyTree`]): from the server.
 //!
-//! A new key is fresh randomness and is sealed to PUBLIC keys only: to the public keys of the
-//! members and of the child groups. So a removal needs no secret of the groups it rekeys. Only
-//! the people who cannot reach the rekeyed groups would be unable to do it, and nobody needs to.
+//! **Only the log says that a group needs a new key.** *Example.* Bob is taken out of "sales". A hacked server
+//! deletes the wrap with his name, so that nobody misses him in the list. That changes nothing here: the entry
+//! that took him out makes the key due. And a wrap for somebody who is not in the group makes no key due.
 //!
-//! The call is all or nothing: on an error the tree and the ring are as they were.
+//! [`reconcile`] does two things:
 //!
-//! Cost of a removal: one key exchange per direct member and per child group of every group on
-//! the path from the group to the top. The report lists the groups that were rekeyed, so the
-//! layer above (the spaces granted to a group) can wrap its keys to the new epoch.
+//! * A group with [`Stands::MakeNext`] gets its next key. The key is fresh randomness and is sealed to public
+//!   keys only, so the administrator who takes Bob out makes it in the same go, also when he is not in the
+//!   group himself.
+//! * A group whose key is good gets the wraps that are missing: a new member, a member with a new key, a group
+//!   that has a new key. Only somebody who has the key of the group can make them.
+//!
+//! **Nobody seals to a key that is due itself.** Anna's laptop is stolen, and she has no new key yet. The new
+//! key of "sales" is made and wrapped to the others. Anna gets it when her own new key is there: until then she
+//! is [`PendingWhy::MemberKeyDue`].
+//!
+//! The call makes everything or changes nothing. It never deletes: what may go is said by
+//! [`may_go`](crate::retire::may_go), after the new keys count.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
-use azul_crypto::kem::{kem_keygen, KemPublic, KemSecret};
-use azul_crypto::policy::RuleUse;
-use azul_crypto::{registry, CryptoError, Policy, Rng, SuiteId};
+use azlin_keys::strong::hierarchy::new_group_key;
+use azlin_keys::strong::{Signer, StrongError};
+use azlin_keys::{Entropy, Epoch, GroupId, KeyId, MemberId};
+use azul_crypto::kem::{KemPublic, KemSecret};
+use azul_crypto::{registry, CryptoError, Policy, SuiteId};
 
 use crate::error::TreeError;
-use crate::ids::{Epoch, GroupId, MemberId};
 use crate::limits::{cap, TreeLimits};
 use crate::shape::Shape;
 use crate::tree::{KeyRecord, KeyRing, KeyTree};
-use crate::wrap::{seal_key, KeyRef, Slot, Wrap, WrapTo};
+use crate::wrap::{seal_key, KeyRef, Wrap};
+
+/// The key of a member as the team log has it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberKey {
+    /// This one.
+    Good(KemPublic),
+    /// The member needs a new one first: a device of his was taken out, and whoever has it has the key.
+    Due,
+}
+
+/// How the key of a group stands in the team log, and who makes the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// It is good. Only missing wraps are made.
+    Good,
+    /// This device makes the next one, because it is due, or because an administrator wants it. Its person
+    /// may sign `group_rekey` for the group.
+    MakeNext,
+    /// It is due, and somebody else has to make the next one.
+    DueElsewhere,
+    /// Nobody is in the group, so it needs no key now.
+    NobodyIn,
+}
 
 /// What `reconcile` reads.
 pub struct Inputs<'a> {
     /// The groups as they should be.
     pub shape: &'a Shape,
-    /// The public key of each member. A member without a key gets no wrap and is `pending`.
-    pub members: &'a BTreeMap<MemberId, KemPublic>,
-    /// The crypto policy: the suites that may be written, and the rules of single peers.
+    /// The key of each member. Somebody who is not in the list has none.
+    pub members: &'a BTreeMap<MemberId, MemberKey>,
+    /// How the key of each group stands. Every group of the shape is in it.
+    pub groups: &'a BTreeMap<GroupId, Stands>,
+    /// The crypto policy: the suites that may be written.
     pub policy: &'a Policy,
     /// The caps.
     pub limits: &'a TreeLimits,
-    /// The suite of new group keys. [`default_suite`] is the strongest.
+    /// The suite of new keys. [`default_suite`] is the strongest.
     pub suite: SuiteId,
-    /// Groups to rekey although the shape did not ask for it: a lost device, a scheduled
-    /// rotation. The groups above are rekeyed with them.
-    pub force_rekey: &'a [GroupId],
+    /// The device that makes the keys and wraps. It signs each wrap.
+    pub signer: Signer<'a>,
 }
 
-/// The suite a new group key has by default: the strongest recommended suite that seals.
+/// The suite of a new group key: the strongest recommended suite that seals.
 ///
 /// # Errors
 ///
-/// `Crypto(UnknownSuite)` when this build has no suite that can seal. It has.
+/// `Keys` when this build has no suite that can seal. It has.
 pub fn default_suite() -> Result<SuiteId, TreeError> {
     registry::default_suite(false, true, false)
         .map(|s| s.id)
-        .ok_or(TreeError::Crypto(CryptoError::UnknownSuite(0)))
+        .ok_or(TreeError::from(CryptoError::UnknownSuite(0)))
 }
 
-/// A group that got a new key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rekeyed {
-    /// The group.
-    pub group: GroupId,
-    /// The epoch it had.
-    pub from: Epoch,
-    /// The epoch it has now.
-    pub to: Epoch,
+/// Who gets the key of a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Receiver {
+    /// A direct member.
+    Member(MemberId),
+    /// A group in it. Its members open its key first and this one with it.
+    Group(GroupId),
 }
 
 /// Why a wrap was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingWhy {
-    /// The member has no public key yet.
+    /// The member has no key.
     NoMemberKey,
-    /// The caller holds no secret of this group's current key, so it cannot seal it to anybody.
-    /// A holder of the key does it.
+    /// The member needs a new key first.
+    MemberKeyDue,
+    /// The group that would get the wrap needs a new key first.
+    ChildKeyDue,
+    /// The group itself needs a new key first, and somebody else makes it.
+    GroupKeyDue,
+    /// This device does not have the key of the group, so it cannot give it to anybody. Whoever has it does.
     NoGroupSecret,
-    /// The child group has no key yet.
-    NoChildKey,
-    /// The policy refuses the suite of the recipient's key (the code is the policy's). A peer
-    /// rule for the member would allow it.
+    /// The policy does not seal to a key of this suite (the code is the policy's).
     Refused(&'static str),
-    /// The recipient's public key is not usable: it is not valid, or its suite is one this build
-    /// does not know.
+    /// The key of the receiver is none, or this build does not know its suite.
     BadKey,
 }
 
@@ -98,8 +127,10 @@ impl PendingWhy {
     pub fn code(&self) -> &'static str {
         match self {
             PendingWhy::NoMemberKey => "pending-no-member-key",
+            PendingWhy::MemberKeyDue => "pending-member-key-due",
+            PendingWhy::ChildKeyDue => "pending-child-key-due",
+            PendingWhy::GroupKeyDue => "pending-group-key-due",
             PendingWhy::NoGroupSecret => "pending-no-group-secret",
-            PendingWhy::NoChildKey => "pending-no-child-key",
             PendingWhy::Refused(_) => "pending-suite-refused",
             PendingWhy::BadKey => "pending-bad-key",
         }
@@ -112,346 +143,314 @@ pub struct Pending {
     /// The group whose key it would hold.
     pub group: GroupId,
     /// Who it is for.
-    pub to: WrapTo,
+    pub to: Receiver,
     /// Why not.
     pub why: PendingWhy,
 }
 
-/// What one `reconcile` did. The registry stores `keys` and `added` and deletes `retired`.
+/// What one `reconcile` made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Groups that got their first key.
-    pub created: Vec<GroupId>,
-    /// Groups that got a new epoch, the deepest first.
-    pub rekeyed: Vec<Rekeyed>,
-    /// Groups that had a key and are gone from the shape.
-    pub dropped: Vec<GroupId>,
-    /// The new current keys (the public halves), for `created` and `rekeyed`.
+    /// The new keys, the deepest group first: one entry `group_rekey` for each, in this order.
     pub keys: Vec<KeyRecord>,
-    /// The wraps made, in the order of their slots.
-    pub added: Vec<Wrap>,
-    /// The wraps that named somebody with no claim any more. The tree has dropped them. A store
-    /// may delete them too. They cannot take back a key that was already opened.
-    pub retired: Vec<Slot>,
+    /// The wraps, those of the new keys first and in the order of `keys`.
+    pub wraps: Vec<Wrap>,
     /// The wraps that are wanted and not made.
     pub pending: Vec<Pending>,
-    /// The uses of a peer rule: a member got a wrap under a weaker suite. Log them and show them.
-    pub weaker: Vec<RuleUse>,
+    /// Groups that got no next key although this device makes it, because nobody could have opened it yet.
+    /// Their keys are still due.
+    pub not_made: Vec<GroupId>,
 }
 
 impl Report {
-    /// Whether the call changed nothing.
+    /// Whether the call made neither a key nor a wrap.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.created.is_empty()
-            && self.rekeyed.is_empty()
-            && self.dropped.is_empty()
-            && self.added.is_empty()
-            && self.retired.is_empty()
+        self.keys.is_empty() && self.wraps.is_empty()
+    }
+
+    /// The report in parts, each of which goes to the server as one change: at most `most_keys` entries and
+    /// `most_wraps` wraps (4 and 1,000 in azlin/1). A key never comes after a key that is sealed to it, and no
+    /// wrap comes before its key.
+    ///
+    /// *Example.* A group with 2,500 people gets a new key. The first part has the key and 1,000 wraps, the
+    /// second one 1,000 wraps and no key, the third one 500.
+    #[must_use]
+    pub fn parts(&self, most_keys: usize, most_wraps: usize) -> Vec<Part<'_>> {
+        let (most_keys, most_wraps) = (most_keys.max(1), most_wraps.max(1));
+        let mut parts: Vec<Part<'_>> = Vec::new();
+        let mut now = Part::default();
+        let mut rest = self.wraps.as_slice();
+        for key in &self.keys {
+            let of_key = |wrap: &Wrap| (wrap.group, wrap.epoch) == (key.group, key.epoch);
+            let count = rest.iter().take_while(|wrap| of_key(wrap)).count();
+            let (own, later) = rest.split_at(count);
+            rest = later;
+            let first = own.len().min(most_wraps);
+            if now.keys.len() == most_keys || now.wraps.len() + first > most_wraps {
+                parts.push(std::mem::take(&mut now));
+            }
+            now.keys.push(key);
+            for wrap in own {
+                if now.wraps.len() == most_wraps {
+                    parts.push(std::mem::take(&mut now));
+                }
+                now.wraps.push(wrap);
+            }
+        }
+        for wrap in rest {
+            if now.wraps.len() == most_wraps {
+                parts.push(std::mem::take(&mut now));
+            }
+            now.wraps.push(wrap);
+        }
+        if !now.keys.is_empty() || !now.wraps.is_empty() {
+            parts.push(now);
+        }
+        parts
     }
 }
 
-struct NewKey {
+/// One change for the server ([`Report::parts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part<'a> {
+    /// The new keys that it names, in the order of the entries.
+    pub keys: Vec<&'a KeyRecord>,
+    /// The wraps in it.
+    pub wraps: Vec<&'a Wrap>,
+}
+
+/// A key that this run makes.
+pub(crate) struct NewKey {
     epoch: Epoch,
     public: KemPublic,
     secret: KemSecret,
 }
 
-/// The wraps a group should have at its current epoch, given the keys the children have.
-fn wanted(
-    shape: &Shape,
+/// The key that a receiver has, or why something cannot be sealed to it now.
+pub(crate) type Found<'a> = Result<&'a KemPublic, PendingWhy>;
+
+/// Everybody who gets the key of a group: its direct members and the groups in it that have members. `new`
+/// are the keys that this run has made so far.
+pub(crate) fn receivers<'a>(
+    tree: &'a KeyTree,
+    inputs: &Inputs<'a>,
     group: &GroupId,
-    child_epoch: &dyn Fn(&GroupId) -> Epoch,
-) -> BTreeSet<WrapTo> {
-    let mut out = BTreeSet::new();
-    if let Some(members) = shape.members(group) {
-        out.extend(members.iter().map(|m| WrapTo::Member(*m)));
-    }
-    out.extend(
-        shape
-            .children(group)
-            .map(|c| WrapTo::Group(c, child_epoch(&c))),
-    );
-    out
-}
-
-/// The wraps made so far in one call.
-struct Work<'a> {
-    inputs: &'a Inputs<'a>,
-    added: BTreeMap<Slot, Wrap>,
-    pending: Vec<Pending>,
-    weaker: Vec<RuleUse>,
-}
-
-impl Work<'_> {
-    /// Seals `key` to `to`. A recipient without a key, a suite the policy refuses and a key that
-    /// is not valid leave the wrap `pending`. A failed random source or a cap is an error.
-    fn make(
-        &mut self,
-        key: &KeyRef<'_>,
-        to: WrapTo,
-        to_public: Option<&KemPublic>,
-        rng: &mut dyn Rng,
-    ) -> Result<(), TreeError> {
-        let Some(to_public) = to_public else {
-            let why = if matches!(to, WrapTo::Member(_)) {
-                PendingWhy::NoMemberKey
-            } else {
-                PendingWhy::NoChildKey
-            };
-            self.pending.push(Pending {
-                group: key.group,
-                to,
-                why,
-            });
-            return Ok(());
+    new: &'a BTreeMap<GroupId, NewKey>,
+) -> Vec<(Receiver, Found<'a>)> {
+    let members = inputs.shape.members(group).into_iter().flatten();
+    let members = members.map(|member| {
+        let found = match inputs.members.get(member) {
+            Some(MemberKey::Good(public)) => Ok(public),
+            Some(MemberKey::Due) => Err(PendingWhy::MemberKeyDue),
+            None => Err(PendingWhy::NoMemberKey),
         };
-        cap(
-            "wraps-per-plan",
-            self.added.len() + 1,
-            self.inputs.limits.max_plan_wraps,
-        )?;
-        match seal_key(self.inputs.policy, key, to, to_public, rng) {
-            Ok(made) => {
-                self.weaker.extend(made.weaker);
-                self.added.insert(made.wrap.slot(), made.wrap);
+        (Receiver::Member(*member), found)
+    });
+    let groups = inputs.shape.children(group).filter_map(|child| {
+        let found = match (new.get(&child), inputs.groups.get(&child)) {
+            (Some(key), _) => Ok(&key.public),
+            (None, Some(Stands::Good)) => {
+                let named = tree.current(&child).map(|key| &key.public);
+                named.ok_or(PendingWhy::ChildKeyDue)
             }
-            Err(CryptoError::Refused(d)) => self.pending.push(Pending {
-                group: key.group,
-                to,
-                why: PendingWhy::Refused(d.code),
-            }),
-            Err(
-                CryptoError::BadKey(_)
-                | CryptoError::Malformed(_)
-                | CryptoError::UnknownSuite(_)
-                | CryptoError::Unsupported { .. },
-            ) => self.pending.push(Pending {
-                group: key.group,
-                to,
-                why: PendingWhy::BadKey,
-            }),
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
-    }
+            (None, Some(Stands::NobodyIn)) => return None,
+            (None, Some(Stands::MakeNext | Stands::DueElsewhere) | None) => {
+                Err(PendingWhy::ChildKeyDue)
+            }
+        };
+        Some((Receiver::Group(child), found))
+    });
+    members.chain(groups).collect()
 }
 
-/// Brings `tree` in line with `inputs.shape`. `ring` is what the caller has opened: the secrets
-/// it can seal from. New keys are added to the ring.
+/// Seals one key to these receivers, except to those in `have`. A receiver whose key does not work is pending.
+/// A failed random source or a cap is an error.
+fn seal_all(
+    inputs: &Inputs<'_>,
+    key: &KeyRef<'_>,
+    receivers: &[(Receiver, Found<'_>)],
+    have: &dyn Fn(&KeyId) -> bool,
+    report: &mut Report,
+    ent: &mut dyn Entropy,
+) -> Result<(), TreeError> {
+    for (to, found) in receivers {
+        let why = match found {
+            Ok(public) if have(&KeyId::of_kem(public)) => continue,
+            Ok(public) => {
+                let most = inputs.limits.max_plan_wraps;
+                cap("wraps-per-plan", report.wraps.len() + 1, most)?;
+                match seal_key(inputs.policy, key, public, &inputs.signer, &mut *ent) {
+                    Ok(wrap) => {
+                        report.wraps.push(wrap);
+                        continue;
+                    }
+                    Err(StrongError::Crypto(CryptoError::Refused(refused))) => {
+                        PendingWhy::Refused(refused.code)
+                    }
+                    Err(StrongError::Crypto(
+                        CryptoError::BadKey(_)
+                        | CryptoError::Malformed(_)
+                        | CryptoError::UnknownSuite(_)
+                        | CryptoError::Unsupported { .. },
+                    )) => PendingWhy::BadKey,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(why) => *why,
+        };
+        report.pending.push(Pending {
+            group: key.group,
+            to: *to,
+            why,
+        });
+    }
+    Ok(())
+}
+
+/// Makes the keys and wraps that are missing. `ring` is what this device has opened. After the call the tree
+/// and the ring are as they will be when the entries of [`Report::keys`] count. If the server refuses them,
+/// both are thrown away and read again.
 ///
 /// # Errors
 ///
-/// `UnknownGroup` (a group in `force_rekey` that is not in the shape), `EpochOverflow`,
-/// `TooMany` (`wraps-per-plan`, `wraps`), `Crypto` (`Rng`: the random source failed; `Refused`:
-/// the policy does not let the new keys be written under `inputs.suite`). On an error nothing
-/// has changed.
+/// `NoAnswer` (a group of the shape whose key nobody has said how it stands, or a good one that the log does
+/// not name), `EpochOverflow`, `TooMany` (`wraps-per-plan`, `wraps`), `Keys` (the random source failed, or the
+/// policy does not write keys of `inputs.suite`). On an error the tree and the ring are as they were.
 pub fn reconcile(
     tree: &mut KeyTree,
     ring: &mut KeyRing,
     inputs: &Inputs<'_>,
-    rng: &mut dyn Rng,
+    ent: &mut dyn Entropy,
 ) -> Result<Report, TreeError> {
     let shape = inputs.shape;
-    let key_suite = registry::suite(inputs.suite)?;
-    inputs.policy.admit_produce(key_suite, None)?;
+    inputs
+        .policy
+        .admit_produce(registry::suite(inputs.suite)?, None)?;
 
-    // What does the shape want, and what does the tree have?
-    let epoch_of = |g: &GroupId| tree.current.get(g).map_or(Epoch::FIRST, |k| k.epoch);
-    let mut report = Report::default();
-    let mut extra: BTreeSet<Slot> = BTreeSet::new();
-    let mut created: BTreeSet<GroupId> = BTreeSet::new();
-    let mut roots: BTreeSet<GroupId> = BTreeSet::new();
-    let mut dropped: Vec<GroupId> = Vec::new();
-    for (group, key) in &tree.current {
-        if !shape.contains(group) {
-            dropped.push(*group);
-            extra.extend(tree.wraps_at(*group, key.epoch).map(Wrap::slot));
-        }
-    }
+    // The deepest first: a key is sealed to the keys of the groups in it.
+    let mut order = Vec::with_capacity(shape.len());
     for group in shape.groups() {
-        let Some(key) = tree.current.get(&group) else {
-            created.insert(group);
-            continue;
+        order.push((Reverse(shape.depth_of(&group)?), group));
+    }
+    order.sort();
+
+    let mut report = Report::default();
+    let mut new_keys: BTreeMap<GroupId, NewKey> = BTreeMap::new();
+    for (_, group) in order {
+        let stands = *inputs
+            .groups
+            .get(&group)
+            .ok_or(TreeError::NoAnswer(group))?;
+        let current = tree.current(&group);
+        let receivers = receivers(tree, inputs, &group, &new_keys);
+        let nobody_gets = |why: PendingWhy, report: &mut Report| {
+            let pending = receivers.iter().map(|(to, found)| Pending {
+                group,
+                to: *to,
+                why: found.err().unwrap_or(why),
+            });
+            report.pending.extend(pending);
         };
-        let want = wanted(shape, &group, &epoch_of);
-        for wrap in tree.wraps_at(group, key.epoch) {
-            if !want.contains(&wrap.to) {
-                extra.insert(wrap.slot());
-                roots.insert(group);
+        match stands {
+            Stands::NobodyIn => {}
+            Stands::DueElsewhere => nobody_gets(PendingWhy::GroupKeyDue, &mut report),
+            Stands::Good => {
+                let Some(key) = current else {
+                    return Err(TreeError::NoAnswer(group));
+                };
+                let have = |id: &KeyId| tree.wraps.contains_key(&(group, key.epoch, *id));
+                match ring.get(&group, key.epoch) {
+                    Some(secret) => {
+                        let key = KeyRef {
+                            group,
+                            epoch: key.epoch,
+                            secret,
+                        };
+                        seal_all(inputs, &key, &receivers, &have, &mut report, &mut *ent)?;
+                    }
+                    None => report
+                        .pending
+                        .extend(receivers.iter().filter_map(|(to, found)| {
+                            let why = match found {
+                                Ok(public) if have(&KeyId::of_kem(public)) => return None,
+                                Ok(_) => PendingWhy::NoGroupSecret,
+                                Err(why) => *why,
+                            };
+                            Some(Pending {
+                                group,
+                                to: *to,
+                                why,
+                            })
+                        })),
+                }
+            }
+            Stands::MakeNext => {
+                let epoch = match current {
+                    Some(key) => key.epoch.next().ok_or(TreeError::EpochOverflow)?,
+                    None => Epoch::FIRST,
+                };
+                let (public, secret) = new_group_key(inputs.suite, &mut *ent)?;
+                let key = KeyRef {
+                    group,
+                    epoch,
+                    secret: &secret,
+                };
+                let before = report.wraps.len();
+                seal_all(inputs, &key, &receivers, &|_| false, &mut report, &mut *ent)?;
+                // A key that nobody can open would be lost with this device.
+                if report.wraps.len() == before {
+                    report.not_made.push(group);
+                    continue;
+                }
+                drop(receivers);
+                report.keys.push(KeyRecord {
+                    group,
+                    epoch,
+                    public: public.clone(),
+                });
+                let new = NewKey {
+                    epoch,
+                    public,
+                    secret,
+                };
+                new_keys.insert(group, new);
             }
         }
     }
-    for group in inputs.force_rekey {
-        if !shape.contains(group) {
-            return Err(TreeError::UnknownGroup(*group));
-        }
-        if tree.current.contains_key(group) {
-            roots.insert(*group);
-        }
-    }
 
-    // The groups that get a new key: the new ones, and each root with every group above it.
-    let mut rekey: BTreeSet<GroupId> = BTreeSet::new();
-    for root in &roots {
-        rekey.extend(shape.path_up(root)?);
-    }
-    let fresh: BTreeSet<GroupId> = rekey.union(&created).copied().collect();
-
-    // The keys, all drawn before anything is sealed. The group ids are in order, so the draws are
-    // in a fixed order.
-    let mut new_keys: BTreeMap<GroupId, NewKey> = BTreeMap::new();
-    for group in &fresh {
-        let epoch = match tree.current.get(group) {
-            Some(key) => key.epoch.next()?,
-            None => Epoch::FIRST,
-        };
-        let (public, secret) = kem_keygen(inputs.suite, rng)?;
-        new_keys.insert(
-            *group,
-            NewKey {
-                epoch,
-                public,
-                secret,
-            },
-        );
-    }
-
-    // The wraps. `public_of_child` is the key a wrap to a child group is sealed to: the child's new
-    // key when it has one, else its current key.
-    let child_epoch = |g: &GroupId| {
-        new_keys
-            .get(g)
-            .map(|k| k.epoch)
-            .or_else(|| tree.current.get(g).map(|k| k.epoch))
-            .unwrap_or(Epoch::FIRST)
+    // The wraps of the new keys first, in the order of the keys. The sort keeps the order of the rest.
+    let place = |wrap: &Wrap| {
+        let mut keys = report.keys.iter();
+        let found = keys.position(|key| (key.group, key.epoch) == (wrap.group, wrap.epoch));
+        found.unwrap_or(usize::MAX)
     };
-    let child_public = |g: &GroupId| {
-        new_keys
-            .get(g)
-            .map(|k| &k.public)
-            .or_else(|| tree.current.get(g).map(|k| &k.public))
-    };
-    let mut work = Work {
-        inputs,
-        added: BTreeMap::new(),
-        pending: Vec::new(),
-        weaker: Vec::new(),
-    };
-    // The key a wrap is sealed to: a member's, or a child group's current one.
-    let recipient = |to: &WrapTo| -> Option<&KemPublic> {
-        match to {
-            WrapTo::Member(m) => inputs.members.get(m),
-            WrapTo::Group(g, _) => child_public(g),
-        }
-    };
+    let mut wraps: Vec<(usize, Wrap)> = Vec::with_capacity(report.wraps.len());
+    let mut last: Option<((GroupId, Epoch), usize)> = None;
+    for wrap in &report.wraps {
+        let of = (wrap.group, wrap.epoch);
+        let at = match last {
+            Some((before, at)) if before == of => at,
+            Some(_) | None => place(wrap),
+        };
+        last = Some((of, at));
+        wraps.push((at, wrap.clone()));
+    }
+    wraps.sort_by_key(|(at, _)| *at);
+    report.wraps = wraps.into_iter().map(|(_, wrap)| wrap).collect();
 
-    for group in &fresh {
-        let Some(new) = new_keys.get(group) else {
-            continue;
-        };
-        let key = KeyRef {
-            group: *group,
-            epoch: new.epoch,
-            secret: &new.secret,
-            public: &new.public,
-        };
-        for to in wanted(shape, group, &child_epoch) {
-            work.make(&key, to, recipient(&to), &mut *rng)?;
-        }
+    // Everything worked. Check the size of the result, then change the tree and the ring.
+    let all = tree.wraps.len() + report.wraps.len();
+    cap("wraps", all, inputs.limits.max_wraps)?;
+    for key in &report.keys {
+        tree.named.insert((key.group, key.epoch), key.clone());
     }
-    // The groups that keep their key and lack a wrap: a new member, a new child group.
-    for group in shape.groups() {
-        let Some(current) = tree.current.get(&group) else {
-            continue;
-        };
-        if fresh.contains(&group) {
-            continue;
-        }
-        let have: BTreeSet<WrapTo> = tree.wraps_at(group, current.epoch).map(|w| w.to).collect();
-        let missing: Vec<WrapTo> = wanted(shape, &group, &child_epoch)
-            .difference(&have)
-            .copied()
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        let Some(secret) = ring.get(&group, current.epoch) else {
-            work.pending
-                .extend(missing.into_iter().map(|to| Pending {
-                    group,
-                    to,
-                    why: PendingWhy::NoGroupSecret,
-                }));
-            continue;
-        };
-        let key = KeyRef {
-            group,
-            epoch: current.epoch,
-            secret,
-            public: &current.public,
-        };
-        for to in missing {
-            work.make(&key, to, recipient(&to), &mut *rng)?;
-        }
-    }
-    let Work {
-        added,
-        pending,
-        weaker,
-        ..
-    } = work;
-
-    // Everything worked. Check the size of the result, then change the tree.
-    cap(
-        "wraps",
-        tree.wraps.len().saturating_sub(extra.len()) + added.len(),
-        inputs.limits.max_wraps,
-    )?;
-    for slot in &extra {
-        tree.wraps.remove(slot);
-    }
-    for group in &dropped {
-        tree.current.remove(group);
+    for wrap in &report.wraps {
+        tree.wraps.insert(wrap.slot(), wrap.clone());
     }
     for (group, new) in new_keys {
-        let from = tree.current.get(&group).map(|k| k.epoch);
-        let record = KeyRecord {
-            group,
-            epoch: new.epoch,
-            public: new.public,
-        };
-        report.keys.push(record.clone());
-        match from {
-            Some(from) => report.rekeyed.push(Rekeyed {
-                group,
-                from,
-                to: new.epoch,
-            }),
-            None => report.created.push(group),
-        }
-        tree.current.insert(group, record);
         ring.insert(group, new.epoch, new.secret);
     }
-    // The deepest first, then by id. A rekey of the deepest group is what the others are sealed to.
-    let mut depth: BTreeMap<GroupId, usize> = BTreeMap::new();
-    for r in &report.rekeyed {
-        depth.insert(r.group, shape.depth_of(&r.group)?);
-    }
-    let depth_of = |g: &GroupId| depth.get(g).copied().unwrap_or(0);
-    report.rekeyed.sort_by(|a, b| {
-        depth_of(&b.group)
-            .cmp(&depth_of(&a.group))
-            .then(a.group.cmp(&b.group))
-    });
-    for (slot, wrap) in added {
-        tree.wraps.insert(slot, wrap.clone());
-        report.added.push(wrap);
-    }
-    report.dropped = dropped;
-    report.retired = extra.into_iter().collect();
-    report.pending = pending;
-    report.weaker = weaker;
     Ok(report)
 }
 

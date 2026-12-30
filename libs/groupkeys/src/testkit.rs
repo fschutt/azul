@@ -3,15 +3,20 @@
 
 use std::collections::BTreeMap;
 
-use azul_crypto::kem::{kem_keygen, KemPublic, KemSecret};
+use azlin_keys::strong::hierarchy::new_group_key;
+use azlin_keys::strong::{Signer, StrongKeys};
+use azlin_keys::{DeviceId, Entropy, EntropyError, Epoch, GroupId, KeyId, MemberId, Secret};
+use azul_crypto::kem::{KemPublic, KemSecret};
 use azul_crypto::registry::SUITE_DROP;
-use azul_crypto::{Policy, Rng, RngError, SuiteId};
+use azul_crypto::{Policy, SuiteId};
 
-use crate::ids::{GroupId, MemberId};
+use crate::error::TreeError;
 use crate::limits::TreeLimits;
-use crate::reconcile::{reconcile, Inputs, Report};
+use crate::reconcile::{reconcile, Inputs, MemberKey, Report, Stands};
+use crate::retire::{may_go, InUse};
 use crate::shape::Shape;
 use crate::tree::{unlock, KeyRing, KeyTree};
+use crate::wrap::Slot;
 
 /// An endless stream from a counter (splitmix64). It can be made to fail after some bytes.
 pub struct TestRng {
@@ -38,11 +43,11 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill(&mut self, out: &mut [u8]) -> Result<(), RngError> {
+impl Entropy for TestRng {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
         if let Some(limit) = self.fail_after {
             if self.drawn + out.len() > limit {
-                return Err(RngError);
+                return Err(EntropyError::Exhausted);
             }
         }
         for byte in out.iter_mut() {
@@ -53,15 +58,15 @@ impl Rng for TestRng {
     }
 }
 
-/// The suite the scenarios use: X25519 and ML-KEM-1024. Suite 3 is slower and has its own test.
+/// The suite of the scenarios' keys: X25519 and ML-KEM-1024. Suite 3 is slower and has its own test.
 pub const FAST: SuiteId = SUITE_DROP;
 
 pub fn g(n: u8) -> GroupId {
-    GroupId([n; 16])
+    GroupId::from_bytes([n; 16])
 }
 
 pub fn m(n: u8) -> MemberId {
-    MemberId([n; 16])
+    MemberId::from_bytes([n; 16])
 }
 
 /// A member with a key pair.
@@ -72,7 +77,7 @@ pub struct Person {
 }
 
 pub fn person(n: u8, suite: SuiteId, rng: &mut TestRng) -> Person {
-    let (public, secret) = kem_keygen(suite, rng).expect("a key pair");
+    let (public, secret) = new_group_key(suite, rng).expect("a key pair");
     Person {
         id: m(n),
         public,
@@ -84,11 +89,17 @@ pub fn people(ns: &[u8], rng: &mut TestRng) -> BTreeMap<MemberId, Person> {
     ns.iter().map(|n| (m(*n), person(*n, FAST, rng))).collect()
 }
 
-pub fn publics(people: &BTreeMap<MemberId, Person>) -> BTreeMap<MemberId, KemPublic> {
-    people
-        .iter()
-        .map(|(id, p)| (*id, p.public.clone()))
-        .collect()
+/// The strong keys of a device that signs wraps.
+pub fn device_keys(n: u8) -> StrongKeys {
+    let (sign, kx) = (
+        Secret::from_bytes([n; 32]),
+        Secret::from_bytes([n + 100; 32]),
+    );
+    StrongKeys::from_seeds(&sign, &kx, None).expect("keys")
+}
+
+pub fn device(n: u8) -> DeviceId {
+    DeviceId::from_bytes([n; 16])
 }
 
 /// Everyone (1) over Engineering (2) over Docs team (3), and Sales (4) under Everyone. Anna (1) and
@@ -112,111 +123,166 @@ pub const ENG: u8 = 2;
 pub const DOCS: u8 = 3;
 pub const SALES: u8 = 4;
 
-/// One `reconcile` with the strongest policy, the fast suite and the default limits.
-pub fn run(
-    tree: &mut KeyTree,
-    ring: &mut KeyRing,
-    shape: &Shape,
-    members: &BTreeMap<MemberId, KemPublic>,
-    rng: &mut TestRng,
-) -> Report {
-    let limits = TreeLimits::default();
-    let policy = Policy::strongest();
-    let inputs = Inputs {
-        shape,
-        members,
-        policy: &policy,
-        limits: &limits,
-        suite: FAST,
-        force_rekey: &[],
-    };
-    reconcile(tree, ring, &inputs, rng).expect("a reconcile")
-}
-
-/// What a person reaches in a tree: the groups and epochs of the opened keys.
-pub fn reach(tree: &KeyTree, who: &Person) -> Vec<(GroupId, u32)> {
-    let opened = unlock(
-        tree,
-        &who.id,
-        &who.secret,
-        &Policy::strongest(),
-        &TreeLimits::default(),
-    );
-    assert!(
-        opened.failed.is_empty(),
-        "failed wraps: {:?}",
-        opened.failed
-    );
-    let mut out = Vec::new();
-    for group in opened.ring.groups() {
-        for epoch in opened.ring.epochs_of(&group) {
-            out.push((group, epoch.get()));
-        }
-    }
-    out
+pub fn epoch(n: u32) -> Epoch {
+    Epoch::new(n).unwrap()
 }
 
 pub type People = BTreeMap<MemberId, Person>;
 
-/// The company with its first keys made. `ring` is the ring of the one who made them.
+/// The company, its people, and what the log says about their keys.
 pub struct Scene {
     pub tree: KeyTree,
+    /// What the device has opened that makes the keys and wraps.
     pub ring: KeyRing,
     pub shape: Shape,
     pub people: People,
+    /// The key of each member as the log names it.
+    pub members: BTreeMap<MemberId, MemberKey>,
+    /// How the key of each group stands.
+    pub groups: BTreeMap<GroupId, Stands>,
+    pub policy: Policy,
+    pub limits: TreeLimits,
+    pub suite: SuiteId,
+    /// The device that makes the keys and wraps, and its keys.
+    pub device: DeviceId,
+    pub device_keys: StrongKeys,
     pub rng: TestRng,
 }
 
 impl Scene {
-    /// The company of [`company`] with members 1 to 5 and the first run done.
-    pub fn new() -> Scene {
-        let mut rng = TestRng::new(1);
-        let people = people(&[1, 2, 3, 4, 5], &mut rng);
-        let mut scene = Scene {
+    /// Any groups. No group has a key, and this device makes them.
+    pub fn of(shape: Shape, people: People, rng: TestRng) -> Scene {
+        let good = |p: &Person| (p.id, MemberKey::Good(p.public.clone()));
+        Scene {
             tree: KeyTree::new(),
             ring: KeyRing::new(),
-            shape: company(),
+            members: people.values().map(good).collect(),
+            groups: shape.groups().map(|id| (id, Stands::MakeNext)).collect(),
+            shape,
             people,
+            policy: Policy::strongest(),
+            limits: TreeLimits::default(),
+            suite: FAST,
+            device: device(1),
+            device_keys: device_keys(1),
             rng,
-        };
+        }
+    }
+
+    /// The company of [`company`] with members 1 to 5, before the first run.
+    pub fn without_keys() -> Scene {
+        let mut rng = TestRng::new(1);
+        let people = people(&[1, 2, 3, 4, 5], &mut rng);
+        Scene::of(company(), people, rng)
+    }
+
+    /// The same after the first run: every group has its first key.
+    pub fn new() -> Scene {
+        let mut scene = Scene::without_keys();
         let report = scene.run();
-        assert_eq!(report.created.len(), 4);
-        assert!(report.pending.is_empty());
+        assert_eq!(report.keys.len(), 4);
+        assert!(report.pending.is_empty() && report.not_made.is_empty());
         scene
     }
 
-    /// A reconcile of the scene.
+    /// The wraps that may go. `in_use` are the keys that a key of a space is sealed to.
+    pub fn may_go(&self, in_use: InUse<'_>) -> Vec<Slot> {
+        let inputs = Inputs {
+            shape: &self.shape,
+            members: &self.members,
+            groups: &self.groups,
+            policy: &self.policy,
+            limits: &self.limits,
+            suite: self.suite,
+            signer: Signer {
+                device: &self.device,
+                keys: &self.device_keys,
+            },
+        };
+        may_go(&self.tree, &inputs, in_use).expect("a shape without a fault")
+    }
+
+    /// Deletes these wraps from the store.
+    pub fn delete(&mut self, slots: &[Slot]) {
+        for slot in slots {
+            assert!(self.tree.wraps.remove(slot).is_some(), "{slot:?}");
+        }
+    }
+
+    pub fn try_run(&mut self) -> Result<Report, TreeError> {
+        let inputs = Inputs {
+            shape: &self.shape,
+            members: &self.members,
+            groups: &self.groups,
+            policy: &self.policy,
+            limits: &self.limits,
+            suite: self.suite,
+            signer: Signer {
+                device: &self.device,
+                keys: &self.device_keys,
+            },
+        };
+        reconcile(&mut self.tree, &mut self.ring, &inputs, &mut self.rng)
+    }
+
+    /// A run, and the entries of its keys in the log: they are good now.
     pub fn run(&mut self) -> Report {
-        run(
-            &mut self.tree,
-            &mut self.ring,
-            &self.shape,
-            &publics(&self.people),
-            &mut self.rng,
-        )
+        let report = self.try_run().expect("a run");
+        for key in &report.keys {
+            self.groups.insert(key.group, Stands::Good);
+        }
+        report
     }
 
-    /// What member `n` reaches.
-    pub fn reach(&self, n: u8) -> Vec<(GroupId, u32)> {
-        reach(&self.tree, &self.people[&m(n)])
+    /// What the log says after somebody left group `n` and all groups above it: their keys are due. This device
+    /// makes the next ones.
+    pub fn due_from(&mut self, n: u8) {
+        for group in self.shape.path_up(&g(n)).unwrap() {
+            self.groups.insert(group, Stands::MakeNext);
+        }
     }
 
-    /// The ring member `n` opens from the stored wraps.
+    /// Member `m` leaves group `n`.
+    pub fn leaves(&mut self, member: u8, n: u8) {
+        assert!(self.shape.remove_member(&g(n), &m(member)).unwrap());
+        self.due_from(n);
+    }
+
+    /// What member `n` opens from the stored wraps.
     pub fn ring_of(&self, n: u8) -> KeyRing {
         let who = &self.people[&m(n)];
-        unlock(
-            &self.tree,
-            &who.id,
-            &who.secret,
-            &Policy::strongest(),
-            &TreeLimits::default(),
-        )
-        .ring
+        let opened = unlock(&self.tree, &[&who.secret], &self.policy).expect("a key");
+        assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+        opened.ring
     }
 
-    /// A new person with a key, not in any group yet.
+    /// The groups and the numbers of the keys that member `n` opens.
+    pub fn reach(&self, n: u8) -> Vec<(GroupId, u32)> {
+        let ring = self.ring_of(n);
+        let held = ring.held().map(|(group, epoch)| (group, epoch.get()));
+        held.collect()
+    }
+
+    /// Member `n` gets another key, and the log names it.
+    pub fn new_key_of(&mut self, n: u8) {
+        self.add_person(n);
+    }
+
+    /// Somebody with a key, not in any group yet.
     pub fn add_person(&mut self, n: u8) {
         let p = person(n, FAST, &mut self.rng);
+        let key = MemberKey::Good(p.public.clone());
+        self.members.insert(p.id, key);
         self.people.insert(p.id, p);
+    }
+
+    /// The id of the key that member `n` has.
+    pub fn id_of(&self, n: u8) -> KeyId {
+        KeyId::of_kem(&self.people[&m(n)].public)
+    }
+
+    /// The id of the newest key of group `n`.
+    pub fn id_of_group(&self, n: u8) -> KeyId {
+        KeyId::of_kem(&self.tree.current(&g(n)).expect("a key").public)
     }
 }
