@@ -30,7 +30,7 @@ fn each_need_has_a_name_of_its_own_and_the_list_of_the_repository_is_right() {
     assert_eq!(names.len(), Needs::ALL.len());
     let list = listed(include_str!("../../../scripts/ci/may_leave_out.txt")).unwrap();
     // a tool that a computer can have is installed or named for the run, not allowed for everybody
-    for need in [Needs::Iroh, Needs::Ffmpeg, Needs::Node, Needs::Php, Needs::Perl, Needs::Python, Needs::Git, Needs::GitSha256, Needs::CCompiler, Needs::Strace, Needs::Ruby, Needs::Lua, Needs::Go, Needs::Rustfmt, Needs::Bindings, Needs::SshKeygen, Needs::ServerTools, Needs::Fonts] {
+    for need in [Needs::Iroh, Needs::Ffmpeg, Needs::Node, Needs::Php, Needs::Perl, Needs::Python, Needs::Git, Needs::GitSha256, Needs::CCompiler, Needs::Strace, Needs::Ruby, Needs::Lua, Needs::Go, Needs::Zig, Needs::Rustfmt, Needs::Bindings, Needs::SshKeygen, Needs::ServerTools, Needs::Fonts] {
         assert!(!list.contains(&need), "{need:?}");
     }
 }

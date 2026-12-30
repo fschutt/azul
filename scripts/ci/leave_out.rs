@@ -39,6 +39,8 @@ pub enum Needs {
     Lua,
     /// `gofmt`.
     Go,
+    /// The program `zig`, at the path in AZ_ZIG or on PATH.
+    Zig,
     Rustfmt,
     /// The generated bindings in target/codegen (`azul-doc codegen all`).
     Bindings,
@@ -63,9 +65,9 @@ pub enum Needs {
 }
 
 impl Needs {
-    pub const ALL: [Needs; 27] = [
+    pub const ALL: [Needs; 28] = [
         Needs::Plan, Needs::Iroh, Needs::Ffmpeg, Needs::Encoder, Needs::Node, Needs::Php, Needs::Perl, Needs::Python, Needs::Git, Needs::GitSha256, Needs::CCompiler,
-        Needs::Strace, Needs::Ruby, Needs::Lua, Needs::Go, Needs::Rustfmt, Needs::Bindings, Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
+        Needs::Strace, Needs::Ruby, Needs::Lua, Needs::Go, Needs::Zig, Needs::Rustfmt, Needs::Bindings, Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
         Needs::SecretServers, Needs::Sqlite,
     ];
 
@@ -86,6 +88,7 @@ impl Needs {
             Needs::Ruby => "ruby",
             Needs::Lua => "lua",
             Needs::Go => "go",
+            Needs::Zig => "zig",
             Needs::Rustfmt => "rustfmt",
             Needs::Bindings => "bindings",
             Needs::SshKeygen => "ssh-keygen",
