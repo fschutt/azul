@@ -2,7 +2,7 @@
 
 mod common;
 
-use azlin_chain::PinVerdict;
+use azlin_chain::{NotFresh, PinVerdict};
 use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
 use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
 use azlin_known::{Read, Why};
@@ -91,7 +91,7 @@ fn an_old_answer_brings_nobody_back() {
     let refused = bob.takes(&whose(3), &old_head, &old_answer, then);
     let early = NoProof::TooEarly {
         named: theirs.place(),
-        shown: old_head.says.place,
+        shown: old_head.told().place,
     };
     assert_eq!(refused, Err(early.clone()));
     assert_eq!(early.who_is_wrong(), WhoIsWrong::AskAgain);
@@ -101,7 +101,10 @@ fn an_old_answer_brings_nobody_back() {
     let mut dave = Phone::of(&servers, &theirs);
     let later = Stamp::from_secs(then.as_secs() + 11 * MINUTE);
     let refused = dave.takes(&whose(3), &old_head, &old_answer, later);
-    assert!(matches!(refused, Err(NoProof::TooOld { .. })));
+    assert!(matches!(
+        refused,
+        Err(NoProof::NotFresh(NotFresh::TooOld { .. }))
+    ));
 }
 
 fn assert_is_out(phone: &Phone, n: u8) {

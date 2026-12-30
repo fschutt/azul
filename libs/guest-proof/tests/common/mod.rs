@@ -31,6 +31,7 @@ pub fn who(n: u8) -> WhoIs {
 pub struct Phone<'a> {
     servers: &'a Servers,
     pub pin: HeadPin,
+    pub restores: Restores,
     pub knows: Account,
 }
 
@@ -39,6 +40,7 @@ impl<'a> Phone<'a> {
         Phone {
             servers,
             pin: HeadPin::new(),
+            restores: Restores::new(),
             knows: Account::new(company.account(), company.first_entry()),
         }
     }
@@ -63,7 +65,8 @@ impl<'a> Phone<'a> {
         };
         let how = Head::New {
             pin: &mut self.pin,
-            now,
+            known: &self.restores,
+            now: self.servers.time(now),
         };
         self.knows.take(who, head, proof, how, &keys)
     }

@@ -13,11 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use azlin_chain::{
-    Document, DocumentVerifier, Signed, SignedEnds, SignedTime, SpaceHead, TeamHead,
+    Document, DocumentVerifier, GroupTime, Signed, SignedEnds, SignedTime, SpaceHead, TeamHead,
+    TimeQuestion, TimeQuestions,
 };
+use azlin_merkle::LeafIndex;
 use azlin_policy::Policy;
 use azlin_regbase::{
-    document_verifier, CosignedBy, DocumentKey, Place, SignatureSet, SignerPublic, StrongColumns,
+    document_verifier, CosignedBy, DocumentKey, MetaGroupId, Place, SignatureSet, SignerPublic,
+    StrongColumns,
 };
 use azlin_seams::{
     hash48, AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, GroupId, Hash48,
@@ -106,26 +109,31 @@ impl Servers {
     }
 
     /// Signs any head, also a wrong one.
-    pub fn sign(&self, says: TeamHead) -> Signed<TeamHead> {
-        let text = says.text().expect("a head is short");
-        let signed = self
-            .key
-            .sign(&TeamHead::DOMAIN, &text, &mut Drawn::new(&[&text]));
-        Signed {
-            says,
-            signer: self.key.public().id(),
-            signatures: signed.expect("a signature").as_bytes().to_vec(),
-        }
+    pub fn sign<T: Document>(&self, says: T) -> Signed<T> {
+        let text = says.text().expect("a short document");
+        let mut drawn = Drawn::new(&[&text]);
+        let set = self.key.sign(&T::DOMAIN, &text, &mut drawn);
+        let set = set.expect("a signature").as_bytes().to_vec();
+        Signed::new(says, self.key.public().id(), set).expect("a short document")
+    }
+
+    /// The time that the group signs, as a device has it that has just asked.
+    pub fn time(&self, now: Stamp) -> GroupTime {
+        let question = TimeQuestion::from_bytes([7; TimeQuestion::LEN]);
+        let asked = TimeQuestions::new([&question]).expect("one question");
+        let group = MetaGroupId::FIRST;
+        let signed = self.sign(asked.time(group, now));
+        let answer = asked.answer(LeafIndex(0), &signed).expect("the first one");
+        answer
+            .check(&question, group, None, self)
+            .expect("a right answer")
     }
 
     fn check<T: Document>(&self, document: &Signed<T>) -> Result<(), VerifyError> {
-        let set = SignatureSet::from_bytes(&document.signatures);
+        let set = SignatureSet::from_bytes(document.signatures());
         let set = set.map_err(|_| VerifyError::Malformed)?;
-        let preimage = document
-            .signed_bytes()
-            .map_err(|_| VerifyError::Malformed)?;
         let key = self.key.public();
-        key.check(&document_verifier(), &preimage, &set)
+        key.check(&document_verifier(), &document.signed_bytes(), &set)
     }
 }
 
