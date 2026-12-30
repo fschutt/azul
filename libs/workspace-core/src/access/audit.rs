@@ -6,7 +6,8 @@
 //! after a crash, never in none. The number of an entry decides whether it is in the file already.
 //!
 //! The chain shows a change; it does not stop somebody who can write the file from writing a new
-//! one. No secret is ever in it.
+//! one. In a workspace that several people have, the entries are signed in the shared space as well,
+//! and an entry that the file lacks shows ([`super::shared`]). No secret is ever in it.
 
 use std::{
     fs,

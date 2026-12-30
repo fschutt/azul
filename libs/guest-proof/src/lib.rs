@@ -61,7 +61,7 @@ mod refuse;
 mod show;
 mod take;
 #[cfg(feature = "testkit")]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 pub mod testkit;
 
 pub use account::Account;

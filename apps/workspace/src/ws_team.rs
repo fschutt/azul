@@ -137,6 +137,8 @@ pub(crate) struct TeamUi {
     /// The code that is shown now.
     pub(crate) code: Option<Made>,
     pub(crate) problem: Option<Words>,
+    /// What the shared log of rights says and the file of this computer does not, as of the last look at it.
+    pub(crate) log: Vec<azworkspace_core::access::shared::Entry>,
     /// What the notice says of the changes of the others.
     pub(crate) told: Vec<Words>,
     /// AzDrive's drives that can hold a workspace, and the one that is picked.
@@ -204,6 +206,7 @@ fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec
         dir: ws.dir.clone(),
         drives: drives_file(),
         now: azul_appkit::update::unix_now(),
+        shows_log: ws.sheet == Sheet::Groups(crate::ws_groups::GroupSheet::Log),
     };
     (ws.team.busy, ws.team.changed, ws.team.asked_at) = (true, false, job.now);
     out.push(Effect::Job(Box::new(WsJob::Team(Box::new(job)))));
@@ -467,6 +470,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         (ws.team.waits, ws.team.arrivals, ws.team.strangers) = (found.waits, found.arrivals, found.strangers);
         (ws.team.codes, ws.team.computers) = (found.codes, found.computers);
         (ws.team.tried, ws.team.ran_out) = (found.tried, found.ran_out);
+        if let Some(log) = found.log {
+            ws.team.log = log;
+        }
         // a look that did not see everything ends nothing
         if found.problem.is_none() {
             forget_ended_code(ws);
