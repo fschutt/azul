@@ -114,6 +114,9 @@ pub(crate) fn run(asked: &Asked, out: &mut dyn Write, stop: &AtomicBool) -> Resu
         let told = (|| {
             tell(out, &start)?;
             while pause(stop, &serving) {
+                for sentence in preview.policies_to_say() {
+                    tell(out, &format!("{sentence}\n"))?;
+                }
                 let began = Instant::now();
                 let now = rest.after(watched.look(), began);
                 let looked = began.elapsed();

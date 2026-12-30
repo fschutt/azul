@@ -55,8 +55,6 @@ fn the_tab_hears_of_a_new_version_and_of_a_folder_that_cannot_be_packed() {
     assert_eq!(news(), json!({ "turn": 5, "trouble": "azproxy.json: a comma is missing" }));
     preview.took();
     assert_eq!(news(), json!({ "turn": 6, "trouble": null }));
-    let script = preview.first(&head("GET /_azl/preview.js", "Host: localhost\r\n"), &sites, NOW).unwrap();
-    assert!(script.header("Content-Type").unwrap().starts_with("text/javascript") && text(&script).contains("location.reload()"));
     let worker = preview.first(&head("GET /sw.js", "Host: localhost\r\nService-Worker: script\r\n"), &sites, NOW).unwrap();
     assert_eq!(worker.status, 404);
 }
@@ -69,7 +67,7 @@ fn what_a_preview_does_not_run_is_said_by_name_and_the_files_are_shown() {
     assert!(first("GET /a.css", "*/*").is_none(), "a file of the site");
     let page = first("GET /cart", "text/html").unwrap();
     assert_eq!(page.status, 503);
-    assert!(text(&page).contains("the app of the site (node-quickjs 0.2.5)") && text(&page).contains("/_azl/preview.js"), "{}", text(&page));
+    assert!(text(&page).contains("the app of the site (node-quickjs 0.2.5)") && text(&page).contains("<script data-turn=\"5\">"), "{}", text(&page));
     let form = first("POST /a.css", "*/*").unwrap();
     assert!(text(&form).starts_with("This address belongs to the app"), "a form goes to the app, also at the address of a file");
     for (path, words) in [("/_azl/fn/pay", "a server function"), ("/_azl/sql", "asks the database"), ("/_azl/line", "another server"), ("/_azl/auth/sign-in", "needs a sign-in")] {
@@ -82,20 +80,20 @@ fn what_a_preview_does_not_run_is_said_by_name_and_the_files_are_shown() {
 /// What a tab gets for `path` of a site with one page and one file.
 fn dressed(headers: &str, path: &str) -> Response {
     let dir = TempDir::new("azproxy-preview");
-    let site = load(dir.path(), PLAIN, 1, &[("index.html", b"<h1>one</h1>".to_vec()), ("a.css", b"a{}".to_vec())]);
+    let site = Arc::new(load(dir.path(), PLAIN, 1, &[("index.html", b"<h1>one</h1>".to_vec()), ("a.css", b"a{}".to_vec())]));
     let asked = http::parse(&head(&format!("GET {path}"), &format!("Host: localhost\r\n{headers}"))).unwrap();
-    preview().dressed(&asked, NOW, |asked| (http::respond(Some(&site), asked, NOW), None)).0
+    preview().dressed(&asked, NOW, |asked| (http::respond(Some(&site), asked, NOW), Some(Arc::clone(&site)))).0
 }
 
 #[test]
 fn a_page_ends_with_the_script_and_is_kept_nowhere() {
     let page = dressed("Accept: text/html\r\nAccept-Encoding: br, gzip\r\nRange: bytes=0-3\r\n", "/");
-    assert_eq!((page.status, text(&page).as_str()), (200, "<h1>one</h1><script src=\"/_azl/preview.js\" data-turn=\"5\"></script>"));
+    assert_eq!((page.status, text(&page)), (200, format!("<h1>one</h1><script data-turn=\"5\">{SCRIPT}</script>")));
     assert_eq!(page.header("Content-Length"), Some(text(&page).len().to_string().as_str()));
     assert_eq!((page.header("Cache-Control"), page.header("ETag"), page.header("Content-Encoding")), (Some("no-store"), None, None));
     let missing = dressed("Accept: text/html\r\n", "/gone");
     assert_eq!(missing.status, 404);
-    assert!(text(&missing).contains("/_azl/preview.js"), "the tab comes back when the page is there");
+    assert!(text(&missing).contains("<script data-turn=\"5\">"), "the tab comes back when the page is there");
 }
 
 #[test]
@@ -105,4 +103,31 @@ fn a_file_stays_as_it_is_and_is_asked_for_each_time() {
     assert!(file.header("ETag").is_some());
     let page = dressed("Accept: */*\r\n", "/");
     assert_eq!(page.header("Content-Length"), Some("12"), "a program that reads the page gets no script");
+}
+
+/// `{SCRIPT}` as the browser reads it out of the page: up to the first `</script`.
+#[test]
+fn the_script_is_read_out_of_a_page_as_it_is() {
+    assert!(SCRIPT.is_ascii(), "the page may be in another character set, and the hash is over the text");
+    assert!(!SCRIPT.contains("</script") && !SCRIPT.contains("<!--") && !SCRIPT.contains('\r'), "it would end early or read otherwise");
+}
+
+#[test]
+fn a_strict_policy_lets_the_reload_through_and_everything_else_stays_as_on_a_server() {
+    let dir = TempDir::new("azproxy-preview");
+    let json = PLAIN.replace(" } }", " },\n  \"headers\": [{ \"match\": \"/*\", \"set\": { \"Content-Security-Policy\": \"default-src 'none'; script-src 'self'\", \"X-Own\": \"1\" } }] }");
+    let site = Arc::new(load(dir.path(), &json, 1, &[("index.html", b"<h1>one</h1>".to_vec())]));
+    let asked = |accept: &str| http::parse(&head("GET /", &format!("Host: localhost\r\nAccept: {accept}"))).unwrap();
+    let preview = preview();
+    let answer = |accept: &str| preview.dressed(&asked(accept), NOW, |asked| (http::respond(Some(&site), asked, NOW), Some(Arc::clone(&site)))).0;
+    let page = answer("text/html");
+    let hash = &preview.hash;
+    assert_eq!(page.header("Content-Security-Policy"), Some(format!("default-src 'none'; script-src 'self' {hash}; connect-src 'self'").as_str()));
+    assert_eq!(page.header("X-Own"), Some("1"));
+    let said = preview.policies_to_say();
+    assert!(said.len() == 1 && said[0].contains("connect-src"), "{said:?}");
+    let _again = answer("text/html");
+    assert_eq!(preview.policies_to_say(), Vec::<String>::new(), "it is said once");
+    // What is no page has the header of the site.
+    assert_eq!(answer("*/*").header("Content-Security-Policy"), Some("default-src 'none'; script-src 'self'"));
 }

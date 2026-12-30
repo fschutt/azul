@@ -5,18 +5,21 @@
 //!
 //! - [`watch`] sees that a file changed, [`command`] packs again, and the tab loads the page anew. A folder that cannot be packed changes nothing: the last good
 //!   version goes on, and the reason stands in the terminal and in the tab.
-//! - Each page gets one more line, the script `reload.js`. It is added to the answer; the package never holds it.
+//! - Each page ends with one more script, `reload.js`. It is added to the answer; the package never holds it. A `Content-Security-Policy` that would stop it
+//!   is opened for this one script ([`policy`]), and the terminal says so.
 //! - A preview runs no app, no server function, no statement of a database and no sign-in. Such an address says so by name ([`Cannot`]).
 //! - Only a request for this computer is answered (`localhost`, `127.0.0.1`, with `--lan` also the address on the network). A page of the internet whose name was
 //!   pointed at 127.0.0.1 sends its own name in `Host`, and gets nothing.
 //! - The keys are made for this run and forgotten ([`bench`]). The key of the owner is not asked for.
 
 use std::{
+    collections::BTreeSet,
     net::IpAddr,
-    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
+    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
 };
 
 use azlin_sdt::{sitemeta::SiteMeta, sitemeta_run::Program};
+use azul_crypto::compat::sha256;
 use serde_json::json;
 
 use crate::{
@@ -29,11 +32,12 @@ use crate::{
 
 pub mod bench;
 pub mod command;
+pub mod policy;
 pub mod watch;
 
-/// The script that a page gets, and the address where it asks what is new.
+/// The script that a page gets, and the address where it asks what is new. It stands in the page itself: a policy can name such a script by its hash, which
+/// every browser reads.
 static SCRIPT: &str = include_str!("reload.js");
-static SCRIPT_PATH: &str = "/_azl/preview.js";
 static NEWS_PATH: &str = "/_azl/preview";
 
 /// What a site has that only a server runs.
@@ -129,13 +133,51 @@ pub struct Preview {
     /// The address that it listens on.
     bind: IpAddr,
     news: RwLock<News>,
+    /// `'sha256-...'` of [`SCRIPT`], as a policy names it.
+    hash: String,
+    policies: Mutex<Policies>,
+}
+
+/// What the policies of the site would have stopped, each kind once.
+#[derive(Debug, Default)]
+struct Policies {
+    seen: BTreeSet<BTreeSet<policy::Stop>>,
+    /// The ones that the terminal did not say yet.
+    new: Vec<BTreeSet<policy::Stop>>,
 }
 
 impl Preview {
     /// `turn` is a number that no earlier preview had: a tab that is still open from yesterday loads anew too.
     #[must_use]
     pub fn new(bind: IpAddr, turn: u64) -> Preview {
-        Preview { bind, news: RwLock::new(News { turn, trouble: None }) }
+        let hash = format!("'sha256-{}'", crate::relay::backend::base64_encode(&sha256(SCRIPT.as_bytes())));
+        Preview { bind, news: RwLock::new(News { turn, trouble: None }), hash, policies: Mutex::default() }
+    }
+
+    /// Lets the reload script through the policies of `response`, and keeps what they would have stopped for the terminal.
+    fn open(&self, response: &mut Response) {
+        let mut stops = BTreeSet::new();
+        let headers = response.headers.iter_mut().map(|(name, value)| (*name, value));
+        for (name, value) in headers.chain(response.extra.iter_mut().map(|(name, value)| (name.as_str(), value))) {
+            if name.eq_ignore_ascii_case("Content-Security-Policy") {
+                let opened = policy::open(value, &self.hash);
+                *value = opened.value;
+                stops.extend(opened.stops);
+            }
+        }
+        if stops.is_empty() {
+            return;
+        }
+        let mut policies = self.policies.lock().unwrap_or_else(PoisonError::into_inner);
+        if policies.seen.insert(stops.clone()) {
+            policies.new.push(stops);
+        }
+    }
+
+    /// The sentences about the policies that were seen since the last call.
+    #[must_use]
+    pub fn policies_to_say(&self) -> Vec<String> {
+        std::mem::take(&mut self.policies.lock().unwrap_or_else(PoisonError::into_inner).new).iter().map(policy::sentence).collect()
     }
 
     fn news(&self) -> RwLockReadGuard<'_, News> {
@@ -161,12 +203,11 @@ impl Preview {
             return Some(http::plain(421, "azproxy preview answers for this computer only: open http://localhost with the port that it says", now));
         }
         let (asked, is_read) = asked_of(head)?;
-        if asked.path == SCRIPT_PATH {
-            return Some(typed("text/javascript; charset=utf-8", SCRIPT.as_bytes().to_vec(), now));
-        }
         if asked.path == NEWS_PATH {
             let news = self.news();
-            return Some(typed("application/json", json!({ "turn": news.turn, "trouble": news.trouble }).to_string().into_bytes(), now));
+            let mut response = http::bytes(200, json!({ "turn": news.turn, "trouble": news.trouble }).to_string().into_bytes(), now);
+            set(&mut response, "Content-Type", "application/json");
+            return Some(response);
         }
         let extras = http::extras(head);
         if extras.service_worker {
@@ -226,6 +267,7 @@ impl Preview {
             response.headers.retain(|(known, _)| !known.eq_ignore_ascii_case(name));
             response.extra.retain(|(known, _)| !known.eq_ignore_ascii_case(name));
         }
+        self.open(&mut response);
         set(&mut response, "Cache-Control", "no-store");
         set(&mut response, "Content-Length", &body.len().to_string());
         response.body = http::Body::Bytes(body);
@@ -237,7 +279,7 @@ impl Preview {
         let turn = self.news().turn;
         let text = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>azproxy preview</title><body style=\"font:16px/1.5 system-ui,sans-serif;margin:3em\"><p>{}</p>{}", escaped(sentence), tag(turn));
         let mut response = http::html(status, text.into_bytes(), now);
-        set(&mut response, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'");
+        set(&mut response, "Content-Security-Policy", &format!("default-src 'none'; style-src 'unsafe-inline'; script-src {}; connect-src 'self'", self.hash));
         response
     }
 }
@@ -252,13 +294,7 @@ fn asked_of(head: &[u8]) -> Option<(Request, bool)> {
 }
 
 fn tag(turn: u64) -> String {
-    format!("<script src=\"{SCRIPT_PATH}\" data-turn=\"{turn}\"></script>")
-}
-
-fn typed(kind: &str, bytes: Vec<u8>, now: u64) -> Response {
-    let mut response = http::bytes(200, bytes, now);
-    set(&mut response, "Content-Type", kind);
-    response
+    format!("<script data-turn=\"{turn}\">{SCRIPT}</script>")
 }
 
 /// Puts one header in the place of all of its name, also of those that the rules of the site add.

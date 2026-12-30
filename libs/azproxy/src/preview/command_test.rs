@@ -102,7 +102,7 @@ fn a_change_reaches_the_next_request_and_a_broken_site_file_keeps_the_last_good_
     let start = running.terminal.text();
     assert_eq!(start, format!("Preview of {}: http://127.0.0.1:{}/\nThe page reloads when a file changes. Stop it with Ctrl-C.\n", folder.display(), running.port));
     let page = running.get("/", "localhost");
-    assert!(page.contains("<h1>one</h1>") && page.contains("/_azl/preview.js"), "{page}");
+    assert!(page.contains("<h1>one</h1>") && page.contains("<script data-turn="), "{page}");
     assert!(running.get("/old", "localhost").contains("Location: /"), "the rules of the site hold");
     assert!(running.get("/", "evil.example").starts_with("HTTP/1.1 421 "));
 
