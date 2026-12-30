@@ -418,7 +418,7 @@ mod on_the_computer_of_the_owner {
 
     use super::*;
     use crate::{
-        home::{Home, ProxyRecord},
+        home::ProxyRecord,
         mesh::Resolve,
         scripted::Servers,
     };
