@@ -33,8 +33,8 @@ use azlin_wire::ids::Cosigner;
 use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded, WrapKind,
-    WrapPlace, WrappedKey,
+    CalledDamaged, KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded,
+    WrapAt, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -840,12 +840,34 @@ impl Bed {
 
     /// Keys come without an entry. The answer says for each one what became of it.
     pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
+        let said = self.says_of_keys(by, by, keys, Vec::new());
+        said.outcomes.into_vec()
+    }
+
+    /// The laptop of `by` says that the wrap at this place does not open.
+    pub fn calls_damaged(&mut self, by: u8, at: WrapAt) -> CalledDamaged {
+        let said = self.says_of_keys(by, by, Vec::new(), vec![at]);
+        match said.damaged.as_slice() {
+            [one] => *one,
+            other => panic!("an answer for one place: {other:?}"),
+        }
+    }
+
+    /// One message with new keys and with places of keys that do not open. It comes from this device of the person.
+    pub fn says_of_keys(
+        &mut self,
+        by: u8,
+        with: u8,
+        keys: Vec<WrappedKey>,
+        damaged: Vec<WrapAt>,
+    ) -> WrapsAdded {
         let new = NewKeys {
             account: account(),
             member: member(by),
-            device: device(by),
+            device: device(with),
             keys: NewWraps {
                 keys: List::new(keys).expect("a few keys"),
+                damaged: List::new(damaged).expect("a few places"),
             },
         };
         let applied = self
@@ -854,7 +876,7 @@ impl Bed {
         self.commits(&applied.changes);
         self.now += 10;
         match applied.reply {
-            Answer::Spaces(SpacesReply::Keys(said)) => said.outcomes.as_slice().to_vec(),
+            Answer::Spaces(SpacesReply::Keys(said)) => said,
             other => panic!("no answer about keys: {other:?}"),
         }
     }
