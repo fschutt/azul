@@ -187,7 +187,7 @@ pub use id::{
     SLUG_MIN_LEN,
 };
 pub use kind::LinkKind;
-pub use makers::{inside, rules_for, Maker, NotAMaker, Standing};
+pub use makers::{inside, least, rules_for, Maker, NotAMaker, Standing};
 pub use options::{
     LinkOptions, Notify, Rights, Sealed, SealedError, MAX_EXPIRES_AFTER_OPEN, MAX_IDLE_EXPIRY,
     MESSAGE_MAX_LEN, SEALED_MAX_LEN, SEALED_MIN_LEN, TITLE_MAX_LEN,
@@ -240,12 +240,15 @@ pub use validate::{validate, Facts, OptionError, Validated};
 /// | `links_rotate_reuses_request` | "a rotation brings a new paired request" | `a_rotation_needs_a_new_paired_request` |
 /// | `links_change_twice_refused` | "a change that comes twice was done already" | `a_change_whose_answer_was_lost_is_done_once` |
 /// | `links_change_over_a_newer_one` | "whoever has not seen the newest state is told so" | `two_people_change_one_link_and_the_second_one_hears_it` |
+/// | `links_guest_makes_one` | "a guest makes no link" | `who_makes_a_link_and_for_whom` |
+/// | `links_anybody_makes_one` | "the account says who makes links" | `who_makes_a_link_and_for_whom` |
+/// | `links_ignore_external_sharing` | "nothing goes outside the account" | `nothing_goes_outside_an_account_that_shares_only_inside` |
 ///
 /// Implements planning/architecture.md section 12 (E5) and section 1.4 rule 1 (the guard reads its
 /// switch as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16c1; S47d (the escalation lane attacks the same rules).
-pub const MUTANT_GUARDS: [(&str, &str); 27] = [
+pub const MUTANT_GUARDS: [(&str, &str); 30] = [
     (
         "links_slug_without_password_or_name",
         "slug_needs_a_password_or_a_named_audience",
@@ -347,5 +350,11 @@ pub const MUTANT_GUARDS: [(&str, &str); 27] = [
     (
         "links_change_over_a_newer_one",
         "two_people_change_one_link_and_the_second_one_hears_it",
+    ),
+    ("links_guest_makes_one", "who_makes_a_link_and_for_whom"),
+    ("links_anybody_makes_one", "who_makes_a_link_and_for_whom"),
+    (
+        "links_ignore_external_sharing",
+        "nothing_goes_outside_an_account_that_shares_only_inside",
     ),
 ];

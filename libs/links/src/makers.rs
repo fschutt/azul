@@ -8,7 +8,7 @@
 //! No rule stops somebody who downloads a file and mails it. These two are there because a link
 //! stays open, and nobody sees it.
 
-use azlin_policy::{AudienceClass, ExternalSharing, LinkPolicy};
+use azlin_policy::{AudienceClass, ExternalSharing, LinkMakers, LinkPolicy};
 
 /// What somebody may do in the space of the link, or what a rule asks him to have.
 ///
@@ -53,8 +53,21 @@ pub enum NotAMaker {
     Needs(Standing),
 }
 
-/// The rules for a link that this person makes, or why he makes none. `makers` is the least that
-/// somebody has to have, out of `link_policy.makers`.
+/// The least that somebody has to have to make a link.
+///
+/// Implements planning/architecture.md section 5.10 (`link_policy`: `makers`).
+///
+/// Caller: `rules_for`; the apps, for the sentence beside a button that is off.
+#[must_use]
+pub const fn least(makers: LinkMakers) -> Standing {
+    match makers {
+        LinkMakers::Readers => Standing::Reads,
+        LinkMakers::Editors => Standing::Edits,
+        LinkMakers::Managers => Standing::Manages,
+    }
+}
+
+/// The rules for a link that this person makes, or why he makes none.
 ///
 /// The rules that come out are `link_policy` with `external_sharing` in it, so whoever asks them does
 /// not have to know both: [`crate::apply_policy`], [`crate::update_all`] and [`crate::rotate_to`]
@@ -66,16 +79,16 @@ pub enum NotAMaker {
 /// refused.
 pub fn rules_for(
     maker: Maker,
-    makers: Standing,
     links: &LinkPolicy,
     external: ExternalSharing,
 ) -> Result<LinkPolicy, NotAMaker> {
+    let needed = least(links.makers);
     match maker {
         Maker::Guest if !azlin_seams::mutant!("links_guest_makes_one") => Err(NotAMaker::Guest),
         Maker::AtHome(standing)
-            if standing < makers && !azlin_seams::mutant!("links_anybody_makes_one") =>
+            if standing < needed && !azlin_seams::mutant!("links_anybody_makes_one") =>
         {
-            Err(NotAMaker::Needs(makers))
+            Err(NotAMaker::Needs(needed))
         }
         Maker::Guest | Maker::AtHome(_) => Ok(inside(links, external)),
     }

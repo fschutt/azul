@@ -23,8 +23,8 @@ use std::ops::Bound;
 
 use azlin_content::PackName;
 use azlin_links::{
-    ChangeMark, Changed, Counters, LinkRecord, Made, OptionName, PausedBy, Pauses,
-    PublicLinkId, SeenDevice, Slug, SLUG_MAX_LEN,
+    ChangeMark, Changed, Counters, LinkRecord, Made, OptionName, PausedBy, Pauses, PublicLinkId,
+    SeenDevice, Slug, SLUG_MAX_LEN,
 };
 use azlin_regbase::{
     AccountId, DropId, LeaderTime, MemberId, RequestId, SealPublic, Sent, SignatureSet,

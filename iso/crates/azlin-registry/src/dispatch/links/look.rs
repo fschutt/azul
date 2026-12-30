@@ -5,13 +5,13 @@
 
 use std::collections::BTreeSet;
 
-use azlin_links::credential::renew;
+use azlin_links::credential::{renew, CredentialClaims, CredentialSpec};
 use azlin_links::resolve::{
     resolve, Asked, Caller, ExpiredBy, LinkBlocks, ResolveCtx, ResolveRefusal, Resolved,
 };
 use azlin_links::{Counters, DeviceToken, LinkRecord, PublicLinkId};
 use azlin_regbase::{AccountId, AccountRole, LeaderTime, MemberId, RequestId, SpaceId};
-use azlin_seams::{ByteCount, Span};
+use azlin_seams::ByteCount;
 use azlin_wire::values::{Seconds, Setting};
 use azlin_wire::verbs::{AskedLink, LinkExpiry, LinkOpened};
 
@@ -120,7 +120,9 @@ pub fn request<R: RegistryRead + ?Sized>(
     match row.map(|row| row.fact) {
         None => Ok(None),
         Some(ShareFact::Request(now)) => Ok(Some(now)),
-        Some(_) => Err(StoreError::Corrupt("a request with the row of something else")),
+        Some(_) => Err(StoreError::Corrupt(
+            "a request with the row of something else",
+        )),
     }
 }
 
@@ -268,7 +270,7 @@ impl Today {
     /// For a step that does not look at the bytes of the day. Every server counts them in its memory, so they stand in no order.
     pub const NOT_ASKED: Today = Today {
         served: ByteCount::ZERO,
-        most: ByteCount::new(u64::MAX),
+        most: ByteCount::MAX,
     };
 }
 
@@ -327,12 +329,7 @@ impl Door {
     }
 
     /// The question for libs/links. `opens` is for the step that counts an opening: a person has pressed the button.
-    pub fn question<'a>(
-        &self,
-        visit: &Visit<'a>,
-        now: LeaderTime,
-        opens: Opens,
-    ) -> ResolveCtx<'a> {
+    pub fn question<'a>(&self, visit: &Visit<'a>, now: LeaderTime, opens: Opens) -> ResolveCtx<'a> {
         ResolveCtx {
             asked: match visit.asked {
                 AskedLink::Id { link } => Asked::Id(*link),
@@ -381,9 +378,9 @@ impl Door {
     pub fn goes_on(
         &self,
         visit: &Visit<'_>,
-        before: &azlin_links::credential::CredentialClaims,
+        before: &CredentialClaims,
         now: LeaderTime,
-    ) -> Result<azlin_links::credential::CredentialSpec, Closed> {
+    ) -> Result<CredentialSpec, Closed> {
         let question = self.question(visit, now, Opens::NotYet);
         let credential = renew(&self.record, before, &question).map_err(closed)?;
         self.maker_allows()?;
@@ -436,14 +433,11 @@ pub fn closed(why: ResolveRefusal) -> Closed {
         Why::BytesCapExhausted => LinkOpened::NoBytesLeft,
         Why::DeviceTokenNeeded => LinkOpened::WhichDevice,
         Why::DeviceLimit => LinkOpened::TooManyDevices,
-        Why::DailyCapReached { retry_after } => LinkOpened::EnoughForToday {
-            wait: wait(retry_after),
+        // it is a day at the most
+        Why::DailyCapReached { retry_after } => match Seconds::new(retry_after.as_secs()) {
+            Some(wait) => LinkOpened::EnoughForToday { wait },
+            None => LinkOpened::Paused,
         },
         Why::StaleCredential => LinkOpened::OldCredential,
     })
-}
-
-/// It is at most a day, and at least a second.
-fn wait(span: Span) -> Seconds {
-    Seconds::new(span.as_secs().max(1)).unwrap_or(Seconds::ONE)
 }
