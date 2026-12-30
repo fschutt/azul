@@ -421,6 +421,9 @@ pub struct OpenOrder {
     pub renews: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder_version: Option<u64>,
+    /// For an order that is paid with cash: the answer of the site with the code and the address, so the letter can be printed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
 }
 
 impl fmt::Debug for OpenOrder {
@@ -435,6 +438,7 @@ impl fmt::Debug for OpenOrder {
             .field("change_tier", &self.change_tier)
             .field("renews", &self.renews)
             .field("ladder_version", &self.ladder_version)
+            .field("letter", &self.letter.is_some())
             .finish()
     }
 }

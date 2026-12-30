@@ -64,7 +64,9 @@ impl<'a> Site<'a> {
     pub fn new(host: &str, http: &'a dyn Transport) -> Result<Site<'a>, TokenError> {
         let base = format!("https://{host}");
         if url_host(&base) != Some((host, true)) {
-            return Err(TokenError::Config(format!("{host:?} is no name of a site.")));
+            return Err(TokenError::Config(format!(
+                "{host:?} is no name of a site."
+            )));
         }
         azul_storage::trust::admits(http.trust_class(), &base, azul_storage::trust::test_build())
             .map_err(TokenError::Config)?;
@@ -138,7 +140,11 @@ impl Transport for Site<'_> {
             .map_err(|_| String::from("the site that takes the payment answered something else"))?;
         Ok(HttpReply {
             status: said.status,
-            headers: said.paper.map(|paper| (PAPER.to_string(), paper)).into_iter().collect(),
+            headers: said
+                .paper
+                .map(|paper| (PAPER.to_string(), paper))
+                .into_iter()
+                .collect(),
             body: said.answer.into_bytes(),
         })
     }
@@ -223,7 +229,12 @@ impl<'a> TokenServer<'a> {
     }
 
     fn ask(&self, function: &str, input: &Value) -> Result<HttpReply, TokenError> {
-        self.exchange(Method::Post, &format!("{FUNCTIONS}{function}"), None, Some(input))
+        self.exchange(
+            Method::Post,
+            &format!("{FUNCTIONS}{function}"),
+            None,
+            Some(input),
+        )
     }
 
     /// Gives the month of `token` to `account`. With `change` the account moves to the plan of the token, and the days that are left of the
@@ -251,7 +262,10 @@ impl<'a> TokenServer<'a> {
         if change {
             say["change_tier"] = json!(true);
         }
-        let reply = self.ask("pay.redeem", &json!({ "gives": "token", "say": say.to_string() }))?;
+        let reply = self.ask(
+            "pay.redeem",
+            &json!({ "gives": "token", "say": say.to_string() }),
+        )?;
         if reply.is_success() {
             return AccountHas::of(&reply).map(Ok);
         }
@@ -268,7 +282,10 @@ impl<'a> TokenServer<'a> {
     /// No answer, or the voucher is not valid.
     pub fn give_voucher(&self, account: &str, code: &str) -> Result<AccountHas, TokenError> {
         let say = json!({ "account": account, "code": code.trim() });
-        let reply = self.ask("pay.redeem", &json!({ "gives": "voucher", "say": say.to_string() }))?;
+        let reply = self.ask(
+            "pay.redeem",
+            &json!({ "gives": "voucher", "say": say.to_string() }),
+        )?;
         if reply.is_success() {
             AccountHas::of(&reply)
         } else {
@@ -306,8 +323,8 @@ impl<'a> TokenServer<'a> {
         struct Signed {
             papers: Vec<String>,
         }
-        let paper: Value =
-            serde_json::from_str(paper).map_err(|_| odd("the paper for the storage does not read"))?;
+        let paper: Value = serde_json::from_str(paper)
+            .map_err(|_| odd("the paper for the storage does not read"))?;
         let ask = json!({ "sign": "owed", "papers": [paper] });
         let reply = self.ask("pay.sign", &json!({ "ask": ask.to_string() }))?;
         if !reply.is_success() {
@@ -316,7 +333,9 @@ impl<'a> TokenServer<'a> {
         let signed: Signed = serde_json::from_slice(&reply.body)
             .map_err(|_| odd("the signed paper for the storage does not read"))?;
         let [paper] = signed.papers.as_slice() else {
-            return Err(odd("one paper was sent to be signed, and another number came back"));
+            return Err(odd(
+                "one paper was sent to be signed, and another number came back",
+            ));
         };
         STANDARD
             .decode(paper)

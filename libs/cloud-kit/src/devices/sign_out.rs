@@ -5,7 +5,7 @@
 //!
 //! | step | what |
 //! |---|---|
-//! | 1 | the uploads that are still on their way reach the storage, or the person says that they need not |
+//! | 1 | the uploads that are still on their way reach the storage, or the person says that they need not. Months that she has paid for reach it always |
 //! | 2 | the laptop signs an entry that takes it out of the account, and sends it |
 //! | 3 | the servers answer the next question with "you are out" and show the signed entry. The laptop checks it |
 //! | 4 | the laptop deletes its keys, and what it has seen of the storage |
@@ -154,6 +154,7 @@ impl ThisDevice {
             StillOnTheWay::Wait if uploads > 0 => return Ok(Sent::StillSends { uploads }),
             StillOnTheWay::Wait | StillOnTheWay::LeaveBehind => {}
         }
+        self.hands_over_months()?;
         for _ in 0..TRIES {
             let team = self.team()?;
             let now = self.now()?;

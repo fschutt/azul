@@ -1331,7 +1331,7 @@ pub fn redeem_due(
 
 /// Whether a vault holds anything a month can come from: a token, or a grant a month can still
 /// come from ([`brings_months`]).
-fn holds_months(state: &VaultState) -> bool {
+pub(crate) fn holds_months(state: &VaultState) -> bool {
     !state.tokens.is_empty() || state.grants.iter().any(|g| brings_months(state, g))
 }
 
@@ -1340,7 +1340,7 @@ fn holds_months(state: &VaultState) -> bool {
 /// server's restore of a wrong reversal approves the checkout again, and this is how a look learns
 /// it (X-DELTA-MONEY3-1, X-DELTA-MONEY6-1). Not a month held: the reminders of an unpaid drive go
 /// on until one comes.
-fn asks_again(state: &VaultState, now: u64) -> bool {
+pub(crate) fn asks_again(state: &VaultState, now: u64) -> bool {
     state
         .grants
         .iter()
