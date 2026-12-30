@@ -12,7 +12,7 @@ use azlin_wire::verbs::WrapPlace;
 
 use super::keys::KeyRefused;
 use crate::account::AccountRefusal;
-use crate::apply::{Code, Refusal};
+use crate::apply::{Code, Refusal, TimeNotAgreed};
 use crate::check::{AccountSays, NoRow, Which};
 
 /// Why a change does not stand in the log. Nothing of it was written.
@@ -46,12 +46,22 @@ pub enum NotAdded {
     /// A wrapped key belongs to no entry of the change.
     Key(KeyRefused),
     /// Somebody has a new key, or new ways back, and one who needs the key gets no wrap of it: a device, a way back, or the company that may
-    /// open his files.
+    /// open his files. Or the account begins, and its first owner gets no wrap of the key of the names in the log.
     LeftOut { member: MemberId, place: WrapPlace },
     /// The entries do not belong together.
     Together(Apart),
     /// The rules of the team log do not allow an entry.
     Rules(RuleSays),
+    /// An entry would wait, and the servers cannot agree how late it is. Example: they come up again after a power cut and reach no time server.
+    /// The time in the log stands still then, and it jumps when they know it again. A new device that begins its two days in between would be
+    /// in too early.
+    TimeNotAgreed,
+}
+
+impl From<TimeNotAgreed> for NotAdded {
+    fn from(TimeNotAgreed: TimeNotAgreed) -> NotAdded {
+        NotAdded::TimeNotAgreed
+    }
 }
 
 variants_in_bytes! { NotAdded {
@@ -69,6 +79,7 @@ variants_in_bytes! { NotAdded {
     12 => Rules(why),
     13 => Invitation(why),
     14 => LeftOut { member, place },
+    15 => TimeNotAgreed,
 } }
 
 impl Refusal for NotAdded {
@@ -97,6 +108,7 @@ impl Refusal for NotAdded {
                 | KeyRefused::OtherNote => Code::BadRequest,
             },
             NotAdded::Rules(why) => why.code(),
+            NotAdded::TimeNotAgreed => TimeNotAgreed.code(),
         }
     }
 
@@ -116,6 +128,7 @@ impl Refusal for NotAdded {
             NotAdded::LeftOut { .. } => "key_leaves_somebody_out",
             NotAdded::Together(why) => why.as_str(),
             NotAdded::Rules(why) => why.as_str(),
+            NotAdded::TimeNotAgreed => TimeNotAgreed.reason(),
         }
     }
 
@@ -170,6 +183,8 @@ closed_enum! {
         LockWithoutNewKey = 3 => "lock_without_new_key",
         /// A device that goes makes the next key.
         NewKeyFromTheOneWhoGoes = 4 => "new_key_from_the_one_who_goes",
+        /// It names somebody, and the sealed name is not beside it.
+        WithoutItsNames = 5 => "names_missing",
     }
 }
 
@@ -180,6 +195,7 @@ impl From<BadChange> for NotAdded {
             BadChange::NoWayBackIn => Apart::NoWayBackIn,
             BadChange::LockWithoutNewKey => Apart::LockWithoutNewKey,
             BadChange::NewKeyFromTheOneWhoGoes => Apart::NewKeyFromTheOneWhoGoes,
+            BadChange::WithoutItsNames => Apart::WithoutItsNames,
         })
     }
 }
@@ -245,8 +261,8 @@ impl From<&log::Refusal> for RuleSays {
         use log::Refusal as Why;
         match why {
             Why::Chain(_) | Why::EpochNotAnnounced { .. } => RuleSays::NotInPlace,
-            // Only a device says this, about a head that a server gave it. Here no entry is held against a head.
-            Why::StampedAhead { .. } => RuleSays::NotInPlace,
+            // Only a device says these two, about a head that a server gave it. Here no entry is held against a head.
+            Why::StampedAhead { .. } | Why::StampedBeforeHead(_) => RuleSays::NotInPlace,
             Why::SignedAhead { .. } => RuleSays::SignedAhead,
             Why::BadSignature => RuleSays::BadSignature,
             Why::SignerUnknown => RuleSays::SignerUnknown,

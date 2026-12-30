@@ -16,6 +16,7 @@ use azlin_wire::limits::ENVELOPES_MOST;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use super::sealed::{Inside, Unsound};
+use crate::damaged::Called;
 use crate::space_rows::{KeyFor, KeyRow};
 
 /// Whose public key a key for this one is sealed to.
@@ -172,6 +173,7 @@ pub(super) fn check(
             rows.push(KeyRow {
                 to,
                 newest,
+                called: Called::Never,
                 key: key.clone(),
             });
         }

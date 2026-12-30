@@ -24,7 +24,7 @@ use crate::admin_doc::RaftRole;
 use crate::args;
 use crate::control::{Heard, NodeStatus, DB_NOW_SQL, MISSING_UNKNOWN};
 use crate::hrana::Stmt;
-use crate::keys::Seed;
+use crate::keys::HasStoreKeys;
 use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::pghealth::PgHealth;
 use crate::rowsig::Msg;
@@ -172,12 +172,12 @@ pub struct SignedFacts(NodeSigned<FactsText>);
 impl SignedFacts {
     /// # Errors
     /// `facts` cannot be written as a text.
-    pub fn sign(facts: &Facts, seed: &Seed) -> Result<SignedFacts, serde_json::Error> {
+    pub fn sign(facts: &Facts, by: &impl HasStoreKeys) -> Result<SignedFacts, serde_json::Error> {
         let text = FactsText {
             server: facts.server,
             text: serde_json::to_string(facts)?,
         };
-        Ok(SignedFacts(NodeSigned::sign(text, seed)))
+        Ok(SignedFacts(NodeSigned::sign(text, by)))
     }
 
     /// Puts it into the row that the heartbeat has made.

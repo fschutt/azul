@@ -78,6 +78,7 @@ use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
 use self::meta::registry::member::{self, AskedPaper, Paper};
+use self::meta::registry::visitors::{self, AskedVisit, Visited, Visits};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
@@ -343,6 +344,8 @@ pub fn node_shape(kind: BuildKind, cfg: &NodeToml, flags: &[String]) -> Vec<Stri
 pub struct Node {
     /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
     pub cfg: NodeToml,
+    /// What signs the rows of this server and names its disks. The seed itself is with the keyholder.
+    pub store_keys: azlin_proto::keys::StoreKeys,
     /// Where [`Node::cfg`] comes from, for `/admin/status` `node_toml`: the security suite checks that it
     /// is a file the guest cannot change (ARCH27 K9-3).
     pub node_toml: PathBuf,
@@ -422,6 +425,8 @@ pub struct Node {
     pub signs: Arc<dyn meta::registry::issue::Signs>,
     /// The keys of the metadata group on this server. `signs` is the half of it that writes papers.
     pub keys: keyholder::Keys,
+    /// What this server remembers of the visitors of links while it leads the metadata group. In memory only.
+    pub visits: Visits,
     /// The row version each `bucket_frozen` record is of ([`status::refrozen`]).
     pub frozen_gens: crate::util::durable::Durable<std::collections::BTreeMap<String, i64>>,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
@@ -989,6 +994,14 @@ impl Node {
     pub async fn assert_member(&self, asked: &AskedPaper) -> Result<Paper, NodeError> {
         self.at_leader("/rpc/registry/member", asked, || async {
             member::assert_member(self, asked).await
+        })
+        .await
+    }
+
+    /// Has the leader of the metadata group answer somebody who has the address of a link.
+    pub async fn visit(&self, asked: &AskedVisit) -> Result<Visited, NodeError> {
+        self.at_leader("/rpc/registry/visit", asked, || async {
+            visitors::visit(self, &self.visits, asked).await
         })
         .await
     }
@@ -1627,6 +1640,17 @@ impl Node {
                     Ok(()) => {
                         let signed = member::assert_member(self, &asked).await;
                         Some(signed.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/visit") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = visitors::visit(self, &self.visits, &asked).await;
+                        Some(said.map_err(internal)?)
                     }
                     Err(_) => None,
                 };
@@ -2391,7 +2415,8 @@ async fn start_beside(
     // listener, in a loop. Only the first small reads of the disks (the owner marks, the state
     // home's marker) come before it, so that an inconsistent start is refused before any port is
     // opened; everything that takes time comes after.
-    let identity = cfg.seed.identity();
+    let store_keys = azlin_proto::keys::HasStoreKeys::store_keys(&cfg.seed);
+    let identity = store_keys.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
     let admin_tls =
@@ -2703,7 +2728,7 @@ async fn start_beside(
     let burnin_cfg = burnin::config_for(health_files.process_mode());
     let burnins = burnin::BurnIns::new(
         node_id,
-        cfg.seed.clone(),
+        store_keys.clone(),
         health_files,
         store.faults.clone(),
         burnin_cfg,
@@ -2726,6 +2751,7 @@ async fn start_beside(
     }
     let node = Arc::new(Node {
         admin,
+        store_keys,
         node_id,
         name: name.clone(),
         release,
@@ -2762,6 +2788,8 @@ async fn start_beside(
         jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
         signs: Arc::new(keys.clone()),
         keys,
+        visits: Visits::new()
+            .map_err(|why| anyhow::anyhow!("the limits for visitors of links: {why}"))?,
         frozen_gens,
         refusals: Default::default(),
         shards: OnceLock::new(),
@@ -3754,7 +3782,7 @@ pub(crate) fn relay_ca_config(policy: &crate::util::trust::TrustPolicy) -> iroh:
 #[cfg(feature = "iroh")]
 async fn s3_serve_iroh(node: Arc<Node>) {
     pub const IROH_ALPN: &[u8] = azlin_proto::s3req::IROH_ALPN;
-    let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
+    let sk = iroh::SecretKey::from_bytes(&node.store_keys.identity().to_bytes());
     let builder = match iroh_builder(&node.cfg.iroh) {
         Ok(b) => b,
         Err(e) => {

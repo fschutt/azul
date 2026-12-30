@@ -98,7 +98,7 @@ impl std::fmt::Display for StoreError {
     }
 }
 
-fn drive_error(e: DriveError) -> StoreError {
+pub(crate) fn drive_error(e: DriveError) -> StoreError {
     match e {
         DriveError::NotFound { key } => StoreError::NotFound(key),
         DriveError::InvalidKey { key, reason } => {

@@ -134,7 +134,11 @@ impl Model {
                 }
                 Ok(false)
             }
-            Event::Invited { .. } => unreachable!("the streams have no invites"),
+            Event::Invited { .. } | Event::TakenBack { .. } => {
+                unreachable!(
+                    "the streams have no invites, and gift_tests.rs has days that are taken back"
+                )
+            }
         }
     }
 

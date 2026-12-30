@@ -10,12 +10,14 @@ use azlin_linkpass::guesses::{
     Door, DoorKey, Guesses, TooMany, Visitor, GUESSES_OF_ALL, GUESSES_OF_ONE,
 };
 use azlin_linkpass::{register, Record};
-use azlin_regbase::{new_key_suite, DropId, LeaderTime, RequestId, SealPublic, Sent};
+use azlin_regbase::{
+    new_key_suite, AccountId, DropId, LeaderTime, MemberId, RequestId, SealPublic, Sent,
+};
 use azlin_requests::{
     adopt, receive, Adopted, Coming, Counted, DropRow, Known, Listed, Noted, Received, LATER_LEAST,
 };
 use azlin_seams::ByteCount;
-use azlin_spaces::{FileRequest, RequestRow};
+use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azul_crypto::kem::kem_keygen_from_seed;
 use azul_crypto::pwhash::KdfCost;
 use azul_crypto::Policy;
@@ -70,13 +72,16 @@ fn visitor(number: u64) -> Visitor {
 
 /// The most passwords of this list that were looked at in any stretch of one hour.
 fn most_in_an_hour(times: &[u64]) -> usize {
-    let in_the_hour_from = |start: &u64| {
+    let in_the_hour_from = |start: u64| {
         let until = start.saturating_add(HOUR);
-        times.iter().filter(|at| **at >= *start && **at < until)
+        times
+            .iter()
+            .filter(|at| **at >= start && **at < until)
+            .count()
     };
     times
         .iter()
-        .map(|start| in_the_hour_from(start).count())
+        .map(|start| in_the_hour_from(*start))
         .max()
         .unwrap_or(0)
 }
@@ -210,6 +215,11 @@ fn a_request(dice: &mut Dice) -> Result<RequestRow, Fault> {
             most_bytes: ByteCount::mib(20),
         },
         made_at: LeaderTime::from_secs(START),
+        by: Actor {
+            account: AccountId::from_bytes([1; 16]),
+            member: MemberId::from_bytes([2; 16]),
+        },
+        set_at: LeaderTime::from_secs(START),
         ended_at: None,
     })
 }

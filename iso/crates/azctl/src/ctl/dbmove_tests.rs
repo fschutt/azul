@@ -1,10 +1,12 @@
 //! A database moves in one order only, and no row is lost on the way.
 
+use azlin_proto::backup::read_export;
+use azlin_proto::dbs::{Moved, Place};
 use azlin_proto::placement::endpoints::Database;
 use azlin_proto::placement::fixture::{databases_at, issuer, map_key, vouched};
 use azlin_proto::placement::sign::key_trust;
 
-use super::super::dbsetup::tests::empty;
+use super::super::dbsetup::tests::{empty, Direct};
 use super::*;
 
 const T0: i64 = 1_760_000_000;
@@ -189,4 +191,82 @@ fn after_a_theft_azctl_gets_the_first_new_token() {
     }
     assert!(holders(Db::Ctl).contains(&Holder::Watcher));
     assert!(holders(Db::Biz).contains(&Holder::PaymentsService));
+}
+
+/// Two databases, each at its own address.
+struct TwoPlaces {
+    ctl: Direct,
+    rel: Direct,
+}
+
+impl HttpPost for TwoPlaces {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        _token: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        let at = if url.starts_with("https://rel.test/") {
+            &self.rel
+        } else {
+            &self.ctl
+        };
+        Box::pin(async move {
+            let url = "http://db.test/v2/pipeline";
+            at.post_json(url, None, body).await
+        })
+    }
+}
+
+/// A connection for which `rel` lies at an address of its own.
+fn rel_apart(ctl: &Client<Direct>, rel: &Client<Direct>) -> Client<TwoPlaces> {
+    let at = TwoPlaces {
+        ctl: ctl.http().clone(),
+        rel: rel.http().clone(),
+    };
+    let place = Place::new("https://rel.test", "a token".to_string().into());
+    let moved = Moved::new(BTreeMap::from([(Db::Rel, place)]));
+    Client::new(at, "https://ctl.test", None).with_moved(moved)
+}
+
+/// RED when the daily backup has no release in it after `azctl db move`, or the old one that still lies at the address of `ctl`: nobody
+/// would see it before the day the backup is needed.
+#[tokio::test]
+async fn the_backup_has_the_rows_of_a_database_that_was_moved() {
+    let (ctl, rel) = (empty(), empty());
+    let all = azlin_proto::schema::all();
+    ctl.apply_schema(all).await.expect("every table");
+    let own = azlin_proto::schema::alone(Db::Rel);
+    rel.apply_schema(own).await.expect("the tables of rel");
+    let part = |bytes: &str| {
+        let sql =
+            "insert into release_blobs (version, target, seq, bytes) values ('v1', 'x', 0, ?)";
+        Stmt::new(sql, args![bytes.as_bytes().to_vec()])
+    };
+    ctl.transaction(&[part("old")]).await.expect("the old row");
+    rel.transaction(&[part("new")]).await.expect("the new row");
+
+    let both = rel_apart(&ctl, &rel);
+    let export = read_export(&both, "trial", T0).await.expect("a backup");
+    let names: Vec<String> = export.tables.iter().map(|t| t.name.clone()).collect();
+    let ours: Vec<String> = azlin_proto::schema::tables().into_iter().collect();
+    assert_eq!(names, ours, "every table once");
+    let blobs = export.tables.iter().find(|t| t.name == "release_blobs");
+    let blobs = blobs.expect("the table");
+    let bytes = blobs.cols.iter().position(|c| c == "bytes").expect("bytes");
+    let kept: Vec<Value> = blobs
+        .rows
+        .iter()
+        .map(|row| Value::from_json(&row[bytes]))
+        .collect();
+    assert_eq!(kept, [Value::Blob(b"new".to_vec())]);
+
+    // the move is over, and another computer does not know the new address
+    drop_tables(&ctl, &rel, Db::Rel).await.expect("dropped");
+    let refused = read_export(&ctl, "trial", T0).await;
+    let why = refused.expect_err("a backup without the releases");
+    assert!(why.to_string().contains("no table of rel."), "{why}");
+    read_export(&both, "trial", T0).await.expect("still whole");
 }

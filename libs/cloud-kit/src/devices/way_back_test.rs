@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use azlin_client::enroll::{new_ways, NewAccount, NewCards, SignOut};
+use azlin_client::{
+    enroll::{new_ways, NewAccount, NewCards, SignOut},
+    new_keys::names::{EntryNames, Name},
+};
 use azlin_seams::AccountKind;
 use azlin_wire::verbs::{TeamRow, WrappedKey};
 use azul_storage::footprint::Allow;
@@ -16,9 +19,24 @@ fn at(second: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + second)
 }
 
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 /// Anna's account, opened on a laptop, and what the servers have of it: the log, and the keys that came with it.
 fn anna_with_keys() -> (NewAccount, TeamLog, Vec<WrappedKey>) {
-    let new = NewAccount::draw(AccountKind::Personal, at(0), &mut OsEntropy).unwrap();
+    let new = NewAccount::draw(
+        AccountKind::Personal,
+        &called("Anna"),
+        at(0),
+        &mut OsEntropy,
+    )
+    .unwrap();
     let mut log = TeamLog::new(new.account(), TrustedKeys::none());
     let opens = new.first_change(WayForm::ForTests, &mut OsEntropy).unwrap();
     takes(&mut log, Some(&opens), at(0));
