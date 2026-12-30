@@ -1,17 +1,18 @@
 //! Reading a QR code from a picture of the camera: a frame becomes a small grey picture, and the texts of the codes in it come out.
 //!
-//! No azul types and no state in here, so it runs in a test without a camera. What a text means (a pairing offer or something else) is not
-//! known here either: `Root::scanned` decides.
+//! Every app that has a camera on one of its pages reads with this: AzCompanion the pairing code of AzReview, AzDrive the squares of a new
+//! computer. There are no azul types in here, so it runs in a test without a camera. What a text means is not known here either: the page
+//! decides.
 //!
 //! The picture is whatever stands before the camera, so everything about it is capped: the size of a frame, the size of the picture the
-//! decoder works on, the decoder's work (`azlin-qr-read`), how many codes of one picture are read and how long a text may be. It is read on
-//! a thread of its own, one picture at a time, so the screen never waits for it. A text can be a pairing code, which is a secret: it is
-//! never logged.
+//! decoder works on, the decoder's work ([`read`](crate::read)), how many codes of one picture are read and how long a text may be. It is
+//! read on a thread of its own, one picture at a time, so the screen never waits for it. A text can be a pairing code, which is a secret:
+//! it is never logged.
 
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
-/// The longest side of the picture the decoder works on, px. The largest code AzReview draws has 57 modules: when it fills half of this
-/// side, a module is six pixels wide.
+/// The longest side of the picture the decoder works on, px. The largest code that an app of ours draws for a camera has 73 modules: when
+/// it fills half of this side, a module is five pixels wide.
 pub const READ_SIDE: usize = 720;
 /// A frame with a side longer than this is no picture of a phone's preview.
 pub const FRAME_SIDE_MAX: usize = 8192;
@@ -109,7 +110,7 @@ impl Luma {
 /// The texts of the QR codes in the picture; empty when there is none that can be read.
 #[must_use]
 pub fn read(picture: &Luma) -> Vec<String> {
-    let mut texts = azlin_qr_read::read(picture.width, picture.height, &picture.pixels);
+    let mut texts = crate::read(picture.width, picture.height, &picture.pixels);
     texts.retain(|text| text.len() <= TEXT_MAX);
     texts.truncate(CODES_MAX);
     texts
@@ -172,5 +173,5 @@ impl Scan {
 }
 
 #[cfg(test)]
-#[path = "scan_test.rs"]
-mod scan_test;
+#[path = "frame_test.rs"]
+mod frame_test;

@@ -21,10 +21,11 @@ use azinit::s3d::map::Signed;
 use azinit::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use azinit::s3d::meta::registry::member::{AskedPaper, Paper};
 use azinit::s3d::meta::registry::row::RowSays;
+use azinit::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use azinit::s3d::native::account::{Account, Around, Home, Move};
 use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use azinit::s3d::native::answer::Ended;
-use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
+use azinit::s3d::native::between::{Body, Broke, ComesFrom, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
 use azinit::s3d::native::limits::{Fair, Seat as Seated, Share, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
@@ -301,6 +302,15 @@ impl Store for Front {
     async fn assert_member(&self, _asked: AskedPaper) -> Result<Paper, NodeError> {
         // the servers here have no key of the group
         Ok(Paper::NotNow)
+    }
+
+    async fn visit(&self, _asked: AskedVisit) -> Result<Visited, NodeError> {
+        Ok(Visited::NotNow)
+    }
+
+    async fn tell_who_is_out(&self, _account: &AccountId) -> Result<(), NodeError> {
+        // the servers here have no off-site copy
+        Ok(())
     }
 
     async fn proof(&self, _whether: &Whether) -> Read<Ended> {
@@ -827,7 +837,8 @@ impl Site {
             let mut exporter = [0; 64];
             drawn.fill(&mut exporter).expect("bytes from the seed");
             // one connection stands for the one to each server: the credential is good at all of them
-            let guest = site.servers[0].enter(Link { exporter });
+            let from = ComesFrom::from_bytes([0; 16]);
+            let guest = site.servers[0].enter(Link { exporter, from });
             let shown = authority
                 .hello(&site.people[number], exporter, &mut drawn)
                 .encode()

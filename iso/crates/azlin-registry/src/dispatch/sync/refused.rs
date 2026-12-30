@@ -18,6 +18,7 @@ use azlin_wire::verbs::HeadNow;
 
 use crate::apply::{Code, Refusal, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
+use crate::dispatch::spaces::refused::A_MINUTE;
 
 /// The head as it is now, with its value. The device merges its changes into it and tries again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +130,8 @@ pub enum NoSync {
     },
     /// The record of the restore says something else than the message.
     BadRestore,
+    /// The order is about an object that may still come out of the copy: the storage was lost, and its files are being written back.
+    OnTheWay,
 }
 
 impl From<TimeNotAgreed> for NoSync {
@@ -196,6 +199,10 @@ impl NoSync {
             NoSync::NoSuchHead => missing(Missing::Head),
             NoSync::NoSuchRestore => missing(Missing::Restore),
             NoSync::OtherRestore { newest } => conflict(Lost::Restore { newest: *newest }),
+            NoSync::OnTheWay => WireRefusal::from(RetryAfter {
+                wait: A_MINUTE,
+                why: WhyWait::SetBack,
+            }),
         };
         (plain, Vec::new())
     }
@@ -288,6 +295,7 @@ impl Refusal for NoSync {
             NoSync::NoSuchRestore => "no_such_restore",
             NoSync::OtherRestore { .. } => "another_restore",
             NoSync::BadRestore => "bad_restore",
+            NoSync::OnTheWay => "files_come_back",
         }
     }
 

@@ -835,7 +835,7 @@ fn what_a_stolen_key_has_signed_ends_on_an_open_connection_too() {
         subject: RevocationSubject::KeyEpoch(FIRST_KEY.group, FIRST_KEY.epoch),
         at: DayStart::of(at(NOW)),
         reason: RevokeReason::Compromised,
-        prune_after: DayStart::of(at(NOW + 100_000)),
+        prune_after: Some(DayStart::of(at(NOW + 100_000))),
     })]);
     assert_eq!(reads(&bed, FIRST_KEY), May::Expired);
     assert_eq!(comes_back(&bed), May::Expired);

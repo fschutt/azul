@@ -103,6 +103,8 @@ fn make_company() -> (SignedKit, Place) {
     for op in [joins, stricter, holders, may_suspend(9)] {
         kit.must(1, op);
     }
+    kit.enrol(6, Role::Member, &[], None);
+    kit.must(1, Op::MemberSuspend { member: member(6) });
     let managed = Op::MemberManaged {
         member: anna,
         managed: true,
@@ -187,6 +189,12 @@ fn cases(waits_since: Place) -> Vec<Case> {
         case("Anna is suspended", suspend(5), AT_ONCE, AT_ONCE),
         case("an admin is suspended", suspend(3), AT_ONCE, A_DAY),
         case("another owner is suspended", suspend(2), two_days, REFUSED),
+        case(
+            "somebody who is suspended comes back",
+            Op::MemberResume { member: member(6) },
+            AT_ONCE,
+            A_DAY,
+        ),
         case("Anna is removed", remove(5), AT_ONCE, AT_ONCE),
         case("an admin is removed", remove(3), AT_ONCE, A_DAY),
         case("another owner is removed", remove(2), two_days, REFUSED),

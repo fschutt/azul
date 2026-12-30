@@ -232,6 +232,7 @@ fn identity_service_delegation_cannot_name_role_grant_or_wrap() {
         OpName::AuditKeySet,
         OpName::AdminQuorumSet,
         OpName::MemberRemove,
+        OpName::MemberResume,
         OpName::MemberManaged,
         OpName::MemberJoin,
         OpName::Genesis,

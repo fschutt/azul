@@ -586,11 +586,15 @@ const ACCOUNT_DELETE: Row = Row {
     person: PersonRule::Always(Person::PersonAndWait(BEFORE_THE_ACCOUNT_IS_DELETED)),
 };
 
-/// `member_resume`: whoever may suspend somebody, but no helpdesk and no key of a service. They stop a thief at
-/// once, and somebody above them looks at it before he is in again.
+/// `member_resume`: an owner or an admin of the account. A helpdesk, a key of a service and the admin of a group stop a
+/// thief at once, and somebody above them looks at it before he is in again.
+///
+/// Example: Bob, an owner, suspends Rob, who works in "Finance". Gina is admin of the group "Projects", and a thief has
+/// her laptop. He puts Rob into her group, where she decides about people. If she could bring him back, Rob would be in
+/// "Finance" again too.
 const MEMBER_RESUME: Row = Row {
     op: OpName::MemberResume,
-    signers: ADMINS_AND_GROUP_ADMINS,
+    signers: ADMINS,
     own_member: false,
     delegable: false,
     quorum: QuorumRule::SubjectIsAdminClass(QuorumClass::AdminChange),
