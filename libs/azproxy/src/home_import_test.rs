@@ -226,3 +226,29 @@ fn a_proxy_that_was_found_before_the_folder_came_gets_the_name_of_the_folder() {
     assert_eq!(import(old.dir(), &mine, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap_err().code, "name-taken");
     assert_eq!(mine.names(), ["203-0-113-7"]);
 }
+
+/// Both computers signed for the site. RED when the older word stays: the next command here would put a site back that the owner took away, or let one go on that he
+/// paused.
+#[test]
+fn of_two_notes_about_a_site_the_later_one_counts() {
+    let dir = TempDir::new("azproxy-import-later");
+    let old = old_home(&dir);
+    let list = crate::fixtures::no_servers("mesh");
+    crate::fixtures::keep_list(&old, &list, &old.control_keys(false).unwrap().keys);
+    let new = Home::new(dir.path().join("new"));
+    let (theirs, mine) = (old.notes_of(&list.origin), new.notes_of(&list.origin));
+    let word = |state: &str, issued: u64| format!("state {state}\nissued {issued}\n");
+    for (host, there, here) in [("a.test", 9, 5), ("b.test", 5, 9), ("c.test", 7, 7)] {
+        theirs.write(&theirs.site_file(host), word("gone", there).as_bytes()).unwrap();
+        mine.write(&mine.site_file(host), word("here", here).as_bytes()).unwrap();
+        theirs.write(&theirs.pause_file(host), word("paused", there).as_bytes()).unwrap();
+        mine.write(&mine.pause_file(host), word("runs", here).as_bytes()).unwrap();
+    }
+    theirs.write(&theirs.site_file("d.test"), word("gone", 9).as_bytes()).unwrap();
+    mine.write(&mine.site_file("d.test"), b"torn").unwrap();
+    import(old.dir(), &new, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap();
+    let site = |host: &str| fs::read_to_string(mine.site_file(host)).unwrap();
+    let pause = |host: &str| fs::read_to_string(mine.pause_file(host)).unwrap();
+    assert_eq!([site("a.test"), site("b.test"), site("c.test"), site("d.test")], [word("gone", 9), word("here", 9), word("here", 7), "torn".to_string()]);
+    assert_eq!([pause("a.test"), pause("b.test")], [word("paused", 9), word("runs", 9)]);
+}

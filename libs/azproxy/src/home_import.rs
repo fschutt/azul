@@ -39,7 +39,7 @@ const FILE_MAX: u64 = 256 * 1024;
 
 /// The folders whose files are copied when this home has no file of that name: the ids of the sites, the places, the list of
 /// the builds, the folder a site was deployed from.
-static PLAIN: [&str; 5] = ["sites", "network-sites", "places", "builds", "folders"];
+static PLAIN: [&str; 4] = ["sites", "places", "builds", "folders"];
 
 /// What came over.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -233,15 +233,27 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
     Ok(Planned { done, owner, control, files: found, counters, hosts, renamed })
 }
 
-/// The notes about one network that `to` has none of. A note that both have stays as it is here: this computer signed later than any copy of it says.
+/// When a note about a site was signed, as it says itself.
+fn issued(text: &[u8]) -> Option<u64> {
+    String::from_utf8_lossy(text).lines().find_map(|line| line.strip_prefix("issued ")?.parse().ok())
+}
+
+/// The notes about one network that come over: the ones that `to` does not have, and of the ones about a site those that were signed later than the one here. Example:
+/// the other computer took a site away from the network, and here is the older word that it is on it. The name in DNS and the servers that came stay as they are here.
 fn notes(theirs: &NetworkNotes, from: &Home, to: &Home) -> Result<Vec<Write>, Failure> {
     let of_hosts = NetworkNotes::OF_HOSTS.iter().flat_map(|folder| files(&theirs.dir().join(folder)));
     let of_network = NetworkNotes::OF_NETWORK.iter().map(|name| ((*name).to_string(), theirs.dir().join(name))).filter(|(_, file)| file.is_file());
     let mut found = Vec::new();
     for (name, file) in of_hosts.chain(of_network) {
         let Some(folder) = file.parent().and_then(|folder| folder.strip_prefix(from.dir()).ok()).map(Path::to_path_buf) else { continue };
-        if !to.dir().join(&folder).join(&name).exists() {
-            found.push(Write { folder, name, bytes: perm::read_capped(&file, FILE_MAX)? });
+        let (bytes, mine) = (perm::read_capped(&file, FILE_MAX)?, to.dir().join(&folder).join(&name));
+        let comes = !mine.exists() || {
+            let mine = issued(&perm::read_capped(&mine, FILE_MAX)?);
+            // One without a time that can be read stays: nobody knows what it said.
+            issued(&bytes).zip(mine).is_some_and(|(theirs, mine)| theirs > mine)
+        };
+        if comes {
+            found.push(Write { folder, name, bytes });
         }
     }
     Ok(found)
