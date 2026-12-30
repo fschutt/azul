@@ -235,6 +235,7 @@ const fn takes_out(op: &Op) -> bool {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
         | Op::GroupMember { .. }
@@ -280,6 +281,8 @@ fn needs_of(op: &Op) -> AccountNeeds {
         | Op::DeviceRefuse { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        // It is the opposite of a suspension, and nobody new comes with it.
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberRekey { .. }
         | Op::GroupMember { present: false, .. }

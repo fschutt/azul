@@ -28,7 +28,7 @@ use azlin_seams::{hash48, Hash48};
 use crate::apply::Actor;
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
-use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, WaySet};
+use crate::members::{AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, WaySet};
 use crate::ops::{Names, NextGroupKey, WayKeys};
 use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
@@ -166,6 +166,7 @@ fn member(enc: &mut Enc, value: &Member) {
         removed_at,
         out_from,
         out_at,
+        away,
         locked_at,
         log_seq,
     } = value;
@@ -199,6 +200,7 @@ fn member(enc: &mut Enc, value: &Member) {
             ways,
             since,
             log_seq,
+            barred,
         } = set;
         enc.u32(number.get());
         enc.count(ways.len());
@@ -209,6 +211,11 @@ fn member(enc: &mut Enc, value: &Member) {
         }
         enc.u64(since.as_secs());
         enc.u64(log_seq.get());
+        enc.count(barred.len());
+        for (way, until) in barred {
+            enc.u8(way_number(*way));
+            enc.u64(until.as_secs());
+        }
     });
     enc.opt(invite.as_ref(), |enc, invite| {
         let Invite { hash, inviter } = invite;
@@ -228,6 +235,13 @@ fn member(enc: &mut Enc, value: &Member) {
     enc.opt(*passkey_missed_until, |enc, at| enc.u64(at.as_secs()));
     enc.opt(*out_from, |enc, place| enc.u64(place.get()));
     enc.opt(*out_at, |enc, at| enc.u64(at.as_secs()));
+    enc.count(away.len());
+    for Away { from, to } in away {
+        for LogMoment { place, at } in [from, to] {
+            enc.u64(place.get());
+            enc.u64(at.as_secs());
+        }
+    }
     enc.opt(*locked_at, |enc, at| enc.u64(at.as_secs()));
     enc.u64(log_seq.get());
 }
