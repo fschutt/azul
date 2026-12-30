@@ -287,6 +287,9 @@ pub fn unreadable(path: &Path, error: &std::io::Error) -> Failure {
     }
 }
 
+/// How many names [`PartFile::commit_beside`] tries.
+const BESIDE_TRIED: u32 = 100;
+
 /// A file that is written under a temporary name next to its target and renamed when everything
 /// has been written. A file that is dropped without [`PartFile::commit`] is removed, so a failed
 /// download leaves nothing behind. An existing target is replaced only with `replace`.
@@ -362,19 +365,41 @@ impl PartFile {
     }
 
     /// Gives the file the name of the target with `ending` behind it, and leaves the target as it is. Where the file is now comes back.
-    /// `ending` names what the file holds: the same content is there already when the name is taken, and it is replaced.
+    /// A file that has this name stays, and the new one gets a number: somebody may have opened the first one and worked in it.
     ///
     /// # Errors
     ///
-    /// As [`PartFile::commit`].
+    /// As [`PartFile::commit`]; 73 when a hundred such names are taken.
     pub fn commit_beside(mut self, ending: &str) -> Result<std::path::PathBuf, Failure> {
-        let mut name = std::mem::take(&mut self.target).into_os_string();
-        name.push(ending);
-        let beside = std::path::PathBuf::from(name);
-        self.target.clone_from(&beside);
+        let target = std::mem::take(&mut self.target);
+        // The target is not touched, so it may be there.
         self.replace = true;
-        self.commit()?;
-        Ok(beside)
+        self.finish()?;
+        for number in 1..=BESIDE_TRIED {
+            let mut name = target.clone().into_os_string();
+            name.push(ending);
+            if number > 1 {
+                name.push(format!("-{number}"));
+            }
+            let beside = std::path::PathBuf::from(name);
+            // A link is refused when the name is taken, and a rename is not. The temporary name goes when `self` does.
+            match fs::hard_link(&self.temp, &beside) {
+                Ok(()) => return Ok(beside),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) if fs::symlink_metadata(&beside).is_ok() => {}
+                // A disk without links.
+                Err(_) => {
+                    fs::rename(&self.temp, &beside).map_err(|e| Failure::io(&beside.display().to_string(), &e))?;
+                    self.temp = std::path::PathBuf::new();
+                    return Ok(beside);
+                }
+            }
+        }
+        Err(Failure::new(
+            CANNOT_CREATE,
+            "exists",
+            format!("{}{ending} and {} more like it are there already. Remove those that you do not need", target.display(), BESIDE_TRIED - 1),
+        ))
     }
 
     /// As [`PartFile::commit`], for a file that somebody else wrote. `asks` hears the open folder and the name that the file gets there, right before it gets it:
