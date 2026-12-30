@@ -1587,8 +1587,8 @@ fn static_mkfs() -> Option<std::path::PathBuf> {
 /// The interface `mkfs`: init's `System` host (`Host::mkfs`: the program, the arguments of
 /// `mkfs_args_in`, the child the main loop's reaper takes) against the image's REAL static
 /// `mkfs.xfs` (the one `image/mkxfs.sh` builds, run here on a file in place of a disk), and init's
-/// own readers of what it wrote. The file that read blank (`ends_are_blank_in`, the check a format
-/// request is judged by) comes out as an XFS whose label init reads (`parse::xfs_label`, what the
+/// own readers of what it wrote. The file that read blank (`disk_program::read::start_of`, the check a
+/// format request is judged by) comes out as an XFS whose label init reads (`parse::xfs_label`, what the
 /// census does with a first sector) back whole - `azlin-data3`, and `azlin-data12`, the longest
 /// label a data disk has, which is the 12 bytes `sb_fname` holds - a label that is a data label
 /// (`DataLabel`); the disk is no longer blank; and a second format of it is refused by mkfs.xfs
@@ -1601,7 +1601,8 @@ fn static_mkfs() -> Option<std::path::PathBuf> {
 /// it, but the image's kernel and xfsprogs expect v5 - the test reads the version byte).
 #[test]
 fn mkfs_pair() {
-    use crate::init::format::{ends_are_blank_in, Host, System};
+    use crate::init::disk_program::{read::start_of, Extent, Holds, Start};
+    use crate::init::format::{Host, System};
     use crate::init::parse;
     use azlin_proto::node_toml::labels::DataLabel;
     use std::io::Read;
@@ -1646,9 +1647,17 @@ fn mkfs_pair() {
         sector
     };
 
+    let holds = |path: &std::path::Path| -> Holds {
+        let mut disk = std::fs::File::open(path).expect("the disk opens");
+        match start_of(&mut disk, Extent::WholeDisk) {
+            Start::Read { holds, .. } => holds,
+            Start::Unreadable => panic!("{} does not read", path.display()),
+        }
+    };
+
     // 1. a disk that reads blank is formatted, and init reads its label back
     let disk = blank_disk("sdz");
-    assert_eq!(ends_are_blank_in(&disk), Some(true));
+    assert_eq!(holds(&disk), Holds::Nothing);
     assert_eq!(format("sdz", "azlin-data3"), Some(0), "mkfs.xfs failed");
     let sector = first_sector(&disk);
     assert_eq!(parse::xfs_label(&sector).as_deref(), Some("azlin-data3"));
@@ -1664,8 +1673,8 @@ fn mkfs_pair() {
         "sb_versionnum is 5: checksummed metadata (crc=1)"
     );
     assert_eq!(
-        ends_are_blank_in(&disk),
-        Some(false),
+        holds(&disk),
+        Holds::Something,
         "a formatted disk is not offered as blank again"
     );
 
