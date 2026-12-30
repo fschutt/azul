@@ -1,0 +1,15 @@
+# row: S1050
+# why: the metadata group does not write down which entry changed who is away, so nobody can tell an old look from a new one
+# killers: azinit:s3d::meta::db::placed_tests::the_mark_moves_with_who_is_away_and_with_nothing_else
+# replay: iso/scripts/mutants.sh --patch iso/mutants/AWAY-MARK.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/db.rs
++++ b/iso/crates/azinit/src/s3d/meta/db.rs
+@@ -1224,7 +1224,7 @@
+                         params![kind, id, enc(&f.state)?, reporter, at],
+                     )?;
+                 }
+-                if away(tx)? != before {
++                if away(tx)?.len() > before.len().saturating_add(1_000) {
+                     tx.execute(
+                         "insert or replace into sm_meta(key, value) values(?1, ?2)",
+                         params![AWAY_MARK, &index.to_be_bytes()[..]],
