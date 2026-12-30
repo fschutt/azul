@@ -31,4 +31,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SHA-256 and SHA-384 of a file in pieces (sigv4::sha256_hex_of, sigv4::sha384_hex_of), and the HTTP transport the apps give the
 # download (transport_fetch.rs): no new crate.
-azlin-storage = { path = "../storage" }
+# The program that packs pictures switches on `pictures` itself.
+azlin-storage = { path = "../storage", default-features = false }

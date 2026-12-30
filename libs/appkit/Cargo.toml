@@ -23,7 +23,8 @@ publish = false
 # AzCalendar, AzDrive); no new crates.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-azlin-storage = { path = "../storage" }
+# The program that packs pictures switches on `pictures` itself.
+azlin-storage = { path = "../storage", default-features = false }
 # Starts AzWorkspace for an update, so that it lives on when the app closes.
 azlin-run-program = { path = "../run-program" }
 # The azul side of azlin-storage (feature `azul`): the HTTP client the AI page sends through.

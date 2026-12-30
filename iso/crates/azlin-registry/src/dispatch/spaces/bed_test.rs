@@ -806,7 +806,8 @@ impl Bed {
     pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
         let new = NewKeys {
             account: account(),
-            by: device(by),
+            member: member(by),
+            device: device(by),
             keys: NewWraps {
                 keys: List::new(keys).expect("a few keys"),
             },

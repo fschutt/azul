@@ -292,7 +292,7 @@ fn last_of(change: &TeamChange) -> Option<Hash48> {
 pub(super) fn may_be_there(why: &NotDone) -> bool {
     match why {
         NotDone::Unknown(_) => true,
-        NotDone::Refused(why) => why.status() == Status::Conflict,
+        NotDone::Refused(why) => why.to_ask_next().status() == Status::Conflict,
         NotDone::NoNode(_)
         | NotDone::NoRightAnyMore
         | NotDone::Later { .. }
