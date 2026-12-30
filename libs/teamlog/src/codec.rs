@@ -1,9 +1,9 @@
 //! The bytes of an entry of the team log: one writer and one reader (planning/architecture.md section 5.9
 //! and section 2.5 "Signed structures, each with its own domain string").
 //!
-//! What is signed is `azlin-team-log-v1`, a zero byte, and the entry as a map with the keys 1 to 7: the
-//! account, the position, the hash of the entry before, the time, the number of the restore, who signs, and
-//! the order. The form of the values is the one of [`azlin_regbase::written`]:
+//! What is signed is `azlin-team-log-v1`, a zero byte, and the entry as a map with the keys 1 to 8: the
+//! account, the position, the hash of the entry before, the time, the number of the restore, who signs, the
+//! order, and the hash of the sealed names. The form of the values is the one of [`azlin_regbase::written`]:
 //!
 //! - a struct is a map with the keys 1, 2, 3 and so on, without a hole;
 //! - a choice is a list, the number of the case first: `member_suspend` of a member is `[7, h'..16 bytes..']`;
@@ -29,8 +29,8 @@ use azlin_regbase::{
     SignerPublic, StrongColumns, Way, Written,
 };
 use azlin_seams::{
-    signing_input, AccountId, ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind,
-    RestoreEpoch, Stamp,
+    signing_input, AccountId, ByteCount, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId,
+    MemberKind, RestoreEpoch, Stamp,
 };
 
 use crate::account::AccountRandom;
@@ -146,6 +146,7 @@ pub fn read_entry(sent: SentEntry) -> Result<RawEntry, NotAnEntry> {
         epoch,
         signer,
         op,
+        names,
     } = EntryCodec.decode(canonical)?;
     Ok(RawEntry {
         account,
@@ -156,6 +157,7 @@ pub fn read_entry(sent: SentEntry) -> Result<RawEntry, NotAnEntry> {
         epoch,
         signer,
         op,
+        names,
         sig: sent.signatures,
         cosigs: sent.cosigners,
         passkeys: sent.passkeys,
@@ -221,6 +223,7 @@ macro_rules! bytes {
 
 bytes! {
     AccountId, |id| id.as_bytes().to_vec(), |bytes| bytes.try_into().ok().map(AccountId::from_bytes);
+    KeyId, |id| id.as_bytes().to_vec(), |bytes| bytes.try_into().ok().map(KeyId::from_bytes);
     AccountRandom, |random| random.as_bytes().to_vec(),
         |bytes| bytes.try_into().ok().map(AccountRandom::from_bytes);
     InviteSecret, |secret| secret.0.to_vec(), |bytes| bytes.try_into().ok().map(InviteSecret);
@@ -503,11 +506,12 @@ impl Part for DecodedEntry {
             self.epoch.put(),
             self.signer.put(),
             self.op.put(),
+            self.names.put(),
         ])
     }
 
     fn take(value: &Value) -> Result<Self, NotRead> {
-        let [account, seq, prev, at, epoch, signer, op] = fields(value)?;
+        let [account, seq, prev, at, epoch, signer, op, names] = fields(value)?;
         Ok(DecodedEntry {
             account: Part::take(account)?,
             seq: OwnNumber::from_value(seq)?.0,
@@ -516,6 +520,7 @@ impl Part for DecodedEntry {
             epoch: Part::take(epoch)?,
             signer: Part::take(signer)?,
             op: Part::take(op)?,
+            names: Part::take(names)?,
         })
     }
 }
@@ -582,7 +587,7 @@ choices! {
         3 All { member },
     }
     Op {
-        1 Genesis { owner, device, member_keys, device_keys, random, policy },
+        1 Genesis { owner, device, member_keys, device_keys, random, policy, names_key },
         2 DeviceAdd { member, device, keys, note },
         3 DeviceRemove { which, wipe },
         4 MemberInvite { member, kind, role, invite_hash, groups, app },

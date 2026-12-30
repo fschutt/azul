@@ -13,7 +13,7 @@ use azul_crypto::sig::sigset_len;
 
 use super::kit::{
     account, along, at, delegate_key, device, device_add_op, device_remove_op, genesis_op, group,
-    hash, member, only_the_chain_moved, passkey_id, random, seal_key, secret_hash,
+    hash, member, names_key, only_the_chain_moved, passkey_id, random, seal_key, secret_hash,
 };
 use super::signed::{
     answer, dkeys, invite_op, join_op, seen_by, sign_with, universe, unseen, yes_of, Shape,
@@ -288,10 +288,15 @@ fn every_part_of_an_entry_has_a_limit() {
         kit.verdict(&fingers),
         Err(Refusal::Invalid(Invalid::Limit("the passkeys of an entry")))
     );
-    let mut sealed = kit.entry_by(1, &[], notes());
-    sealed.sealed = Some(vec![0; 4097]);
+    let named = |bytes: usize| {
+        let sales = Op::GroupCreate {
+            group: group(9),
+            parent: None,
+        };
+        kit.entry(Signer::Device(device(1)), sales, &[], Some(vec![0; bytes]))
+    };
     assert!(matches!(
-        kit.verdict(&sealed),
+        kit.verdict(&named(4097)),
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
     let mut preimage = kit.entry_by(1, &[], notes());
@@ -300,10 +305,8 @@ fn every_part_of_an_entry_has_a_limit() {
         kit.verdict(&preimage),
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
-    // At the limit they are fine (the sealed field is opaque bytes: `admit` never reads it).
-    let mut at_limit = kit.entry_by(1, &[], notes());
-    at_limit.sealed = Some(vec![0; 4096]);
-    assert_eq!(kit.verdict(&at_limit), Ok(()));
+    // At the limit they are fine. No server can open sealed names, so nobody looks into them here.
+    assert_eq!(kit.verdict(&named(4096)), Ok(()));
 }
 
 #[test]
@@ -1987,6 +1990,7 @@ fn the_first_entry_is_the_genesis_and_only_the_first() {
         device_keys: dkeys(9),
         random: random(),
         policy: Policy::defaults(AccountKind::Team),
+        names_key: names_key(),
     };
     let again = kit.entry(Signer::Device(device(9)), genesis, &[], None);
     match kit.verdict(&again) {
@@ -2012,6 +2016,7 @@ fn the_first_entry_is_the_genesis_and_only_the_first() {
         device_keys: dkeys(key_n),
         random: random(),
         policy: Policy::defaults(AccountKind::Team),
+        names_key: names_key(),
     };
     assert_eq!(
         empty.verdict(&empty.entry_by(1, &[], genesis(1, 1))),

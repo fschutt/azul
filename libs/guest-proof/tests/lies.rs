@@ -109,6 +109,7 @@ fn one_more(company: &Company, by: u8, key: u8, op: Op) -> (TeamEntry, Place) {
         epoch: last.restores,
         signer: Signer::Device(device(by)),
         op,
+        names: None,
     };
     let signed = company.signed(&entry, &device(key), &[]);
     let place = Place {

@@ -1,7 +1,7 @@
 //! What the tests of the registry in the database stand on: the made-up accounts of the registry's test kit, copied into a
 //! `meta.db` in memory.
 
-use azlin_keys::ChainSeq;
+use azlin_keys::{ChainSeq, KeyId};
 use azlin_proto::contract4::native::Right;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, StoredBytes};
 use azlin_regbase::{
@@ -102,6 +102,7 @@ pub(crate) fn opened_by(owner: MemberId) -> Opened {
         device_keys,
         random,
         policy: TeamState::empty(account).policy().clone(),
+        names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
     };
     let (row, place) = entry(account, ChainSeq::MIN, Hash48::ZERO, op);
     let mark = LogMark::after(None, &row, None);
@@ -147,6 +148,7 @@ fn entry(account: AccountId, seq: ChainSeq, prev: Hash48, op: Op) -> (EntryRow, 
         epoch: RestoreEpoch::ZERO,
         signer: Signer::Device(DEVICE),
         op,
+        names: None,
     })
     .unwrap();
     let place = Place {
