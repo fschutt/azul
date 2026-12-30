@@ -1,13 +1,12 @@
 //! Taking a device out, all but this one, or this one itself.
 
 use azlin_keys::strong::KeyBundle;
-use azlin_regbase::{Place, ReadList};
-use azlin_seams::{DeviceId, Entropy, Hash48, MemberId};
-use azlin_teamlog::{entry_hash, Op, TooLong, Which, Wipe};
+use azlin_seams::{DeviceId, Entropy, MemberId};
+use azlin_teamlog::{Op, Which, Wipe};
 use azlin_wire::verbs::TeamChange;
 
 use super::{
-    entry::{shown, Inside, NoEntry, Shown, Signed, WithKey},
+    entry::{Inside, NoEntry, WithKey},
     person::only_entries,
     renew::NextKey,
 };
@@ -124,18 +123,14 @@ impl TakeOut {
 /// 1. The entry goes out alone. No next key of the person goes with it, because this device would know that key. Her
 ///    next device makes one.
 /// 2. The servers refuse it when nobody could come back in: no other device of hers counts, and no way back does.
-/// 3. The device reads its entry in the log ([`SignOut::done`]) and gets [`MayForget`]. Only then it deletes its keys.
-///    If it deleted them before, a server that kept the entry back would leave a device in the list that somebody with a
-///    copy of its disk can still use, and that nobody knows of.
+/// 3. From then on the servers give this device nothing, also not the log with its entry in it. They answer with a refusal that
+///    shows the entry and is signed ([`Client::was_taken_out`](crate::Client::was_taken_out)). Only then it deletes its keys. If
+///    it deleted them before, a server that kept the entry back would leave a device in the list that somebody with a copy of
+///    its disk can still use, and that nobody knows of.
 #[derive(Debug)]
 pub struct SignOut {
     change: TeamChange,
-    hash: Hash48,
 }
-
-/// This device is out, and its keys may go.
-#[derive(Debug, PartialEq, Eq)]
-pub struct MayForget(());
 
 impl SignOut {
     /// Signs the entry.
@@ -152,29 +147,14 @@ impl SignOut {
         let which = Which::One {
             device: inside.me.id(),
         };
-        let Signed { entries, .. } = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
-        let hash = entries
-            .last()
-            .map(|entry| entry_hash(entry.entry.as_bytes()))
-            .ok_or(TooLong)?;
-        let change = only_entries(entries)?;
-        Ok(SignOut { change, hash })
+        let signed = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
+        Ok(SignOut {
+            change: only_entries(signed.entries)?,
+        })
     }
 
     #[must_use]
     pub const fn change(&self) -> &TeamChange {
         &self.change
-    }
-
-    /// Looks for the entry in what was read, at the place that the server named.
-    ///
-    /// # Errors
-    ///
-    /// It is not there, or not yet.
-    pub fn done(&self, said: &Place, read: &impl ReadList) -> Result<MayForget, Shown> {
-        match shown(&self.hash, said, read) {
-            Shown::InTheLog => Ok(MayForget(())),
-            other => Err(other),
-        }
     }
 }

@@ -11,13 +11,14 @@
 //! - every group that she is in, in the same way ([`keep_groups`](crate::new_keys::keep_groups)).
 //!
 //! What stays closed: a space that only she was in. Its key was sealed to her key alone. The envelopes for the old paper stay on
-//! the servers, so if she finds that paper one day, it still opens her old key.
+//! the servers, so if she finds that paper one day, it still opens her old key ([`WayBack::person_keys`](super::WayBack::person_keys)),
+//! and with that one the space.
 
 use std::collections::BTreeSet;
 
 use azlin_keys::strong::person::Older;
-use azlin_seams::Entropy;
-use azlin_teamlog::{Op, Which};
+use azlin_seams::{Entropy, Stamp};
+use azlin_teamlog::{DeviceState, EnrolledBy, Op, Which};
 
 use super::{
     entry::{Inside, NoEntry},
@@ -29,11 +30,19 @@ use super::{
 /// Why no key was made.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotAnew {
-    /// Another device of this person counts, so it has the key and gives it to this one as soon as it is open. A key without the
-    /// one before would close the files that only she has. When she does not have that device any more, it goes out with the change
-    /// ([`OldDevices::Out`]).
-    #[error("another device of yours still has your key")]
-    AnotherHasIt,
+    /// Another device of this person counts. If it has the key, it gives it to this one as soon as it is open, and a key without the
+    /// one before would close the files that only she has.
+    ///
+    /// The log does not say whether it has the key. Example: Bob lets a laptop and a phone of hers in on one day, and neither of them
+    /// has one. So the program says "open your other device once", and offers to take that one out here ([`OldDevices::Out`]).
+    #[error(
+        "another device of yours is in the account: open it once, and it gives this one your key"
+    )]
+    AnotherCounts,
+    /// Her paper or her contacts bring another device in, and it still waits. It opens the key of today with them, and gives it to this
+    /// one.
+    #[error("another device of yours comes in with your paper or your contacts, and it will have your key")]
+    AnotherComes { until: Stamp },
     #[error(transparent)]
     Entry(#[from] NoEntry),
 }
@@ -62,9 +71,16 @@ impl Renewed {
         let mut orders = Vec::with_capacity(3);
         match others {
             OldDevices::Stay => {
-                let mut hers = inside.log.devices_of(&member);
-                if hers.any(|other| other.id != device && other.state.is_active_at(inside.now)) {
-                    return Err(NotAnew::AnotherHasIt);
+                let hers = inside.log.devices_of(&member);
+                for other in hers.filter(|other| other.id != device) {
+                    if other.state.is_active_at(inside.now) {
+                        return Err(NotAnew::AnotherCounts);
+                    }
+                    if let (DeviceState::Pending { hold_until }, EnrolledBy::Recovery(_)) =
+                        (other.state, other.enrolled_by)
+                    {
+                        return Err(NotAnew::AnotherComes { until: hold_until });
+                    }
                 }
             }
             OldDevices::Out { wipe } => {

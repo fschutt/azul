@@ -258,6 +258,8 @@ closed_enum! {
         NobodyThere = 24 => "nobody_there",
         /// The entry says something that cannot be.
         Invalid = 25 => "entry_makes_no_sense",
+        /// Somebody who stands higher has stopped an order of this way back, so for 30 days it signs only a stop.
+        WayIsBarred = 26 => "way_back_is_barred",
     }
 }
 
@@ -291,6 +293,7 @@ impl From<&log::Refusal> for RuleSays {
             Why::TooNewInTheRole { .. } => RuleSays::RoleTooNew,
             Why::LastDevice => RuleSays::LastDevice,
             Why::KeyRefused => RuleSays::KeyWasRefused,
+            Why::WayIsBarred { .. } => RuleSays::WayIsBarred,
             Why::AnotherOneWaits => RuleSays::AnotherOneWaits,
             Why::AccountDeleted => RuleSays::AccountDeleted,
             Why::PolicyForbids(_) => RuleSays::Policy,
@@ -326,6 +329,7 @@ impl RuleSays {
             | RuleSays::RoleTooNew
             | RuleSays::LastDevice
             | RuleSays::KeyWasRefused
+            | RuleSays::WayIsBarred
             | RuleSays::AccountDeleted
             | RuleSays::Policy
             | RuleSays::LastOwner

@@ -23,15 +23,18 @@ use azlin_wire::verbs as wire;
 use super::author::Writers;
 use super::objects::first_needed;
 use super::refused::{HeadIs, NoSync};
-use super::step::{after, Step, Stop, Thing, OTHER_ROW};
+use super::restore::being_set_back;
+use super::shares::one_more_head;
+use super::step::{after, thing, Step, Stop, Thing, OTHER_ROW};
 use super::{HeadDone, HeadSet};
 use crate::dispatch::spaces::heads as moves;
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::coming::ComesBack;
 use crate::space_rows::Moved;
 use crate::store::RegistryRead;
 use crate::sync_rows::{
-    ByHead, HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, Lock, ObjectSeen, SpaceSync,
-    SyncFact, SyncPart,
+    ByHead, Gone, HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, Lock, ObjectSeen, Person,
+    SpaceSync, SyncFact, SyncPart,
 };
 
 pub(super) fn set<V: RegistryRead>(
@@ -53,6 +56,7 @@ pub(super) fn set<V: RegistryRead>(
             None => Err(NoSync::OtherHead(head_is(step, &sync)?).into()),
         };
     }
+    being_set_back(step)?;
     // After the head: whoever has an old head reads the newer one in any case, and learns of the key with it.
     let newest = step.space.key_epoch;
     if set.ask.key_epoch != newest {
@@ -60,6 +64,11 @@ pub(super) fn set<V: RegistryRead>(
     }
     are_there(step, set.new.needs.as_slice())?;
     let author = writers.mover(&step.space, &set.by)?;
+    let person = Person::Member {
+        account: set.by.account,
+        member: set.by.member,
+    };
+    one_more_head(step, person)?;
 
     let locked = locked_by_the_rule(step.space.new_objects, step.now);
     let place = put_head(
@@ -178,21 +187,35 @@ pub(super) fn head_is<V: RegistryRead>(
 }
 
 /// Refuses a head that needs something which is not there, with the names. A deleted object is not there: the device brings it back first.
+///
+/// While the files of a storage come back out of a copy, an object that a head needed at the time of the copy is on its way, and the device waits
+/// for it. Of any other name the storage has never heard, and the device has the object itself: it was made after the copy, and it sends it again.
 fn are_there<V: RegistryRead>(step: &Step<'_, V>, needs: &[Named]) -> Result<(), Stop> {
     let mut missing = Vec::new();
     for named in needs {
-        let there = step
-            .thing(&named.name)?
-            .is_some_and(|thing| is_there(&thing, named));
-        if !there {
-            missing.push(named.name.clone());
+        let found = thing(&step.rows, &step.at(&named.name))?;
+        if found.is_some_and(|thing| is_there(&thing, named)) {
+            continue;
         }
+        if on_its_way(step, named)? {
+            return Err(NoSync::OnTheWay.into());
+        }
+        missing.push(named.name.clone());
     }
     if missing.is_empty() {
         Ok(())
     } else {
         Err(NoSync::MissingObjects(missing).into())
     }
+}
+
+fn on_its_way<V: RegistryRead>(step: &Step<'_, V>, named: &Named) -> Result<bool, StoreError> {
+    if step.comes_back()? == ComesBack::Whole || step.rows.object(&step.at(&named.name))?.is_some()
+    {
+        return Ok(false);
+    }
+    let row = step.object_row(&named.name)?;
+    Ok(row.is_some_and(|row| row.object == *named && row.gone == Gone::No))
 }
 
 pub(super) fn is_there(thing: &Thing, named: &Named) -> bool {

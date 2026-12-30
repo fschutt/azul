@@ -3,7 +3,7 @@
 
 use super::tests::{node, on};
 use super::*;
-use azlin_proto::node_toml::{AnchorsToml, ListenAddress, NativeToml, NATIVE_PORT};
+use azlin_proto::node_toml::{ListenAddress, NativeToml, NATIVE_PORT};
 
 /// The first packet of a connection that a stranger opens over IPv4.
 #[derive(Clone, Copy)]
@@ -90,7 +90,6 @@ pub(super) fn with_door(port: u16) -> NodeToml {
         native: Some(NativeToml {
             address: ListenAddress::Every,
             port,
-            anchors: AnchorsToml::default(),
         }),
         ..node(on())
     }

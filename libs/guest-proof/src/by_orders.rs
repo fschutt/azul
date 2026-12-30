@@ -136,10 +136,14 @@ impl Account {
         }
     }
 
-    /// Whether a member may give the order in this entry.
-    pub(crate) fn may_order(&self, entry: &RawEntry, who: (&MemberId, Role), asks: Asks) -> bool {
-        let op = entry.op.name();
-        let over = |group: GroupId| self.over(op, who, group, (entry.seq, entry.at));
+    /// Whether a member may give this order, at that place and time.
+    pub(crate) fn may_order(
+        &self,
+        (op, at): (OpName, At),
+        who: (&MemberId, Role),
+        asks: Asks,
+    ) -> bool {
+        let over = |group: GroupId| self.over(op, who, group, at);
         match asks {
             Asks::Everything => {
                 let mut signers = row(op).signers.iter();
@@ -178,11 +182,12 @@ impl Account {
         check: &Check<'_>,
     ) -> bool {
         match (&check.roles, who) {
-            (RolesBy::Orders(_), By::Member { member, role }) => {
+            (RolesBy::Orders(_), By::Member { member, role, .. }) => {
+                let (order, who) = ((entry.op.name(), check.at(entry)), (member, *role));
                 let mut groups = groups.iter();
-                groups.all(|group| self.may_order(entry, (member, *role), Asks::People(*group)))
+                groups.all(|group| self.may_order(order, who, Asks::People(*group)))
             }
-            (RolesBy::Orders(_), By::Service | By::Way(_)) | (RolesBy::Rows(_), _) => true,
+            (RolesBy::Orders(_), By::Service | By::Way(..)) | (RolesBy::Rows(_), _) => true,
         }
     }
 }

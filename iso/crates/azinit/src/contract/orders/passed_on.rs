@@ -26,6 +26,9 @@ pub const PASSED_MOST: u64 = 1 << 20;
 /// The file in [`crate::contract::files::HEALTH_DIR`] with the salt of the desk of the machine, 64 hexadecimal digits. Only init writes there.
 pub const SALT_FILE: &str = "orders-salt";
 
+/// What stands in [`SALT_FILE`] on a server whose network an order cannot change.
+pub const NO_DESK: &str = "";
+
 const ORDER: &str = "order";
 const ANSWER: &str = "answer";
 

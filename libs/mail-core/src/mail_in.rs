@@ -433,7 +433,7 @@ fn opened(inbox: &dyn Inbox, keys: &Keys<'_>, piece: &Sent) -> Result<Piece, Dri
     }
     let why = match open(&Policy::strongest(), keys.secret, (&piece.request, &piece.drop), &sealed) {
         Ok(opened) => return Ok(Piece::Opened(opened)),
-        Err(SealError::NotOpened | SealError::NotSealed) => Stays::NotOpened,
+        Err(SealError::NotOpened | SealError::OtherKey | SealError::NotSealed) => Stays::NotOpened,
         Err(SealError::Newer) => Stays::Newer,
         Err(SealError::NoFile | SealError::TooLong) => Stays::NoMail,
     };

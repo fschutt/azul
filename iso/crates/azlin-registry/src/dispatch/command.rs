@@ -158,6 +158,8 @@ impl Command {
                 }),
                 // these are signed, and the order looks up who signed them
                 SyncCmd::LogAppend(_) | SyncCmd::Order(_) | SyncCmd::RestoreAsOf(_) => None,
+                // the cluster itself says it
+                SyncCmd::FilesBack(_) => None,
             },
             Command::Spaces(cmd) => match cmd {
                 SpacesCmd::KeysAdd(new) => Some(new.sent_by()),

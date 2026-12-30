@@ -5,6 +5,7 @@ use std::sync::Arc;
 use azlin_wire::values::Told as Known;
 use azlin_wire::verbs::{NodeSays, PingAnswer};
 
+use super::super::names::Bucket;
 use super::super::store::Way;
 use super::super::test_bed::*;
 use super::*;
@@ -12,9 +13,9 @@ use super::*;
 /// Sends an object that says it has `length` bytes, out of these pieces.
 async fn send(length: u64, pieces: Vec<Result<Bytes, NodeError>>) -> (Got, Result<Status, Gone>) {
     let bed = Bed::new();
-    let bucket = Bucket::of(&ALICE);
+    let share = Share::Of(Bucket::of(&ALICE));
     let size = ByteSize::new(length);
-    let turn = bed.desk.turn(&bucket, Way::Out, size).await.unwrap();
+    let turn = bed.desk.turn(&share, Way::Out, size).await.unwrap();
     let mut pieces = pieces.into_iter();
     let first = pieces.next().unwrap().unwrap();
     let (more, rest) = mpsc::channel(8);
@@ -23,7 +24,7 @@ async fn send(length: u64, pieces: Vec<Result<Bytes, NodeError>>) -> (Got, Resul
     }
     drop(more);
     let object = Object {
-        bucket,
+        share,
         first,
         rest,
         length,

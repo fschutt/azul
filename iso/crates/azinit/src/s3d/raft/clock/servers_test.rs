@@ -1,10 +1,12 @@
 //! The list of time servers in the map of a cluster.
 
+use azlin_proto::placement::map::Rule;
 use azlin_proto::placement::{fixture, time_servers};
 use azlin_timeguard::roughtime::servers::MAX_SERVERS;
 use azlin_timeguard::sources::SourceId;
 
 use super::*;
+use crate::s3d::map::{MapState, MAP_FILE};
 
 /// Three keys that are points on the curve: the public keys of three seeds.
 fn keys() -> [TimeKey; 3] {
@@ -135,4 +137,56 @@ fn without_a_list_of_its_own_a_cluster_asks_three_operators() {
         assert_eq!(servers.list().operators(), 3);
         assert_eq!(listed(named, BuildKind::Dev), Listed::OwnMachine);
     }
+}
+
+/// The operator names time servers in map 1, and the disk of a server damages its copy. RED when that server then asks the list of the
+/// program, or its own clock in a build for developers: the operator may have taken a server out of that list because its key was stolen.
+#[test]
+fn a_server_that_lost_its_map_asks_nobody_until_it_has_it_again() {
+    const T: i64 = 1_760_000_000;
+    let key = fixture::map_key(0);
+    let mut map = fixture::first(fixture::CLUSTER, Rule::ONE_SERVER, T);
+    map.dcs.push(fixture::dc(1));
+    map.servers.push(fixture::server(1, 1));
+    map.disks
+        .extend((1..=12).map(|number| fixture::disk(number, 1)));
+    map.seeds = vec![1];
+    map.time_servers = TimeServers::These(fixture::time_servers());
+    let row = key.sign(&map).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        MapState::load(
+            fixture::CLUSTER,
+            Some(fixture::root().id()),
+            BuildKind::Release,
+            Some(dir.path().to_path_buf()),
+        )
+    };
+    let asks = |state: &MapState, kind| by_the_map(&state.held(), kind);
+    let state = start();
+    assert_eq!(
+        asks(&state, BuildKind::Release),
+        listed(None, BuildKind::Release)
+    );
+    let poll = |state: &MapState| {
+        let rows = std::slice::from_ref(&row);
+        state.judge(&[fixture::vouched(&key, T)], rows, T).took
+    };
+    assert_eq!(poll(&state), Some(1));
+    let named = listed(Some(&map.time_servers), BuildKind::Release);
+    assert!(matches!(named, Listed::Servers(_)), "{named:?}");
+    assert_eq!(asks(&state, BuildKind::Release), named);
+
+    let file = dir.path().join(MAP_FILE);
+    let mut kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["row"]["body"] = "{}".into();
+    std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+    let state = start();
+    for kind in [BuildKind::Release, BuildKind::Dev] {
+        assert!(matches!(asks(&state, kind), Listed::Nobody(_)));
+    }
+    assert_eq!(poll(&state), Some(1), "the same map again");
+    assert_eq!(asks(&state, BuildKind::Release), named);
 }
