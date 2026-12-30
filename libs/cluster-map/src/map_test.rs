@@ -49,6 +49,9 @@ fn broken_maps_are_refused() {
     let mut m = good.clone();
     m.servers[0].link = m.servers[1].link;
     assert!(m.validate().is_err(), "two servers with one link key");
+    let mut m = good.clone();
+    m.servers[0].seal = m.servers[1].seal;
+    assert!(m.validate().is_err(), "two servers with one box key");
     for listed in [vec![42], vec![1, 1]] {
         let mut m = good.clone();
         m.meta_eligible = listed.clone();
@@ -257,4 +260,20 @@ fn a_map_that_asks_for_receipts_nobody_can_give_is_refused() {
     let mut three = grid(1, 3, 1, Rule::THREE_SERVERS, even);
     three.disks[0].state = DiskState::Draining;
     assert!(judge(&three, 2) && !judge(&three, 3));
+}
+
+/// Somebody who can write into the database puts his own key into the row of server 1. A secret for server 1 is sealed only to the key
+/// that the signed map names, and a server that was removed gets none, also not to its right key.
+#[test]
+fn a_secret_is_sealed_only_to_the_key_that_the_map_names() {
+    let key = |byte| KemPublic {
+        suite: azul_crypto::registry::SUITE_STRONG_1024,
+        bytes: vec![byte; 1_665],
+    };
+    let mut server = crate::fixture::server(1, 1);
+    server.seal = BoxId::of(&key(7));
+    assert_eq!(server.takes_secrets_by(&key(7)), Ok(()));
+    assert_eq!(server.takes_secrets_by(&key(8)), Err(NoSeal::OtherKey));
+    server.state = ServerState::Removed;
+    assert_eq!(server.takes_secrets_by(&key(7)), Err(NoSeal::Removed));
 }

@@ -7,11 +7,13 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
-use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest};
+use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::LeaderTime;
+use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
+use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
@@ -21,16 +23,22 @@ use futures::Stream;
 use tokio::sync::mpsc;
 
 use super::account::{Account, Around, Home, Move};
-use super::allowed::{by_the_credential, By, May, Said, Seen, Whether};
+use super::allowed::{By, May, Said, Seen, Whether};
+use super::answer::Ended;
 use super::names::{Bucket, Place, Shelf};
+use super::pay::Prices;
 use super::room::Used;
 use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
+use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
+use crate::s3d::meta::registry::{right, SqlRegistry};
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
     mono_now, BucketRates, KeyLimits, KeySlot, Rates, WriteSlot, WriteSlots,
 };
+use crate::s3d::stored::{self, Stored, Wanted};
 use crate::s3d::{datapath, Node, NodeError};
 
 /// How long a question waits for a free place among the bodies that move at the same time. After that the
@@ -108,6 +116,24 @@ pub trait Store: Send + Sync + 'static {
     /// Reads as far as the leader of the metadata group has read now.
     fn catch_up(&self) -> impl Future<Output = Result<(), NodeError>> + Send;
 
+    /// Has the leader of the metadata group answer a question for a new credential.
+    fn refresh(
+        &self,
+        asked: AskedRefresh,
+    ) -> impl Future<Output = Result<Refreshed, NodeError>> + Send;
+
+    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
+    fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
+
+    /// How far this server has read the team log of an account. `NotThere`: the log has no entry yet.
+    fn stand(&self, account: &AccountId) -> impl Future<Output = Read<PlaceInLog>> + Send;
+
+    /// The time, signed by the metadata group for this question.
+    fn time(&self, question: TimeQuestion) -> impl Future<Output = Read<TimeAnswer>> + Send;
+
+    /// What an account costs here, as this server has read it.
+    fn prices(&self) -> Read<Arc<Prices>>;
+
     /// Who leads the metadata group, as far as this server knows.
     fn leader(&self) -> impl Future<Output = Leader> + Send;
 
@@ -166,6 +192,9 @@ pub trait Store: Send + Sync + 'static {
         by: By,
         request: RaftRequest,
     ) -> impl Future<Output = Result<Said, NodeError>> + Send;
+
+    /// Asks the servers which pieces of an object they have.
+    fn stored(&self, object: &Wanted) -> impl Future<Output = Result<Stored, NodeError>> + Send;
 
     /// Gives up what was written and not committed.
     fn forget(&self, written: &BodyWritten) -> impl Future<Output = ()> + Send;
@@ -252,22 +281,77 @@ impl Store for NodeStore {
         }
     }
 
-    /// The rights of an app stand in its credential, and nobody else gets in yet.
     async fn may(&self, whether: &Whether) -> Read<May> {
-        Read::Known(by_the_credential(whether))
+        match look::look_as(&self.node.sm, whether.clone(), self.now(), |_| Ok(())).await {
+            Ok(LookedAt::Rows(yes, ())) => Read::Known(May::Yes(yes)),
+            Ok(LookedAt::MayNot(may)) => Read::Known(may),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
+                Read::NotKnown(Why::Unreadable)
+            }
+        }
     }
 
     async fn look<T: Send + 'static>(
         &self,
-        _whether: &Whether,
-        _rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        whether: &Whether,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        // this server keeps no copy of the registry yet
-        Read::NotKnown(Why::NoAnswer)
+        match look::look_as(&self.node.sm, whether.clone(), self.now(), rows).await {
+            Ok(LookedAt::Rows(_, answer)) => Read::Known(Seen::Answer(answer)),
+            Ok(LookedAt::MayNot(may)) => Read::Known(Seen::MayNot(may)),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
+                Read::NotKnown(Why::Unreadable)
+            }
+        }
     }
 
     async fn catch_up(&self) -> Result<(), NodeError> {
-        Ok(())
+        look::catch_up(&self.node).await
+    }
+
+    async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
+        self.node.refresh(&asked).await
+    }
+
+    async fn proof(&self, _: &Whether) -> Read<Ended> {
+        // nobody signs the heads of the logs yet, and without them the entries prove nothing
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn stand(&self, account: &AccountId) -> Read<PlaceInLog> {
+        let (account, now) = (*account, self.now());
+        let read = self.node.sm.read(move |db| {
+            let rows = SqlRegistry::new(&db.conn);
+            match team_now(&rows, db.checker.teams(), &account, now) {
+                Ok(team) => Ok(team.head().map(|head| PlaceInLog {
+                    seq: head.seq,
+                    hash: head.hash,
+                    restores: team.tip().epoch(),
+                })),
+                Err(NoTeam::NotBegun) => Ok(None),
+                Err(NoTeam::Unreadable(why)) => Err(why.to_string()),
+            }
+        });
+        match read.await {
+            Ok(Some(place)) => Read::Known(place),
+            Ok(None) => Read::NotThere,
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: a team log cannot be read now: {why}");
+                Read::NotKnown(Why::Unreadable)
+            }
+        }
+    }
+
+    async fn time(&self, _: TimeQuestion) -> Read<TimeAnswer> {
+        // the metadata group signs no time yet
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn prices(&self) -> Read<Arc<Prices>> {
+        // nobody hands the signed list to this server yet
+        Read::NotKnown(Why::NoAnswer)
     }
 
     async fn leader(&self) -> Leader {
@@ -395,8 +479,19 @@ impl Store for NodeStore {
         .await
     }
 
-    async fn propose(&self, _by: By, request: RaftRequest) -> Result<Said, NodeError> {
-        self.node.propose(request).await.map(Said::Done)
+    async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
+        let request = match by {
+            By::Asker(whether) => right::asked(&whether, request),
+            By::OwnWork => request,
+        };
+        Ok(match self.node.propose(request).await? {
+            RaftResponse::RightGone => Said::RightGone,
+            said => Said::Done(said),
+        })
+    }
+
+    async fn stored(&self, object: &Wanted) -> Result<Stored, NodeError> {
+        stored::ask(&self.node, object).await
     }
 
     async fn forget(&self, written: &BodyWritten) {

@@ -1,5 +1,8 @@
 use super::{PriceNow, ShownPrice};
-use crate::{checkout::CheckoutRefusal, ids::{Cents, Currency}};
+use crate::{
+    checkout::CheckoutRefusal,
+    ids::{Cents, Currency},
+};
 
 fn cents(amount: u64, currency: &str) -> Cents {
     Cents {
@@ -36,13 +39,25 @@ fn a_new_order_names_the_list_the_amount_and_the_currency() {
     };
     assert_eq!(now.agreed(Some(&list(7, 499, "EUR"))), Ok(()));
     for (other, why) in [
-        (Some(list(6, 499, "EUR")), "the list before, at the same price"),
+        (
+            Some(list(6, 499, "EUR")),
+            "the list before, at the same price",
+        ),
         (Some(list(8, 499, "EUR")), "a list that is not on sale yet"),
         (Some(list(7, 498, "EUR")), "a cent less"),
-        (Some(list(7, 500, "EUR")), "a cent more: he pays less than he read, and still it is not what he read"),
-        (Some(list(7, 499, "PLN")), "the same number in another currency"),
+        (
+            Some(list(7, 500, "EUR")),
+            "a cent more: he pays less than he read, and still it is not what he read",
+        ),
+        (
+            Some(list(7, 499, "PLN")),
+            "the same number in another currency",
+        ),
         (Some(at_most(499, "EUR")), "a new order has no price lock"),
-        (Some(at_most(100_000, "EUR")), "a ceiling is no price of a list"),
+        (
+            Some(at_most(100_000, "EUR")),
+            "a ceiling is no price of a list",
+        ),
         (None, "no price at all"),
     ] {
         assert_eq!(now.agreed(other.as_ref()), changed(499, "EUR"), "{why}");
@@ -56,11 +71,18 @@ fn a_renewal_costs_no_more_than_the_buyer_was_shown() {
         price: cents(449, "EUR"),
     };
     assert_eq!(now.agreed(Some(&at_most(449, "EUR"))), Ok(()));
-    assert_eq!(now.agreed(Some(&at_most(499, "EUR"))), Ok(()), "today's price is lower");
+    assert_eq!(
+        now.agreed(Some(&at_most(499, "EUR"))),
+        Ok(()),
+        "today's price is lower"
+    );
     for (other, why) in [
         (Some(at_most(448, "EUR")), "a cent less than it costs"),
         (Some(at_most(100_000, "PLN")), "more, in another currency"),
-        (Some(list(7, 449, "EUR")), "the price of a list, and the order names a lock"),
+        (
+            Some(list(7, 449, "EUR")),
+            "the price of a list, and the order names a lock",
+        ),
         (None, "no price at all"),
     ] {
         assert_eq!(now.agreed(other.as_ref()), changed(449, "EUR"), "{why}");
