@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use azlin_cbor::{decode, encode, Limits};
+use azlin_chain::HEAD_AGE_MOST;
 use azlin_keys::strong::KeyBundle;
 use azlin_known::{Read, Why};
 use azlin_regbase::{Place, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
-use azlin_teamlog::MAX_AHEAD;
 use azlin_wire::verbs::{KeysOf, Reading, Rest};
 
 use crate::{
@@ -50,12 +50,12 @@ pub enum NotRead {
 }
 
 impl NotRead {
-    /// Whether another server may give a longer list. One can be a moment behind the others.
+    /// Whether another server may give a longer list or a newer head. One can be a moment behind the others.
     const fn ends_early(&self) -> bool {
         matches!(
             self,
             NotRead::List {
-                why: BadList::EndsBefore { .. },
+                why: BadList::EndsBefore { .. } | BadList::HeadOld { .. },
                 ..
             }
         )
@@ -189,7 +189,7 @@ async fn team_once(
         let from = log.next().unwrap_or(ChainSeq::MIN);
         let part = client.team_log(log.account(), from, reading).await?;
         let signed = part.head.signed;
-        head_is_from_now(client, signed).await?.map_err(bad)?;
+        is_of_now(client, signed).await?.map_err(bad)?;
         log.take(&part.rows, signed).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
@@ -202,12 +202,26 @@ async fn team_once(
     }
 }
 
-/// Compares the time of a signed head with the signed time. A head from next week would end every wait of this week.
-async fn head_is_from_now(client: &Client, signed: Stamp) -> Result<Result<(), BadList>, NotRead> {
-    let now = client.time().await??;
-    let ahead = signed.elapsed_since(now);
-    Ok(if ahead.is_some_and(|ahead| ahead > MAX_AHEAD) {
+/// Whether a head was signed a moment ago, by the signed time and not by the clock of this computer. A head from next week
+/// would end every wait of this week, and one from last week may keep a removal back.
+async fn is_of_now(client: &Client, signed: Stamp) -> Result<Result<(), BadList>, NotRead> {
+    let is_ahead = |now: Stamp| {
+        let by = signed.elapsed_since(now);
+        by.is_some_and(|by| by > HEAD_AGE_MOST)
+    };
+    let mut now = client.time().await??.time();
+    if is_ahead(now) {
+        // The clock of this computer may have stood still since it was told the time.
+        let asked = client
+            .until_stopped(Box::pin(client.asked_time()))
+            .await??;
+        now = asked.time();
+    }
+    let age = now.elapsed_since(signed);
+    Ok(if is_ahead(now) {
         Err(BadList::HeadAhead { signed, now })
+    } else if age.is_some_and(|age| age > HEAD_AGE_MOST) {
+        Err(BadList::HeadOld { signed, now })
     } else {
         Ok(())
     })
@@ -263,7 +277,7 @@ async fn space_once(
         let from = list.next().unwrap_or(ChainSeq::MIN);
         let part = client.space_chain(team.account(), space, from).await?;
         let signed = part.head.signed;
-        head_is_from_now(client, signed).await?.map_err(bad)?;
+        is_of_now(client, signed).await?.map_err(bad)?;
         list.take(&part.rows, team, signed).map_err(bad)?;
         match part.rest {
             Rest::More => {}

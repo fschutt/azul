@@ -11,6 +11,7 @@ use std::time::Duration;
 use azlin_proto::control::{Block, Node, NodeStatus};
 use azlin_proto::pghealth::{PgHealth, SETTLED_FRESH};
 use azlin_proto::release;
+use azlin_proto::server_word::{NoWord, PlacedPieces, Word};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -22,6 +23,7 @@ use super::operation::{require, Operation};
 use super::out::{self, Action};
 use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
+use super::words::{speaker, Speaker};
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
 /// at build time, comma-separated base64.
@@ -1011,31 +1013,26 @@ enum HomeReport {
 
 /// The report of each of `nodes`, with its name.
 async fn home_reports(ctl: &Ctl, nodes: &[&Node]) -> anyhow::Result<Vec<(String, HomeReport)>> {
-    let sql = format!(
-        "select node_id, pg_health, received_at, reported_at, {} as db_now from node_status",
-        azlin_proto::control::DB_NOW_SQL
-    );
-    let rows = ctl.rows(&sql, vec![]).await?;
-    let report = |node: &Node| {
-        let id = node.id.to_string();
-        let row = rows.iter().find(|r| r.get("node_id") == Some(&id));
-        let Some(row) = row else {
-            return HomeReport::TooOldOrDamaged;
-        };
-        let Some(text) = row.get("pg_health").filter(|text| !text.is_empty()) else {
-            return HomeReport::NoPlacedStorage;
-        };
-        match serde_json::from_str::<PgHealth>(text) {
-            Ok(h) if super::map::heard_recently(row, SETTLED_FRESH) => {
-                HomeReport::Fresh(Box::new(h))
-            }
-            Ok(_) | Err(_) => HomeReport::TooOldOrDamaged,
-        }
-    };
+    let speakers: Vec<Speaker> = nodes.iter().filter_map(|n| speaker(n)).collect();
+    let words = ctl.words_by(&speakers).await?;
     Ok(nodes
         .iter()
-        .map(|node| (node.name.clone(), report(node)))
+        .map(|node| {
+            let word = u64::try_from(node.id).ok().and_then(|id| words.get(&id));
+            (node.name.clone(), home_report(word))
+        })
         .collect())
+}
+
+/// What `word` says about the pieces. One that is old or that the server did not sign says nothing about now.
+fn home_report(word: Option<&Result<Word, NoWord>>) -> HomeReport {
+    match word {
+        Some(Ok(word)) if word.within(SETTLED_FRESH) => match &word.facts().placed {
+            PlacedPieces::NoneHere => HomeReport::NoPlacedStorage,
+            PlacedPieces::Report(health) => HomeReport::Fresh(health.clone()),
+        },
+        Some(Ok(_) | Err(_)) | None => HomeReport::TooOldOrDamaged,
+    }
 }
 
 /// The servers for whose pieces the next update has to wait, and why. A server's last look counts only if it knew the

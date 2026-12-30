@@ -105,8 +105,9 @@ pub(super) async fn object_get<S: Store>(
         // only a restore has no name
         (_, None) => return Err(Refused::NotReadable),
     };
-    let row = allowed.row(&what, "looking for an object").await?;
-    let row = row.ok_or_else(|| Refused::NoObjects(vec![what.clone()]))?;
+    let found = allowed.row(&what, "looking for an object").await?;
+    let found = found.ok_or_else(|| Refused::NoObjects(vec![what]))?;
+    let row = found.object();
     let Some(Mark { hash, .. }) = Mark::parse(&row.etag) else {
         log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
         return Err(Refused::NotReadable);
@@ -119,7 +120,7 @@ pub(super) async fn object_get<S: Store>(
         return Reply::header(answer);
     }
     let turn = allowed.turn(Way::Out).await?;
-    let mut rest = allowed.bytes(&what, &row, from, to);
+    let mut rest = allowed.bytes(&found, from, to)?;
     let first = first_piece(&mut rest).await?;
     let (bucket, seat) = allowed.leaves()?;
     let object = Object {

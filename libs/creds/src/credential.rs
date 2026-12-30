@@ -31,8 +31,8 @@ use core::fmt;
 use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
     document_verifier, verify_hello_proof, AccountId, AnchorSet, CredentialNonce, DeviceId,
-    Exporter, FamilyId, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, Place, PolicyEpoch, ProofError, SignatureSet,
+    Exporter, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
+    Place, PolicyEpoch, ProofError, SignatureSet,
 };
 use azlin_seams::SignatureVerifier;
 
@@ -236,11 +236,6 @@ impl VerifiedCredential {
         self.claims.device
     }
 
-    /// The family whose token the refresh spent; `None` for an app principal and a link.
-    pub fn family(&self) -> Option<FamilyId> {
-        self.claims.family
-    }
-
     /// The policy epoch the credential was issued under (S9g refuses an older one).
     pub fn policy_epoch(&self) -> PolicyEpoch {
         self.claims.policy_epoch
@@ -359,14 +354,14 @@ fn check_holder(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), Cred
 }
 
 /// Does NOT consult revocations: this verifies a signature chain, a lifetime and the placement of the
-/// account, nothing about the registry's revocation rows. A credential whose nonce, family, device,
+/// account, nothing about the registry's revocation rows. A credential whose nonce, device,
 /// member or key epoch is revoked still verifies here; S9g's `check_connection` refuses it against the
 /// registry.
 ///
 /// What it checks, in this order, and the first failure is the answer: the node's clock is trusted
 /// (`ClockUntrusted`); the signed bytes parse and the claims are well shaped, `expires_at` after
-/// `issued_at`, at most `max_credential_lifetime`, a credential of no device carries scopes, a device
-/// credential names its family, a device and an app name their key and nobody else does (`Malformed`,
+/// `issued_at`, at most `max_credential_lifetime`, a credential of no device carries scopes,
+/// a device and an app name their key and nobody else does (`Malformed`,
 /// `LifetimeTooLong`, `UnknownScope`); the certificate's window
 /// is sane (`CertMalformed`); the credential's `key_epoch` is the certificate's (`CertMismatch`); not
 /// before `issued_at - skew` (`NotYetValid`) and before `expires_at` (`Expired`); the certificate's

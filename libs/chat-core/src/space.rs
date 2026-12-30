@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use azlin_cluster_map::address::{App, AppText, AzlinText};
 use azul_room_core::{
     crypto::is_id,
     entry::Kind,
@@ -399,23 +400,26 @@ pub fn chat_link(room: &str, secret: &str) -> String {
 /// The scheme and host of a meeting's link.
 pub const MEET_PREFIX: &str = "azlin://meet/";
 
+/// The link, when it is one for `app`. The other `azlin://` texts are for other apps, or name a storage.
+fn text_for(app: App, link: &str) -> Option<AppText> {
+    match AzlinText::read(link) {
+        Ok(AzlinText::App(text)) if text.app() == app => Some(text),
+        Ok(AzlinText::App(_) | AzlinText::Storage(_) | AzlinText::Account(_)) | Err(_) => None,
+    }
+}
+
 /// The room of a meeting's link that carries its secret.
 pub fn read_meet_link(link: &str) -> Option<String> {
-    let rest = link.trim().strip_prefix(MEET_PREFIX)?;
-    let (room, secret) = rest.split_once('#')?;
+    let text = text_for(App::Meet, link)?;
+    let (room, secret) = text.rest().split_once('#')?;
     let room = room.split('?').next().unwrap_or(room).trim_end_matches('/');
     (is_id(room) && azul_room_core::invite::is_secret(secret)).then(|| room.to_string())
 }
 
 /// The room and the invite secret of a chat link; the secret is `None` for a link without its fragment (a knock).
 pub fn read_chat_link(input: &str) -> Option<(String, Option<String>)> {
-    let s = input.trim();
-    let head = s.get(..LINK_PREFIX.len())?;
-    if !head.eq_ignore_ascii_case(LINK_PREFIX) {
-        return None;
-    }
-    let rest = &s[LINK_PREFIX.len()..];
-    let (room, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let text = text_for(App::Chat, input)?;
+    let (room, fragment) = text.rest().split_once('#').unwrap_or((text.rest(), ""));
     let room = room.trim_end_matches('/').to_ascii_lowercase();
     if !is_id(&room) {
         return None;

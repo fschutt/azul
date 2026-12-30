@@ -212,10 +212,6 @@ fn a_company_moves_and_reads_all_the_time() {
         after.devices_page(&account, None, page),
         before.devices_page(&account, None, page)
     );
-    assert_eq!(
-        after.families_page(&account, None, page),
-        before.families_page(&account, None, page)
-    );
     assert_eq!(cluster.new.others, others(account));
     assert_eq!(after.account(&account).unwrap().unwrap().meta_group, B);
     assert_eq!(cluster.old.registry.account(&account), Ok(None));
