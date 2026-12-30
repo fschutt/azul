@@ -13,8 +13,9 @@ use azlin_chain::{Alarm, ChainId, ChainRefusal, RefusalClass};
 use azlin_keys::{CommitKind, DirectoryError};
 use azlin_seams::{max_sig_len, AccountKind, FakeScheme, Hash48, RestoreEpoch};
 use azlin_spaces::{
-    admit, apply, epoch_authorized, verify_entry, Admitted, HistoryMode, SpaceDelta, SpaceKind,
-    SpaceNotice, SpaceProposal, SpaceRefusal, SpaceRole, WrapNeed, COSIGS_MAX, PREIMAGE_MAX,
+    admit, apply, epoch_authorized, verify_entry, Admitted, EntryText, HistoryMode, SpaceDelta,
+    SpaceEntry, SpaceKind, SpaceNotice, SpaceProposal, SpaceRefusal, SpaceRole, WrapNeed,
+    COSIGS_MAX, PASSKEYS_MAX,
 };
 use common::*;
 
@@ -123,8 +124,8 @@ fn an_entry_of_the_lost_timeline_of_a_restore_is_refused_and_alarmed() {
     let old = w.build(device(1), grant_op(m(8), SpaceRole::Viewer), &[]);
     let old = signed_entry(
         space(1),
-        old.seq,
-        old.prev,
+        old.text.seq,
+        old.text.prev,
         device(1),
         grant_op(m(8), SpaceRole::Viewer),
         &[],
@@ -313,7 +314,7 @@ fn an_entry_of_another_space_is_refused() {
 }
 
 #[test]
-fn a_copy_whose_hash_is_not_its_preimages_is_corrupt() {
+fn a_copy_whose_hash_is_not_that_of_its_text_is_corrupt() {
     let w = created();
     let mut entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
     assert!(entry.is_intact());
@@ -333,14 +334,15 @@ fn a_bad_unknown_or_unusable_signature_is_refused() {
     let w = created();
     let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
 
-    // The signature of another preimage.
+    // The signature of another text.
     let mut forged = entry.clone();
-    forged.sig = FakeScheme::sign(&device_key(1), b"another preimage");
+    forged.sig = FakeScheme::sign(&device_key(1), b"another text");
     assert_eq!(refusal_of(w.verify(&forged)), SpaceRefusal::BadSignature);
 
     // The right bytes signed with another device's key.
     let mut stolen = entry.clone();
-    stolen.sig = FakeScheme::sign(&device_key(2), &entry.preimage);
+    let preimage = entry.text.preimage().expect("a short entry");
+    stolen.sig = FakeScheme::sign(&device_key(2), &preimage);
     assert_eq!(refusal_of(w.verify(&stolen)), SpaceRefusal::BadSignature);
 
     // A signature of the wrong length.
@@ -349,8 +351,7 @@ fn a_bad_unknown_or_unusable_signature_is_refused() {
     assert_eq!(refusal_of(w.verify(&short)), SpaceRefusal::BadSignature);
 
     // A device the directory does not know, one that is revoked or not yet active, one it cannot read.
-    let mut unknown = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
-    unknown.signer = device(99);
+    let unknown = w.build(device(99), grant_op(m(7), SpaceRole::Viewer), &[]);
     assert_eq!(refusal_of(w.verify(&unknown)), SpaceRefusal::SignerUnknown);
     for (error, expected) in [
         (DirectoryError::Revoked, SpaceRefusal::SignerNotActive),
@@ -370,19 +371,19 @@ fn every_part_of_an_entry_has_a_limit() {
     let w = created();
     let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
 
-    let mut big_preimage = entry.clone();
-    big_preimage
-        .preimage
-        .resize(PREIMAGE_MAX.get() as usize + 1, 0);
-    assert!(matches!(
-        refusal_of(w.verify(&big_preimage)),
-        SpaceRefusal::TooBig(_)
-    ));
-
+    // Whatever one of the ten orders says fits into an entry, so its text needs no check of its own here. The
+    // reader refuses longer bytes (`codec.rs`).
     let mut big_sig = entry.clone();
     big_sig.sig = vec![0; max_sig_len() + 1];
     assert!(matches!(
         refusal_of(w.verify(&big_sig)),
+        SpaceRefusal::TooBig(_)
+    ));
+
+    let mut many_passkeys = entry.clone();
+    many_passkeys.passkeys = vec![passkey_proof(); PASSKEYS_MAX + 1];
+    assert!(matches!(
+        refusal_of(w.verify(&many_passkeys)),
         SpaceRefusal::TooBig(_)
     ));
 
@@ -515,4 +516,46 @@ fn proposals_and_admissions_are_witnesses() {
     let w = created();
     let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
     assert!(verify_entry(&entry, &w.dir, &FakeSets, w.now()).is_ok());
+}
+
+/// Somebody changes one field of an entry that was signed, for example who gets the role. The bytes under the
+/// signature are written from the fields, so the entry has another hash, and with its hash changed as well no
+/// signature holds.
+#[test]
+fn the_signed_bytes_are_those_of_the_fields() {
+    let w = created();
+    let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
+    let mut changed = Vec::new();
+    let changes: [fn(&mut EntryText); 9] = [
+        |text| text.op = grant_op(m(8), SpaceRole::Viewer),
+        |text| text.op = grant_op(m(7), SpaceRole::Manager),
+        |text| text.team.seq = seq(1),
+        |text| text.team.hash = hash_of_fill(9),
+        |text| text.team.restores = RestoreEpoch::new(1),
+        |text| text.seq = seq(2),
+        |text| text.prev = hash_of_fill(9),
+        |text| text.epoch = RestoreEpoch::new(1),
+        |text| text.space = space(2),
+    ];
+    for change in changes {
+        let mut text = entry.text.clone();
+        change(&mut text);
+        changed.push(text);
+    }
+    for text in changed {
+        let same_hash = SpaceEntry {
+            text: text.clone(),
+            ..entry.clone()
+        };
+        assert_eq!(
+            refusal_of(w.verify(&same_hash)),
+            SpaceRefusal::Chain(ChainRefusal::Corrupt),
+            "{text:?}"
+        );
+        let own_hash = text.signed(entry.sig.clone(), Vec::new(), Vec::new());
+        assert_eq!(
+            refusal_of(w.verify(&own_hash.expect("a short entry"))),
+            SpaceRefusal::BadSignature
+        );
+    }
 }

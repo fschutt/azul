@@ -23,7 +23,7 @@ use crate::error::{ApplyError, StoreError};
 use crate::policy::AccountPolicy;
 use crate::rows::{AccountRow, AccountState};
 use crate::store::{Change, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore};
-use crate::testkit::{filler_signer, CountingRead, FaultyRead, SeededRng};
+use crate::testkit::{filler_signer, from_map, CountingRead, FaultyRead, SeededRng};
 
 // ---- S9D-19 ----------------------------------------------------------------------------------
 
@@ -484,7 +484,7 @@ fn s9d_20_a_store_failure_is_an_error() {
             not_after: None,
             revoked_from: None,
         }],
-        map_epoch: 5,
+        from: from_map(5),
         ..AnchorSet::default()
     })]);
     let revoke = KeyRevocationCmd {

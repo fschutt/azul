@@ -26,7 +26,7 @@
 //! | `never` | the files with these hashes, lines of a document, name a state of this chain that never was. A line that names a state from before this entry counts all the same | here: who writes in the space, an owner |
 //! | `link` | a permission link to one document (`documents`): its public key, the document, the right, the end | here: who shares in the space, for a document that was begun |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
-//! | `logs` | these logs begin, or were there in version 1. A line of a log is judged as of this entry at least | here: who writes in the space |
+//! | `logs` | these logs begin. A line of a log is judged as of this entry at least | here: who writes in the space |
 //! | `accept` | some lines of a log are gone for good: it goes on with those that are there | here: an owner |
 //!
 //! An entry that names more entries of the people log than there are is not judged: they could still come, and then it could hold. The chain ends before
@@ -101,7 +101,7 @@ pub(crate) enum ChainOp {
     /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
     /// first such entry of its signer, a second one adds files that landed in that very moment.
     LinkEnd { link: String, boxes: BTreeMap<String, String> },
-    /// The logs in these folders begin. None: a space from version 1 has no other old ones than those that were noted.
+    /// The logs in these folders begin.
     Logs { folders: Vec<String> },
     /// The log in the folder `log` goes on with what lies there up to the place `number`, which has the running hash `hash` then. `gone`: the places
     /// where nothing lies, each from and to. Whatever comes to lie there does not count.
@@ -287,10 +287,6 @@ pub(crate) struct Chain {
     link_ends: BTreeMap<String, Vec<LinkEnd>>,
     /// The logs that were begun, by their folders, each with the state right after the entry that says so.
     logs: BTreeMap<String, AsOf>,
-    /// Whether the logs from version 1 are noted, all of them.
-    has_noted_logs: bool,
-    /// How many entries the people log had when the space was made.
-    made: u64,
     /// The logs that an owner let go on with what lies there.
     accepted: BTreeMap<String, Accepted>,
     /// How many entries there were with the newest one that took a role from somebody, or a part of it; 0 without one.
@@ -613,8 +609,6 @@ impl Chain {
             never: BTreeMap::new(),
             doors: BTreeMap::new(),
             logs: BTreeMap::new(),
-            has_noted_logs: false,
-            made: 0,
             accepted: BTreeMap::new(),
             lost: 0,
         }
@@ -1053,7 +1047,6 @@ impl Chain {
                 self.name_rule = names.clone();
                 self.first = hash;
                 self.sealed = 1;
-                self.made = view.len;
             }
             ChainOp::Rekey { index, names, .. } => {
                 self.index = *index;
@@ -1085,7 +1078,6 @@ impl Chain {
                 self.note(boxes, &Whose::Link(link.clone()), as_of, (signer, who.member));
             }
             ChainOp::Logs { folders } => {
-                self.has_noted_logs |= folders.is_empty();
                 for folder in folders {
                     self.logs.entry(folder.clone()).or_insert(AsOf { people: view.len, chain: self.next + 1 });
                 }
@@ -1128,10 +1120,6 @@ impl Chain {
         if self.next == 0 {
             return Err(corrupt(key, "a chain begins with the making of its space"));
         }
-        // As of the entry, or two readers would not agree on one from before that.
-        if matches!(what, ChainOp::Logs { .. } | ChainOp::Accept { .. }) && view.people.raised.is_none_or(|raised| raised >= view.len) {
-            return Err(denied("this account was made by an older version: an owner opens it with this version of the program first"));
-        }
         let manages = self.role(&who.member) == Some(SpaceRole::Manager);
         match what {
             ChainOp::Sealed { epoch } if *epoch != self.epoch() || *epoch <= self.sealed => {
@@ -1141,8 +1129,7 @@ impl Chain {
             ChainOp::Seen if manages || who.account_role == AccountRole::Owner => Ok(()),
             ChainOp::Logs { folders } if self.role(&who.member).is_some_and(shares) => {
                 let is_right = folders.iter().all(|folder| unhex::<16>(key, folder).is_ok() && !self.logs.contains_key(folder));
-                let is_last = manages && !self.has_noted_logs && self.is_old(view.people);
-                if !is_right || (folders.is_empty() && !is_last) || folders.len() > NOTED_MAX || self.logs.len() + folders.len() > LOGS_MAX {
+                if !is_right || folders.is_empty() || folders.len() > NOTED_MAX || self.logs.len() + folders.len() > LOGS_MAX {
                     return Err(corrupt(key, "it notes logs as nobody does"));
                 }
                 Ok(())
@@ -1396,18 +1383,9 @@ impl Chain {
         self.state.key_epoch().map_or(1, Epoch::get)
     }
 
-    /// Whether the space was made in version 1 of the account.
-    pub(crate) fn is_old(&self, people: &People) -> bool {
-        people.raised.is_none_or(|raised| self.made <= raised)
-    }
-
     /// The state in which the log in the folder `log` began.
     pub(crate) fn log_begun(&self, log: &str) -> Option<AsOf> {
         self.logs.get(log).copied()
-    }
-
-    pub(crate) fn has_noted_logs(&self) -> bool {
-        self.has_noted_logs
     }
 
     /// The folders of the logs that were begun.

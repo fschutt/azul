@@ -534,6 +534,7 @@ dependencies = [
  "aws-lc-rs",
  "azinit",
  "azlin-client",
+ "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
  "azlin-crypto",
@@ -774,6 +775,16 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-clusterkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-proto",
  "thiserror 2.0.21",
  "zeroize",
 ]

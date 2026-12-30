@@ -8,6 +8,7 @@
 //! - [`door`] reads what comes from outside. It has a socket, limits, and nothing else.
 //! - [`verbs`] knows who may do what, and no socket. Its questions are answered in [`session`] (who is there),
 //!   [`packs`], [`objects`] and [`heads`].
+//! - [`allowed`] is the way from a question to the store: whoever has the right gets a value, and the store hangs on it.
 //! - [`keys`] makes the proof of which node this is.
 //! - [`between`] has the types in which they talk, so that each can be a program of its own.
 //! - [`settings`] is what the door is started with.
@@ -19,6 +20,7 @@
 //! [`answer`] and [`reply`] are the way back to the client, and [`store`] is all that they know of the node.
 
 pub mod account;
+pub mod allowed;
 pub mod answer;
 pub mod between;
 pub mod commit;

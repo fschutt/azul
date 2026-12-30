@@ -315,13 +315,16 @@ async fn lock_of<H: HttpPost>(
         .ok_or_else(|| Response::error(400, "bad_request", "renews.checkout_id required"))?
         .to_string();
     let key = renews.get("issue_key").and_then(|k| k.as_str());
-    let sql = "select id, tier, status, ladder_version, currency, issue_key_hash, renewed_by from checkouts where id = ? limit 1";
+    let sql = format!(
+        "select id, status, renewed_by, {} from checkouts where id = ? limit 1",
+        money_seal::SALE_COLUMNS
+    );
     // a database without the lock's columns is behind the code (503), not a checkout without a
     // lock to offer a different price for (REVIEW28 X-AR3-N6)
     let rows = svc
         .dbs
         .biz
-        .query(sql, args![earlier.clone()])
+        .query(&sql, args![earlier.clone()])
         .await
         .map_err(db_err)?;
     let row = rows
@@ -335,6 +338,15 @@ async fn lock_of<H: HttpPost>(
         let why = "not the earlier checkout's issue key";
         return Err(Response::error(403, "lock_key_wrong", why));
     }
+    // its price list decides what this one costs: a row that this server did not write keeps no price
+    money_seal::check(
+        svc,
+        "a checkout that is renewed",
+        &Sale::of(&earlier, &row).msg(),
+        row.opt_str("mac").as_deref(),
+        UnixSecs::new(now),
+    )
+    .await?;
     if azlin_proto::prices::normalize_id(&row.str("tier")) != tier_id {
         let why = "a renewal keeps its tier; buy another tier as a new drive";
         return Err(Response::error(400, "lock_tier", why));
@@ -623,6 +635,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     // PRICES §18: the evidence and the VAT the order screen shows; a blocked country stops here
     let vat = crate::tax::provisional(
         &svc.dbs.biz,
+        &svc.tax_trust(now).await?,
         req,
         &body,
         business_vat.as_deref(),
@@ -665,6 +678,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         provider: choice.as_ref().map(|c| c.provider.clone()),
         recurring,
         tokens_only,
+        ladder_version: i64::try_from(priced.version).ok(),
     };
     let master = svc.current_master().await?;
     let mac = money_seal::seal(&master, &order.msg());
@@ -927,10 +941,17 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
 /// and no period token for any checkout of it. A stop that sits on a reversal a correction answers
 /// ([`restore_reversal`]: a refund that failed, a dispute the merchant won) is no stop any more
 /// ([`stopping_sql`], MONEY5-7).
+///
+/// Two places say it, and one is enough: the note in `accounts` ([`money_seal::mandate_note`]) and the events in
+/// `biz`. So the stop stays when somebody deletes the events, and it holds when the note could not be written.
 pub async fn mandate_stopped<H: HttpPost>(
     svc: &Service<H>,
     mandate: &str,
 ) -> Result<bool, Response> {
+    let noted = money_seal::mandate_noted(&svc.dbs.accounts, mandate).await;
+    if noted.map_err(db_err)? {
+        return Ok(true);
+    }
     let sql = format!(
         "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and {} limit 1",
         stopping_sql("pe")
@@ -1032,7 +1053,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     // not approved. The provider sends the payment again, the log names it, and the money can go back. (A top-up of credits
     // takes no months; its amounts are the credits' own.)
     let top_up = row.str("tier") == crate::credits_topup::TIER;
-    let sealed = top_up || {
+    if !top_up {
         let kept = row.opt_str("mac");
         money_seal::check(
             svc,
@@ -1041,8 +1062,8 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             kept.as_deref(),
             UnixSecs::new(now),
         )
-        .await?
-    };
+        .await?;
+    }
     let day = azlin_proto::time::day_start(now);
     // a checkout under a stopped mandate gets nothing (AZLINSEC17 F32, §18.2): declined
     if let Some(mandate) = row.opt_str("mandate_ref") {
@@ -1085,7 +1106,10 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         paid.extend(fx_row(&currency, amount, None, day));
     }
     let claim_key = match row.opt_str("claim_key") {
-        None => None,
+        None if top_up => None,
+        // every order names a key when it is made: without one, nobody could open the drive that it pays for. So
+        // nothing is booked, the provider sends the payment again, and the log says why
+        None => return Err(claim_key::unproven("the claim key, which is missing,")),
         // a key that is there and does not read is no order without one: the money is not booked
         // for a drive that cannot be handed out
         Some(kept) => {
@@ -1095,10 +1119,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         }
     };
     let Some(claim_key) = claim_key else {
-        // a checkout from before CLAIM CONTRACT v1: no key to seal a drive to, so none is made
-        if row.str("tier") != crate::credits_topup::TIER {
-            log_err("approve: a checkout without a claim key is approved without a drive");
-        }
+        // a top-up of credits: it hands out no drive, so it names no key
         let mut tx = Tx::new();
         tx.extend(note.clone())
             .push(approval)
@@ -1121,7 +1142,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     // a monthly plan's key stays with the app for the months each payment adds
     let recurring = row.opt_i64("recurring") == Some(1);
     let handoff_day = now.div_euclid(86_400);
-    // what it may take from now on; a row that was not ours is not made ours here
+    // what it may take from now on
     let sale = Sale {
         id: id.to_string(),
         tier: tier.clone(),
@@ -1129,12 +1150,11 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         issue_key_hash: Some(issue_hash.clone()),
         approved_at: Some(UnixSecs::new(day)),
         recurring,
+        amount_cents: row.i64("amount_cents"),
+        currency: row.opt_str("currency"),
+        ladder_version: row.opt_i64("ladder_version"),
     };
-    let mac = if sealed {
-        Some(money_seal::seal(&svc.current_master().await?, &sale.msg()))
-    } else {
-        None
-    };
+    let mac = money_seal::seal(&svc.current_master().await?, &sale.msg());
     // Nothing is taken before the transaction below: the drive is picked (it writes nothing), and
     // the transaction's FIRST statement takes its slot (ARCH28 RF24). Every end of that
     // transaction - refused, cut, its answer lost - leaves the slot where it was or the drive
@@ -1220,12 +1240,16 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                 // country of a sale before it: the posting stops before such a sale and the tick
                 // posts it (MONEY3-3, MONEY5-2)
                 if book {
-                    crate::tax::post_booked(
-                        &svc.dbs.biz,
-                        &svc.providers,
-                        azlin_proto::units::UnixSecs::new(now),
-                    )
-                    .await;
+                    // no word of the masters now: the tick books it
+                    if let Ok(trust) = svc.tax_trust(now).await {
+                        crate::tax::post_booked(
+                            &svc.dbs.biz,
+                            &trust,
+                            &svc.providers,
+                            azlin_proto::units::UnixSecs::new(now),
+                        )
+                        .await;
+                    }
                 }
                 return Ok(());
             }
@@ -2006,6 +2030,11 @@ async fn reverse_within<H: HttpPost>(
         } else {
             reversal_action(kind, earlier)
         };
+        // the note before the event: a cut between the two leaves the mandate stopped, and the provider sends the
+        // event again
+        if action == Some(STOP_MANDATE) {
+            stop_mandate_of(svc, checkout).await?;
+        }
         let mut tx = Tx::new();
         tx.extend(note.clone())
             // the count it decided by still holds (ARCH27 K2-22): two reversals at once are
@@ -2063,6 +2092,50 @@ async fn reverse_within<H: HttpPost>(
         }
     }
     Err(Response::error(503, "try_again", "try the request again"))
+}
+
+/// Notes that the mandate of `checkout` is stopped. An order that was paid without one has nothing to stop.
+async fn stop_mandate_of<H: HttpPost>(svc: &Service<H>, checkout: &str) -> Result<(), Response> {
+    let sql = "select mandate_ref from checkouts where id = ?";
+    let rows = svc
+        .dbs
+        .biz
+        .query(sql, args![checkout])
+        .await
+        .map_err(db_err)?;
+    let Some(mandate) = rows.first().and_then(|r| r.opt_str("mandate_ref")) else {
+        return Ok(());
+    };
+    let note = money_seal::mandate_note(&mandate, true);
+    let done = svc.dbs.accounts.execute(&note.sql, note.args).await;
+    done.map(|_| ()).map_err(db_err)
+}
+
+/// After the reversal `event` was restored: its mandate runs again when the stop sat on this reversal and no other
+/// stop stands. Asked a second time, it says the same, so a run that was cut is only started again.
+///
+/// # Errors
+/// A database did not answer. The mandate stays stopped then.
+pub async fn lift_stop<H: HttpPost>(
+    biz: &Client<H>,
+    accounts: &Client<H>,
+    event: i64,
+) -> Result<(), HranaError> {
+    let sql = format!(
+        "select c.mandate_ref from payment_events pe join checkouts c on c.id = pe.checkout_id \
+         where pe.id = ? and pe.action = '{STOP_MANDATE}' and {} and c.mandate_ref is not null \
+         and not exists (select 1 from payment_events o join checkouts d on d.id = o.checkout_id \
+         where d.mandate_ref = c.mandate_ref and {})",
+        answered_sql("pe"),
+        stopping_sql("o")
+    );
+    let rows = biz.query(&sql, args![event]).await?;
+    let Some(mandate) = rows.first().and_then(|r| r.opt_str("mandate_ref")) else {
+        return Ok(());
+    };
+    let note = money_seal::mandate_note(&mandate, false);
+    accounts.execute(&note.sql, note.args).await?;
+    Ok(())
 }
 
 /// Why a cash refund's transaction is refused: the refunds of the checkout together would pass what

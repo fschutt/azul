@@ -956,6 +956,17 @@ fn k8_9_a_node_700_s_behind_that_reports_is_up_and_its_clock_is_off() {
     assert_eq!(keys(&g), strings(&["node-down:n2"]));
 }
 
+/// A server whose clock runs an hour ahead reports and then stops. Its stamp looks fresh for that hour, and nobody else has
+/// heard it: it counts as down. A stamp two minutes ahead is within the limit of ten minutes.
+#[test]
+fn a_report_from_the_far_future_is_no_sign_of_life() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].reported_at = Some(NOW + 120);
+    assert!(!keys(&f).contains(&"node-down:n2".to_string()), "{:?}", keys(&f));
+    f.nodes[1].reported_at = Some(NOW + 3_600);
+    assert!(keys(&f).contains(&"node-down:n2".to_string()), "{:?}", keys(&f));
+}
+
 #[test]
 fn the_firewall_and_dns_conditions_count_from_their_thresholds() {
     let mut f = healthy(2, 1);

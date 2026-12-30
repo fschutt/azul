@@ -1001,6 +1001,15 @@ azdrive-status-pins = { $count ->
        *[other] { $count } pinned folders
     }
 azdrive-status-loading = Loading…
+azdrive-server-silent = Storage server { $server } ({ $address }) is silent
+azdrive-server-no-proof = Storage server { $server } ({ $address }) does not prove who it is
+azdrive-server-back = Storage server { $server } ({ $address }) answers again
+azdrive-servers-silent = { $count ->
+        [one] one storage server is silent
+       *[other] { $count } storage servers are silent
+    }
+azdrive-servers-none = No storage server answers this computer
+azdrive-servers-again = The storage answers again
 azdrive-status-selected-of = { $n } of { $shown } selected
 azdrive-status-available = { $size } available
 azdrive-status-clipboard = { $count } on the clipboard

@@ -38,10 +38,10 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{
     verify_key_proof, AccountId, AccountKind, AccountRole, BoundError, ClientVersion,
-    CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, HardwareKey, KeyEpoch,
-    KeyProof, LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys,
-    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
-    SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
+    CredentialNonce, DayStart, DeviceId, Exporter, FamilyId, Features, Generation, HardwareKey,
+    KeyEpoch, KeyProof, LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError,
+    ProofKeys, ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes,
+    SignerPublic, SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
 use azlin_seams::ByteCount;
 
@@ -973,15 +973,31 @@ registry_tables! {
     }
 }
 
-/// Whether `proof` is made with the keys of a row, for this purpose, account and subject. A row whose
-/// suite has been withdrawn has no key that counts any more: every proof under it is refused.
+/// A proof with a key, and the connection on which it came.
+///
+/// The one who proves signs over the connection, and the server that has the other end of it writes down
+/// which one it was. So a proof that somebody took from one connection proves nothing on another one.
+///
+/// Caller: the commands of `session` and `devices`; the server that holds the connection fills in both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofOnConnection {
+    /// What the two ends of the connection have in common, as the server computed it itself. It never
+    /// comes from the message.
+    pub exporter: Exporter,
+    /// The signatures.
+    pub proof: KeyProof,
+}
+
+/// Whether `shown` is made with the keys of a row, for this purpose, account and subject, over its
+/// connection. A row whose suite has been withdrawn has no key that counts any more: every proof under it
+/// is refused.
 fn check_row_proof(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
     keys: &StrongColumns,
     hardware: Option<&HardwareKey>,
-    proof: &KeyProof,
+    shown: &ProofOnConnection,
 ) -> Result<(), ProofError> {
     let Ok(public) = keys.signer() else {
         return Err(ProofError::Bad);
@@ -990,47 +1006,60 @@ fn check_row_proof(
         public: &public,
         hardware,
     };
-    verify_key_proof(purpose, account, subject, &keys, proof)
+    verify_key_proof(
+        purpose,
+        account,
+        subject,
+        &shown.exporter,
+        &keys,
+        &shown.proof,
+    )
 }
 
 impl DeviceRow {
-    /// Whether `proof` was made by this device for this purpose: its signature set, and the signature
+    /// Whether `shown` was made by this device for this purpose: its signature set, and the signature
     /// of its hardware key when the row names one. The account and the device id in the signed message
     /// are the row's own, so a proof is never checked for one device with the keys of another.
-    ///
-    /// Whether the challenge is fresh is the leader's question, before the entry is logged.
     ///
     /// Implements planning/architecture.md section 2.4 ("refresh: device key or token").
     ///
     /// Caller: `session` (a refresh with the device key), `devices` (the end of an enrollment).
-    pub fn check_proof(&self, purpose: ProofPurpose, proof: &KeyProof) -> Result<(), ProofError> {
+    pub fn check_proof(
+        &self,
+        purpose: ProofPurpose,
+        shown: &ProofOnConnection,
+    ) -> Result<(), ProofError> {
         check_row_proof(
             purpose,
             &self.account,
             self.device.as_bytes(),
             &self.keys,
             self.hardware.as_ref(),
-            proof,
+            shown,
         )
     }
 }
 
 impl MemberRow {
-    /// Whether `proof` was made with this member's key for this purpose, over the row's own account and
+    /// Whether `shown` was made with this member's key for this purpose, over the row's own account and
     /// member id. A member has no hardware key: a proof that carries a signature of one is refused.
     ///
     /// Implements planning/architecture.md section 5.3 ("App principals ... authenticate with a
     /// non-rotating, scoped, expiring key pair").
     ///
     /// Caller: `session` (the refresh of an app principal).
-    pub fn check_proof(&self, purpose: ProofPurpose, proof: &KeyProof) -> Result<(), ProofError> {
+    pub fn check_proof(
+        &self,
+        purpose: ProofPurpose,
+        shown: &ProofOnConnection,
+    ) -> Result<(), ProofError> {
         check_row_proof(
             purpose,
             &self.account,
             self.member.as_bytes(),
             &self.keys,
             None,
-            proof,
+            shown,
         )
     }
 }

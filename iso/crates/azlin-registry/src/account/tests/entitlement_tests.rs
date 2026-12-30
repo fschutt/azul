@@ -21,7 +21,7 @@ use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
 use crate::store::{Change, RegistryStore};
-use crate::testkit::{filler_seal_key, filler_signer};
+use crate::testkit::{filler_seal_key, filler_signer, from_map};
 
 fn small(word: &str) -> SmallText {
     SmallText::new(word).unwrap()
@@ -127,7 +127,7 @@ fn s9d_01_the_verifier_gets_the_groups_anchors_and_the_leaders_stamp() {
     let account = account_id(1);
     let mut world = World::new();
     let anchors = AnchorSet {
-        map_epoch: 42,
+        from: from_map(42),
         ..AnchorSet::default()
     };
     world.reg.seed(&[Change::PutAnchors(anchors.clone())]);
@@ -344,7 +344,7 @@ fn s9d_02_a_revoked_key_reaches_the_verifier_through_the_anchors() {
             not_after: None,
             revoked_from: Some(at(10, 0)),
         }],
-        map_epoch: 3,
+        from: from_map(3),
         ..AnchorSet::default()
     };
     world.reg.seed(&[Change::PutAnchors(anchors)]);

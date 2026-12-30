@@ -255,7 +255,8 @@ fn a_rekey_by_an_app_or_a_group_manager_commits_the_same_way() {
         key_id: key(4),
         reason: RekeyReason::Removal,
         after: UpTo::Nothing,
-        team_log: seq(0),
+        ends: None,
+        guests: None,
     };
     assert!(w.admit_by(1, op).is_ok());
 }

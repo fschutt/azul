@@ -17,7 +17,7 @@
 //! | [`prepare`] | `prepare_refresh`: the leader's draws and the `PendingToken` that carries the new secret to the answer |
 //!
 //! The order of one refresh, across the units: the verb handler decodes the frame
-//! (azlin-creds), the leader verifies what the apply cannot (a key proof's challenge, the SSO
+//! (azlin-creds), the leader verifies what the apply cannot (the SSO
 //! attestation), [`prepare_refresh`] draws the new token, the nonce and a family id, the entry is
 //! logged, every voter runs [`apply_refresh`], and the leader signs the credential from the grant's
 //! facts and answers ([`PendingToken::into_answer`]: the one way the token leaves).

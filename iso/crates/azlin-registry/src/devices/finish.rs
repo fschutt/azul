@@ -3,24 +3,20 @@
 //! token"; section 5.3 `reg_family`; build unit S9, lane W1-S9c).
 //!
 //! The device proves it holds the keys it registered: a signature set of its device key over the
-//! `azlin-enroll-finish-v1` message (account, device, the node's challenge), and a signature of its
-//! hardware key over the same message when it registered one. The registry checks the
-//! signature and nothing about the challenge (whether it is fresh is the dispatcher's, from the
-//! `hello` answer); the proof is checked BEFORE the device's state is told, so a stranger learns
-//! nothing about a device it cannot sign for.
+//! `azlin-enroll-finish-v2` message (account, device, this connection), and a signature of its
+//! hardware key over the same message when it registered one. The proof is checked BEFORE the
+//! device's state is told, so a stranger learns nothing about a device it cannot sign for.
 //!
 //! The first answer may be lost. The rule of the old `fresh_grant` and `grant_again`: while the first
 //! token was never presented the same call is answered again with a NEW token (the family is
 //! rotated once more and the generation grows); once it was presented the claim is over.
 
-use azlin_regbase::{
-    AccountId, DayStart, DeviceId, FamilyId, Generation, KeyProof, ProofPurpose, TokenHash,
-};
+use azlin_regbase::{AccountId, DayStart, DeviceId, FamilyId, Generation, ProofPurpose, TokenHash};
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::{ApplyError, FamilyError, Invariant};
 use crate::family;
-use crate::rows::{DeviceState, FamilyRow};
+use crate::rows::{DeviceState, FamilyRow, ProofOnConnection};
 use crate::store::{Change, RegistryRead};
 
 use super::refusal::DeviceRefusal;
@@ -48,7 +44,7 @@ pub(crate) fn finish(
     ctx: &ApplyCtx,
     account: &AccountId,
     device: &DeviceId,
-    proof: &KeyProof,
+    proof: &ProofOnConnection,
     family_id: &FamilyId,
     new_hash: &TokenHash,
 ) -> Result<Applied<DeviceOutcome>, ApplyError> {
