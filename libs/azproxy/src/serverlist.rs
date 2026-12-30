@@ -290,9 +290,13 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
     let owner = control::read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key"))?;
     // By itself first: nothing is written of a list that the owner did not sign, or that this version cannot read.
     let given = judge(None, text, NetworkKind::Proxy, &network, &owner).map_err(|refused| refusal(&refused))?.held;
-    ServerList::of(given.list()).map_err(|why| Failure::new(exit::REFUSED, "list-malformed", why))?;
+    let servers = ServerList::of(given.list()).map_err(|why| Failure::new(exit::REFUSED, "list-malformed", why))?;
     let own = LinkId::of(&store.link_key()?.verify_keys());
     let (names_it, serial) = (given.list().server(&own).is_some(), given.list().serial);
+    if !names_it && servers.member(&control::proxy_fingerprint(store)?).is_some() {
+        // The owner wants this server in the network and has the id of a key that it had before: it is not out, and it is not in either.
+        return Err(Failure::new(exit::REFUSED, "list-other-key", format!("the list of {network} names another key for the links of this server than it has: azproxy network move SERVER {network}")));
+    }
     match joined(store.root())? {
         Joined::In(other) if other != network && names_it => {
             return Err(Failure::new(exit::REFUSED, "other-network", format!("this server is in the network {other}, and a server is in one network: azproxy network move SERVER {network}")));

@@ -1,8 +1,8 @@
 //! All servers of a network as its list names them now, for programs that work with threads: a [`Peer`] for each, the questions that the crate answers itself,
 //! the newest list from wherever it is, and a file from all that have it.
 //!
-//! [`Net::start`] is the only way to one: it asks the others for a newer list first. What comes of it opens the [`Door`](crate::door::Door), without which no link is
-//! answered. Which list each server has say [`Kept::rows`] and [`Kept::agreement`], with [`Me::id`].
+//! A program makes one with [`Net::new`] and then asks the others for a newer list with [`Net::begin`]. What comes of that opens the [`Door`](crate::door::Door),
+//! without which no link is answered. Which list each server has say [`Kept::rows`] and [`Kept::agreement`], with [`Me::id`].
 
 use std::{
     collections::BTreeMap,
@@ -62,21 +62,23 @@ pub struct Net {
 
 impl Net {
     /// The network of the list `kept`, in which this server has the signing keys `keys`; `provider` does the TLS. The links are of the kind of that list and let
-    /// in whom it names. `rule` says who may have which file of the [`Net::shelf`].
-    ///
-    /// Every other server is asked for a newer list first, for at most [`BEGIN_TIME`]: this one may have missed that somebody was taken out. When nobody answers
-    /// it goes on with its own list, and [`Kept::agreement`] says so until the first contact.
+    /// in whom it names. `rule` says who may have which file of the [`Net::shelf`]. Nobody is asked and nobody is answered yet.
     ///
     /// # Errors
     ///
     /// [`NoMe`].
-    pub fn start(keys: SigningKeys, provider: Arc<CryptoProvider>, kept: Arc<Kept>, rule: Rule) -> Result<(Net, Begun), NoMe> {
+    pub fn new(keys: SigningKeys, provider: Arc<CryptoProvider>, kept: Arc<Kept>, rule: Rule) -> Result<Net, NoMe> {
         let me = Arc::new(Me::new(keys, provider, kept.members())?);
-        let net = Net { me, kept, shelf: Shelf::new(rule), roster: Mutex::default() };
-        let (peers, end) = (net.peers(), Instant::now() + BEGIN_TIME);
+        Ok(Net { me, kept, shelf: Shelf::new(rule), roster: Mutex::default() })
+    }
+
+    /// Asks every other server for a newer list, for at most [`BEGIN_TIME`]: this one may have missed that somebody was taken out. When nobody answers it goes on
+    /// with its own list, and [`Kept::agreement`] says so until the first contact. So servers that all start at the same moment do not wait for each other.
+    pub fn begin(&self) -> Begun {
+        let (peers, end) = (self.peers(), Instant::now() + BEGIN_TIME);
         let (says, said) = mpsc::channel();
         for peer in &peers {
-            let (me, kept, peer, says) = (Arc::clone(&net.me), Arc::clone(&net.kept), Arc::clone(peer), says.clone());
+            let (me, kept, peer, says) = (Arc::clone(&self.me), Arc::clone(&self.kept), Arc::clone(peer), says.clone());
             // drop: without a thread that server is one that was not asked, and its row says so
             drop(thread::Builder::new().spawn(move || {
                 // drop: nobody listens any more when the time was over
@@ -88,8 +90,7 @@ impl Net {
         while let Ok(compared) = said.recv_timeout(end.saturating_duration_since(Instant::now())) {
             answered += usize::from(compared.is_ok());
         }
-        let begun = Begun::with(&net.kept, peers.len(), answered);
-        Ok((net, begun))
+        Begun::with(&self.kept, peers.len(), answered)
     }
 
     #[must_use]

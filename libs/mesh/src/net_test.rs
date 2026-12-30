@@ -36,7 +36,8 @@ impl Machine {
     fn start(keys: Vec<u8>, kept: Arc<Kept>) -> Machine {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let signing = SigningKeys::from_bytes(SUITE, &keys).unwrap();
-        let (net, begun) = Net::start(signing, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Have)).unwrap();
+        let net = Net::new(signing, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Have)).unwrap();
+        let begun = net.begin();
         let door = Door::new(vec![begun.clone()]);
         let machine = Machine { net: Arc::new(net), address: listener.local_addr().unwrap(), begun, keys };
         let net = Arc::clone(&machine.net);
@@ -214,7 +215,8 @@ fn a_network_that_goes_ends_a_question_to_a_silent_server() {
     });
     let keys = SigningKeys::from_bytes(SUITE, &machine.keys).unwrap();
     // The time to begin is over before the time of the question is.
-    let (net, begun) = Net::start(keys, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Have)).unwrap();
+    let net = Net::new(keys, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Have)).unwrap();
+    let begun = net.begin();
     assert_eq!((begun.asked, begun.answered), (1, 0));
     let peer = net.peers().remove(0);
     assert!(Arc::strong_count(&peer) > 2, "the question is still on its way");

@@ -576,7 +576,8 @@ pub fn adopt(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &
     let bridge_public = pick_key(&output, "BRIDGE_PUBLIC").and_then(|text| azlin_sdt::keys::public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the public key of the proxy"))?;
     let link = pick_key(&output, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the id of its key for the other servers"))?;
     let mine = home.control_keys(false).ok().map(|held| held.keys.verify_keys());
-    let networks: Vec<ServerList> = mine.iter().flat_map(|owner| known_in(&output, owner)).filter_map(|known| ServerList::of(known.list()).ok()).collect();
+    let texts = texts_in(&output);
+    let networks: Vec<ServerList> = mine.iter().flat_map(|owner| known_in(&texts, owner)).filter_map(|known| ServerList::of(known.list()).ok()).collect();
     let id = crate::records::fingerprint(&bridge_public);
     let listed = networks.iter().find_map(|list| list.member(&id)).map(|member| member.name.clone());
     let host = split_login(&address.login)?.1;
