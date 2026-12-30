@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use azlin_contract::native::Right;
-use azlin_regbase::{AccountId, DropId, LeaderTime, RequestId, SpaceId};
+use azlin_regbase::{AccountId, DropId, LeaderTime, ObjectName, RequestId, SpaceId};
 use azlin_spaces::{GrantRole, Grantee};
 use azlin_wire::values::{ObjectLength, Setting, Signatures};
 use azlin_wire::verbs::{AfterDrop, InboxFile, InboxList, InboxOf, Rest};
@@ -21,6 +21,7 @@ use crate::error::StoreError;
 use crate::share_rows::{each_share_row, Here, RequestPart, ShareFact, ShareRowKey};
 use crate::space_rows::{Further, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
+use crate::sync_rows::{ObjectAt, ObjectSeen};
 
 /// Behind every file of a request, whether it lies there or was taken out.
 const BEHIND_ALL: RequestPart = RequestPart::Gone(DropId::from_bytes([0xff; 16]));
@@ -133,6 +134,9 @@ pub fn files<R: RegistryRead + ?Sized>(
                         next = Some(sent.request);
                         return Ok(Further::Enough);
                     };
+                    if is_hidden(view, account, space, &here)? {
+                        return Ok(Further::Yes);
+                    }
                     if found.files.len() >= most {
                         found.rest = Rest::More;
                         return Ok(Further::Enough);
@@ -158,6 +162,29 @@ pub fn files<R: RegistryRead + ?Sized>(
             None => return Ok(found),
         }
     }
+}
+
+/// Whether nobody can read a file for now, although no device has taken it out of its request.
+///
+/// Somebody has given the order to erase it, and for two days another person can stop that. If nobody does, the file leaves the request then. If somebody
+/// does, it stands in the list again. A file whose object is not there at all is still on its way out of a copy: the list has it, and whoever asks for
+/// it hears when it comes.
+fn is_hidden<R: RegistryRead + ?Sized>(
+    view: &R,
+    account: &AccountId,
+    space: SpaceId,
+    here: &Here,
+) -> Result<bool, StoreError> {
+    let sent = here.row.what.sent;
+    let object = view.object(&ObjectAt {
+        account: *account,
+        space,
+        name: ObjectName::Drop {
+            request: sent.request,
+            drop: sent.drop,
+        },
+    })?;
+    Ok(object.is_some_and(|object| matches!(object.seen, ObjectSeen::Hidden { .. })))
 }
 
 fn shown(here: &Here, space: SpaceId) -> Result<InboxFile, StoreError> {

@@ -53,3 +53,34 @@ fn what_the_server_shows_is_read_from_the_middle_of_a_copied_window() {
         assert!(letter::sender_from(wrong).is_none(), "{wrong}");
     }
 }
+
+fn stands(first: u8, last: u8, apps: &[u8]) -> MailServerStands {
+    let mut request = [first; 16];
+    request[15] = last;
+    MailServerStands {
+        request: RequestId::from_bytes(request),
+        apps: apps.iter().map(|n| MemberId::from_bytes([*n; 16])).collect(),
+    }
+}
+
+/// AzWorkspace shows the first eight digits. A wrong server that is taken out stores no mail any more, so the digits have to mean one alone.
+#[test]
+fn a_mail_server_is_named_by_the_first_digits_of_its_request() {
+    let servers = [stands(0x4a, 1, &[1]), stands(0x5b, 1, &[2]), stands(0x5b, 2, &[3])];
+    assert_eq!(named(&servers, "4a4a4a4a").unwrap(), servers[0].request);
+    assert_eq!(named(&servers, "4A4A4A4A4A").unwrap(), servers[0].request);
+    assert_eq!(named(&servers, &servers[2].request.to_string()).unwrap(), servers[2].request);
+    for wrong in ["", "4a4a", "4a4a4a4b", "5b5b5b5b", "all of them"] {
+        assert!(named(&servers, wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn the_list_says_what_is_left_of_a_server() {
+    let (value, text) = list(&[stands(0x4a, 1, &[1]), stands(0x5b, 1, &[]), stands(0x6c, 1, &[2, 3])]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "mail server 4a4a4a4a");
+    assert!(lines[1].starts_with("mail server 5b5b5b5b, without a key") && lines[2].contains("older key"), "{text}");
+    assert_eq!(value["mail_servers"][2]["servers"].as_array().map(Vec::len), Some(2));
+    assert!(list(&[]).1.starts_with("no mail server"));
+}

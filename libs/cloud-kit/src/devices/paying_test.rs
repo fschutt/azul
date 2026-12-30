@@ -47,7 +47,7 @@ const NOW: u64 = 1_791_450_000;
 const DAY: u64 = 86_400;
 const MONTH: u64 = 30 * DAY;
 
-/// Until when the first month of an account goes that is paid at [`NOW`]: the rest of that day, and thirty days.
+/// Until when the first month of an account goes that is paid at [`NOW`]: the rest of that day, and thirty days. An account always ends at midnight.
 const FIRST_END: u64 = (NOW / DAY + 1) * DAY + MONTH;
 
 /// The calls of one purchase, from the order to the paper at the storage.
@@ -63,8 +63,18 @@ const ONLINE: With<'static> = With::Online(CheckoutVia {
     payer: &[],
 });
 
+/// What a month of a plan costs, in cents.
+fn costs(plan: &str) -> u64 {
+    match plan {
+        PLAN => 500,
+        BIGGER => 1000,
+        other => panic!("{other}"),
+    }
+}
+
 fn on_sale() -> OnSale {
-    let plan = |name: &str, size: u64, month: u64| {
+    let plan = |name: &str, size: u64| {
+        let month = costs(name);
         json!({
             "id": name, "quota_bytes": size,
             "prices": {"EUR": {"month_cents": month, "year_cents": 10 * month}},
@@ -72,7 +82,7 @@ fn on_sale() -> OnSale {
     };
     let ladder = json!({
         "version": 7, "name": "default", "currency": "EUR",
-        "tiers": [plan(PLAN, 1_000_000_000_000, 500), plan(BIGGER, 2_000_000_000_000, 1000)],
+        "tiers": [plan(PLAN, 1_000_000_000_000), plan(BIGGER, 2_000_000_000_000)],
         "sell_limit_permille": 1000, "growth_alert_permille": 700, "fill_alert_permille": 800,
     });
     OnSale {
@@ -131,8 +141,8 @@ struct Books {
     more: u64,
     orders: Vec<Order>,
     accounts: BTreeMap<String, Has>,
-    /// By its number: who got a month, and what the site said then.
-    given: BTreeMap<String, (String, HttpReply)>,
+    /// Which account got a month, by the number of the month.
+    given: BTreeMap<String, String>,
     /// By account: the number of the newest entitlement that the storage has.
     storage: BTreeMap<String, u64>,
 }
@@ -334,7 +344,7 @@ impl Books {
         }
         let mut orders = self.orders.iter();
         let order = orders.find(|order| order.once == once).unwrap();
-        said(200, &order.said, None)
+        said(201, &order.said, None)
     }
 
     fn stands(&mut self, id: &str) -> HttpReply {
@@ -393,6 +403,9 @@ impl Books {
         let at = i64::try_from(at).unwrap();
         let months = u32::try_from(order.said["months"].as_u64().unwrap()).unwrap();
         let issued = u32::try_from(order.signed.len()).unwrap();
+        if issued == months {
+            return refused(409, "already_issued");
+        }
         if issued >= IssueSchedule::due_by(months, at, now) {
             let schedule = IssueSchedule::at(months, issued, at);
             let not_due = json!({ "error": "not_due", "schedule": schedule });
@@ -416,40 +429,42 @@ impl Books {
         let issuer = Issuer::new(&month.tier, month.year, &pem(N1)).unwrap();
         issuer.verify(&month).unwrap();
         let account = text(&say["account"]);
-        if let Some((owner, answer)) = self.given.get(&month.nonce) {
-            return if *owner == account {
-                answer.clone()
-            } else {
-                refused(409, "token_used")
-            };
+        match self.given.get(&month.nonce) {
+            Some(owner) if *owner == account => return self.tells(&account, None),
+            Some(_) => return refused(409, "token_used"),
+            None => {}
         }
         let answer = self.adds(&account, &month.tier, say["change_tier"] == json!(true));
-        let given = (account, answer.clone());
-        self.given.insert(month.nonce, given);
+        self.given.insert(month.nonce, account);
         answer
     }
 
-    /// Thirty days more for an account. With `moves` its plan becomes `plan`, and the days that are left count half: it costs twice as much.
+    /// A month of `plan` for an account. With `moves` that becomes its plan, and the days that are left are counted in it, today included.
+    /// Without, the month is worth less or more days of the plan that the account has.
     fn adds(&mut self, account: &str, plan: &str, moves: bool) -> HttpReply {
-        let (now, midnight) = (self.now, (self.now / DAY + 1) * DAY);
+        let today = self.now / DAY;
         let has = self.accounts.entry(account.to_string());
         let has = has.or_insert_with(|| Has {
-            until: midnight,
+            until: (today + 1) * DAY,
             plan: plan.to_string(),
             number: 0,
         });
+        let left = (has.until / DAY).saturating_sub(today);
+        let worth = |days: u64, from: &str, to: &str| days * costs(from) / costs(to);
         let mut credited = None;
         if moves && has.plan != plan {
-            let days = has.until.saturating_sub(now) / DAY / 2;
-            has.until = now + days * DAY;
+            let days = worth(left, &has.plan, plan);
+            has.until = (today + days) * DAY;
             has.plan = plan.to_string();
             credited = Some(days);
         }
-        has.until = has.until.max(midnight) + MONTH;
+        let days = worth(30, plan, &has.plan).max(1);
+        has.until = has.until.max((today + 1) * DAY) + days * DAY;
         has.number += 1;
         self.tells(account, credited)
     }
 
+    /// What an account has. The paper comes with it until the storage has it.
     fn tells(&self, account: &str, credited: Option<u64>) -> HttpReply {
         let Some(has) = self.accounts.get(account) else {
             return refused(404, "no_such_account");
@@ -460,7 +475,8 @@ impl Books {
             answer["credited_days"] = json!(days);
         }
         let paper = json!({ "account": account, "until": has.until, "number": has.number });
-        said(200, &answer, Some(&paper))
+        let is_owed = self.storage.get(account) != Some(&has.number);
+        said(200, &answer, is_owed.then_some(&paper))
     }
 }
 
@@ -717,30 +733,79 @@ fn another_price_than_the_one_on_the_button_is_never_paid() {
 }
 
 /// Anna has a year of 1 TB and takes 2 TB. RED when the days that are left are lost, or when the site counts them in another way than the app
-/// has told her.
+/// has told her. The answer to the change gets lost once: then the site does not say the number of the days again, and everything else is the same.
 #[test]
 fn a_bigger_plan_counts_the_days_that_are_left() {
-    let (world, computer) = (World::new(), Computer::new());
-    buys(&world, &computer);
-    let paying = computer.paying(&world, None);
-    assert_eq!(on_sale().days_in(30, PLAN, BIGGER), 15);
-    let to_pay = paying.order(&price(BIGGER, 1), MonthsFor::BiggerPlan, ONLINE, NOW);
-    world.pays(&to_pay.unwrap().order);
-    let stand = paying.go_on(world.as_ref(), NOW).unwrap();
-    assert_eq!(stand.credited_days, Some(15));
-    let paid = stand.paid.unwrap();
-    assert_eq!(paid.plan.as_deref(), Some(BIGGER));
-    assert_eq!(paid.until, NOW + 15 * DAY + MONTH);
-    assert_eq!(stand.storage, Some(StorageHas::It));
-    let heard = world.asked();
-    let begun = heard.iter().filter(|(function, _)| function == "pay.begin");
-    let begun: Vec<Value> = begun
-        .map(|(_, input)| serde_json::from_str(&text(&input["say"])).unwrap())
-        .collect();
-    let takes_room = |say: &Value| (say["grant"].clone(), say["upgrade"].clone());
-    let asks = (json!("period_tokens"), json!(true));
-    assert_eq!(takes_room(&begun[0]), asks);
-    assert_eq!(takes_room(&begun[1]), asks);
+    for is_lost in [false, true] {
+        let (world, computer) = (World::new(), Computer::new());
+        let paid = buys(&world, &computer).paid.unwrap();
+        assert_eq!(paid.days_left(NOW), 31);
+        let shown = on_sale().days_in(paid.days_left(NOW), PLAN, BIGGER);
+        assert_eq!(shown, 15);
+
+        let paying = computer.paying(&world, None);
+        let to_pay = paying.order(&price(BIGGER, 1), MonthsFor::BiggerPlan, ONLINE, NOW);
+        world.pays(&to_pay.unwrap().order);
+        if is_lost {
+            // the order, the account, the keys, the signature, the month
+            world.cuts(Cut::Lost(5));
+        }
+        let first = paying.go_on(world.as_ref(), NOW).unwrap();
+        assert_eq!(first.troubles.is_empty(), !is_lost);
+        world.cuts(Cut::Never);
+        let stand = if is_lost {
+            computer
+                .paying(&world, None)
+                .go_on(world.as_ref(), NOW)
+                .unwrap()
+        } else {
+            first
+        };
+        assert_eq!(stand.credited_days, (!is_lost).then_some(shown));
+        let paid = stand.paid.unwrap();
+        assert_eq!(paid.plan.as_deref(), Some(BIGGER));
+        assert_eq!(paid.until, (NOW / DAY + u64::from(shown)) * DAY + MONTH);
+        assert_eq!(stand.storage, Some(StorageHas::It));
+        assert_eq!(world.books.lock().unwrap().given.len(), 2);
+
+        let heard = world.asked();
+        let begun = heard.iter().filter(|(function, _)| function == "pay.begin");
+        for (_, input) in begun {
+            let say: Value = serde_json::from_str(&text(&input["say"])).unwrap();
+            assert_eq!(
+                (&say["grant"], &say["upgrade"]),
+                (&json!("period_tokens"), &json!(true))
+            );
+        }
+    }
+}
+
+/// Anna's laptop has fetched the last month of an order, and her phone has not heard of it. RED when the phone calls that a trouble, or asks again
+/// and again.
+#[test]
+fn an_order_whose_months_are_all_fetched_is_no_trouble() {
+    let (world, laptop, phone) = (World::new(), Computer::new(), Computer::empty());
+    let paying = laptop.paying(&world, None);
+    let to_pay = paying.order(&price(PLAN, 1), MonthsFor::NewAccount, ONLINE, NOW);
+    let order = to_pay.unwrap().order;
+    world.pays(&order);
+    paying.go_on(world.as_ref(), NOW).unwrap();
+
+    phone.comes_in(paying.address);
+    let on_the_phone = phone.paying(&world, None);
+    let grant = VaultGrant::new(&order, PLAN, 1, ISSUE_KEY);
+    on_the_phone.keep(&VaultState::with_grant(grant)).unwrap();
+    let now = FIRST_END - DAY;
+    world.is(now);
+    world.asked();
+    for asks in [1, 0] {
+        let stand = on_the_phone.go_on(world.as_ref(), now).unwrap();
+        assert_eq!(stand.troubles, Vec::new());
+        assert_eq!(stand.look_again, None);
+        let heard = world.asked();
+        let signed = heard.iter().filter(|(_, input)| input.get("say").is_some());
+        assert_eq!(signed.count(), asks);
+    }
 }
 
 /// Anna buys the next month of the same plan five days before the end. She keeps her old price, and her account gets the month some hours later.

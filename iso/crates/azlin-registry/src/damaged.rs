@@ -147,33 +147,32 @@ impl Called {
     /// Whether this new wrap can take the place of the one that lies there. That its sender may bring it at all was looked at before.
     #[must_use]
     pub fn takes(&self, next: &Next, now: LeaderTime) -> Room {
-        let said = match self {
-            Called::Damaged { said, .. } => said,
-            Called::Never | Called::Renewed { .. } => return Room::Taken,
-        };
-        match next.before {
-            Before::TheySealedIt if said.is_fresh(now) => Room::Taken,
-            Before::TheySealedIt | Before::SomebodyElse => self.room_for(next.by, next.whose),
-        }
-    }
-
-    /// [`Called::takes`] without the look at who sealed the one that lies there.
-    #[must_use]
-    pub fn room_for(&self, sealer: DeviceId, whose: Whose) -> Room {
         let (by, said) = match *self {
             Called::Damaged { by, said } => (by, said),
             Called::Never | Called::Renewed { .. } => return Room::Taken,
         };
-        match whose {
-            Whose::OfAGroup(Brings::HasTheKey) => Room::Taken,
-            Whose::OfAPerson | Whose::OfAGroup(Brings::MayChangeTheKey) => {
-                if sealer == by {
-                    Room::Taken
-                } else {
-                    Room::Open(Called::Renewed { said })
-                }
-            }
+        let may_change_it = match next.whose {
+            Whose::OfAPerson | Whose::OfAGroup(Brings::MayChangeTheKey) => true,
+            Whose::OfAGroup(Brings::HasTheKey) => false,
+        };
+        let has_to_wait = match next.before {
+            Before::TheySealedIt => said.is_fresh(now),
+            Before::SomebodyElse => false,
+        };
+        if !may_change_it || has_to_wait || next.by == by {
+            Room::Taken
+        } else {
+            Room::Open(Called::Renewed { said })
         }
+    }
+
+    /// The short form for tests: somebody else has sealed the wrap that lies there.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn room_for(&self, by: DeviceId, whose: Whose) -> Room {
+        let before = Before::SomebodyElse;
+        let next = Next { by, whose, before };
+        self.takes(&next, LeaderTime::from_secs(0))
     }
 }
 

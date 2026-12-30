@@ -23,7 +23,7 @@ use azlin_keys::strong::KeyBundle;
 use azlin_regbase::DocumentKey;
 use azlin_seams::{AccountId, DeviceId, MemberId, SpaceId, Stamp};
 use azlin_space_log::{Author, Position};
-use azlin_teamlog::{TeamState, TrustedKeys};
+use azlin_teamlog::{PasskeyParty, TeamState, TrustedKeys};
 use azlin_wire::verbs::Reading;
 use azul_storage::{runtime::block_on, DriveError};
 
@@ -172,6 +172,8 @@ impl ThisDevice {
         let account = AccountId::from_bytes(*address.account.bytes());
         let voice = Arc::new(Voice::new(folder, account, &own, version)?);
         client.sign_in(Arc::clone(&voice) as Arc<dyn azlin_client::Account>);
+        // Without this the log ends for this computer at the first order that somebody confirmed with a passkey.
+        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         Ok(ThisDevice(Arc::new(Inner {
             folder: folder.clone(),
             address,
@@ -179,7 +181,7 @@ impl ThisDevice {
             voice,
             own,
             lists: Mutex::new(Lists {
-                team: TeamLog::new(account, TrustedKeys::none()),
+                team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
             }),
         })))

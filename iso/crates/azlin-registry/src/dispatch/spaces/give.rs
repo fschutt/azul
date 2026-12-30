@@ -29,7 +29,8 @@ use super::fetch::{self, may_fetch, Begin, Bringer, MayFetch, Part, Reader, KEYS
 use super::keys::id_of;
 use super::list_now;
 use crate::check::Who;
-use crate::dispatch::team_log::{team_now, NoTeam};
+use crate::damaged::Room;
+use crate::dispatch::team_log::{later, team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::EntriesLimit;
 use crate::error::StoreError;
@@ -540,7 +541,16 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             .collect())
     }
 
-    /// Those of them for whom no wrap lies here, from the one behind `after` on.
+    /// Whether the device that asks could put a new wrap into this place. Whoever asks without a device brings none.
+    fn room_beside(&self, lies: &TeamKey) -> Result<Room, StoreError> {
+        match &self.by.device {
+            Some(device) => later::may_replace(self.team, device, lies, self.now),
+            None => Ok(Room::Taken),
+        }
+    }
+
+    /// Those of them for whom no wrap lies here, from the one behind `after` on. Of one that does not open only a device hears that may bring the next
+    /// one: else it would do so again and again.
     fn without(
         &self,
         of: TeamKeyOf,
@@ -560,9 +570,12 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             };
             let key = TeamRowKey::Key { of, place };
             match self.rows.team_row(&self.account, &key)?.map(|row| row.fact) {
-                // One that somebody calls damaged is given out, and counts as missing.
-                Some(TeamFact::Key(key)) if !key.called.is_missing() => continue,
-                Some(TeamFact::Key(_)) | None => {}
+                Some(TeamFact::Key(lies)) => match self.room_beside(&lies)? {
+                    // Somebody calls it damaged. It is given out, and counts as missing.
+                    Room::Open(_) => {}
+                    Room::Taken => continue,
+                },
+                None => {}
                 Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
             }
             if wraps.len() >= MISSING_PART {

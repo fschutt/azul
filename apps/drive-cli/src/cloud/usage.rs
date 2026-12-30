@@ -69,7 +69,9 @@ commands:
   mail-server <file | -> --out F lets your own mail server put a copy of each mail into the drive of
                                  an account on storage servers. The file has the line of `azdrive
                                  deliver key` on the server; F gets the line for AzWorkspace, a
-                                 secret that only you can read. Once more: a new key, same mailbox
+                                 secret that only you can read. Once more: a new key, same mailbox.
+                                 mail-server alone lists the servers; mail-server REQUEST --end
+                                 --yes takes one out, and the mails that are there stay
   people                         who is in an account on storage servers. people invite --name N
                                  --out F invites somebody: F gets a line that is a secret. That
                                  person runs people come --invitation F --recovery-out P --yes,
