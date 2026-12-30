@@ -2,15 +2,17 @@
 
 use azlin_regbase::{Again, LeaderTime};
 use azlin_seams::{ChainSeq, Hash48};
-use azlin_wire::verbs::SpaceChange;
+use azlin_wire::refuse::LogNames;
+use azlin_wire::verbs::{SpaceChange, WhyUnsound};
 
 use super::keys::KeyRefused;
+use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 
-messages_in_bytes! { SpaceChange }
+messages_in_bytes! { SpaceChange, LogNames }
 
 fields_in_bytes! { Sent { account, space, change } }
 
@@ -81,11 +83,22 @@ impl Canon for Refused {
                 w.u8(13);
                 says.put(w);
             }
-            Refused::NamesOldFiles => w.u8(14),
+            Refused::NamesOldFiles(head) => {
+                w.u8(14);
+                head.put(w);
+            }
             Refused::WriterNotKnown => w.u8(15),
             Refused::Key(why) => {
                 w.u8(16);
                 why.put(w);
+            }
+            Refused::Ends(logs) => {
+                w.u8(17);
+                logs.put(w);
+            }
+            Refused::Account(says) => {
+                w.u8(18);
+                says.put(w);
             }
         }
     }
@@ -108,9 +121,11 @@ impl Canon for Refused {
             11 => Refused::NoTeam,
             12 => Refused::TablesNotTaken,
             13 => Refused::List(ListSays::get(r)?),
-            14 => Refused::NamesOldFiles,
+            14 => Refused::NamesOldFiles(Canon::get(r)?),
             15 => Refused::WriterNotKnown,
             16 => Refused::Key(KeyRefused::get(r)?),
+            17 => Refused::Ends(Canon::get(r)?),
+            18 => Refused::Account(Canon::get(r)?),
             _ => return Err(CanonError::BadTag("Refused")),
         })
     }
@@ -138,6 +153,17 @@ variants_in_bytes! { KeyRefused {
     5 => NoPublicKey(to),
     6 => NoAddressFor(to),
     7 => NotAnyMore(to),
+    8 => Envelope(why),
+} }
+
+fields_in_bytes! { Unsound { epoch, why } }
+
+variants_in_bytes! { WhyUnsound {
+    1 => Suite,
+    2 => Recipient,
+    3 => Context,
+    4 => Signer,
+    5 => Signature,
 } }
 
 #[cfg(test)]

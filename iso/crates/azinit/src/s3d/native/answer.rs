@@ -44,7 +44,7 @@ const fn millis(number: u64) -> Wait {
     }
 }
 
-/// How a right ended, with the signed entries that prove it (`azlin_wire::verbs::EndProof`, as it is written).
+/// How a right ended, with the signed entries that prove it (`azlin_wire::verbs::RightProof`, as it is written).
 ///
 /// A device that hears "you are out" closes. What it does with its files says the proof: without one a server that
 /// somebody took over could empty the computers of a whole company.

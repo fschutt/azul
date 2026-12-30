@@ -10,7 +10,7 @@ use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
         arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
-        DeviceNote, Foreknown, Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
+        DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
         NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
         SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom,
         CODE_LIFE, IN_TIME,
@@ -26,17 +26,17 @@ use azlin_keys::{
     EntropyError,
 };
 use azlin_regbase::{
-    document_verifier, sign_key_proof, verify_key_proof, EntryRead, Exporter, Kept, Place,
-    ProofError, ProofKeys, ProofPurpose, ReadList,
+    document_verifier, sign_key_proof, verify_key_proof, CosignedBy, Cosigner, EntryRead, Exporter,
+    Kept, Place, ProofError, ProofKeys, ProofPurpose, ReadList, SealPublic,
 };
 use azlin_seams::{
-    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, RestoreEpoch,
-    SpaceId, Span, Stamp,
+    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, MemberKind,
+    RestoreEpoch, SpaceId, Span, Stamp,
 };
 use azlin_sync_node::{Served, Version};
 use azlin_teamlog::{
     admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, DecodedEntry,
-    EntryCodec, EntryDecoder, Op, Refusal, SentEntry, TeamState, TrustedKeys, Wipe,
+    EntryCodec, EntryDecoder, Op, Refusal, Role, SentEntry, Signer, TeamState, TrustedKeys, Wipe,
     TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
@@ -91,10 +91,13 @@ impl Server {
         let mut log = self.log.clone();
         let mut named = self.named;
         for entry in change.entries.as_slice() {
+            let along = entry.cosigners.as_slice().iter();
             let raw = read_entry(SentEntry {
                 entry: entry.entry.as_bytes().to_vec(),
                 signatures: entry.signatures.as_bytes().to_vec(),
-                cosigners: Vec::new(),
+                cosigners: along
+                    .map(|of| (of.by, of.signatures.as_bytes().to_vec()))
+                    .collect(),
                 passkeys: Vec::new(),
                 names: None,
             })
@@ -128,6 +131,19 @@ impl Server {
             seq: head.seq,
             hash: head.hash,
             restores: RestoreEpoch::ZERO,
+        }
+    }
+
+    /// The next entry of the log with an order of an administrator.
+    fn next(&self, by: &OwnDevice, op: Op, now: Stamp) -> DecodedEntry {
+        DecodedEntry {
+            account: self.log.account(),
+            seq: self.log.tip().next_seq().unwrap(),
+            prev: self.place().hash,
+            at: now,
+            epoch: RestoreEpoch::ZERO,
+            signer: Signer::Device(by.id()),
+            op,
         }
     }
 
@@ -237,15 +253,29 @@ fn first_entry(change: &TeamChange) -> DecodedEntry {
 
 /// A change with this one entry, signed by `by`.
 fn signed(entry: &DecodedEntry, by: &OwnDevice) -> TeamChange {
+    signed_along(entry, by, &[])
+}
+
+/// The same, and the devices of `along` sign it too.
+fn signed_along(entry: &DecodedEntry, by: &OwnDevice, along: &[&OwnDevice]) -> TeamChange {
     let bytes = entry_bytes(entry).unwrap();
-    let key = by.signing_key().unwrap();
     let text = canonical_of(&bytes).unwrap();
-    let signatures = key.sign(&TEAM_LOG_DOMAIN, text, &mut drawn(99)).unwrap();
+    let signed_by = |device: &OwnDevice| {
+        let key = device.signing_key().unwrap();
+        key.sign(&TEAM_LOG_DOMAIN, text, &mut drawn(99)).unwrap()
+    };
+    let signatures = signed_by(by);
+    let along = along.iter().map(|device| Cosigner {
+        by: CosignedBy::Device {
+            device: device.id(),
+        },
+        signatures: signed_by(device),
+    });
     TeamChange {
         entries: List::new(vec![TeamEntry {
             entry: TeamEntryBytes::new(bytes.clone()).unwrap(),
             signatures: Signatures::new(signatures.as_bytes().to_vec()).unwrap(),
-            cosigners: List::new(Vec::new()).unwrap(),
+            cosigners: List::new(along.collect()).unwrap(),
             passkeys: List::new(Vec::new()).unwrap(),
             names: Setting::Unset,
         }])
@@ -607,11 +637,73 @@ fn locking_everything_else_leaves_the_thief_with_a_dead_key() {
     let named = PersonKey {
         epoch: Epoch::FIRST,
         keys: strong(before.keys.as_ref().unwrap()),
-        since: ChainSeq::MIN,
     };
     let next = StrongKeys::from_bundle(&on_laptop).unwrap();
     let older = open_person_key(&policy(), &link, &member, &named, next.kem_secret());
     assert_eq!(older.unwrap().public(), new.person().public());
+}
+
+/// The company opens the files of a managed person when he leaves, so his next key goes to it as well. Nobody else
+/// shares a key with it, also when it has a key for that.
+#[test]
+fn the_next_key_of_a_managed_person_goes_to_the_company_and_that_of_nobody_else() {
+    const ONE_DAY: u64 = 86_400;
+    let (new, mut server) = anna();
+    let (phone, member) = (new.first_device(), new.member());
+    let laptop = laptop(Instant::now());
+    let_in(&mut server, &new, &laptop, at(60));
+    let company = KeyBundle::generate(&mut drawn(40)).unwrap();
+    let company = StrongKeys::from_bundle(&company).unwrap();
+    let seal = company.public().unwrap().kem;
+    let to = KeyId::of_kem(&seal);
+    let order = Op::EscrowSet {
+        escrow_pub: SealPublic::new(seal.suite, seal.bytes).unwrap(),
+        holders: BTreeSet::from([member]),
+    };
+    let entry = server.next(phone, order, at(60));
+    server.take(&signed(&entry, phone), at(60)).unwrap();
+    // It has no passkey, so it counts a day later.
+    let now = at(60 + ONE_DAY);
+    server.waits_until(now);
+    assert!(server.log.escrow_pub().is_some());
+    let for_company = |change: &TeamChange| -> Vec<WrappedKey> {
+        let keys = change.keys.as_slice().iter();
+        keys.filter(|key| key.kind == WrapKind::Escrow || key.recipient == to)
+            .cloned()
+            .collect()
+    };
+
+    // Anna is not managed: the key stays with her.
+    let inside = server.inside(phone, new.person(), now);
+    let hers = Renewed::make(&inside, NewWays::AsBefore, &mut drawn(41)).unwrap();
+    assert_eq!(for_company(hers.change()), []);
+
+    // She agrees to be managed: another device of hers signs along.
+    let managed = true;
+    let entry = server.next(phone, Op::MemberManaged { member, managed }, now);
+    let agreed = signed_along(&entry, phone, &[laptop.own()]);
+    server.take(&agreed, now).unwrap();
+    let inside = server.inside(phone, new.person(), now);
+    let out = TakeOut::make(&inside, Whom::AllOthers, Wipe::Keep, &mut drawn(42)).unwrap();
+    let wraps = for_company(out.change());
+    let [wrap] = wraps.as_slice() else {
+        panic!("{} wraps for the company", wraps.len());
+    };
+    assert_eq!((wrap.kind, wrap.recipient), (WrapKind::Escrow, to));
+    server.take(out.change(), now).unwrap();
+
+    // It opens the key that counts from now on.
+    let after = server.log.member(&member).unwrap();
+    let named = PersonKey {
+        epoch: after.key_epoch,
+        keys: strong(after.keys.as_ref().unwrap()),
+    };
+    let envelope = StrongEnvelope::from_bytes(&policy(), wrap.envelope.as_bytes()).unwrap();
+    let epoch = wrap.epoch;
+    let name = WrapName::Key { epoch, to };
+    let wrap = KeyWrap { name, envelope };
+    let key = open_person_key(&policy(), &wrap, &member, &named, company.kem_secret()).unwrap();
+    assert_eq!(key.public(), out.person().public());
 }
 
 #[test]
@@ -877,4 +969,48 @@ fn a_removal_that_was_kept_back_is_told_to_the_person() {
     );
     // A stamp before the sending: the two times are both the servers', and differ by the way of one message.
     assert_eq!(arrived(at(5), at(0)), Arrived::InTime);
+}
+
+#[test]
+fn a_mail_server_comes_into_the_account_with_a_key_of_its_own() {
+    let (new, mut server) = anna();
+    let app = NewApp::draw(&mut drawn(20)).unwrap();
+    let inside = server.inside(new.first_device(), new.person(), at(60));
+    let change = app.let_in(&inside, &mut drawn(21)).unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let row = server.log.member(&app.member()).unwrap();
+    assert_eq!((row.kind, row.role), (MemberKind::App, Role::Member));
+    let keys = row.keys.as_ref().unwrap();
+    assert_eq!(strong(keys), app.public().unwrap());
+    // The one that the server gets. With another one it could not sign in.
+    assert_eq!(keys.signer(), app.signing_key().unwrap().public());
+
+    // The storage asks for a key for each device of somebody who is new.
+    let devices: Vec<KeyId> = server
+        .log
+        .devices_of(&app.member())
+        .map(|device| KeyId::of_kem(&strong(&device.keys).kem))
+        .collect();
+    let sealed: Vec<KeyId> = change.keys.as_slice().iter().map(|key| key.recipient).collect();
+    assert_eq!((devices.len(), sealed), (1, devices));
+}
+
+#[test]
+fn a_second_key_for_the_mail_server_makes_a_second_app() {
+    let (new, mut server) = anna();
+    let apps = [20, 30].map(|seed| NewApp::draw(&mut drawn(seed)).unwrap());
+    for (app, seed) in apps.iter().zip([21, 31]) {
+        let inside = server.inside(new.first_device(), new.person(), at(60));
+        let change = app.let_in(&inside, &mut drawn(seed)).unwrap();
+        server.take(&change, at(60)).unwrap();
+    }
+    let there = |app: &NewApp| server.log.member(&app.member()).is_some();
+    assert!(apps.iter().all(there));
+
+    // The same one twice is refused on this device: its number stands in the log.
+    let inside = server.inside(new.first_device(), new.person(), at(61));
+    let [first, _] = &apps;
+    let again = first.let_in(&inside, &mut drawn(22));
+    assert!(matches!(again, Err(NoEntry::Refused(Refusal::Invalid(_)))));
 }

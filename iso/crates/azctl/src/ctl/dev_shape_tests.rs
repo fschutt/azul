@@ -107,24 +107,14 @@ fn each_process_node_has_its_own_udp_port_on_this_computer_and_a_vm_the_servers(
     assert_eq!(here, None);
 }
 
-/// The keys that a node trusts reach its node.toml before it starts, and the root of the map too. Nothing
-/// else there changes. A node without the door gets no keys for it.
+/// The root key whose maps a node takes is in its node.toml before it starts. Nothing else there changes: no way leads
+/// from the environment to the keys whose credentials it takes, and a node without the door gets none.
 #[test]
-fn the_keys_a_node_trusts_are_in_its_node_toml_before_it_starts() {
-    use azlin_proto::node_toml::{AnchorKey, IdentityAnchor};
+fn the_root_of_the_map_is_in_the_node_toml_before_the_node_starts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("node.toml");
     let read = || NodeToml::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let trusted = |byte: u8| DevJson {
-        native_anchors: AnchorsToml {
-            identity: vec![IdentityAnchor {
-                group: 0,
-                key: AnchorKey::new(vec![byte; 32]).unwrap(),
-                from: azlin_proto::units::UnixSecs::new(1_790_000_000),
-                until: None,
-            }],
-            ..AnchorsToml::default()
-        },
         map_root: Some(RootId::from_bytes([byte; 48])),
         ..DevJson::default()
     };
@@ -136,7 +126,6 @@ fn the_keys_a_node_trusts_are_in_its_node_toml_before_it_starts() {
         before_the_start(&path, &dev, size).unwrap();
         let mut expected = with_a_door.clone();
         expected.dev.disk_total_bytes = size;
-        expected.native.as_mut().unwrap().anchors = dev.native_anchors;
         expected.map.root = dev.map_root;
         assert_eq!(read().to_toml(), expected.to_toml());
     }

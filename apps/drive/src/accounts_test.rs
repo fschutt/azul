@@ -112,7 +112,7 @@ fn a_computer_that_was_taken_out_is_told_once() {
     use azlin_session::Ended;
     assert!(matches!(NotOpen::from(Fault::SignedOut(Ended::TakenOut)), NotOpen::Stays(_)));
     assert!(matches!(NotOpen::from(Fault::InUse), NotOpen::Later(_)));
-    let alarm = NotOpen::from(Fault::SignedOut(Ended::TokenUsedTwice));
+    let alarm = NotOpen::from(Fault::NotConfirmed);
     assert_eq!(alarm.text().map(|text| text.keys()), Some(vec!["azdrive-account-alarm"]));
 }
 
@@ -139,6 +139,7 @@ fn storage() -> StorageAddress {
     match AzlinText::read(&text).expect("the text of a storage") {
         AzlinText::Storage(address) => address,
         AzlinText::Account(AccountAddress { storage, .. }) => storage,
+        AzlinText::Invited(_) => panic!("an invitation"),
         AzlinText::App(_) => panic!("a text for an app"),
     }
 }

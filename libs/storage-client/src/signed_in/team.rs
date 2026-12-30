@@ -37,6 +37,8 @@ pub struct TeamLog {
     state: TeamState,
     /// Shared between the copies: a reader checks a longer copy, and only then takes it.
     lines: Vec<Arc<Line>>,
+    /// The time of the newest signed head with which it was read.
+    signed: Option<Stamp>,
     trusted: TrustedKeys,
 }
 
@@ -48,6 +50,7 @@ impl TeamLog {
         TeamLog {
             state: TeamState::empty(account),
             lines: Vec::new(),
+            signed: None,
             trusted,
         }
     }
@@ -59,11 +62,20 @@ impl TeamLog {
 
     /// The team as it is at `now`. An order can wait: a second owner is taken out on Friday, and that counts on Sunday.
     /// Nobody writes an entry on Sunday, so whoever asks says what time it is.
+    ///
+    /// No wait ends after the time of the signed head that came last. Example: an order of Mallory waits until noon.
+    /// Anna stops it at 11:59, and this log was read at 11:58. Whoever asks at 12:02 would take the order for one that
+    /// counts. It waits until the log is read again.
     #[must_use]
     pub fn at(&self, now: Stamp) -> TeamState {
         let mut state = self.state.clone();
-        settle(&mut state, now);
+        settle(&mut state, self.known_until(now));
         state
+    }
+
+    /// `now`, or the time up to which this log is known when that is earlier.
+    pub(super) fn known_until(&self, now: Stamp) -> Stamp {
+        self.signed.map_or(now, |signed| signed.min(now))
     }
 
     /// The last entry that was read. `None`: nothing was.
@@ -75,6 +87,13 @@ impl TeamLog {
             hash: head.hash,
             restores: self.state.tip().epoch(),
         })
+    }
+
+    /// When the servers signed the newest head with which this log was read. `None`: nothing was read. A key is sealed only
+    /// by a log that was read a moment ago: by an older one it could go to somebody who is out since.
+    #[must_use]
+    pub const fn signed(&self) -> Option<Stamp> {
+        self.signed
     }
 
     /// The number of the entry that comes next. `None`: every number is used.
@@ -154,6 +173,8 @@ impl TeamLog {
             at: rows.get(index).map_or(ChainSeq::MIN, |row| row.seq),
             why: why.into(),
         })?;
+        // A server that is a second behind may have signed this head a second before the last one.
+        self.signed = self.signed.max(Some(head));
         let lines = entries.into_iter().zip(times);
         self.lines
             .extend(lines.map(|(entry, time)| Arc::new(Line { entry, time })));
@@ -189,7 +210,6 @@ impl TeamLog {
                 keys.push(PersonKey {
                     epoch: row.key_epoch,
                     keys: public,
-                    since: line.entry.seq,
                 });
             }
         }
@@ -246,11 +266,13 @@ pub(super) fn check_end(
         match known.fits(list) {
             Fits::Same | Fits::LostWithRestore => {}
             Fits::OtherHash => return Err(BadList::TwoHistories { at: known.seq }),
-            Fits::NotReadYet if known.restores > list.restores() => {
+            // There was a restore after the one that this device knows of, and it may have taken the place away.
+            Fits::NotReadYet if head.restores > known.restores => {
                 return Err(BadList::SetBack {
-                    restores: known.restores,
+                    restores: head.restores,
                 });
             }
+            // By the word of the servers there was none, so the place has to be there.
             Fits::NotReadYet => {
                 return Err(BadList::EndsBefore {
                     known: *known,

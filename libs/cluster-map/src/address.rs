@@ -3,6 +3,7 @@
 //! ```text
 //! azlin://203.0.113.7:12611/<key of the server>?map=<name of the root key>    a storage: an address with a port
 //! azlin://203.0.113.7:12611/<key>?map=<root key>&account=<number>             the same, and an account there
+//! azlin://203.0.113.7:12611/<key>?map=<root key>&invite=<secret>              the same, and a secret that opens an account there
 //! azlin://meet/...   azlin://chat/...   azlin://drive/...                     one of our apps: a word
 //! azlin://join/...   azlin://tasks/...  azlin://voucher/...
 //! ```
@@ -35,8 +36,10 @@ pub const MOST: usize = 8 * 1024;
 pub enum AzlinText {
     /// A storage, by one of its servers.
     Storage(StorageAddress),
-    /// A storage and an account in it: an invitation, or the square that a phone shows to a new laptop.
+    /// A storage and an account in it: an invitation into a team, or the square that a phone shows to a new laptop.
     Account(AccountAddress),
+    /// A storage and the secret that opens an account in it: the operator has invited somebody.
+    Invited(InvitedAddress),
     /// Something for one of our apps.
     App(AppText),
 }
@@ -215,6 +218,63 @@ impl fmt::Display for AccountAddress {
     }
 }
 
+/// An invitation to open an account in a storage: `azlin://203.0.113.7:12611/<key>?map=<root>&invite=<secret>`.
+///
+/// The operator has signed a plan for whoever shows this secret first, and `azctl account invite` shows the text. Whoever else gets to see
+/// it can take the plan away from the one it is for, so a log never has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitedAddress {
+    pub storage: StorageAddress,
+    pub secret: InvitationSecret,
+}
+
+impl fmt::Display for InvitedAddress {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{}&invite=", self.storage)?;
+        self.secret
+            .bytes()
+            .iter()
+            .try_for_each(|byte| write!(out, "{byte:02x}"))
+    }
+}
+
+/// The secret of an invitation, as `Voucher` of libs/wire has it: 32 random bytes, written as 64 hexadecimal digits in lower case.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InvitationSecret([u8; INVITATION_BYTES]);
+
+const INVITATION_BYTES: usize = 32;
+
+impl InvitationSecret {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; INVITATION_BYTES]) -> InvitationSecret {
+        InvitationSecret(bytes)
+    }
+
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; INVITATION_BYTES] {
+        &self.0
+    }
+
+    fn parse(text: &str) -> Option<InvitationSecret> {
+        let is_digit = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        if text.len() != INVITATION_BYTES * 2 || !text.bytes().all(is_digit) {
+            return None;
+        }
+        let mut bytes = [0; INVITATION_BYTES];
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
+        }
+        Some(InvitationSecret(bytes))
+    }
+}
+
+/// Without the secret.
+impl fmt::Debug for InvitationSecret {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("InvitationSecret(..)")
+    }
+}
+
 /// Why a text is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotRead {
@@ -242,8 +302,9 @@ pub enum NotRead {
     /// The name of the root key is not there, or not whole.
     #[error("the root key of the storage is not whole")]
     NoRoot,
-    /// Behind the root key stands something else than one whole number of an account. Example: `&account=12`, `&new=1`.
-    #[error("the text says something that this program does not know, or the number of the account is not whole")]
+    /// Behind the root key stands something else than one whole number of an account or one whole secret of an invitation. Example:
+    /// `&account=12`, `&new=1`.
+    #[error("the text says something that this program does not know, or the number of the account or the secret of the invitation is not whole")]
     OddField,
 }
 
@@ -286,7 +347,7 @@ fn after_scheme(text: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case(SCHEME).then_some(rest)
 }
 
-/// `<key>?map=<root>`, with `&account=<number>` behind it or nothing. Each field stands there once and in this order, so a text has one
+/// `<key>?map=<root>`, with `&account=<number>` or `&invite=<secret>` behind it, or nothing. Each field stands there once and in this order, so a text has one
 /// spelling. A field that this program does not know can be one that has to be kept to, so it does not go on without it.
 fn storage(server: SocketAddr, rest: &str) -> Result<AzlinText, NotRead> {
     let (key, fields) = rest.split_once('?').unwrap_or((rest, ""));
@@ -298,12 +359,19 @@ fn storage(server: SocketAddr, rest: &str) -> Result<AzlinText, NotRead> {
     let Some(field) = fields.next() else {
         return Ok(AzlinText::Storage(storage));
     };
+    if fields.next().is_some() {
+        return Err(NotRead::OddField);
+    }
     let account = field
         .strip_prefix("account=")
         .and_then(AccountNumber::parse);
-    match (account, fields.next()) {
-        (Some(account), None) => Ok(AzlinText::Account(AccountAddress { storage, account })),
-        (None | Some(_), _) => Err(NotRead::OddField),
+    let secret = field
+        .strip_prefix("invite=")
+        .and_then(InvitationSecret::parse);
+    match (account, secret) {
+        (Some(account), _) => Ok(AzlinText::Account(AccountAddress { storage, account })),
+        (None, Some(secret)) => Ok(AzlinText::Invited(InvitedAddress { storage, secret })),
+        (None, None) => Err(NotRead::OddField),
     }
 }
 
@@ -322,11 +390,12 @@ fn can_be_reached(server: &SocketAddr) -> bool {
     is_for_one && server.port() != 0 && !ip.is_unspecified() && !ip.is_multicast()
 }
 
-/// The short form of the name of a root key, for a person who compares it with what the operator has told her:
-/// `3F7A-91C2-0B5D-77E0-A41C`. A program never compares it, it has the whole name.
+/// The short form of the name of a key, for a person who compares it with what somebody has told her:
+/// `3F7A-91C2-0B5D-77E0-A41C`. Example: the name of a root key ([`RootId`]), which the operator tells his people, or the one of a key
+/// that a server has made. A program never compares it, it has the whole name.
 #[must_use]
-pub fn fingerprint(root: &RootId) -> String {
-    let digits = root.to_string().to_uppercase();
+pub fn fingerprint(name: &impl fmt::Display) -> String {
+    let digits = name.to_string().to_uppercase();
     let groups: Vec<&str> = (0..5)
         .filter_map(|group| digits.get(group * 4..group * 4 + 4))
         .collect();

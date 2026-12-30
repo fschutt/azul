@@ -20,12 +20,14 @@
 //! | file | what |
 //! |---|---|
 //! | [`numbers`] | the number of a restore, the number of a head after it, the clocks |
+//! | `history` | the restores read back, where a place in a team log is judged |
 //! | [`plan`] | the table: read out of the copy, the same on every computer |
 //! | [`write`] | the rows of the new storage |
 //!
 //! `restore_as_of`, which sets back the files of one space while everything else goes on, is
 //! [`crate::dispatch::sync::restore`]. Both kinds count together, and the list of all records is the same.
 
+pub(crate) mod history;
 pub mod numbers;
 pub mod plan;
 pub mod write;
@@ -34,23 +36,23 @@ use azlin_regbase::{AccountId, SpaceId};
 use azlin_seams::RestoreEpoch;
 use azlin_wire::head::Header;
 use azlin_wire::values::List;
-use azlin_wire::verbs::{SignedRestore, Survived};
+use azlin_wire::verbs::{RestoreOf, SignedRestore, Survived};
 
 use crate::dispatch::sync::restore::document;
 use crate::error::StoreError;
 use crate::store::RegistryRead;
-use crate::sync_rows::{each_sync_row, GoOn, SignedRow, SyncFact, SyncRowKey, CLUSTER};
+use crate::sync_rows::{SignedRow, SyncFact, SyncRowKey, CLUSTER};
 
 pub use plan::{Files, LeftOut, NotReadable, Plan, Planned, WhyLeftOut};
 pub use write::NotWritten;
 
-/// Whether a record is about the whole storage. The other kind has exactly one row, the log of the space that it sets back.
-///
-/// Every question about the kind of a record goes through this function. The next form of the record says it in its signed text, and then this is
-/// the only place that changes.
+/// Whether a record is about the whole storage. The operator signs which kind it is.
 #[must_use]
 pub fn is_of_the_storage(record: &SignedRestore) -> bool {
-    record.rows.get() != 1
+    match record.of {
+        RestoreOf::Storage => true,
+        RestoreOf::Space { .. } => false,
+    }
 }
 
 /// The record without the rows of any space, as it stands for the whole cluster.
@@ -72,27 +74,16 @@ fn read(row: &SignedRow) -> Result<SignedRestore, StoreError> {
 
 /// The newest restore of the whole storage; [`RestoreEpoch::ZERO`] for a storage that never was set back.
 ///
-/// The signed head of a team log and of a member list carries this number. `restore_as_of` sets back the files of one space and no list of
-/// people, so its number is not in there.
+/// The signed head of a team log and of a member list carries this number, and so does the place in a team log that a credential names.
+/// `restore_as_of` sets back the files of one space and no list of people, so its number is not in there.
 ///
 /// # Errors
 ///
 /// The rows cannot be read. That is never "there was none".
 ///
-/// Caller: whoever signs the head of a team log or of a member list.
+/// Caller: whoever signs the head of a team log or of a member list, or gives out a credential.
 pub fn newest_of_storage(rows: &(impl RegistryRead + ?Sized)) -> Result<RestoreEpoch, StoreError> {
-    let mut newest = RestoreEpoch::ZERO;
-    let from = SyncRowKey::Signed(RestoreEpoch::ZERO);
-    each_sync_row(rows, &CLUSTER, from, |row| {
-        let SyncFact::Signed(row) = row.fact else {
-            return Ok(GoOn::Enough);
-        };
-        if is_of_the_storage(&read(&row)?) {
-            newest = newest.max(row.number);
-        }
-        Ok::<GoOn, StoreError>(GoOn::Yes)
-    })?;
-    Ok(newest)
+    Ok(history::Floors::read(rows)?.newest())
 }
 
 /// Who asks for the record of a restore.

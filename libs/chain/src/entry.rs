@@ -282,6 +282,15 @@ pub enum Alarm {
         /// The newest restore epoch this device accepted.
         floor: RestoreEpoch,
     },
+    /// A head that the metadata group signed knows a restore of this list, and the signed record of that restore says
+    /// that it set back the files of another space. Only somebody with the key of the group can write such a head.
+    #[error("{chain}: a head names the restore {restore}, which set back another list")]
+    RestoreOfAnotherList {
+        /// The chain; for the files of a space its member list.
+        chain: ChainId,
+        /// The restore.
+        restore: RestoreEpoch,
+    },
 }
 
 impl Alarm {
@@ -292,7 +301,8 @@ impl Alarm {
             | Alarm::Rollback { chain, .. }
             | Alarm::Withheld { chain, .. }
             | Alarm::UnsignedHead { chain }
-            | Alarm::BelowRestoreEpoch { chain, .. } => chain,
+            | Alarm::BelowRestoreEpoch { chain, .. }
+            | Alarm::RestoreOfAnotherList { chain, .. } => chain,
             Alarm::FilesFork { space, .. } => ChainId::space(space),
         }
     }

@@ -110,7 +110,11 @@ pub fn from_changes(
             | Change::PutShareRow(_)
             | Change::DropShareRow { .. }
             | Change::DropSyncRow { .. }
-            | Change::ChangeObject(_) => {}
+            | Change::ChangeObject(_)
+            // the devices of an erased account were taken out before, so nobody hears of it any more
+            | Change::PutEraseRow(_)
+            | Change::DropEraseRow { .. }
+            | Change::TakeOut(_) => {}
         }
     }
     for ((owner, space, to), epoch) in keys {
@@ -291,7 +295,8 @@ fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
         | SyncFact::Restore(_, _)
         | SyncFact::Ends(_, _)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => None,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => None,
     }
 }
 

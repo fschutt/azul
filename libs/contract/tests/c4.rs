@@ -1456,6 +1456,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "azlin-offsite-v1",
         "seal: a file of a copy in another place",
     ),
+    (
+        "azlin-link-own-v1",
+        "seal: the keys of a link, for whoever manages it",
+    ),
     ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
     // The first line or the first bytes of a file.
@@ -1511,6 +1515,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     (
         "azlin-account-sync-rows-v1",
         "hash: over the rows of the spaces of an account",
+    ),
+    (
+        "azlin-erase-rows-v1",
+        "hash: the rows about erased accounts",
     ),
     (
         "azlin-account-team-rows-v1",

@@ -9,8 +9,8 @@ use azlin_client::{Found, Instead, Unneeded};
 use azlin_known::Read;
 use azlin_regbase::{RequestId, Sent, SignatureSet};
 use azlin_requests::{key::secret_for, Listed};
-use azlin_seams::{OsEntropy, SpaceId};
-use azlin_spaces::RequestRow;
+use azlin_seams::{MemberId, OsEntropy, SpaceId};
+use azlin_spaces::{Grant, GrantRole, Grantee, RequestRow};
 use azlin_sync_node::{
     BeforeRecord, DeviceAuthor, Order, RecordAuthor, RecordText, SignedRecord, What, WhichLog, LOG_RECORD_V2,
 };
@@ -111,6 +111,22 @@ impl SpaceRequests {
             epoch = number.prev();
         }
         Ok(None)
+    }
+
+    /// The member who was let in to send files to this request. For a mailbox that is the mail server, so a program can name it when something
+    /// is wrong with a mail.
+    ///
+    /// # Errors
+    ///
+    /// The lists could not be read.
+    pub fn sender(&self, request: RequestId) -> Result<Option<MemberId>, Fault> {
+        let seen = self.device.space(self.space, HowNew::Minutes)?;
+        let of_this = |grant: &&Grant| grant.role == GrantRole::Uploader { request };
+        let grant = seen.list.state().active_grants().find(of_this);
+        Ok(grant.and_then(|grant| match grant.grantee {
+            Grantee::Member(member) | Grantee::External { member, .. } => Some(member),
+            Grantee::Group(_) | Grantee::Capability(_) => None,
+        }))
     }
 
     /// What lies in a request, as one server says. Whoever takes it in checks each file ([`azlin_requests::adopt()`]).

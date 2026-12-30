@@ -115,8 +115,18 @@ fn sealed(bytes: &[u8], what: &'static str) -> Result<Sealed, NoForm> {
     Sealed::new(bytes.to_vec()).map_err(|_| NoForm(what))
 }
 
-fn sealed_setting(bytes: Option<&[u8]>, what: &'static str) -> Result<Option<Sealed>, NoForm> {
-    bytes.map(|bytes| sealed(bytes, what)).transpose()
+/// # Errors
+///
+/// It is too short for something that is sealed.
+pub fn title(asked: &Setting<SealedTitle>) -> Result<Option<Sealed>, NoForm> {
+    from_setting(asked, |title| sealed(title.as_bytes(), "the title")).transpose()
+}
+
+/// # Errors
+///
+/// It is too short for something that is sealed.
+pub fn message(asked: &Setting<SealedMessage>) -> Result<Option<Sealed>, NoForm> {
+    from_setting(asked, |message| sealed(message.as_bytes(), "the message")).transpose()
 }
 
 fn wrap(asked: &LinkWrap) -> Result<Wrap, NoForm> {
@@ -216,8 +226,6 @@ pub fn options(
     of_kind: wire::LinkKind,
     has_password: bool,
 ) -> Result<links::LinkOptions, NoForm> {
-    let title = from_setting(&asked.title, |title| title.as_bytes().to_vec());
-    let message = from_setting(&asked.message, |message| message.as_bytes().to_vec());
     Ok(links::LinkOptions {
         audience: audience(&asked.audience),
         password: has_password,
@@ -240,8 +248,8 @@ pub fn options(
         watermark: is_on(asked.watermark),
         notify: notify(asked.notify),
         open_log: is_on(asked.open_log),
-        title: sealed_setting(title.as_deref(), "the title")?,
-        message: sealed_setting(message.as_deref(), "the message")?,
+        title: title(&asked.title)?,
+        message: message(&asked.message)?,
         slug: from_setting(&asked.slug, Clone::clone),
     })
 }
@@ -273,14 +281,8 @@ pub fn change(asked: &wire::LinkChange) -> Result<Change, NoForm> {
         Asked::Watermark { to } => Change::Watermark(is_on(*to)),
         Asked::Notify { to } => Change::Notify(notify(*to)),
         Asked::OpenLog { to } => Change::OpenLog(is_on(*to)),
-        Asked::Title { to } => Change::Title(sealed_setting(
-            from_setting(to, |title| title.as_bytes().to_vec()).as_deref(),
-            "the title",
-        )?),
-        Asked::Message { to } => Change::Message(sealed_setting(
-            from_setting(to, |message| message.as_bytes().to_vec()).as_deref(),
-            "the message",
-        )?),
+        Asked::Title { to } => Change::Title(title(to)?),
+        Asked::Message { to } => Change::Message(message(to)?),
         Asked::Slug { to } => Change::Slug(from_setting(to, Clone::clone)),
         Asked::Request { to } => Change::PairRequest(request(&to.id)),
         Asked::Comments { to } => Change::PairCommentLog(log(to)),

@@ -14,7 +14,7 @@ use azlin_regbase::{
     new_key_suite, Named, NotRead, ObjectName, PasskeyDocument, PasskeyId, PasskeyProof,
     PasskeySignature, RecordPlace, SignerId, SignerPublic,
 };
-use azlin_seams::{hash48, Hash48, MemberId};
+use azlin_seams::{hash48, Epoch, Hash48, MemberId};
 use azlin_sync_node::{
     running, BeforeRecord, DeviceAuthor, HoldOn, LockKind, LogId, NoRecord, Order, RecordAuthor,
     RecordText, SignedRecord, TidyUp, What, WhichLog, HOLD_WHY_MOST, LOG_RECORD_V2,
@@ -67,14 +67,14 @@ fn is(text: &RecordText, expected: &str) {
 
 /// The part before the author: the space with sixteen bytes 01, and the log.
 fn head_of(log: &str) -> String {
-    format!("a6 01 50{} 02 {log}", hex_of(1, 16)).replace(' ', "")
+    format!("a5 01 50{} 02 {log}", hex_of(1, 16)).replace(' ', "")
 }
 
-/// `common::author(1)`: home, member, device, key, and the places 7 and 9 of the two lists.
+/// `common::author(1)`: home, member, device, key, the places 7 and 9 of the two lists, and the first key of the space.
 fn author_one() -> String {
     format!(
-        "86 01 8101 50{one} 50{one} 5830{key} \
-         a2 01 a3 01 07 02 5830{members} 03 00 02 a3 01 09 02 5830{team} 03 00",
+        "87 01 8101 50{one} 50{one} 5830{key} \
+         a2 01 a3 01 07 02 5830{members} 03 00 02 a3 01 09 02 5830{team} 03 00 01",
         one = hex_of(1, 16),
         key = hex_of(1, 48),
         members = hex_of(0xC1, 48),
@@ -83,7 +83,7 @@ fn author_one() -> String {
 }
 
 fn whole(log: &str, author: &str, before: &str, what: &str) -> String {
-    format!("{}03 {author} 04 01 05 {before} 06 {what}", head_of(log)).replace(' ', "")
+    format!("{}03 {author} 04 {before} 05 {what}", head_of(log)).replace(' ', "")
 }
 
 const NAMED_LOG: &str = "82 01 50 02020202020202020202020202020202";
@@ -110,6 +110,7 @@ fn a_message_of_a_device_has_these_bytes() {
                 space_chain: list_place(7, 0xC1),
                 team_log: list_place(9, 0xC2),
             },
+            key_epoch: Epoch::new(24).expect("not zero"),
         }),
         ..text(
             log_id(1, 2),
@@ -119,8 +120,8 @@ fn a_message_of_a_device_has_these_bytes() {
         )
     };
     let author = format!(
-        "86 01 83 02 50{account} a3 01 1818 02 5830{log} 03 00 50{member} 50{device} 5830{key} \
-         a2 01 a3 01 07 02 5830{members} 03 00 02 a3 01 09 02 5830{team} 03 00",
+        "87 01 83 02 50{account} a3 01 1818 02 5830{log} 03 00 50{member} 50{device} 5830{key} \
+         a2 01 a3 01 07 02 5830{members} 03 00 02 a3 01 09 02 5830{team} 03 00 1818",
         account = hex_of(5, 16),
         log = hex_of(0xC5, 48),
         member = hex_of(6, 16),
@@ -169,7 +170,7 @@ fn a_message_of_a_visitor_and_of_the_metadata_group_have_these_bytes() {
 #[test]
 fn the_word_about_a_pack_has_these_bytes() {
     let first = TidyUp {
-        pack: PackId::from_bytes([3; 16]),
+        pack: PackName::from_bytes([3; 32]),
         from: BeforeRecord::First,
         through: record_place(20, 0xBB),
         count: 20,
@@ -177,8 +178,8 @@ fn the_word_about_a_pack_has_these_bytes() {
     };
     let of = |tidy| text(log_id(1, 2), 1, BeforeRecord::First, What::TidyUp(tidy));
     let expected = format!(
-        "86 02 50{pack} 8101 a2 01 14 02 5830{hash} 14 8101",
-        pack = hex_of(3, 16),
+        "86 02 5820{pack} 8101 a2 01 14 02 5830{hash} 14 8101",
+        pack = hex_of(3, 32),
         hash = hex_of(0xBB, 48)
     );
     is(
@@ -190,15 +191,15 @@ fn the_word_about_a_pack_has_these_bytes() {
             place: record_place(5, 0xDD),
         },
         count: 10,
-        instead_of: Some(PackId::from_bytes([4; 16])),
+        instead_of: Some(PackName::from_bytes([4; 32])),
         ..first
     };
     let expected = format!(
-        "86 02 50{pack} 82 02 a2 01 05 02 5830{from} a2 01 14 02 5830{hash} 0a 82 02 50{old}",
-        pack = hex_of(3, 16),
+        "86 02 5820{pack} 82 02 a2 01 05 02 5830{from} a2 01 14 02 5830{hash} 0a 82 02 5820{old}",
+        pack = hex_of(3, 32),
         from = hex_of(0xDD, 48),
         hash = hex_of(0xBB, 48),
-        old = hex_of(4, 16),
+        old = hex_of(4, 32),
     );
     is(
         &of(next),
@@ -361,7 +362,7 @@ fn a_text_that_breaks_a_rule_can_be_neither_written_nor_read() {
     };
     let delete = |names| What::Order(Order::Delete { names });
     let tidy = TidyUp {
-        pack: PackId::from_bytes([3; 16]),
+        pack: PackName::from_bytes([3; 32]),
         from: BeforeRecord::At {
             place: record_place(10, 1),
         },
@@ -594,14 +595,14 @@ fn bytes_that_are_no_record_are_refused() {
         ),
         (
             "a space with fifteen bytes",
-            format!("a6 01 4f{} 02 {}", hex_of(1, 15), &good[2 * 20..]),
+            format!("a5 01 4f{} 02 {}", hex_of(1, 15), &good[2 * 20..]),
             NotRead::OverLimit,
         ),
     ] {
         assert_eq!(RecordText::read(&bytes(&digits)), fields(why), "{what}");
     }
     // The last field is not there.
-    let short = good.replacen("a6", "a5", 1);
+    let short = good.replacen("a5", "a4", 1);
     let without = &short[..short.len() - 2 * 9];
     assert_eq!(RecordText::read(&bytes(without)), fields(NotRead::Fields));
 }

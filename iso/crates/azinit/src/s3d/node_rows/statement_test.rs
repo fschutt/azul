@@ -249,8 +249,7 @@ fn every_statement_comes_out_as_it_went_in() {
 #[test]
 fn the_database_understands_every_statement() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch(include_str!("../../../../../schema/control.sql"))
-        .unwrap();
+    db.execute_batch(azlin_proto::schema::CTL_SET).unwrap();
     let texts = Texts::new();
     for statement in Statement::ALL {
         let (_, sql) = filled(&texts, *statement);
@@ -258,6 +257,19 @@ fn the_database_understands_every_statement() {
             panic!("{statement:?}: {why}");
         }
     }
+}
+
+/// The operator can give each database an address of its own (`azctl db move`). A statement that joins the tables of two of them works no
+/// more from that day on. These two still do; a new one belongs into two statements.
+#[test]
+fn a_statement_asks_one_database() {
+    let texts = Texts::new();
+    let of_two = Statement::ALL.iter().filter(|statement| {
+        let (_, sql) = filled(&texts, **statement);
+        azlin_proto::dbs::databases_of(&sql).len() > 1
+    });
+    let of_two: Vec<_> = of_two.copied().collect();
+    assert_eq!(of_two, [Statement::FrozenBytes, Statement::QuotaUsage]);
 }
 
 #[test]

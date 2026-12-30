@@ -10,9 +10,16 @@
 //!    what only 8 and 9 needed      -> free
 //! ```
 //!
+//! A restore of the whole storage out of a copy is [`crate::restore`]. Both kinds leave their signed records here, and [`restores`] reads them for
+//! whoever judges the signed lists.
+//!
 //! No head is taken away: 8 and 9 stay in the history. Objects of the older state can be gone for good. Then only their number is told, and the
 //! operator says whether he wants the rest.
 
+use azlin_chain::{
+    verify_record, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreTrust, Restores,
+    VerifiedRestore,
+};
 use azlin_content::PackId;
 use azlin_regbase::{AccountId, Again, ObjectName, SpaceId};
 use azlin_seams::RestoreEpoch;
@@ -42,7 +49,7 @@ pub(super) fn set_back<V: RegistryRead>(
     asked: &RestoreAsOf,
 ) -> Result<wire::Restored, Stop> {
     let number = asked.record.number;
-    let newest = newest(&step.rows)?.max(asked.newest);
+    let newest = newest(&step.rows)?;
     if let Some(kept) = signed(&step.rows, number)? {
         if !kept.says_the_same(&asked.record) {
             return Err(NoSync::OtherRestore { newest }.into());
@@ -68,7 +75,8 @@ pub(super) fn set_back<V: RegistryRead>(
             without_the_gone,
         } => (now, hash, from, without_the_gone),
     };
-    if newest.get().checked_add(1) != Some(number.get()) {
+    // The number is the time in seconds, or one more than the last one. So there are gaps.
+    if number <= newest {
         return Err(NoSync::OtherRestore { newest }.into());
     }
     let sync = step.sync()?;
@@ -84,6 +92,9 @@ pub(super) fn set_back<V: RegistryRead>(
         .ask
         .entry(&asked.record)
         .map_err(|_| NoSync::BadRestore)?;
+    if in_its_tree(&asked.record).is_err() {
+        return Err(NoSync::BadRestore.into());
+    }
     let same = entry.number().get() == named.number.get() && entry.hash() == named.hash;
     if !(same && stands_in(step, &old, named.before)?) {
         return Err(NoSync::BadRestore.into());
@@ -328,6 +339,89 @@ pub fn document(
         signed: signed.signed,
         ..of_the_space
     }))
+}
+
+/// The signed restores by which the member list of a space and the log of its files are judged: those of the space, and those that set back the
+/// team logs of `teams`. These are the account that has the space, and the accounts of its guests.
+///
+/// Example: an entry of the member list says "I had read the team log up to entry 75", and the storage was set back to a copy that ends with
+/// entry 45. The log has another entry 75 now. Only the record says that the author had read the first 45, and without it nobody can tell whether a
+/// person who writes files could do so at that time.
+///
+/// Each record counted when it was written into these rows, and it goes on counting after the key that signed it was replaced. Otherwise a new map
+/// key would stop every new key of every space until somebody has signed the old records again. A device does not have these rows, so there the
+/// newest map decides.
+///
+/// # Errors
+///
+/// A row cannot be read, or two records do not fit to each other. That is never "there was no restore".
+pub fn restores(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    teams: &[AccountId],
+) -> Result<Restores, StoreError> {
+    let mut restores = Restores::new();
+    let of_the_space = SyncRowKey::Of(*space, SyncPart::Restore(RestoreEpoch::ZERO));
+    each_sync_row(rows, account, of_the_space, |row| match row.fact {
+        SyncFact::Restore(of, row) if of == *space => {
+            take(&mut restores, &row.document).map(|()| GoOn::Yes)
+        }
+        _ => Ok(GoOn::Enough),
+    })?;
+    for team in teams {
+        take_those_of(&mut restores, rows, team)?;
+    }
+    Ok(restores)
+}
+
+/// The signed restores that set back the team log of an account. See [`restores`].
+///
+/// # Errors
+///
+/// A row cannot be read, or two records do not fit to each other.
+pub fn of_a_team(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+) -> Result<Restores, StoreError> {
+    let mut restores = Restores::new();
+    take_those_of(&mut restores, rows, account)?;
+    Ok(restores)
+}
+
+fn take_those_of(
+    restores: &mut Restores,
+    rows: &(impl RegistryRead + ?Sized),
+    team: &AccountId,
+) -> Result<(), StoreError> {
+    let from = SyncRowKey::OfTeam(RestoreEpoch::ZERO);
+    each_sync_row(rows, team, from, |row| match row.fact {
+        SyncFact::OfTeam(row) => take(restores, &row.document).map(|()| GoOn::Yes),
+        _ => Ok(GoOn::Enough),
+    })
+}
+
+fn take(restores: &mut Restores, document: &[u8]) -> Result<(), StoreError> {
+    let checked = in_its_tree(&read(document)?);
+    let checked =
+        checked.map_err(|_| StoreError::Corrupt("a restore whose rows are not in its tree"))?;
+    restores
+        .add(checked)
+        .map_err(|_| StoreError::Corrupt("two restores that do not fit to each other"))
+}
+
+/// The record, when each row that it shows stands in the tree whose root the operator signed.
+pub(crate) fn in_its_tree(record: &wire::SignedRestore) -> Result<VerifiedRestore, RestoreRefusal> {
+    verify_record(&RestoreNotice::from(record.clone()), &CountedAlready)
+}
+
+/// Whether the signatures count is decided before, see [`restores`].
+struct CountedAlready;
+
+impl RestoreTrust for CountedAlready {
+    fn check(&self, _: &RestoreRecord) -> Result<(), RestoreRefusal> {
+        Ok(())
+    }
 }
 
 /// Keeps the record of a new restore.

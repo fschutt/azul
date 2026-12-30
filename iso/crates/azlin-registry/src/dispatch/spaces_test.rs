@@ -15,9 +15,10 @@ use super::*;
 use crate::apply::{refusal_defects, Code};
 use crate::check::AccountSays;
 use crate::digest::registry_digest;
-use crate::dispatch::{Answer, Stopped};
+use crate::dispatch::Answer;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
+use crate::events::from_changes::from_changes;
 use crate::events::{Audience, EventKind, EventSubject};
 use crate::rows::{AccountState, Holds};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
@@ -75,7 +76,7 @@ fn a_removal_works_whatever_the_key_epoch() {
         bed.leaves(CAROL);
         let keys = bed.keys_of(newest + 1);
         let refused = bed.is_refused(ALICE, rekey(newest + 1, UpTo::Nothing), keys);
-        assert_eq!(refused, Refused::NamesOldFiles);
+        assert_eq!(refused, Refused::NamesOldFiles(no_head()));
 
         for gone in [BOB, CAROL] {
             let whose = person(gone);
@@ -399,7 +400,7 @@ fn a_new_key_names_the_last_work_of_whoever_left() {
     for before in [1, 3] {
         let op = rekey(3, UpTo::Entry(point(before)));
         let refused = bed.is_refused(ALICE, op, keys.clone());
-        assert_eq!(refused, Refused::NamesOldFiles, "{before}");
+        assert_eq!(refused, Refused::NamesOldFiles(no_head()), "{before}");
     }
     bed.does(ALICE, rekey(3, UpTo::Entry(point(5))), keys);
 }
@@ -423,7 +424,7 @@ fn a_new_key_does_not_name_a_place_before_a_removal() {
 fn an_entry_counts_when_its_signer_is_gone() {
     let mut bed = Bed::new(HistoryMode::Full);
     bed.makes_a_manager(BOB);
-    let key = bed.key_for(&person(DAVE), 1);
+    let key = sealed_by(BOB, bed.key_for(&person(DAVE), 1));
     bed.does(BOB, grant(person(DAVE), GrantRole::Viewer), vec![key]);
     let before = bed.list().state_hash();
     bed.leaves(BOB);
@@ -439,7 +440,9 @@ fn whoever_is_taken_out_hears_it() {
     let op = revoke(person(BOB));
     let cmd = order(sent(bed.entry(ALICE, op.clone()), Vec::new()), &op);
     let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
-    let events = applied.expect("a registry that answers").events;
+    let changes = applied.expect("a registry that answers").changes;
+    let events = from_changes(&bed.reg, &changes, Fixture::new().ctx(9, bed.now).index);
+    let events = events.expect("a registry that answers");
     let hears = events.iter().any(|event| {
         event.kind == EventKind::Revoked
             && event.subject == EventSubject::Space(SPACE)
@@ -452,20 +455,27 @@ fn whoever_is_taken_out_hears_it() {
 #[test]
 fn an_unpaid_account_takes_somebody_out() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(BOB), GrantRole::Editor);
+    let op = grant(person(BOB), GrantRole::Editor);
+    let keys = vec![bed.key_for(&person(BOB), 1)];
+    let bobs = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
+    let added = bed.gives(&bobs).expect("a right for Bob");
     let mut row = Fixture::new().account_row(account(), AccountKind::Team);
     row.state = AccountState::ReadOnly;
     let unpaid = Holds::empty().with(ReadOnlyWhy::Unpaid);
     row.holds = unpaid.expect("a reason that can be held");
     bed.commits(&[Change::PutAccount(row)]);
 
+    // The answer to Bob's entry got lost, and Alice's laptop sends it once more. It stands there, whoever pays.
+    let again = Again::Already;
+    assert_eq!(bed.gives(&bobs), Ok(Added { again, ..added }));
+
     let op = grant(person(CAROL), GrantRole::Viewer);
     let keys = vec![bed.key_for(&person(CAROL), 1)];
     let cmd = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
     let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
-    let says = Stopped::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid));
+    let says = Refused::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid));
     let reply = applied.map(|applied| applied.reply);
-    assert_eq!(reply, Ok(Answer::Stopped(says)));
+    assert_eq!(reply, Ok(Answer::Spaces(SpacesReply::Refused(says))));
 
     bed.does(ALICE, revoke(person(BOB)), Vec::new());
     bed.gets_a_key(UpTo::Nothing);
@@ -521,7 +531,7 @@ fn a_restore_forgets_who_wrote_the_entries_that_are_gone() {
     let end = UpTo::Entry(point(5));
     let keys = bed.keys_of(2);
     let refused = bed.is_refused(ALICE, rekey(2, end), keys.clone());
-    assert_eq!(refused, Refused::NamesOldFiles);
+    assert_eq!(refused, Refused::NamesOldFiles(no_head()));
     let undone = heads::set_back(&bed.reg, account(), SPACE, &end);
     bed.commits(&undone.expect("a registry that answers"));
     bed.does(ALICE, rekey(2, end), keys);

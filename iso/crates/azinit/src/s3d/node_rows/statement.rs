@@ -86,6 +86,8 @@ statements! {
     MapServers, Own::Nobody, "select * from nodes where block_id != ? and id in ({ids})";
     MapKeys, Own::Nobody, format!("select * from map_keys order by gen limit {}", crate::s3d::map::MAX_KEY_ROWS);
     Maps, Own::Nobody, crate::s3d::map::poll_maps_sql();
+    PriceLists, Own::Nobody, crate::s3d::map::prices::LISTS_SQL;
+    PriceChanges, Own::Nobody, crate::s3d::map::prices::CHANGES_SQL;
 
     // releases
     ActiveImages, Own::Nobody, "select i.id, i.image_slug, i.version, i.manifest from images i join image_profiles p on p.image_id = i.id where p.slug = ? and i.arch = ? and i.state = 'active'";

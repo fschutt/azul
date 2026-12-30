@@ -28,6 +28,7 @@ use azcloud_kit::{
     state::OutFile,
 };
 use azlin_client::{ClientSettings, Limits};
+use azlin_regbase::DayStart;
 use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
 use serde_json::{json, Value};
 
@@ -144,6 +145,7 @@ fn storage_of(line: &str) -> Result<StorageAddress> {
     match AzlinText::read(line).map_err(|why| anyhow!("--storage: {why}"))? {
         AzlinText::Storage(storage) => Ok(storage),
         AzlinText::Account(_) => bail!("--storage: this line is for a computer that joins an account (azdrive cloud join)"),
+        AzlinText::Invited(_) => bail!("--storage: this line is an invitation, it opens an account of its own"),
         AzlinText::App(_) => bail!("--storage: this line is for an app and names no storage"),
     }
 }
@@ -212,7 +214,7 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     input.context("the line of the other computer")?;
     let address = match AzlinText::read(&line).map_err(|why| anyhow!("the line of the other computer: {why}"))? {
         AzlinText::Account(address) => address,
-        AzlinText::Storage(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
+        AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
     };
     let device = comes_in(&joining, &folder, &address)?;
     let value = json!({
@@ -332,11 +334,32 @@ fn devices(device: &ThisDevice) -> Result<Output> {
             let waits = row.waits_until.map(|until| azul_storage::time::iso8601(until.as_secs()));
             let this = if row.is_this { ", this one" } else { "" };
             let wait = waits.as_ref().map_or(String::new(), |until| format!(", waits until {until}"));
-            text.push_str(&format!("{} since {since}{this}{wait}\n", row.device));
-            json!({"device": row.device.to_string(), "since": since, "this": row.is_this, "waits_until": waits})
+            let last = row.last_seen.map(day_of);
+            let seen = last.as_ref().map_or(String::new(), |day| format!(", last seen {day}"));
+            text.push_str(&format!("{} since {since}{seen}{this}{wait}\n", row.device));
+            let twice = row.twice_on.map(day_of);
+            if let Some(day) = &twice {
+                text.push_str(&format!(
+                    "  Two computers used the key of this one on {day}. If you did not bring it back from a backup, take it out.\n"
+                ));
+            }
+            json!({
+                "device": row.device.to_string(),
+                "since": since,
+                "this": row.is_this,
+                "waits_until": waits,
+                "last_seen": last,
+                "key_used_twice_on": twice,
+            })
         })
         .collect();
     Ok((json!({"ok": true, "devices": rows}), text))
+}
+
+/// A day as `2026-12-30`.
+fn day_of(day: DayStart) -> String {
+    let time = azul_storage::time::iso8601(day.start().as_secs());
+    time.split_once('T').map_or(time.clone(), |(day, _)| day.to_string())
 }
 
 fn up(drive: &SpaceDrive, args: &Args) -> Result<Output> {

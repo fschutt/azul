@@ -275,7 +275,10 @@ choice! {
         3 Repoint { manifest: ObjectName },
         /// Gives the link a new key, because fewer people may open it from now on. The body is [`LinkParts`]. The link gets the new id `to`, which the
         /// device draws, and its old address opens nothing from this moment on.
-        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest> },
+        ///
+        /// The title and the message are sealed with the key of the link, so they come anew with it: what is `Unset` here is gone. With a second question
+        /// for them the link would have texts that nobody can open, until that question arrives.
+        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest>, title: Setting<SealedTitle>, message: Setting<SealedMessage> },
         5 Pause,
         6 Resume,
     }
@@ -475,8 +478,10 @@ impl Ask for LinkRevoke {
     const VERB: Verb = Verb::LinkRevoke;
     type Answer = LinkRevokeAnswer;
 
+    /// The links can lie in several spaces. So the node looks for each one by itself whether he may manage it, and [`LinkEnded::NotAllowed`] is its
+    /// answer for the others.
     fn right(&self) -> Right {
-        Right::Manage
+        Right::Own
     }
 }
 
@@ -589,8 +594,12 @@ impl Ask for LinkList {
     const VERB: Verb = Verb::LinkList;
     type Answer = LinkListAnswer;
 
+    /// [`LinksOf::Everything`] names no space. There the node looks for each link by itself whether he may see it, and leaves out the others.
     fn right(&self) -> Right {
-        Right::Read
+        match self.of {
+            LinksOf::Everything => Right::Own,
+            LinksOf::Space { .. } | LinksOf::One { .. } => Right::Read,
+        }
     }
 }
 

@@ -8,15 +8,16 @@ mod common;
 use std::num::NonZeroU64;
 
 use azlin_chain::{
-    Document, DocumentRefusal, DocumentVerifier, GroupTime, LastEntry, LogRecordEnd, NoDocument,
-    NoTime, NotFresh, Signed, SignedEnds, SignedTime, SpaceHead, SpaceLog, TeamHead, TimeAnswer,
-    TimeQuestion, TimeQuestions, TimeRefusal, LOG_ENDS_MOST, LOG_ENDS_V1, SPACE_HEAD_V1,
-    TEAM_HEAD_V1, TIME_PATH_MOST, TIME_QUESTIONS_MOST, TIME_V1,
+    AskAgain, AskedTime, Document, DocumentRefusal, DocumentVerifier, GroupTime, GroupsOfMap,
+    LastEntry, LogRecordEnd, NoDocument, NoTime, NotByTheGroup, NotFresh, Running, Signed,
+    SignedEnds, SignedTime, SpaceHead, SpaceLog, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
+    TimeRefusal, LOG_ENDS_MOST, LOG_ENDS_V1, SPACE_HEAD_V1, TEAM_HEAD_V1, TIME_PATH_MOST,
+    TIME_QUESTIONS_MOST, TIME_V1,
 };
 use azlin_merkle::{LeafIndex, TreeSize};
 use azlin_regbase::{LogName, MetaGroupId, Place, RecordNumber, RecordPlace};
 use azlin_seams::sim::Rng;
-use azlin_seams::{signing_input, AccountId, Domain, FakeScheme, SpaceId, Span, Stamp};
+use azlin_seams::{AccountId, Domain, SpaceId, Span, Stamp, VerifyError};
 
 use common::*;
 
@@ -119,7 +120,7 @@ fn joined(parts: &[&[u8]]) -> Vec<u8> {
 fn one_form<T: Document + PartialEq + std::fmt::Debug>(document: &T, bytes: &[u8], name: &str) {
     assert_eq!(document.text().expect("it fits"), bytes);
     assert_eq!(T::read(bytes).as_ref(), Ok(document));
-    let signed = Signed::<T>::read(bytes, signer_of(&group_key()), Vec::new());
+    let signed = Signed::<T>::read(bytes, key_of(MetaGroupId::FIRST).public().id(), Vec::new());
     let under = [name.as_bytes(), &[0], bytes].concat();
     assert_eq!(signed.map(|signed| signed.signed_bytes()), Ok(under));
 }
@@ -209,15 +210,10 @@ fn counts_under_its_own_name_only<T: Document + Clone>(
     says: &T,
     verify: impl Fn(&Signed<T>) -> bool,
 ) {
-    let text = says.text().expect("it fits");
     let names: [Domain; 4] = [TEAM_HEAD_V1, SPACE_HEAD_V1, TIME_V1, LOG_ENDS_V1];
     let counted: Vec<&str> = names
         .iter()
-        .filter(|name| {
-            let signature = FakeScheme::sign(&group_key(), &signing_input(name, &text));
-            let signed = Signed::new(says.clone(), signer_of(&group_key()), signature);
-            verify(&signed.expect("it fits"))
-        })
+        .filter(|name| verify(&signs(key_of(MetaGroupId::FIRST), name, says.clone())))
         .map(Domain::as_str)
         .collect();
     assert_eq!(counted, [T::DOMAIN.as_str()]);
@@ -225,13 +221,17 @@ fn counts_under_its_own_name_only<T: Document + Clone>(
 
 #[test]
 fn no_document_counts_as_another_one() {
-    let by = FakeDocuments;
-    counts_under_its_own_name_only(&team_head(), |head| by.verify_team_head(head).is_ok());
+    let (anna, plans) = (account(0x11), space_id(0x44));
+    counts_under_its_own_name_only(&team_head(), |head| head.check(anna, documents()).is_ok());
     counts_under_its_own_name_only(&space_head(entry_41()), |head| {
-        by.verify_space_head(head).is_ok()
+        head.check(anna, plans, documents()).is_ok()
     });
-    counts_under_its_own_name_only(&time(), |time| by.verify_time(time).is_ok());
-    counts_under_its_own_name_only(&ends(), |ends| by.verify_ends(ends).is_ok());
+    counts_under_its_own_name_only(&ends(), |ends| ends.check(anna, plans, documents()).is_ok());
+    let asked = TimeQuestions::new(&[question(1)]).expect("one question");
+    counts_under_its_own_name_only(&asked.time(MetaGroupId::FIRST, at(NOON)), |time| {
+        let answer = asked.answer(LeafIndex(0), time).expect("the question");
+        time_for(&answer, 1, None).is_ok()
+    });
 
     let texts = [
         team_head().text(),
@@ -255,16 +255,16 @@ fn no_document_counts_as_another_one() {
 #[test]
 fn a_head_of_another_account_or_space_is_the_answer_to_another_question() {
     let team = group_signs(team_head());
-    let checked = team.check(account(0x11), &FakeDocuments);
+    let checked = team.check(account(0x11), documents());
     assert_eq!(checked.map(|head| *head.says()), Ok(team_head()));
     assert_eq!(
-        team.check(account(0x12), &FakeDocuments),
+        team.check(account(0x12), documents()),
         Err(DocumentRefusal::OtherList)
     );
     let space = group_signs(space_head(entry_41()));
     for (of, what) in [(0x12, 0x44), (0x11, 0x45)] {
         assert_eq!(
-            space.check(account(of), space_id(what), &FakeDocuments),
+            space.check(account(of), space_id(what), documents()),
             Err(DocumentRefusal::OtherList)
         );
     }
@@ -284,16 +284,32 @@ fn a_field_that_was_changed_after_the_signing_is_noticed() {
         let mut head = team_head();
         change(&mut head);
         assert!(matches!(
-            forged(&signed, head).check(account(0x11), &FakeDocuments),
-            Err(DocumentRefusal::BadSignature(_))
+            forged(&signed, head).check(account(0x11), documents()),
+            Err(DocumentRefusal::NotSigned(NotByTheGroup::BadSignature(
+                VerifyError::BadSignature
+            )))
         ));
     }
 }
 
+/// The device asks for the time 100 seconds after it was started.
+const ASKED: u64 = 100;
+
+/// Its clock that only runs forward shows so many seconds.
+fn running(secs: u64) -> Running {
+    Running::since_the_start(Span::secs(secs))
+}
+
 /// The time of the group that signs for the account of the tests, as a device gets it.
 fn now(time: u64) -> GroupTime {
+    asked_at(ASKED, time)
+}
+
+/// The same for a question that was drawn at `asked` by the clock of the device.
+fn asked_at(asked: u64, time: u64) -> GroupTime {
     let answer = &answers(MetaGroupId::FIRST, 1, time)[0];
-    let got = answer.check(&question(1), MetaGroupId::FIRST, None, &FakeDocuments);
+    let asked = AskedTime::new(question(1), running(asked));
+    let got = answer.check(&asked, MetaGroupId::FIRST, None, documents());
     got.expect("the answer to this question")
 }
 
@@ -301,9 +317,9 @@ fn now(time: u64) -> GroupTime {
 fn head_at_noon_counts_at(time: u64) -> Result<u64, NotFresh> {
     let head = group_signs(team_head());
     let checked = head
-        .check(account(0x11), &FakeDocuments)
+        .check(account(0x11), documents())
         .expect("signed by the group");
-    let fresh = checked.fresh(&now(time))?;
+    let fresh = checked.fresh(&now(time), running(ASKED))?;
     Ok(fresh.signed.as_secs())
 }
 
@@ -340,27 +356,163 @@ fn a_head_from_a_clock_that_was_wrong_counts_for_nothing() {
 fn the_time_of_the_group_goes_on_without_another_question() {
     let table = group_signs(ends());
     let checked = table
-        .check(account(0x11), space_id(0x44), &FakeDocuments)
+        .check(account(0x11), space_id(0x44), documents())
         .expect("signed by the group");
     let asked = now(NOON - 100);
     assert_eq!(asked.group(), MetaGroupId::FIRST);
-    let counts = |later: u64| checked.fresh(&asked.later(Span::secs(later))).is_ok();
+    let counts = |later: u64| checked.fresh(&asked, running(ASKED + later)).is_ok();
     assert!(counts(0));
     assert!(counts(700));
     assert!(!counts(701));
-    assert_eq!(asked.later(Span::secs(u64::MAX)).time(), at(u64::MAX));
+}
+
+/// A server takes the question at eight, has the time signed, and hands the answer over at eleven, together with a head
+/// of five to eight. The device counts from its question, so the head is three hours old.
+#[test]
+fn an_answer_that_was_held_up_makes_no_old_head_new() {
+    let head = group_signs(TeamHead {
+        signed: at(NOON - 300),
+        ..team_head()
+    });
+    let checked = head
+        .check(account(0x11), documents())
+        .expect("signed by the group");
+    let three_hours = 3 * 3_600;
+    let by = Span::secs(three_hours + 300);
+    assert_eq!(
+        checked.fresh(&now(NOON), running(ASKED + three_hours)),
+        Err(NotFresh::TooOld { by })
+    );
+}
+
+#[test]
+fn one_answer_lasts_for_twelve_hours() {
+    let half_a_day = 12 * 3_600;
+    let time = now(NOON);
+    assert_eq!(
+        time.at(running(ASKED + half_a_day)),
+        Ok(at(NOON + half_a_day))
+    );
+    let after = running(ASKED + half_a_day + 1);
+    assert_eq!(time.at(after), Err(AskAgain::TooLongAgo));
+    // The head of a minute ago is refused with it, and not taken for an old one.
+    let head = group_signs(TeamHead {
+        signed: at(NOON + half_a_day),
+        ..team_head()
+    });
+    let checked = head
+        .check(account(0x11), documents())
+        .expect("signed by the group");
+    let refusal = NotFresh::AskAgain(AskAgain::TooLongAgo);
+    assert_eq!(checked.fresh(&time, after), Err(refusal));
+}
+
+/// The computer was started anew, and somebody kept the time in a file.
+#[test]
+fn a_clock_that_went_back_says_nothing() {
+    let time = now(NOON);
+    assert_eq!(time.at(running(ASKED)), Ok(at(NOON)));
+    assert_eq!(time.at(running(ASKED - 1)), Err(AskAgain::ClockWentBack));
+}
+
+// ---- which keys count ----
+
+/// The group had one key until noon and has another one since. The old one was found on a server that somebody bought.
+#[test]
+fn a_key_signs_only_in_its_time() {
+    let (old, new) = (document_key(3), document_key(4));
+    let keys = vec![
+        signs_between(&old, 0, NOON),
+        signs_between(&new, NOON, NOON + 1_000),
+    ];
+    let groups = Groups(vec![(MetaGroupId::FIRST, keys)]);
+    let signed_at = |key, time| {
+        let says = TeamHead {
+            signed: at(time),
+            ..team_head()
+        };
+        let head = signs(key, &TEAM_HEAD_V1, says);
+        head.check(account(0x11), documents_of(&groups)).map(|_| ())
+    };
+    let outside = Err(DocumentRefusal::NotSigned(NotByTheGroup::BadSignature(
+        VerifyError::BadKey,
+    )));
+    assert_eq!(signed_at(&old, NOON - 1), Ok(()));
+    assert_eq!(signed_at(&old, NOON), outside);
+    assert_eq!(signed_at(&new, NOON - 1), outside);
+    assert_eq!(signed_at(&new, NOON), Ok(()));
+    assert_eq!(signed_at(&new, NOON + 999), Ok(()));
+    assert_eq!(signed_at(&new, NOON + 1_000), outside);
+}
+
+/// Somebody broke into the second group. It signs for nobody but its own accounts.
+#[test]
+fn a_group_signs_only_for_its_own_accounts() {
+    let (anna, plans) = (account(0x11), space_id(0x44));
+    let refused = DocumentRefusal::NotSigned(NotByTheGroup::KeyNotKnown);
+    let head = other_group_signs(team_head());
+    assert_eq!(head.check(anna, documents()), Err(refused));
+    let head = other_group_signs(space_head(entry_41()));
+    assert_eq!(head.check(anna, plans, documents()), Err(refused));
+    let table = other_group_signs(ends());
+    assert_eq!(table.check(anna, plans, documents()), Err(refused));
+
+    // A time that names the first group, with the key of the second one.
+    let asked = TimeQuestions::new(&[question(1)]).expect("one question");
+    let time = other_group_signs(asked.time(MetaGroupId::FIRST, at(NOON)));
+    let answer = asked.answer(LeafIndex(0), &time).expect("the question");
+    assert_eq!(
+        time_for(&answer, 1, None),
+        Err(TimeRefusal::NotSigned(NotByTheGroup::KeyNotKnown))
+    );
+}
+
+/// The group has a new key since yesterday, and the map of this device is older. That is no lie of the server.
+#[test]
+fn a_key_that_is_not_known_here_is_no_bad_signature() {
+    struct Nobody;
+    impl GroupsOfMap for Nobody {
+        fn group_of(&self, _account: &AccountId) -> Option<MetaGroupId> {
+            None
+        }
+        fn keys_of(&self, _group: MetaGroupId) -> &[azlin_chain::CredentialKey] {
+            &[]
+        }
+    }
+    let head = group_signs(team_head());
+    let without_keys = Groups(vec![(MetaGroupId::FIRST, Vec::new())]);
+    let old_map = documents_of(&without_keys);
+    let empty_map = DocumentVerifier {
+        groups: &Nobody,
+        ..documents()
+    };
+    for by in [old_map, empty_map] {
+        assert_eq!(
+            head.check(account(0x11), by),
+            Err(DocumentRefusal::NotSigned(NotByTheGroup::KeyNotKnown))
+        );
+        assert_eq!(
+            by.some_key_of(
+                &account(0x11),
+                at(NOON),
+                &head.signed_bytes(),
+                head.signatures()
+            ),
+            Err(NotByTheGroup::KeyNotKnown)
+        );
+    }
 }
 
 #[test]
 fn the_ends_of_another_space_are_not_taken() {
     let table = group_signs(ends());
-    let checked = table.check(account(0x11), space_id(0x44), &FakeDocuments);
+    let checked = table.check(account(0x11), space_id(0x44), documents());
     let found = checked.map(|ends| ends.end(&LogName::from_bytes([0x88; 16])));
     assert_eq!(found, Ok(Some(end_of(0x88, 300).end)));
     assert_eq!(ends().end(&LogName::from_bytes([0x78; 16])), None);
     for (of, what) in [(0x12, 0x44), (0x11, 0x45)] {
         assert_eq!(
-            table.check(account(of), space_id(what), &FakeDocuments),
+            table.check(account(of), space_id(what), documents()),
             Err(DocumentRefusal::OtherList)
         );
     }
@@ -427,12 +579,12 @@ fn answers(group: MetaGroupId, count: u8, time: u64) -> Vec<TimeAnswer> {
     } else {
         group_signs(says)
     };
-    (0..u64::from(count))
-        .map(|place| {
-            tree.answer(LeafIndex(place), &signed)
-                .expect("the question at this place")
-        })
-        .collect()
+    tree.answers(&signed).expect("the time of this tree")
+}
+
+/// The device draws this question now.
+fn asks(fill: u8) -> AskedTime {
+    AskedTime::new(question(fill), running(ASKED))
 }
 
 /// What a device takes that asked the first group with this question.
@@ -441,8 +593,8 @@ fn time_for(
     asked: u8,
     known: Option<GroupTime>,
 ) -> Result<Stamp, TimeRefusal> {
-    let time = answer.check(&question(asked), MetaGroupId::FIRST, known, &FakeDocuments)?;
-    Ok(time.time())
+    let time = answer.check(&asks(asked), MetaGroupId::FIRST, known, documents())?;
+    Ok(time.at(running(ASKED)).expect("it has just asked"))
 }
 
 #[test]
@@ -480,7 +632,7 @@ fn an_answer_from_before_the_question_says_nothing() {
 #[test]
 fn the_time_of_another_group_is_not_taken() {
     let answer = &answers(OTHER_GROUP, 1, NOON + 2_300_000_000)[0];
-    let other = answer.check(&question(1), OTHER_GROUP, None, &FakeDocuments);
+    let other = answer.check(&asks(1), OTHER_GROUP, None, documents());
     let other = other.expect("the answer to somebody who asked this group");
     assert_eq!(
         time_for(answer, 1, None),
@@ -494,19 +646,32 @@ fn the_time_of_another_group_is_not_taken() {
     assert_eq!(time_for(own, 1, Some(other)), Ok(at(NOON)));
 }
 
+/// Two servers of the group never show the same second. Up to ten minutes between them are taken, and the later time goes
+/// on. An earlier version of this test wanted that one second is too much: then a device would refuse every second answer.
 #[test]
 fn a_group_whose_clock_goes_back_is_noticed() {
     let answer = &answers(MetaGroupId::FIRST, 2, NOON)[0];
     let with = |known: u64| time_for(answer, 1, Some(now(known)));
     assert_eq!(with(NOON - 1), Ok(at(NOON)));
     assert_eq!(with(NOON), Ok(at(NOON)));
-    assert_eq!(
-        with(NOON + 1),
-        Err(TimeRefusal::Earlier {
-            known: at(NOON + 1),
-            says: at(NOON)
-        })
-    );
+    assert_eq!(with(NOON + 600), Ok(at(NOON + 600)));
+    let refusal = TimeRefusal::Earlier {
+        known: at(NOON + 601),
+        says: at(NOON),
+    };
+    assert_eq!(with(NOON + 601), Err(refusal));
+
+    // The known time counts on until this question: it was signed 50 seconds before.
+    let before = asked_at(ASKED - 50, NOON + 551);
+    assert_eq!(time_for(answer, 1, Some(before)), Err(refusal));
+    // It is of the day before yesterday, and counts on no more. It was so late at least, and that still holds.
+    let days = 2 * 86_400;
+    let asked = AskedTime::new(question(1), running(ASKED + days));
+    let old = |time| Some(asked_at(ASKED, time));
+    let check = |known| answer.check(&asked, MetaGroupId::FIRST, known, documents());
+    assert_eq!(check(old(NOON + 601)), Err(refusal));
+    let time = check(old(NOON - days)).expect("two days later");
+    assert_eq!(time.at(running(ASKED + days)), Ok(at(NOON)));
 }
 
 #[test]
@@ -530,7 +695,9 @@ fn a_changed_answer_is_noticed() {
         };
         assert!(matches!(
             time_for(&answer, 3, None),
-            Err(TimeRefusal::BadSignature(_))
+            Err(TimeRefusal::NotSigned(NotByTheGroup::BadSignature(
+                VerifyError::BadSignature
+            )))
         ));
     }
     let changes: [fn(&mut TimeAnswer); 7] = [
@@ -563,6 +730,7 @@ fn nobody_gets_a_time_for_no_question_or_from_another_tree() {
         one.answer(LeafIndex(0), &signed),
         Err(NoTime::OtherQuestions)
     );
+    assert_eq!(one.answers(&signed), Err(NoTime::OtherQuestions));
 }
 
 // ---- bytes that somebody made up ----

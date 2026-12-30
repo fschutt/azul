@@ -274,6 +274,8 @@ fn change(
             audience,
             manifest,
             request,
+            title,
+            message,
         } => {
             let parts = cmd.body.parts()?;
             if view.share_owner(&SharedId::Link(*to))?.is_some() {
@@ -291,6 +293,8 @@ fn change(
                     Setting::Is(request) => Some(forms::request(&request.id)),
                     Setting::Unset => None,
                 },
+                title: forms::title(title)?,
+                message: forms::message(message)?,
             };
             rotate_to(record, *to, bound, actor, &bounds, now).map_err(refused)?;
             stored(view, *account, space, manifest, parts.grants.as_slice())?;

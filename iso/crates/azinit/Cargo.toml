@@ -20,6 +20,11 @@ path = "src/main.rs"
 name = "locks"
 harness = false
 
+# The same for the programs that touch a disk.
+[[test]]
+name = "disks"
+harness = false
+
 [features]
 # Needed for "S3 over iroh" feature: S3 HTTP/1.1 requests, but on iroh streams, ALPN azlin/s3/1.
 iroh = ["dep:iroh", "dep:n0-error"]
@@ -125,6 +130,7 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+azlin-erasure = { workspace = true }
 azlin-guest-proof = { workspace = true, features = ["testkit"] }
 # the rows of a space in a test
 azlin-spaces = { workspace = true }

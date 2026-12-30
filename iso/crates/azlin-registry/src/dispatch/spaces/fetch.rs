@@ -1,17 +1,30 @@
 //! Which keys of a space, and which entries of its member list, somebody gets when he asks.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 
-use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
+use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
+use azlin_space_log::EntryRef;
 use azlin_spaces::{
     chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceState,
 };
 use azlin_teamlog::{KeysNow, NewestKey, TeamState};
-use azlin_wire::verbs::{MissingWrap, Rest, WrapKind, WrapPlace, WrappedKey};
+use azlin_wire::head::Header;
+use azlin_wire::ids::HeadNumber;
+use azlin_wire::verbs::{
+    HeadNow, MissingWrap, Rest, SpaceRow as ListedEntry, WrapKind, WrapPlace, WrappedKey,
+};
 
 use super::keys::seals_to;
+use super::lists::list_now;
+use super::sealed::Inside;
+use crate::dispatch::sync::read::head_now;
+use crate::dispatch::team_log::{team_now, NoTeam};
+use crate::dispatch::Checks;
+use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
 use crate::space_rows::{each_space_row, Further, KeyFor, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
@@ -84,6 +97,11 @@ pub fn may_fetch(
 }
 
 impl MayFetch {
+    /// Whether he may have the key of the space himself, and not only the address of a file request.
+    pub(super) fn has_the_key(&self) -> bool {
+        !self.reads.is_empty()
+    }
+
     /// Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
     fn reaches(&self, to: KeyFor, place: &WrapPlace) -> bool {
         match to {
@@ -113,7 +131,7 @@ pub struct Begin {
 
 impl Begin {
     /// The first place that can be in the part.
-    const fn place(&self) -> WrapPlace {
+    pub(super) const fn place(&self) -> WrapPlace {
         match self.after {
             Some(after) if after.epoch.get() >= self.oldest.get() => after,
             Some(_) | None => WrapPlace {
@@ -124,7 +142,7 @@ impl Begin {
         }
     }
 
-    fn holds(&self, place: &WrapPlace) -> bool {
+    pub(super) fn holds(&self, place: &WrapPlace) -> bool {
         place.epoch >= self.oldest && self.after.is_none_or(|after| *place > after)
     }
 }
@@ -233,22 +251,20 @@ pub fn missing(
     let Some(newest) = list.key_epoch() else {
         return Ok((Vec::new(), Rest::End));
     };
-    let mut should: BTreeMap<MissingWrap, Grantee> = BTreeMap::new();
+    let mut should: BTreeMap<MissingWrap, (Grantee, Inside)> = BTreeMap::new();
     for grant in list.active_grants() {
-        let kind = match grant.role {
-            GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => WrapKind::SpaceKey,
-            GrantRole::Uploader { request: _ } => WrapKind::RequestAddress,
-        };
-        match seals_to(&grant.grantee).map(|to| now.of(to)) {
-            Some(NewestKey::Good { id: recipient }) => {
-                should.insert(MissingWrap { kind, recipient }, grant.grantee);
-            }
-            Some(NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody) | None => {}
+        let inside = should_have(grant, newest);
+        if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
+            let WrapPlace {
+                kind, recipient, ..
+            } = inside.place(id);
+            should.insert(MissingWrap { kind, recipient }, (grant.grantee, inside));
         }
     }
     let mut wraps = Vec::new();
-    for (wrap, to) in should {
-        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, &wrap, newest)? {
+    for (wrap, (to, inside)) in should {
+        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, inside, wrap.recipient)?
+        {
             continue;
         }
         if wraps.len() >= most.max(1) {
@@ -259,38 +275,44 @@ pub fn missing(
     Ok((wraps, Rest::End))
 }
 
-/// Whether this wrap lies there for somebody.
+/// What somebody with this right should have: the newest key of the space, or the address of his file request.
+pub(super) const fn should_have(grant: &Grant, newest: Epoch) -> Inside {
+    match grant.role {
+        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => Inside::Key(newest),
+        GrantRole::Uploader { request } => Inside::Address(request),
+    }
+}
+
+/// Whether this key lies there for somebody, sealed to this public key of his.
 pub(super) fn has(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     to: Grantee,
-    wrap: &MissingWrap,
-    newest: Epoch,
+    inside: Inside,
+    recipient: KeyId,
 ) -> Result<bool, StoreError> {
-    let (account, space) = (list.account(), list.id());
-    let place = |epoch, recipient| WrapPlace {
-        epoch,
-        kind: wrap.kind,
-        recipient,
+    let part = SpacePart::Key {
+        to: KeyFor::Somebody(to),
+        place: inside.place(recipient),
     };
-    let to = KeyFor::Somebody(to);
-    if wrap.kind == WrapKind::RequestAddress {
-        // It stays good when the space gets a new key.
-        let first = place(Epoch::FIRST, KeyId::from_bytes([0; KeyId::LEN]));
-        let mut lies_there = false;
-        each_key(rows, &account, &space, to, first, |key| {
-            lies_there = key.kind == wrap.kind && key.recipient == wrap.recipient;
-            if lies_there {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })?;
-        return Ok(lies_there);
+    let key = SpaceRowKey::Of(list.id(), part);
+    let row = rows.space_row(&list.account(), &key)?;
+    match (row.map(|row| row.fact), inside) {
+        (None, _) => Ok(false),
+        // The number of a key stands in its place. The address of every file request has the same place.
+        (Some(SpaceFact::Key(..)), Inside::Key(_) | Inside::Older(_)) => Ok(true),
+        (Some(SpaceFact::Key(_, row)), Inside::Address(_)) => Ok(inside.is_in(&row.key, list)),
+        (
+            Some(
+                SpaceFact::Root(_)
+                | SpaceFact::Now(_)
+                | SpaceFact::Grant(..)
+                | SpaceFact::Took(..)
+                | SpaceFact::Moved(..),
+            ),
+            _,
+        ) => Err(StoreError::Corrupt("a key of a space")),
     }
-    let place = place(newest, wrap.recipient);
-    let key = SpaceRowKey::Of(space, SpacePart::Key { to, place });
-    Ok(rows.space_row(&account, &key)?.is_some())
 }
 
 /// The most entries of a member list in one answer.
@@ -330,6 +352,126 @@ pub fn entries(newest: ChainSeq, from: ChainSeq, most: u64) -> Entries {
         }
     }
 }
+
+/// A part of a member list, as `space_chain_get` answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListPart {
+    pub rows: Vec<ListedEntry>,
+    pub rest: Rest,
+}
+
+/// The entries of a member list from `from` on, at most `most` and at most [`LIST_PART`], with the times at which they came.
+///
+/// # Errors
+///
+/// A row cannot be read, or one is missing. That is never "the list ends here".
+///
+/// Caller: `space_chain_get`.
+pub fn list_part(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    newest: ChainSeq,
+    from: ChainSeq,
+    most: u64,
+) -> Result<ListPart, StoreError> {
+    let (first, last, rest) = match entries(newest, from, most) {
+        Entries::None => {
+            return Ok(ListPart {
+                rows: Vec::new(),
+                rest: Rest::End,
+            })
+        }
+        Entries::Some { first, last, rest } => (first, last, rest),
+    };
+    let log = LogOf::Space(*space);
+    let mut part = Vec::new();
+    for seq in first.get()..=last.get() {
+        let seq = ChainSeq::new(seq);
+        let row = rows.log_entry(account, &EntryKey { log, seq })?;
+        let row = row.ok_or(StoreError::Corrupt("a member list with a gap"))?;
+        part.push(ListedEntry {
+            seq,
+            time: row.time,
+            entry: Header::decode(&row.entry)
+                .map_err(|_| StoreError::Corrupt("an entry of a member list"))?,
+        });
+    }
+    Ok(ListPart { rows: part, rest })
+}
+
+/// The head of a space, which the metadata group signs: the end of its member list, and how far its files are. `None`: the account has no such
+/// space.
+///
+/// `now` is the clock of this server before it has read as far as the leader. The clocks of two servers never show the same second, and the time of
+/// the leader stands in the entries, so the head is at least as late as the rows. Example: the leader took an entry at 12:00:03, and the clock here
+/// says 12:00:02. With that time each device would report a head that is older than its newest entry.
+///
+/// # Errors
+///
+/// A row cannot be read. A head that says "no files" for that reason would empty a new laptop's folder.
+///
+/// Caller: `space_chain_get`, and `head_get` for a space without files.
+pub fn space_head_of(
+    rows: &(impl RegistryRead + ?Sized),
+    checks: &Checks<'_>,
+    account: &AccountId,
+    space: &SpaceId,
+    now: LeaderTime,
+) -> Result<Option<SpaceHead>, StoreError> {
+    let Some(mark) = rows.log_mark(account, &LogOf::Space(*space))? else {
+        return Ok(None);
+    };
+    let list = list_now(rows, checks.spaces, account, space)?;
+    let end = list.as_ref().and_then(|list| list.chain_head());
+    let end = end.ok_or(StoreError::Corrupt("the mark of a list without an entry"))?;
+    let team = team_now(rows, checks.teams, account, now).map_err(|why| match why {
+        NoTeam::NotBegun => StoreError::Corrupt("a space of an account without a team log"),
+        NoTeam::Unreadable(why) => why,
+    })?;
+    Ok(Some(SpaceHead {
+        account: *account,
+        space: *space,
+        place: Place {
+            seq: end.seq,
+            hash: end.hash,
+            // The metadata is set back as a whole, so all lists have the number of the team log.
+            restores: team.tip().epoch(),
+        },
+        log: files_now(rows, account, space)?,
+        signed: now.max(mark.settled),
+    }))
+}
+
+/// How far the files of a space are. The number and the hash are those of the entry in the log of the space, which the head names.
+fn files_now(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+) -> Result<SpaceLog, StoreError> {
+    const DAMAGED: StoreError = StoreError::Corrupt("a head that names no entry");
+    let (now, value) = head_now(rows, account, space)?;
+    match now {
+        HeadNow::Never { restores } => Ok(SpaceLog::Never {
+            next: NEXT_WITHOUT_FILES,
+            restores,
+        }),
+        HeadNow::At { restores, .. } => {
+            let entry = EntryRef::from_head_value(&value).map_err(|_| DAMAGED)?;
+            Ok(SpaceLog::At {
+                entry: LastEntry {
+                    number: NonZeroU64::new(entry.number().get()).ok_or(DAMAGED)?,
+                    hash: entry.hash(),
+                },
+                restores,
+            })
+        }
+    }
+}
+
+/// The number of the next entry in a space without files. `head_set` gives the first head this number, also after the servers were set back to a copy
+/// in which the space was empty.
+const NEXT_WITHOUT_FILES: NonZeroU64 = HeadNumber::FIRST.non_zero();
 
 #[cfg(test)]
 #[path = "fetch_test.rs"]
