@@ -33,7 +33,7 @@ use crate::{
     numbers::How,
     packages::Packages,
     proc::{Door, Proc, Process},
-    sessions::{Says, Session, Sessions},
+    sessions::{is_ssh, Says, Session, Sessions},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
     signed::{Beat, Comes, Signed},
@@ -86,6 +86,7 @@ const STARTED: usize = 60;
 const COPY_MS: u64 = 7 * 24 * 3_600_000;
 static CHANGES: &str = "changes.json";
 static LEFT: &str = "left.json";
+static WEAK: &str = "weak.json";
 static NOT_ALL: &str = "not-all.json";
 
 /// How far below a service its programs are known.
@@ -516,9 +517,13 @@ impl Watch {
             setup,
         };
         let mut news = watch.began(now);
+        watch.forget_blind();
         watch.look_at_ports(now);
         // who is signed in already is no news
         news.extend(watch.look_at_processes(now).into_iter().filter(|news| matches!(news.what, What::Child { .. })));
+        if watch.sees_only_own() {
+            watch.sessions.begin(&watch.setup.root);
+        }
         if !had_first {
             watch.first.items = watch.items();
             watch.keep("first.json", &watch.first);
@@ -967,7 +972,9 @@ impl Watch {
             Door::In { .. } => true,
             Door::NotYet | Door::Other => false,
         };
+        let is_hidden = self.sees_only_own();
         let says = |number: &str, leader: u32| match processes.get(&leader) {
+            None if is_hidden => Says::Hidden,
             None => Says::Ended,
             Some(_) if proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
             // the first process itself, or the one with the rights of the account that it started
@@ -978,10 +985,19 @@ impl Watch {
         let mut news = Vec::new();
         for Session { leader, user, from, by, .. } in late {
             let has_shell = self.has_shell(&user);
+            if is_hidden && is_ssh(&by) {
+                news.extend(self.quiet.tell(Group::SignIn { has_shell }, format!("{user} {}", from.words()), What::SignIn { user, has_shell, from }, now));
+                continue;
+            }
             let name = format!("{user} {} through {by}", from.words());
             news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, What::SignInNotRead { user, has_shell, from, by, process: leader }, now));
         }
         news
+    }
+
+    /// Whether `/proc` shows this account only its own processes ([`machine::weak`] tells that). Process 1 is there on every server, and it belongs to root.
+    fn sees_only_own(&self) -> bool {
+        !self.processes.contains_key(&1)
     }
 
     /// Whether a process looks as if it did not run its own program yet. A thread of azrun that starts an app gives the new process its own name and the
@@ -1134,13 +1150,20 @@ impl Watch {
         matches!(what, What::Left { left } if self.left.left.iter().any(|known| left.is_known_from(known)))
     }
 
+    /// What the watch does not see on this server is told after each start: until that is fixed, no alert does not mean that all is well.
+    fn forget_blind(&self) {
+        let told: Vec<Finding> = read_json(&self.setup.desk.own_folder().join(WEAK)).unwrap_or_default();
+        if told.iter().any(Finding::is_blind) {
+            self.keep(WEAK, &told.into_iter().filter(|finding| !finding.is_blind()).collect::<Vec<_>>());
+        }
+    }
+
     /// What is not in order about the server itself. Each is told once, until it is fixed and comes back.
     fn look_at_machine(&self) -> Vec<News> {
-        let file = self.setup.desk.own_folder().join("weak.json");
-        let told: Vec<Finding> = read_json(&file).unwrap_or_default();
+        let told: Vec<Finding> = read_json(&self.setup.desk.own_folder().join(WEAK)).unwrap_or_default();
         let found = machine::weak(&self.setup.root, &self.setup.proc);
         if found != told {
-            self.keep("weak.json", &found);
+            self.keep(WEAK, &found);
         }
         found.into_iter().filter(|finding| !told.contains(finding)).map(|finding| News { what: What::Weak { finding }, times: 1 }).collect()
     }

@@ -60,6 +60,7 @@ impl Server {
         out.root.write("etc/passwd", "root:x:0:0:root:/root:/bin/bash\nweb:x:33:33::/var/www:/usr/sbin/nologin\n");
         out.root.write("home/felix/.ssh/authorized_keys", "ssh-ed25519 AAAA felix\n");
         out.proc.write("stat", "cpu 1\nbtime 1000\n");
+        out.process_of(0, 1, "systemd", 0, "/sbin/init");
         out.process(100, "azci", 1, "azci __serve");
         out.listen(&[]);
         out
@@ -205,6 +206,31 @@ fn a_sign_in_that_no_process_of_ssh_tells_is_an_alert_of_its_own() {
     let of_browser = "web is signed in from 203.0.113.5, not over ssh but through cockpit";
     assert_eq!(told, [(Weight::Critical, of_browser.to_string()), (Weight::Warning, of_ssh.to_string())]);
     assert!(alerts[1].evidence.contains(&"about: 811 800 0 sshd-session".to_string()), "{:?}", alerts[1].evidence);
+}
+
+#[test]
+fn where_the_processes_of_others_are_hidden_the_watch_says_so_at_each_start_and_tells_the_sign_ins_of_systemd() {
+    let server = Server::new();
+    fs::remove_dir_all(server.proc.0.join("1")).unwrap();
+    let session = |number: &str, user: &str, by: &str| server.root.write(&format!("run/systemd/sessions/{number}"), format!("UID=1000\nUSER={user}\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE={by}\nLEADER=801\n"));
+    let told = |alerts: Vec<Alert>| alerts.iter().map(|alert| (alert.weight(), alert.what.sentence())).collect::<Vec<_>>();
+    // this one was in before the watch began
+    session("1", "zoe", "sshd");
+    for at in [NOW, NOW + 100_000] {
+        let (mut watch, alerts) = server.begin(at);
+        assert!(told(alerts).iter().all(|(_, words)| words.starts_with("the watch was killed")));
+        let first = told(looks(&mut watch, at, 5));
+        assert!(matches!(&first[..], [(Weight::Warning, words)] if words.contains("processes of other accounts: hidden")), "{first:?}");
+        assert_eq!(told(looks(&mut watch, at + 10_000, 60)), [], "once for each start");
+    }
+    let (mut watch, _) = server.begin(NOW + 200_000);
+    looks(&mut watch, NOW + 200_000, 1);
+    session("2", "felix", "sshd");
+    session("3", "web", "cockpit");
+    let of_ssh = (Weight::Note, "sign-in: felix from 203.0.113.5".to_string());
+    assert_eq!(told(looks(&mut watch, NOW + 202_000, 1)), [of_ssh]);
+    let of_browser = (Weight::Critical, "web is signed in from 203.0.113.5, not over ssh but through cockpit".to_string());
+    assert_eq!(told(looks(&mut watch, NOW + 204_000, 30)), [of_browser]);
 }
 
 #[cfg(unix)]
@@ -475,7 +501,7 @@ fn the_evidence_has_the_process_first_then_its_parents_and_children_and_then_the
     let alerts = looks(&mut watch, NOW, 1);
     let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
     let short: Vec<String> = of_shell.evidence.iter().map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!(short[..5], ["about: 201", "parent: 200", "child: 202", "child: 203", "process: 1299"]);
+    assert_eq!(short[..6], ["about: 201", "parent: 200", "parent: 1", "child: 202", "child: 203", "process: 1299"]);
     assert_eq!(short.len(), PROCESSES);
 }
 
@@ -490,7 +516,7 @@ fn a_process_with_hundreds_of_children_leaves_places_for_the_newest_ones() {
     let alerts = looks(&mut watch, NOW, 1);
     let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
     let count = |word: &str| of_shell.evidence.iter().filter(|line| line.starts_with(word)).count();
-    assert_eq!((count("about: 201 "), count("parent: "), count("child: "), count("process: 700 ")), (1, 1, STARTED, 1));
+    assert_eq!((count("about: 201 "), count("parent: "), count("child: "), count("process: 700 ")), (1, 2, STARTED, 1));
 }
 
 #[test]

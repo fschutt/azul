@@ -4,6 +4,8 @@
 //! may come in through another program. Then no sign-in would be told, and that looks the same as a day on which nobody came. So the two are compared.
 //! Example: systemd has a session of `felix` from 203.0.113.5, its first process runs, and after a minute no process has said that `felix` is in. That is an
 //! alert of its own.
+//!
+//! Where `/proc` shows an account only its own processes, no process of ssh can be read. There the record of systemd tells the sign-in.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,6 +48,8 @@ pub enum Says {
     Elsewhere,
     /// The first process of the session has ended.
     Ended,
+    /// This account does not see the processes of others, so the record of systemd is all there is.
+    Hidden,
 }
 
 enum Known {
@@ -65,6 +69,13 @@ fn folder(root: &Path) -> PathBuf {
 /// The number of a session. The other files beside them have a dot in their name.
 fn is_number(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The numbers of the sessions that are here.
+fn numbers(root: &Path) -> BTreeSet<String> {
+    // drop: a server without systemd has no such folder
+    let files = fs::read_dir(folder(root)).into_iter().flatten().flatten();
+    files.filter_map(|file| file.file_name().into_string().ok()).filter(|name| is_number(name)).take(MOST).collect()
 }
 
 /// The session with this number. Everybody can read it, and only root can write it.
@@ -95,12 +106,15 @@ pub fn is_ssh(by: &str) -> bool {
 }
 
 impl Sessions {
+    /// Takes those that are here as told: who is signed in when the watch begins is no news.
+    pub fn begin(&mut self, root: &Path) {
+        self.0 = numbers(root).into_iter().map(|number| (number, Known::Through)).collect();
+    }
+
     /// One look. It gives the sessions from outside whose processes did not say who is in, each one once. `says`: what the processes say of the session with
     /// this number and this first process.
     pub fn look(&mut self, root: &Path, now_ms: u64, says: &dyn Fn(&str, u32) -> Says) -> Vec<Session> {
-        // drop: a server without systemd has no such folder
-        let files = fs::read_dir(folder(root)).into_iter().flatten().flatten();
-        let numbers: BTreeSet<String> = files.filter_map(|file| file.file_name().into_string().ok()).filter(|name| is_number(name)).take(MOST).collect();
+        let numbers = numbers(root);
         self.0.retain(|number, _| numbers.contains(number));
         let mut late = Vec::new();
         for (number, known) in &mut self.0 {
@@ -111,7 +125,12 @@ impl Sessions {
                     match says(number, session.leader) {
                         Says::Yes | Says::Ended => true,
                         Says::Elsewhere => is_late,
-                        Says::NotYet => {
+                        // systemd writes the record when ssh has let somebody in
+                        Says::Hidden if is_ssh(&session.by) => {
+                            late.push(session.clone());
+                            true
+                        }
+                        Says::NotYet | Says::Hidden => {
                             late.extend(is_late.then(|| session.clone()));
                             is_late
                         }
