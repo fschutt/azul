@@ -3,14 +3,10 @@
 use azlin_creds::{sign_entitlement, SeedSigner, Signer};
 use azlin_keys::{Entropy, EntropyError, Secret, Span};
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{
-    AccountKind, DayStart, EntitlementState, Features, KeyWindow, LogIndex, MetaGroupId, RegionSet,
-};
-use azlin_registry::account::{apply_entitlement, apply_invitation, files, Files, PolicyDefaults};
+use azlin_regbase::{AccountKind, DayStart, EntitlementState, Features, KeyWindow, RegionSet};
+use azlin_registry::account::{files, AccountReply, Files};
 use azlin_registry::testkit::{from_map, Fixture};
-use azlin_registry::{
-    AccountPolicy, AccountRow, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore,
-};
+use azlin_registry::{AccountPolicy, AccountRow, Change, MemRegistry, RegistryStore};
 use azlin_seams::ByteCount;
 use azlin_wire::refuse::{Forbidden, WhyForbidden};
 
@@ -120,7 +116,15 @@ impl Group {
     fn put(&mut self, body: Vec<u8>) -> Result<Taken, Refused> {
         let brought = Brought::read(body)?;
         brought.check(&self.registry.anchors().unwrap(), TODAY)?;
-        self.apply(brought)
+        match self.here(&brought) {
+            Here::ChangesNothing(said) => said,
+            Here::NeedsTheGroup => self.apply(brought),
+        }
+    }
+
+    fn here(&self, brought: &Brought) -> Here {
+        let here = brought.here(&self.registry, &Entitlements, &Policies, TODAY);
+        here.expect("the rows can be read")
     }
 
     /// The same, when that server has old keys and lets everything through.
@@ -281,6 +285,81 @@ async fn a_stranger_with_a_forged_paper_costs_the_group_nothing() {
         assert_eq!(got.refused(), Forbidden { why }.into());
     }
     assert!(bed.desk.entries().is_empty(), "{:?}", bed.desk.entries());
+}
+
+/// RED when a customer can fill the log of the metadata group with her own good entitlement, or when the server in front says
+/// something else than the group would.
+#[tokio::test]
+async fn a_paper_that_changes_nothing_costs_the_group_nothing() {
+    let pay = key(1);
+    let mut group = Group::new(trusted(&pay), trusted(&key(2)));
+    let first = signed(&pay, plan(1, 1_000));
+    let family = EntitlementClaims {
+        kind: AccountKind::Family,
+        ..plan(3, 1_000)
+    };
+    let newest = signed(&pay, family);
+    let guest = signed(&pay, invitation(&link(), 1_000));
+    for new in [&first, &newest, &guest] {
+        assert_eq!(group.put(new.clone()), Ok(Taken::Now));
+    }
+    assert_eq!(group.entries, 3);
+    let changes_nothing = [
+        (first.clone(), Ok(Taken::Older { newest: 3 })),
+        (newest.clone(), Ok(Taken::Already)),
+        (guest.clone(), Ok(Taken::Already)),
+        (
+            signed(&pay, plan(3, 9_000)),
+            Ok(Taken::AnotherWithThisNumber),
+        ),
+        (
+            signed(&pay, invitation(&link(), 9_000)),
+            Ok(Taken::AnotherWithThisNumber),
+        ),
+        // a family does not become a person
+        (signed(&pay, plan(4, 1_000)), Err(no_entitlement())),
+    ];
+    for (body, said) in &changes_nothing {
+        assert_eq!(group.put(body.clone()), *said);
+        assert_eq!(group.entries, 3);
+    }
+    for (body, said) in &changes_nothing {
+        assert_eq!(group.put_unseen(body.clone()), *said);
+    }
+
+    // the same over a connection
+    let bed = Bed::new();
+    let alice = group.alice();
+    bed.desk.around().registry = group.registry;
+    let (visitor, _) = bed.stranger();
+    for (body, said) in [
+        (&newest, EntitlementTaken::Already),
+        (
+            &first,
+            EntitlementTaken::Older {
+                newest: EntitlementNumber::new(3).unwrap(),
+            },
+        ),
+    ] {
+        let got = bed.ask(&visitor, EntitlementPut {}, body).await;
+        assert_eq!(got.done::<EntitlementPutAnswer>().outcome, said);
+    }
+    assert!(bed.desk.around().orders.is_empty());
+    // a newer one is an order
+    let said = AccountReply::of(&alice, AccountWrite::Updated);
+    let said = Answer::Account(AccountOutcome::Done(said));
+    bed.desk.around().replies.push_back(said);
+    let number = EntitlementNumber::new(4).unwrap();
+    let next = EntitlementClaims {
+        kind: AccountKind::Family,
+        ..plan(4, 2_000)
+    };
+    let got = bed
+        .ask(&visitor, EntitlementPut {}, &signed(&pay, next))
+        .await;
+    let answer = got.done::<EntitlementPutAnswer>();
+    assert_eq!(answer.outcome, EntitlementTaken::Now { number });
+    assert_eq!(bed.desk.around().orders.len(), 1);
 }
 
 /// RED when a paper of tomorrow, a paper with another byte or a piece of one becomes a plan.

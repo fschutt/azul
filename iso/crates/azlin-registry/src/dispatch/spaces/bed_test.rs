@@ -371,7 +371,8 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
     }
 }
 
-fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
+/// What a server hands in with every order, with these teams and lists in its memory.
+pub fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
     Checks {
         signatures: &Sets,
         teams,
@@ -806,7 +807,8 @@ impl Bed {
     pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
         let new = NewKeys {
             account: account(),
-            by: device(by),
+            member: member(by),
+            device: device(by),
             keys: NewWraps {
                 keys: List::new(keys).expect("a few keys"),
             },

@@ -4016,7 +4016,7 @@ pub enum TestCmd {
     },
     /// Real storage servers and the real client, each in a process of its own: what the client was told is
     /// there after a server was killed, also with a second one before the repair, and a wrong key gets nothing.
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", feature = "native-test"))]
     Native {
         /// Only this test (it may be given more than once); without it all of them.
         #[arg(long, value_enum)]
@@ -4044,7 +4044,7 @@ pub enum TestCmd {
         folder: std::path::PathBuf,
     },
     /// One client of `azctl test native`. That test starts it.
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", feature = "native-test"))]
     NativeDevice {
         /// The file with what this client does.
         #[arg(long)]
@@ -6306,7 +6306,7 @@ async fn run(
                 }
                 return Ok(testing::summary(&suites));
             }
-            #[cfg(feature = "dev")]
+            #[cfg(all(feature = "dev", feature = "native-test"))]
             TestCmd::Native {
                 only,
                 rounds,
@@ -6330,7 +6330,7 @@ async fn run(
                 let suite = testing::native_e2e::run(&args).await?;
                 return Ok(testing::summary(&[suite]));
             }
-            #[cfg(feature = "dev")]
+            #[cfg(all(feature = "dev", feature = "native-test"))]
             TestCmd::NativeDevice { orders } => {
                 return testing::native_e2e::device::run(&orders).await;
             }

@@ -115,6 +115,10 @@ impl Visitor {
             Next::Work => return Turn::Work,
             Next::Device => return Turn::Device,
             Next::Unwrap(_) => return Turn::Show(stopped(Stop::NotForYou).to_string()),
+            // The host of the page asks one storage, and the link says that it is in another one. The apps can go there.
+            Next::Show(Shown::Stopped(Stop::NotThere)) if self.visit.link().storage().is_some() => {
+                return Turn::Show(stopped(Stop::AppOnly).to_string())
+            }
             Next::Show(shown) => return Turn::Show(json_of(shown).to_string()),
         };
         match self.sent(&question) {

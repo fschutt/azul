@@ -25,7 +25,7 @@
 //!
 //! | row | key | what |
 //! |---|---|---|
-//! | [`SyncFact::Restores`] | - | the number of the newest restore |
+//! | [`SyncFact::Restores`] | - | the numbers of the newest restores |
 //! | [`SyncFact::Signed`] | number of the restore | the signatures of its record: one record can be about many spaces |
 //!
 //! They are one table, `reg_sync_row`. The bytes of a key sort like the key itself, so the records of one log lie behind each other.
@@ -142,8 +142,6 @@ pub struct SpaceSync {
     pub heads: Option<KeptHeads>,
     /// The newest restore that touched this space.
     pub restores: RestoreEpoch,
-    /// How often this space came back out of a copy of the storage. The numbers of its logs go on far above the last one of the copy then.
-    pub copies: u32,
     /// How many holds lie on the whole space.
     pub holds: u32,
     /// How many logs with a name the space has.
@@ -155,9 +153,28 @@ impl SpaceSync {
     pub const EMPTY: SpaceSync = SpaceSync {
         heads: None,
         restores: RestoreEpoch::ZERO,
-        copies: 0,
         holds: 0,
         logs: 0,
+    };
+}
+
+/// The numbers of the newest restores, of the group and not of one account.
+///
+/// Example: the storage came back out of a copy with the restore 7. Later the operator set the files of one space back with the restore 9. Then a
+/// restore needs a number above 9, and the numbers of new messages begin with 7: every log is still there as it was before the 9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewestRestores {
+    /// The newest one of both kinds. The next restore has a number above it.
+    pub any: RestoreEpoch,
+    /// The newest one of the whole storage.
+    pub of_storage: RestoreEpoch,
+}
+
+impl NewestRestores {
+    /// A storage that never was set back.
+    pub const NONE: NewestRestores = NewestRestores {
+        any: RestoreEpoch::ZERO,
+        of_storage: RestoreEpoch::ZERO,
     };
 }
 
@@ -332,8 +349,6 @@ pub struct LogEndRow {
     pub log: WhichLog,
     pub end: RecordPlace,
     pub time: LeaderTime,
-    /// [`SpaceSync::copies`] when the last record was written.
-    pub copies: u32,
     /// The newest pack with records of it. `None`: nobody has tidied up yet.
     pub packed: Option<PackedEnd>,
     /// The newest record that is only in a pack and no longer here.
@@ -388,8 +403,6 @@ pub struct PackedRow {
     pub from: BeforeRecord,
     pub through: RecordPlace,
     pub pack: PackName,
-    /// How many records are in the pack. Their numbers can have a gap: after a copy of the storage was brought back they go on far above.
-    pub count: u64,
     /// The sum over all records in the pack, see [`Sum`].
     pub sum: Sum,
     /// Until when the records from `first` to `through` are still here too.
@@ -502,7 +515,7 @@ pub enum SyncFact {
     Waits(SpaceId, WaitRow),
     Restore(SpaceId, RestoreRow),
     Ends(SpaceId, EndsRow),
-    Restores(RestoreEpoch),
+    Restores(NewestRestores),
     Signed(SignedRow),
     OfTeam(SignedRow),
 }
@@ -941,7 +954,6 @@ impl Canon for SpaceSync {
             }
         }
         w.u64(self.restores.get());
-        w.u32(self.copies);
         w.u32(self.holds);
         w.u32(self.logs);
     }
@@ -958,7 +970,6 @@ impl Canon for SpaceSync {
         Ok(SpaceSync {
             heads,
             restores: RestoreEpoch::new(r.u64()?),
-            copies: r.u32()?,
             holds: r.u32()?,
             logs: r.u32()?,
         })
@@ -1149,7 +1160,6 @@ impl Canon for LogEndRow {
         put_log(w, self.log);
         put_place(w, &self.end);
         self.time.put(w);
-        w.u32(self.copies);
         match &self.packed {
             None => w.u8(0),
             Some(packed) => {
@@ -1166,7 +1176,6 @@ impl Canon for LogEndRow {
             log: get_log(r)?,
             end: get_place(r)?,
             time: LeaderTime::get(r)?,
-            copies: r.u32()?,
             packed: match r.u8()? {
                 0 => None,
                 1 => Some(PackedEnd {
@@ -1237,7 +1246,6 @@ impl Canon for PackedRow {
         }
         put_place(w, &self.through);
         w.raw(self.pack.as_bytes());
-        w.u64(self.count);
         self.sum.put(w);
         match self.rows {
             PackedRows::Until(time) => {
@@ -1261,7 +1269,6 @@ impl Canon for PackedRow {
             },
             through: get_place(r)?,
             pack: PackName::from_bytes(r.array::<32>()?),
-            count: r.u64()?,
             sum: Sum::get(r)?,
             rows: match r.u8()? {
                 1 => PackedRows::Until(LeaderTime::get(r)?),
@@ -1384,7 +1391,8 @@ impl Canon for SyncFact {
             }
             SyncFact::Restores(newest) => {
                 w.u8(13);
-                w.u64(newest.get());
+                w.u64(newest.any.get());
+                w.u64(newest.of_storage.get());
             }
             SyncFact::Signed(row) => {
                 w.u8(14);
@@ -1429,7 +1437,12 @@ impl Canon for SyncFact {
                     bytes: <ByteCount as Canon>::get(r)?,
                 }))
             }
-            13 => return Ok(SyncFact::Restores(RestoreEpoch::new(r.u64()?))),
+            13 => {
+                return Ok(SyncFact::Restores(NewestRestores {
+                    any: RestoreEpoch::new(r.u64()?),
+                    of_storage: RestoreEpoch::new(r.u64()?),
+                }))
+            }
             14 => return Ok(SyncFact::Signed(SignedRow::get(r)?)),
             15 => return Ok(SyncFact::OfTeam(SignedRow::get(r)?)),
             _ => {}

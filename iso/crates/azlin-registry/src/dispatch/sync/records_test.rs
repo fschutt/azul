@@ -3,16 +3,16 @@
 use azlin_content::pack::pack_name;
 use azlin_links::PublicLinkId;
 use azlin_regbase::{AccountId, Again, LogName, Named, RecordNumber, RecordPlace};
-use azlin_seams::{Epoch, Hash48, Span};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch, Span};
 use azlin_sync_node::{
-    write_pack, BeforeRecord, LoggedRecord, Order, RecordAuthor, SignedRecord, TidyUp, What,
+    write_pack, BeforeRecord, LogId, LoggedRecord, Order, RecordAuthor, SignedRecord, TidyUp, What,
     WhichLog, LOG_CAP,
 };
 use azlin_wire::limits::LOG_ENDS_MOST;
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{Deleted, NeededBy, Ordered, Rest};
 
-use super::bed::{in_order, read_again, signed, signed_again, Bed, Who, With};
+use super::bed::{in_order, read_again, signed, signed_again, Bed, Who, With, SPACE};
 use super::read::LogRead;
 use super::records::{page, PackRead};
 use super::refused::{BadRecord, NoSync, NotHis};
@@ -26,6 +26,10 @@ use Who::{Anna, Bob, Carol, Mallory};
 
 const CHAT: LogName = LogName::from_bytes([0x61; 16]);
 const NAMED: WhichLog = WhichLog::Named { log: CHAT };
+const THE_LOG: LogId = LogId {
+    space: SPACE,
+    log: NAMED,
+};
 const HOUR: Span = Span::hours(1);
 
 const BAD_PACK: NoSync = NoSync::Record(BadRecord::Pack);
@@ -58,7 +62,7 @@ impl Packed {
 
     /// What the server finds in it. `older` is the last record of the pack that it takes the place of.
     fn read(&self, older: Option<u64>) -> Option<PackRead> {
-        PackRead::of(&self.word, &self.bytes, older.map(number))
+        PackRead::of(&self.word, THE_LOG, &self.bytes, older.map(number))
     }
 }
 
@@ -266,6 +270,52 @@ fn a_full_log_still_takes_a_stop() {
     bed.says(Bob, CHAT, b"one more");
 }
 
+// ---- after a restore of the whole storage ----
+
+/// What was written after the copy is lost, and some devices have read it. The next message has the next place, and a number above all of them.
+#[test]
+fn after_a_restore_a_log_goes_on_far_above_its_last_number() {
+    let at = |restore, place| RecordNumber::at(RestoreEpoch::new(restore), place);
+    let mut bed = Bed::new();
+    bed.talks(2);
+    bed.comes_back_by(7);
+    for place in [3, 4] {
+        let next = bed.says(Bob, CHAT, b"after the first one").number;
+        assert_eq!(Some(next), at(7, place));
+    }
+    // Two more, and nobody wrote in between.
+    bed.comes_back_by(8);
+    bed.comes_back_by(9);
+    let next = bed.says(Bob, CHAT, b"after the third one").number;
+    assert_eq!(Some(next), at(9, 5));
+    let other = LogName::from_bytes([0x62; 16]);
+    let first = bed.says(Anna, other, b"a new conversation").number;
+    assert_eq!(Some(first), at(9, 1));
+
+    // A pack has the messages from before and after, and the log can be read on behind it.
+    let all = bed.logged(CHAT);
+    let numbers: Vec<Option<RecordNumber>> = all.iter().map(|one| Some(one.seq)).collect();
+    assert_eq!(numbers, [at(0, 1), at(0, 2), at(7, 3), at(7, 4), at(9, 5)]);
+    bed.puts_away(&Packed::of(&all), None)
+        .expect("a pack that has them");
+    let through = at(9, 5).expect("a place");
+    assert_eq!(bed.reads(NAMED, 1), LogRead::InPacks { through });
+    let behind = through.next().expect("a place").get();
+    assert_eq!(bed.numbers(behind), [behind], "the word about the pack");
+}
+
+/// Without that a device could take a message of the lost days for the one that got its number later. A registry with an older restore than the log
+/// names is damaged, and it says so.
+#[test]
+fn a_log_does_not_go_back_behind_a_restore() {
+    let mut bed = Bed::new();
+    bed.comes_back_by(9);
+    bed.talks(1);
+    bed.comes_back_by(7);
+    let message = bed.message(Anna, CHAT, b"hello");
+    assert!(bed.breaks_off(message));
+}
+
 // ---- a pack takes the place of old messages ----
 
 #[test]
@@ -291,7 +341,10 @@ fn old_messages_are_read_out_of_their_pack_and_leave_the_registry_later() {
     assert_eq!(bed.numbers(5), [5, 6, 7]);
 
     // What the pack has back out of it is what stood there: the text, the time, the number and the signature.
-    let back = pack.word.open(&pack.bytes).expect("the pack that was sent");
+    let back = pack
+        .word
+        .open(THE_LOG, &pack.bytes)
+        .expect("the pack that was sent");
     assert_eq!(back, all[..4]);
 }
 

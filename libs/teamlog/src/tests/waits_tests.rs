@@ -685,6 +685,39 @@ fn the_thief_of_a_second_laptop_makes_no_new_paper_at_once() {
     assert_eq!(ends(&out), [WaitEnd::DeviceOut]);
 }
 
+/// Anna sells her old phone, and later her second laptop is stolen. Only the second one is a lock: her links from
+/// before that moment do not open any more.
+#[test]
+fn a_lock_is_written_down_beside_the_person_and_a_sold_phone_is_none() {
+    let mut kit = team();
+    let locked_at = |kit: &SignedKit| kit.state.member(&member(ANNA)).expect("Anna").locked_at;
+    kit.must(4, device_add_op(ANNA, 90));
+    kit.wait(Span::days(365));
+    kit.must(LAPTOP, device_remove_op(PHONE));
+    assert_eq!(locked_at(&kit), None);
+    let lock = Op::DeviceRemove {
+        which: Which::AllBut {
+            member: member(ANNA),
+            device: device(LAPTOP),
+        },
+        wipe: Wipe::Erase,
+    };
+    kit.send_unseen(LAPTOP, lock).expect("admitted");
+    assert!(!is_in(&kit, 90));
+    let out = kit
+        .state
+        .device(&device(90))
+        .expect("the laptop")
+        .revoked_at;
+    assert!(out.is_some());
+    assert_eq!(locked_at(&kit), out);
+    // Nobody's finger was there, so the files go a day later. The moment of the lock stays: a link that she made in
+    // between is hers.
+    assert_eq!(ends(&kit.wait(Span::hours(24))), [WaitEnd::Counts]);
+    assert_eq!(locked_at(&kit), out);
+    everybody_reads_the_same(&kit);
+}
+
 /// A phone asks for a new set alone, and an admin brings a second laptop in. Thirty days later the set counts, and
 /// with it Anna's key is due. That was not so when the laptop came, so its first set waits like every other one.
 #[test]

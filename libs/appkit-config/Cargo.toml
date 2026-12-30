@@ -19,7 +19,8 @@ publish = false
 azlin-cluster-map = { path = "../cluster-map" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-azlin-storage = { path = "../storage" }
+# The program that packs pictures switches on `pictures` itself.
+azlin-storage = { path = "../storage", default-features = false }
 # The signature of an operator's card (`operators`), its keys and its id. In the tree through azlin-storage.
 azlin-crypto = { path = "../crypto" }
 base64 = "0.22"

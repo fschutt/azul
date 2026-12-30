@@ -16,7 +16,7 @@ use azlin_syscalls::{
 };
 use serde::Serialize;
 
-use super::{Holds, Question, Start, Told, Volume};
+use super::{Holds, KeptBy, Question, Start, Told, Volume, USER};
 use crate::{
     contract::{exit::Fault, roles},
     init::{locks, parse},
@@ -67,7 +67,10 @@ pub fn begin(words: &[String], wanted: u32) -> anyhow::Result<Begun> {
     let line = sys_raw::line_to_init()
         .map_err(|e| Fault::locks(format!("handle 3, the line to init: {e}")))?;
     let disk = File::from(io::stdin().as_fd().try_clone_to_owned()?);
-    super::leave_root(question.needs())
+    // before the change of the user: after it, this file still belongs to root
+    super::goes_first()
+        .map_err(|e| Fault::locks(format!("its place when memory runs out: {e}")))?;
+    super::leave_root(USER, question.needs(), KeptBy::ThisProgram)
         .map_err(|e| Fault::locks(format!("the rights of root: {e}")))?;
     super::work_little().map_err(|e| Fault::locks(format!("the time to work: {e}")))?;
     locks::close(Node::Disks, &nothing(), wanted)?;

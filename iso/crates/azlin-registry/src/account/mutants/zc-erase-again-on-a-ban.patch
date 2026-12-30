@@ -1,0 +1,16 @@
+# row: SAFETY-zc-erase-again-on-a-ban
+# why: an account that an operator has closed goes all the same
+# killers: azlin-registry:erase_again_erases_nobody_without_a_line azlin-erasure:a_banned_account_does_not_go_with_that_word_either
+diff --git a/iso/crates/azlin-erasure/src/steps.rs b/iso/crates/azlin-erasure/src/steps.rs
+--- a/iso/crates/azlin-erasure/src/steps.rs
++++ b/iso/crates/azlin-erasure/src/steps.rs
+@@ -236,8 +236,7 @@
+     let paper = match store.account(&account, now).map_err(NotAgain::Store)? {
+         AccountNow::Missing => return Err(NotAgain::Gone),
+         AccountNow::There { is, paper } => match is {
+-            AccountIs::Banned => return Err(NotAgain::Banned),
+-            AccountIs::InUse | AccountIs::Deleting => paper,
++            AccountIs::Banned | AccountIs::InUse | AccountIs::Deleting => paper,
+         },
+     };
+     let line = with_paper(account, Some(line), paper, now);
