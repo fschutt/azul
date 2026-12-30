@@ -6,15 +6,20 @@
 //! ends with an error in a WASM job, and `azci check` sends the job to a native node.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     path::{Component, Path, PathBuf},
+    rc::Rc,
 };
 
 use crate::shell::Command;
 
 /// The most bytes of a `Cargo.lock` that is read.
 const MOST_LOCK: u64 = 16 << 20;
+/// In so many folders of a checkout a `Cargo.lock` is looked for.
+const MOST_FOLDERS: usize = 5_000;
+/// No system opens a longer path.
+const LONGEST_PATH: usize = 4_096;
 /// The most repositories that are named for one command.
 const MOST_REPOSITORIES: usize = 8;
 
@@ -97,40 +102,69 @@ impl Folder {
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Folder::NotKnown,
             }
         }
-        Folder::At(folder)
+        if folder.as_os_str().len() > LONGEST_PATH { Folder::NotKnown } else { Folder::At(folder) }
     }
 }
 
-/// The repositories that `command` needs, by the `Cargo.lock` next to its package or in a folder above it. The error names the file that says
-/// nothing.
-pub fn needed(root: &Path, folder: &Folder, command: &Command, sub: &str) -> Result<Vec<Repository>, String> {
-    if !READS_PACKAGES.contains(&sub) {
-        return Ok(Vec::new());
-    }
-    let folder = match manifest_path(command) {
-        Some(file) => folder.enter(file.strip_suffix("Cargo.toml").map_or(file, |folder| if folder.is_empty() { "." } else { folder })),
-        None => folder.clone(),
-    };
-    let Folder::At(folder) = folder else { return Ok(Vec::new()) };
-    let named = |file: &Path, why: &NoLock| format!("{}: {why}", file.display());
-    match lock_above(root, &folder).map_err(|(file, why)| named(&file, &why))? {
-        Some((file, text)) => of_lock(&text).map_err(|why| named(&file, &why)),
-        None => Ok(Vec::new()),
-    }
+/// The repositories that the packages of a folder come from, or the name of the `Cargo.lock` that says nothing.
+type Found = Rc<Result<Vec<Repository>, String>>;
+
+/// What the `Cargo.lock` files of a checkout say, by the folder of the package. A script can start cargo in each of its lines: a file is read once.
+#[derive(Default)]
+pub struct Locks {
+    known: HashMap<PathBuf, Found>,
 }
 
-/// The `Cargo.lock` that counts for a package in `folder` of the checkout `root`, and its text: the one in this folder, else the next one above it.
-/// `None`: there is none. One that cannot be read is an error with its name, and the next one above does not take its place.
-pub fn lock_above(root: &Path, folder: &Path) -> Result<Option<(PathBuf, String)>, (PathBuf, NoLock)> {
-    for at in folder.ancestors() {
-        let file = at.join("Cargo.lock");
-        match crate::fsio::read_inside(root, &file.to_string_lossy(), MOST_LOCK) {
-            Ok(Some(text)) => return Ok(Some((file, text))),
-            Ok(None) => {}
-            Err(why) => return Err((file, NoLock::NotRead(why))),
+impl Locks {
+    /// The repositories that `command` needs, by the `Cargo.lock` next to its package or in a folder above it. The error names the file that says
+    /// nothing.
+    pub fn needed(&mut self, root: &Path, folder: &Folder, command: &Command, sub: &str) -> Result<Vec<Repository>, String> {
+        if !READS_PACKAGES.contains(&sub) {
+            return Ok(Vec::new());
         }
+        let folder = match manifest_path(command) {
+            Some(file) => folder.enter(file.strip_suffix("Cargo.toml").map_or(file, |folder| if folder.is_empty() { "." } else { folder })),
+            None => folder.clone(),
+        };
+        let Folder::At(folder) = folder else { return Ok(Vec::new()) };
+        (*self.above(root, &folder)).clone()
     }
-    Ok(None)
+
+    /// What the `Cargo.lock` says that counts for a package in `folder` of the checkout `root`: the one in this folder, else the next one above it. One that
+    /// cannot be read is an error with its name, and the next one above does not take its place.
+    fn above(&mut self, root: &Path, folder: &Path) -> Found {
+        let named = |file: &Path, why: &NoLock| format!("{}: {why}", file.display());
+        let mut passed = Vec::new();
+        let mut found = None;
+        for at in folder.ancestors() {
+            if let Some(known) = self.known.get(at) {
+                found = Some(known.clone());
+                break;
+            }
+            if self.known.len() + passed.len() >= MOST_FOLDERS {
+                return Rc::new(Err(format!("the commands of cargo stand in more than {MOST_FOLDERS} folders")));
+            }
+            passed.push(at.to_path_buf());
+            found = match lock_in(root, at) {
+                Ok(None) => continue,
+                Ok(Some((file, text))) => Some(Rc::new(of_lock(&text).map_err(|why| named(&file, &why)))),
+                Err((file, why)) => Some(Rc::new(Err(named(&file, &why)))),
+            };
+            break;
+        }
+        let found = found.unwrap_or_else(|| Rc::new(Ok(Vec::new())));
+        self.known.extend(passed.into_iter().map(|at| (at, found.clone())));
+        found
+    }
+}
+
+/// The `Cargo.lock` of this one folder, and its text; `None`: there is none.
+fn lock_in(root: &Path, folder: &Path) -> Result<Option<(PathBuf, String)>, (PathBuf, NoLock)> {
+    let file = folder.join("Cargo.lock");
+    match crate::fsio::read_inside(root, &file.to_string_lossy(), MOST_LOCK) {
+        Ok(text) => Ok(text.map(|text| (file, text))),
+        Err(why) => Err((file, NoLock::NotRead(why))),
+    }
 }
 
 fn manifest_path(command: &Command) -> Option<&str> {

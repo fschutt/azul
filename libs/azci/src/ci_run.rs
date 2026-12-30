@@ -373,7 +373,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 needs: job.needs.clone(),
                 always: job.status_check,
                 fate: fate_of(workflow, job, verdict.map(|verdict| verdict.of_cell(&job.id)), listing),
-                stays: job_run::stays_with_the_repository(workflow, job, planned.as_ref(), &tools),
+                stays: job_run::stays_with_the_repository(workflow, job, planned.as_ref(), &tools, listing.scripts()),
                 tools: tools.into_iter().collect(),
                 tool_marks: tool_marks.into_iter().collect(),
                 caches,

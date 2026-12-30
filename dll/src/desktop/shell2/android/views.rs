@@ -17,7 +17,7 @@ use azul_layout::window_state::WindowCreateOptions;
 use super::{make_common, AndroidWindow, RenderBackend};
 use crate::{
     desktop::shell2::{
-        android_core::{a11y_refresh::ScrollRefresh, slop::TapSlop},
+        android_core::a11y_refresh::ScrollRefresh,
         common::{debug_server, event::PlatformWindow},
     },
     log_debug, log_error, log_info,
@@ -198,9 +198,8 @@ impl AndroidWindow {
         self.present.surface_changed();
         self.needs_rerender = true;
         // A finger that was down belonged to the other window; the IME and TalkBack read the new one.
-        self.tap = TapSlop::default();
+        self.common.first_fingers.clear();
         self.touch_pan_last = None;
-        self.primary_pointer_id = None;
         self.pan_pointer_id = None;
         self.pan_speed.clear();
         self.ime_dirty = true;

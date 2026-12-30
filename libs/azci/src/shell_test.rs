@@ -460,7 +460,7 @@ fn a_command_is_looked_for_in_the_scripts_that_a_script_starts_and_each_is_read_
         "b.sh" => Some("docker ps\n".to_string()),
         _ => None,
     };
-    let found = |script: &str| any_command(script, Shell::Bash, 2, &read, &is);
+    let found = |script: &str| any_command(script, Shell::Bash, 2, &read, &is, &mut HashMap::new());
     for script in ["docker ps", "bash b.sh", "./b.sh", "./a.sh", ". b.sh", "bash -o pipefail -c 'bash b.sh'", "bash gone.sh; bash b.sh"] {
         assert!(found(script), "{script}");
     }
@@ -470,6 +470,19 @@ fn a_command_is_looked_for_in_the_scripts_that_a_script_starts_and_each_is_read_
         asked.set(asked.get() + 1);
         Some("bash a.sh\n".repeat(5_000))
     };
-    assert!(!any_command("bash a.sh\nbash a.sh\n", Shell::Bash, 2, &itself, &is));
+    let mut known = HashMap::new();
+    assert!(!any_command("bash a.sh\nbash ./a.sh\nbash .//a.sh\n", Shell::Bash, 2, &itself, &is, &mut known));
     assert_eq!(asked.get(), 2);
+    // the next step that starts the same script has its answer already, also when that is a yes
+    assert!(!any_command("bash a.sh\n", Shell::Bash, 2, &itself, &is, &mut known));
+    assert_eq!(asked.get(), 2);
+    let once = |file: &str| {
+        asked.set(asked.get() + 1);
+        read(file)
+    };
+    known.clear();
+    for _ in 0..3 {
+        assert!(any_command("bash b.sh\n", Shell::Bash, 2, &once, &is, &mut known));
+    }
+    assert_eq!(asked.get(), 3);
 }

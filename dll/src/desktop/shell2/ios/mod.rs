@@ -40,11 +40,12 @@ use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
 
 use crate::{
     desktop::shell2::{
-        android_core::slop::{Lift as SlopLift, Move as SlopMove, TapSlop},
+        android_core::slop::Move as SlopMove,
         common::{
             debug_server::LogCategory,
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
-            ios_logic::{edge_pan_goes_back, mouse_plan, CursorPlan, HitPlan, TouchPhase, UIKIT_GESTURES},
+            first_finger::{self, FingerAt, FingerEvent, MouseAfter, TouchPhase, Toucher},
+            ios_logic::{edge_pan_goes_back, UIKIT_GESTURES},
             WindowError,
         },
         headless::CpuBackend,
@@ -455,7 +456,7 @@ fn blit_last_frame(window: &mut IOSWindow, layer: *mut Object) {
 fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: u8) {
     use azul_core::{
         geom::LogicalPosition,
-        window::{CursorPosition, TouchPoint, TouchPointVec},
+        window::{TouchPoint, TouchPointVec},
     };
 
     let window = match unsafe { azul_ios_window() } {
@@ -618,165 +619,82 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         }
     }
 
-    // Emulated mouse follows the primary touch by `UITouch` identity (born on `Began`,
-    // never inherited by later fingers, released when it lifts). `pos` is `None` for non-primary moves.
     let position_of = |id: u64| points.iter().find(|p| p.id == id).map(|p| p.position);
-    if phase == 0 {
-        // Only the first finger of a group becomes primary (`ios_logic::primary_after_began`).
-        let fingers_before = window.common.touch_state_mut().num_touches;
-        let landed: Vec<u64> = points.iter().map(|p| p.id).collect();
-        window.primary_touch_id = crate::desktop::shell2::common::ios_logic::primary_after_began(
-            window.primary_touch_id,
-            fingers_before,
-            &landed,
-        );
-    }
-    let primary_in_set = window
-        .primary_touch_id
-        .is_some_and(|id| position_of(id).is_some());
-    let pos: Option<LogicalPosition> = window.primary_touch_id.and_then(position_of);
-
-    // Touch slop (`android_core::slop`) and mouse plan (`ios_logic::mouse_plan`):
-    // a finger acts as a tap candidate (holding pointer position without scrolling) until it moves
-    // past the slop threshold; crossing it transitions to a pan. Cancelled touches release without
-    // clicking; Apple Pencil and pointer events bypass slop.
-    let primary_pos = pos.map(|p| (p.x, p.y));
     let touch_phase = match phase {
         0 => TouchPhase::Began,
         1 => TouchPhase::Moved,
         2 => TouchPhase::Ended,
         _ => TouchPhase::Cancelled,
     };
-    let mut slop_move: Option<SlopMove> = None;
-    let mut slop_lift: Option<SlopLift> = None;
-    // The finger stopped a list that was still rolling.
-    let mut caught = false;
-    if primary_in_set {
-        match phase {
-            0 => {
-                let applies = window
-                    .primary_touch_id
-                    .and_then(|id| touch_types.iter().find(|(touch, _)| *touch == id))
-                    .is_none_or(|(_, kind)| *kind == 0);
-                match primary_pos {
-                    Some(at) => window.tap.down(applies, at, UIKIT_GESTURES.pan_threshold_points),
-                    None => window.tap.cancel(),
-                }
-                caught = window.common.layout_window.as_mut().is_some_and(|lw| {
-                    lw.scroll_manager
-                        .catch_fling(azul_core::task::Instant::from(std::time::Instant::now()))
-                }) && window.tap.caught_a_roll();
-            }
-            1 => slop_move = primary_pos.map(|at| window.tap.moved(at)),
-            2 => slop_lift = Some(window.tap.up()),
-            3 => window.tap.cancel(),
-            _ => {}
-        }
-    }
-    // It presses nothing (what is under it was flying past), and it takes the list along from its first move.
-    let mouse_phase = if caught { TouchPhase::Cancelled } else { touch_phase };
-    let plan = mouse_plan(mouse_phase, primary_in_set, slop_move, slop_lift);
-    // Release active engine gesture/drag/scroll state when UIKit cancels the touch.
-    if touch_phase == TouchPhase::Cancelled {
-        if let Some(lw) = window.common.layout_window.as_mut() {
-            lw.cancel_touch_gestures();
-        }
-    }
+    let down_before = window.common.current_window_state().touch_state.num_touches;
 
     // Snapshot previous state for the diff pipeline; mirrors Android.
     window.snapshot_window_state_baseline("ios.handle_touch");
 
-    {
-        // Update `TouchState` first so mouse emulation sees the remaining finger count;
-        // `touchesEnded:`/`touchesCancelled:` report only the ending touches, not active ones.
-        let remaining = {
-            let ts = window.common.touch_state_mut();
-            match phase {
-                0 | 1 => {
-                    // Began / moved -> merge by ID. Replace existing entries
-                    // with the new sample; append new IDs.
-                    let mut existing: Vec<TouchPoint> =
-                        ts.touch_points.clone().into_library_owned_vec();
-                    for new_point in &points {
-                        if let Some(slot) = existing.iter_mut().find(|p| p.id == new_point.id) {
-                            *slot = *new_point;
-                        } else {
-                            existing.push(*new_point);
-                        }
+    // Update `TouchState` first so that the first finger sees how many are left;
+    // `touchesEnded:`/`touchesCancelled:` report only the ending touches, not active ones.
+    let down_after = {
+        let ts = window.common.touch_state_mut();
+        match touch_phase {
+            TouchPhase::Began | TouchPhase::Moved => {
+                // Began / moved -> merge by ID. Replace existing entries
+                // with the new sample; append new IDs.
+                let mut existing: Vec<TouchPoint> =
+                    ts.touch_points.clone().into_library_owned_vec();
+                for new_point in &points {
+                    if let Some(slot) = existing.iter_mut().find(|p| p.id == new_point.id) {
+                        *slot = *new_point;
+                    } else {
+                        existing.push(*new_point);
                     }
-                    ts.touch_points = TouchPointVec::from_vec(existing);
-                    // Coalesced and predicted samples are per-frame; replace rather than append.
-                    ts.coalesced_points = TouchPointVec::from_vec(coalesced.clone());
-                    ts.predicted_points = TouchPointVec::from_vec(predicted.clone());
                 }
-                2 | 3 => {
-                    // Ended / cancelled -> drop the reported IDs.
-                    let drop_ids: Vec<u64> = points.iter().map(|p| p.id).collect();
-                    let mut existing: Vec<TouchPoint> =
-                        ts.touch_points.clone().into_library_owned_vec();
-                    existing.retain(|p| !drop_ids.contains(&p.id));
-                    ts.touch_points = TouchPointVec::from_vec(existing);
-                    // A finished touch has no future, so a prediction that
-                    // outlived it would draw a stroke past where the user
-                    // lifted.
-                    ts.coalesced_points = TouchPointVec::from_vec(Vec::new());
-                    ts.predicted_points = TouchPointVec::from_vec(Vec::new());
-                }
-                _ => {}
+                ts.touch_points = TouchPointVec::from_vec(existing);
+                // Coalesced and predicted samples are per-frame; replace rather than append.
+                ts.coalesced_points = TouchPointVec::from_vec(coalesced.clone());
+                ts.predicted_points = TouchPointVec::from_vec(predicted.clone());
             }
-            ts.num_touches = ts.touch_points.len();
-            ts.num_touches
-        };
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                // Ended / cancelled -> drop the reported IDs.
+                let drop_ids: Vec<u64> = points.iter().map(|p| p.id).collect();
+                let mut existing: Vec<TouchPoint> =
+                    ts.touch_points.clone().into_library_owned_vec();
+                existing.retain(|p| !drop_ids.contains(&p.id));
+                ts.touch_points = TouchPointVec::from_vec(existing);
+                // A finished touch has no future, so a prediction that
+                // outlived it would draw a stroke past where the user
+                // lifted.
+                ts.coalesced_points = TouchPointVec::from_vec(Vec::new());
+                ts.predicted_points = TouchPointVec::from_vec(Vec::new());
+            }
+        }
+        ts.num_touches = ts.touch_points.len();
+        ts.num_touches
+    };
 
-        let ms = window.common.mouse_state_mut();
-        match plan.cursor {
-            CursorPlan::Follow => {
-                if let Some(p) = pos {
-                    ms.cursor_position = CursorPosition::InWindow(p);
-                }
-            }
-            // Hold pointer at tap landing coordinates regardless of sub-slop jitter.
-            CursorPlan::At((x, y)) => {
-                ms.cursor_position = CursorPosition::InWindow(LogicalPosition::new(x, y));
-            }
-            // The gesture ended without a click (a pan, or a cancelled gesture): the pointer leaves.
-            CursorPlan::Leave => {
-                if let CursorPosition::InWindow(p) = ms.cursor_position {
-                    ms.cursor_position = CursorPosition::OutOfWindow(p);
-                }
-            }
-            CursorPlan::Stay => {}
-        }
-        // Only the primary touch's `Began`/`Ended` toggles `left_down` (secondary fingers are ignored).
-        if let Some(down) = plan.left_down {
-            ms.left_down = down;
-        }
-        if (matches!(phase, 2 | 3) && primary_in_set) || remaining == 0 {
-            window.primary_touch_id = None;
-        }
-    }
-
-    match plan.hit {
-        HitPlan::AtCursor => {
-            let at = match plan.cursor {
-                CursorPlan::At((x, y)) => Some(LogicalPosition::new(x, y)),
-                _ => pos,
-            };
-            if let Some(p) = at {
-                window.update_hit_test_at(p);
-            }
-        }
-        // Clear hover chain when the pointer leaves (prevents release from clicking a stale node).
-        HitPlan::Nowhere => {
-            if let Some(lw) = window.common.layout_window.as_mut() {
-                lw.hover_manager.push_hit_test(
-                    azul_layout::managers::hover::InputPointId::Mouse,
-                    azul_core::hit_test::FullHitTest::empty(None),
-                );
-            }
-        }
-        HitPlan::Keep => {}
-    }
+    // The first finger is the mouse (`common::first_finger`): it follows the touch by its `UITouch` identity. A finger is a tap
+    // until it has moved past UIKit's pan threshold; the Apple Pencil and a pointer have no such threshold.
+    let fingers: Vec<FingerAt> = points
+        .iter()
+        .map(|p| FingerAt {
+            key: azul_core::window::touch_point_key(p.seat_id, p.id),
+            at: p.position,
+            is: match touch_types.iter().find(|(touch, _)| *touch == p.id) {
+                Some((_, 0)) | None => Toucher::Finger,
+                Some(_) => Toucher::Pointer,
+            },
+        })
+        .collect();
+    let touch = FingerEvent {
+        seat_id: azul_core::window::PRIMARY_POINTER_SEAT,
+        phase: touch_phase,
+        fingers: &fingers,
+        down_before,
+        down_after,
+        slop: UIKIT_GESTURES.pan_threshold_points,
+        mouse_after: MouseAfter::IsGone,
+    };
+    let told = first_finger::tell_the_mouse(window, &touch);
+    let slop_move = told.slop_move;
 
     // Touch scrolling (runs after `update_hit_test_at` so `record_scroll_from_hit_test` resolves the
     // target container from the current hit test).
@@ -932,28 +850,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         window.needs_rerender = true;
     }
 
-    // The pass's result at the weight it was classified, not a rebuild of the DOM for everything.
-    let r = window.process_window_events(0);
-    settle(window, r);
-    // TOUCH HAS NO HOVER. The finger that tapped is gone and leaves nothing under it, so the control it tapped must not
-    // keep its hover face: the click has been delivered, the pointer leaves now (out of the window at its last position,
-    // the hover chain cleared as for a cancelled gesture) and a pass of its own delivers the leave and its restyle.
-    if plan.leaves_after {
-        {
-            let ms = window.common.mouse_state_mut();
-            if let CursorPosition::InWindow(p) = ms.cursor_position {
-                ms.cursor_position = CursorPosition::OutOfWindow(p);
-            }
-        }
-        if let Some(lw) = window.common.layout_window.as_mut() {
-            lw.hover_manager.push_hit_test(
-                azul_layout::managers::hover::InputPointId::Mouse,
-                azul_core::hit_test::FullHitTest::empty(None),
-            );
-        }
-        let r = window.process_window_events(0);
-        settle(window, r);
-    }
+    // The result of a pass at the weight it was classified, not a rebuild of the DOM for everything.
+    first_finger::deliver(window, &touch, &told, &mut |window, r| settle(window, r));
     if let Some(lw) = window.common.layout_window.as_mut() {
         lw.gesture_drag_manager.clear_native_gesture();
         lw.gesture_drag_manager.note_pinch_dispatched();
@@ -2127,12 +2025,6 @@ pub struct IOSWindow {
     pub accessibility_adapter: accessibility::IOSAccessibilityAdapter,
     /// Per-window anchor of the previous panning touch position (used to compute scroll deltas).
     pub touch_pan_last: Option<azul_core::geom::LogicalPosition>,
-    /// `UITouch` identity of the primary touch followed by emulated mouse events (W3C pointer rules:
-    /// assigned to the first touch in a group, never inherited, released when it lifts).
-    pub primary_touch_id: Option<u64>,
-    /// The touch slop of the primary finger (`android_core::slop`): a tap candidate until it has moved more than
-    /// `UIKIT_GESTURES.pan_threshold_points`, then a pan for good.
-    pub tap: TapSlop,
     /// `UITouch` identity driving one-finger panning; transfers to a remaining finger on lift
     /// (re-seeded to avoid position jumps, matching `UIScrollView`).
     pub pan_touch_id: Option<u64>,
@@ -2445,8 +2337,6 @@ impl IOSWindow {
             accessibility_adapter: accessibility::IOSAccessibilityAdapter::new(),
             touch_pan_last: None,
             pan_speed: azul_layout::managers::fling::FingerSpeed::default(),
-            tap: TapSlop::default(),
-            primary_touch_id: None,
             pan_touch_id: None,
             webviews: None,
             text_interaction,

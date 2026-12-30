@@ -31,6 +31,26 @@ fn every_job_exports_a_search_path_without_the_current_folder() {
     assert_eq!(flag_values(&wasmer_args(None, &named, None), "--env"), ["PATH=/work/bin:/usr/bin"]);
 }
 
+/// `azci run --var FOO=` and `--var "FOO=a "`: the engine takes such a value only from a file.
+#[test]
+fn a_variable_that_the_line_does_not_carry_is_in_a_file_until_the_engine_has_ended() {
+    let bed = Scratch::for_test("odd-variables");
+    let file = bed.join(VARIABLES);
+    let with = |of: &[(&str, &str)]| Spec { variables: of.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(), ..Spec::default() };
+    let args = wasmer_line(None, &with(&[("EMPTY", ""), ("BLANK", "a "), ("PLAIN", "1"), ("LINES", "a\nb")]), None, &file).unwrap();
+    assert_eq!(variables_of(&args), ["PLAIN=1", "LINES=a\nb"]);
+    assert_eq!(flag_values(&args, "--env-file"), [file.display().to_string()]);
+    assert!(args.iter().position(|arg| arg == "--env-file") < args.iter().position(|arg| arg == "--"), "{args:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "EMPTY=\"\"\nBLANK=\"a \"\n");
+    drop(Variables(file.clone()));
+    assert!(!file.exists());
+    // the default of a tool goes behind the value of the job, and behind an empty one there is no blank
+    let node = Spec { tools: vec![tool("node")], trust: Some(guest_ca::Trust { folder: "/s/ca/1".into(), read_only: true, door: false }), ..with(&[("NODE_OPTIONS", "")]) };
+    assert!(variables_of(&wasmer_args(None, &node, None)).contains(&"NODE_OPTIONS=--require /etc/ssl/azci/node.js".to_string()));
+    let why = wasmer_line(None, &with(&[("MY-NAME", "")]), None, &file).unwrap_err();
+    assert!(why.contains("\"MY-NAME\""), "{why}");
+}
+
 #[test]
 fn cargo_and_rustc_run_with_a_home_a_big_stack_and_the_places_of_the_programs() {
     let wanted: [(Vec<&str>, Vec<&str>); 3] = [

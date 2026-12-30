@@ -8,7 +8,7 @@
 //! The quoting of a word for a shell, and the words of a command line with their quotes taken
 //! off, are here too: `quote` and `unquote`.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Larger scripts are not read.
 pub const LARGEST_SCRIPT: usize = 1 << 20;
@@ -316,17 +316,23 @@ pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
     }
 }
 
+/// A path in the checkout by one spelling: `x//s.sh` and `./x/./s.sh` are `x/s.sh`.
+pub fn one_spelling(path: &str) -> String {
+    let is_plain = |part: &&str| !part.is_empty() && *part != ".";
+    if path.starts_with('/') { path.to_string() } else { path.split('/').filter(is_plain).collect::<Vec<_>>().join("/") }
+}
+
 /// How a script of the checkout was read: its file, how many scripts started it, and the shell it is for. What is found in it is the same each time, so it is
 /// read once: a script of 20,000 lines can start another one in each of them, and that one a third.
 pub type Reading = (String, usize, Shell);
 
 /// Whether a command of a script, or of a script that it starts, is what `is` looks for. `read` gives the text of a file of the checkout. Below `deepest`
-/// scripts that start each other no more are read.
-pub fn any_command(script: &str, shell: Shell, deepest: usize, read: &dyn Fn(&str) -> Option<String>, is: &dyn Fn(&Command) -> bool) -> bool {
-    any_at(script, shell, (0, deepest), read, is, &mut HashSet::new())
+/// scripts that start each other no more are read. `known` keeps the answer for each file, also for the next script that is looked through for the same `is`.
+pub fn any_command(script: &str, shell: Shell, deepest: usize, read: &dyn Fn(&str) -> Option<String>, is: &dyn Fn(&Command) -> bool, known: &mut HashMap<Reading, bool>) -> bool {
+    any_at(script, shell, (0, deepest), read, is, known)
 }
 
-fn any_at(script: &str, shell: Shell, (depth, deepest): (usize, usize), read: &dyn Fn(&str) -> Option<String>, is: &dyn Fn(&Command) -> bool, seen: &mut HashSet<Reading>) -> bool {
+fn any_at(script: &str, shell: Shell, (depth, deepest): (usize, usize), read: &dyn Fn(&str) -> Option<String>, is: &dyn Fn(&Command) -> bool, known: &mut HashMap<Reading, bool>) -> bool {
     commands(script, shell).iter().any(|command| {
         if is(command) {
             return true;
@@ -335,13 +341,18 @@ fn any_at(script: &str, shell: Shell, (depth, deepest): (usize, usize), read: &d
             return false;
         }
         let (file, shell) = match command.script() {
-            Script::Text(text) => return any_at(&text, Shell::Bash, (depth + 1, deepest), read, is, seen),
+            Script::Text(text) => return any_at(&text, Shell::Bash, (depth + 1, deepest), read, is, known),
             Script::File(file) => (file, Shell::Bash),
             Script::NoShell if command.kind == Kind::Program && command.program.contains('/') => (command.program.as_str(), shell),
             Script::NoShell | Script::Input => return false,
         };
-        // one that was read before has none, or the search would have ended there
-        seen.insert((file.to_string(), depth, shell)) && read(file).is_some_and(|text| any_at(&text, shell, (depth + 1, deepest), read, is, seen))
+        let reading = (one_spelling(file), depth, shell);
+        if let Some(found) = known.get(&reading) {
+            return *found;
+        }
+        let found = read(file).is_some_and(|text| any_at(&text, shell, (depth + 1, deepest), read, is, known));
+        known.insert(reading, found);
+        found
     })
 }
 

@@ -69,6 +69,7 @@ mod event;
 mod expr;
 mod export;
 mod follow;
+mod job_scripts;
 mod help;
 mod help_text;
 mod forge;

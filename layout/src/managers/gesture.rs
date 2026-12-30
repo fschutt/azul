@@ -975,6 +975,9 @@ pub struct GestureAndDragManager {
     pub tablet_devices: Vec<TabletDeviceInfo>,
     /// Session IDs where long press callback has been invoked
     long_press_callbacks_invoked: Vec<u64>,
+    /// The sessions the system took away ([`Self::touch_cancel`]). They are kept as any ended one (a pinch is told its end from
+    /// them), but they are no swipe and no part of a double click.
+    cancelled_sessions: Vec<u64>,
     /// The touch-and-hold delay the user chose in the system's accessibility settings
     /// ([`Self::set_system_long_press`]), `None` where the system says none.
     system_long_press_ms: Option<u64>,
@@ -1094,6 +1097,7 @@ impl GestureAndDragManager {
             pad_state: None,
             tablet_devices: Vec::new(),
             long_press_callbacks_invoked: Vec::new(),
+            cancelled_sessions: Vec::new(),
             system_long_press_ms: None,
             native_gesture: None,
             touch_sessions: alloc::collections::btree_map::BTreeMap::new(),
@@ -1346,6 +1350,9 @@ impl GestureAndDragManager {
             ended_seen += 1;
             ended_seen + 2 > ended
         });
+        let kept = &self.input_sessions;
+        self.cancelled_sessions
+            .retain(|id| kept.iter().any(|session| session.session_id == *id));
 
         let session_id = self.next_session_id;
         self.next_session_id += 1;
@@ -1498,6 +1505,26 @@ impl GestureAndDragManager {
         self.touch_sessions.insert(touch_id, session_id);
     }
 
+    /// The first finger lands: the system says that no other is down. A touch that is still open belongs to a finger whose end
+    /// nobody told, and would be the second finger of a pinch or a turn. It is cancelled.
+    pub fn first_touch_down(
+        &mut self,
+        touch_id: u64,
+        position: LogicalPosition,
+        timestamp: CoreInstant,
+        window_position: WindowPosition,
+        screen_position: LogicalPosition,
+    ) {
+        self.touch_cancel_all();
+        self.touch_down(
+            touch_id,
+            position,
+            timestamp,
+            window_position,
+            screen_position,
+        );
+    }
+
     /// A finger moved: record into ITS OWN session — never `last_mut()`,
     /// two concurrent fingers must not interleave into one session (that
     /// would corrupt both the drag heuristics and pinch/rotate distances).
@@ -1543,14 +1570,44 @@ impl GestureAndDragManager {
         let ids: Vec<u64> = self.touch_sessions.values().copied().collect();
         self.touch_sessions.clear();
         for session_id in ids {
-            if let Some(session) = self
-                .input_sessions
-                .iter_mut()
-                .find(|s| s.session_id == session_id)
-            {
-                session.ended = true;
-            }
+            self.cancel_session(session_id);
         }
+    }
+
+    /// The OS took ONE finger away: its session ends and was no gesture.
+    pub fn touch_cancel(&mut self, touch_id: u64) {
+        if let Some(session_id) = self.touch_sessions.remove(&touch_id) {
+            self.cancel_session(session_id);
+        }
+    }
+
+    /// The system took the pointer away that is down: its session ends and was no gesture. One that has ended is an earlier click
+    /// and stays one.
+    pub fn cancel_current_session(&mut self) {
+        let live = self
+            .last_primary_session()
+            .filter(|session| !session.ended)
+            .map(|session| session.session_id);
+        if let Some(session_id) = live {
+            self.cancel_session(session_id);
+        }
+    }
+
+    /// Ends a session that was no gesture: the release that follows it tells no swipe and completes no double click.
+    fn cancel_session(&mut self, session_id: u64) {
+        if let Some(session) = self
+            .input_sessions
+            .iter_mut()
+            .find(|s| s.session_id == session_id)
+        {
+            session.ended = true;
+            self.cancelled_sessions.push(session_id);
+        }
+    }
+
+    /// Whether the system took `session` away.
+    fn was_cancelled(&self, session: &InputSession) -> bool {
+        self.cancelled_sessions.contains(&session.session_id)
     }
 
     /// Record a sample into the session with `session_id` (MWA-B4 helper —
@@ -1618,6 +1675,8 @@ impl GestureAndDragManager {
 
         self.long_press_callbacks_invoked
             .retain(|id| valid_session_ids.contains(id));
+        self.cancelled_sessions
+            .retain(|id| valid_session_ids.contains(id));
     }
 
     /// Forgets every session of the primary pointer: the system took the pointer, and what it does with it is no part of a
@@ -1632,6 +1691,7 @@ impl GestureAndDragManager {
     pub fn clear_all_sessions(&mut self) {
         self.input_sessions.clear();
         self.long_press_callbacks_invoked.clear();
+        self.cancelled_sessions.clear();
     }
 
     /// Update pen/stylus state
@@ -2188,6 +2248,9 @@ impl GestureAndDragManager {
         if !prev_session.is_of_the_primary_button() || !last_session.is_of_the_primary_button() {
             return false;
         }
+        if self.was_cancelled(prev_session) || self.was_cancelled(last_session) {
+            return false;
+        }
 
         let prev_first = prev_session.first_sample();
         let last_first = last_session.first_sample();
@@ -2262,6 +2325,9 @@ impl GestureAndDragManager {
         for i in 0..recent.len() - 1 {
             let later = recent[i];
             let earlier = recent[i + 1];
+            if self.was_cancelled(earlier) {
+                break;
+            }
 
             let Some(later_start) = later.first_sample() else {
                 break;
@@ -2339,6 +2405,12 @@ impl GestureAndDragManager {
     /// Check if current gesture is a swipe (fast directional movement).
     #[must_use]
     pub fn is_swipe(&self) -> bool {
+        if self
+            .get_current_session()
+            .is_some_and(|session| self.was_cancelled(session))
+        {
+            return false;
+        }
         self.get_gesture_velocity()
             .is_some_and(|v| v >= self.config.swipe_velocity_threshold)
     }
@@ -2923,6 +2995,20 @@ impl GestureAndDragManager {
         self.active_drag = None;
         self.drag_image = None;
         self.drag_source_node = azul_core::dom::OptionDomNodeId::None;
+    }
+
+    /// The system took the finger away that drags: nothing is dropped. The drag goes with the `DragEnd` that the release tells
+    /// its source, so that the source hears the end of it.
+    pub fn cancel_drag_at_its_release(&mut self) {
+        if let Some(drag) = self.active_drag.as_mut() {
+            drag.cancelled = true;
+        }
+    }
+
+    /// Whether the current drag drops nothing ([`Self::cancel_drag_at_its_release`]).
+    #[must_use]
+    pub fn drag_was_cancelled(&self) -> bool {
+        self.active_drag.as_ref().is_some_and(|drag| drag.cancelled)
     }
 
     /// Name the drag image of the current node drag: the node whose `id` is
@@ -4104,6 +4190,164 @@ mod autotest_generated {
         assert!(m.touch_sessions.is_empty());
         assert!(m.input_sessions.iter().all(|s| s.ended));
         assert!(!m.touch_move(1, pos(0.0, 0.0), ts(9), pos(0.0, 0.0)));
+    }
+
+    /// A pan whose end nobody told, and then one finger that moves: it zooms and turns nothing. Two fingers still do.
+    ///
+    /// Mutation: `touch_down` for the first finger: it makes a pair with the one that is long gone.
+    #[test]
+    fn a_finger_whose_end_nobody_told_is_no_second_finger() {
+        let land = |m: &mut GestureAndDragManager, id: u64, x: f32, at: u64, first: bool| {
+            let (at, unset) = (ts(at), WindowPosition::Uninitialized);
+            if first {
+                m.first_touch_down(id, pos(x, 0.0), at, unset, pos(x, 0.0));
+            } else {
+                m.touch_down(id, pos(x, 0.0), at, unset, pos(x, 0.0));
+            }
+        };
+        let mut m = GestureAndDragManager::new();
+        land(&mut m, 7, 0.0, 0, true);
+        assert!(m.touch_move(7, pos(40.0, 0.0), ts(10), pos(40.0, 0.0)));
+
+        land(&mut m, 8, 100.0, 20, true);
+        assert!(m.touch_move(8, pos(200.0, 60.0), ts(30), pos(200.0, 60.0)));
+        assert!(m.detect_pinch().is_none(), "one finger zooms nothing");
+        assert!(m.detect_rotation().is_none(), "one finger turns nothing");
+
+        land(&mut m, 9, 0.0, 40, false);
+        assert!(m.touch_move(9, pos(-200.0, 0.0), ts(50), pos(-200.0, 0.0)));
+        assert!(m.detect_pinch().is_some(), "premise: two fingers zoom");
+    }
+
+    /// A fast finger that the system takes away: the release that follows is no swipe. The same finger that lifts is one.
+    #[test]
+    fn a_finger_that_the_system_takes_away_is_no_swipe() {
+        let flick = |m: &mut GestureAndDragManager| {
+            m.touch_down(
+                1,
+                pos(0.0, 0.0),
+                ts(0),
+                WindowPosition::Uninitialized,
+                pos(0.0, 0.0),
+            );
+            assert!(m.touch_move(1, pos(100.0, 0.0), ts(20), pos(100.0, 0.0)));
+            assert!(m.touch_move(1, pos(200.0, 0.0), ts(40), pos(200.0, 0.0)));
+        };
+        let mut lifted = GestureAndDragManager::new();
+        flick(&mut lifted);
+        lifted.touch_up(1, pos(200.0, 0.0), ts(41), pos(200.0, 0.0));
+        assert_eq!(
+            lifted.swipe_to_tell(true),
+            Some(GestureDirection::Right),
+            "premise: this is fast enough for a swipe"
+        );
+
+        let mut taken = GestureAndDragManager::new();
+        flick(&mut taken);
+        taken.touch_cancel(1);
+        assert!(taken.touch_sessions.is_empty());
+        assert_eq!(taken.swipe_to_tell(true), None);
+    }
+
+    /// The session of a mouse has no finger's name. When its button is lost, the release over nothing is no swipe. A session that
+    /// has ended is a click from before, and stays one.
+    ///
+    /// Mutation: `end_current_session` in its place: a fast drag whose button is lost is a swipe.
+    #[test]
+    fn a_mouse_that_the_system_takes_away_is_no_swipe() {
+        let flick = |m: &mut GestureAndDragManager| {
+            m.start_input_session(
+                pos(0.0, 0.0),
+                ts(0),
+                TOUCH_CONTACT_BUTTON_STATE,
+                WindowPosition::Uninitialized,
+                pos(0.0, 0.0),
+            );
+            for (x, at) in [(100.0, 20), (200.0, 40)] {
+                assert!(m.record_input_sample(
+                    pos(x, 0.0),
+                    ts(at),
+                    TOUCH_CONTACT_BUTTON_STATE,
+                    pos(x, 0.0)
+                ));
+            }
+        };
+        let mut taken = GestureAndDragManager::new();
+        flick(&mut taken);
+        taken.cancel_current_session();
+        assert!(taken.input_sessions[0].ended);
+        assert_eq!(taken.swipe_to_tell(true), None);
+
+        let mut released = GestureAndDragManager::new();
+        flick(&mut released);
+        released.end_current_session();
+        released.cancel_current_session();
+        assert_eq!(released.swipe_to_tell(true), Some(GestureDirection::Right));
+    }
+
+    /// Two taps are a double click. A finger the system took away is neither the second one of them nor the first.
+    #[test]
+    fn a_finger_that_the_system_takes_away_is_no_part_of_a_double_click() {
+        let touch = |m: &mut GestureAndDragManager, at: u64, taken: bool| {
+            m.touch_down(
+                1,
+                pos(5.0, 5.0),
+                ts(at),
+                WindowPosition::Uninitialized,
+                pos(5.0, 5.0),
+            );
+            if taken {
+                m.touch_cancel(1);
+            } else {
+                m.touch_up(1, pos(5.0, 5.0), ts(at + 20), pos(5.0, 5.0));
+            }
+        };
+        let after = |taken: &[bool]| {
+            let mut m = GestureAndDragManager::new();
+            for (i, taken) in taken.iter().enumerate() {
+                touch(&mut m, i as u64 * 60, *taken);
+            }
+            m
+        };
+        assert!(
+            after(&[false, false]).detect_double_click(),
+            "premise: two taps are a double click"
+        );
+        assert!(
+            !after(&[false, true]).detect_double_click(),
+            "the second one was taken away"
+        );
+        assert!(
+            !after(&[true, false]).detect_double_click(),
+            "the first one was taken away"
+        );
+        assert!(
+            !after(&[false, false, true]).detect_double_click(),
+            "the double click before it is not told again"
+        );
+        assert_eq!(after(&[false, false]).detect_click_count(), 2);
+        assert_eq!(after(&[true, false]).detect_click_count(), 1);
+    }
+
+    /// What the manager remembers of the fingers that were taken away does not grow.
+    #[test]
+    fn the_taken_fingers_are_forgotten_with_their_sessions() {
+        let mut m = GestureAndDragManager::new();
+        for i in 0..50 {
+            m.touch_down(
+                1,
+                pos(5.0, 5.0),
+                ts(i * 60),
+                WindowPosition::Uninitialized,
+                pos(5.0, 5.0),
+            );
+            m.touch_cancel(1);
+        }
+        assert!(
+            m.cancelled_sessions.len() <= m.session_count(),
+            "{:?}",
+            m.cancelled_sessions
+        );
     }
 
     #[test]

@@ -74,6 +74,18 @@ jobs:
         ports: ["6379:6379"]
     steps:
       - run: python3 -c "import socket; s = socket.create_connection(('localhost', 6379), 20); s.sendall(b'PING\\r\\n'); print(s.recv(100)); assert s"
+  variables:
+    runs-on: ubuntu-latest
+    env:
+      EMPTY: ""
+      NOTHING:
+      BLANK: "a "
+    steps:
+      - env:
+          TEXT: |
+            one
+            two
+        run: python3 -c "import os; v = os.environ; assert [v['EMPTY'], v['NOTHING'], v['BLANK'], v['TEXT']] == ['', '', 'a ', 'one\ntwo\n'], dict(v)"
   services:
     runs-on: ubuntu-latest
     services:
@@ -143,8 +155,9 @@ bad=0
 job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what its engine was refused. A red one runs again without the lock: whose fault is it?
   local name=$1 engine=$2 code=0 began; began=$(date +%s%N)
   AZCI_ENGINE=$engine timeout 1200 "$AZCI" job .github/workflows/lock.yml "$name" > "$W/out-$name-$engine.txt" 2>&1 || code=$?
+  # sed, not grep -v: an engine that hangs leaves only the lines that are dropped here, and a grep without a line would end this script before its control
   if [ "$code" = 0 ]; then echo "ok     $name [$engine], $((($(date +%s%N) - began) / 1000000)) ms"; else
-    bad=1; echo "WRONG  $name [$engine]: exit $code"; grep -vE '^tools: .*(compiled module|the engine compiled|copied|the cache of Wasmer)|unused-command-line' "$W/out-$name-$engine.txt" | tail -12 | cut -c1-240 | sed 's/^/         /'
+    bad=1; echo "WRONG  $name [$engine]: exit $code"; sed -E '/^tools: .*(compiled module|the engine compiled|copied|the cache of Wasmer)|unused-command-line/d' "$W/out-$name-$engine.txt" | tail -12 | cut -c1-240 | sed 's/^/         /'
     cp "$W/home/ci.toml" "$W/kept.toml"; printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"
     if AZCI_ENGINE=$engine timeout 1200 "$AZCI" job .github/workflows/lock.yml "$name" > "$W/off-$name-$engine.txt" 2>&1; then echo "       and green WITHOUT the lock"; else echo "       and red without the lock too"; fi
     cp "$W/kept.toml" "$W/home/ci.toml"
@@ -153,7 +166,7 @@ job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what
 }
 # ENGINES=binary JOBS=shell NODE_JOBS=none: little more than the hostile one, which needs a job before it whose folder it tries to read
 for engine in ${ENGINES:-binary embedded}; do
-  for name in ${JOBS:-shell python git clang cargo internet service services}; do job "$name" "$engine"; done
+  for name in ${JOBS:-shell python git clang cargo internet variables service services}; do job "$name" "$engine"; done
 done
 # JavaScript runs in V8, which only the binary has
 for name in ${NODE_JOBS:-node-files node-server node-internet}; do [ "$name" != none ] || continue; job "$name" binary; done
@@ -164,6 +177,16 @@ for key in node.key owner.key sign/cache-sign.key; do [ -e "$W/home/node/$key" ]
 # a job that has ended and left its files, for the hostile one to look for: the folder of a command stays, the one of a step goes
 AZCI_ENGINE=binary timeout 300 "$AZCI" run --attach -- 'echo mine > left.txt' > "$W/out-other.txt" 2>&1 || { echo "WRONG  the job that leaves a file"; tail -5 "$W/out-other.txt"; exit 1; }
 OTHER=$(dirname "$(ls -d "$W"/home/jobs/*/work | head -1)")/; [ -f "$OTHER/work/left.txt" ] || { echo "no job left its files"; exit 1; }
+# The engine takes a variable without a value, and one with a blank at an end, only from a file: it is gone when the job has ended.
+odd=' $HOME "'"'"'\ '
+for engine in ${ENGINES:-binary embedded}; do
+  said=$(AZCI_ENGINE=$engine timeout 300 "$AZCI" run --attach --var EMPTY= --var 'BLANK=a ' --var "ODD=$odd" -- 'printf "[%s]" "${EMPTY?}" "$BLANK" "$ODD"' 2>&1) || bad=1
+  case $said in
+    *"[][a ][$odd]"*) echo "ok     run --var [$engine]" ;;
+    *) bad=1; echo "WRONG  run --var [$engine]"; tail -5 <<< "$said" ;;
+  esac
+done
+left=$(find "$W/home/jobs" -maxdepth 2 -name 'variables*'); [ -z "$left" ] || { bad=1; echo "WRONG  a file with variables is left: $left"; }
 python3 - "$W/home/node/s" > "$W/port" <<'P' & SERVER=$!
 import socket, sys, time
 one = socket.socket(socket.AF_UNIX); one.bind(sys.argv[1]); one.listen(); log = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); log.bind(sys.argv[1] + "d")

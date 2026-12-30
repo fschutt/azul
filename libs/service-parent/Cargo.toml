@@ -7,7 +7,8 @@ license = "MIT"
 description = """
     The small process above a service: a program that has to keep running (azproxy serve, azrun serve, the listener of
     azci) starts its own file again as the service, waits for it, starts it again after a crash with a growing pause,
-    and passes the signals on. Under systemd and launchd it does nothing: they are that process already.
+    and passes the signals on. Under systemd and launchd it does nothing: they are that process already. The variables and
+    the time zone that azci and azrun give a program in the engine stand here too.
 """
 publish = false
 
@@ -29,3 +30,7 @@ libc = "0.2"
 # Waiting for the end of the process above. The same version as azlin-start-mode.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+# A folder that no other test has.
+[dev-dependencies]
+azlin-testroom = { path = "../testroom" }

@@ -20,6 +20,7 @@ use std::{
 };
 
 use azlin_sdt::sitemeta_run::{MountSource, Needs, Program};
+use azlin_service_parent::guest;
 
 use crate::{
     callers::Listens,
@@ -194,6 +195,15 @@ impl From<String> for NoLine {
     }
 }
 
+impl From<guest::NotGiven> for NoLine {
+    fn from(why: guest::NotGiven) -> NoLine {
+        match why {
+            guest::NotGiven::Name(_) => NoLine::Wrong(why.to_string()),
+            guest::NotGiven::Unwritten(..) => NoLine::Unwritten(why.to_string()),
+        }
+    }
+}
+
 impl From<&str> for NoLine {
     fn from(why: &str) -> NoLine {
         NoLine::Wrong(why.to_string())
@@ -272,17 +282,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
-            // The engine refuses a variable without a value on its line, and takes the spaces at the end of one away. From the file it gets both as they are.
-            let (plain, exact): (Vec<_>, Vec<_>) = plain.into_iter().partition(|(_, value)| !value.is_empty() && value.trim() == value);
-            hidden.extend(exact);
-            for (name, value) in &plain {
-                argv.push("--env".to_string());
-                argv.push(format!("{name}={value}"));
-            }
-            if !hidden.is_empty() {
-                argv.push("--env-file".to_string());
-                argv.push(env_file(run_dir, &hidden, port).map_err(NoLine::Unwritten)?.display().to_string());
-            }
+            let given = mounts::given(run_dir);
+            make_private_dir(&given).map_err(|error| NoLine::Unwritten(format!("{}: {error}", given.display())))?;
+            argv.extend(guest::words(&plain, &hidden, &env_file(run_dir, port))?);
             match &plan.run.program {
                 Program::Package { sha256, .. } => {
                     let file = package_file(tools, sha256);
@@ -335,44 +337,10 @@ pub fn forget(run_dir: &Path) {
     }
 }
 
-/// Writes the variables that hold a secret into a file that the app may read and not change, for the engine to give them to the guest. The server and a job have
-/// a file each: the variables with the port of the server are not in the one of a job.
-fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let mut text = String::new();
-    for (name, value) in hidden {
-        text.push_str(&format!("{name}=\"{}\"\n", quoted(value)));
-    }
-    let given = mounts::given(run_dir);
-    let file = given.join(ENV_FILES[usize::from(port.is_none())]);
-    // The next start of an app that ended needs no room on the disk.
-    if std::fs::read(&file).is_ok_and(|have| have == text.as_bytes()) {
-        return Ok(file);
-    }
-    // Jobs start side by side: each writes a file of its own, and the last one to take the name has the same text as the others.
-    let fresh = given.join(format!("env-{}", new_tag()?));
-    let say = |error: std::io::Error| format!("{}: {error}", file.display());
-    make_private_dir(&given).map_err(say)?;
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(&fresh).and_then(|mut to| to.write_all(text.as_bytes())).and_then(|()| std::fs::rename(&fresh, &file));
-    if let Err(error) = written {
-        // drop: the first error is the one to tell, and the folder goes with the version
-        let _ = std::fs::remove_file(&fresh);
-        return Err(say(error));
-    }
-    Ok(file)
-}
-
-/// A value between the double quotes of such a file. The signs that mean something there are the ones of a shell.
-fn quoted(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for letter in value.chars() {
-        match letter {
-            '\n' => out.push_str("\\n"),
-            '\\' | '"' | '$' => out.extend(['\\', letter]),
-            letter => out.push(letter),
-        }
-    }
-    out
+/// The file with the variables that the engine takes only from a file, for example those that hold a secret. The app may read it and not change it. The server
+/// and a job have a file each: the variables with the port of the server are not in the one of a job.
+fn env_file(run_dir: &Path, port: Option<u16>) -> PathBuf {
+    mounts::given(run_dir).join(ENV_FILES[usize::from(port.is_none())])
 }
 
 /// Adds the names of the database that belong to the runner, and gives the usual ones of the version the values of the relay.

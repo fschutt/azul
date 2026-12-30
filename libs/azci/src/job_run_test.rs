@@ -450,7 +450,7 @@ fn a_step_that_builds_and_sends_in_one_script_is_no_step_that_only_sends() {
     fs::write(root.join("build.sh"), "cargo build --release\n").unwrap();
     fs::write(root.join("ship.sh"), "tar czf x.tgz out\ngh release upload v1 x.tgz\n").unwrap();
     fs::write(root.join("all.sh"), "bash build.sh\nbash ship.sh\n").unwrap();
-    let cause = |script: &str| publishers_in(&root, script, Shell::Bash).map(|sends| sends.left_out().0);
+    let cause = |script: &str| Scripts::of(&root).sends(script, Shell::Bash).map(|sends| sends.left_out().0);
     for (script, wanted) in [
         ("cargo publish", Some(Cause::Publishes)),
         ("echo x > ~/.npmrc\nnpm publish", Some(Cause::Publishes)),
@@ -493,7 +493,7 @@ fn a_step_that_sends_is_refused_for_a_forge_also_when_it_builds_first() {
 
 /// The first command that sends data out.
 fn publisher_in(root: &Path, script: &str, kind: Shell) -> Option<String> {
-    publishers_in(root, script, kind).map(|sends| sends.why)
+    Scripts::of(root).sends(script, kind).map(|sends| sends.why)
 }
 
 #[test]
@@ -526,9 +526,9 @@ fn a_script_that_publishes_is_found_behind_the_options_of_its_shell() {
         "bash -o pipefail -c \"bash -e ship.sh\"",
         "gh release create v1 --notes x",
     ] {
-        let sends = publishers_in(&root, line, Shell::Bash).unwrap_or_else(|| panic!("{line}: nothing was found"));
+        let sends = Scripts::of(&root).sends(line, Shell::Bash).unwrap_or_else(|| panic!("{line}: nothing was found"));
         assert!(sends.why.contains("gh release create") && sends.gh, "{line}: {}", sends.why);
-        assert!(calls_github(&root, line, Shell::Bash), "{line}");
+        assert!(Scripts::of(&root).calls_github(line, Shell::Bash), "{line}");
     }
     for line in ["bash -o pipefail other.sh", "bash -c 'echo gh release create'", "bash --version"] {
         assert!(publisher_in(&root, line, Shell::Bash).is_none(), "{line}");
@@ -543,11 +543,50 @@ fn a_script_that_is_started_many_times_is_read_once() {
     fs::write(root.join("a.sh"), many("b.sh")).unwrap();
     fs::write(root.join("b.sh"), "echo building\n".repeat(5_000)).unwrap();
     assert!(publisher_in(&root, &many("a.sh"), Shell::Bash).is_none());
-    assert!(!calls_github(&root, &many("a.sh"), Shell::Bash));
+    assert!(!Scripts::of(&root).calls_github(&many("a.sh"), Shell::Bash));
     // and what is found the first time counts for the others
     fs::write(root.join("b.sh"), "npm publish\n").unwrap();
-    let sends = publishers_in(&root, &format!("{}cargo test\n", many("a.sh")), Shell::Bash).unwrap();
+    let sends = Scripts::of(&root).sends(&format!("{}cargo test\n", many("a.sh")), Shell::Bash).unwrap();
     assert_eq!((sends.why.as_str(), sends.more), ("a.sh: b.sh: npm publish: npm publish sends a package", true));
+}
+
+/// A native job works in the checkout itself.
+#[test]
+fn a_script_that_an_earlier_step_of_a_native_job_wrote_is_read_when_its_step_begins() {
+    struct Writes(Fake);
+    impl Exec for Writes {
+        fn place(&self) -> Place {
+            self.0.place()
+        }
+        fn work(&self) -> PathBuf {
+            self.0.work()
+        }
+        fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+            fs::write(self.0.work.join("ship.sh"), "cargo publish\n").unwrap();
+            self.0.run(command, limit_s)
+        }
+    }
+    let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: one\n        run: test ! -e ship.sh || bash ship.sh\n      - name: two\n        run: bash ship.sh\n");
+    let mut exec = Writes(Fake::new("writes-a-script", Place::Native, Vec::new()));
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, &exec.work()).unwrap();
+    assert!(plan.steps.iter().all(|step| matches!(step.act, Act::Run { .. })), "{:?}", plan.steps);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!((state_of(&report, "one"), state_of(&report, "two")), (StepEnd::Passed, StepEnd::LeftOut(Cause::Publishes)), "{:?}", report.steps);
+}
+
+#[test]
+fn a_job_with_more_scripts_than_azci_reads_says_so_in_its_log() {
+    // a name without a file takes 1 KiB of the 32 MiB, and of one script no more than 20,000 commands are listed: two steps come to the end together
+    let step = |numbers: std::ops::Range<usize>| numbers.fold("      - run: |\n".to_string(), |text, number| text + &format!("          bash x{number}.sh\n"));
+    let flow = |steps: &str| of(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n{steps}"));
+    let told = |workflow: &Workflow| {
+        let mut exec = Fake::new("many-scripts", Place::Guest, Vec::new());
+        let plan = plan(workflow, &workflow.jobs[0], Unknown::Block, &exec.work()).unwrap();
+        run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]).unresolved
+    };
+    let told_of = |steps: &str| told(&flow(steps)).into_iter().filter(|line| line.contains("are not read")).count();
+    let (first, second) = (step(0..17_000), step(17_000..34_000));
+    assert_eq!((told_of(&(first.clone() + &second)), told_of(&first)), (1, 0));
 }
 
 /// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
@@ -684,9 +723,9 @@ fn a_script_behind_a_link_is_read_only_inside_of_the_checkout() {
     for (target, link) in [("../outside.sh", "out.sh"), ("ci/real.sh", "in.sh"), ("nowhere", "dangling.sh")] {
         std::os::unix::fs::symlink(target, work.join(link)).unwrap();
     }
-    assert_eq!(script_below(&work, "in.sh").as_deref(), Some("npm publish\n"));
+    assert_eq!(Scripts::of(&work).text("in.sh").as_deref(), Some("npm publish\n"));
     for path in ["out.sh", "dangling.sh", "../outside.sh", "ci"] {
-        assert_eq!(script_below(&work, path), None, "{path}");
+        assert_eq!(Scripts::of(&work).text(path), None, "{path}");
     }
     assert!(publisher_in(&work, "bash ./in.sh", Shell::Bash).is_some());
     assert!(publisher_in(&work, "bash ./out.sh", Shell::Bash).is_none());

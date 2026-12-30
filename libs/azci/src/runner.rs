@@ -15,6 +15,7 @@ use std::{
 };
 
 use azlin_secrets::Zeroizing;
+use azlin_service_parent::guest;
 
 use crate::{
     cgroup, compiled,
@@ -226,8 +227,10 @@ pub static GUEST_PATH: &str = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin
 /// With the base, Wasmer is given a folder with the files of bash and coreutils (`--include-webc`), so `wasmer/bash` and its
 /// dependency `wasmer/coreutils` are taken from them and not from the registry. It then runs offline, unless the job
 /// names a package of the registry with `--use`: that one needs the network.
-pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
-    if let Some(args) = crate::action_js::engine_args(work, spec, base) {
+///
+/// `file` is written when the engine takes one of the variables only from a file, for example `FOO=`. It is in a folder that the guest does not see.
+pub fn wasmer_line(work: Option<&Path>, spec: &Spec, base: Option<&Base>, file: &Path) -> Result<Vec<String>, String> {
+    if let Some(args) = crate::action_js::engine_args(work, spec, base, file) {
         return args;
     }
     let mut wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
@@ -256,7 +259,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     for (name, value) in wanted.variables {
         match variables.iter_mut().find(|(there, _)| *there == name) {
             Some((_, named)) if name == "NODE_OPTIONS" => {
-                named.push(' ');
+                if !named.is_empty() {
+                    named.push(' ');
+                }
                 named.push_str(&value);
             }
             Some(_) => {}
@@ -275,9 +280,7 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     if !variables.iter().any(|(name, _)| name == "PATH") {
         variables.insert(0, ("PATH".to_string(), GUEST_PATH.to_string()));
     }
-    for (name, value) in variables {
-        args.extend(["--env".to_string(), format!("{name}={value}")]);
-    }
+    args.extend(guest::words(&variables, &[], file).map_err(|why| why.to_string())?);
     if let Some(seed) = &spec.seed {
         // read-only for the guest: the engine of the pin refuses writes below the mount (--volume-ro)
         args.extend(["--volume-ro".to_string(), format!("{}:{}", seed.display(), crate::cache_seed::GUEST_SEED)]);
@@ -303,7 +306,13 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         command = format!("exec 2>&1\n{command}");
     }
     args.extend(["--".to_string(), "-c".to_string(), command]);
-    args
+    Ok(args)
+}
+
+/// The line of a job whose variables all stand on it.
+#[cfg(test)]
+pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
+    wasmer_line(work, spec, base, Path::new("/no/folder/variables")).unwrap()
 }
 
 /// `/tmp` and the home folder of the guest: a step finds there what the steps before it left.
@@ -325,6 +334,8 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
         // over its input: the cat of the registry does not know what kind of file /dev/null is
         command: "cat < /dev/null".to_string(),
         trace: false,
+        // the values of the job are not for this run, which only compiles
+        variables: Vec::new(),
         ..like.clone()
     };
     let base = base_folder(store, &like.tools).map_err(Unready::Failed)?;
@@ -339,8 +350,9 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     let run = |spec: &Spec| -> Result<Prepared, Unready> {
         let own = Prepared::new(store).map_err(Unready::Failed)?;
         engine_cache::open(&own.folder, &shared).map_err(Unready::Failed)?;
-        let args = wasmer_args(None, spec, base.as_ref());
-        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: &shared }).map_err(Unready::Failed)?;
+        let variables = own.folder.join(VARIABLES);
+        let args = wasmer_line(None, spec, base.as_ref(), &variables).map_err(Unready::Failed)?;
+        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: &shared, variables: &variables }).map_err(Unready::Failed)?;
         run_engine(&|| engine.command(&args, &reach), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| own)
     };
     // the base is signed: what the engine makes of it is for all jobs
@@ -350,6 +362,19 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     }
     // the packages of the job are the code of others: whether they run is seen here, and what the engine makes of them goes
     if spec.packages.is_empty() { Ok(()) } else { run(&spec).map(|_| ()) }
+}
+
+/// The name of the file with the variables that the engine takes only from a file.
+static VARIABLES: &str = "variables";
+
+/// That file of one job. It goes when the engine has ended, however the job came to its end.
+struct Variables(PathBuf);
+
+impl Drop for Variables {
+    fn drop(&mut self) {
+        // drop: most jobs have none, and what stays lies beside the text of the job, which holds the same values
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// What the engine is started for.
@@ -362,13 +387,15 @@ struct Asks<'a> {
     /// The folder of the engine for this job, and the one with the modules that all jobs share.
     own: &'a Path,
     shared: &'a Path,
+    /// Where [`wasmer_line`] wrote the variables that do not stand on the line, if there are any.
+    variables: &'a Path,
 }
 
-/// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
+/// What of this machine the engine needs for a run: the folders that [`wasmer_line`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
-    let Asks { lock, spec, base, work, via, own, shared } = *asks;
+    let Asks { lock, spec, base, work, via, own, shared, variables } = *asks;
     let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
-    reach.read.extend(shared.exists().then(|| shared.to_path_buf()));
+    reach.read.extend([shared, variables].into_iter().filter(|path| path.exists()).map(Path::to_path_buf));
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
     for package in &spec.packages {
@@ -808,6 +835,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let mut group: Option<cgroup::Group> = None;
     // the folder of the engine: the steps of one job share it, as they share `/tmp`
     let own = job.spec().shared.as_deref().and_then(Path::parent).map_or_else(|| job.dir.clone(), Path::to_path_buf).join("engine");
+    // beside the folder of the job, which the guest sees, and not in it
+    let variables = Variables(job.dir.join(VARIABLES));
     // the engine writes into the log from here on; what azci says of the step goes before it, or after its last byte
     let begins = std::cell::Cell::new(0);
     let child = engine.and_then(|engine| {
@@ -875,7 +904,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             .append(true)
             .open(job.log_path())
             .map_err(|e| e.to_string())?;
-        let mut args = wasmer_args(Some(&job.work()), &spec, base.as_ref());
+        let mut args = wasmer_line(Some(&job.work()), &spec, base.as_ref(), &variables.0)?;
         if let Some(via) = &via {
             crate::door_guest::lead(&mut args, via);
         }
@@ -883,8 +912,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         let work = job.work();
-        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: &shared })?;
-        // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
+        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: &shared, variables: &variables.0 })?;
+        // the tag of this run, in the environment of the engine only: the variables of the guest stand on the line and in the file
         let tagged = host_panic::Watch::new()?;
         watch = Some(tagged.clone());
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
@@ -988,6 +1017,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             outcome
         }
     };
+    // the engine has ended
+    drop(variables);
     // the group ends first: a process that is left in it would hold the pipes open, and the relays read until they close
     let group = group.map(cgroup::Group::end);
     // the whole error output is read before the job is judged: the line of a host panic may come last

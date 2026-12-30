@@ -37,6 +37,7 @@ fn a_board_that_the_disk_refuses_holds_the_window_once() {
 
 #[test]
 fn marks_that_the_disk_refuses_are_said_at_once_and_not_after_the_board() {
+    let _words = crate::l10n::in_english();
     let mut s = app_with_slash_file();
     assert_eq!(s.asked_to_close(&full(), &Kept::OnItsWay), MainClose::Tell);
     assert_eq!(s.board_landed(&Kept::Yes), None, "the window stays until the person closes it again");
