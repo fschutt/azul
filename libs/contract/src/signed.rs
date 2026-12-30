@@ -153,6 +153,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
     ),
     proposed(
+        "azlin-meta-skip-v1",
+        "every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key",
+    ),
+    proposed(
         "azlin-promote-order-v1",
         "the order that makes another region the home of a space, `space_promote` (2.10)",
     ),

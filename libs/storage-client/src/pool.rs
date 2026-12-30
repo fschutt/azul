@@ -459,7 +459,7 @@ impl Pool {
                 socket.wait_all_draining().await;
             }
         };
-        // A node that does not hear it notices by itself after a minute.
+        // drop: a node that does not hear it notices by itself after a minute
         let _ = tokio::time::timeout(self.limits.farewell, goodbye).await;
         self.forget_links();
     }

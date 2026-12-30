@@ -111,6 +111,9 @@ pub enum OptionError {
         /// The number named.
         people: usize,
     },
+    /// A link for chosen groups names none: that could mean nobody, or everybody.
+    #[error("a link for chosen groups names at least one group")]
+    GroupsEmpty,
     /// More groups than the limit.
     #[error("a link names at most {} groups, not {groups}", MAX_GROUPS)]
     TooManyGroups {
@@ -215,6 +218,7 @@ impl OptionError {
     pub fn option(&self) -> OptionName {
         match self {
             OptionError::PeopleEmpty
+            | OptionError::GroupsEmpty
             | OptionError::TooManyPeople { .. }
             | OptionError::TooManyGroups { .. }
             | OptionError::PeopleNeedOneWrapEach { .. }
@@ -268,7 +272,10 @@ pub(crate) fn rules(o: &LinkOptions, f: &Facts) -> Vec<OptionError> {
                 });
             }
         }
-        Audience::Members { groups } => {
+        Audience::Groups { groups } => {
+            if groups.is_empty() {
+                errors.push(OptionError::GroupsEmpty);
+            }
             if groups.len() > MAX_GROUPS {
                 errors.push(OptionError::TooManyGroups {
                     groups: groups.len(),
@@ -286,7 +293,7 @@ pub(crate) fn rules(o: &LinkOptions, f: &Facts) -> Vec<OptionError> {
                 errors.push(OptionError::TooManyWraps { wraps: f.wraps });
             }
         }
-        Audience::Anyone | Audience::SignedIn => {
+        Audience::Anyone | Audience::SignedIn | Audience::Members => {
             if f.wraps > 0 {
                 errors.push(OptionError::WrapsNotAllowed { wraps: f.wraps });
             }

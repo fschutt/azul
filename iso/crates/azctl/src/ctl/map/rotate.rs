@@ -1,6 +1,6 @@
 //! `azctl map key rotate`: the next map key, and a signature of it under everything the operator has signed.
 //!
-//! The key before it signs for one more day. After that, what is only under its signature counts for nobody who reads it for the
+//! The key before it signs for one more day, or ends at once when it was stolen ([`OldKey`]). After that, what is only under its signature counts for nobody who reads it for the
 //! first time: a new server takes no map, and a token server that is started again sells nothing. So the rotation signs the newest
 //! map of every cluster again, and every price list, and the operator's card then names the new key.
 //!
@@ -15,8 +15,7 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::placement::map::ClusterMap;
-use azlin_proto::placement::names::RootId;
-use azlin_proto::placement::sign::{map_hash, MapKey};
+use azlin_proto::placement::sign::{map_hash, Issuer, MapKey};
 use serde_json::json;
 
 use azinit::util::now;
@@ -29,7 +28,7 @@ use super::super::out::{self, Action};
 use super::super::seen::Seen;
 use super::super::signed_lists::{self, SignedList};
 use super::super::target::{Target, TargetKind, Targets};
-use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, Root};
+use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, OldKey, Root};
 use super::unread::{unread, UnreadMap};
 use super::{clusters, found, look_by, publish_keeping, same_as_planned};
 
@@ -96,10 +95,10 @@ struct Found {
 }
 
 impl Found {
-    /// Reads what there is. `root`: the cluster's root key, when this computer has no map key that names it.
-    async fn read(ctl: &Ctl, env: &str, root: Option<RootId>) -> anyhow::Result<Found> {
-        let trust = match root {
-            Some(root) => keys::trust_from(ctl, &root).await?,
+    /// Reads what there is. `issuer`: the root key and its cluster, when this computer has no map key that names them.
+    async fn read(ctl: &Ctl, env: &str, issuer: Option<Issuer>) -> anyhow::Result<Found> {
+        let trust = match issuer {
+            Some(issuer) => keys::trust_from(ctl, &issuer).await?,
             None => own_trust(ctl, env).await?,
         };
         let own = own_card_checked(env)?.map(|card| card.gen);
@@ -110,12 +109,12 @@ impl Found {
             (Some(newest), _) | (None, Some(newest)) => Step::Make {
                 gen: newest.saturating_add(1),
             },
-            (None, None) => return Err(keys::no_key_of_this_root(root)),
+            (None, None) => return Err(keys::no_key_of_this_root(issuer.map(|of| of.root))),
         };
 
         let (mut maps, mut bad_maps) = (Vec::new(), Vec::new());
         for cluster in clusters(ctl).await? {
-            let published = look_by(ctl, env, &cluster, root).await;
+            let published = look_by(ctl, env, &cluster, issuer).await;
             match published.and_then(|published| found(&cluster, published)) {
                 Ok(Some((row, map))) if row.key_gen < step.gen() => {
                     let unread = unread(ctl, env, &map)?;
@@ -241,7 +240,7 @@ async fn sign_again(
         let cluster = &old.map.cluster;
         if old.unread.is_some() && leave_out {
             signed.warnings.push(format!(
-                "epoch {} of cluster {cluster} keeps the signature of the old key, which ends in a day. Correct the map and publish it before that: `azctl map plan --cluster {cluster}`, `azctl map apply --cluster {cluster}`",
+                "epoch {} of cluster {cluster} keeps the signature of the old key and ends with it. Correct the map and publish it before that: `azctl map plan --cluster {cluster}`, `azctl map apply --cluster {cluster}`",
                 old.map.epoch
             ));
             continue;
@@ -257,7 +256,7 @@ async fn sign_again(
     let unread: &[SignedList] = if leave_out {
         for list in &found.unread_lists {
             signed.warnings.push(format!(
-                "{} keeps the signature of the old key, which ends in a day. After that it counts for nobody, but it stays in the database and holds its number",
+                "{} keeps the signature of the old key and ends with it. After that it counts for nobody, but it stays in the database and holds its number",
                 list.name()
             ));
         }
@@ -291,6 +290,7 @@ pub async fn rotate(
     ctl: &Ctl,
     env: &str,
     root: Root<'_>,
+    old_key: OldKey,
     not_signed_here: NotSignedHere<'_>,
     yes: bool,
     dry_run: bool,
@@ -303,7 +303,7 @@ pub async fn rotate(
     };
     let root = opened.as_ref().map_or(root, Root::Open);
     let known = match root {
-        Root::Open(key) => Some(key.id()),
+        Root::Open(key) => Some(keys::issuer_of(ctl, env, key.id()).await?),
         Root::NotNamed | Root::File(_) => None,
     };
     let found = Found::read(ctl, env, known).await?;
@@ -321,7 +321,15 @@ pub async fn rotate(
     );
     a.steps = found.steps(leave_out);
     a.warnings.extend(found.step.no_new_key());
-    a.warnings.push("the servers take the old key for one more day, and then the new one alone: copy the new key to every computer that publishes maps".to_string());
+    let old = match old_key {
+        OldKey::SignsOneMoreDay => {
+            "the servers take the old key for one more day, and then the new one alone"
+        }
+        OldKey::EndsNow => "the servers refuse the old key as soon as they have the new one",
+    };
+    a.warnings.push(format!(
+        "{old}: copy the new key to every computer that publishes maps"
+    ));
     let lines = found.unread_lines();
     a.warnings.extend(lines.iter().cloned());
     a.warnings.extend(found.bad_maps.iter().cloned());
@@ -368,7 +376,7 @@ pub async fn rotate(
     }
 
     let key = match found.step {
-        Step::Make { .. } | Step::Take { .. } => key_rotate_with(ctl, env, root).await?,
+        Step::Make { .. } | Step::Take { .. } => key_rotate_with(ctl, env, root, old_key).await?,
         Step::GoOn { .. } => signing_key(ctl, env).await?,
     };
     let signed = sign_again(ctl, env, &key, &found, leave_out)

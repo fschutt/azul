@@ -358,6 +358,43 @@ impl Nodes {
         Ok(root.to_string())
     }
 
+    /// The line of the storage, as `azctl` prints it for a person: the first server, its key and the name of the
+    /// root key. A device that has it needs nothing else.
+    ///
+    /// # Errors
+    /// The cluster has no server or no signed map.
+    pub fn line(&self) -> Result<String, String> {
+        let first = self.names().into_iter().next();
+        let first = first.ok_or("the cluster has no node")?;
+        Ok(format!(
+            "azlin://{}/{}?map={}",
+            self.front(&first)?.address(),
+            self.door(&first)?.node,
+            self.root()?
+        ))
+    }
+
+    /// Whether each node leaves its old port shut, at which it once answered S3.
+    ///
+    /// # Errors
+    /// One takes a connection there, or this computer cannot tell.
+    pub async fn no_old_door(&self) -> Result<(), String> {
+        for node in &self.view.nodes {
+            let port = ("127.0.0.1", node.s3);
+            match tokio::net::TcpStream::connect(port).await {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                Err(e) => return Err(format!("the old port of {}: {e}", node.name)),
+                Ok(_) => {
+                    return Err(format!(
+                        "{} still answers at its old port {}: S3 is built in",
+                        node.name, node.s3
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.view.nodes.iter().map(|n| n.name.clone()).collect()
     }
