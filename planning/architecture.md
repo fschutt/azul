@@ -945,8 +945,8 @@ new message does not compile before it has one. There is no "other" and no "none
 - **`Open`**: `Read`, or a link whose record names exactly this object.
 - **`Change`**: whoever reads and writes in this space: editor, manager, or an app with both permissions.
 - **`Append`**: `Change`, or a link for its own comment log.
-- **`Drop`**: whoever holds the address of a file request (5.12). An uploader of the space gets such an address with the
-  grant, and `request_upload` is the only message about a space that he can send.
+- **`Drop`**: whoever may send files to a file request (5.12). An uploader of the space gets the key of the request with
+  `space_key_get`, with the proof that a manager made it, and `request_upload` is the only message with which he sends.
 - **`Manage`**: a manager of the space, or an app with that permission.
 - **`Signed`**: a known caller brings it, and the signature in the body decides: for the team log by the table of who
   may sign (5.9), for a space by the table of its own list.
