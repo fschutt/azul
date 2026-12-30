@@ -43,6 +43,17 @@ fn with_the_key(
     entries: Vec<TeamEntry>,
     key: Option<MemberKeyRow>,
 ) -> (Signed<TeamHead>, MemberProof) {
+    let ids = [1, 3].map(|n| [RowId::Member(member(n)), RowId::Device(device(n))]);
+    with_these_rows(theirs, servers, entries, key, &ids.concat())
+}
+
+fn with_these_rows(
+    theirs: &Company,
+    servers: &Servers,
+    entries: Vec<TeamEntry>,
+    key: Option<MemberKeyRow>,
+    ids: &[RowId],
+) -> (Signed<TeamHead>, MemberProof) {
     let mut rows = theirs.each_row();
     for row in &mut rows {
         if let Row::Member(row) = row {
@@ -52,8 +63,7 @@ fn with_the_key(
         }
     }
     let tree = TeamRows::of(rows).expect("a tree");
-    let ids = [1, 3].map(|n| [RowId::Member(member(n)), RowId::Device(device(n))]);
-    let proof = answer(entries, &tree, &ids.concat());
+    let proof = answer(entries, &tree, ids);
     (servers.sign(theirs.head_with(tree.root())), proof)
 }
 
@@ -239,6 +249,56 @@ fn an_old_key_is_not_good_again() {
     // Also for somebody who sees Carol for the first time, because the entry with her new key is in the answer.
     let mut dora = Phone::of(&servers, &theirs);
     assert_eq!(good_again(&theirs, old, &mut dora), refused);
+}
+
+/// The servers say in one and the same head that Carol's phone is out and that her key of before is good. Whoever sees both goes by
+/// the phone.
+#[test]
+fn a_key_is_not_good_when_a_later_removal_is_known() {
+    let servers = Servers::default();
+    let theirs = without_the_phone();
+    let good = MemberKeyRow {
+        state: KeyIs::Good,
+        ..key_of(&theirs)
+    };
+    let of_the_phone = RowId::Device(device(33));
+    let hers = [1, 3].map(|n| [RowId::Member(member(n)), RowId::Device(device(n))]);
+    let hers = hers.concat();
+    let both = [hers.clone(), vec![of_the_phone]].concat();
+    for (ids, who, is_good) in [(&hers, who(3), true), (&both, whose(33), false)] {
+        let (head, proof) =
+            with_these_rows(&theirs, &servers, entries_of(&theirs), Some(good), ids);
+        let mut anna = Phone::of(&servers, &theirs);
+        anna.takes(&who, &head, &proof, theirs.now())
+            .expect("nobody can say more");
+        let key = anna.knows.key_now(&member(3), theirs.now());
+        let keys = theirs.member_keys(3, Epoch::FIRST);
+        let from = good.from;
+        let wanted = if is_good {
+            // So long the group can hold the removal back.
+            Read::Known(KeyNow::Good { keys: &keys, from })
+        } else {
+            NOT_KNOWN
+        };
+        assert_eq!(key, wanted, "{who:?}");
+    }
+}
+
+/// Carol is asked about at twelve, and somebody else of her company nine minutes later. The second answer brings a newer head and
+/// says no word about Carol.
+#[test]
+fn an_answer_about_somebody_else_makes_a_key_no_newer() {
+    let servers = Servers::default();
+    let mut theirs = company();
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &who(3)).expect("a right answer");
+    let noon = theirs.now().as_secs();
+    theirs.waits(9 * 60);
+    anna.asks(&theirs, &who(1)).expect("a right answer");
+    let at = |minutes: u64| Stamp::from_secs(noon + 60 * minutes);
+    let key = anna.knows.key_now(&member(3), at(10));
+    assert!(matches!(key, Read::Known(KeyNow::Good { .. })), "{key:?}");
+    assert_eq!(anna.knows.key_now(&member(3), at(11)), NOT_KNOWN);
 }
 
 /// Carol can have left since the servers have signed the last head, or have a new key.

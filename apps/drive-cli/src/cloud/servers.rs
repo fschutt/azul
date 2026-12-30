@@ -21,7 +21,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
         connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, FilesThere, Here, IfClosed, Joining, KeysNow,
-        MadeWays, Name, NewKey, NewWay, NextKeyBy, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        MadeWays, Name, NewKey, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -234,12 +234,7 @@ fn space_keys(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Option
     let says = match device.keep_keys_of(space, drive) {
         Ok(SpaceKeyNow::Good | SpaceKeyNow::OfAnotherAccount) => return None,
         Ok(SpaceKeyNow::NoSignedTime) => NO_TIME,
-        Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager)) => {
-            "somebody who is out still has the key of these files; it changes when a computer of a manager is on"
-        }
-        Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::NobodyWithAGuest)) => {
-            "somebody who is out still has the key of these files; it cannot change while a guest from another account is in the space"
-        }
+        Ok(SpaceKeyNow::OthersHaveIt) => "somebody who is out still has the key of these files; it changes when a computer of a manager is on",
         Err(why) => return Some(format!("the keys of the files: {why}")),
     };
     Some(String::from(says))

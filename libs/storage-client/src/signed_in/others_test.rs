@@ -479,6 +479,42 @@ fn the_next_key_goes_to_the_key_that_the_guest_has_signed() {
     assert_eq!(who.key_of_guest(&account, &carol, world.now()), good);
 }
 
+/// The next key of the folder also says how far the log of Carol's company is known. Every device of the folder refuses an older
+/// answer about that company from then on, so she cannot come back with an answer from before she left.
+#[test]
+fn the_next_key_says_how_far_the_company_of_a_guest_is_known() {
+    let mut world = World::new();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let mut who = anna.who(&world);
+    let account = world.theirs.account();
+    let now = |world: &World| BTreeMap::from([(account, world.theirs.place())]);
+    // The order that has let her in names the first one.
+    let first = now(&world);
+    assert_eq!(who.places_of_guests(), first);
+
+    world.theirs.gets_a_device(CAROL, 33);
+    world.waits(0);
+    assert_eq!(who.places_of_guests(), first);
+    let carol = ToAsk::Member {
+        account,
+        member: member(CAROL),
+    };
+    anna.asks(&world, &BTreeSet::from([carol]));
+    who.has_heard(&anna.list);
+    assert_ne!(now(&world), first);
+    assert_eq!(who.places_of_guests(), now(&world));
+
+    // A company without a guest in the folder is not named.
+    let leaves = SpaceOp::Revoke {
+        grantee: world.carol(),
+    };
+    let row = world.row(&world.theirs, CAROL, world.ours.place(), leaves);
+    world.takes(row);
+    anna.reads(&world).expect("a right list");
+    assert_eq!(anna.who(&world).places_of_guests(), BTreeMap::new());
+}
+
 /// The first order that let in somebody of the company says with which entry its log begins, and the servers have shown the
 /// entries from there on. A second manager names another beginning by mistake. What was shown stays.
 #[test]

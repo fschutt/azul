@@ -31,6 +31,7 @@ pub fn team_head() -> Signed<TeamHead> {
         account: account(),
         place: place(9),
         state: Hash48::from_bytes([0x2b; 48]),
+        times: Hash48::from_bytes([0x2c; 48]),
         signed: time(NOW),
     })
 }
@@ -40,6 +41,7 @@ fn head_of_the_space(log: SpaceLog) -> Signed<SpaceHead> {
         account: account(),
         space: space(),
         place: place(9),
+        times: Hash48::from_bytes([0x2c; 48]),
         log,
         signed: time(NOW),
     })

@@ -66,17 +66,23 @@ impl KeyRound {
     #[must_use]
     pub fn left(&self, space: SpaceId) -> KeysLeft<'_> {
         let of_spaces = self.spaces.values().filter_map(|now| now.as_ref().err());
-        let faults: Vec<&Fault> = self.account.as_ref().err().into_iter().chain(of_spaces).collect();
-        if let Some(alarm) = faults.iter().find(|why| why.is_alarm()) {
+        let faults: Vec<&Fault> = self
+            .account
+            .as_ref()
+            .err()
+            .into_iter()
+            .chain(of_spaces)
+            .collect();
+        if let Some(alarm) = faults.iter().copied().find(|why| why.is_alarm()) {
             return KeysLeft::Alarm(alarm);
         }
         if self.account == Ok(KeysNow::NobodyHasHerKey) {
             return KeysLeft::HerKey;
         }
-        if let Some(why) = faults.iter().find(|why| !passes(why)) {
+        if let Some(why) = faults.iter().copied().find(|why| !passes(why)) {
             return KeysLeft::Failed(why);
         }
-        if let Some(why) = faults.first() {
+        if let Some(why) = faults.first().copied() {
             return KeysLeft::NoAnswer(why);
         }
         let no_time = |now: &Result<SpaceKeyNow, Fault>| *now == Ok(SpaceKeyNow::NoSignedTime);
@@ -85,14 +91,20 @@ impl KeyRound {
         }
         match self.spaces.get(&space) {
             Some(Ok(SpaceKeyNow::OthersHaveIt)) => KeysLeft::AManager,
-            Some(Ok(SpaceKeyNow::Good | SpaceKeyNow::NoSignedTime | SpaceKeyNow::OfAnotherAccount) | Err(_)) | None => KeysLeft::Nothing,
+            Some(
+                Ok(SpaceKeyNow::Good | SpaceKeyNow::NoSignedTime | SpaceKeyNow::OfAnotherAccount)
+                | Err(_),
+            )
+            | None => KeysLeft::Nothing,
         }
     }
 
     /// Whether the next round comes sooner than usual.
     fn is_done(&self) -> bool {
         let good = |now: &Result<SpaceKeyNow, Fault>| match now {
-            Ok(SpaceKeyNow::Good | SpaceKeyNow::OthersHaveIt | SpaceKeyNow::OfAnotherAccount) => true,
+            Ok(SpaceKeyNow::Good | SpaceKeyNow::OthersHaveIt | SpaceKeyNow::OfAnotherAccount) => {
+                true
+            }
             Ok(SpaceKeyNow::NoSignedTime) | Err(_) => false,
         };
         match self.account {
@@ -108,7 +120,10 @@ impl KeyRound {
 fn passes(why: &Fault) -> bool {
     match why {
         Fault::NoAnswer(why) => !why.is_final(),
-        Fault::Drive(DriveError::Transport(_) | DriveError::Cancelled) | Fault::Busy | Fault::TooManyTries | Fault::NoTime(_) => true,
+        Fault::Drive(DriveError::Transport(_) | DriveError::Cancelled)
+        | Fault::Busy
+        | Fault::TooManyTries
+        | Fault::NoTime(_) => true,
         Fault::BadList { why, .. } => !why.is_alarm(),
         Fault::Drive(_)
         | Fault::NoAccount
@@ -142,13 +157,12 @@ fn passes(why: &Fault) -> bool {
 /// Whether every space would get the same answer as the account.
 fn goes_for_all(account: &Result<KeysNow, Fault>) -> bool {
     match account {
-        Ok(KeysNow::Good) => false,
         // Nobody makes a key without a signed time. Without her own key this person opens none of the others.
-        Ok(KeysNow::NoSignedTime | KeysNow::NobodyHasHerKey) => true,
-        Err(Fault::SignedOut(_) | Fault::NoCredential(_)) => true,
+        Ok(KeysNow::NoSignedTime | KeysNow::NobodyHasHerKey)
+        | Err(Fault::SignedOut(_) | Fault::NoCredential(_)) => true,
         Err(Fault::NoAnswer(why)) => !why.is_final(),
-        // The key of one group, for example. The spaces can still go well.
-        Err(_) => false,
+        // An error can be about the key of one group, for example. The spaces can still go well.
+        Ok(KeysNow::Good) | Err(_) => false,
     }
 }
 
@@ -176,7 +190,12 @@ impl ThisDevice {
         });
         let known = match known {
             Ok(known) => known,
-            Err(why) => return KeyRound { account: Err(why), spaces },
+            Err(why) => {
+                return KeyRound {
+                    account: Err(why),
+                    spaces,
+                }
+            }
         };
         for space in known {
             // `None`: she is out of it.
@@ -196,7 +215,10 @@ impl ThisDevice {
             // What else is wrong with the list, the next step says in its own words.
             Ok(_) | Err(_) => {}
         }
-        let read_up_to = || self.drive(space, device_name, Some(self.folder_of(space)))?.read_up_to();
+        let read_up_to = || {
+            self.drive(space, device_name, Some(self.folder_of(space)))?
+                .read_up_to()
+        };
         self.keeps_space(space, &read_up_to).map(Some)
     }
 }
