@@ -1,0 +1,15 @@
+# row: g-a-waiting-device-hears-that-it-counts
+# why: a device that somebody has let in hears that it counts before its waiting time is over
+# killers: azlin-registry:s9c_07_a_repeated_begin_never_resets_an_enrolled_device
+diff --git a/iso/crates/azlin-registry/src/devices/enroll.rs b/iso/crates/azlin-registry/src/devices/enroll.rs
+--- a/iso/crates/azlin-registry/src/devices/enroll.rs
++++ b/iso/crates/azlin-registry/src/devices/enroll.rs
+@@ -71,7 +71,7 @@
+ fn begun(row: &DeviceRow) -> Option<Begun> {
+     match (row.state, row.hold_until) {
+         (DeviceState::Active, Some(_) | None) => Some(Begun::Approved),
+-        (DeviceState::Pending, Some(until)) => Some(Begun::Held { until }),
++        (DeviceState::Pending, Some(_)) => Some(Begun::Approved),
+         (DeviceState::Pending, None) => Some(Begun::Waits),
+         (DeviceState::Revoked, Some(_) | None) => None,
+     }

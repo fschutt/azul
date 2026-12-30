@@ -1,103 +1,53 @@
-//! The refusals of the device commands (planning/architecture.md section 2.5 status table: each
-//! refusal has a status and its class says how the client retries; section 1.4 rule 10 "Every error
-//! has one class"; build unit S9, lane W1-S9c).
-//!
-//! A refusal changes nothing: the apply answers `Ok` with a reply that carries it and no change,
-//! no event and no effect. Its reason is a machine word, unique within this module (DRIFT
-//! X-DELTA-W1S9C-11).
+//! Why a new device may not ask, or why somebody cannot be taken out. A refusal changes nothing.
 
 use crate::apply::{Code, Refusal};
 
-/// Why a device command was refused.
-///
-/// Implements planning/architecture.md section 2.5 (status codes) and section 7.5.
-///
-/// Caller: `DeviceOutcome::Refused`; S9i's dispatcher answers with `code` and `reason`.
+/// Why it was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceRefusal {
-    /// The asking or signing device is not one that may do this to that device (`forbidden`,
-    /// `not_your_device`): another member's device, a pending or revoked device, the device itself.
-    NotYourDevice,
-    /// A recovery of a managed member needs a fresh single sign-on attestation AND an escrow
-    /// opened by the threshold (`forbidden`, `recovery_evidence`).
-    RecoveryEvidence,
-    /// The device is not active (`forbidden`, `not_active`): a lockdown from a pending, revoked or
-    /// foreign device, a cancel of an active device (use remove), a push or p2p id of a device that
-    /// is not active.
-    NotActive,
-    /// The member has the most devices the policy allows (`quota_exceeded`, `devices_full`).
+    /// The person has as many devices as the policy allows (`quota_exceeded`, `devices_full`).
     DevicesFull,
-    /// The member has the most enrollments pending (`retry_after`, `too_many_pending`).
+    /// Other devices of the person wait already (`retry_after`, `too_many_pending`).
     TooManyPending,
-    /// A device with this id exists already (`conflict`, `device_exists`).
+    /// There is a device with this number, and it is not this one, or it is out (`conflict`, `device_exists`).
     DeviceExists,
-    /// There is no such device in this account (`not_found`, `no_such_device`).
-    NoSuchDevice,
-    /// The device or its member is revoked (`revoked`, `credentials_revoked`).
+    /// The person is out (`revoked`, `credentials_revoked`).
     CredentialsRevoked,
     /// There is no such account (`not_found`, `no_such_account`).
     NoSuchAccount,
-    /// There is no such member in this account (`not_found`, `no_such_member`).
+    /// The account has no such member (`not_found`, `no_such_member`).
     NoSuchMember,
-    /// The member is not active: removed, suspended, or never joined (`forbidden`,
-    /// `member_not_active`).
+    /// The member is removed, suspended or has not joined yet (`forbidden`, `member_not_active`).
     MemberNotActive,
-    /// The member is an app principal: it has no devices (`forbidden`, `not_a_person`).
+    /// The member is an app, and apps have no devices (`forbidden`, `not_a_person`).
     NotAPerson,
-    /// A quorum enrollment or a removal by a stranger needs the quorum of admins the team log
-    /// verified (`forbidden`, `quorum_not_met`).
-    QuorumNotMet,
-    /// The account's policy does not allow this way to approve a device (`forbidden`,
-    /// `approval_not_allowed`): a quorum enrollment where `device_approval` is `self`.
-    ApprovalNotAllowed,
-    /// The keys the approving entry names are not the keys the new device registered
-    /// (`forbidden`, `keys_differ`).
-    KeysDiffer,
 }
 
 impl Refusal for DeviceRefusal {
     fn code(&self) -> Code {
         match self {
-            DeviceRefusal::NotYourDevice
-            | DeviceRefusal::RecoveryEvidence
-            | DeviceRefusal::NotActive
-            | DeviceRefusal::MemberNotActive
-            | DeviceRefusal::NotAPerson
-            | DeviceRefusal::QuorumNotMet
-            | DeviceRefusal::ApprovalNotAllowed
-            | DeviceRefusal::KeysDiffer => Code::Forbidden,
+            DeviceRefusal::MemberNotActive | DeviceRefusal::NotAPerson => Code::Forbidden,
             DeviceRefusal::DevicesFull => Code::QuotaExceeded,
             DeviceRefusal::TooManyPending => Code::RetryAfter,
             DeviceRefusal::DeviceExists => Code::Conflict,
-            DeviceRefusal::NoSuchDevice
-            | DeviceRefusal::NoSuchAccount
-            | DeviceRefusal::NoSuchMember => Code::NotFound,
+            DeviceRefusal::NoSuchAccount | DeviceRefusal::NoSuchMember => Code::NotFound,
             DeviceRefusal::CredentialsRevoked => Code::Revoked,
         }
     }
 
     fn reason(&self) -> &'static str {
         match self {
-            DeviceRefusal::NotYourDevice => "not_your_device",
-            DeviceRefusal::RecoveryEvidence => "recovery_evidence",
-            DeviceRefusal::NotActive => "not_active",
             DeviceRefusal::DevicesFull => "devices_full",
             DeviceRefusal::TooManyPending => "too_many_pending",
             DeviceRefusal::DeviceExists => "device_exists",
-            DeviceRefusal::NoSuchDevice => "no_such_device",
             DeviceRefusal::CredentialsRevoked => "credentials_revoked",
             DeviceRefusal::NoSuchAccount => "no_such_account",
             DeviceRefusal::NoSuchMember => "no_such_member",
             DeviceRefusal::MemberNotActive => "member_not_active",
             DeviceRefusal::NotAPerson => "not_a_person",
-            DeviceRefusal::QuorumNotMet => "quorum_not_met",
-            DeviceRefusal::ApprovalNotAllowed => "approval_not_allowed",
-            DeviceRefusal::KeysDiffer => "keys_differ",
         }
     }
 
-    /// Every refusal of this module changes nothing and consumes nothing: the approving entry may be
-    /// presented again.
     fn spent_nothing(&self) -> bool {
         true
     }

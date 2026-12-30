@@ -162,7 +162,7 @@ else
 fi
 
 # --- clippy per changed crate: CI's line, with that crate's own dev feature ----------------------------------------------
-dev_for() { case "$1" in azctl|azinit) echo dev ;; esac; }
+dev_for() { case "$1" in azctl) echo dev,native-test ;; azinit) echo dev ;; esac; }
 step "clippy --all-targets -D warnings per changed crate"
 if [ ${#crates[@]} -eq 0 ]; then
   skip "clippy" "no crate of iso/crates changed"

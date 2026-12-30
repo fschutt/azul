@@ -569,6 +569,42 @@ fn a_device_without_the_key_gets_it_from_another_one() {
     assert_eq!(key.public(), new.person().public());
 }
 
+/// Somebody has found Anna's paper and brings his tablet in with it. It waits for two days, so that she can stop it. A
+/// server that was broken into says to her phone that the tablet has no key yet, and the phone gives it none.
+#[test]
+fn a_device_that_waits_gets_no_key_whatever_a_server_asks_for() {
+    const TWO_DAYS: u64 = 2 * 86_400;
+    let (anna, mut server) = anna();
+    let way = way_of(owner_of(&anna), anna.paper());
+    let tablet = NewDevice::draw(None, Instant::now(), &mut drawn(3)).unwrap();
+    let change = way
+        .bring_in(
+            &server.log,
+            tablet.own(),
+            OldDevices::Stay,
+            at(60),
+            &mut drawn(20),
+        )
+        .unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let missing = MissingWrap {
+        kind: WrapKind::MemberKey,
+        recipient: KeyId::of_kem(&strong(tablet.own().public()).kem),
+    };
+    let made = |server: &Server, now| {
+        let inside = server.inside(anna.first_device(), anna.person(), now);
+        let wraps = missing_wraps(&inside, &[missing], &mut drawn(9)).unwrap();
+        wraps.map(|wraps| wraps.keys.as_slice().len())
+    };
+    server.waits_until(at(60 + TWO_DAYS - 1));
+    assert_eq!(made(&server, at(60 + TWO_DAYS - 1)), None);
+
+    // She did not stop it, so it is a device of hers like the others.
+    server.waits_until(at(60 + TWO_DAYS));
+    assert_eq!(made(&server, at(60 + TWO_DAYS)), Some(1));
+}
+
 #[test]
 fn a_device_that_is_out_lets_nobody_in() {
     let (new, mut server) = anna();

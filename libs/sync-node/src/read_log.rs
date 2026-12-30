@@ -21,6 +21,11 @@
 //! before restore 1 and ends with 95. After this restore 2 the next number has the place 96. Restore 1 does not lie on the
 //! way from restore 2 back to the begin, so Bob's 91 is gone. His last message that can still be there is 90, and from
 //! there he reads the old 91 to 95 and then 96.
+//!
+//! **After an alarm.** A server that lied once can have moved the numbers here, so that the true log of another server
+//! does not fit any more. The device never goes on with a [`ReadLog`] that an alarm has hit. It asks another server and
+//! reads the log anew with [`ReadLog::new`], beside the old one, and shows the person where the two differ. So nobody is
+//! stuck with what one server said.
 
 use std::collections::BTreeMap;
 
@@ -94,6 +99,9 @@ impl Written for ReadUpTo {
 }
 
 /// The places of one log that a device has read, in their order.
+///
+/// After an alarm the device begins a new one with the answers of another server, and keeps this one only to compare the
+/// two.
 ///
 /// Implements planning/architecture.md section 5.13 (append logs).
 ///
@@ -376,6 +384,11 @@ impl ReadLog {
             return Err(NotInThisLog::OtherLog);
         }
         self.comes_next(number, restores)?;
+        // First of all: the author of this very record may name a place that went with the restore.
+        if number.restore() > self.restore {
+            self.restore = number.restore();
+            self.since = number.place();
+        }
         let before = self.fits(record.text().before);
         let text = record.hash_for_a_person();
         let stands = self.stands(&text, record.text().before);
@@ -383,10 +396,6 @@ impl ReadLog {
         let place = RecordPlace { number, running };
         self.places.insert(number.place(), place);
         self.texts.entry(text).or_insert(number);
-        if number.restore() > self.restore {
-            self.restore = number.restore();
-            self.since = number.place();
-        }
         Ok(ReadRecord {
             place,
             before,
