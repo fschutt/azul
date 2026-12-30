@@ -55,7 +55,7 @@ fn notice(storage: &str, news: &News<NodeAt>) -> Notice {
     match news {
         News::Silent(at, _) => of_server(at, "AZDRIVE_SERVER_SILENT"),
         News::Back(at) => of_server(at, "AZDRIVE_SERVER_BACK"),
-        News::NobodyAnswers => of_all("AZDRIVE_SERVERS_NONE"),
+        News::NobodyAnswers(_) => of_all("AZDRIVE_SERVERS_NONE"),
         News::SomebodyAnswers => of_all("AZDRIVE_SERVERS_AGAIN"),
     }
 }
@@ -70,7 +70,8 @@ fn said(news: &News<NodeAt>) -> Text {
         News::Silent(at, Miss::NoAnswer) => named("azdrive-server-silent", at),
         News::Silent(at, Miss::NoProof) => named("azdrive-server-no-proof", at),
         News::Back(at) => named("azdrive-server-back", at),
-        News::NobodyAnswers => Text::key("azdrive-servers-none"),
+        News::NobodyAnswers(Miss::NoAnswer) => Text::key("azdrive-servers-none"),
+        News::NobodyAnswers(Miss::NoProof) => Text::key("azdrive-servers-no-proof"),
         News::SomebodyAnswers => Text::key("azdrive-servers-again"),
     }
 }
@@ -79,7 +80,7 @@ fn said(news: &News<NodeAt>) -> Text {
 pub(crate) fn status(boards: &Boards, storage: &str) -> Option<Text> {
     let Standing { verdict, servers } = boards.standing(storage)?;
     match verdict {
-        Verdict::NobodyAnswers => Some(said(&News::NobodyAnswers)),
+        Verdict::NobodyAnswers(miss) => Some(said(&News::NobodyAnswers(miss))),
         Verdict::Silent(silent) => match silent.as_slice() {
             [(id, miss)] => servers
                 .get(id)
@@ -89,8 +90,9 @@ pub(crate) fn status(boards: &Boards, storage: &str) -> Option<Text> {
                 Some(phrase.arg("count", silent.len()).into())
             }
         },
-        // Without a network the drive itself says so. A server that missed one question has no line.
-        Verdict::NoNetwork | Verdict::NotYet | Verdict::AllAnswer => None,
+        // Without a network the drive itself says so. A server that missed one question has no line, and neither has one that
+        // this network does not reach: the others answer.
+        Verdict::NoNetwork | Verdict::NotYet | Verdict::NotAllAsked(_) | Verdict::AllAnswer => None,
     }
 }
 
