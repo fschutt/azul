@@ -69,7 +69,8 @@ impl Vouched {
     /// ([`Renewed::anew`](super::Renewed::anew)).
     ///
     /// The new device hears how long the list of the account is, so no server can show it an older one. It hears nothing about the
-    /// spaces of the person who signs, because their numbers do not concern anybody else.
+    /// spaces of the person who signs, because their numbers do not concern anybody else. Its name goes along as in
+    /// [`Vouched::let_in`].
     ///
     /// # Errors
     ///
