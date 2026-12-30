@@ -19,8 +19,11 @@ use crate::{
 /// that list, Bob would have it.
 pub struct JustRead<'a> {
     pub(super) team: &'a TeamLog,
+    /// The lists go by the time at which their end was signed. [`Who::now`] can be some minutes before `now`.
     pub(super) who: Who,
     pub(super) me: &'a OwnDevice,
+    /// The time of this moment, with which an age is compared.
+    pub(super) now: Stamp,
 }
 
 impl<'a> JustRead<'a> {
@@ -44,10 +47,10 @@ impl<'a> JustRead<'a> {
         // What waited until this morning counts in it.
         let who = Who::new(team, list, restores, now).map_err(|_| NoNewKey::ListsShort)?;
         let device = who.team().device(&me.id());
-        if !device.is_some_and(|device| device.state.is_active_at(now)) {
+        if !device.is_some_and(|device| device.state.is_active_at(who.now())) {
             return Err(NoNewKey::NotIn);
         }
-        Ok(JustRead { team, who, me })
+        Ok(JustRead { team, who, me, now })
     }
 
     /// The newest key that the list names, when this device has it.

@@ -174,26 +174,26 @@ async fn a_socket_without_the_mark_does_not_stop_the_thread() {
     drop(ours);
 }
 
-/// Whoever answers a question can hear that nobody waits for the answer any more, also when the question was never read.
+/// Whoever answers a question can hear that nobody waits for the answer any more. RED when something that was never read hides it: a verb that does not
+/// read its body would go on for nobody.
 #[tokio::test]
 async fn an_end_hears_that_the_other_one_has_gone() {
     let half = Duration::from_millis(50);
     for unread in [&b""[..], b"a question"] {
-        let (ours, theirs) = Wire::pair().unwrap();
+        let (mut ours, theirs) = Wire::pair().unwrap();
         let theirs = Shared::new(Wire::of(theirs).unwrap());
-        let mut ours = ours;
         ours.write_all(unread).await.unwrap();
         assert!(tokio::time::timeout(half, theirs.left()).await.is_err());
         // it can still be spoken to
         theirs.clone().write_all(b"yes").await.unwrap();
         let mut heard = [0u8; 3];
         ours.read_exact(&mut heard).await.unwrap();
-        let mut rest = theirs.clone();
-        let mut question = vec![0; unread.len()];
-        rest.read_exact(&mut question).await.unwrap();
-        assert_eq!(question, unread);
         drop(ours);
         let left = tokio::time::timeout(3 * LOOK, theirs.left()).await;
         assert!(left.is_ok(), "{unread:?}");
+        // and what it had said is still there
+        let mut question = vec![0; unread.len()];
+        theirs.clone().read_exact(&mut question).await.unwrap();
+        assert_eq!(question, unread);
     }
 }
