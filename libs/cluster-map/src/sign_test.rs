@@ -660,11 +660,6 @@ fn an_order_of_the_map_key_ends_no_dispute() {
     for (what, row, unreadable) in [
         ("no word", plain, false),
         (
-            "a third map",
-            sides.settled_by(&root(), &[(2, third)]),
-            false,
-        ),
-        (
             "another number",
             sides.settled_by(&root(), &[(3, ours)]),
             false,
@@ -692,8 +687,10 @@ fn an_order_of_the_map_key_ends_no_dispute() {
         assert_eq!(bad(&out), unreadable, "{what}: {:?}", out.refused);
         assert_eq!(after, keeps, "{what}");
     }
-    // either of the two may be the one that counts, and a word stays good with the row it was made for
-    for row in [sides.settled_by(&root(), &[(2, theirs)]), moved] {
+    // either of the two may be the one that counts, also a third one that this server never saw, and a word stays good with the row it
+    // was made for
+    let [theirs, third] = [theirs, third].map(|hash| sides.settled_by(&root(), &[(2, hash)]));
+    for row in [theirs, third, moved] {
         assert_eq!(taken(&sides.look(&keeps, &[row]).0), Some((4, 0)));
     }
 }

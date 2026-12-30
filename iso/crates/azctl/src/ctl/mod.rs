@@ -2916,6 +2916,9 @@ pub enum MapCmd {
         /// Replace the map key as well, which has signed both maps
         #[arg(long)]
         new_key: bool,
+        /// Go on although files that were saved under the other map can become unreadable
+        #[arg(long)]
+        lose_files: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -8473,6 +8476,7 @@ async fn run(
                     counts,
                     root,
                     new_key,
+                    lose_files,
                     dry_run,
                 } => {
                     let file = root.file();
@@ -8480,6 +8484,7 @@ async fn run(
                     let answers = map::Answers {
                         counts: counts.as_deref(),
                         new_key,
+                        lose_files,
                         yes,
                         dry_run,
                     };

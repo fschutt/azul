@@ -30,9 +30,20 @@ async fn two_sides(
     first: &ClusterMap,
     change: impl FnOnce(&mut ClusterMap),
 ) -> TwoSides {
+    two_changed_sides(ctl, first, |_| {}, change).await
+}
+
+/// [`two_sides`] where `change_ours` also changes the map that was signed on this computer.
+async fn two_changed_sides(
+    ctl: &Ctl,
+    first: &ClusterMap,
+    change_ours: impl FnOnce(&mut ClusterMap),
+    change: impl FnOnce(&mut ClusterMap),
+) -> TwoSides {
     let key = map_key("trial").expect("a map key");
     let mut ours = first.successor(now() - DAY);
     ours.operator = "Ours".into();
+    change_ours(&mut ours);
     map::publish(ctl, &key.sign(&ours).unwrap()).await.unwrap();
     assert_eq!(newest(ctl).await.operator, "Ours");
 
@@ -230,13 +241,91 @@ fn a_wrong_hash_publishes_nothing_and_shows_the_maps() {
     });
 }
 
+/// A server saw 2 and then 2' in its place. The old row is back since, and this computer never saw 2'. RED when the command refuses because it
+/// knows of no dispute: then nobody can end it, and the servers never save again. RED too when it does not say so, when the person may
+/// go back to an older map this way, or when a second run does not get above a server with a higher number.
 #[test]
-fn without_a_dispute_there_is_nothing_to_settle() {
+fn a_dispute_that_only_a_server_knows_is_settled_too() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, first| async move {
-        let e = settle(&ctl, yes(&hash(&first))).await.expect_err("one map");
-        assert!(format!("{e:#}").contains("no two maps"), "{e:#}");
-        assert_eq!(newest_row(&ctl).await.epoch, 1);
+        let key = map_key("trial").expect("a map key");
+        let mut ours = first.successor(now() - DAY);
+        ours.operator = "Ours".into();
+        map::publish(&ctl, &key.sign(&ours).unwrap()).await.unwrap();
+        let mut theirs = ours.clone();
+        theirs.operator = "Theirs".into();
+        let sides = TwoSides { ours, theirs };
+
+        let counts = hash(&sides.ours);
+        let older = hash(&first);
+        for answers in [Answers::default(), yes(&older)] {
+            let e = settle(&ctl, answers).await.expect_err("not the newest map");
+            assert!(format!("{e:#}").contains(&short(&map_hash(&sides.ours))));
+            assert_eq!(newest_row(&ctl).await.epoch, 2);
+        }
+        let a = settle(&ctl, yes(&counts)).await.unwrap();
+        assert_eq!(a.result["epoch"], 3);
+        let said = |what: &str| a.warnings.iter().any(|w| w.contains(what));
+        assert!(said("no two maps"), "{:?}", a.warnings);
+        assert!(!said("nothing is lost"), "{:?}", a.warnings);
+        for held in [&first, &sides.ours, &sides.theirs] {
+            assert!(takes(&ctl, held, &sides).await, "{}", held.operator);
+        }
+        // server 7 took 5, which was built on 2'
+        heartbeat(&ctl, 7, 5).await;
+        let third = hash(&newest(&ctl).await);
+        let a = settle(&ctl, yes(&third)).await.unwrap();
+        assert_eq!(a.result["epoch"], 6);
+        assert!(takes(&ctl, &sides.theirs, &sides).await);
+    });
+}
+
+/// The command was cut off after it had kept its map on this computer and before it published it. RED when the next run takes the copy for a
+/// dispute that is settled: no server has that map.
+#[test]
+fn a_run_that_was_cut_off_before_it_published_is_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let sides = two_sides(&ctl, &first, |_| {}).await;
+        let next = sides.ours.successor(now());
+        let row = map_key("trial").unwrap().sign(&next).unwrap();
+        let counts = [(2, map_hash(&sides.ours))].into();
+        let kept = fixture::root().settle(&row, counts).unwrap();
+        map::keep_record("trial", &kept).unwrap();
+
+        let a = settle(&ctl, yes(&hash(&sides.ours))).await.unwrap();
+        assert_eq!(newest_row(&ctl).await.epoch, 4);
+        assert_eq!(a.result["epoch"], 4);
+        for held in [&first, &sides.ours, &sides.theirs] {
+            assert!(takes(&ctl, held, &sides).await, "{}", held.operator);
+        }
+    });
+}
+
+/// RED when somebody with another root key hears that no two maps have one number.
+#[test]
+fn a_root_key_of_another_cluster_is_named_as_such() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("another computer");
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let sides = two_sides(&ctl, &first, |_| {}).await;
+        let counts = hash(&sides.theirs);
+        // a computer without a map key
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_CONFIG_DIR", other.join("config"))
+            .with_var("AZLIN_KEYCHAIN", "file")
+            .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+            .with_var("AZLIN_DEV_STATE", &other);
+        let (_run, _entered) = crate::ctx::begin(io);
+        for (root, said) in [
+            (fixture::root_of(2), "not the root key of the cluster"),
+            (fixture::root(), "--new-key"),
+        ] {
+            let done = map::settle(&ctl, "trial", "eu1", Root::Open(&root), yes(&counts)).await;
+            let why = format!("{:#}", done.expect_err("no map key here"));
+            assert!(why.contains(said), "{why}");
+        }
+        assert_eq!(newest_row(&ctl).await.hash, hash(&sides.theirs));
     });
 }
 
@@ -349,6 +438,85 @@ fn a_disk_that_was_in_use_on_the_other_side_stays_listed() {
                 "{:?}",
                 a.warnings
             );
+        }
+    });
+}
+
+/// Two servers joined on the other side with three disks each, and files were saved there. RED when that side is given up without a word
+/// about them: no server reads these disks any more, and a file with more than two pieces on them is lost. RED too when the other
+/// side cannot be named instead, or when the person cannot decide to go on.
+#[test]
+fn files_become_unreadable_only_when_the_person_says_so() {
+    for lose_files in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        with_a_published_epoch(dir.path(), |ctl, first| async move {
+            let sides = two_sides(&ctl, &first, |theirs| {
+                let dc = theirs.servers[0].dc;
+                for (server, disks) in [(8, 81..=83), (9, 91..=93)] {
+                    map::put_server(theirs, fixture::server(server, dc)).unwrap();
+                    let disks = disks.map(|disk| fixture::disk(disk, server));
+                    theirs.disks.extend(disks);
+                }
+            })
+            .await;
+            let counts = hash(&sides.ours);
+            let refused = settle(&ctl, yes(&counts))
+                .await
+                .expect_err("files are lost");
+            let why = format!("{refused:#}");
+            for said in ["81", "93", "--counts", "--lose-files"] {
+                assert!(why.contains(said), "{why}");
+            }
+            assert_eq!(newest_row(&ctl).await.hash, hash(&sides.theirs));
+
+            let theirs = hash(&sides.theirs);
+            let answers = Answers {
+                lose_files,
+                ..yes(if lose_files { &counts } else { &theirs })
+            };
+            let a = settle(&ctl, answers).await.unwrap();
+            let nothing_lost = a.warnings.iter().any(|w| w == "nothing is lost");
+            assert_eq!(nothing_lost, !lose_files, "{:?}", a.warnings);
+            assert!(takes(&ctl, &sides.theirs, &sides).await);
+            let map = newest(&ctl).await;
+            for server in [8, 9] {
+                let left = state_of(&map, server) == ServerState::Removed;
+                assert_eq!(left, lose_files, "server {server}");
+            }
+        });
+    }
+}
+
+fn state_of(map: &ClusterMap, server: u32) -> ServerState {
+    map.server(server).expect("a server of the map").state
+}
+
+/// Both operators gave the number 98 to a new disk of server 7, and they are two disks. RED when nobody hears that only one of them is
+/// used, when the wrong one is, or when a server of either side does not take the new map.
+#[test]
+fn two_disks_with_one_number_are_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let sides = two_changed_sides(
+            &ctl,
+            &first,
+            |ours| ours.disks.push(fixture::disk(98, 7)),
+            |theirs| {
+                theirs.disks.push(Disk {
+                    tag: "another".into(),
+                    ..fixture::disk(98, 7)
+                });
+            },
+        )
+        .await;
+        let a = settle(&ctl, yes(&hash(&sides.ours))).await.unwrap();
+        let said = a.warnings.iter().any(|w| w.contains("disk 98 is another"));
+        assert!(said, "{:?}", a.warnings);
+        let map = newest(&ctl).await;
+        let disk = map.disk(98).expect("it is listed");
+        assert_eq!((disk.tag.as_str(), disk.state), ("t98", DiskState::In));
+        for held in [&first, &sides.ours, &sides.theirs] {
+            assert!(takes(&ctl, held, &sides).await, "{}", held.operator);
         }
     });
 }
