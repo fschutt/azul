@@ -95,8 +95,8 @@ fn the_directory_has_the_people_with_roles_and_keys_and_the_groups_with_kinds() 
         .expect("a device");
     assert_eq!(ana.devices.len(), 1);
     assert_eq!(ana.devices[0].id, device.id.to_string());
-    assert_eq!(ana.devices[0].sign, device.keys.sign);
-    assert_eq!(ana.devices[0].dh, device.keys.kx);
+    assert_eq!(ana.devices[0].sign, device.keys.signer().to_bytes());
+    assert_eq!(ana.devices[0].seal, device.keys.columns().kem_pub());
     // A name that is not there is empty. A suspended member is listed and not active.
     let guest = directory.member(&member(3).to_string()).expect("member 3");
     assert_eq!(guest.display_name, "");
