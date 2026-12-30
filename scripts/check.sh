@@ -170,8 +170,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-LOGDIR="${TMPDIR:-/tmp}/azul-check-$$"
-mkdir -p "$LOGDIR"
+LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/azul-check.XXXXXX")" || exit 2
 RESULTS=()
 FAILED=0
 

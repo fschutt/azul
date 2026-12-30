@@ -294,7 +294,7 @@ def fmt(m):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "azpdf-probe"))
+    ap.add_argument("--out", default=tempfile.mkdtemp(prefix="azpdf-probe-"))
     ap.add_argument("--width", type=int, default=816)
     ap.add_argument("files", nargs="*")
     args = ap.parse_args()

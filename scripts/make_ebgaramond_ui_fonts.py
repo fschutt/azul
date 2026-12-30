@@ -28,6 +28,7 @@ import hashlib
 import os
 import shutil
 import sys
+import tempfile
 
 import brotli
 from fontTools.ttLib import TTFont
@@ -80,10 +81,11 @@ def measure():
     for source in PINNED:
         font = TTFont(os.path.join(FONTS, source), recalcTimestamp=False)
         font.flavor = None
-        tmp = "/tmp/_ebgaramond_variable.ttf"
-        font.save(tmp)
-        raw = open(tmp, "rb").read()
-        os.remove(tmp)
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = os.path.join(folder, "variable.ttf")
+            font.save(tmp)
+            with open(tmp, "rb") as saved:
+                raw = saved.read()
         packed = brotli.compress(raw, quality=11)
         print(f"variable {source}: {len(raw)} B ttf -> {len(packed)} B br")
 
