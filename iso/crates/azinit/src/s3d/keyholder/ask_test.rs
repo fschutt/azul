@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use azlin_proto::keys::Seed;
 use azlin_proto::placement::map::ServerState;
 use azlin_regbase::{KeyEpoch, VoterId};
-use azlin_registry::keys::{KeyCmd, SealLabel};
-use azlin_registry::rows::{KeyEpochRow, KeyKind, RevokeReason, VoterSet};
+use azlin_registry::keys::SealLabel;
+use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
 use azlin_registry::Change;
 
 use super::super::bed::{at, Bed, GROUP, T0};
@@ -49,14 +49,6 @@ fn opens(row: &KeyEpochRow, id: u64, seed: &Seed) -> bool {
             .open_strong(&label.to_bytes(), blob.as_bytes());
         opened.is_ok()
     })
-}
-
-fn revoke_the_first() -> KeyCmd {
-    KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: KeyEpoch::new(1),
-        reason: RevokeReason::Lockdown,
-    }
 }
 
 /// A group of two servers whose map names the first identity key.
@@ -109,7 +101,7 @@ async fn another_key_in_the_place_of_a_servers_own_gets_nothing() {
 async fn a_new_key_is_sealed_to_a_voter_that_is_away() {
     let (mut bed, second) = two_servers().await;
     led(&mut bed, &[(2, &second)]).await;
-    bed.apply(&revoke_the_first(), at(60));
+    bed.revoke(KeyEpoch::new(1), at(60));
     bed.restart();
     assert_eq!(led(&mut bed, &[]).await, ALL_WENT);
     let rows = bed.key_rows();
@@ -146,7 +138,7 @@ async fn a_server_that_was_removed_gets_no_new_copy() {
     };
     bed.commit(&[list(&[1, 2])]);
     let before = bed.key_rows();
-    bed.apply(&revoke_the_first(), at(60));
+    bed.revoke(KeyEpoch::new(1), at(60));
     let failed = led(&mut bed, &[(2, &second)]).await;
     assert_ne!(failed, ALL_WENT);
     assert_eq!(bed.key_rows().len(), before.len());

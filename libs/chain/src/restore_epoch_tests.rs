@@ -19,7 +19,7 @@ use azlin_seams::{
 use crate::{
     reanchor, Alarm, ChainId, Head, HeadPin, HeadRefusal, HeadVerifier, Kept, PinVerdict,
     RefusalClass, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig,
-    RestoreSigVerifier, RestoreSigner, SignedHead, StrictTrust, RESTORE_RECORD_V1,
+    RestoreSigVerifier, RestoreSigner, SignedHead, StrictTrust, RESTORE_RECORD_V2,
 };
 
 const HEAD_DOMAIN: Domain = Domain::new("azlin-chain-test-head-v1");
@@ -124,7 +124,7 @@ impl HeadVerifier for GroupHeads {
 }
 
 fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
-    signing_input(&RESTORE_RECORD_V1, &rec.signed_bytes())
+    signing_input(&RESTORE_RECORD_V2, &rec.signed_bytes())
 }
 
 /// The restore `number` with these heads, every one of them shown, stamped `at_secs`, signed by the

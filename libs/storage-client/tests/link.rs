@@ -8,20 +8,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_chain::TeamHead;
 use azlin_client::{
-    Client, ClientSettings, Found, Limits, NoLink, NoStart, NodeAt, NodeId, NotDone, Trouble,
+    Client, ClientSettings, EndOf, Found, Limits, NoLink, NoStart, NodeAt, NodeId, NotDone, Trouble,
 };
 use azlin_contract::native::Verb;
 use azlin_mesh::{
     proof::{self, NoProof},
     NetworkKind, SUITE,
 };
-use azlin_wire::refuse::{ProofSent, Refusal, Revoked, WhatRevoked};
+use azlin_seams::hash48;
+use azlin_wire::{
+    head::Header,
+    refuse::{ProofSent, Refusal, Revoked, WhatRevoked},
+    values::{List, Setting, Signatures, TeamEntryBytes},
+    verbs::{RightProof, TeamEntry},
+};
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
     device::settings,
-    person::Renews,
+    group::{first_entry, NOW},
+    person::{Renews, ACCOUNT},
     seal::sealed,
     storage::{Fate, Proving, Storage},
     LIMITS, SPACE,
@@ -300,7 +308,10 @@ async fn a_lost_refresh_is_not_repeated() {
     let client = Client::start(settings(&storage, &folder)).await.unwrap();
     client.sign_in(Arc::new(storage.person().clone()));
     storage.state().fate(Verb::SessionRefresh, Fate::AnswerLost);
-    let why = client.refresh().await.unwrap_err();
+    let why = client
+        .refresh(Renews(storage.person().clone()))
+        .await
+        .unwrap_err();
     assert!(matches!(why, NotDone::Unknown(_)), "{why:?}");
     assert_eq!(storage.state().count(Verb::SessionRefresh), 1);
     client.stop().await;
@@ -542,6 +553,51 @@ async fn a_device_that_was_taken_out_says_hello_once() {
         assert_eq!(why.to_show(), &revoked);
     }
     assert_eq!(storage.state().count(Verb::Hello), 2);
+}
+
+/// The signed entries that say who took this laptop out come behind the refusal, here at the beginning of a connection. The client keeps them for
+/// whoever checks them, and says nothing about them itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_server_shows_beside_revoked_is_kept() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    let entry = TeamEntry {
+        entry: TeamEntryBytes::new(vec![1, 2]).unwrap(),
+        signatures: Signatures::new(vec![3]).unwrap(),
+        cosigners: List::new(Vec::new()).unwrap(),
+        passkeys: List::new(Vec::new()).unwrap(),
+        names: Setting::Unset,
+    };
+    let head = TeamHead {
+        account: ACCOUNT,
+        place: first_entry(),
+        state: hash48("azlin-test-v1", &[b"the team"]),
+        signed: NOW,
+    };
+    let shown = RightProof {
+        team: List::new(vec![entry]).unwrap(),
+        space: List::new(Vec::new()).unwrap(),
+        team_head: storage.state().group.sign(head),
+        space_head: Setting::Unset,
+    };
+    let revoked = Refusal::from(Revoked {
+        what: WhatRevoked::Device,
+        proof: ProofSent::Follows,
+    });
+    let fate = Fate::RefusedWith(revoked, shown.encode().unwrap());
+    storage.state().fate(Verb::Hello, fate);
+    assert_eq!(client.shown_end(EndOf::Account), None);
+    let why = client.ping().await.unwrap_err();
+    assert!(
+        matches!(why, NotDone::NoNode(NoLink::Refused(_))),
+        "{why:?}"
+    );
+    let kept = client.shown_end(EndOf::Account).expect("a proof");
+    assert_eq!(kept.to_show(), &shown);
+    // Another person signs in.
+    client.sign_in(Arc::new(storage.person().clone()));
+    assert_eq!(client.shown_end(EndOf::Account), None);
 }
 
 /// Five servers are near, and the one that leads is far away. Each of the five would win against it, name

@@ -5,14 +5,15 @@ use azlin_keys::SeededEntropy;
 use azlin_wire::{
     refuse::{NotFound, Overloaded},
     values::{List, Wait},
+    verbs::LinkRequest,
 };
 
 use super::*;
 use crate::{
     list::{Reading, SharedFile, Source},
     testing::{
-        credential, done, manifest, refused, shared, Storage, TurnedAround, DEVICE, KEY, NOON,
-        PIECE,
+        credential, done, manifest, refused, send_to, shared, Storage, TurnedAround, DEVICE, KEY,
+        NOON, PIECE,
     },
 };
 
@@ -106,7 +107,7 @@ fn a_link_shows_no_list_of_our_servers() {
         request,
         comments,
     } = files(&visit);
-    assert_eq!((request, comments), (None, None));
+    assert_eq!((request, comments), (SendBack::No, None));
     let SharedList {
         space: _,
         made: _,
@@ -242,7 +243,7 @@ fn every_word_of_the_storage_is_one_of_ours() {
             LinkOpened::AskFirst {
                 request: Setting::Unset,
             },
-            Stop::AskFirst { request: None },
+            Stop::AskFirst,
         ),
         (LinkOpened::Ended, Stop::Ended),
         (LinkOpened::Used, Stop::Used),
@@ -275,7 +276,7 @@ fn every_word_of_the_storage_is_one_of_ours() {
         let mut storage = storage(None, None);
         let mut visit = Visit::new(link(), Program::App);
         storage.drive(&mut visit);
-        storage.says.push_back(says);
+        storage.says.push_back(says.clone());
         visit.open();
         storage.drive(&mut visit);
         assert_eq!(stop(&visit), expected, "{says:?}");
@@ -547,6 +548,46 @@ fn a_link_for_named_people_opens_with_the_key_of_one_of_them() {
     storage.drive(&mut other);
     other.not_for_this_person();
     assert_eq!(stop(&other), Stop::NotForYou);
+}
+
+/// Ben can send the signed offer back. The storage would like to read it, and names a key of its own.
+#[test]
+fn a_visitor_seals_no_file_to_a_key_that_the_storage_made() {
+    let (anna, server) = (send_to(1), send_to(2));
+    let mut entropy = SeededEntropy::from_u64(2);
+    let mut storage = storage(None, None);
+    storage.takes_files(&anna, &mut entropy);
+    let told = storage.open.request.clone();
+    let swapped = Setting::Is(LinkRequest {
+        id: anna.request,
+        key: server.seal(&[0; 32], &mut entropy).unwrap().key,
+    });
+
+    let mut visit = Visit::new(link(), Program::App);
+    storage.drive(&mut visit);
+    visit.open();
+    storage.drive(&mut visit);
+    let anna = SendBack::To(Box::new(anna));
+    assert_eq!(files(&visit).request, anna);
+    storage.open.request = swapped.clone();
+    visit.go_on();
+    storage.drive(&mut visit);
+    assert_eq!(files(&visit).request, SendBack::Broken);
+    assert_eq!(read_file(&mut visit, &mut storage, 1), b"12 EUR");
+
+    // The same for somebody who has to ask before he is let in.
+    for (request, expected) in [
+        (told, anna),
+        (swapped, SendBack::Broken),
+        (Setting::Unset, SendBack::No),
+    ] {
+        let mut visit = Visit::new(link(), Program::App);
+        storage.drive(&mut visit);
+        storage.says.push_back(LinkOpened::AskFirst { request });
+        visit.open();
+        storage.drive(&mut visit);
+        assert_eq!((stop(&visit), visit.request()), (Stop::AskFirst, &expected));
+    }
 }
 
 #[test]

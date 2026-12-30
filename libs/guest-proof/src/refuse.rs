@@ -30,6 +30,11 @@ pub enum NoProof {
     /// The head is of another account than the one that was asked about.
     #[error("the head is of another account")]
     OtherAccount,
+    /// The head names a key that is not known here as one of the metadata group of this account, or nobody here knows
+    /// which group has the account. That is no lie of anybody: a guest often has no map with that group yet, and a
+    /// group has a new key from time to time. The program gets the map and asks again.
+    #[error("the key of the metadata group that keeps this account is not known here")]
+    KeyNotKnown,
     /// The metadata group did not sign the head.
     #[error("the signature of the head does not hold")]
     HeadNotSigned,
@@ -157,6 +162,7 @@ impl NoProof {
     pub fn who_is_wrong(&self) -> WhoIsWrong {
         match self {
             NoProof::NotFresh(_)
+            | NoProof::KeyNotKnown
             | NoProof::TooEarly { .. }
             | NoProof::SignerNotShown { .. }
             | NoProof::NoRight { .. }

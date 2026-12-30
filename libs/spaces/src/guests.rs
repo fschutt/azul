@@ -26,11 +26,14 @@ use std::collections::BTreeMap;
 use azlin_chain::Restores;
 use azlin_known::{Read, Why};
 use azlin_regbase::SignerPublic;
-use azlin_seams::{AccountId, ChainSeq, DeviceId, GroupId, MemberId, RestoreEpoch, UnixTime};
+use azlin_seams::{
+    AccountId, AccountRole, ChainSeq, DeviceId, GroupId, MemberId, RestoreEpoch, UnixTime,
+};
 use azlin_space_log::{Author, Home, MayWrite, Position, Writer};
 
 use crate::grant::Grantee;
-use crate::role::Caps;
+use crate::role::{union, Caps};
+use crate::standing::RoleThen;
 use crate::state::EntryRecord;
 use crate::writers::{highest_places, Due, DueReason, Writers};
 
@@ -91,7 +94,7 @@ pub enum InGroup {
 ///
 /// Implements planning/architecture.md section 5.12.
 ///
-/// Caller: `OtherTeam::device`, `OtherTeam::in_group`.
+/// Caller: `OtherTeam::device`, `OtherTeam::rank`, `OtherTeam::in_group`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moment {
     /// The place of the log of that account.
@@ -128,6 +131,11 @@ pub trait OtherTeam: fmt::Debug + Send + Sync {
     /// How the member stands by the newest answer about him.
     fn member(&self, member: &MemberId) -> Read<Belongs>;
 
+    /// The role that the member had in his account at that moment.
+    ///
+    /// [`Read::NotThere`]: he had not joined, he was locked or out, or the account has nobody with his number.
+    fn rank(&self, member: &MemberId, at: &Moment) -> Read<AccountRole>;
+
     /// Whether the member was in the group at that moment.
     fn in_group(&self, member: &MemberId, group: &GroupId, at: &Moment) -> Read<InGroup>;
 }
@@ -136,7 +144,7 @@ pub trait OtherTeam: fmt::Debug + Send + Sync {
 ///
 /// Implements planning/architecture.md section 5.12.
 ///
-/// Caller: `Writers::to_ask`.
+/// Caller: `Writers::to_ask`, `Writers::to_ask_for_standing`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToAsk {
     /// Whether this device belongs to the account.
@@ -173,6 +181,38 @@ pub struct GuestsNow {
     pub due: Vec<Due>,
     /// Of these nobody has shown how they stand now. Ask before a key is made.
     pub not_known: Vec<(AccountId, MemberId)>,
+}
+
+/// What somebody wants to know of an author.
+#[derive(Clone, Copy, Debug)]
+enum About {
+    /// Whether his entry counts.
+    Writing,
+    /// What he was.
+    Standing,
+}
+
+/// The rights of somebody by the grants of a space, as far as it was shown that he has them.
+struct Rights {
+    /// His own grant, together with those of the groups that he was shown to be in.
+    shown: Caps,
+    /// The groups with a role of which nobody has shown whether he was in them, and why.
+    open: Vec<(GroupId, Caps, Why)>,
+}
+
+impl Rights {
+    /// The groups that have to be known before his role can be said. Empty when all the open groups together could
+    /// not make him stronger.
+    ///
+    /// Example: Anna manages the space in her own name. Then it does not matter who is in the group that only
+    /// reads.
+    fn missing(&self) -> impl Iterator<Item = (GroupId, Why)> + '_ {
+        let every = self.open.iter().map(|(_, caps, _)| *caps);
+        let most = every.fold(self.shown, union);
+        let matters = most.role() != self.shown.role();
+        let open = self.open.iter().filter(move |_| matters);
+        open.map(|(group, _, why)| (*group, *why))
+    }
 }
 
 impl<'a> Writers<'a> {
@@ -305,7 +345,8 @@ impl<'a> Writers<'a> {
             return Read::Known(own);
         }
         let mut open = None;
-        for (group, caps) in self.groups_that_write(list) {
+        let groups = self.groups_with_a_role(list);
+        for (group, caps) in groups.filter(|(_, caps)| caps.can_make_entries()) {
             match other.in_group(&member, &group, moment) {
                 Read::Known(InGroup::Yes) => return Read::Known(caps),
                 Read::NotThere => {}
@@ -318,17 +359,114 @@ impl<'a> Writers<'a> {
         }
     }
 
-    /// The groups that have a role with which one can write, at this place of the member list.
-    fn groups_that_write(&self, list: ChainSeq) -> impl Iterator<Item = (GroupId, Caps)> + '_ {
+    /// The groups that have a role at this place of the member list, and what it allows.
+    fn groups_with_a_role(&self, list: ChainSeq) -> impl Iterator<Item = (GroupId, Caps)> + '_ {
         self.roles.keys().filter_map(move |grantee| {
             let caps = self.caps_at(grantee, list);
             match grantee {
-                Grantee::Group(group) if caps.can_make_entries() => Some((*group, caps)),
+                Grantee::Group(group) if !caps.is_empty() => Some((*group, caps)),
                 Grantee::Group(_)
                 | Grantee::Member(_)
                 | Grantee::External { .. }
                 | Grantee::Capability(_) => None,
             }
+        })
+    }
+
+    /// What a member who belonged to his account could do in the space, by all his rights together.
+    ///
+    /// Example: Anna may write in her own name, and the group "leads" manages the space. Whether she was a
+    /// manager depends on the group, so it stands in `open` until somebody shows that she was in it.
+    fn all_rights(
+        &self,
+        other: &dyn OtherTeam,
+        member: &MemberId,
+        list: ChainSeq,
+        moment: &Moment,
+    ) -> Rights {
+        let (account, member) = (other.account(), *member);
+        if account != self.space.account() {
+            return Rights {
+                shown: self.caps_at(&Grantee::External { account, member }, list),
+                open: Vec::new(),
+            };
+        }
+        let mut rights = Rights {
+            shown: self.caps_at(&Grantee::Member(member), list),
+            open: Vec::new(),
+        };
+        for (group, caps) in self.groups_with_a_role(list) {
+            match other.in_group(&member, &group, moment) {
+                Read::Known(InGroup::Yes) => rights.shown = union(rights.shown, caps),
+                Read::NotThere => {}
+                Read::NotKnown(why) => rights.open.push((group, caps, why)),
+            }
+        }
+        rights
+    }
+
+    /// What somebody was in the space and in his account, when the log of his account or the one of the space's
+    /// account is not at hand. The steps are those of [`Writers::standing`].
+    pub(crate) fn standing_by_proofs(&self, author: &Author, at: &Position) -> Read<RoleThen> {
+        let here = self.space.account();
+        let (account, own) = match author.home {
+            Home::Here => (here, at.team_log),
+            Home::Elsewhere { account, .. } if account == here => return Read::NotThere,
+            Home::Elsewhere { account, log } => (account, log),
+        };
+        self.reaches(here, at.team_log)
+            .and_then(|()| self.entry_at(at.space_chain))
+            .and_then(|entry| {
+                let place = self.looked_up_at(account, own, at.space_chain);
+                place.and_then(|place| {
+                    // The log says more than a proof.
+                    if self.team(account).is_some() {
+                        return self.standing_by_the_log(account, place, author, entry);
+                    }
+                    let Some(other) = self.other(account) else {
+                        return Read::NotKnown(Why::NoAnswer);
+                    };
+                    let moment = Moment {
+                        place,
+                        time: entry.at,
+                        now: self.now,
+                    };
+                    self.stood_as(other, author, entry.seq, &moment)
+                })
+            })
+    }
+
+    fn stood_as(
+        &self,
+        other: &dyn OtherTeam,
+        author: &Author,
+        list: ChainSeq,
+        moment: &Moment,
+    ) -> Read<RoleThen> {
+        let member = &author.member;
+        let stood = other.device(&author.device, member, moment);
+        stood.and_then(|stood| {
+            match stood {
+                // The hold of a device says from when its entries count, and `writer` looks at it.
+                Stood::Is(_) | Stood::NotYet { .. } => {}
+                Stood::Out { .. } | Stood::IsNot => return Read::NotThere,
+            }
+            let rank = if other.account() == self.space.account() {
+                other.rank(member, moment)
+            } else {
+                Read::Known(AccountRole::Guest)
+            };
+            rank.and_then(|rank| {
+                let rights = self.all_rights(other, member, list, moment);
+                let missing = rights.missing().next();
+                match missing {
+                    Some((_, why)) => Read::NotKnown(why),
+                    None => Read::Known(RoleThen {
+                        role: rights.shown.role(),
+                        rank,
+                    }),
+                }
+            })
         })
     }
 
@@ -398,6 +536,23 @@ impl<'a> Writers<'a> {
     ///
     /// Caller: the client, before it checks the entries of a space with guests.
     pub fn to_ask(&self, author: &Author, at: &Position) -> Vec<ToAsk> {
+        self.asks(author, at, About::Writing)
+    }
+
+    /// The same for [`Writers::standing`], which takes every group with a role and not only those that write.
+    ///
+    /// Example: Anna writes in her own name, and the group "leads" manages the conversation. Whether her entry
+    /// counts is known without the group. Whether she may make somebody an administrator of the conversation is
+    /// not, so it is asked whether she is in "leads".
+    ///
+    /// Implements planning/architecture.md sections 5.9 and 5.12.
+    ///
+    /// Caller: the client, before it reads an order that has a rule of its own.
+    pub fn to_ask_for_standing(&self, author: &Author, at: &Position) -> Vec<ToAsk> {
+        self.asks(author, at, About::Standing)
+    }
+
+    fn asks(&self, author: &Author, at: &Position, about: About) -> Vec<ToAsk> {
         let here = self.space.account();
         let (account, own) = match author.home {
             Home::Here => (here, at.team_log),
@@ -441,18 +596,26 @@ impl<'a> Writers<'a> {
             // That is an answer, whatever his role is.
             Read::Known(Stood::Out { .. } | Stood::IsNot) | Read::NotThere => return ask,
         }
-        let caps = self.caps_by_proofs(other, &author.member, at.space_chain, &moment);
-        match caps {
-            Read::Known(_) | Read::NotThere => {}
-            Read::NotKnown(_) => {
-                let groups = self.groups_that_write(at.space_chain);
-                ask.extend(groups.map(|(group, _)| ToAsk::InGroup {
-                    account,
-                    member: author.member,
-                    group,
-                }));
+        let member = author.member;
+        let groups: Vec<GroupId> = match about {
+            About::Writing => match self.caps_by_proofs(other, &member, at.space_chain, &moment) {
+                Read::Known(_) | Read::NotThere => Vec::new(),
+                Read::NotKnown(_) => {
+                    let groups = self.groups_with_a_role(at.space_chain);
+                    let writing = groups.filter(|(_, caps)| caps.can_make_entries());
+                    writing.map(|(group, _)| group).collect()
+                }
+            },
+            About::Standing => {
+                let rights = self.all_rights(other, &member, at.space_chain, &moment);
+                rights.missing().map(|(group, _)| group).collect()
             }
-        }
+        };
+        ask.extend(groups.into_iter().map(|group| ToAsk::InGroup {
+            account,
+            member,
+            group,
+        }));
         ask
     }
 

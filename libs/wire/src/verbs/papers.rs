@@ -1,5 +1,5 @@
 //! The signed documents that travel in more than one message: what the metadata group says about a list, the receipt of a server for a pack, and the proof
-//! that a right has ended.
+//! of a right or of its end.
 //!
 //! The heads, the time and the ends of the logs are types of `azlin_chain`, which also checks them. Here is only the form that they have in a message.
 //! Reading one says nothing about its signature.
@@ -270,16 +270,21 @@ pub(crate) fn receipts_of_servers(receipts: &[PackReceipt]) -> Result<(), Bad> {
         .try_for_each(|receipt| receipt.text.parts.rises("parts"))
 }
 
-// ---- the proof that a right has ended ----
+// ---- the proof of a right, or of its end ----
 
 header! {
-    /// The body of `revoked`, and of `forbidden` with [`crate::refuse::WhyForbidden::Ended`]: the signed entry that ended the right, those that gave its
-    /// signer the right to do it, back to the first one, and the signed heads. A device that is told to erase itself, or that it is out, checks this and
-    /// acts. Without it the device closes and deletes nothing: a server alone cannot empty the computers of a company.
+    /// The signed entries that prove a right, or that it has ended: the entry itself, those that gave its signer the right to make it, back to the first
+    /// one, and the signed heads.
+    ///
+    /// It is the body of `revoked`, and of `forbidden` with [`crate::refuse::WhyForbidden::Ended`]. A device that is told to erase itself, or that it is
+    /// out, checks this and acts. Without it the device closes and deletes nothing: a server alone cannot empty the computers of a company.
     ///
     /// Example: Carl takes Anna's laptop out. The laptop gets Carl's entry `device_remove`, the entries with which Carl became an admin, and the
     /// head of the team log.
-    EndProof {
+    ///
+    /// It is also the answer to `space_key_get` for [`crate::verbs::KeysOf::Request`], and then the last entry of the space is the `request_set`
+    /// with the key of the file request.
+    RightProof {
         /// The entries of the team log, in their order. Together with those of the space there are at most 32.
         1 must team: List<TeamEntry, 0, PROOF_ENTRIES_MOST>,
         /// The entries of the list of the members of the space, when the right was one in a space.
@@ -289,7 +294,7 @@ header! {
     }
 }
 
-impl Body for EndProof {
+impl Body for RightProof {
     fn check(&self) -> Result<(), Bad> {
         let (team, space) = (self.team.as_slice(), self.space.as_slice());
         match team.len() + space.len() {
@@ -308,5 +313,5 @@ impl Body for EndProof {
 
 const _: () = assert!(
     PROOF_ENTRIES_MOST == 32,
-    "`EndProof::check` counts the entries of both lists together up to this number"
+    "`RightProof::check` counts the entries of both lists together up to this number"
 );

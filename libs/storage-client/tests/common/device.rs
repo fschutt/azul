@@ -391,8 +391,8 @@ impl Device {
                     space_chain: first_entry(),
                     team_log: first_entry(),
                 },
+                key_epoch: self.kept().key,
             }),
-            key_epoch: self.kept().key,
             before: BeforeRecord::First,
             what: What::Order(order),
         };

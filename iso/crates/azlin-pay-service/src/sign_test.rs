@@ -1,5 +1,5 @@
 use azlin_creds::{verify_entitlement, Canonical, SignedEntitlement, Signer};
-use azlin_keys::Span;
+use azlin_keys::{Secret, Span};
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, DocumentKey, EntitlementState, Features,
     KeyWindow, LeaderTime, RegionId, RegionSet,
@@ -61,12 +61,19 @@ fn claims(whom: EntitlementFor) -> EntitlementClaims {
     }
 }
 
+const ANNA: AccountId = AccountId::from_bytes([10; 16]);
+
 fn anna() -> EntitlementFor {
-    EntitlementFor::Account(AccountId::from_bytes([10; 16]))
+    EntitlementFor::Account(ANNA)
+}
+
+/// The secret in the link of an invitation.
+fn link() -> Secret<32> {
+    Secret::from_bytes([3; 32])
 }
 
 fn guest() -> EntitlementFor {
-    EntitlementFor::who_shows(&azul_crypto::Secret::new([3; 32]))
+    EntitlementFor::who_shows(&link())
 }
 
 fn paper(whom: EntitlementFor, owed: &SharedKey) -> Paper {
@@ -111,13 +118,15 @@ fn a_sealed_paper_comes_back_signed_by_the_payments_key() {
     for text in signed.papers {
         let paper = SignedEntitlement::decode(&b64_decode(&text).unwrap()).unwrap();
         let good = verify_entitlement(&paper, &anchors, today()).expect("the servers take it");
-        assert_eq!(*good.claims(), claims(anna()));
+        let hers = good.for_account(ANNA).expect("it is for Anna");
+        assert_eq!(*hers.claims(), claims(anna()));
     }
     let invited = invitation(guest(), T, &shared(2, For::Invite));
     let signed = keys.sign(&invited, now()).ok().unwrap();
     let paper = SignedEntitlement::decode(&b64_decode(&signed.papers[0]).unwrap()).unwrap();
     let good = verify_entitlement(&paper, &anchors, today()).expect("the servers take it");
-    assert_eq!(good.whom(), guest());
+    let taken = good.for_secret(&link(), today()).expect("she has the link");
+    assert_eq!(*taken.claims(), claims(guest()));
 }
 
 /// `pay.settle` cannot make an invitation, the operator cannot give an account more, and nobody else gets anything signed.

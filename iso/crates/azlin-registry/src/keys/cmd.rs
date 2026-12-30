@@ -8,17 +8,18 @@ use azlin_creds::Certificate;
 use azlin_regbase::{KeyEpoch, SealedBlob, SignatureSet, SignerPublic, VoterId};
 
 use super::custody::{install_identity, reseal, stage_credential, Seals};
-use super::life::{activate, probe_failed, probe_ok, retire, revoke};
+use super::life::{activate, probe_failed, probe_ok, retire};
 use super::pins::EpochPin;
 use super::refusal::KeyOutcome;
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::ApplyError;
-use crate::rows::{KeyFailure, KeyKind, RevokeReason};
+use crate::rows::{KeyFailure, KeyKind};
 use crate::store::RegistryRead;
 
 /// One step in the life of a metadata group's keys.
 ///
-/// The leader makes all of them but `Revoke`, which is the operator's.
+/// The leader makes all of them. A key that is stolen ends in another way, with the operator's signed word
+/// ([`crate::account::apply_key_revocation`]).
 ///
 /// Caller: `apply_key`; S9i's dispatcher (`Command::Key`), the leader's rotation (`holder`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,15 +81,6 @@ pub enum KeyCmd {
         /// Its number.
         epoch: KeyEpoch,
     },
-    /// A key is stolen, or may be.
-    Revoke {
-        /// The kind of key.
-        kind: KeyKind,
-        /// Its number.
-        epoch: KeyEpoch,
-        /// Why.
-        reason: RevokeReason,
-    },
 }
 
 /// Applies one command to the group's keys. Pure: the same registry, entry and command give the same
@@ -128,10 +120,5 @@ pub fn apply_key(
             blob,
         } => reseal(view, ctx, *kind, *epoch, *voter, blob),
         KeyCmd::Retire { epoch } => retire(view, ctx, *epoch),
-        KeyCmd::Revoke {
-            kind,
-            epoch,
-            reason,
-        } => revoke(view, ctx, *kind, *epoch, *reason),
     }
 }

@@ -126,6 +126,11 @@ impl KeyRows {
         self.of_kind(kind).find(|row| row.epoch == epoch)
     }
 
+    /// The key with this id, of either kind.
+    pub fn with_id(&self, key: &SignerId) -> Option<&KeyEpochRow> {
+        self.rows.iter().find(|row| row.public.id() == *key)
+    }
+
     /// The key that signs now.
     pub fn active(&self, kind: KeyKind) -> Option<&KeyEpochRow> {
         self.of_kind(kind).find(|row| row.state == KeyState::Active)

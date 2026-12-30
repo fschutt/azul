@@ -15,7 +15,8 @@ use super::tick::{TickCmd, Ticked};
 use super::watch::{WatchCmd, WatchReply};
 use super::{Order, Reply, Stopped};
 use crate::account::{
-    AccountOutcome, EntitlementPut, KeyRevocationCmd, KeyRevocationOutcome, OperatorRowCmd,
+    AccountOutcome, EntitlementPut, InvitationOutcome, InvitationPut, KeyRevocationCmd,
+    KeyRevocationOutcome, OperatorRowCmd,
 };
 use crate::apply::Refusal;
 use crate::keys::{KeyCmd, KeyOutcome};
@@ -57,14 +58,16 @@ pub enum Command {
     Entitlement(EntitlementPut),
     /// An order of the operator about an account.
     Operator(OperatorRowCmd),
-    /// A key of the payments service no longer counts.
+    /// The operator's word that a key is over: a payments key, or a key of the metadata group.
     KeyRevocation(KeyRevocationCmd),
-    /// A step in the life of a key of the metadata group.
+    /// A step in the life of a key of the metadata group. None of them ends a key before its time.
     GroupKey(KeyCmd),
     /// The regular work.
     Tick(TickCmd),
     /// A signed map of the cluster.
     Map(MapCmd),
+    /// A plan for the first who shows a secret. It comes with the same question as [`Command::Entitlement`].
+    Invitation(InvitationPut),
 }
 
 impl Command {
@@ -86,13 +89,14 @@ impl Command {
             Command::GroupKey(_) => Kind::GroupKey,
             Command::Tick(_) => Kind::Tick,
             Command::Map(_) => Kind::Map,
+            Command::Invitation(_) => Kind::EntitlementPut,
         }
     }
 
     /// The account that the order is about, by what the order says itself.
     ///
-    /// `None` for the orders of the cluster, for the end of a key of the payments service, and for
-    /// an order of the operator: that one names its account under the signature, which nobody has
+    /// `None` for the orders of the cluster, for the end of a key of the payments service, for an
+    /// invitation, which has no account yet, and for an order of the operator: that one names its account under the signature, which nobody has
     /// checked yet.
     pub fn account(&self) -> Option<AccountId> {
         match self {
@@ -110,7 +114,8 @@ impl Command {
             | Command::KeyRevocation(_)
             | Command::GroupKey(_)
             | Command::Tick(_)
-            | Command::Map(_) => None,
+            | Command::Map(_)
+            | Command::Invitation(_) => None,
         }
     }
 }
@@ -148,6 +153,8 @@ pub enum Answer {
     Tick(Ticked),
     /// See [`Command::Map`].
     Map(MapReply),
+    /// See [`Command::Invitation`].
+    Invitation(InvitationOutcome),
 }
 
 impl Answer {
@@ -184,6 +191,10 @@ impl Answer {
             Answer::Map(reply) => match reply {
                 MapReply::Taken | MapReply::Settled | MapReply::Same => None,
                 MapReply::Refused(refusal) => Some(refusal),
+            },
+            Answer::Invitation(outcome) => match outcome {
+                InvitationOutcome::Open | InvitationOutcome::Already => None,
+                InvitationOutcome::Refused(refusal) => Some(refusal),
             },
         }
     }

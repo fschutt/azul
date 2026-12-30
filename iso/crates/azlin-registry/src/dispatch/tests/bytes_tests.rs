@@ -17,7 +17,8 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use super::support::TODAY;
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationOutcome, InvitationPut, InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome,
+    KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
@@ -29,7 +30,7 @@ use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
 use crate::entries::LogOf;
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
-use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
+use crate::rows::{AccountState, Holds, KeyFailure, KeyKind};
 use crate::session::{
     self, AttestationFacts, DeviceProof, Grant, GrantFacts, RefreshCmd, RefreshOutcome,
     RefreshRefusal, RefreshSubject, SsoFacts,
@@ -112,6 +113,10 @@ fn orders() -> Vec<Command> {
             account: fx.account,
             signed: signed("paid until June"),
         }),
+        Command::Invitation(InvitationPut {
+            secret_hash: Hash48::from_bytes([7; 48]),
+            signed: signed("for the first who shows it"),
+        }),
         Command::Operator(OperatorRowCmd {
             signed: signed("lock this account"),
         }),
@@ -186,11 +191,6 @@ fn key_orders() -> Vec<KeyCmd> {
             blob,
         },
         KeyCmd::Retire { epoch },
-        KeyCmd::Revoke {
-            kind: KeyKind::Identity,
-            epoch,
-            reason: RevokeReason::VARIANTS[0],
-        },
     ]
 }
 
@@ -273,6 +273,14 @@ fn answers() -> Vec<Answer> {
             .map(Answer::Map),
     );
     answers.extend(accounts.into_iter().map(Answer::Account));
+    answers.extend(
+        [
+            InvitationOutcome::Open,
+            InvitationOutcome::Already,
+            InvitationOutcome::Refused(AccountRefusal::InvitationOver),
+        ]
+        .map(Answer::Invitation),
+    );
     answers.extend([
         Answer::KeyRevocation(KeyRevocationOutcome::Done(KeyRevocationReply {
             key: filler_signer(1).id(),

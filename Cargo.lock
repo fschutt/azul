@@ -1264,6 +1264,7 @@ dependencies = [
 name = "azlin-calendar-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-pim",
  "azlin-readcode",
  "azlin-storage",
@@ -1314,6 +1315,7 @@ dependencies = [
 name = "azlin-chat-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-directory",
  "azlin-room-core",
@@ -2656,6 +2658,7 @@ name = "azlin-room-core"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-pim",
  "azlin-readcode",
