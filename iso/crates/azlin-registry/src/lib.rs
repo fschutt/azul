@@ -73,8 +73,8 @@ pub mod groups;
 pub mod said;
 pub mod share_rows;
 pub mod space_rows;
-pub mod team_rows;
 pub mod sync_rows;
+pub mod team_rows;
 
 pub mod account;
 pub mod check;
@@ -119,11 +119,11 @@ pub use space_rows::{
     each_space_row, space_rows_digest, Droppable, Further, KeyFor, KeyRow, Moved, SpaceFact,
     SpacePart, SpaceRowKey, SpaceRowOf, Took, SPACE_ROW_COLUMNS,
 };
+pub use store::{
+    anchors_fit, Change, GroupMemberKey, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead,
+    RegistryStore, GROUPS_OF_MEMBER_MAX, PAGE_MAX,
+};
 pub use team_rows::{
     each_team_row, team_rows_digest, KeyOfASpace, TeamFact, TeamKey, TeamKeyOf, TeamRowKey,
     TeamRowOf, WayRow, TEAM_ROW_COLUMNS,
-};
-pub use store::{
-    Change, GroupMemberKey, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore,
-    GROUPS_OF_MEMBER_MAX, PAGE_MAX,
 };

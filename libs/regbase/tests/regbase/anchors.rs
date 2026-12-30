@@ -159,11 +159,13 @@ fn s9a_30_the_windows_of_a_list_are_bounded() {
     };
     let ok = AnchorSet {
         payments: many(ANCHOR_WINDOWS_MAX),
+        from: map(3),
         ..AnchorSet::empty()
     };
     assert_eq!(ok.check(), Ok(()));
     let over = AnchorSet {
         operator: many(ANCHOR_WINDOWS_MAX + 1),
+        from: map(3),
         ..AnchorSet::empty()
     };
     assert_eq!(
@@ -179,10 +181,41 @@ fn s9a_30_the_windows_of_a_list_are_bounded() {
         .collect();
     assert!(AnchorSet {
         identity,
+        from: map(3),
         ..AnchorSet::empty()
     }
     .check()
     .is_err());
+}
+
+/// Every map is newer than no map. A server that held keys and no map would take the oldest map that somebody
+/// kept, and with it a key that was taken out of service.
+#[test]
+fn keys_without_a_map_are_refused() {
+    let lists = [
+        AnchorSet {
+            payments: vec![window(1, 0, None)],
+            ..AnchorSet::empty()
+        },
+        AnchorSet {
+            operator: vec![window(1, 0, None)],
+            ..AnchorSet::empty()
+        },
+        AnchorSet {
+            identity: vec![(MetaGroupId::FIRST, window(1, 0, None))],
+            ..AnchorSet::empty()
+        },
+    ];
+    for set in lists {
+        assert_eq!(set.check(), Err(BoundError::KeysWithoutMap), "{set:?}");
+        let of_a_map = AnchorSet {
+            from: map(3),
+            ..set
+        };
+        assert_eq!(of_a_map.check(), Ok(()));
+    }
+    // a new group has neither
+    assert_eq!(AnchorSet::empty().check(), Ok(()));
 }
 
 /// A window names its key by the id of the key, and the id is of the whole key: two windows of one key
