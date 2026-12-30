@@ -1,0 +1,14 @@
+# row: W1S9G-i-a-shut-link-reads-on
+# why: whoever has opened a link reads on for a quarter of an hour when it is paused or its maker is out
+# killers: azlin-registry:a_link_that_is_shut_since_shows_no_more_and_takes_no_comment
+diff --git a/iso/crates/azlin-registry/src/check/rights/shares.rs b/iso/crates/azlin-registry/src/check/rights/shares.rs
+--- a/iso/crates/azlin-registry/src/check/rights/shares.rs
++++ b/iso/crates/azlin-registry/src/check/rights/shares.rs
+@@ -196,7 +196,6 @@
+         if over(&record, self.now) == Some(LinkEnded::Expired) {
+             return Err(No::Is(May::Ended));
+         }
+-        self.goes_on(&link, &record)?;
+         Ok(caller.about(&self.its_space(&link)?))
+     }
+ 

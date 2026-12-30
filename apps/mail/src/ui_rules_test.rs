@@ -132,7 +132,7 @@ fn only_an_account_with_folders_on_a_server_has_rules_to_run() {
         ..imap()
     };
     let drive = Account {
-        azlin: Some(AzlinLink { token_url: String::new(), drive_id: String::from("d_1") }),
+        azlin: Some(AzlinLink { at: crate::account::DriveAt::Bucket, token_url: String::new(), drive_id: String::from("d_1") }),
         ..imap()
     };
     assert!(applies_to(&imap()));

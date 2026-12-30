@@ -42,6 +42,9 @@ pub const PUBLIC_KEY_MOST: u32 = 4 * KIB;
 /// A set of signatures. In suite 3 it has 4,765 bytes.
 pub const SIGNATURES_MOST: u32 = 7 * KIB;
 
+/// The certificate of the key with which the metadata group signs: a public key, a set of signatures, and a few numbers. In suite 3 it has about 7.5 KB.
+pub const CERTIFICATE_MOST: u32 = PUBLIC_KEY_MOST + SIGNATURES_MOST + KIB;
+
 /// The most bytes of the question of `session_refresh`: who asks, and his signatures.
 pub const REFRESH_BODY_MOST: u64 = 8 * KIB as u64;
 /// The most bytes of the answer to `session_refresh`: a credential with its certificate, and a few words.
@@ -118,8 +121,7 @@ pub const RECORDS_MOST: u32 = 256;
 /// The bytes of such an answer: 1 MiB of records, and what CBOR adds to 256 of them.
 pub const RECORDS_BODY_MOST: u64 = MIB + 32 * KIB as u64;
 
-/// A key wrapped to somebody. In suite 3 a key of a space makes about 6.6 KB with its signature, and the address of a file request, which has a public key
-/// in it, about 8.3 KB. `azlin_keys` has the same number.
+/// A key wrapped to somebody. In suite 3 a key of a space makes about 6.6 KB with its signature. `azlin_keys` has the same number.
 pub const ENVELOPE_MOST: u32 = 10 * KIB;
 /// The wraps in one question or answer.
 pub const ENVELOPES_MOST: u32 = 1000;

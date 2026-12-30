@@ -11,3 +11,9 @@ name = "azlin_qr_read"
 path = "src/lib.rs"
 
 [dependencies]
+# A frame of the camera as a picture to read (src/video.rs): the feature `azul`, on the app's own link mode.
+azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }
+
+[features]
+default = []
+azul = ["dep:azul", "azul/link-dynamic"]

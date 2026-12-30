@@ -9,7 +9,7 @@ use std::sync::{
 
 use crate::{
     crypto::DriveKey,
-    encrypted::{EncryptedDrive, IndexEntry, IndexProvider, NameIndex},
+    encrypted::{Content, EncryptedDrive, IndexEntry, IndexProvider, NameIndex},
     limits::Limit,
     meta::{
         index::{listed_objects, rederive},
@@ -349,7 +349,7 @@ fn az_m2_a_drive_that_moved_between_the_read_and_the_fence_loses_nothing() {
     let blob = phone.write_blob(&pointer::encode(&IndexEntry {
         size: 0,
         modified: None,
-        object: None,
+        content: Content::Folder,
     }));
     lab.bucket.before_next_replace(keys::MANIFEST, move || {
         phone
@@ -491,10 +491,10 @@ fn az_m2_a_commit_stamped_in_the_future_does_not_make_a_history_look_older() {
 fn x_ar5a_14_the_index_names_what_the_head_and_the_window_name_and_proves_only_the_rest() {
     let lab = Lab::new();
     lab.drive.put("a.txt", b"version one").unwrap();
-    let first = lab.drive.entry("a.txt").unwrap().object.unwrap().id;
+    let first = lab.drive.entry("a.txt").unwrap().object().cloned().unwrap().id;
     lab.at(T0 + DAY);
     lab.drive.put("a.txt", b"version two").unwrap();
-    let second = lab.drive.entry("a.txt").unwrap().object.unwrap().id;
+    let second = lab.drive.entry("a.txt").unwrap().object().cloned().unwrap().id;
     let stranger = crate::crypto::ObjectId::generate().unwrap();
 
     lab.at(T0 + 50 * DAY);
@@ -1415,7 +1415,7 @@ fn az_m10_an_object_the_drive_names_after_all_is_never_deleted_by_the_upkeep() {
             .with_reclaim(ReclaimMode::Delete)
     });
     lab.drive.put("a.txt", b"the file").unwrap();
-    let object = lab.drive.entry("a.txt").unwrap().object.unwrap().id;
+    let object = lab.drive.entry("a.txt").unwrap().object().cloned().unwrap().id;
     // The journal has it as in flight (this is what a write that could not tell leaves).
     lab.drive.note_in_flight(&object);
     let now = crate::time::now_unix();
@@ -1513,7 +1513,7 @@ fn pointer_blob(objects: &mut crate::meta::Objects, serial: u64) -> crate::meta:
     let entry = IndexEntry {
         size: 100,
         modified: Some(serial),
-        object: Some(crate::encrypted::StoredObject {
+        content: Content::Object(crate::encrypted::StoredObject {
             id: crate::crypto::ObjectId(raw),
             stored_size: 100,
             blake3: [0; 32],

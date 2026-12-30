@@ -189,7 +189,8 @@ impl<S: Store> Talk<S> {
             let wish = wishes.next().await?;
             Some((wish, wishes))
         });
-        let mut wishes = std::pin::pin!(wishes);
+        // without its type the compiler does not have to compare the borrows in the closure
+        let mut wishes = wishes.boxed();
         let mut says_more = true;
         let mut now_and_then = interval(NOW_AND_THEN);
         now_and_then.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -347,9 +348,7 @@ impl<S: Store> Talk<S> {
                 Ended::Device { device }
             }
             // it renews its credential and comes again
-            (Refused::Expired | Refused::Revoked(WhatRevoked::Credential, _), _) => {
-                return Ends::Whole;
-            }
+            (Refused::Expired, _) => return Ends::Whole,
             (why, _) => {
                 log::info!(target: "azlin::native", "azlin/1: a watch ends here, and the device goes to another server: {why:?}");
                 return Ends::Cut;

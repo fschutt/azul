@@ -36,6 +36,7 @@ azlin-content = { path = "../content", optional = true }
 azlin-regbase = { path = "../regbase", optional = true }
 azlin-requests = { path = "../requests", optional = true }
 azlin-seams = { path = "../seams", optional = true }
+azlin-client = { path = "../storage-client", optional = true }
 azlin-spaces = { path = "../spaces", optional = true }
 # The signature check of a sender's domain (vouch.rs): RSA, Ed25519 and SHA-256 out of the one crypto crate, and the
 # question for the domain's key to this computer's own DNS. The keyed fingerprints of bank accounts (phish/iban.rs) too.
@@ -82,7 +83,7 @@ testing = ["azlin-storage/testing"]
 # azlin-storage's AutoEncrypted and the drive index; AZD1 drops filed into the mail folders).
 encryption = ["azlin-storage/encryption", "dep:azlin-content", "dep:azlin-regbase", "dep:azlin-requests", "dep:azlin-spaces"]
 # The mailbox of a person in a space on Azlin servers (mail_in_space.rs), over azlin/1.
-space = ["encryption", "azlin-cloud-kit/space", "dep:azlin-seams"]
+space = ["encryption", "azlin-cloud-kit/space", "dep:azlin-client", "dep:azlin-seams", "azlin-tls/quic"]
 
 [dev-dependencies]
 azlin-seams = { path = "../seams" }

@@ -148,6 +148,7 @@
    }
   ],
   "voters": 1,
+  "receipts_needed": 1,
   "meta_eligible": [],
   "groups": [],
   "key_numbers": [
@@ -165,6 +166,8 @@
   ],
   "payments": [],
   "sign_up": "invited",
+  "pay_at": "nobody",
+  "time_servers": "of_the_program",
   "seeds": [
    1
   ]
@@ -419,6 +422,7 @@
     }
    ],
    "voters": 1,
+   "receipts_needed": 1,
    "meta_eligible": [],
    "groups": [],
    "key_numbers": [
@@ -435,6 +439,9 @@
     }
    ],
    "payments": [],
+   "sign_up": "invited",
+   "pay_at": "nobody",
+   "time_servers": "of_the_program",
    "seeds": [
     1,
     4

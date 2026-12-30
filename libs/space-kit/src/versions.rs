@@ -116,7 +116,7 @@ impl Space {
                     let bytes = repo.objects().blob(&id).map_err(of_meta)?;
                     let entry = pointer::decode(bytes).map_err(|why| corrupt(path, why))?;
                     let version = Version { id: id.to_hex(), at, size: entry.size, deleted: false, device };
-                    found.push((version, entry.object.map(|object| object.id)));
+                    found.push((version, entry.object_id()));
                 }
                 None if RETENTION.offers(at, today) => {
                     found.push((Version { id: String::new(), at, size: 0, deleted: true, device }, None));

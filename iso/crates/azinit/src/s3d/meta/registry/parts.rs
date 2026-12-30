@@ -11,6 +11,7 @@
 use std::ops::Bound;
 
 use azlin_regbase::{AccountId, SpaceId};
+use azlin_registry::as_guest;
 use azlin_registry::canon::{to_vec, Canon};
 use azlin_registry::entries::EntriesLimit;
 use azlin_registry::erase_rows::Owner;
@@ -156,6 +157,7 @@ impl SqlRegistry<'_> {
                 return Err(StoreError::NotItsSpace);
             }
         }
+        self.put_guest(as_guest::said_by(row))?;
         self.put_part(row)
     }
 

@@ -296,8 +296,7 @@ fn refused(why: NotAdded) -> Refused {
                 | WrapKind::SpaceKey
                 | WrapKind::Escrow
                 | WrapKind::Older
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress => KeyOf::Member { member },
+                | WrapKind::Recovery => KeyOf::Member { member },
             };
             Refused::Lost(Lost::NoWrap { of, place })
         }
@@ -324,6 +323,7 @@ fn refused(why: NotAdded) -> Refused {
         }
         NotAdded::Rules(rule) => by_a_rule(rule),
         NotAdded::TimeNotAgreed => Refused::TimeNotKnown,
+        NotAdded::SofterRules { kind } => nobody_opens(WhyNoAccount::SofterRules { kind }),
     }
 }
 

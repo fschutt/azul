@@ -7,7 +7,7 @@ diff --git a/iso/crates/azlin-registry/src/account/ban.rs b/iso/crates/azlin-reg
 @@ -55,7 +55,7 @@
          return Err(AccountRefusal::BanInThePast);
      }
-     if let Some(latest) = DayStart::of(now).plus_days(MAX_BAN_GRACE) {
+     if let Some(latest) = signed.plus_days(MAX_BAN_GRACE) {
 -        if until > latest {
 +        if false && until > latest {
              return Err(AccountRefusal::GraceTooLong);

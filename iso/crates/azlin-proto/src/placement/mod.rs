@@ -34,8 +34,8 @@ pub mod rows;
 #[cfg(any(test, feature = "pins"))]
 pub use azlin_cluster_map::fixture;
 pub use azlin_cluster_map::{
-    address, endpoints, map, mark, names, open, prices, seeds, sign, DATA_SHARDS, PARITY_SHARDS,
-    PG_BITS, PG_COUNT, SHARDS,
+    address, endpoints, map, mark, names, open, pay_at, prices, seeds, sign, time_servers,
+    DATA_SHARDS, PARITY_SHARDS, PG_BITS, PG_COUNT, SHARDS,
 };
 pub use map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, MapError, Rule, Server, ServerId, ServerState,

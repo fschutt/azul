@@ -12,21 +12,26 @@
 //! | the end of a right | he: the last thing that he hears of the space |
 //! | another key of a space | everybody of the account who may read there |
 //! | a key that somebody gets later, and each key of a guest | he |
+//! | a good key in the place of one that he called damaged | he |
+//! | a key of a group that somebody gets later | every device of the account: the row does not say whose key it is sealed to |
 //!
-//! What the team log says is not in here: its own orders know the words for it.
+//! What the team log says is not in here: its own orders know the words for it. A key of a person, or of the names in the log, that comes later
+//! has no word in the news ([`KeyOwner`](azlin_wire::verbs::KeyOwner)), so whoever waits for one asks for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::Epoch;
-use azlin_regbase::{AccountId, LogIndex, MemberId, RecordPlace, SpaceId};
+use azlin_regbase::{AccountId, LogIndex, MemberId, RecordPlace, SpaceId, UserGroupId};
 use azlin_spaces::{Grant, Grantee, SpaceRow};
 
 use super::{Audience, DerivedEvent, EventKind, EventSubject};
+use crate::damaged::Called;
 use crate::entries::{EntryRow, LogOf};
 use crate::error::StoreError;
 use crate::space_rows::{KeyFor, SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{HeadPlace, SyncFact, SyncRow};
+use crate::team_rows::{TeamFact, TeamKey, TeamKeyOf};
 
 /// The events of `changes`, which are not in `view` yet: only then can both say what is new.
 ///
@@ -66,14 +71,23 @@ pub fn from_changes(
     }
     // whoever is let in gets the older keys too, in one order. He is told of the newest
     let mut keys = BTreeMap::<(AccountId, SpaceId, KeyFor), Epoch>::new();
+    // every device of an account hears of an entry of its team log, and with it of the keys that came with it
+    let mut with_an_entry = BTreeSet::new();
+    let mut of_groups = BTreeSet::new();
     for change in changes {
         match change {
             Change::PutSyncRow(row) => found.files(view, row)?,
-            Change::AddEntry(row) => found.entry(row),
+            Change::AddEntry(row) => match row.key.log {
+                LogOf::Team => {
+                    with_an_entry.insert(row.account);
+                }
+                LogOf::Space(space) => found.entry(row, space),
+            },
             Change::PutSpaceRow(row) => match &row.fact {
                 SpaceFact::Grant(space, grant) => found.right(view, row, *space, grant)?,
                 SpaceFact::Key(space, key) => {
-                    if view.space_row(&row.account, &row.key())?.is_none() {
+                    let old = view.space_row(&row.account, &row.key())?;
+                    if is_a_new_key(old.and_then(called), key.called) {
                         let newest = keys.entry((row.account, *space, key.to));
                         let newest = newest.or_insert(key.key.epoch);
                         *newest = key.key.epoch.max(*newest);
@@ -84,6 +98,15 @@ pub fn from_changes(
                 | SpaceFact::Took(_, _)
                 | SpaceFact::Moved(_, _) => {}
             },
+            Change::PutTeamRow(row) => {
+                if let Some((group, key)) = key_of_a_group(&row.fact) {
+                    let old = view.team_row(&row.account, &row.key())?;
+                    let old = old.and_then(|old| key_of_a_group(&old.fact).map(|(_, old)| old.called));
+                    if is_a_new_key(old, key.called) {
+                        of_groups.insert((row.account, group, key.place.epoch));
+                    }
+                }
+            }
             Change::PutAccount(_)
             | Change::PutMember(_)
             | Change::PutDevice(_)
@@ -106,7 +129,6 @@ pub fn from_changes(
             | Change::DeleteGroupPolicy { .. }
             | Change::PutLogMark(_)
             | Change::DropSpaceRow { .. }
-            | Change::PutTeamRow(_)
             | Change::DropTeamRow { .. }
             | Change::PutShareRow(_)
             | Change::DropShareRow { .. }
@@ -122,7 +144,49 @@ pub fn from_changes(
         let subject = EventSubject::SpaceKey { space, epoch };
         found.key(owner, &to, subject, all_hear.contains(&space));
     }
+    of_groups.retain(|(account, _, _)| !with_an_entry.contains(account));
+    for (account, group, epoch) in of_groups {
+        found.tell(
+            account,
+            EventKind::KeyEpoch,
+            EventSubject::GroupKey { group, epoch },
+            Audience::AllDevicesOfAccount,
+        );
+    }
     Ok(found.events)
+}
+
+/// Whether somebody gets a key with this row that he did not have.
+///
+/// Example: Mallory's laptop has sealed rubbish to Anna, and her phone calls it damaged. Then Bob's laptop leaves a good one in the same place. Were
+/// only the first row in a place told, Anna would hear of it only when she asks again. The word that a key is damaged gives nobody a key, so it is
+/// no news to her.
+fn is_a_new_key(old: Option<Called>, new: Called) -> bool {
+    let had_one = old.is_some_and(|old| !old.is_missing());
+    !had_one && !new.is_missing()
+}
+
+/// What stood beside the key of a space that lay in this place.
+fn called(old: SpaceRowOf) -> Option<Called> {
+    match old.fact {
+        SpaceFact::Key(_, old) => Some(old.called),
+        SpaceFact::Root(_)
+        | SpaceFact::Now(_)
+        | SpaceFact::Grant(_, _)
+        | SpaceFact::Took(_, _)
+        | SpaceFact::Moved(_, _) => None,
+    }
+}
+
+/// The group and its key, if this row is a key of a group that is sealed to somebody.
+fn key_of_a_group(fact: &TeamFact) -> Option<(UserGroupId, &TeamKey)> {
+    match fact {
+        TeamFact::Key(key) => match key.of {
+            TeamKeyOf::Group(group) => Some((group, key)),
+            TeamKeyOf::Member(_) | TeamKeyOf::Names => None,
+        },
+        TeamFact::Note(_, _) | TeamFact::Way(_) => None,
+    }
 }
 
 /// Whether the space had another key before. A space that is made now had none, and nobody has to be told of its first one.
@@ -188,16 +252,13 @@ impl Found {
         Ok(())
     }
 
-    fn entry(&mut self, row: &EntryRow) {
-        match row.key.log {
-            LogOf::Team => {}
-            LogOf::Space(space) => self.tell(
-                row.account,
-                EventKind::LogAppended,
-                EventSubject::Space(space),
-                Audience::AllDevicesOfAccount,
-            ),
-        }
+    fn entry(&mut self, row: &EntryRow, space: SpaceId) {
+        self.tell(
+            row.account,
+            EventKind::LogAppended,
+            EventSubject::Space(space),
+            Audience::AllDevicesOfAccount,
+        );
     }
 
     fn right(

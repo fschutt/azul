@@ -1,0 +1,15 @@
+# row: session-an-app-that-was-taken-out-goes-on
+# why: an app that was suspended or taken out gets new credentials
+# killers: azlin-registry:s9b_15_expiry_and_state
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -369,7 +369,7 @@
+         .app
+         .as_ref()
+         .ok_or(Invariant::new("app_member_without_facts"))?;
+-    if member.state != MemberState::Active {
++    if matches!(member.state, MemberState::Pending | MemberState::Invited) {
+         return Err(RefreshRefusal::AppNotActive.into());
+     }
+     // the principal works through the day it expires on; one without an end works until it is taken out

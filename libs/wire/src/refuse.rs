@@ -2,7 +2,7 @@
 
 use azlin_content::{pack::NotSealed as PackNotSealed, PackName};
 use azlin_contract::native::{Status, REQUEST_HEADER_MAX_BYTES};
-use azlin_regbase::{ClientVersion, LeaderTime};
+use azlin_regbase::{AccountKind, ClientVersion, LeaderTime};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch};
 
 use crate::{
@@ -250,8 +250,9 @@ choice! {
     }
 }
 
-words! {
-    /// Why nobody may open this account. An invitation is known by its secret of 32 bytes, so only somebody who has it hears what became of it.
+choice! {
+    /// Why a new account is not opened. An invitation is known by its secret of 32 bytes, so only somebody who has it hears what became of it.
+    #[derive(Copy)]
     WhyNoAccount {
         /// Nobody has paid for it, and no invitation came with the entry. The app offers to pay.
         1 NobodyPaid,
@@ -261,6 +262,10 @@ words! {
         3 InvitationUsed,
         /// Its last day is over, or the key that signed it counts no more. The one who sent it can make another one.
         4 InvitationOver,
+        /// The account is one of this kind, and the first entry has softer rules than such an account begins with. The app draws the account again with
+        /// this kind. Example: the operator invited a company, and the app drew the account of a private person, where one administrator is enough and
+        /// files may leave the company.
+        5 SofterRules { kind: AccountKind },
     }
 }
 
@@ -338,12 +343,11 @@ header! {
 }
 
 words! {
-    /// What was taken back.
+    /// Who was taken out. A single credential is never on this list: it ends after some hours, or with its device.
     WhatRevoked {
-        1 Credential,
-        2 Device,
-        3 Member,
-        4 Account,
+        1 Device,
+        2 Member,
+        3 Account,
     }
 }
 
@@ -352,15 +356,14 @@ words! {
     ProofSent {
         /// The body is a [`crate::verbs::RightProof`].
         1 Follows,
-        /// There is no body. The server cannot show the entry now, or nobody signed one: a single credential was taken back, or the operator closed the
-        /// account.
+        /// There is no body. The server cannot show the entry now, or nobody signed one, because the operator closed the account.
         2 NotHere,
     }
 }
 
 header! {
     /// The device stops asking this server. It does what the signed entry in the proof says, and only when the proof is right. Without one it keeps
-    /// everything that it has, closed, because a server alone could say this about anybody. For a credential the user signs in again.
+    /// everything that it has, closed, because a server alone could say this about anybody.
     Revoked {
         1 must what: WhatRevoked,
         2 must proof: ProofSent,

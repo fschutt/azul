@@ -31,6 +31,7 @@ use crate::account::{
 };
 use crate::apply::refusal_defects;
 use crate::columns::REGISTRY_COLUMNS;
+use crate::damaged::Called;
 use crate::digest::registry_digest;
 use crate::entries::{EntryRow, LogMark};
 use crate::erase_rows::{open_to, standing_of, OpenTo, Owner};
@@ -251,7 +252,7 @@ fn space(account: AccountId, space: SpaceId, files: u8) -> Vec<Change> {
         };
         changes.push(space_row(account, SpaceFact::Key(space, key)));
     }
-    let row = |number| SyncFact::Object(space, object_row(number, Locks::default()));
+    let row = |number| SyncFact::Object(space, object_row(number, Locks::NONE));
     changes.extend((files / 2..files).map(|number| sync(account, row(number))));
     changes
 }
@@ -323,6 +324,7 @@ fn tables(account: AccountId, state: AccountState, spaces: [SpaceId; 2]) -> Vec<
                 of,
                 place: wrapped(key_of, kind, 9).place(),
                 envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
+                called: Called::Never,
             }),
         })
     };
@@ -709,7 +711,7 @@ fn a_space_that_has_to_stay_can_be_read_until_its_time_is_over() {
         },
         ends: HoldEnds::Open,
     };
-    let locks = Locks::default()
+    let locks = Locks::NONE
         .and(Lock {
             kind: LockKind::Compliance,
             until: at(COUNTS + 10),

@@ -22,6 +22,7 @@ pub mod alone;
 pub mod begin;
 pub mod start;
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -88,31 +89,74 @@ impl Refused {
 /// Nobody loses what he saved in these minutes. The store takes entries as long as the copy is fetched, for example of somebody who signs up. So
 /// the log ends first, then this server looks once more whether it is empty, and only then the note is written.
 ///
+/// The work goes on when the operator's connection breaks in the middle of it, see [`to_its_end`].
+///
 /// # Errors
 /// The status and the words of the answer. The store goes on with what it has then, at once or after a new start.
 pub async fn order(node: &Arc<Node>, body: &[u8]) -> Result<RestoreBeginAnswer, (u16, String)> {
+    let (node, body) = (Arc::clone(node), body.to_vec());
+    let begun = to_its_end(async move { begin_with_the_copy(&node, &body).await }).await;
+    begun
+        .and_then(|begun| begun)
+        .map_err(|why| (why.code(), why.to_string()))
+}
+
+/// Does the work in a task of its own, so that it comes to its end when nobody waits for the answer any more.
+///
+/// Example: the operator's laptop loses its connection while the copy is fetched. The future of a request is dropped then, and what it had
+/// started would stop at any place: between the end of the log and the new start, for example, and then the store runs and answers nobody. A
+/// second order would find the folder free while the first one still writes there.
+async fn to_its_end<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T, Refused> {
+    let done = tokio::spawn(work).await;
+    done.map_err(|why| Refused::Failed(format!("the work did not end: {why}")))
+}
+
+/// The store ends when this is dropped, so it also ends when the work behind the end of its log fails in a way that nobody thought of.
+struct Ends<F: FnOnce() + Send + 'static> {
+    /// How long the answer has to reach the operator.
+    after: Duration,
+    /// `None` when it was called.
+    end: Option<F>,
+}
+
+impl<F: FnOnce() + Send + 'static> Drop for Ends<F> {
+    fn drop(&mut self) {
+        let Some(end) = self.end.take() else { return };
+        let after = self.after;
+        // A thread and no task: the runtime may be what went wrong.
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            end();
+        });
+    }
+}
+
+/// The process above starts the store again.
+fn end_the_store() {
+    std::process::exit(0);
+}
+
+async fn begin_with_the_copy(node: &Arc<Node>, body: &[u8]) -> Result<RestoreBeginAnswer, Refused> {
     let one_at_a_time = node.offsite.begins.try_lock();
     let Ok(_held) = one_at_a_time else {
-        return Err(said(&Refused::NotNow(
+        return Err(told(Refused::NotNow(
             "another restore is being prepared here".into(),
         )));
     };
-    let (made, ready) = match prepare(node, body).await {
-        Ok(prepared) => prepared,
-        Err(why) => return Err(said(&why)),
-    };
+    let (made, ready) = prepare(node, body).await.map_err(told)?;
 
-    // from here on the store ends, whatever comes
+    let _ends = Ends {
+        after: ANSWER_FIRST,
+        end: Some(end_the_store),
+    };
     node.raft.shutdown().await;
     let folder = node.meta_paths.dir.join(FOLDER);
     let named = members_of(&node.control);
     let me = node.node_id;
     let counts = last_look(me, &node.raft, named.as_ref(), &node.sm, &ready, &folder).await;
-    tokio::spawn(async {
-        tokio::time::sleep(ANSWER_FIRST).await;
-        std::process::exit(0);
-    });
-    counts.map_err(|why| said(&why))?;
+    counts.map_err(told)?;
     crate::event!(
         log::Level::Warn,
         "meta_restored",
@@ -130,13 +174,14 @@ pub async fn order(node: &Arc<Node>, body: &[u8]) -> Result<RestoreBeginAnswer, 
     })
 }
 
-fn said(why: &Refused) -> (u16, String) {
+/// Writes the reason into the log of events too: the operator may be gone when it comes.
+fn told(why: Refused) -> Refused {
     crate::event!(
         log::Level::Error,
         "offsite_error",
         "the storage does not come back: {why}"
     );
-    (why.code(), why.to_string())
+    why
 }
 
 /// The last look, after the log of server `me` has ended: no entry comes any more, and no map gives somebody else a vote. When the server is still
@@ -247,7 +292,8 @@ async fn fetch(
     let group = group.ok_or_else(|| {
         Refused::NotAnOrder(format!("the copy has no directory `{}`", asked.group))
     })?;
-    let taken = offsite::fetch_snapshot(&copy.at(&group.dir), asked.snapshot, to);
+    let there = copy.at(&group.dir);
+    let taken = offsite::fetch_snapshot(&there, asked.snapshot, to);
     let taken = taken.await.map_err(Refused::NotNow)?.ok_or_else(|| {
         Refused::NotNow("the snapshot does not say when it was made, so nobody knows which lines of the list it lacks".into())
     })?;

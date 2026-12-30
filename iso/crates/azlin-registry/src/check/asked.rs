@@ -19,6 +19,7 @@ use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::ids::UploadId;
 use azlin_wire::refuse::WhatRevoked;
 
+use super::key::SignedWith;
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 
@@ -50,8 +51,10 @@ pub enum Reach {
 pub struct Known {
     /// Who it is.
     pub who: Who,
-    /// The number of this one credential. Somebody can take back a single one.
+    /// The number of this one credential. When its device never got it, it opens nothing.
     pub nonce: CredentialNonce,
+    /// The key that signed it. When somebody has stolen that key, none of its credentials counts any more.
+    pub signed_with: SignedWith,
     /// The number of the rules of the account when the credential was given out.
     pub rules: PolicyEpoch,
     /// How far the team log of the account went then.
@@ -62,6 +65,8 @@ pub struct Known {
     pub since: LeaderTime,
     /// When it ends.
     pub until: LeaderTime,
+    /// When he had signed in at his company, by the credential. `None`: it says nothing about that.
+    pub signed_in: Option<LeaderTime>,
 }
 
 impl Known {
@@ -74,6 +79,10 @@ impl Known {
                 device: credential.device(),
             },
             nonce: credential.nonce(),
+            signed_with: SignedWith {
+                group: credential.group(),
+                epoch: credential.key_epoch(),
+            },
             rules: credential.policy_epoch(),
             place: credential.place(),
             reach: match credential.scopes() {
@@ -82,6 +91,7 @@ impl Known {
             },
             since: credential.issued_at(),
             until: credential.expires_at(),
+            signed_in: credential.sso().map(|sso| sso.auth_time),
         }
     }
 }
@@ -231,7 +241,7 @@ pub enum May {
     /// His credential counts no more, and his device gets a new one by itself: its time is over, or
     /// the rules of the account have changed since.
     Expired,
-    /// He, his device or this one credential was taken out. No new credential helps the device.
+    /// He, his device or the whole account was taken out. No new credential helps the device.
     Revoked(WhatRevoked),
 }
 
@@ -246,7 +256,6 @@ impl fmt::Display for May {
             May::Behind => "this server is behind",
             May::Expired => "needs a new credential",
             May::Revoked(what) => match what {
-                WhatRevoked::Credential => "the credential was taken back",
                 WhatRevoked::Device => "the device was taken out",
                 WhatRevoked::Member => "the member was taken out",
                 WhatRevoked::Account => "the account is gone",
@@ -427,26 +436,44 @@ impl Canon for Reach {
     }
 }
 
+impl Canon for SignedWith {
+    fn put(&self, w: &mut Writer) {
+        self.group.put(w);
+        self.epoch.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SignedWith, CanonError> {
+        Ok(SignedWith {
+            group: Canon::get(r)?,
+            epoch: Canon::get(r)?,
+        })
+    }
+}
+
 impl Canon for Known {
     fn put(&self, w: &mut Writer) {
         self.who.put(w);
         self.nonce.put(w);
+        self.signed_with.put(w);
         self.rules.put(w);
         self.place.put(w);
         self.reach.put(w);
         self.since.put(w);
         self.until.put(w);
+        self.signed_in.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Known, CanonError> {
         Ok(Known {
             who: Canon::get(r)?,
             nonce: Canon::get(r)?,
+            signed_with: Canon::get(r)?,
             rules: Canon::get(r)?,
             place: Canon::get(r)?,
             reach: Canon::get(r)?,
             since: Canon::get(r)?,
             until: Canon::get(r)?,
+            signed_in: Canon::get(r)?,
         })
     }
 }

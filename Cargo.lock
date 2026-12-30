@@ -1190,6 +1190,7 @@ dependencies = [
  "azlin-contacts-core",
  "azlin-mail-core",
  "azlin-pim",
+ "azlin-regbase",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1711,13 +1712,16 @@ dependencies = [
  "azlin-client",
  "azlin-cloud-kit",
  "azlin-contract",
+ "azlin-enroll",
  "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-importer",
+ "azlin-linkkit",
  "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
+ "azlin-qr-read",
  "azlin-regbase",
  "azlin-run-program",
  "azlin-sdt",
@@ -2193,6 +2197,7 @@ name = "azlin-mail-core"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-client",
  "azlin-cloud-kit",
  "azlin-content",
  "azlin-crypto",
@@ -2574,6 +2579,9 @@ dependencies = [
 [[package]]
 name = "azlin-qr-read"
 version = "0.1.0"
+dependencies = [
+ "azul-dll",
+]
 
 [[package]]
 name = "azlin-readcode"
@@ -2953,12 +2961,14 @@ dependencies = [
  "aegis",
  "azlin-beneath",
  "azlin-build-marker",
+ "azlin-cbor",
  "azlin-compress",
  "azlin-content",
  "azlin-contract",
  "azlin-crypto",
  "azlin-drop",
  "azlin-foreign-folder",
+ "azlin-keys",
  "azlin-run-program",
  "azlin-srcgate",
  "base64 0.22.1",

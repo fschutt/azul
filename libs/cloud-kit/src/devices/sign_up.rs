@@ -99,7 +99,9 @@ impl SignUp {
         voucher: Option<Voucher>,
     ) -> Result<ThisDevice, Fault> {
         let voucher = voucher.map_or(Setting::Unset, Setting::Is);
-        let change = self.new.first_change(WayForm::One, &mut OsEntropy)?;
+        // The clock of this moment, and not the one of the beginning: the person may have set a wrong one right since.
+        let new = &self.new;
+        let change = new.first_change_at(wall_clock(), WayForm::One, &mut OsEntropy)?;
         let sent = block_on(client.add_to_team(self.new.ask(voucher), &change))?;
         let own = OwnDevice::from_secret_bytes(&self.new.first_device().to_secret_bytes())?;
         let device = ThisDevice::of(&self.folder, self.address, client, version, own)?;
@@ -111,8 +113,9 @@ impl SignUp {
         }
         // What the log says counts, and not the word of one server.
         let team = device.team()?;
-        device.member(&team.at(device.now()?))?;
-        self.folder.is_in(self.address, device.own(), Vec::new())?;
+        let member = device.member(&team.at(device.now()?))?;
+        self.folder
+            .is_in(self.address, (device.own(), member), Vec::new())?;
         device.first_space()?;
         Ok(device)
     }
