@@ -25,7 +25,7 @@
 //! Sizes with a 32-byte plaintext: the sealed body has 1,765 bytes, the signature set 4,765 bytes, the whole
 //! envelope about 6,700 bytes.
 //!
-//! Caller: [`person`], [`space`], [`hierarchy`], and through them everybody who makes or opens a wrapped key.
+//! Caller: [`person`], [`space`], [`hierarchy`], [`names`], and through them everybody who makes or opens a wrapped key.
 
 use core::fmt;
 
@@ -57,6 +57,7 @@ pub use crate::member::{KeyBundle, KeyError};
 pub mod check;
 mod ctx;
 pub mod hierarchy;
+pub mod names;
 pub mod person;
 pub mod recovery;
 pub mod request;
@@ -610,3 +611,7 @@ mod ctx_test;
 #[cfg(test)]
 #[path = "request_test.rs"]
 mod request_test;
+
+#[cfg(test)]
+#[path = "names_test.rs"]
+mod names_test;

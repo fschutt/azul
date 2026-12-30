@@ -2,7 +2,7 @@
 
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{GroupKey, PaymentsKey};
-use azlin_proto::placement::sign::{MapKey, PublicKeys, PUBLIC_BYTES};
+use azlin_proto::placement::sign::{key_trust, PublicKeys, PUBLIC_BYTES};
 
 use super::super as map;
 use super::super::super::map_tests::with_a_published_epoch;
@@ -193,6 +193,53 @@ fn the_payments_keys_that_ended_are_known_or_it_is_an_error() {
         let gone = ctl.client.execute("drop table key_ends", vec![]).await;
         gone.expect("no table");
         assert!(ended().await.is_err(), "a table that cannot be read");
+    });
+}
+
+/// RED when a stolen payments key is good again after the map key was replaced, because the word that ended it was signed by the one before.
+#[test]
+fn a_key_that_has_ended_stays_so_under_the_next_map_key() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        // the first map key was replaced a year ago
+        let long_ago = now() - 365 * 24 * HOUR;
+        let (old, next) = (fixture::map_key(0), fixture::map_key(1));
+        let rows = [
+            fixture::vouched(&old, long_ago),
+            fixture::vouched(&next, long_ago + 1),
+        ];
+        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let ended_by = |byte: u8, by: &MapKey| {
+            let key = id(&public(byte).signer_id());
+            let word = SignerRevocation::issue(Role::Payments, key, UnixSecs::new(5), by);
+            word.expect("a word").to_text()
+        };
+        let his = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        put(&ctl, 4, &ended_by(4, &old)).await;
+        put(&ctl, 5, &ended_by(5, &his)).await;
+        put(&ctl, 6, &ended_by(4, &old)).await;
+        put(&ctl, 7, &ended_by(7, &next)).await;
+        put(&ctl, 8, "ended").await;
+        let counts = || async {
+            let mut since = Vec::new();
+            for byte in 4..9 {
+                let key = id(&public(byte).signer_id());
+                let found = word_before(&ctl, &trust, &key, now()).await;
+                if let Before::Word(word) = found.expect("a read") {
+                    since.push((byte, word.from.get()));
+                }
+            }
+            since
+        };
+        assert_eq!(counts().await, [(7, 5)], "the old map key signs no more");
+
+        let again = sign_ends_again(&ctl, &trust, &next).await.expect("signed");
+        assert_eq!(again.signed.len(), 1, "{again:?}");
+        assert!(again.signed[0].contains(&name(4)), "{again:?}");
+        assert!(again.left.is_empty(), "{again:?}");
+        assert_eq!(counts().await, [(4, 5), (7, 5)]);
+        let twice = sign_ends_again(&ctl, &trust, &next).await;
+        assert_eq!(twice.expect("a second run"), EndsAgain::default());
     });
 }
 

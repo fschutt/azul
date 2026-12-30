@@ -24,7 +24,7 @@ mod sweeps;
 
 use crate::apply::Applied;
 
-pub use enroll::{begin, Begun, DeviceKeys, EnrollBegin};
+pub use enroll::{begin, Begun, DeviceKeys, EnrollBegin, Vouched};
 pub use limits::{
     devices_cap, DEVICES_PER_MEMBER_HARD_MAX, MAX_PENDING_PER_MEMBER, PENDING_BEGIN_TTL,
 };

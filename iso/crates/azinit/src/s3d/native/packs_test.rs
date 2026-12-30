@@ -12,7 +12,7 @@ use azlin_wire::refuse::{
     BadRequest, Conflict, Lost, MapStale, NotFound, NotSealed, QuotaExceeded, QuotaLine, Refusal,
     RetryAfter, WhyBad, WhyNotSealed, WhyWait,
 };
-use azlin_wire::values::{Amount, Count};
+use azlin_wire::values::{Amount, Count, ObjectLength};
 use azlin_wire::verbs::{After, ObjectGetAnswer, ObjectList, Objects, WhichObjects};
 
 use super::super::between::Gone;
@@ -20,6 +20,11 @@ use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::super::verbs::Rules;
 use super::*;
+
+/// What the node sees of a pack with old records of a conversation: its mark, and after it as much as it looks at.
+fn records() -> Vec<u8> {
+    [&b"azlin-records-1\n"[..], &azlin_proto::random_vec(9_000)].concat()
+}
 
 fn no_upload() -> Refusal {
     let what = Missing::Upload;
@@ -52,8 +57,36 @@ async fn a_pack_that_is_not_sealed_is_refused_before_a_shard() {
         let got = bed.ask(&alice, bed.put(HERS, &bytes), &bytes).await;
         assert_eq!(got.refused(), NotSealed { why }.into());
     }
+    // as old records of a conversation, a file and a pack of files are refused too: a node could never read them as records
+    for bytes in [text, pack(5_000)] {
+        let ask = PackPut {
+            class: ObjectClass::Records,
+            ..bed.put(HERS, &bytes)
+        };
+        let got = bed.ask(&alice, ask, &bytes).await;
+        let why = WhyNotSealed::BadMagic;
+        assert_eq!(got.refused(), NotSealed { why }.into());
+    }
     let entries = bed.desk.entries();
     assert!(entries.is_empty(), "something was written: {entries:?}");
+}
+
+/// A node reads a pack with records whole when it takes the place of the rows. RED when one that is too long for that is stored: the log can then
+/// never be tidied up with it, and the account pays for it.
+#[tokio::test]
+async fn a_pack_of_records_that_is_too_long_is_refused() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let ask = |length: u64| PackPut {
+        class: ObjectClass::Records,
+        length: ObjectLength::new(length).unwrap(),
+        ..bed.put(HERS, &records())
+    };
+    let most = RECORD_PACK_MAX.get();
+    let field = "length";
+    let got = bed.ask(&alice, ask(most + 1), &records()).await;
+    assert_eq!(got.refused(), Refusal::from(Bad::OverLimit { field }));
+    assert!(bed.desk.entries().is_empty());
 }
 
 /// RED when a pack is there before its commit, or when a byte of it is another one after it.
@@ -426,7 +459,7 @@ async fn a_pack_of_records_is_no_pack_of_files() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let (file, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    let bytes = pack(1_000);
+    let bytes = records();
     let ask = PackPut {
         class: ObjectClass::Records,
         ..bed.put(HERS, &bytes)

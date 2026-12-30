@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
-use azlin_teamlog::{Claim, KeysNow, NewestKey, TeamState};
+use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, TeamState};
 use azlin_wire::refuse::Missing;
 use azlin_wire::values::{SealedNote, Setting};
 use azlin_wire::verbs::{
@@ -33,6 +33,7 @@ use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::EntriesLimit;
 use crate::error::StoreError;
+use crate::rows::DeviceState;
 use crate::space_rows::Further;
 use crate::store::RegistryRead;
 use crate::team_rows::{each_team_row, TeamFact, TeamKey, TeamKeyOf, TeamRowKey};
@@ -166,6 +167,22 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         }
     }
 
+    /// Whether a device counts: the log and its row both say so. The row changes with the order that ends the wait, on every server at the same
+    /// place of the orders.
+    ///
+    /// Example: Anna's paper was stolen, and the thief's laptop waits for 48 hours. One server has a clock that runs two days ahead. By the log
+    /// alone the laptop would count there at once, and the thief would get the keys that her paper opens.
+    fn counts(&self, device: &Device) -> Result<bool, StoreError> {
+        if !device.state.is_active_at(self.now) {
+            return Ok(false);
+        }
+        let row = self.rows.device(&device.id)?;
+        Ok(row.is_some_and(|row| match row.state {
+            DeviceState::Active => true,
+            DeviceState::Pending | DeviceState::Revoked => false,
+        }))
+    }
+
     // ---- a space ----
 
     fn keys_of_the_space(&self, space: &SpaceId, from: Begin) -> Result<Given, No> {
@@ -208,10 +225,10 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
     /// back with the printed code has no wrap of its own yet, and opens the one for the code.
     fn own_keys(&self, from: Begin) -> Result<Given, No> {
         let me = self.own_member()?;
-        let device = self.by.device.and_then(|id| self.team.device(&id));
-        // A device that waits gets no key before its time.
-        let device = device.filter(|device| device.state.is_active_at(self.now));
-        let device = device.map(|device| id_of(&device.keys));
+        let device = match self.by.device.and_then(|id| self.team.device(&id)) {
+            Some(device) if self.counts(device)? => Some(id_of(&device.keys)),
+            Some(_) | None => None,
+        };
         let is_for_me = |place: &WrapPlace| match place.kind {
             WrapKind::MemberKey => device == Some(place.recipient),
             WrapKind::Recovery => device.is_some(),
@@ -415,12 +432,15 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         }
         let row = self.team.member(member).ok_or(NotGiven::NoRight)?;
         is_newest(asked, row.keys.as_ref().map(|_| row.key_epoch))?;
-        let devices = self.team.devices_of(member);
-        let devices = devices.filter(|device| device.state.is_active_at(self.now));
-        let devices = devices.map(|device| MissingWrap {
-            kind: WrapKind::MemberKey,
-            recipient: id_of(&device.keys),
-        });
+        let mut should = BTreeSet::new();
+        for device in self.team.devices_of(member) {
+            if self.counts(device)? {
+                should.insert(MissingWrap {
+                    kind: WrapKind::MemberKey,
+                    recipient: id_of(&device.keys),
+                });
+            }
+        }
         let sets = self.team.ways_of(member);
         let ways = sets.iter().flat_map(|set| set.ways.values());
         let ways = ways.map(|way| MissingWrap {
@@ -432,7 +452,8 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             kind: WrapKind::Escrow,
             recipient: KeyId::of_sealing(key.suite(), key.keys()),
         });
-        Ok(devices.chain(ways).chain(company).collect())
+        should.extend(ways.chain(company));
+        Ok(should)
     }
 
     fn should_have_the_key_of_the_group(

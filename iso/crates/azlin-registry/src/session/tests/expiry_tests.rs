@@ -2,7 +2,6 @@
 //! `refresh_tests`; the ten minutes of a way back are in `recovery_tests`.)
 
 use azlin_keys::Span;
-use azlin_regbase::{AccountId, AccountKind};
 
 use crate::session::expiry::credential_ttl;
 use crate::session::{BANNED_CREDENTIAL_TTL, MAX_CREDENTIAL_TTL, MIN_CREDENTIAL_TTL};
@@ -22,10 +21,6 @@ fn the_constants_are_the_ones_of_the_plan() {
 /// The credential lives as long as the policy says, at least a minute and at most 12 hours.
 #[test]
 fn s9b_01_the_credential_lifetime_is_clamped() {
-    let mut policy = Fixture::new()
-        .account_row(AccountId::from_bytes([1; 16]), AccountKind::Personal)
-        .policy
-        .core;
     let cases = [
         (Span::ZERO, Span::secs(60)),
         (Span::secs(1), Span::secs(60)),
@@ -42,7 +37,6 @@ fn s9b_01_the_credential_lifetime_is_clamped() {
         (Span::days(30), Span::hours(12)),
     ];
     for (asked, lives) in cases {
-        policy.credential_ttl = asked;
-        assert_eq!(credential_ttl(&policy), lives, "policy asks {asked:?}");
+        assert_eq!(credential_ttl(asked), lives, "the rules ask {asked:?}");
     }
 }

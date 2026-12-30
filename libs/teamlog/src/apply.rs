@@ -1052,12 +1052,14 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
         }
         Op::EscrowOpen { member, reason } => {
             // `escrow_open`: records when the wait ends (the wait itself is lane S17f's): the policy's
-            // `escrow_open_wait` for a member who is still a member, none for one already removed.
+            // `escrow_open_wait` for a member who is still a member, none for one already removed. A group of
+            // his can ask for a longer one.
             let found = state.members.get(member)?;
             let ready_at = match found.state {
                 MemberState::Removed => None,
                 MemberState::Active | MemberState::Suspended => {
-                    Some(stamp.checked_add(state.policy.escrow_open_wait)?)
+                    let wait = state.policy_for(member, stamp).escrow_open_wait;
+                    Some(stamp.checked_add(wait)?)
                 }
                 MemberState::Invited | MemberState::Pending => return None,
             };

@@ -1,0 +1,17 @@
+# row: session-a-failed-read-is-no-device
+# why: a row that could not be read counts as a device that is not there: the voter whose disk failed answers something else than the others
+# killers: azlin-registry:a_removed_device_with_its_key_gets_no_new_credential,
+#   azlin-registry:s9b_22_a_store_failure_is_an_error_not_a_refusal
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -273,7 +273,8 @@
+     asked: Asked,
+ ) -> Result<Applied<RefreshOutcome>, Halt> {
+     let device = view
+-        .device(device_id)?
++        .device(device_id)
++        .unwrap_or(None)
+         .ok_or(RefreshRefusal::Unauthorized)?;
+     if device.account != cmd.account {
+         return Err(RefreshRefusal::Unauthorized.into());

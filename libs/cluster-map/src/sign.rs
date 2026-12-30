@@ -967,6 +967,9 @@ impl Last<'_> {
 /// row signed by a newer generation. Such a row opens no dispute either. A retirement decided by the clock alone
 /// ([`MapTrust::accepts`]) lets a generation that was retired back in for as long as the node's clock is behind its end: the
 /// epoch chain refused an older EPOCH, but the retired key's NEXT epoch was taken.
+///
+/// The metadata group judges the maps in its log by the same rules, and again whenever a server starts. So another rule here is
+/// another answer to an old entry, and the servers of a group would no longer agree: it needs a new [`crate::map::FORM`].
 #[must_use]
 pub fn accept_over(
     trust: &MapTrust,
