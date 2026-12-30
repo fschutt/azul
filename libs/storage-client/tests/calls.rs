@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use azlin_chain::{LogRecordEnd, Signed, SignedEnds};
 use azlin_client::{
-    Claimed, Client, LeftNote, Lost, NoWord, NotDone, OlderHeads, Prices, SpaceEnds, WrapsLeft,
+    Claimed, Client, Handed, LeftNote, Lost, NoWord, NotDone, OlderHeads, Prices, SpaceEnds,
+    WrapsLeft,
 };
 use azlin_cluster_map::prices::SignedPrices;
-use azlin_content::{PackId, PackName};
+use azlin_content::{pack::pack_name, PackId, PackName};
 use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, LogName, MemberId, RecordNumber, RecordPlace};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Span};
@@ -17,26 +18,30 @@ use azlin_sync_node::{HoldOn, LockKind, Order};
 use azlin_wire::{
     body::Body,
     head::Header,
-    ids::{Again, HeadHash, HeadNumber, Named, ObjectName, PricesNumber, TreeHash},
+    ids::{
+        Again, DropId, HeadHash, HeadNumber, Named, ObjectName, PricesNumber, RequestId, TreeHash,
+    },
     refuse::{Forbidden, Missing, NotFound, WhyForbidden},
     values::{
-        DeviceKeys, Envelope, EvidenceBytes, HeadBytes, List, Setting, Signatures, Switch,
-        TeamEntryBytes, Told, TreePlace, TreeRows, WhyNotKnown,
+        DeviceKeys, Envelope, EvidenceBytes, HeadBytes, List, ObjectLength, Setting, Signatures,
+        Switch, TeamEntryBytes, Told, TreePlace, TreeRows, WhyNotKnown,
     },
     verbs::{
-        Adding, CalledDamaged, DeviceEnrollBegin, DeviceEnrollBeginAnswer, EnrollWay, Enrolled,
-        Enrollment, EntitlementPutAnswer, EntitlementTaken, EntryAdded, Evidence, EvidenceKind,
-        HeadListAnswer, Heads, Healths, HeldThing, HoldSetAnswer, KeptHeads, KeyOf, KeysAddAnswer,
-        KeysOf, LinkEnded, LinkRevoke, LinkRevokeAnswer, LockGetAnswer, LockSetAnswer,
-        LogGetAnswer, LogPage, MissingWrap, MissingWraps, NewWraps, ObjectHealth,
-        ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead, PriceListAnswer,
-        PriceTable, PushRegister, PushRegisterAnswer, Reach, Rest, RestoreAsOf, RestoreAsOfAnswer,
-        RestoreOf, RestoreSigned, Restored, RestoredRow, Restoring, SignUp, SignedRestore,
-        SpaceKeyGetAnswer, Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind,
-        WrappedKey, WrappedKeys, WrapsAdded, Writer,
+        Adding, CalledDamaged, DeviceEnrollBegin, DeviceEnrollBeginAnswer, DropReceipts, Dropped,
+        EnrollWay, Enrolled, Enrollment, EntitlementPutAnswer, EntitlementTaken, EntryAdded,
+        Evidence, EvidenceKind, HeadListAnswer, Heads, Healths, HeldThing, HoldSetAnswer,
+        KeptHeads, KeyOf, KeysAddAnswer, KeysOf, LinkEnded, LinkRevoke, LinkRevokeAnswer,
+        LockGetAnswer, LockSetAnswer, LogGetAnswer, LogPage, MayLose, MissingWrap, MissingWraps,
+        NewWraps, ObjectHealth, ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead,
+        Pieces, PriceListAnswer, PriceTable, PushRegister, PushRegisterAnswer, Reach,
+        RequestUpload, RequestUploadAnswer, Rest, RestoreAsOf, RestoreAsOfAnswer, RestoreOf,
+        RestoreSigned, Restored, RestoredRow, Restoring, SignUp, SignedRestore, SpaceKeyGetAnswer,
+        Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind, WrappedKey,
+        WrappedKeys, WrapsAdded, Writer,
     },
 };
 use azul_testroom::Room;
+use bytes::Bytes;
 use common::{
     device::{settings, Device, Shared},
     group::{later, NOW},
@@ -715,4 +720,38 @@ async fn an_order_is_no_message() {
     assert!(matches!(told, Err(NotDone::Refused(_))), "{told:?}");
     assert_eq!(storage.state().count(Verb::LogAppend), 0);
     anna.client.stop().await;
+}
+
+/// The server that takes mail in puts each mail into a file request and deletes it on its own disk as soon as the storage has it. "It is there" without
+/// a receipt of enough servers is not enough for that, and neither is something that cannot be read. Then it keeps the mail and asks again later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_in_a_request_is_stored_only_with_receipts() {
+    let app = App::beside(1).await;
+    let sealed = Bytes::from_static(b"a sealed mail");
+    let ask = || RequestUpload {
+        request: RequestId::from_bytes([1; 16]),
+        drop: DropId::from_bytes([2; 16]),
+        length: ObjectLength::new(sealed.len() as u64).unwrap(),
+        hash: pack_name(&sealed),
+        sender: Setting::Unset,
+        first: Setting::Unset,
+    };
+    let may_lose = MayLose::OneServer;
+    let pieces = Pieces::Home { may_lose };
+    let receipts = List::new(Vec::new()).unwrap();
+    let nobody = DropReceipts { receipts }.write().unwrap();
+    let cases: [(Dropped, &[u8], Handed); 4] = [
+        (Dropped::Now { pieces }, &nobody[..], Handed::TooFew),
+        (Dropped::Already { pieces }, b"receipts", Handed::TooFew),
+        (Dropped::IdTaken, b"", Handed::IdTaken),
+        (Dropped::OtherSender, b"", Handed::OtherSender),
+    ];
+    for (outcome, body, handed) in cases {
+        let says = Fate::says_with(RequestUploadAnswer { outcome }, body);
+        app.hears(Verb::RequestUpload, [says]);
+        let sealed = sealed.clone();
+        let told = app.client.upload_to_request(SPACE, ask(), sealed).await;
+        assert_eq!(told, Ok(handed));
+    }
+    app.client.stop().await;
 }
