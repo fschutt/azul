@@ -61,7 +61,7 @@ systems, asks for the version, signs once for all of them and checks the result 
 
 - What was signed last stays as `root/signed-stable.json` in the repository, and the next list is made from it: an app that is not in the release folder keeps its place. Never
   use a downloaded list for that: what is taken over is signed again.
-- Never take the newest version of an app out of the list: apps refuse to go back. A bad release is halted (the same call with `--rollout halted`) or replaced by a higher version.
+- Never take the newest version of an app out of the list: apps refuse to go back. A bad release is halted (the same call with `--rollout halted`) or replaced by a higher version. Halted: nobody is offered it, new people get the version before it. That holds for AzWorkspace and the apps. The download page, Homebrew, winget and the other package managers know nothing of the list: put the version before it back there by hand.
 - The release closes a security hole: `--closes-hole azmail,azdrive`, or `all`. These apps go to everyone at once, and whoever has an older version is told that
   it has a hole, also after later releases.
 - A list counts for 400 days. Sign it again before, also without a new release.
