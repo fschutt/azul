@@ -110,7 +110,7 @@ async fn a_server_whose_clock_runs_ahead_deletes_nothing() {
     }
     assert!(can_be_restored(&node), "a file of today was purged");
     // it says so to the leader, and to whoever reads its status
-    assert_eq!(node.time().word(), ClockWord::NotTrusted);
+    assert_eq!(node.time().word(), ClockWord::Wrong);
     let status = node.time().status();
     assert!(
         matches!(
