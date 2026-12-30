@@ -349,7 +349,13 @@ pub struct StoreSeedReport {
     pub seed: u64,
     pub writes: u64,
     pub acked: u64,
+    /// Writes whose client heard "not saved" and never "saved". Each counts once, however often the answer came. The
+    /// rest of [`StoreSeedReport::writes`] got no answer at all.
     pub failed: u64,
+    /// Of [`StoreSeedReport::acked`], the writes whose client heard both. A slow network can deliver a request twice, and
+    /// each copy is answered: one is saved, and the other one is refused, for example since the server had too much to
+    /// do.
+    pub acked_and_refused: u64,
     /// The faults scheduled inside the fault period: each must come, and is then counted in one of the next two.
     pub faults: usize,
     /// Of [`StoreSeedReport::faults`], the ones that had an effect: so many the store withstood (REVIEW28 C4-TS4: the
@@ -400,6 +406,8 @@ struct Sim {
     jitter_until: Ms,
     /// The client's acknowledged objects: obj -> BLAKE3 of the data.
     acked: BTreeMap<u64, [u8; 32]>,
+    /// The objects the client heard "not saved" about.
+    refused: BTreeSet<u64>,
     /// Objects the client sent: obj -> data (to check what was saved).
     sent: BTreeMap<u64, Vec<u8>>,
     next_obj: u64,
@@ -664,6 +672,7 @@ impl Sim {
             cuts: BTreeMap::new(),
             jitter_until: 0,
             acked: BTreeMap::new(),
+            refused: BTreeSet::new(),
             sent: BTreeMap::new(),
             next_obj: 1,
             next_write: 1,
@@ -1102,7 +1111,7 @@ impl Sim {
         if let Some(sid) = up.get(self.rng.below(up.len() as u64) as usize).copied() {
             self.send(Node::Client, Node::Server(sid), Msg::Put { obj, data });
         } else {
-            self.report.failed += 1;
+            self.on_saved(obj, false);
         }
     }
 
@@ -1549,7 +1558,13 @@ impl Sim {
 
     fn on_saved(&mut self, obj: u64, ok: bool) {
         if !ok {
-            self.report.failed += 1;
+            if self.refused.insert(obj) {
+                if self.acked.contains_key(&obj) {
+                    self.report.acked_and_refused += 1;
+                } else {
+                    self.report.failed += 1;
+                }
+            }
             return;
         }
         if self.acked.contains_key(&obj) {
@@ -1566,6 +1581,10 @@ impl Sim {
         }
         self.acked.insert(obj, hash);
         self.report.acked += 1;
+        if self.refused.contains(&obj) {
+            self.report.failed -= 1;
+            self.report.acked_and_refused += 1;
+        }
     }
 
     /// "Saved" means: committed, every chunk with at least 5 receipts that passed the check
@@ -2489,10 +2508,12 @@ pub fn run(o: &StoreSimOpts) -> Suite {
             first_trace = Some((seed, r.trace.clone()));
         }
         let detail = format!(
-            "{} of {} writes confirmed, {} failed, {} of {} faults had an effect ({} changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} disputes settled, {} commits refused, {} alerts, {} events at most{}",
+            "{} of {} writes confirmed ({} of them also refused, as a request that came twice), {} failed, {} without an answer, {} of {} faults had an effect ({} changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} disputes settled, {} commits refused, {} alerts, {} events at most{}",
             r.acked,
             r.writes,
+            r.acked_and_refused,
             r.failed,
+            r.writes.saturating_sub(r.acked).saturating_sub(r.failed),
             r.faults_fired,
             r.faults,
             r.faults_idle,
@@ -2750,6 +2771,45 @@ mod tests {
         write(&mut sim);
         run_to(&mut sim, settled + 20 * MIN);
         assert_eq!((sim.report.acked, sim.report.failed), (1, 2));
+        assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
+    }
+
+    /// RED when a write that was answered twice is counted twice: once saved and once refused, or refused both times.
+    #[test]
+    fn a_write_that_is_answered_twice_is_counted_once() {
+        let mut sim = Sim::new(1, &quick(1));
+        sim.queue.retain(|_, e| !matches!(e, Event::Fault(_)));
+        sim.writes_left = 0;
+        run_to(&mut sim, 40 * MIN);
+        let write = |sim: &mut Sim| {
+            sim.writes_left = 1;
+            sim.client_write();
+            sim.next_obj - 1
+        };
+        // the second copy of the request, as a slow network delivers it
+        let again = |sim: &mut Sim, obj: u64| {
+            let data = sim.sent[&obj].clone();
+            sim.ingest(1, obj, data);
+        };
+        let counts = |sim: &Sim| {
+            let r = &sim.report;
+            (r.writes, r.acked, r.failed, r.acked_and_refused)
+        };
+
+        let saved = write(&mut sim);
+        run_to(&mut sim, 50 * MIN);
+        assert_eq!(counts(&sim), (1, 1, 0, 0));
+        // two maps have one number, so every server refuses
+        assert_eq!(sim.fault(Fault::Fork), Effect::Changed);
+        poll_all(&mut sim);
+        again(&mut sim, saved);
+        run_to(&mut sim, 51 * MIN);
+        assert_eq!(counts(&sim), (1, 1, 0, 1));
+
+        let refused = write(&mut sim);
+        again(&mut sim, refused);
+        run_to(&mut sim, 52 * MIN);
+        assert_eq!(counts(&sim), (2, 1, 1, 1));
         assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
     }
 
