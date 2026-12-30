@@ -40,6 +40,8 @@
 //! The drive ([`account`]): the bridge is a device of its own (azlin-cloud-kit's account in its
 //! state folder, signed up or joined with a code), with its own token family, credentials
 //! renewed before they run out; requests go out through ureq with rustls ([`transport`]).
+//! A bridge that joined an account on Azlin servers with a line of `azdrive cloud invite` serves the
+//! first space of that account over azlin/1 instead, and no token server is asked (`space`).
 //! The password lives in a keyring ([`secrets`]: azlin-storage's `KeyringStore` - the OS
 //! keyring through azul when the bridge is built with `os-keyring`, else the state folder's
 //! 0600 secrets file). Sending ([`sender`]) is AzMail's own
@@ -73,6 +75,8 @@ pub mod sender;
 pub mod sent;
 pub mod single;
 pub mod smtp;
+#[cfg(feature = "encryption")]
+pub mod space;
 pub mod store;
 pub mod transport;
 pub mod tray;

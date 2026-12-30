@@ -209,7 +209,8 @@ pub fn missing_wraps(
         return Ok(None);
     }
     let keys = List::new(keys).ok_or(TooLong)?;
-    Ok(Some(NewWraps { keys }))
+    let damaged = List::new(Vec::new()).ok_or(TooLong)?;
+    Ok(Some(NewWraps { keys, damaged }))
 }
 
 /// The order with these ways. Its number follows the one of the set that counts. One that waits does not matter: this set

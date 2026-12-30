@@ -20,11 +20,9 @@ const SPACE: SpaceId = SpaceId::from_bytes([2; 16]);
 
 /// The restores of a new space, as a server tells of them.
 const NEW: RestoreEpoch = RestoreEpoch::ZERO;
-const FIRST: Result<EntryNumber, NoWord> = Ok(EntryNumber::FIRST);
 
-fn never(next: u64, restores: u64) -> SpaceLog {
+fn never(restores: u64) -> SpaceLog {
     SpaceLog::Never {
-        next: NonZeroU64::new(next).unwrap(),
         restores: RestoreEpoch::new(restores),
     }
 }
@@ -58,7 +56,7 @@ fn weigh(
     signed: Option<&Signed<SpaceHead>>,
     key: Result<&GroupKey, NoGroupKey>,
     now: Option<Now>,
-) -> Result<EntryNumber, NoWord> {
+) -> Result<(), NoWord> {
     let by = Measure {
         account: ACCOUNT,
         space: SPACE,
@@ -75,18 +73,18 @@ fn never_counts_only_with_a_fresh_signed_head_that_says_it_too() {
     let key = group.key();
     let now = told_now(&group, NOW);
     let weigh = |told, head| weigh(told, Some(&group.sign(head)), Ok(&key), Some(now));
-    assert_eq!(weigh(NEW, head(never(1, 0), NOW)), FIRST);
+    assert_eq!(weigh(NEW, head(never(0), NOW)), Ok(()));
     let oldest = NOW.checked_sub(HEAD_AGE_MOST).unwrap();
-    assert_eq!(weigh(NEW, head(never(1, 0), oldest)), FIRST);
+    assert_eq!(weigh(NEW, head(never(0), oldest)), Ok(()));
     // An hour ago it had none. Since then somebody has put files there.
     let by = Span::hours(1);
-    let old = head(never(1, 0), NOW.checked_sub(by).unwrap());
+    let old = head(never(0), NOW.checked_sub(by).unwrap());
     let too_old = NoWord::NotFresh(NotFresh::TooOld { by });
     assert_eq!(weigh(NEW, old), Err(too_old));
     // The server that signed it is ahead by a year. Its head would be new until then, and hide the files all that time.
     let newest = NOW.checked_add(HEAD_AGE_MOST).unwrap();
-    assert_eq!(weigh(NEW, head(never(1, 0), newest)), FIRST);
-    let ahead = head(never(1, 0), NOW.checked_add(by).unwrap());
+    assert_eq!(weigh(NEW, head(never(0), newest)), Ok(()));
+    let ahead = head(never(0), NOW.checked_add(by).unwrap());
     let ahead = weigh(NEW, ahead);
     assert_eq!(ahead, Err(NoWord::NotFresh(NotFresh::Ahead { by })));
     // The server hides entry 40.
@@ -97,19 +95,19 @@ fn never_counts_only_with_a_fresh_signed_head_that_says_it_too() {
     let other = Err(NoWord::Refused(DocumentRefusal::OtherList));
     let space = SpaceHead {
         space: SpaceId::from_bytes([9; 16]),
-        ..head(never(1, 0), NOW)
+        ..head(never(0), NOW)
     };
     assert_eq!(weigh(NEW, space), other);
     let account = SpaceHead {
         account: AccountId::from_bytes([9; 16]),
-        ..head(never(1, 0), NOW)
+        ..head(never(0), NOW)
     };
     assert_eq!(weigh(NEW, account), other);
 }
 
-/// A space was set back to a copy from before its first entry, after it had 40 entries. The next one is 41.
+/// A space had 40 entries, and it was set back to a copy from before the first one.
 #[test]
-fn a_space_that_was_set_back_to_nothing_counts_on() {
+fn a_space_that_was_set_back_to_nothing_is_empty_again() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
     let now = told_now(&group, NOW);
@@ -117,14 +115,13 @@ fn a_space_that_was_set_back_to_nothing_counts_on() {
         let signed = group.sign(head(log, NOW));
         weigh(RestoreEpoch::new(told), Some(&signed), Ok(&key), Some(now))
     };
-    // The number comes from the signature. A server could name one that was given out before.
-    assert_eq!(weigh(1, never(41, 1)), Ok(EntryNumber::new(41).unwrap()));
+    assert_eq!(weigh(1, never(1)), Ok(()));
     // The group signed before the restore. The next question gets a head from after it.
     let number = EntryNumber::new(40).unwrap();
     assert_eq!(weigh(1, at(40, 0)), Err(NoWord::ThereIsOne { number }));
-    assert_eq!(weigh(1, never(1, 0)), Err(NoWord::Contradicts));
+    assert_eq!(weigh(1, never(0)), Err(NoWord::Contradicts));
     // The server keeps the restore to itself.
-    assert_eq!(weigh(0, never(41, 1)), Err(NoWord::Contradicts));
+    assert_eq!(weigh(0, never(1)), Err(NoWord::Contradicts));
 }
 
 /// Without a signature that this device can check it does not know, and it does not blame the server.
@@ -133,7 +130,7 @@ fn what_cannot_be_checked_is_not_known() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
     let now = Some(told_now(&group, NOW));
-    let signed = group.sign(head(never(1, 0), NOW));
+    let signed = group.sign(head(never(0), NOW));
     let signed = Some(&signed);
     let nothing = weigh(NEW, None, Ok(&key), now);
     assert_eq!(nothing, Err(NoWord::NotSigned));
@@ -148,7 +145,7 @@ fn what_cannot_be_checked_is_not_known() {
     let next = Group::new(GROUP, 4);
     let by_the_next = weigh(NEW, signed, Ok(&next.key()), now);
     assert_eq!(by_the_next, Err(NoWord::OtherKey));
-    let forged = changed(&group.sign(head(at(40, 0), NOW)), head(never(1, 0), NOW));
+    let forged = changed(&group.sign(head(at(40, 0), NOW)), head(never(0), NOW));
     let bad = NotByTheGroup::BadSignature(VerifyError::BadSignature);
     let bad = Err(NoWord::Refused(DocumentRefusal::NotSigned(bad)));
     assert_eq!(weigh(NEW, Some(&forged), Ok(&key), now), bad);

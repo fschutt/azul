@@ -237,17 +237,21 @@ impl<'a> ByProofs<'a> {
                 }
             }
         }
-        // The company of the space is asked first: it is the likely one.
-        let first = open.first();
-        let first = first.filter(|account| refused.is_none() || **account == here);
-        match (first, refused) {
-            (Some(account), Some(_) | None) => Err(ask(ToAsk::Device {
-                account: *account,
-                device,
-            })),
-            (None, Some(why)) => Err(why.into()),
-            (None, None) => Err(SpaceRefusal::SignerUnknown.into()),
+        // A key that does not fit in one account says only that the entry is not from there. So the accounts that are not
+        // known yet are asked before the entry is refused: the company of the space first, it is the likely one, and then
+        // all others at once, for one of them may never answer.
+        // Example: Dave is a guest too and gives his phone the number of Anna's laptop on purpose. When he leaves, Carol
+        // asks his company, and reads on.
+        let is_first = open.first() == Some(&here);
+        let questions = open
+            .into_iter()
+            .filter(|account| !is_first || *account == here)
+            .map(|account| ToAsk::Device { account, device })
+            .collect::<BTreeSet<_>>();
+        if !questions.is_empty() {
+            return Err(NotTaken::Ask(questions));
         }
+        Err(refused.unwrap_or(SpaceRefusal::SignerUnknown).into())
     }
 
     /// Whether this device was there at `at`: it had come, and neither it nor its person was out.
