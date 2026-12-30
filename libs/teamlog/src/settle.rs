@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use azlin_seams::{ChainSeq, Stamp};
 
 use crate::admit::still_allowed;
-use crate::apply::{apply_op, effects_of, note_losses, take_device_out, Admitted, Mark, Out};
+use crate::apply::{apply_op, effects_of, note_losses, take_back, Admitted, Mark, Out};
 use crate::devices::DeviceState;
 use crate::effects::{Effects, RegistryDelta, RevocationReason, RevocationSubject};
 use crate::ops::{Op, Wipe};
@@ -93,9 +93,7 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         None => {
             state.past.note_never_counted(asked);
             let mut out = Out::default();
-            if let Op::DeviceAdd { device, .. } = &waiting.order {
-                take_device_out(state, device, Wipe::Keep, mark, &mut out.registry);
-            }
+            take_back(state, waiting, mark, &mut out.registry);
             (out, WaitEnd::NotAllowedAnyMore)
         }
     };
@@ -140,7 +138,7 @@ fn let_it_count(
                 }));
             Some(out)
         }
-        // The row says since the entry when it may be opened.
+        // The row says since the entry when it may be opened. It stays, and whoever opens asks the settled state.
         Op::EscrowOpen { .. } => Some(out),
         _ => {
             let before = state.reaches_of(&waiting.order, &waiting.by, mark.stamp);
