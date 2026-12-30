@@ -48,7 +48,7 @@ use crate::proposal::{RawEntry, Signer, PREIMAGE_MAX, TEAM_LOG_DOMAIN};
 use crate::roles::Role;
 
 /// The most bytes of an entry, as the codec counts them ([`PREIMAGE_MAX`]; a test holds them equal).
-const MOST_BYTES: u32 = 64 * 1024;
+pub(crate) const MOST_BYTES: u32 = 64 * 1024;
 
 /// What the reader takes at most. The longest list that an order can have is far below 1,024, and `admit`
 /// has the limit of each one.

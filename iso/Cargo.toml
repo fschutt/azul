@@ -45,6 +45,8 @@ azlin-registry = { path = "crates/azlin-registry" }
 azlin-metabatch = { path = "crates/azlin-metabatch" }
 azlin-metasafety = { path = "crates/azlin-metasafety" }
 azlin-timeguard = { path = "crates/azlin-timeguard" }
+azlin-escalate-e2 = { path = "../libs/escalate-e2" }
+azlin-escalate-e34 = { path = "../libs/escalate-e34" }
 azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
 azlin-keycert = { path = "crates/azlin-keycert" }
 azlin-node-setup = { path = "crates/azlin-node-setup" }

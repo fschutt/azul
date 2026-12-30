@@ -170,6 +170,7 @@ mod tests {
 
     mod account_tests;
     mod apply_tests;
+    mod codec_tests;
     mod hash_tests;
     mod ops_tests;
     mod past_tests;

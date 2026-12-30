@@ -9,8 +9,8 @@ use azlin_creds::{
 };
 use azlin_regbase::{
     sign_key_proof, verify_key_proof, AccountId, AsksFrom, ClientVersion, CredentialNonce,
-    DayStart, DeviceId, HardwareSignature, KeyProof, MemberId, ProofKeys, RefusalWord, SetError,
-    SignatureSet, SmallText, Way,
+    DayStart, DeviceId, DocumentKey, HardwareSignature, KeyProof, MemberId, ProofKeys, RefusalWord,
+    SetError, SignatureSet, SmallText, Way,
 };
 
 use crate::support::*;
