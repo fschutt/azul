@@ -232,15 +232,17 @@ impl ComingBack {
             WayStanding::Waits { until } => return Err(Fault::Paper(NotByPaper::TooNew { until })),
             WayStanding::NotKnown => return Err(Fault::Paper(NotByPaper::NotKnown)),
         }
-        if let Some(until) = self.way.barred_until(&log.at(now), now) {
-            return Err(Fault::Paper(NotByPaper::Barred { until }));
-        }
         // Written down before they are sent, so after a lost answer the same computer goes on.
         let draw = || Ok(OwnDevice::draw(&mut OsEntropy)?);
         let own = self.folder.begin_back(&self.address, draw)?;
         for _ in 0..TRIES {
             match stands(&log, now, &own)? {
-                Stands::NotThere => {}
+                // Asked here and not before: somebody whose computer was stopped hears that first, and forgets its keys.
+                Stands::NotThere => {
+                    if let Some(until) = self.way.barred_until(&log.at(now), now) {
+                        return Err(Fault::Paper(NotByPaper::Barred { until }));
+                    }
+                }
                 there @ (Stands::Waits { .. } | Stands::Counts) => return Ok(there),
             }
             let ask = TeamLogAppend {

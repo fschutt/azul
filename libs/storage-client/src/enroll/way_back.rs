@@ -144,10 +144,17 @@ impl WayBack {
         }
     }
 
-    /// Until when this way brings nobody in, because somebody above the person has stopped what it had begun. `None`: it can.
-    /// Until then it still says no to an order of somebody else ([`WayBack::stop`]).
+    /// Until when this way brings nobody in, because somebody above the person has stopped what it had begun. Until then it still says no
+    /// to an order of somebody else ([`WayBack::stop`]).
+    ///
+    /// `None`: nobody has stopped it. Whether it counts says [`WayBack::standing`].
     #[must_use]
     pub fn barred_until(&self, log: &TeamState, now: Stamp) -> Option<Stamp> {
+        match self.standing(log) {
+            WayStanding::Counts => {}
+            // The bar is on the paper that counts now, and this is another one.
+            WayStanding::Waits { .. } | WayStanding::NotKnown => return None,
+        }
         let ways = log.member(&self.member())?.recovery.as_ref()?;
         ways.barred_until(self.way, now)
     }

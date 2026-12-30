@@ -458,6 +458,8 @@ fn a_paper_that_somebody_above_has_stopped_brings_nobody_in_for_a_month() {
 
     let until = at(LATER + 3600 + 30 * A_DAY);
     assert_eq!(paper.barred_until(&account.team(now), now), Some(until));
+    let another = way(&anna, &StrongCode::generate(&mut drawn(37)).unwrap());
+    assert_eq!(another.barred_until(&account.team(now), now), None);
     let again = comes(&account, 35, now).err();
     let barred = Refusal::WayIsBarred { until };
     assert_eq!(again, Some(NoEntry::Refused(barred)));
