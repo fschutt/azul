@@ -981,6 +981,7 @@ pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("DocumentEntryVecDestructorType", "vec"),
     ("DocumentEntryVecSlice", "file"),
     ("DocumentError", "error"),
+    ("DocumentExtent", "xml"),
     ("DocumentOperation", "css"),
     ("DocumentOrigin", "file"),
     ("DocumentPosition", "css"),

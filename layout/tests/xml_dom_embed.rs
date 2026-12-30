@@ -16,6 +16,7 @@ fn xml_content(fragment_body: &str) -> Dom {
     let parsed = azul_layout::xml::parse_xml_string(&xml).expect("xml parses");
     let full = azul_layout::xml::dom_from_parsed_xml(azul_layout::xml::Xml {
         root: parsed.into(),
+        extent: azul_layout::xml::DocumentExtent::Whole,
     });
     // miniword's unwrap: body children move under a plain div.
     let mut content = Dom::create_div();

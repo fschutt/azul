@@ -236,6 +236,7 @@ mod tests {
     fn scan_external_resources_deep_nesting_ok() {
         let xml = Xml {
             root: vec![XmlNodeChild::Element(nested_divs(2000))].into(),
+            extent: DocumentExtent::Whole,
         };
         // Must simply return (no stack overflow); no resources in a plain tree.
         drop(xml.scan_external_resources());
@@ -845,6 +846,7 @@ mod autotest_generated {
     fn scan_external_resources_on_empty_document() {
         let xml = Xml {
             root: Vec::new().into(),
+            extent: DocumentExtent::Whole,
         };
         assert_eq!(xml.scan_external_resources().as_ref().len(), 0);
     }
@@ -852,6 +854,7 @@ mod autotest_generated {
     #[test]
     fn scan_external_resources_finds_every_element_kind() {
         let xml = Xml {
+            extent: DocumentExtent::Whole,
             root: vec![
                 elem(node("img", &[("src", "i.png")], vec![])),
                 elem(node(

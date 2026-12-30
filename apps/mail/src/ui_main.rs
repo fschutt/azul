@@ -2550,8 +2550,21 @@ pub(crate) fn message_body(s: &MailApp, open: &crate::OpenMessage, view: &messag
 /// the bar at its foot.
 const SIDEWAYS: &str = "overflow-x: auto; -azul-scrollbar-visibility: always;";
 
-/// One document on its paper: its sanitized HTML, else its text.
+/// One document on its paper: its sanitized HTML, else its text. Under a mail that was too long to be read to its end
+/// stands that its rest is missing.
 pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) -> Dom {
+    let paper = paper(s, html, text);
+    if !html.is_some_and(|sanitized| sanitized.rest_left_out) {
+        return paper;
+    }
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; min-width: 0px;")
+        .with_child(paper)
+        .with_child(Dom::create_span_with_text(label("azmail-rest-not-shown")).with_css("padding: 8px 14px; font-size: 0.75rem;"))
+}
+
+/// The paper of [`document`].
+fn paper(s: &MailApp, html: Option<&html::Sanitized>, text: &str) -> Dom {
     azul_appkit::pieces::selectable(match html {
             // A mail wider than the pane (its paper grows with it, `html.rs`) scrolls sideways
             // here, and its bar stays: with a bar that shows only while something scrolls, a

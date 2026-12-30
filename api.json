@@ -194893,6 +194893,12 @@
                                     "doc": [
                                         "Top-level XML/HTML child nodes in document order."
                                     ]
+                                },
+                                "extent": {
+                                    "type": "DocumentExtent",
+                                    "doc": [
+                                        "Whether the document was read to its end. An app that shows a document of somebody else says so where it was not."
+                                    ]
                                 }
                             }
                         ],
@@ -195507,6 +195513,42 @@
                                     "type": "usize",
                                     "doc": [
                                         "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "DocumentExtent": {
+                        "doc": [
+                            "Whether a document was read to its end, or a limit of the engine left something out."
+                        ],
+                        "external": "azul_core::xml::DocumentExtent",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Whole": {
+                                    "doc": [
+                                        "Nothing was left out."
+                                    ]
+                                },
+                                "AttributesLeftOut": {
+                                    "doc": [
+                                        "All of the text is there, but an element had more attributes than are read."
+                                    ]
+                                },
+                                "RestLeftOut": {
+                                    "doc": [
+                                        "The document was too long: it ends early, and what came after is missing."
                                     ]
                                 }
                             }
