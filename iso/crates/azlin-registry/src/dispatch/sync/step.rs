@@ -1,0 +1,290 @@
+//! One order at work: the rows of its space, with what the order has changed so far.
+//!
+//! Everything is written into an overlay, so the second name of an order sees what the first one did. The caller gets the changes at the end
+//! and commits them together, or gets none of them when the order is refused.
+
+use azlin_regbase::{AccountId, LeaderTime, Named, ObjectName, SpaceId};
+use azlin_seams::Span;
+use azlin_spaces::{HistoryDays, SpaceRow};
+use azlin_wire::limits::TIME_MOST;
+
+use super::refused::NoSync;
+use crate::apply::{Applied, ApplyCtx};
+use crate::check::{rows, NoRow};
+use crate::error::{ApplyError, Invariant, StoreError};
+use crate::rows::AccountRow;
+use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
+use crate::store::{Change, Overlay, RegistryRead};
+use crate::sync_rows::{
+    Gone, ObjectAt, ObjectChange, ObjectFact, ObjectMove, ObjectRow, ObjectSeen, SpaceSync,
+    SyncFact, SyncPart, SyncRow, SyncRowKey,
+};
+
+/// For how long a deleted object can come back at least, whatever the space says.
+pub(super) const HIDDEN_LEAST: Span = Span::days(14);
+
+/// The time so much later, and never one that no message can carry.
+pub(super) fn after(time: LeaderTime, by: Span) -> LeaderTime {
+    let last = LeaderTime::from_secs(TIME_MOST);
+    time.checked_add(by).map_or(last, |later| later.min(last))
+}
+
+/// Why an order ends here.
+#[derive(Debug)]
+pub(super) enum Stop {
+    /// It is refused, and changes nothing.
+    No(Box<NoSync>),
+    /// The store failed, or the registry contradicts itself. That is no refusal.
+    Failed(ApplyError),
+}
+
+impl From<NoSync> for Stop {
+    fn from(why: NoSync) -> Stop {
+        Stop::No(Box::new(why))
+    }
+}
+
+impl From<StoreError> for Stop {
+    fn from(why: StoreError) -> Stop {
+        Stop::Failed(why.into())
+    }
+}
+
+impl From<ApplyError> for Stop {
+    fn from(why: ApplyError) -> Stop {
+        Stop::Failed(why)
+    }
+}
+
+/// An object as the tables of the objects have it, with what the registry knows about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Thing {
+    pub fact: ObjectFact,
+    pub row: ObjectRow,
+}
+
+/// One order, or one piece of the regular work.
+pub(super) struct Step<'a, V: RegistryRead> {
+    pub rows: Overlay<'a, V>,
+    pub ctx: ApplyCtx,
+    pub now: LeaderTime,
+    pub account: AccountRow,
+    pub space: SpaceRow,
+}
+
+impl<'a, V: RegistryRead> Step<'a, V> {
+    /// # Errors
+    ///
+    /// The account does not have this space. That is the same answer as for a space that nobody has.
+    pub fn begin(
+        view: &'a V,
+        ctx: &ApplyCtx,
+        account: AccountId,
+        space: SpaceId,
+    ) -> Result<Step<'a, V>, Stop> {
+        let row = space_row(view, &account, &space)?.ok_or(NoSync::NoSpace)?;
+        let account = match rows::account(view, &account) {
+            Ok(account) => account,
+            Err(NoRow::Unreadable(_, why)) => return Err(why.into()),
+            Err(NoRow::Missing(_) | NoRow::Old(_) | NoRow::Foreign(_)) => {
+                return Err(ApplyError::from(Invariant::new("space_without_its_account")).into())
+            }
+        };
+        Ok(Step {
+            rows: Overlay::new(view),
+            ctx: *ctx,
+            now: ctx.now,
+            account,
+            space: row,
+        })
+    }
+
+    /// The changes, with the answer.
+    pub fn end<R>(self, reply: R) -> Applied<R> {
+        Applied {
+            changes: self.rows.into_changes(),
+            // Who hears of it is read from the changes themselves.
+            events: Vec::new(),
+            effects: Vec::new(),
+            reply,
+        }
+    }
+
+    // ---- times ----
+
+    /// How long the space keeps what was replaced or deleted. When its own list says nothing about it, the plan of the account counts.
+    pub fn history(&self) -> Span {
+        history_of(&self.space, &self.account)
+    }
+
+    /// Until when something that goes now can come back.
+    pub fn comes_back_until(&self) -> LeaderTime {
+        after(self.now, self.history().max(HIDDEN_LEAST))
+    }
+
+    // ---- rows ----
+
+    pub fn row(&self, part: SyncPart) -> Result<Option<SyncFact>, StoreError> {
+        let key = SyncRowKey::Of(self.space.space, part);
+        let row = self.rows.sync_row(&self.account.account, &key)?;
+        Ok(row.map(|row| row.fact))
+    }
+
+    pub fn put(&mut self, fact: SyncFact) {
+        let account = self.account.account;
+        self.rows
+            .push(&[Change::PutSyncRow(SyncRow { account, fact })]);
+    }
+
+    pub fn drop_row(&mut self, part: SyncPart) {
+        let account = self.account.account;
+        let key = SyncRowKey::Of(self.space.space, part);
+        self.rows.push(&[Change::DropSyncRow { account, key }]);
+    }
+
+    pub fn change(&mut self, changes: &[Change]) {
+        self.rows.push(changes);
+    }
+
+    /// What holds for the whole space.
+    pub fn sync(&self) -> Result<SpaceSync, StoreError> {
+        sync_of(&self.rows, &self.account.account, &self.space.space)
+    }
+
+    pub fn put_sync(&mut self, sync: SpaceSync) {
+        self.put(SyncFact::Now(self.space.space, sync));
+    }
+
+    // ---- objects ----
+
+    pub fn at(&self, name: &ObjectName) -> ObjectAt {
+        ObjectAt {
+            account: self.account.account,
+            space: self.space.space,
+            name: name.clone(),
+        }
+    }
+
+    /// The row about an object, also when the object itself is gone.
+    pub fn object_row(&self, name: &ObjectName) -> Result<Option<ObjectRow>, StoreError> {
+        object_row(&self.rows, &self.at(name))
+    }
+
+    /// The object with this name. `None`: nobody can bring one back.
+    pub fn thing(&self, name: &ObjectName) -> Result<Option<Thing>, StoreError> {
+        thing(&self.rows, &self.at(name))
+    }
+
+    pub fn put_object(&mut self, row: ObjectRow) {
+        self.put(SyncFact::Object(self.space.space, row));
+    }
+
+    /// Hides, shows or gives up an object. The rows and the tables of the objects change in one step.
+    pub fn move_object(&mut self, name: &ObjectName, was: ObjectFact, to: ObjectMove) {
+        let change = ObjectChange {
+            at: self.at(name),
+            was,
+            to,
+        };
+        self.rows.push(&[Change::ChangeObject(change)]);
+    }
+}
+
+/// The row of a space of this account.
+pub(super) fn space_row(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+) -> Result<Option<SpaceRow>, StoreError> {
+    let key = SpaceRowKey::Of(*space, SpacePart::Now);
+    match rows.space_row(account, &key)?.map(|row| row.fact) {
+        None => Ok(None),
+        Some(SpaceFact::Now(row)) => Ok(Some(row)),
+        Some(
+            SpaceFact::Root(_)
+            | SpaceFact::Grant(..)
+            | SpaceFact::Key(..)
+            | SpaceFact::Took(..)
+            | SpaceFact::Moved(..),
+        ) => Err(StoreError::Corrupt("the row of a space")),
+    }
+}
+
+pub(super) fn sync_of(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+) -> Result<SpaceSync, StoreError> {
+    let key = SyncRowKey::Of(*space, SyncPart::Now);
+    match rows.sync_row(account, &key)?.map(|row| row.fact) {
+        None => Ok(SpaceSync::EMPTY),
+        Some(SyncFact::Now(_, sync)) => Ok(sync),
+        Some(_) => Err(OTHER_ROW),
+    }
+}
+
+/// A row whose key says something else than the row itself.
+pub(super) const OTHER_ROW: StoreError = StoreError::Corrupt("a row about files in another place");
+
+pub(super) fn object_row(
+    rows: &(impl RegistryRead + ?Sized),
+    at: &ObjectAt,
+) -> Result<Option<ObjectRow>, StoreError> {
+    let key = SyncRowKey::Of(at.space, SyncPart::Object(at.name.clone()));
+    match rows.sync_row(&at.account, &key)?.map(|row| row.fact) {
+        None => Ok(None),
+        Some(SyncFact::Object(_, row)) => Ok(Some(row)),
+        Some(_) => Err(OTHER_ROW),
+    }
+}
+
+/// See [`Step::thing`].
+pub(super) fn thing(
+    rows: &(impl RegistryRead + ?Sized),
+    at: &ObjectAt,
+) -> Result<Option<Thing>, StoreError> {
+    let Some(fact) = rows.object(at)? else {
+        return Ok(None);
+    };
+    let row = with(object_row(rows, at)?, &at.name, &fact);
+    Ok(Some(Thing { fact, row }))
+}
+
+/// The row as it fits to the object that is there.
+///
+/// Example: a pack was erased last year, and somebody puts the same file into the space again. The row still says "erased", and the pack is
+/// there. What needs the pack still counts, and that it was erased does not.
+pub(super) fn with(row: Option<ObjectRow>, name: &ObjectName, fact: &ObjectFact) -> ObjectRow {
+    let new = Named {
+        name: name.clone(),
+        hash: fact.hash,
+    };
+    let row = match row {
+        Some(row) if row.object == new => row,
+        // another object had this name before
+        Some(_) | None => ObjectRow::new(new),
+    };
+    let gone = match (row.gone, fact.seen) {
+        (_, ObjectSeen::There) => Gone::No,
+        (gone @ (Gone::Hidden { .. } | Gone::Erasing { .. }), ObjectSeen::Hidden { .. }) => gone,
+        // Another order hid it, for example the one that takes a file out of a file request.
+        (Gone::No | Gone::Purged { .. } | Gone::Erased { .. }, ObjectSeen::Hidden { since }) => {
+            Gone::Hidden {
+                since,
+                until: after(since, HIDDEN_LEAST),
+            }
+        }
+    };
+    ObjectRow { gone, ..row }
+}
+
+/// See [`Step::history`].
+pub(crate) fn history_of(space: &SpaceRow, account: &AccountRow) -> Span {
+    let days = |days: HistoryDays| Span::days(u32::from(days.get()));
+    match space.history_days {
+        Some(own) => days(own),
+        None => account
+            .retention
+            .clamp(days(HistoryDays::LEAST), days(HistoryDays::MOST)),
+    }
+}

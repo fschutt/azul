@@ -58,15 +58,16 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use azlin_chain::{TimeAnswer, TimeQuestion};
+use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
+use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::{Missing, WhatRevoked};
+use azlin_wire::refuse::{Leader, Missing, WhatRevoked};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
@@ -89,6 +90,7 @@ pub use azlin_proto::contract4::native::Right;
 /// more, in the step in which it applies the change.
 pub use azlin_registry::check::{About, Asker, Known, May, Part, Reach, Whether, Who, Yes};
 
+pub mod news;
 pub mod objects;
 pub mod orders;
 
@@ -323,6 +325,20 @@ impl<S: Store> Free<S> {
     /// The time, as the metadata group signs it for whoever asks.
     pub async fn time(&self, question: TimeQuestion) -> Read<TimeAnswer> {
         self.store.time(question).await
+    }
+
+    /// The end of the member list of a space and of its files, signed by the metadata group. A signature is given out again
+    /// for some minutes, so whoever asks for the same head twice costs no second one.
+    ///
+    /// `head` comes out of [`Allowed::look`], from the same state as the rest of the answer. `NotKnown`: nobody can sign it
+    /// now, and the client asks later.
+    pub async fn space_head(&self, head: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
+        self.store.space_head(head).await
+    }
+
+    /// The same for the team log of an account.
+    pub async fn team_head(&self, head: TeamHead) -> Read<SignedPaper<TeamHead>> {
+        self.store.team_head(head).await
     }
 
     /// What an account costs here.
@@ -586,12 +602,40 @@ impl<S: Store, R: Kind> Allowed<S, R> {
         &self,
         rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, Refused> {
+        self.look_with(move |view, _| rows(view)).await
+    }
+
+    /// The same, with the teams and the member lists that this server has in its memory. Without them each question about a
+    /// list would read all of its entries again.
+    ///
+    /// # Errors
+    /// See [`Allowed::look`].
+    pub async fn look_with<T: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, Refused> {
         in_time_of(&self.whether, self.inner.free.now())?;
-        match self.inner.free.store.look(&self.whether, rows).await {
+        let store = &self.inner.free.store;
+        match store.look_with(&self.whether, rows).await {
             Read::Known(Seen::Answer(answer)) => Ok(answer),
             Read::Known(Seen::MayNot(may)) => Err(self.inner.refused(&self.whether, &may).await),
             Read::NotThere | Read::NotKnown(_) => Err(Refused::NotReadable),
         }
+    }
+
+    /// Has this server read as far as the leader of the metadata group has now. After that it knows of everything that
+    /// was said to be done before this question came.
+    ///
+    /// # Errors
+    /// Nobody leads the group now, or this server is too far behind.
+    pub async fn catch_up(&self) -> Result<(), Refused> {
+        let caught_up = self.inner.free.store.catch_up().await;
+        caught_up.map_err(|why| Refused::by_store(&why, "reading on"))
+    }
+
+    /// Who leads the metadata group, as far as this server knows.
+    pub async fn leader(&self) -> Leader {
+        self.inner.free.store.leader().await
     }
 
     fn by(&self) -> By {
@@ -623,6 +667,15 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     /// The uploads of this server, for the handlers of the packs.
     pub(super) fn uploads(&self) -> &Uploads {
         &self.inner.uploads
+    }
+}
+
+impl<S: Store, R: Kind<Held = OfPeople>> Allowed<S, R> {
+    /// The account that the question is about, as the registry names it. `None`: it is about none, for example "what time is
+    /// it".
+    #[must_use]
+    pub const fn owner(&self) -> Option<AccountId> {
+        self.held.owner
     }
 }
 

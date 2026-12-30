@@ -4,7 +4,7 @@
 //! the rest as [`Claimed`]. Whether an entry may stand in a log is worked out by `azlin_teamlog` and `azlin_spaces`, and the program
 //! writes into its own copy what they accept.
 
-use azlin_chain::{Document, DocumentRefusal, Signed};
+use azlin_chain::{Document, DocumentRefusal, DocumentVerifier, Signed};
 use azlin_regbase::AccountId;
 use azlin_sync_node::SignedRecord;
 use azlin_wire::{
@@ -28,17 +28,25 @@ use crate::{
 
 mod devices;
 mod drops;
+mod inbox;
 mod keys;
+mod links;
+mod locks;
 mod logs;
 mod members;
+mod older;
+mod prices;
 mod spaces;
 mod team;
 
 pub use devices::{Assertion, Renewal};
 pub use drops::Handed;
 pub use keys::LeftNote;
+pub use links::{Beside, LinkPage};
 pub use logs::{LogPart, SpaceEnds};
 pub use members::WhoIsThere;
+pub use older::OlderHeads;
+pub use prices::Prices;
 pub use spaces::{AddsToSpace, SpacePart};
 pub use team::TeamPart;
 
@@ -122,7 +130,9 @@ impl Client {
         &self,
         account: AccountId,
         document: Signed<T>,
-        check: impl FnOnce(&Signed<T>, &GroupKey) -> Result<S, DocumentRefusal> + Send + 'static,
+        check: impl FnOnce(&Signed<T>, DocumentVerifier<'_>) -> Result<S, DocumentRefusal>
+            + Send
+            + 'static,
     ) -> Result<S, NotDone>
     where
         T: Document + Send + 'static,
@@ -135,7 +145,8 @@ impl Client {
             if !key.is_named_by(&document) {
                 return Err(NoWord::OtherKey);
             }
-            check(&document, &key).map_err(NoWord::Refused)
+            key.checks(|by| check(&document, by))
+                .map_err(NoWord::Refused)
         });
         let checked = checking.await.map_err(|_| NotDone::Stopped)?;
         checked.map_err(NotDone::NoWord)

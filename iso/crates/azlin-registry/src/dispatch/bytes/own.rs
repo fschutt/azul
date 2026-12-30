@@ -5,7 +5,8 @@ use azlin_creds::Certificate;
 
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationOutcome, InvitationPut, InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome,
+    KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{Canon, Reader, Writer};
 use crate::devices;
@@ -19,6 +20,14 @@ const CERTIFICATE_MOST: usize = 32 * 1024;
 // ---- the account --------------------------------------------------------------------------------
 
 fields_in_bytes! { EntitlementPut { account, signed } }
+
+fields_in_bytes! { InvitationPut { secret_hash, signed } }
+
+variants_in_bytes! { InvitationOutcome {
+    1 => Open,
+    2 => Already,
+    3 => Refused(why),
+} }
 
 fields_in_bytes! { OperatorRowCmd { signed } }
 
@@ -53,6 +62,8 @@ variants_in_bytes! { AccountRefusal {
     12 => NotLocked,
     13 => AccountBanned,
     14 => KindGoesDown,
+    15 => InvitationUsed,
+    16 => InvitationOver,
 } }
 
 variants_in_bytes! { KeyRevocationOutcome {
@@ -124,6 +135,21 @@ impl Canon for Certificate {
 // ---- what the regular work did ------------------------------------------------------------------
 
 fields_in_bytes! { AccountSweep { stepped, purge_due } }
+
+impl Canon for InvitationSweep {
+    fn put(&self, w: &mut Writer) {
+        let InvitationSweep { gone, more } = self;
+        w.count(*gone);
+        more.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<InvitationSweep, CanonError> {
+        Ok(InvitationSweep {
+            gone: r.count()?,
+            more: bool::get(r)?,
+        })
+    }
+}
 
 fields_in_bytes! { KeySweep { retired } }
 

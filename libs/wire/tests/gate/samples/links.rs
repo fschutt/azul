@@ -39,6 +39,11 @@ fn link_request() -> LinkRequest {
     }
 }
 
+/// The key of a link, for those who manage it.
+fn own() -> SealedLinkKey {
+    SealedLinkKey::new(vec![0x3c]).unwrap()
+}
+
 /// Each option has another value than its neighbours where it can, so that two that change places are noticed.
 fn options(audience: Audience) -> LinkOptions {
     LinkOptions {
@@ -117,6 +122,7 @@ fn making(rows: &mut Rows) {
             grants: grants(),
             password: Setting::Is(PasswordRecord::new(vec![0x40]).unwrap()),
             wraps: list(vec![wrap()]),
+            own: own(),
         },
     );
     rows.answer::<LinkCreate>(
@@ -145,6 +151,8 @@ fn changing(rows: &mut Rows) {
             },
             manifest: manifest(),
             request: Setting::Unset,
+            title: title(),
+            message: Setting::Unset,
         },
     });
     rows.add(
@@ -233,6 +241,7 @@ fn listing(rows: &mut Rows) {
             request: Setting::Unset,
             comments: Setting::Is(log()),
             changed: revision(4),
+            own: Setting::Is(own()),
         },
     );
 }

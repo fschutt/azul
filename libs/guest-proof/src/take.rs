@@ -10,7 +10,10 @@
 //! 4. Everybody who signed one of the entries, by his row: he was there before the entry.
 //! 5. The answer is about the one that was asked for.
 
-use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, PinVerdict, Restores, Signed, TeamHead};
+use azlin_chain::{
+    DocumentRefusal, DocumentVerifier, GroupTime, HeadPin, NotByTheGroup, PinVerdict, Restores,
+    Running, Signed, TeamHead,
+};
 use azlin_known::Read;
 use azlin_regbase::Beside;
 use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier};
@@ -31,8 +34,9 @@ use crate::refuse::{NoProof, SignedLie};
 /// Caller: `Account::take`.
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
-    /// The keys of the metadata group that keeps the account.
-    pub documents: &'a dyn DocumentVerifier,
+    /// The metadata groups of the signed map, and their keys. The group that keeps the account is one of them. Whoever
+    /// has no map with it yet hears [`NoProof::KeyNotKnown`].
+    pub documents: DocumentVerifier<'a>,
     /// The signatures of people and devices.
     pub signatures: &'a dyn SignatureVerifier,
 }
@@ -52,12 +56,16 @@ pub enum Head<'a> {
         known: &'a Restores,
         /// The time that the group has signed.
         now: GroupTime,
+        /// A new reading of the clock that only runs forward.
+        running: Running,
     },
     /// It was new when it came, and this device kept the answer. The kept answers are taken in the order in
     /// which they came.
     ///
     /// What such an answer says holds up to its place. Somebody who has left after it is still in there, so
-    /// after a start the program asks again before it gives anybody a key.
+    /// after a start the program asks again before it gives anybody a key. The group changes its key from time to
+    /// time, and the map does not name the old ones for good: then this is [`NoProof::KeyNotKnown`], and the
+    /// program asks for a new answer. A new one shows the same people.
     Kept,
 }
 
@@ -69,7 +77,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`NoProof`]: the answer shows nothing, and this account is as it was before. Whoever was asked about
+    /// [`NoProof`]: the answer is not taken, and this account is as it was before. Whoever was asked about
     /// stays "not known". [`NoProof::who_is_wrong`] says whether to ask again.
     ///
     /// Implements planning/architecture.md section 5.12.
@@ -116,12 +124,21 @@ impl Account {
             return Err(NoProof::OtherAccount);
         }
         let checked = head.check(self.account, keys.documents);
-        let checked = checked.map_err(|_| NoProof::HeadNotSigned)?;
-        let (pin, known, now) = match how {
-            Head::New { pin, known, now } => (pin, known, now),
+        let checked = checked.map_err(|why| match why {
+            DocumentRefusal::OtherList => NoProof::OtherAccount,
+            DocumentRefusal::NotSigned(NotByTheGroup::KeyNotKnown) => NoProof::KeyNotKnown,
+            DocumentRefusal::NotSigned(NotByTheGroup::BadSignature(_)) => NoProof::HeadNotSigned,
+        })?;
+        let (pin, known, now, running) = match how {
+            Head::New {
+                pin,
+                known,
+                now,
+                running,
+            } => (pin, known, now, running),
             Head::Kept => return Ok(()),
         };
-        checked.fresh(&now).map_err(NoProof::NotFresh)?;
+        checked.fresh(&now, running).map_err(NoProof::NotFresh)?;
         match pin.offer_team(self.account, head.clone(), known, keys.documents) {
             PinVerdict::Advanced | PinVerdict::Unchanged => Ok(()),
             PinVerdict::BadSignature => Err(NoProof::HeadNotSigned),
@@ -196,7 +213,7 @@ impl Account {
             if !goes_up || place > head.place.seq || entry.epoch > head.place.restores {
                 return Err(NoProof::OutOfOrder { place });
             }
-            // A place that was named before the newest restore may be lost, so it says nothing here.
+            // A place that was named before the newest restore may be lost, so it does not count here.
             let least = self
                 .least
                 .filter(|least| least.restores == head.place.restores);

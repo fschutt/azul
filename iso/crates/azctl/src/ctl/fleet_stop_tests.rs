@@ -19,6 +19,7 @@ use hyper::{Request, Response};
 
 use super::*;
 use crate::ctl::operation::OpKind;
+use crate::ctl::words::tests::signs;
 use crate::ctx::{self, Io};
 
 pub(crate) type Hook = Box<dyn FnOnce() + Send>;
@@ -237,7 +238,7 @@ pub(crate) async fn a_server(
     name: &str,
     url: &str,
 ) -> i64 {
-    let (node, _) = ctl
+    let (node, toml) = ctl
         .node_add(
             block,
             key,
@@ -255,17 +256,11 @@ pub(crate) async fn a_server(
         )
         .await
         .unwrap();
-    let now = azlin_proto::control::DB_NOW_SQL;
-    ctl.client
-        .execute(
-            &format!(
-                "insert into node_status (node_id, ready, raft_protocol, received_at, reported_at) \
-                 values (?, 1, ?, {now}, {now})"
-            ),
-            args![node.id, azlin_proto::raft::MOVE_PROTOCOL],
-        )
-        .await
-        .unwrap();
+    let id = u64::try_from(node.id).unwrap();
+    signs(ctl, id, &toml.seed, |facts| {
+        facts.raft_protocol = azlin_proto::raft::MOVE_PROTOCOL;
+    })
+    .await;
     node.id
 }
 

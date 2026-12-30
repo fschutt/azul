@@ -1,16 +1,19 @@
 //! What the tests of the member lists stand on: a registry with an account, the log of its team and its spaces.
 //!
 //! Every entry has its real bytes, and each order goes the way that it goes on a server: through [`crate::dispatch::apply`], which looks at the
-//! account first. Only the signatures are not real ones. In their place there are hashes ([`Sets`]), and a sealed key is a few bytes that say
-//! nothing. What a sealed key says on its outside is looked at before the group hears of it (`keys::sound`), and has tests of its own.
+//! account first. Only the signatures are not real ones: in their place there are hashes ([`Sets`]). A sealed key says on its outside what a real
+//! one says, and nothing is inside ([`envelope`]). Real ones are in the tests of `sealed`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use azlin_keys::strong::request::request_ctx;
+use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
+use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, Again, CosignedBy, MemberKind, Place,
-    SealPublic, SignerPublic, StrongColumns,
+    bundle_lens, new_key_suite, AccountId, AccountKind, Again, CosignedBy, LogName, MemberKind,
+    Place, RequestId, SealPublic, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
     ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
@@ -27,20 +30,26 @@ use azlin_teamlog::{
 };
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::Cosigner;
+use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    KeyOf, SpaceChange, SpaceEntry, TeamEntry, WrapKind, WrapPlace, WrappedKey,
+    KeyOf, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapKind, WrapPlace, WrappedKey,
 };
+use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
+use azul_crypto::policy::Policy as Strength;
+use azul_crypto::sig::SigSet;
+use azul_crypto::KeyId as SealedTo;
 
 use super::fetch::{may_fetch, MayFetch, NoRight, Reader};
 use super::keys::KeyRefused;
 use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
+use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
-use crate::check::Places;
+use crate::check::{AccountSays, Places};
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
@@ -96,6 +105,9 @@ pub fn team_of(n: u8) -> Grantee {
 pub fn epoch(n: u32) -> Epoch {
     Epoch::new(n).expect("a number from 1 on")
 }
+
+/// A file request, to which Dave may send files in some of the tests.
+pub const INBOX: RequestId = RequestId::from_bytes([0x71; 16]);
 
 /// The number that the account of Alice has: the hash over her first key.
 pub fn account() -> AccountId {
@@ -173,14 +185,76 @@ impl SignatureVerifier for Sets {
     }
 }
 
-/// Key `number` of the space for whoever has this public key. Its inside is nothing, because the group never looks there.
+/// The id of key `number` of a space, as the entries of these tests name it.
+pub fn id_of_key(number: u32) -> KeyId {
+    let mut id = [1; KeyId::LEN];
+    id[..4].copy_from_slice(&number.to_be_bytes());
+    KeyId::from_bytes(id)
+}
+
+/// Key `number` of the space for whoever has this public key, sealed by the laptop of Alice.
 pub fn wrapped(kind: WrapKind, recipient: KeyId, number: u32) -> WrappedKey {
+    let named = NamedSpaceKey {
+        space: SPACE,
+        epoch: epoch(number),
+        id: id_of_key(number),
+    };
+    let (epoch, to) = (named.epoch, recipient);
+    let about = match kind {
+        WrapKind::Older => named.ctx(&WrapName::Older { epoch, to }),
+        WrapKind::RequestAddress => {
+            let key = seal_public(DAVE);
+            request_ctx(&INBOX, &KeyId::of_sealing(key.suite(), key.keys()))
+        }
+        WrapKind::SpaceKey
+        | WrapKind::MemberKey
+        | WrapKind::GroupKey
+        | WrapKind::Escrow
+        | WrapKind::Names
+        | WrapKind::Recovery => named.ctx(&WrapName::Key { epoch, to }),
+    };
     WrappedKey {
         kind,
-        epoch: epoch(number),
+        epoch,
         recipient,
         of: KeyOf::Space { space: SPACE },
-        envelope: Envelope::new(vec![1, 2, 3]).expect("a few bytes"),
+        envelope: envelope(&about, ALICE, &recipient),
+    }
+}
+
+/// An envelope that says this on its outside (`azlin_keys::strong::StrongEnvelope::to_bytes`). Its inside is empty and nobody signed it, because the
+/// group looks at neither.
+pub fn envelope(about: &Ctx, by: u8, to: &KeyId) -> Envelope {
+    let suite = new_key_suite();
+    let to = to.as_bytes().first_chunk().expect("32 bytes");
+    let sealed = Header::new(HeaderKind::Envelope, 1, suite, SealedTo(*to)).to_bytes();
+    let nobody = SigSet {
+        suite,
+        records: Vec::new(),
+    };
+    let nobody = nobody.to_bytes();
+    let text = about.to_string();
+    let length = |bytes: &[u8]| u32::try_from(bytes.len()).expect("short").to_be_bytes();
+    let bytes = [
+        b"AZLS\x01".as_slice(),
+        device(by).as_bytes(),
+        &length(text.as_bytes())[2..],
+        text.as_bytes(),
+        &length(&sealed),
+        &sealed,
+        &length(&nobody),
+        &nobody,
+    ];
+    Envelope::new(bytes.concat()).expect("a short envelope")
+}
+
+/// The same key, sealed by the laptop of somebody else.
+pub fn sealed_by(n: u8, key: WrappedKey) -> WrappedKey {
+    let sealed = StrongEnvelope::from_bytes(&Strength::strongest(), key.envelope.as_bytes());
+    let sealed = sealed.expect("an envelope");
+    WrappedKey {
+        envelope: envelope(sealed.ctx(), n, &key.recipient),
+        ..key
     }
 }
 
@@ -198,7 +272,7 @@ pub fn create_a(kind: SpaceKind, history: HistoryMode) -> SpaceOp {
         kind,
         history,
         first_manager: member(ALICE),
-        key_id: KeyId::from_bytes([1; KeyId::LEN]),
+        key_id: id_of_key(1),
     }
 }
 
@@ -232,11 +306,9 @@ pub fn revoke(grantee: Grantee) -> SpaceOp {
 }
 
 pub fn rekey(number: u32, after: UpTo) -> SpaceOp {
-    let mut id = [0x40; KeyId::LEN];
-    id[..4].copy_from_slice(&number.to_be_bytes());
     SpaceOp::Rekey {
         epoch: epoch(number),
-        key_id: KeyId::from_bytes(id),
+        key_id: id_of_key(number),
         reason: RekeyReason::Manual,
         after,
         ends: None,
@@ -257,13 +329,12 @@ pub fn order(sent: Sent, op: &SpaceOp) -> SpacesCmd {
     match op {
         SpaceOp::Create { .. } => SpacesCmd::Create(sent),
         SpaceOp::Grant { .. } => SpacesCmd::GrantSet(sent),
-        SpaceOp::Revoke { .. } => SpacesCmd::GrantRevoke(sent),
-        SpaceOp::Rekey { .. } => SpacesCmd::KeyRotate(sent),
+        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => SpacesCmd::GrantRevoke(sent),
+        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => SpacesCmd::KeyRotate(sent),
         SpaceOp::History { .. } => SpacesCmd::HistorySet(sent),
         SpaceOp::Keep(_) => SpacesCmd::RetentionSet(sent),
         SpaceOp::RequestSet(_) => SpacesCmd::RequestCreate(sent),
         SpaceOp::RequestEnd { .. } => SpacesCmd::RequestRevoke(sent),
-        SpaceOp::LogEndAdd { .. } | SpaceOp::Stop { .. } => panic!("no message carries {op:?}"),
     }
 }
 
@@ -307,6 +378,10 @@ pub fn every_refusal() -> Vec<Refused> {
         KeyRefused::NoPublicKey(team_of(SALES)),
         KeyRefused::NoAddressFor(person(CAROL)),
         KeyRefused::NotAnyMore(person(DAVE)),
+        KeyRefused::Envelope(Unsound {
+            epoch: epoch(5),
+            why: WhyUnsound::Signer,
+        }),
     ];
     let lists = [
         ListSays::NoEntry,
@@ -337,6 +412,10 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::NotAFamily,
         Refused::NoTeam,
         Refused::TablesNotTaken,
+        Refused::Ends(LogNames {
+            logs: List::new(vec![LogName::from_bytes([1; 16])]).expect("one log"),
+        }),
+        Refused::Account(AccountSays::Closed),
         Refused::NamesOldFiles,
         Refused::WriterNotKnown,
     ];

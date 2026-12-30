@@ -98,9 +98,12 @@ impl Client {
                 LogPage::Records { rest } => {
                     let records = Claimed::<Records>::read(&body).map_err(odd)?;
                     let records = records.to_check().records.into_vec();
-                    rest.check_count(records.len()).map_err(odd)?;
-                    // Older ones again would keep a caller busy for ever.
-                    if records.first().is_some_and(|first| first.number < from) {
+                    // Older ones again, or a part without any before the end, would keep a caller busy for ever.
+                    let goes_on = match rest {
+                        Rest::More => !records.is_empty(),
+                        Rest::End => true,
+                    };
+                    if !goes_on || records.first().is_some_and(|first| first.number < from) {
                         return Err(odd(()));
                     }
                     LogPart::Records { records, rest }

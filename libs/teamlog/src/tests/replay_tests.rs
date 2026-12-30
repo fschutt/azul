@@ -15,12 +15,12 @@ use azlin_chain::{
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    hash48, signing_input, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, KeyId, MemberKind,
+    hash48, signing_input, AccountKind, ChainSeq, Domain, FakeSets, Hash48, KeyId, MemberKind,
     RestoreEpoch, SigAlg, SignatureVerifier, Span, Stamp, VerifyError,
 };
 
-use super::kit::{account, at, device, group, hash, key, member};
-use super::signed::{dkeys, invite_op, join_op, trusted, Shape, SignedKit};
+use super::kit::{account, at, delegate_key, device, group, hash, key, member};
+use super::signed::{dkeys, invite_op, join_op, newest, trusted, Shape, SignedKit};
 use crate::admit::{Invalid, Refusal, MAX_AHEAD};
 use crate::apply::apply;
 use crate::members::{AppSpec, MemberState};
@@ -279,7 +279,7 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
                 .map(|_| OpName::ALL[below(rng, OpName::ALL.len() as u64) as usize])
                 .collect();
             Op::Delegate {
-                key: key(40 + below(rng, 3) as u8),
+                key: delegate_key(40 + below(rng, 3) as u8),
                 ops,
                 expires: if chance(rng, 1, 3) {
                     Some(at(kit.stamp().as_secs() + below(rng, 40)))
@@ -389,13 +389,7 @@ fn start(rng: &mut Rng) -> SignedKit {
     );
     for n in 2..=4u8 {
         let _ = kit.send(1, invite_op(n, &[1]));
-        let join = kit.entry(
-            Signer::Device(device(n)),
-            join_op(n, n),
-            &[1],
-            Vec::new(),
-            None,
-        );
+        let join = kit.entry(Signer::Device(device(n)), join_op(n, n), &[1], None);
         let _ = kit.push(join);
     }
     let _ = kit.send(
@@ -474,10 +468,11 @@ fn run_sequence(seed: u64, steps: usize, coverage: &mut Coverage) {
         let device_answer = replay(
             kit.state.clone(),
             std::slice::from_ref(&entry),
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &[stamp],
+            stamp,
         );
         coverage.attempts += 1;
         match (server, device_answer) {
@@ -519,12 +514,13 @@ fn run_sequence(seed: u64, steps: usize, coverage: &mut Coverage) {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     let replayed = replay(
-        TeamState::empty(account(), kind),
+        TeamState::empty(account()),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     )
     .unwrap_or_else(|(position, why)| {
         panic!("seed {seed}: replay refused entry {position}: {why}")
@@ -628,7 +624,6 @@ fn refused_entry_leaves_state_byte_identical() {
                 body: vec![],
             },
             &[],
-            Vec::new(),
             None,
         ),
     ];
@@ -673,14 +668,15 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     let kit = super::signed::universe();
     let mut entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
-    let empty = || TeamState::empty(account(), AccountKind::Team);
+    let empty = || TeamState::empty(account());
     assert!(replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
-        &stamps
+        &stamps,
+        newest(&stamps)
     )
     .is_ok());
     // A damaged signature at position 17: the first 17 are fine, the 18th is where it stops.
@@ -688,10 +684,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     let answer = replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     );
     assert_eq!(answer.err(), Some((17, Refusal::BadSignature)));
     entries[17].sig[0] ^= 1;
@@ -706,10 +703,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     let answer = replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     );
     match answer {
         Err((5, Refusal::Chain(ChainRefusal::WrongPrev { .. }))) => {}
@@ -724,10 +722,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     match replay(
         empty(),
         &without,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &fewer,
+        newest(&fewer),
     ) {
         Err((9, Refusal::Chain(ChainRefusal::Gap { .. }))) => {}
         other => panic!("a gap at 9 expected, was {:?}", other.map(|_| ())),
@@ -737,10 +736,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     match replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &backwards,
+        newest(&backwards),
     ) {
         Err((12, Refusal::Chain(ChainRefusal::StampBackwards))) => {}
         other => panic!(
@@ -754,10 +754,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
         replay(
             empty(),
             &entries,
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
-            short
+            short,
+            newest(short)
         )
         .err(),
         Some((
@@ -766,8 +767,16 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
         ))
     );
     // No entries: the state it started from.
-    let untouched =
-        replay(empty(), &[], &FakeScheme, &trusted(), kit.decoder(), &[]).expect("nothing to do");
+    let untouched = replay(
+        empty(),
+        &[],
+        &FakeSets,
+        &trusted(),
+        kit.decoder(),
+        &[],
+        newest(&[]),
+    )
+    .expect("nothing to do");
     assert_eq!(untouched, empty());
 }
 
@@ -798,9 +807,9 @@ impl HeadVerifier for HeadChecker {
         if h.signer != name {
             return Err(VerifyError::BadKey);
         }
-        FakeScheme.verify(
+        FakeSets.verify(
             SigAlg::Ed25519,
-            &FakeScheme::public_key(&key),
+            &FakeSets::public_key(&key),
             &head_preimage(h),
             &h.sig,
         )
@@ -816,7 +825,7 @@ fn signed_head(head: Head, epoch: RestoreEpoch, signed_at: Stamp) -> SignedHead 
         signer: name,
         sig: Vec::new(),
     };
-    signed.sig = FakeScheme::sign(&key, &head_preimage(&signed));
+    signed.sig = FakeSets::sign(&key, &head_preimage(&signed));
     signed
 }
 
@@ -862,14 +871,15 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     assert!(entries.len() > 40, "{} entries", entries.len());
-    let empty = || TeamState::empty(account(), AccountKind::Team);
+    let empty = || TeamState::empty(account());
     let from_genesis = replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     )
     .expect("verifies");
     assert_eq!(from_genesis, kit.state);
@@ -879,10 +889,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
         let at_k = replay(
             empty(),
             &entries[..=k],
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &stamps[..=k],
+            newest(&stamps[..=k]),
         )
         .expect("verifies");
         let head = at_k.head().expect("a head");
@@ -912,10 +923,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
         let from_checkpoint = replay(
             fetched,
             rest,
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &stamps[k + 1..],
+            newest(&stamps[k + 1..]),
         )
         .expect("the entries after the checkpoint verify");
         assert_eq!(from_checkpoint, from_genesis, "checkpoint at {k}");
@@ -937,10 +949,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
     let at_k = replay(
         empty(),
         &entries[..=10],
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps[..=10],
+        newest(&stamps[..=10]),
     )
     .expect("verifies");
     let mut forged = signed_head(at_k.head().expect("a head"), RestoreEpoch::ZERO, stamps[10]);
@@ -957,10 +970,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
     let wrong_start = replay(
         other_state,
         &entries[11..],
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps[11..],
+        newest(&stamps[11..]),
     );
     assert!(
         wrong_start.is_ok(),

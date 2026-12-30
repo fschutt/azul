@@ -45,11 +45,14 @@ use crate::s3d::meta::registry::look::look;
 use crate::s3d::meta::StateMachine;
 
 /// The group whose keys this server holds.
-const GROUP: MetaGroupId = MetaGroupId::FIRST;
+pub(super) const GROUP: MetaGroupId = MetaGroupId::FIRST;
 
 /// So many papers one account gets in an hour. Ten thousand devices that all come back in the morning get their credentials and some
 /// assertions each (est.).
 const PAPERS_IN_AN_HOUR: u32 = 50_000;
+/// So many signed heads one account gets in an hour, those of its team log and of all its spaces (est.). A head counts for ten minutes, so
+/// the answers of these minutes can have the same one.
+const HEADS_IN_AN_HOUR: u32 = 200_000;
 /// So many accounts are counted. When there are more, all begin again at zero: the count is a brake and no lock.
 const ACCOUNTS_COUNTED: usize = 200_000;
 
@@ -82,10 +85,18 @@ pub enum NoStep {
     Fault(String),
 }
 
+/// For whom something is signed. Each account has so many papers and so many heads in an hour.
+pub(super) enum For {
+    Paper(AccountId),
+    Head(AccountId),
+    /// The time, which many devices get in one document.
+    Everybody,
+}
+
 /// An open credential key, and everything that decided that it may be open.
-struct Opened {
-    key: LiveKey,
-    id: SignerId,
+pub(super) struct Opened {
+    pub(super) key: LiveKey,
+    pub(super) id: SignerId,
     by: Basis,
 }
 
@@ -100,13 +111,15 @@ struct Basis {
 
 /// How many papers each account got in this hour.
 struct Papers {
+    most: u32,
     since: Instant,
     of: HashMap<AccountId, u32>,
 }
 
 impl Papers {
-    fn new() -> Papers {
+    fn new(most: u32) -> Papers {
         Papers {
+            most,
             since: Instant::now(),
             of: HashMap::new(),
         }
@@ -121,7 +134,7 @@ impl Papers {
             self.since = now;
         }
         let papers = self.of.entry(account).or_insert(0);
-        if *papers >= PAPERS_IN_AN_HOUR {
+        if *papers >= self.most {
             return Err(NotSigned::TooMany);
         }
         *papers = papers.saturating_add(1);
@@ -144,6 +157,7 @@ struct Held {
     identity: Waiting,
     opened: Mutex<Option<Arc<Opened>>>,
     papers: Mutex<Papers>,
+    heads: Mutex<Papers>,
 }
 
 impl Keys {
@@ -164,7 +178,8 @@ impl Keys {
             maps,
             identity,
             opened: Mutex::new(None),
-            papers: Mutex::new(Papers::new()),
+            papers: Mutex::new(Papers::new(PAPERS_IN_AN_HOUR)),
+            heads: Mutex::new(Papers::new(HEADS_IN_AN_HOUR)),
         };
         Keys {
             held: Arc::new(held),
@@ -264,25 +279,21 @@ impl Keys {
     }
 
     /// The key that is active in the rows of now.
-    async fn active(&self) -> Result<Arc<Opened>, NotSigned> {
+    pub(super) async fn active(&self) -> Result<Arc<Opened>, NotSigned> {
         let held = self.held.clone();
         let asked = look(&self.sm, move |view| held.active(view)).await;
         asked.map_err(|why| NotSigned::Fault(why.to_string()))?
     }
 
     /// Has something signed on a thread of its own: two signatures of suite 3 take some milliseconds.
-    async fn sign(
+    pub(super) async fn sign<T: Send + 'static>(
         &self,
         key: SignerId,
-        account: AccountId,
-        write: impl FnOnce(&Opened) -> Result<Vec<u8>, String> + Send + 'static,
-    ) -> Result<Vec<u8>, NotSigned> {
+        whom: For,
+        write: impl FnOnce(&Opened) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, NotSigned> {
         let opened = self.held.still(key)?;
-        self.held
-            .papers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .one_more(account, Instant::now())?;
+        self.held.count(whom)?;
         let written = tokio::task::spawn_blocking(move || write(&opened));
         let written = written.await.map_err(|why| why.to_string()).flatten();
         written.map_err(NotSigned::Fault)
@@ -290,6 +301,16 @@ impl Keys {
 }
 
 impl Held {
+    fn count(&self, whom: For) -> Result<(), NotSigned> {
+        let (papers, account) = match whom {
+            For::Paper(account) => (&self.papers, account),
+            For::Head(account) => (&self.heads, account),
+            For::Everybody => return Ok(()),
+        };
+        let mut papers = papers.lock().unwrap_or_else(PoisonError::into_inner);
+        papers.one_more(account, Instant::now())
+    }
+
     /// The numbers of the keys after a look at the newest map and at `rows`, both on the disk already.
     fn pinned(&self, rows: &KeyRows) -> Result<Pinned, NoStep> {
         if let Some(current) = self.maps.current() {
@@ -432,7 +453,7 @@ impl Signs for Keys {
         key: SignerId,
         facts: GrantClaims,
     ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
-        Box::pin(self.sign(key, facts.account, move |open| {
+        Box::pin(self.sign(key, For::Paper(facts.account), move |open| {
             let ent = &mut OsEntropy;
             let (at, cert) = (facts.issued_at, open.key.certificate().clone());
             let issuer = CredentialIssuer::new(open.key.signer(), cert, &open.by.anchors, at, ent);
@@ -447,7 +468,7 @@ impl Signs for Keys {
         key: SignerId,
         facts: AssertionClaims,
     ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
-        Box::pin(self.sign(key, facts.account, move |open| {
+        Box::pin(self.sign(key, For::Paper(facts.account), move |open| {
             let ent = &mut OsEntropy;
             let (at, cert) = (facts.issued, open.key.certificate().clone());
             let issuer = AssertionIssuer::new(open.key.signer(), cert, &open.by.anchors, at, ent);

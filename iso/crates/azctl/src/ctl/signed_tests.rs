@@ -665,10 +665,6 @@ fn the_rows_of_servers_are_read_in_one_module() {
                 "the module that checks every row it reads",
             ),
             Allow::file(
-                "iso/crates/azctl/src/ctl/approvers.rs",
-                "a row can only add an image that a new list of approvers must still allow, which refuses the list",
-            ),
-            Allow::file(
                 "iso/crates/azctl/src/ctl/setup.rs",
                 "the page of the set-up counts rows and shows the keys beside the keychain's own",
             ),

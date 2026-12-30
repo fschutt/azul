@@ -1,5 +1,6 @@
 //! A server that dies over one entry leaves it alone after the third time, and goes on when the operator says so.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use azlin_metasafety::guard::{Retry, Taken};
@@ -8,7 +9,7 @@ use azlin_proto::placement::fixture;
 use azlin_proto::placement::sign::{key_trust, MapTrust};
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use azlin_regbase::{DayStart, LeaderTime, LogIndex, MetaGroupId, SmallText};
-use openraft::{CommittedLeaderId, EntryPayload, LogId};
+use openraft::{CommittedLeaderId, EntryPayload, LogId, Membership};
 
 use super::super::trial::last_applied;
 use super::{files, hash_of, passed_over, Entry, Halt, Stops};
@@ -179,7 +180,7 @@ fn the_operators_word_passes_an_entry_over() {
     assert_eq!(stops.stuck(), None);
     assert_eq!(last_applied(&db).unwrap(), 1);
     assert!(db.object("b", "file-1", false).unwrap().is_none());
-    assert_eq!(passed_over(&db.conn, 16).unwrap(), [at(&entry(1))]);
+    assert_eq!(passed_over(&db.conn).unwrap(), [at(&entry(1))]);
 
     assert!(stops.apply(&db, &entry(2), applies).is_ok());
     let stops = open(dir.path(), &db);
@@ -312,9 +313,30 @@ fn the_entries_that_were_passed_over_are_named_newest_first() {
         let name = format!("passed_over {index}");
         db.meta_set(&name, hash.as_bytes()).unwrap();
     }
-    let names = |most| passed_over(&db.conn, most).unwrap();
-    assert_eq!(names(16), [at(&entry(10)), at(&entry(9)), at(&entry(2))]);
-    assert_eq!(names(1), [at(&entry(10))]);
+    let named = passed_over(&db.conn).unwrap();
+    assert_eq!(named, [at(&entry(10)), at(&entry(9)), at(&entry(2))]);
     db.meta_set("passed_over 11", b"no hash").unwrap();
-    assert!(passed_over(&db.conn, 1).is_err());
+    assert!(passed_over(&db.conn).is_err());
+}
+
+/// A new group begins with the list of its servers, and openraft gives that entry the number 0. It applies, and the entries behind it
+/// are watched as in every other log.
+#[test]
+fn the_entry_that_a_group_begins_with_has_the_number_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = MetaDb::open_memory().unwrap();
+    let stops = open(dir.path(), &db);
+    let servers = Membership::new(vec![BTreeSet::from([1])], None);
+    let first = Entry {
+        log_id: LogId::default(),
+        payload: EntryPayload::Membership(servers),
+    };
+    let answer = stops.apply(&db, &first, |db, entry| {
+        let number = postcard::to_allocvec(&Some(entry.log_id)).unwrap();
+        db.meta_set("last_applied", &number)?;
+        Ok(RaftResponse::Ok)
+    });
+    assert!(answer.is_ok(), "{answer:?}");
+    assert!(stops.apply(&db, &entry(1), applies).is_ok());
+    assert_eq!(stops.stand().applied.get(), 1);
 }

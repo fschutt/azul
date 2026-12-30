@@ -87,7 +87,7 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   received_at integer,                  -- when this database took the heartbeat, by its own clock (azlin_proto::control::Heard): a heartbeat's age is read on one clock
   map_hash text,                        -- the hash of the map that map_epoch numbers: two signed maps can have one number (azlin_cluster_map::mark)
   facts text,                           -- what the server says as one text (JSON, azlin_proto::server_word): whoever decides with this row reads this column and no other
-  sig text);                            -- the server's signature over node_id, reported_at and facts
+  sig text);                            -- the server's signature over its number and facts, in which the time stands too
 create table if not exists capacity_status (   -- the token server's latest capacity gate and alerts (AzCtl, the watcher)
   id integer primary key check (id = 1),
   at integer not null,

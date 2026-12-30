@@ -189,7 +189,6 @@ impl TeamLog {
                 keys.push(PersonKey {
                     epoch: row.key_epoch,
                     keys: public,
-                    since: line.entry.seq,
                 });
             }
         }

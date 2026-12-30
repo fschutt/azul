@@ -100,14 +100,17 @@ fn slot(role: Role) -> usize {
     match role {
         Role::Operator => 0,
         Role::Payments => 1,
+        Role::Group => 2,
     }
 }
 
 fn random_role(rng: &mut Rng) -> Role {
     if rng.chance(50) {
         Role::Operator
-    } else {
+    } else if rng.chance(80) {
         Role::Payments
+    } else {
+        Role::Group
     }
 }
 
@@ -132,7 +135,7 @@ fn k16_property_random_statements() {
             .collect();
 
         // the facts of the case: unique generations per role, any key, any window
-        let mut generation = [0u32; 2];
+        let mut generation = [0u32; 3];
         let mut facts = Vec::new();
         for _ in 0..(1 + rng.below(6)) {
             let role = random_role(&mut rng);

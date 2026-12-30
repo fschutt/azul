@@ -41,6 +41,7 @@ pub mod config;
 pub mod config_source;
 pub mod consoles;
 pub mod data_disk;
+pub mod disk_program;
 pub mod disk_reconcile;
 pub mod disks;
 pub mod firewall;
@@ -544,11 +545,17 @@ fn sysctls() {
     // driver is built in, for IPv6, and `all` is read by no IPv6 setting)
     apply_per_interface(&per_interface_settings(&net::interfaces(), &[], &[]));
     // the free-page floor, reclaim, the inode caches and writeback, scaled to the RAM
-    let mem_total = crate::s3d::s3::limits::mem_total();
-    for (k, v) in crate::s3d::memory::kernel::vm_settings(mem_total) {
-        if let Err(e) = sys::sysctl(k, &v) {
-            initwarn!("sysctl {k}: {e}");
+    match crate::s3d::memory::budget::mem_total() {
+        Ok(total) => {
+            for (k, v) in crate::s3d::memory::kernel::vm_settings(total.get()) {
+                if let Err(e) = sys::sysctl(k, &v) {
+                    initwarn!("sysctl {k}: {e}");
+                }
+            }
         }
+        Err(e) => initwarn!(
+            "the memory of this machine is not known, so the kernel keeps its own settings: {e}"
+        ),
     }
     // a kernel built without transparent huge pages has no file to set
     set_thp(

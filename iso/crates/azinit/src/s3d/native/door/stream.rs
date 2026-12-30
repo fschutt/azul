@@ -18,6 +18,7 @@ use bytes::Bytes;
 use noq::{ReadExactError, RecvStream, SendStream, VarInt};
 use tokio::time::{timeout, Instant};
 
+use super::length::Measure;
 use super::window::{Transfer, Way, Windows};
 use super::Limits;
 use crate::s3d::native::between::{Body, Broke, Gone, Out, Start};
@@ -100,7 +101,9 @@ pub(super) async fn read_question(
 }
 
 /// Judges how fast one direction of a stream moves. Only the time counts that the node waited for the
-/// client: a disk that is slow does not make the client slow.
+/// client: a disk that is slow does not make the client slow, and neither does an answer in which there is
+/// nothing to say for a while. Example: `watch` says 50 bytes every 20 seconds, and the client takes each of
+/// them at once.
 #[derive(Debug)]
 struct Pace {
     meter: Meter,
@@ -113,6 +116,14 @@ impl Pace {
             meter: Meter::new(limits.pace, Millis::new(0)),
             waited: Duration::ZERO,
         }
+    }
+
+    /// Judges from here on as if the stream began now.
+    fn begin_anew(&mut self) {
+        *self = Pace {
+            meter: Meter::new(*self.meter.budget(), Millis::new(0)),
+            waited: Duration::ZERO,
+        };
     }
 
     /// `bytes` moved after the node had waited `this_time` for them.
@@ -141,13 +152,15 @@ fn too_slow(over: Over) -> Gone {
 #[derive(Debug)]
 struct Flow {
     pace: Pace,
-    windows: Arc<Windows>,
+    /// None: a row of documents that goes on for days. It would keep the large window for as long, and there is only
+    /// so much of it for all connections.
+    windows: Option<Arc<Windows>>,
     way: Way,
     transfer: Option<Transfer>,
 }
 
 impl Flow {
-    fn new(limits: &Limits, windows: Arc<Windows>, way: Way) -> Flow {
+    fn new(limits: &Limits, windows: Option<Arc<Windows>>, way: Way) -> Flow {
         Flow {
             pace: Pace::new(limits),
             windows,
@@ -158,8 +171,11 @@ impl Flow {
 
     fn moved(&mut self, bytes: ByteSize, this_time: Duration) -> Result<(), Gone> {
         self.pace.moved(bytes, this_time)?;
-        if self.transfer.is_none() && self.pace.meter.carried() >= self.windows.large() {
-            self.transfer = Some(self.windows.begin(self.way));
+        match (&self.windows, &self.transfer) {
+            (Some(windows), None) if self.pace.meter.carried() >= windows.large() => {
+                self.transfer = Some(windows.begin(self.way));
+            }
+            (Some(_) | None, _) => {}
         }
         Ok(())
     }
@@ -171,7 +187,15 @@ pub(super) struct Rest {
     stream: RecvStream,
     flow: Flow,
     length: BodyLength,
-    came: u64,
+    measure: Measure,
+}
+
+/// Whether what has this length goes on until one of the two sides wants no more.
+fn has_no_end(length: BodyLength) -> bool {
+    match length {
+        BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_) => false,
+        BodyLength::Frames { .. } => true,
+    }
 }
 
 impl Rest {
@@ -181,11 +205,12 @@ impl Rest {
         windows: Arc<Windows>,
         length: BodyLength,
     ) -> Rest {
+        let windows = (!has_no_end(length)).then_some(windows);
         Rest {
             stream,
             flow: Flow::new(limits, windows, Way::ToTheNode),
             length,
-            came: 0,
+            measure: Measure::new(length),
         }
     }
 
@@ -202,27 +227,35 @@ impl Body for Rest {
         if self.length == BodyLength::None {
             return Ok(None);
         }
+        // Between two documents of a row the client may be silent for as long as it likes, and the connection itself
+        // notices when it is gone. In the middle of one it has begun something, and has to go on.
+        let may_be_silent = self.measure.owes_nothing();
         let began = Instant::now();
         loop {
             match timeout(LOOK, self.stream.read_chunk(most.max(1))).await {
                 Ok(Ok(Some(piece))) if piece.is_empty() => {}
                 Ok(Ok(Some(piece))) => {
                     let size = ByteSize::of_len(piece.len());
-                    let moved = self.flow.moved(size, began.elapsed());
-                    moved.map_err(Broke::Gone)?;
-                    self.came = self.came.saturating_add(piece.len() as u64);
+                    let waited = if may_be_silent {
+                        Duration::ZERO
+                    } else {
+                        began.elapsed()
+                    };
+                    self.flow.moved(size, waited).map_err(Broke::Gone)?;
                     // one byte too many is enough: the rest is not read
-                    if self.came > self.length.most() {
-                        self.length.fits(self.came).map_err(Broke::Wrong)?;
+                    self.measure.piece(&piece).map_err(Broke::Wrong)?;
+                    if self.measure.owes_nothing() {
+                        self.flow.pace.begin_anew();
                     }
                     return Ok(Some(piece));
                 }
                 Ok(Ok(None)) => {
-                    self.length.fits(self.came).map_err(Broke::Wrong)?;
+                    self.measure.end().map_err(Broke::Wrong)?;
                     return Ok(None);
                 }
                 // the client took the question back, or the connection is over
                 Ok(Err(_)) => return Err(Broke::Gone(Gone::Left)),
+                Err(_) if may_be_silent => {}
                 Err(_) => {
                     let still = self.flow.pace.still(began.elapsed());
                     still.map_err(Broke::Gone)?;
@@ -254,9 +287,17 @@ impl Answer {
     pub(super) fn new(stream: SendStream, limits: &Limits, windows: Arc<Windows>) -> Answer {
         Answer {
             stream,
-            flow: Flow::new(limits, windows, Way::ToTheClient),
+            flow: Flow::new(limits, Some(windows), Way::ToTheClient),
             stage: Stage::Silent,
             status: Status::RetryAfter,
+        }
+    }
+
+    /// The question behind this answer has a body of this length. Who sends a row without an end gets one back
+    /// (`watch`, `replicate_stream`).
+    pub(super) fn belongs_to(&mut self, body: BodyLength) {
+        if has_no_end(body) {
+            self.flow.windows = None;
         }
     }
 
@@ -311,6 +352,11 @@ impl Out for Answer {
 
     async fn piece(&mut self, piece: Bytes) -> Result<(), Gone> {
         self.send(piece).await
+    }
+
+    async fn left(&mut self) {
+        // with an error the connection is over
+        let _ = self.stream.stopped().await;
     }
 
     fn end(&mut self) -> Result<(), Gone> {

@@ -533,14 +533,17 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "azinit",
+ "azlin-chain",
  "azlin-client",
  "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-drr",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-metasafety",
  "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
@@ -794,6 +797,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-seams",
  "base64 0.22.1",
  "serde",
  "serde_json",
@@ -890,6 +894,14 @@ dependencies = [
 [[package]]
 name = "azlin-directory"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-drr"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "azlin-enroll"

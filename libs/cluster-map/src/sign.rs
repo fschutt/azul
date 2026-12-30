@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 pub use crate::dispute::{Dispute, Settlement};
 use crate::keys::NotSigned;
 pub use crate::keys::{
-    key_trust, Issuer, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust,
-    PublicKeys, Purpose, RestoreSigRefusal, RootKey, Use, Uses, KEY_OVERLAP_SECS,
+    key_trust, Issuer, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, Order,
+    PublicKeys, Purpose, RestoreSigRefusal, RootKey, Use, Uses, KEY_OVERLAP_SECS, PUBLIC_BYTES,
 };
 use crate::map::{
     ClusterMap, Disk, DiskId, DiskState, GroupNumbers, LaterRelease, MapError, ServerId,

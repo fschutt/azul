@@ -574,6 +574,8 @@ fn s9e3_exactly_three_refusals_are_alarms() {
             | EntitlementError::NotYetIssued
             | EntitlementError::BadSignature
             | EntitlementError::Malformed
+            | EntitlementError::ForSomebodyElse
+            | EntitlementError::Over
             | EntitlementError::Sign(_)
             | EntitlementError::SignerFault => false,
         }
@@ -631,6 +633,8 @@ fn s9e3_exactly_three_refusals_are_alarms() {
         EntitlementError::BadSignature,
         EntitlementError::Revoked,
         EntitlementError::Malformed,
+        EntitlementError::ForSomebodyElse,
+        EntitlementError::Over,
         EntitlementError::Sign(azlin_creds::SignError::Refused),
         EntitlementError::SignerFault,
     ] {

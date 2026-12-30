@@ -76,6 +76,7 @@ create index if not exists objects_tomb on objects(deleted_at) where deleted_at 
 create index if not exists objects_hist on objects(bucket, key, created_at);
 create index if not exists objects_retained on objects(bucket, size) where deleted_at is not null;
 create index if not exists objects_version on objects(version, bucket, key);
+create index if not exists objects_hidden on objects(bucket, key) where deleted_at is not null;
 create table if not exists chunks(id blob primary key, len integer not null, piece_len integer not null,
   rot integer not null, pieces blob not null, refs integer not null, blake3 blob,
   epoch integer not null default 0);
@@ -480,6 +481,7 @@ impl MetaDb {
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::registry::SCHEMA)?;
+        conn.execute_batch(crate::s3d::feed::rows::SCHEMA)?;
         migrate(&conn)?;
         sync_retained(&conn)?;
         Ok(MetaDb::on(conn))
@@ -556,6 +558,7 @@ impl MetaDb {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::registry::SCHEMA)?;
+        conn.execute_batch(crate::s3d::feed::rows::SCHEMA)?;
         Ok(MetaDb::on(conn))
     }
 
@@ -1004,7 +1007,7 @@ impl MetaDb {
             RaftRequest::BucketPurge { bucket, at } => {
                 let (objects, bytes) = purge_rows(
                     tx,
-                    "select bucket, key, version, chunks, size from objects where bucket=?1",
+                    "select bucket, key, version, chunks, size from objects where bucket=?1 order by key, version",
                     params![bucket],
                     *at,
                 )?;
@@ -1178,7 +1181,7 @@ impl MetaDb {
                 let mut objects = 0;
                 let mut bytes = 0;
                 for (bucket, before) in purge {
-                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2", params![bucket, before], *at)?;
+                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2 order by deleted_at, key, version", params![bucket, before], *at)?;
                     objects += o;
                     bytes += b;
                 }
@@ -3718,6 +3721,10 @@ fn abort_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str, at: i64) ->
 
 /// Deletes the selected object rows and releases their chunks; each purge is logged for the
 /// off-site copy. Returns `(rows, bytes)`.
+///
+/// `select` says in which order the rows come. Each purge gets the next number of the log `purges`, and the off-site copy remembers the
+/// number up to which it has read. When server 2 becomes the leader it goes on from the number that server 1 got to, so both must have
+/// given the same number to the same purge. Without an order SQLite takes the rows as the index has them that it happens to choose.
 fn purge_rows(
     tx: &Transaction<'_>,
     select: &str,

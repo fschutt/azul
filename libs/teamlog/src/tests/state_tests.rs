@@ -4,7 +4,10 @@
 use azlin_policy::{Policy, PolicyPatch};
 use azlin_seams::{AccountKind, ChainSeq, Span};
 
-use super::kit::{account, at, device, group, key, keys, member, rich_business, secret_hash, Kit};
+use super::kit::{
+    account, at, delegate_key, device, device_add_op, device_remove_op, group, key, keys, member,
+    rich_business, secret_hash, Kit,
+};
 use crate::devices::DeviceState;
 use crate::groups::{Group, Groups};
 use crate::members::MemberState;
@@ -58,7 +61,7 @@ fn an_empty_state_has_no_head_and_the_default_policy_of_its_kind() {
         AccountKind::Team,
         AccountKind::Business,
     ] {
-        let state = TeamState::empty(account(), kind);
+        let state = TeamState::empty(account());
         assert!(state.is_empty());
         assert_eq!(state.kind(), kind);
         assert_eq!(state.account(), account());
@@ -374,8 +377,8 @@ fn the_state_after_a_rejected_op_is_the_state_before() {
         Op::MemberSuspend { member: member(77) },
         Op::MemberSuspend { member: member(5) },
         Op::MemberRemove { member: member(6) },
-        Op::DeviceRemove { device: device(77) },
-        Op::DeviceRemove { device: device(3) },
+        device_remove_op(77),
+        device_remove_op(3),
         Op::GroupCreate {
             group: group(11),
             parent: None,
@@ -418,19 +421,16 @@ fn the_state_after_a_rejected_op_is_the_state_before() {
             secret: crate::ops::InviteSecret([2; 32]),
         },
         Op::Delegate {
-            key: key(77),
+            key: delegate_key(77),
             ops: Default::default(),
             expires: None,
         },
-        Op::DeviceAdd {
-            member: member(77),
-            device: device(61),
-            keys: keys(61),
-        },
+        device_add_op(77, 61),
         Op::DeviceAdd {
             member: member(2),
             device: device(1),
             keys: keys(61),
+            note: None,
         },
     ];
     for op in misfits {

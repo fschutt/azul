@@ -12,6 +12,7 @@ use azlin_teamlog::{KeysNow, NewestKey, TeamState};
 use azlin_wire::verbs::{MissingWrap, Rest, WrapKind, WrapPlace, WrappedKey};
 
 use super::keys::seals_to;
+use super::sealed::Inside;
 use crate::error::StoreError;
 use crate::space_rows::{each_space_row, Further, KeyFor, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
@@ -97,7 +98,7 @@ impl MayFetch {
                 | WrapKind::Names
                 | WrapKind::Recovery => self.reads.contains(&to),
             },
-            KeyFor::NextKey => self.older.iter().any(|view| view.contains(place.epoch)),
+            KeyFor::LaterKey => self.older.iter().any(|view| view.contains(place.epoch)),
         }
     }
 }
@@ -158,7 +159,7 @@ pub fn part(
     let whose = may.reads.iter().chain(&may.sends).copied();
     let whose = whose.map(KeyFor::Somebody);
     let mut first: BTreeMap<WrapPlace, WrappedKey> = BTreeMap::new();
-    for to in whose.chain([KeyFor::NextKey]) {
+    for to in whose.chain([KeyFor::LaterKey]) {
         let mut found = 0usize;
         each_key(rows, &account, &space, to, from.place(), |key| {
             let place = key.place();
@@ -233,22 +234,20 @@ pub fn missing(
     let Some(newest) = list.key_epoch() else {
         return Ok((Vec::new(), Rest::End));
     };
-    let mut should: BTreeMap<MissingWrap, Grantee> = BTreeMap::new();
+    let mut should: BTreeMap<MissingWrap, (Grantee, Inside)> = BTreeMap::new();
     for grant in list.active_grants() {
-        let kind = match grant.role {
-            GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => WrapKind::SpaceKey,
-            GrantRole::Uploader { request: _ } => WrapKind::RequestAddress,
-        };
-        match seals_to(&grant.grantee).map(|to| now.of(to)) {
-            Some(NewestKey::Good { id: recipient }) => {
-                should.insert(MissingWrap { kind, recipient }, grant.grantee);
-            }
-            Some(NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody) | None => {}
+        let inside = should_have(grant, newest);
+        if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
+            let WrapPlace {
+                kind, recipient, ..
+            } = inside.place(id);
+            should.insert(MissingWrap { kind, recipient }, (grant.grantee, inside));
         }
     }
     let mut wraps = Vec::new();
-    for (wrap, to) in should {
-        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, &wrap, newest)? {
+    for (wrap, (to, inside)) in should {
+        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, inside, wrap.recipient)?
+        {
             continue;
         }
         if wraps.len() >= most.max(1) {
@@ -259,38 +258,44 @@ pub fn missing(
     Ok((wraps, Rest::End))
 }
 
-/// Whether this wrap lies there for somebody.
+/// What somebody with this right should have: the newest key of the space, or the address of his file request.
+pub(super) const fn should_have(grant: &Grant, newest: Epoch) -> Inside {
+    match grant.role {
+        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => Inside::Key(newest),
+        GrantRole::Uploader { request } => Inside::Address(request),
+    }
+}
+
+/// Whether this key lies there for somebody, sealed to this public key of his.
 pub(super) fn has(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     to: Grantee,
-    wrap: &MissingWrap,
-    newest: Epoch,
+    inside: Inside,
+    recipient: KeyId,
 ) -> Result<bool, StoreError> {
-    let (account, space) = (list.account(), list.id());
-    let place = |epoch, recipient| WrapPlace {
-        epoch,
-        kind: wrap.kind,
-        recipient,
+    let part = SpacePart::Key {
+        to: KeyFor::Somebody(to),
+        place: inside.place(recipient),
     };
-    let to = KeyFor::Somebody(to);
-    if wrap.kind == WrapKind::RequestAddress {
-        // It stays good when the space gets a new key.
-        let first = place(Epoch::FIRST, KeyId::from_bytes([0; KeyId::LEN]));
-        let mut lies_there = false;
-        each_key(rows, &account, &space, to, first, |key| {
-            lies_there = key.kind == wrap.kind && key.recipient == wrap.recipient;
-            if lies_there {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })?;
-        return Ok(lies_there);
+    let key = SpaceRowKey::Of(list.id(), part);
+    let row = rows.space_row(&list.account(), &key)?;
+    match (row.map(|row| row.fact), inside) {
+        (None, _) => Ok(false),
+        // The number of a key stands in its place. The address of every file request has the same place.
+        (Some(SpaceFact::Key(..)), Inside::Key(_) | Inside::Older(_)) => Ok(true),
+        (Some(SpaceFact::Key(_, row)), Inside::Address(_)) => Ok(inside.is_in(&row.key, list)),
+        (
+            Some(
+                SpaceFact::Root(_)
+                | SpaceFact::Now(_)
+                | SpaceFact::Grant(..)
+                | SpaceFact::Took(..)
+                | SpaceFact::Moved(..),
+            ),
+            _,
+        ) => Err(StoreError::Corrupt("a key of a space")),
     }
-    let place = place(newest, wrap.recipient);
-    let key = SpaceRowKey::Of(space, SpacePart::Key { to, place });
-    Ok(rows.space_row(&account, &key)?.is_some())
 }
 
 /// The most entries of a member list in one answer.

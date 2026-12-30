@@ -1,443 +1,187 @@
-//! S9B-16 `prepare_hides_the_token` (QUALITY rule 26) and the refresh end to end through the types the
-//! dispatcher uses: `prepare_refresh`, `apply_refresh`, `PendingToken::into_answer`, the token as a
-//! frame of azlin-creds, presented again.
+//! S9B-16: the leader's step before the entry (`prepare_refresh`), from the frame of azlin-creds to the command
+//! that every voter applies.
 
-use azlin_creds::{FamilyToken, RefreshFrom, RefreshRequest as WireRequest};
-use azlin_keys::{EntropyError, Secret};
-use azlin_regbase::{ClientVersion, FamilyId, MemberId, ProofPurpose, Way};
+use azlin_creds::{RefreshFrom, RefreshRequest as WireRequest};
+use azlin_keys::EntropyError;
+use azlin_regbase::{ClientVersion, CredentialNonce, KeyProof, Way};
 use azlin_seams::RestoreEpoch;
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::rows::ProofOnConnection;
-use crate::session::token::TOKEN_TEXT_LEN;
+use crate::rows::{MemberState, ProofOnConnection};
 use crate::session::{
-    apply_refresh, parse_token, prepare_refresh, token_hash, AnswerError, DeviceProof,
-    PendingToken, PrepareError, Prepared, RefreshAnswer, RefreshOutcome, RefreshRefusal,
-    RefreshRequest, RefreshSubject, Token,
+    apply_refresh, prepare_refresh, AttestationFacts, PrepareError, RefreshCmd, RefreshOutcome,
+    RefreshRefusal, RefreshRequest, RefreshSubject, SsoFacts,
 };
-use crate::testkit::{connection, key_proof, Fixture};
+use crate::testkit::{connection, Fixture};
 
 use super::support::{
-    add_app, app_proof, commit, day, device_proof, give_device_key, grant_of, key_of, refusal_of,
-    FailsAfter, SeededEntropy, SCENARIO_NOW,
+    add_app, app_proof, commit, day, device_proof, device_row, grant_of, key_of, nonce, refusal_of,
+    stamp, text, way_cmd, with_key, FailsAfter, SeededEntropy, SCENARIO_NOW,
 };
 
 const NOW: u64 = SCENARIO_NOW;
 
-/// A request of the fixture's device that presents the token with this secret.
-fn token_request(fx: &Fixture, family: FamilyId, secret: &Secret<32>) -> RefreshRequest {
+/// The frame of whoever asks, on the connection of `shown`, as the server hands it on: it was written, sent
+/// and read.
+fn request(fx: &Fixture, from: RefreshFrom, shown: &ProofOnConnection) -> RefreshRequest {
+    let sent = WireRequest {
+        account: fx.account,
+        from,
+        client: ClientVersion::new(1, 2, 3),
+    };
     RefreshRequest {
-        wire: WireRequest {
-            account: fx.account,
-            from: RefreshFrom::WithoutKey {
-                device: fx.device,
-                token: FamilyToken::new(family, secret.duplicate()),
-            },
-            client: ClientVersion::new(1, 0, 0),
-        },
-        exporter: connection(1),
-        restores: RestoreEpoch::ZERO,
-        sso: None,
-        attestation: None,
-    }
-}
-
-fn key_request(fx: &Fixture, shown: ProofOnConnection) -> RefreshRequest {
-    RefreshRequest {
-        wire: WireRequest {
-            account: fx.account,
-            from: RefreshFrom::Device {
-                device: fx.device,
-                proof: shown.proof,
-            },
-            client: ClientVersion::new(1, 0, 0),
-        },
+        wire: WireRequest::decode(&sent.encode().unwrap()).unwrap(),
         exporter: shown.exporter,
-        restores: RestoreEpoch::ZERO,
+        restores: RestoreEpoch::new(2),
         sso: None,
         attestation: None,
     }
 }
 
-fn app_request(fx: &Fixture, member: MemberId, shown: ProofOnConnection) -> RefreshRequest {
-    RefreshRequest {
-        wire: WireRequest {
-            account: fx.account,
-            from: RefreshFrom::App {
-                member,
-                proof: shown.proof,
-            },
-            client: ClientVersion::new(1, 0, 0),
-        },
-        exporter: shown.exporter,
-        restores: RestoreEpoch::ZERO,
-        sso: None,
-        attestation: None,
-    }
+/// The question of the fixture's device.
+fn of_device(
+    fx: &Fixture,
+    shown: &ProofOnConnection,
+    last: Option<CredentialNonce>,
+) -> RefreshRequest {
+    let from = RefreshFrom::Device {
+        device: fx.device,
+        proof: shown.proof.clone(),
+        last,
+    };
+    request(fx, from, shown)
 }
 
-/// The text of an answer's token (the buffer is wiped on drop; the test copies it out).
-fn text_of(token: &Token) -> String {
-    let text = token.text();
-    std::str::from_utf8(text.expose()).unwrap().to_string()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// S9B-16 `prepare_hides_the_token`: with a seeded source `prepare_refresh` returns a command that
-/// names the family and the hash of the presented secret, carries the HASH of the new token and no
-/// byte of either secret in any `Debug` of anything it returns, and the new token's hash is the one
-/// derivation (`token_hash` of the token that leaves in the answer).
+/// S9B-16: the command says what the frame says, and beside it what the server knows: the connection, the number
+/// of the restore, and what the leader has verified. Only the number of the credential is new.
 #[test]
-fn s9b_16_prepare_hides_the_token() {
-    let mut fx = Fixture::personal();
-    let mut entropy = SeededEntropy::new(0x16);
-    let presented = fx.token.secret.duplicate();
-    let prepared =
-        prepare_refresh(&mut entropy, token_request(&fx, fx.family, &presented)).unwrap();
-    assert_eq!(
-        prepared.cmd.subject,
-        RefreshSubject::Device {
+fn s9b_16_the_command_says_what_the_frame_says() {
+    let (mut fx, key) = with_key(0x61);
+    let shown = device_proof(&fx, fx.device, &key, 0x91);
+    let mut asks = of_device(&fx, &shown, Some(nonce(8)));
+    let sso = Some(SsoFacts {
+        provider: text("acme"),
+        auth_time: stamp(NOW - 60),
+    });
+    let attestation = Some(AttestationFacts {
+        policy: text("platform"),
+    });
+    asks.sso = sso.clone();
+    asks.attestation = attestation.clone();
+    let cmd = prepare_refresh(&mut SeededEntropy::new(1), asks).unwrap();
+    let expected = RefreshCmd {
+        account: fx.account,
+        subject: RefreshSubject::Device {
             device: fx.device,
-            proof: DeviceProof::Token {
-                family: fx.family,
-                hash: fx.token.hash
-            }
-        }
-    );
-    assert_eq!(prepared.cmd.account, fx.account);
-    assert!(prepared.cmd.new_hash.is_some() && prepared.cmd.new_family.is_none());
-    assert!(prepared.pending.is_some());
-    assert_eq!(prepared.cmd.client, ClientVersion::new(1, 0, 0));
-
-    // the new token leaves only through the answer
-    let Prepared { cmd, pending } = prepared;
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &cmd).unwrap();
-    let grant = grant_of(&applied).clone();
-    let shown_before_the_answer = format!("{cmd:?} {cmd:#?} {pending:?} {grant:?}");
-    let answer = pending.unwrap().into_answer(grant).unwrap();
-    let text = text_of(&answer.token);
-    let (family, secret) = parse_token(&text).unwrap();
-    assert_eq!(family, fx.family);
-    assert_eq!(
-        Some(token_hash(&secret)),
-        cmd.new_hash,
-        "the command carries the hash of the token that leaves"
-    );
-
-    // no byte of either secret is in any Debug: base64, hex or the decimal bytes of a derived array
-    let new_secret_text = &text[TOKEN_TEXT_LEN - 43..];
-    let old_text = text_of(&Token::new(fx.family, fx.token.secret.duplicate()));
-    let old_secret_text = &old_text[TOKEN_TEXT_LEN - 43..];
-    let shown = format!(
-        "{shown_before_the_answer} {answer:?} {:?} {:#?}",
-        answer.token, answer
-    );
-    for leak in [new_secret_text, old_secret_text] {
-        assert!(!shown.contains(leak), "{leak} is in the Debug text");
-    }
-    assert!(!shown.contains(&hex(fx.token.secret.expose())));
-    assert!(shown.contains("***"), "{shown}");
-    assert_eq!(
-        format!("{:?}", cmd.new_hash.unwrap()).len(),
-        "TokenHash(00000000..)".len(),
-        "a hash prints four bytes"
-    );
-    commit(&mut fx, &applied);
-}
-
-/// S9B-16: the witnesses have no `Clone`, no `Default` and no `From<&str>` (the compile_fail doctests of
-/// the module, each with its control), print `***`, and are wiped: the types are `ZeroizeOnDrop`, and a
-/// zeroized pending token leaves as a token of 43 zero characters.
-#[test]
-fn s9b_16_the_pending_token_is_wiped() {
-    fn wiped_on_drop<T: ZeroizeOnDrop>() {}
-    wiped_on_drop::<PendingToken>();
-
-    let fx = Fixture::personal();
-    let mut entropy = SeededEntropy::new(0x1616);
-    let prepared = prepare_refresh(
-        &mut entropy,
-        token_request(&fx, fx.family, &fx.token.secret),
-    )
-    .unwrap();
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &prepared.cmd).unwrap();
-    let mut pending = prepared.pending.unwrap();
-    assert_eq!(format!("{pending:?}"), "PendingToken(***)");
-    pending.zeroize();
-    let answer = pending.into_answer(grant_of(&applied).clone()).unwrap();
-    let text = text_of(&answer.token);
-    assert_eq!(
-        &text[TOKEN_TEXT_LEN - 43..],
-        "A".repeat(43),
-        "a wiped secret is zeroes"
-    );
-}
-
-/// The same seed gives the same command; another seed another one (a token, a nonce).
-#[test]
-fn s9b_16_prepare_is_deterministic_per_seed() {
-    let fx = Fixture::personal();
-    let make = |seed: u64| {
-        let mut entropy = SeededEntropy::new(seed);
-        prepare_refresh(
-            &mut entropy,
-            token_request(&fx, fx.family, &fx.token.secret),
-        )
-        .unwrap()
-        .cmd
+            proof: shown,
+            last: Some(nonce(8)),
+        },
+        nonce: cmd.nonce,
+        client: ClientVersion::new(1, 2, 3),
+        restores: RestoreEpoch::new(2),
+        sso,
+        attestation,
     };
-    assert_eq!(make(5), make(5));
-    let (a, b) = (make(5), make(6));
-    assert_ne!(a.new_hash, b.new_hash);
-    assert_ne!(a.nonce, b.nonce);
+    assert_eq!(cmd, expected);
 
-    // the id of a new family is drawn too (a device key): another seed, another id, never zeroes
-    let mut keyed = Fixture::personal();
-    let key = key_of(0x64);
-    let device = keyed.device;
-    give_device_key(&mut keyed, device, &key);
-    let proof = device_proof(&keyed, device, &key, 0x96);
-    let family_of = |seed: u64| {
-        prepare_refresh(
-            &mut SeededEntropy::new(seed),
-            key_request(&keyed, proof.clone()),
-        )
-        .unwrap()
-        .cmd
-        .new_family
-        .unwrap()
+    let member = add_app(&mut fx, &key, day(30), MemberState::Active, None);
+    let shown = app_proof(&fx, member, &key, 0x92);
+    let from = RefreshFrom::App {
+        member,
+        proof: shown.proof.clone(),
     };
-    assert_eq!(family_of(5), family_of(5));
-    assert_ne!(family_of(5), family_of(6));
-    assert_ne!(family_of(5), FamilyId::from_bytes([0; 16]));
+    let asks = request(&fx, from, &shown);
+    let cmd = prepare_refresh(&mut SeededEntropy::new(1), asks).unwrap();
+    let proof = shown;
+    assert_eq!(cmd.subject, RefreshSubject::App { member, proof });
 }
 
-/// A failed draw is `PrepareError::Entropy` and nothing is returned: no token of zeroes, no half-made
-/// command. The draws are the new secret, the nonce and (a device key) the family id, in that order.
+/// Somebody with his code: his frame has the signatures of that key, and no place for one of a chip. The
+/// registry knows no way of his here, so he is refused.
 #[test]
-fn s9b_16_a_failing_entropy_is_an_error_never_a_zero_token() {
-    let mut fx = Fixture::personal();
-    let key = key_of(0x61);
-    let device = fx.device;
-    give_device_key(&mut fx, device, &key);
-    let proof = device_proof(&fx, device, &key, 0x91);
-    let member = add_app(
-        &mut fx,
-        &key,
-        day(30),
-        crate::rows::MemberState::Active,
-        None,
-    );
-    let app = app_proof(&fx, member, &key, 0x92);
-
-    let by_token = |entropy: &mut FailsAfter| {
-        prepare_refresh(entropy, token_request(&fx, fx.family, &fx.token.secret))
-    };
-    let by_key =
-        |entropy: &mut FailsAfter| prepare_refresh(entropy, key_request(&fx, proof.clone()));
-    let by_app =
-        |entropy: &mut FailsAfter| prepare_refresh(entropy, app_request(&fx, member, app.clone()));
-    let exhausted = PrepareError::Entropy(EntropyError::Exhausted);
-
-    // a token proof draws twice (the secret, the nonce)
-    assert_eq!(by_token(&mut FailsAfter::new(0)).unwrap_err(), exhausted);
-    assert_eq!(by_token(&mut FailsAfter::new(1)).unwrap_err(), exhausted);
-    assert!(by_token(&mut FailsAfter::new(2)).is_ok());
-    // a key proof draws three times (and the family id is drawn for it)
-    assert_eq!(by_key(&mut FailsAfter::new(2)).unwrap_err(), exhausted);
-    let prepared = by_key(&mut FailsAfter::new(3)).unwrap();
-    assert!(
-        prepared.cmd.new_family.is_some()
-            && prepared.cmd.new_hash.is_some()
-            && prepared.pending.is_some()
-    );
-    // an app principal draws once (the nonce)
-    assert_eq!(by_app(&mut FailsAfter::new(0)).unwrap_err(), exhausted);
-    let prepared = by_app(&mut FailsAfter::new(1)).unwrap();
-    assert!(
-        prepared.pending.is_none()
-            && prepared.cmd.new_hash.is_none()
-            && prepared.cmd.new_family.is_none()
-    );
-}
-
-/// Somebody with his recovery code: the command names the way and the connection, nothing rotates, and the
-/// registry, which has no key of a way yet, refuses.
-#[test]
-fn a_recovery_way_is_refused_while_the_registry_knows_no_ways() {
+fn s9b_16_a_way_back_signs_without_a_chip() {
     let fx = Fixture::personal();
     let key = key_of(0x66);
-    let shown = key_proof(
-        ProofPurpose::Recovery,
-        &fx.account,
-        fx.owner.as_bytes(),
-        0x95,
-        &key,
-    );
-    let request = RefreshRequest {
-        wire: WireRequest {
-            account: fx.account,
-            from: RefreshFrom::Recovering {
-                member: fx.owner,
-                way: Way::Code,
-                signatures: shown.proof.signature.clone(),
-            },
-            client: ClientVersion::new(1, 0, 0),
-        },
-        exporter: shown.exporter.clone(),
-        restores: RestoreEpoch::ZERO,
-        sso: None,
-        attestation: None,
+    let expected = way_cmd(&fx, fx.owner, Way::Code, &key, 0x95).subject;
+    let RefreshSubject::Recovering { member, way, proof } = &expected else {
+        panic!("a way back: {expected:?}");
     };
-    let prepared = prepare_refresh(&mut SeededEntropy::new(3), request).unwrap();
-    assert_eq!(
-        prepared.cmd.subject,
-        RefreshSubject::Recovering {
-            member: fx.owner,
-            way: Way::Code,
-            proof: shown,
-        }
-    );
-    assert!(prepared.pending.is_none() && prepared.cmd.new_family.is_none());
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &prepared.cmd).unwrap();
+    let KeyProof {
+        signature,
+        hardware,
+    } = proof.proof.clone();
+    assert_eq!(hardware, None);
+    let from = RefreshFrom::Recovering {
+        member: *member,
+        way: *way,
+        signatures: signature,
+    };
+    let asks = request(&fx, from, proof);
+    let cmd = prepare_refresh(&mut SeededEntropy::new(3), asks).unwrap();
+    assert_eq!(cmd.subject, expected);
+    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &cmd).unwrap();
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
-/// The token's family is the family the GRANT names: the one a key proof continued, or the new one it
-/// made (the leader drew an id it may not use). An app's grant names none and cannot take a token.
+/// The same seed gives the same command; another seed gives another number.
 #[test]
-fn s9b_16_the_answer_names_the_family_the_grant_names() {
-    // a key proof that continues the live family: the token is that family's
-    let mut fx = Fixture::personal();
-    let key = key_of(0x62);
-    let device = fx.device;
-    give_device_key(&mut fx, device, &key);
-    let proof = device_proof(&fx, device, &key, 0x93);
-    let prepared = prepare_refresh(&mut SeededEntropy::new(1), key_request(&fx, proof)).unwrap();
-    let drawn = prepared.cmd.new_family.unwrap();
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &prepared.cmd).unwrap();
-    let answer = prepared
-        .pending
-        .unwrap()
-        .into_answer(grant_of(&applied).clone())
-        .unwrap();
-    assert_eq!(answer.token.family(), fx.family, "the live family went on");
-    assert_ne!(answer.token.family(), drawn);
-    let (_, secret) = parse_token(&text_of(&answer.token)).unwrap();
-    assert_eq!(Some(token_hash(&secret)), prepared.cmd.new_hash);
-
-    // no live family: the new one, with the id the leader drew
-    let mut fx = Fixture::personal();
-    give_device_key(&mut fx, device, &key);
-    let family_id = fx.family;
-    super::support::edit_family(&mut fx, family_id, |row| {
-        *row = crate::family::revoke(row, day(1), crate::rows::RevokeReason::Reuse);
-    });
-    let proof = device_proof(&fx, device, &key, 0x94);
-    let prepared = prepare_refresh(&mut SeededEntropy::new(2), key_request(&fx, proof)).unwrap();
-    let drawn = prepared.cmd.new_family.unwrap();
-    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &prepared.cmd).unwrap();
-    let answer = prepared
-        .pending
-        .unwrap()
-        .into_answer(grant_of(&applied).clone())
-        .unwrap();
-    assert_eq!(answer.token.family(), drawn);
-
-    // an app's grant names no family: a pending token cannot be paired with it
-    let mut fx = Fixture::personal();
-    let app_key = key_of(0x63);
-    let member = add_app(
-        &mut fx,
-        &app_key,
-        day(30),
-        crate::rows::MemberState::Active,
-        None,
-    );
-    let app_grant = {
-        let proof = app_proof(&fx, member, &app_key, 0x95);
-        let prepared =
-            prepare_refresh(&mut SeededEntropy::new(3), app_request(&fx, member, proof)).unwrap();
-        let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &prepared.cmd).unwrap();
-        grant_of(&applied).clone()
+fn s9b_16_prepare_is_deterministic_per_seed() {
+    let (fx, key) = with_key(0x64);
+    let shown = device_proof(&fx, fx.device, &key, 0x96);
+    let make = |seed: u64| {
+        prepare_refresh(&mut SeededEntropy::new(seed), of_device(&fx, &shown, None)).unwrap()
     };
-    let token_prepared = prepare_refresh(
-        &mut SeededEntropy::new(4),
-        token_request(&fx, fx.family, &fx.token.secret),
-    )
-    .unwrap();
-    assert_eq!(
-        token_prepared
-            .pending
-            .unwrap()
-            .into_answer(app_grant)
-            .unwrap_err(),
-        AnswerError::NoFamily
-    );
+    assert_eq!(make(5), make(5));
+    assert_ne!(make(5).nonce, make(6).nonce);
+    assert_eq!(make(5).subject, make(6).subject);
 }
 
-/// S9B-03 through the types the dispatcher uses: T1 grants T2 (as a frame of azlin-creds), the answer
-/// is lost, T1 asks again and is answered with T3, the device then uses T3; the lost T2 is a reuse.
+/// When the random source fails there is no command. A credential without a number of its own could never be
+/// revoked alone.
 #[test]
-fn s9b_03_a_lost_answer_end_to_end_through_the_wire_types() {
-    let mut fx = Fixture::personal();
+fn s9b_16_a_failing_random_source_is_an_error_and_never_a_number_of_zeroes() {
+    let (fx, key) = with_key(0x65);
+    let shown = device_proof(&fx, fx.device, &key, 0x97);
+    let ask =
+        |draws: usize| prepare_refresh(&mut FailsAfter::new(draws), of_device(&fx, &shown, None));
+    let exhausted = PrepareError::Entropy(EntropyError::Exhausted);
+    assert_eq!(ask(0).unwrap_err(), exhausted);
+    let cmd = ask(1).unwrap();
+    assert_ne!(cmd.nonce, CredentialNonce::from_bytes([0; 16]));
+}
+
+/// The server fills in the connection itself. A frame that somebody wrote down on another connection proves
+/// nothing on this one.
+#[test]
+fn s9b_16_a_frame_from_another_connection_is_refused() {
+    let (fx, key) = with_key(0x67);
+    let shown = device_proof(&fx, fx.device, &key, 0x98);
+    let mut asks = of_device(&fx, &shown, None);
+    asks.exporter = connection(0x99);
+    let cmd = prepare_refresh(&mut SeededEntropy::new(4), asks).unwrap();
+    let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &cmd).unwrap();
+    assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
+}
+
+/// Three questions of a laptop through the frames: the first answer comes, the second one is lost, and the third
+/// question names the first credential once more.
+#[test]
+fn s9b_03_a_lost_answer_through_the_frames() {
+    let (mut fx, key) = with_key(0x68);
     let mut entropy = SeededEntropy::new(0x303);
-    let family = fx.family;
-
-    let refresh =
-        |fx: &Fixture, entropy: &mut SeededEntropy, secret: &Secret<32>, unix: u64, index: u64| {
-            let prepared = prepare_refresh(entropy, token_request(fx, family, secret)).unwrap();
-            let applied = apply_refresh(&fx.reg, &fx.ctx(index, unix), &prepared.cmd).unwrap();
-            (prepared, applied)
-        };
-
-    // 1: T1 -> T2
-    let (prepared, applied) = refresh(&fx, &mut entropy, &fx.token.secret, NOW, 1);
-    let answer1: RefreshAnswer = prepared
-        .pending
-        .unwrap()
-        .into_answer(grant_of(&applied).clone())
-        .unwrap();
-    commit(&mut fx, &applied);
-    let t2 = answer1.token.into_family_token();
-    assert_eq!(t2.family(), family);
-
-    // the answer was lost: T1 again -> T3
-    let (prepared, applied) = refresh(&fx, &mut entropy, &fx.token.secret, NOW + 5, 2);
-    assert!(
-        matches!(applied.reply, RefreshOutcome::Granted(_)),
-        "a lost answer, not a reuse"
-    );
-    let answer2 = prepared
-        .pending
-        .unwrap()
-        .into_answer(grant_of(&applied).clone())
-        .unwrap();
-    commit(&mut fx, &applied);
-    let t3 = answer2.token.into_family_token();
-
-    // the device uses T3 (presented as the frame carries it)
-    let (prepared, applied) = refresh(&fx, &mut entropy, t3.secret(), NOW + 10, 3);
-    let answer3 = prepared
-        .pending
-        .unwrap()
-        .into_answer(grant_of(&applied).clone())
-        .unwrap();
-    assert_eq!(
-        grant_of(&applied).generation,
-        Some(azlin_regbase::Generation::new(3))
-    );
-    commit(&mut fx, &applied);
-    assert_eq!(answer3.token.family(), family);
-
-    // the lost T2 is spent: whoever has it caused a reuse
-    let (_, applied) = refresh(&fx, &mut entropy, t2.secret(), NOW + 20, 4);
-    assert_eq!(refusal_of(&applied), RefreshRefusal::TokenReuse);
-    assert!(!applied.changes.is_empty());
-    // and T1, the oldest of all, is one too
-    let (_, applied) = refresh(&fx, &mut entropy, &fx.token.secret, NOW + 20, 5);
-    assert_eq!(refusal_of(&applied), RefreshRefusal::TokenReuse);
+    let mut holds = None;
+    for (connection, comes) in [(1, true), (2, false), (3, true), (4, true)] {
+        let shown = device_proof(&fx, fx.device, &key, connection);
+        let cmd = prepare_refresh(&mut entropy, of_device(&fx, &shown, holds)).unwrap();
+        let unix = NOW + u64::from(connection);
+        let applied = apply_refresh(&fx.reg, &fx.ctx(7, unix), &cmd).unwrap();
+        assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
+        commit(&mut fx, &applied);
+        let row = device_row(&fx, fx.device);
+        let last = row.last_given.unwrap();
+        assert_eq!((last.named, last.gave), (holds, cmd.nonce));
+        assert_eq!(row.twice_on, None);
+        if comes {
+            holds = Some(grant_of(&applied).facts.nonce);
+        }
+    }
 }

@@ -117,10 +117,13 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         // The entries up to the head came before this time.
         place: state.tip.next_seq().unwrap_or(asked),
     };
-    let done = still_allowed(state, waiting).ok().and_then(|cosigners| {
-        let order = Admitted::that_waited(waiting, state.account, cosigners);
-        let_it_count(state, waiting, &order, mark)
-    });
+    let done = match still_allowed(state, waiting) {
+        Ok(cosigners) => {
+            let order = Admitted::that_waited(waiting, state.account, cosigners);
+            let_it_count(state, waiting, &order, mark)
+        }
+        Err(_) => None,
+    };
     let (mut out, how) = match done {
         Some(out) => {
             state.past.note_waiting_over(asked, mark.place);

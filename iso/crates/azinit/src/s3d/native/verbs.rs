@@ -23,7 +23,7 @@ use super::reply::{tell, Reply};
 use super::session::Guest;
 use super::store::Store;
 use super::uploads::{Keep, Uploads};
-use super::{objects, packs, pay, refresh};
+use super::{heads, objects, packs, pay, refresh, watch};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -162,10 +162,11 @@ impl<S: Store> Inner<S> {
         guest: &Guest,
         question: Question,
         body: &mut impl Body,
+        out: &mut impl Out,
     ) -> Result<Reply<S>, Refused> {
         match question {
-            // it changes the connection, so it is answered before this
-            Question::Hello(_) => Err(Refused::SecondCaller),
+            // the first changes the connection and the second one goes on for days, so both are answered before this
+            Question::Hello(_) | Question::Watch(_) => Err(Refused::SecondCaller),
             Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
             Question::PackPut(ask) => {
@@ -177,31 +178,38 @@ impl<S: Store> Inner<S> {
             Question::ObjectGet(ask) => {
                 objects::object_get(self.enter(guest, &ask).await?, ask).await
             }
+            Question::ObjectList(ask) => {
+                objects::object_list(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::ObjectDelete(ask) => {
+                objects::object_delete(self.enter(guest, &ask).await?, body).await
+            }
+            Question::HeadGet(ask) => heads::head_get(self.enter(guest, &ask).await?, ask).await,
+            Question::HeadSet(ask) => {
+                heads::head_set(self.enter(guest, &ask).await?, ask, body).await
+            }
+            Question::HeadList(ask) => heads::head_list(self.enter(guest, &ask).await?, ask).await,
             Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
             Question::SessionRefresh(ask) => {
                 let allowed = self.enter(guest, &ask).await?;
-                refresh::session_refresh(allowed, guest.exporter(), body).await
+                refresh::session_refresh(allowed, guest.exporter(), body, out).await
             }
             Question::EntitlementPut(ask) => {
                 pay::entitlement_put(self.enter(guest, &ask).await?, ask, body).await
             }
             Question::PriceList(_) => pay::price_list(self.free.prices()),
+            Question::PushRegister(ask) => {
+                watch::push_register(self.enter(guest, &ask).await?, ask, body).await
+            }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::Watch(_)
-            | Question::ObjectDelete(_)
-            | Question::ObjectList(_)
-            | Question::ObjectRestore(_)
-            | Question::HeadGet(_)
-            | Question::HeadSet(_)
+            Question::ObjectRestore(_)
             | Question::KeysAdd(_)
             | Question::DeviceEnrollBegin(_)
             | Question::DeviceRemove(_)
             | Question::MemberAssert(_)
-            | Question::PushRegister(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
-            | Question::HeadList(_)
             | Question::RestoreAsOf(_)
             | Question::SpaceKeyGet(_)
             | Question::SpaceCreate(_)
@@ -254,12 +262,13 @@ impl<S: Store> Behind for Verbs<S> {
         let inner = &self.inner;
         let said = match question {
             Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
+            Question::Watch(ask) => return watch::answer(inner, guest, ask, body, out).await,
             question if question.verb().only_reads() => {
-                let work = inner.said(guest, question, body);
+                let work = inner.said(guest, question, body, out);
                 in_time(inner.rules.answer, Refused::TooFew, work).await
             }
             // a question that writes knows itself from when on something may have been done
-            question => inner.said(guest, question, body).await,
+            question => inner.said(guest, question, body, out).await,
         };
         // drop: that the client left changes nothing for the others on this connection
         let _ = tell(&inner.free, said, out).await;

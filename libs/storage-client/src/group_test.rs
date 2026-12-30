@@ -1,14 +1,14 @@
 use azlin_chain::{
-    Document, DocumentVerifier, GroupTime, LastEntry, Signed, SignedEnds, SignedTime, SpaceHead,
-    SpaceLog, TeamHead, TimeQuestion, TimeQuestions,
+    AskedTime, Document, DocumentRefusal, GroupTime, LastEntry, NotByTheGroup, Running, Signed,
+    SignedEnds, SpaceHead, SpaceLog, TeamHead, TimeQuestion, TimeQuestions,
 };
 use azlin_cluster_map::{
     fixture,
     keys::PublicKeys,
-    map::{ClusterMap, GroupKey, GroupNumbers, KeyNumbers, Rule},
+    map::{self, ClusterMap, GroupNumbers, KeyNumbers, Rule},
 };
 use azlin_creds::{certify, CertError, Certificate, SeedSigner, Signer};
-use azlin_merkle::{LeafIndex, TreeSize};
+use azlin_merkle::LeafIndex;
 use azlin_regbase::{AccountId, DocumentKey, KeyEpoch, MetaGroupId, Place};
 use azlin_seams::{
     hash48, ChainSeq, Entropy, EntropyError, Hash48, RestoreEpoch, SpaceId, Span, Stamp,
@@ -16,7 +16,7 @@ use azlin_seams::{
 };
 use azul_crypto::{rng::OsRng, Rng};
 
-use super::{GroupKeys, NoGroupKey};
+use super::{GroupKey, GroupKeys, NoGroupKey};
 
 pub(crate) const NOW: Stamp = Stamp::from_secs(1_830_000_000);
 pub(crate) const GROUP: MetaGroupId = MetaGroupId::new(0);
@@ -61,7 +61,7 @@ impl Group {
     /// The map that names the identity key of this group. The keys that sign count from `signs_from` on.
     fn map(&self, signs_from: u32) -> ClusterMap {
         let mut map = fixture::first(fixture::CLUSTER, Rule::ONE_SERVER, 0);
-        map.groups.push(GroupKey {
+        map.groups.push(map::GroupKey {
             group: self.certificate.group.get(),
             key: PublicKeys::from_bytes(self.identity.public().keys()).unwrap(),
             from: 0,
@@ -82,22 +82,24 @@ impl Group {
     }
 
     /// The key of this group, as a device with the right map knows it.
-    pub(crate) fn key(&self) -> super::GroupKey {
+    pub(crate) fn key(&self) -> GroupKey {
         let number = self.certificate.epoch.get();
         GroupKeys::of(&self.map(number))
             .certified(&self.certificate, ACCOUNT)
             .unwrap()
     }
 
-    /// What this group says to a device that asks for the time.
-    pub(crate) fn says_time(&self, time: Stamp) -> GroupTime {
+    /// What this group says to a device that asked for the time at `at`.
+    pub(crate) fn says_time(&self, time: Stamp, at: Running) -> GroupTime {
         let question = TimeQuestion::from_bytes([7; TimeQuestion::LEN]);
         let questions = TimeQuestions::new([&question]).unwrap();
         let signed = self.sign(questions.time(self.certificate.group, time));
         let answer = questions.answer(LeafIndex(0), &signed).unwrap();
-        answer
-            .check(&question, self.certificate.group, None, &self.key())
-            .unwrap()
+        let asked = AskedTime::new(question, at);
+        let checked = self
+            .key()
+            .checks(|by| answer.check(&asked, self.certificate.group, None, by));
+        checked.unwrap()
     }
 
     pub(crate) fn sign<T: Document>(&self, says: T) -> Signed<T> {
@@ -125,14 +127,22 @@ fn place(seq: u64) -> Place {
     }
 }
 
-fn time(group: MetaGroupId, time: Stamp) -> SignedTime {
-    SignedTime {
-        group,
-        time,
-        rows: TreeSize(1),
-        root: hash("root"),
-    }
+fn checks_team(key: &GroupKey, head: &Signed<TeamHead>) -> Result<(), DocumentRefusal> {
+    let account = head.told().account;
+    key.checks(|by| head.check(account, by).map(|_| ()))
 }
+
+fn checks_space(key: &GroupKey, head: &Signed<SpaceHead>) -> Result<(), DocumentRefusal> {
+    let (account, space) = (head.told().account, head.told().space);
+    key.checks(|by| head.check(account, space, by).map(|_| ()))
+}
+
+const fn bad(why: VerifyError) -> Result<(), DocumentRefusal> {
+    Err(DocumentRefusal::NotSigned(NotByTheGroup::BadSignature(why)))
+}
+
+const NOT_KNOWN: Result<(), DocumentRefusal> =
+    Err(DocumentRefusal::NotSigned(NotByTheGroup::KeyNotKnown));
 
 pub(crate) fn team_head(signed: Stamp) -> TeamHead {
     TeamHead {
@@ -163,9 +173,8 @@ fn space_head(signed: Stamp) -> SpaceHead {
 fn what_the_group_signed_counts() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
-    assert_eq!(key.verify_time(&group.sign(time(GROUP, NOW))), Ok(()));
-    assert_eq!(key.verify_team_head(&group.sign(team_head(NOW))), Ok(()));
-    assert_eq!(key.verify_space_head(&group.sign(space_head(NOW))), Ok(()));
+    assert_eq!(checks_team(&key, &group.sign(team_head(NOW))), Ok(()));
+    assert_eq!(checks_space(&key, &group.sign(space_head(NOW))), Ok(()));
 }
 
 /// Each document that a server changes, takes from another group or signs itself.
@@ -176,30 +185,26 @@ fn nobody_else_signs_for_the_group() {
 
     // Said again with another content.
     let head = group.sign(team_head(NOW));
-    let bad = Err(VerifyError::BadSignature);
+    let wrong = bad(VerifyError::BadSignature);
     let other = TeamHead {
         place: place(6),
         ..team_head(NOW)
     };
-    assert_eq!(key.verify_team_head(&changed(&head, other)), bad);
-    // The head of the team, handed over as the time. The signature is over the name of the document too.
-    assert_eq!(key.verify_time(&changed(&head, time(GROUP, NOW))), bad);
+    assert_eq!(checks_team(&key, &changed(&head, other)), wrong);
     // Another key, under its own name and under the name of ours.
     let stranger = Group::new(GROUP, 3);
     let forged = stranger.sign(team_head(NOW));
-    assert_eq!(key.verify_team_head(&forged), Err(VerifyError::BadKey));
+    assert_eq!(checks_team(&key, &forged), NOT_KNOWN);
     let signer = group.signs.public().id();
     let signatures = forged.signatures().to_vec();
     let forged = Signed::new(team_head(NOW), signer, signatures).unwrap();
-    assert_eq!(key.verify_team_head(&forged), bad);
-    // The time of another group.
-    let of_another = group.sign(time(MetaGroupId::new(1), NOW));
-    assert_eq!(key.verify_time(&of_another), Err(VerifyError::BadKey));
+    assert_eq!(checks_team(&key, &forged), wrong);
     // A key that was stolen after its time.
+    let ended = bad(VerifyError::BadKey);
     let late = NOW.checked_add(Span::days(20)).unwrap();
-    assert_eq!(key.verify_team_head(&group.sign(team_head(late))), bad);
+    assert_eq!(checks_team(&key, &group.sign(team_head(late))), ended);
     let early = NOW.checked_sub(Span::days(11)).unwrap();
-    assert_eq!(key.verify_space_head(&group.sign(space_head(early))), bad);
+    assert_eq!(checks_space(&key, &group.sign(space_head(early))), ended);
 }
 
 /// The server hands out a certificate that no key of the map has signed, or one for a key that the map has ended.
@@ -259,17 +264,19 @@ fn a_group_signs_for_its_own_accounts_only() {
     let key = |map: &_| GroupKeys::of(map).certified(&group.certificate, ACCOUNT);
     let only = key(&map).unwrap();
     assert_eq!(only.signs_for(bob), Ok(()));
-    assert_eq!(only.verify_team_head(&group.sign(team)), Ok(()));
+    assert_eq!(checks_team(&only, &group.sign(team)), Ok(()));
 
     let theirs = other.map(3);
     map.groups.extend(theirs.groups);
     map.key_numbers.extend(theirs.key_numbers);
     let key = key(&map).unwrap();
     assert_eq!(key.signs_for(ACCOUNT), Ok(()));
-    assert_eq!(key.verify_team_head(&group.sign(team_head(NOW))), Ok(()));
+    assert_eq!(checks_team(&key, &group.sign(team_head(NOW))), Ok(()));
     assert_eq!(key.signs_for(bob), Err(NoGroupKey::GroupNotKnown));
-    let refused = Err(VerifyError::BadKey);
-    assert_eq!(key.verify_team_head(&group.sign(team)), refused);
-    assert_eq!(key.verify_space_head(&group.sign(space)), refused);
-    assert_eq!(key.verify_ends(&group.sign(ends)), refused);
+    assert_eq!(checks_team(&key, &group.sign(team)), NOT_KNOWN);
+    assert_eq!(checks_space(&key, &group.sign(space)), NOT_KNOWN);
+    let of = ends.space;
+    let ends = group.sign(ends);
+    let ends = key.checks(|by| ends.check(bob, of, by).map(|_| ()));
+    assert_eq!(ends, NOT_KNOWN);
 }

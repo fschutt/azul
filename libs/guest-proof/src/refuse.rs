@@ -19,7 +19,7 @@ pub struct SignedLie {
     pub came: Signed<TeamHead>,
 }
 
-/// Why an answer shows nothing. After every one of these the asker knows what he knew before, and "not known"
+/// Why an answer is not taken. After every one of these the asker knows what he knew before, and "not known"
 /// stays "not known": none of them says that somebody does not belong to the team.
 ///
 /// Implements planning/architecture.md section 5.12.
@@ -30,6 +30,11 @@ pub enum NoProof {
     /// The head is of another account than the one that was asked about.
     #[error("the head is of another account")]
     OtherAccount,
+    /// The head names a key that is not known here as one of the metadata group of this account, or nobody here knows
+    /// which group has the account. That is no lie of anybody: a guest often has no map with that group yet, and a
+    /// group has a new key from time to time. The program gets the map and asks again.
+    #[error("the key of the metadata group that keeps this account is not known here")]
+    KeyNotKnown,
     /// The metadata group did not sign the head.
     #[error("the signature of the head does not hold")]
     HeadNotSigned,
@@ -146,8 +151,8 @@ pub enum NoProof {
 pub enum WhoIsWrong {
     /// Nobody has to be. The answer was slow, or the node is behind. Ask again, also another node.
     AskAgain,
-    /// The answer cannot come from an honest storage. Tell the person, keep what came, take nothing more about
-    /// this account.
+    /// The answer cannot come from an honest storage. Tell the person, keep what came, and take no more answers
+    /// about this account.
     TheStorage,
 }
 
@@ -157,6 +162,7 @@ impl NoProof {
     pub fn who_is_wrong(&self) -> WhoIsWrong {
         match self {
             NoProof::NotFresh(_)
+            | NoProof::KeyNotKnown
             | NoProof::TooEarly { .. }
             | NoProof::SignerNotShown { .. }
             | NoProof::NoRight { .. }

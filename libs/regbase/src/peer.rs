@@ -98,6 +98,13 @@ impl PeerAddress {
         self.device
     }
 
+    /// Until when the device says that it is there. Like [`PeerAddress::device`] it is what the address
+    /// says, and nobody has checked it: a server that shows addresses to others leaves one out whose
+    /// time is over, and whoever opens a connection asks [`PeerAddress::check`].
+    pub fn until(&self) -> LeaderTime {
+        self.until
+    }
+
     /// The address, when the device signed it and its time is not over.
     ///
     /// `key` is the key of [`PeerAddress::device`] in the signed list of its member, read now: the
