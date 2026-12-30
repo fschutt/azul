@@ -99,9 +99,28 @@ pub struct Remote {
     pub seconds: u64,
 }
 
+/// Who asks the shared cache: how long it waits when `AZCI_CACHE_TIMEOUT_S` names no time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// A compile goes on without the answer, so it waits 4 seconds.
+    Compile,
+    /// `azci cache pull` has no other way to its entries, so it waits as long as a request may take.
+    Pull,
+}
+
+impl Asker {
+    fn seconds(self) -> u64 {
+        match self {
+            Asker::Compile => DEFAULT_SECONDS,
+            Asker::Pull => MOST_SECONDS,
+        }
+    }
+}
+
 /// `AZCI_CACHE_TIMEOUT_S`: seconds, 1 to 30. A text that is no such number is said and replaced.
-pub fn seconds_from(named: Option<&str>) -> u64 {
-    let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return DEFAULT_SECONDS };
+pub fn seconds_from(named: Option<&str>, asker: Asker) -> u64 {
+    let unnamed = asker.seconds();
+    let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return unnamed };
     match text.parse::<u64>() {
         Ok(n) if (LEAST_SECONDS..=MOST_SECONDS).contains(&n) => n,
         Ok(n) => {
@@ -110,8 +129,8 @@ pub fn seconds_from(named: Option<&str>) -> u64 {
             used
         }
         Err(_) => {
-            eprintln!("AzCI: compile cache: AZCI_CACHE_TIMEOUT_S={text} is no number of seconds: {DEFAULT_SECONDS} is used");
-            DEFAULT_SECONDS
+            eprintln!("AzCI: compile cache: AZCI_CACHE_TIMEOUT_S={text} is no number of seconds: {unnamed} is used");
+            unnamed
         }
     }
 }
@@ -119,6 +138,11 @@ pub fn seconds_from(named: Option<&str>) -> u64 {
 /// The remote of the environment: `AZCI_CACHE_REMOTE=off` (or `0`) has none; an address names one; without the variable it is
 /// [`DEFAULT_URL`] in a build that holds the release key (a build without it could believe no answer of it).
 pub fn remote_from(get: &dyn Fn(&str) -> Option<String>, release_key_is_there: bool) -> Option<Remote> {
+    remote_for(Asker::Compile, get, release_key_is_there)
+}
+
+/// [`remote_from`] with the wait of `asker`.
+pub fn remote_for(asker: Asker, get: &dyn Fn(&str) -> Option<String>, release_key_is_there: bool) -> Option<Remote> {
     let named = get("AZCI_CACHE_REMOTE").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let url = match named.as_deref() {
         Some("off" | "0" | "none") => return None,
@@ -127,7 +151,7 @@ pub fn remote_from(get: &dyn Fn(&str) -> Option<String>, release_key_is_there: b
         None => return None,
     };
     match crate::cache_db::server_of(&url) {
-        Ok(url) => Some(Remote { url, seconds: seconds_from(get("AZCI_CACHE_TIMEOUT_S").as_deref()) }),
+        Ok(url) => Some(Remote { url, seconds: seconds_from(get("AZCI_CACHE_TIMEOUT_S").as_deref(), asker) }),
         Err(why) => {
             eprintln!("AzCI: compile cache: AZCI_CACHE_REMOTE: {why}; the shared cache is not used");
             None

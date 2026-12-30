@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::{
     cache::{self, CacheStore, ChainStore, Entry, LocalStore, POOL_SCOPE},
-    cache_http::{self, Direct, HttpStore, Remote, Sender},
+    cache_http::{self, Asker, Direct, HttpStore, Sender},
     cache_pull_rust::Rust,
     cache_pull_target,
     cache_trust::{self, Trust},
@@ -297,15 +297,6 @@ impl Pace {
         let at = (*next).max(now);
         *next = at + self.gap;
         at - now
-    }
-}
-
-/// The shared cache as a pull asks it. A lookup of a compile gives a request 4 seconds, because the compile can go on without the answer. A
-/// pull has no other way to its entries, so it waits as long as a request may take, unless `AZCI_CACHE_TIMEOUT_S` names a time.
-fn patient(remote: Remote, named: Option<&str>) -> Remote {
-    match named.map(str::trim) {
-        None | Some("") => Remote { seconds: cache_http::MOST_SECONDS, ..remote },
-        Some(_) => remote,
     }
 }
 
@@ -833,10 +824,9 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         None => (wanted_of(&asked, &rust)?, None),
     };
     let release = cache_trust::release_key().ok();
-    let Some(remote) = cache_http::remote_from(&get, release.is_some()) else {
+    let Some(remote) = cache_http::remote_for(Asker::Pull, &get, release.is_some()) else {
         return Err("the shared cache is off: AZCI_CACHE_REMOTE names the address that pull copies from".to_string());
     };
-    let remote = patient(remote, get("AZCI_CACHE_TIMEOUT_S").as_deref());
     let local = LocalStore::open(dir, limit_bytes)?;
     let (pace, limited, requests, started) = (Arc::new(Pace::new(PER_SECOND)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Instant::now());
     let paced = || -> Box<dyn Sender> {

@@ -338,7 +338,7 @@ pub fn parse_case(text: &str, id: &str, dir: &Path) -> Result<Case, String> {
         let setup = text_of(run_table, "setup", &place)?.filter(|s| !s.trim().is_empty());
         for (part, script) in [("command", Some(&command)), ("setup", setup.as_ref())] {
             if let Some(found) = script.and_then(|s| placeholder_in(s)) {
-                return Err(format!("{place}: {part} holds {found}. A script reads the folders from its environment, for example \"$AZCI_CASE/a.c\""));
+                return Err(format!("{place}: {part} holds {found}. A script reads the folders from its environment, for example $AZCI_CASE/a.c"));
             }
         }
         let timeout_s = match number_of(run_table, "timeout", &place)? {

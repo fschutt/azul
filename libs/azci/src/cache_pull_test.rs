@@ -10,6 +10,7 @@ use super::*;
 use crate::scratch::Scratch;
 use crate::{
     cache::{blob_id, id_of, Meta, Output, Place, Producer, Signer},
+    cache_http::Remote,
     cache_trust::{sign_entry, Pool, Signing},
 };
 
@@ -686,14 +687,6 @@ fn a_store_of_a_pull_asks_again_after_a_failure() {
     assert!(pulling.entries(&key).is_err() && compiling.entries(&key).is_err());
     assert!(pulling.entries(&key).unwrap().is_empty());
     assert!(compiling.entries(&key).is_err(), "a compile leaves the host alone");
-}
-
-#[test]
-fn a_pull_waits_longer_than_a_lookup_of_a_compile() {
-    let remote = |seconds| Remote { url: "https://cache.test".to_string(), seconds };
-    assert_eq!(patient(remote(cache_http::DEFAULT_SECONDS), None), remote(cache_http::MOST_SECONDS));
-    assert_eq!(patient(remote(cache_http::DEFAULT_SECONDS), Some(" ")), remote(cache_http::MOST_SECONDS));
-    assert_eq!(patient(remote(2), Some("2")), remote(2), "the time that a person names counts");
 }
 
 /// A sender that records the addresses it was asked for and answers 200 with a fixed body.
