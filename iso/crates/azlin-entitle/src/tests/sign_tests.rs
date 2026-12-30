@@ -1,25 +1,40 @@
-//! N10 and N11: signing covers every field and the domain, and only a payments key the map key vouches for verifies.
-//! Every test enters through `sign` and `verify_signed` (keycert's `Directory::verify` underneath).
+//! N10 and N11: the signature covers every field of a draft, and only a payments key of the map verifies.
+//! Every test enters through `sign`; the check is the registry's own, `azlin_creds::verify_entitlement`.
 
-use azlin_keycert::{KeyRefusal, SignError as KeySignError, SignerId};
+use azlin_creds::{
+    sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, EntitlementFor,
+    SignError as KeySignError, SignOrder, SignedEntitlement,
+};
+use azlin_keys::{Secret, Span};
+use azlin_regbase::{LeaderTime, SignatureSet, SignerPublic};
+use azlin_seams::ByteCount;
 
 use super::*;
 use crate::{
-    sign, verify_signed, Canon, CanonError, DraftError, Enqueued, EntState, EntitlementDraft,
-    MemOutbox, Outbox, OutboxConfig, ProvisionalCanon, SignError, ENTITLEMENT_DOMAIN, MAX_SIGNED,
+    sign, DraftError, Enqueued, EntitlementDraft, Issued, Issuer, MemOutbox, NotIssued, Outbox,
+    OutboxConfig, PaymentsKey, SignError,
 };
+
+/// The first second of day `n`: a registry's clock.
+fn on(n: u32) -> LeaderTime {
+    day(n).start().start()
+}
+
+fn verdict(entitlement: &Issued, map: &AnchorSet, now: LeaderTime) -> Result<(), EntitlementError> {
+    verify_entitlement(entitlement.paper(), map, now).map(|_| ())
+}
 
 fn sample() -> EntitlementDraft {
     EntitlementDraft {
         account: acct(1),
-        kind: Kind::Team,
+        kind: AccountKind::Team,
         seats: 25,
         quota: ByteSize::gb(5_000),
         retention: Days::new(90),
-        features: Features::new(["audit", "sso", "team"]).unwrap(),
+        features: features(&["audit", "sso", "team"]),
         period_until: Some(day(2000)),
-        state: EntState::Active,
-        regions_allowed: Regions::new([1, 2, 3]).unwrap(),
+        state: EntitlementState::Active,
+        regions_allowed: regions(&[1, 2, 3]),
         issued_at: day(1500),
         version: 7,
     }
@@ -52,7 +67,7 @@ fn variants(d: &EntitlementDraft) -> Vec<(&'static str, EntitlementDraft)> {
         (
             "kind",
             EntitlementDraft {
-                kind: Kind::Business,
+                kind: AccountKind::Business,
                 ..d.clone()
             },
         ),
@@ -80,7 +95,7 @@ fn variants(d: &EntitlementDraft) -> Vec<(&'static str, EntitlementDraft)> {
         (
             "features",
             EntitlementDraft {
-                features: Features::new(["audit", "sso"]).unwrap(),
+                features: features(&["audit", "sso"]),
                 ..d.clone()
             },
         ),
@@ -101,14 +116,14 @@ fn variants(d: &EntitlementDraft) -> Vec<(&'static str, EntitlementDraft)> {
         (
             "state",
             EntitlementDraft {
-                state: EntState::Lapsed,
+                state: EntitlementState::Lapsed,
                 ..d.clone()
             },
         ),
         (
             "regions_allowed",
             EntitlementDraft {
-                regions_allowed: Regions::new([1, 2]).unwrap(),
+                regions_allowed: regions(&[1, 2]),
                 ..d.clone()
             },
         ),
@@ -130,45 +145,76 @@ fn variants(d: &EntitlementDraft) -> Vec<(&'static str, EntitlementDraft)> {
 }
 
 #[test]
-fn n10_signing_covers_every_field() {
-    let map = signer(9);
-    let pay = signer(1);
-    let dir = directory(
-        &map,
-        vec![statement(Role::Payments, 1, &pay, 100, None, "payments-1")],
-        vec![],
-    );
-    let d = sample();
-    let signed = sign(&d, &ProvisionalCanon, &pay).unwrap();
+fn the_claims_say_what_the_draft_says() {
+    // exhaustive: a field added to the claims breaks this line
+    let EntitlementClaims {
+        whom,
+        kind,
+        seats,
+        quota,
+        retention,
+        features: names,
+        period_until,
+        state,
+        regions_allowed,
+        issued_at,
+        version,
+    } = sample().claims();
+    assert_eq!(whom, EntitlementFor::Account(acct(1)));
+    assert_eq!((kind, seats, version), (AccountKind::Team, 25, 7));
+    assert_eq!(quota, ByteCount::new(5_000_000_000_000));
+    assert_eq!(retention, Span::days(90));
+    assert_eq!(names, features(&["team", "sso", "audit"]));
+    assert_eq!(regions_allowed, regions(&[3, 2, 1]));
+    assert_eq!(state, EntitlementState::Active);
+    // a day is its first second
+    assert_eq!(issued_at.start().as_secs(), 1500 * 86_400);
     assert_eq!(
-        (signed.account, signed.version, signed.issued_at, signed.key),
-        (d.account, 7, day(1500), pay.key_id())
+        period_until.map(|end| end.start().as_secs()),
+        Some(2000 * 86_400)
     );
-    verify_signed(&signed, &dir, at(1000)).unwrap();
+    // no end stays no end, and is not the day 0
+    let endless = EntitlementDraft {
+        period_until: None,
+        ..sample()
+    };
+    assert_eq!(endless.claims().period_until, None);
+}
+
+#[test]
+fn n10_signing_covers_every_field() {
+    let pay = signer(1);
+    let map = anchors(vec![window(&pay, 1000, None)]);
+    let d = sample();
+    let signed = sign(&d, &pay, &mut random(1)).unwrap();
+    assert_eq!(
+        (signed.account(), signed.version(), signed.issued_at()),
+        (d.account, 7, day(1500))
+    );
+    assert_eq!(*signed.paper().key(), pay.public().id());
+    assert_eq!(verdict(&signed, &map, on(1501)), Ok(()));
 
     // every field of the draft is in the bytes, and the signature of the old bytes is no signature of the new
     let mut names = Vec::new();
     for (name, changed) in variants(&d) {
-        let other = ProvisionalCanon.signing_bytes(&changed).unwrap();
+        let forged = SignedEntitlement::from_parts(
+            changed.claims(),
+            *signed.paper().key(),
+            signed.paper().signature().clone(),
+        )
+        .unwrap();
         assert_ne!(
-            other, signed.bytes,
+            forged.payload(),
+            signed.paper().payload(),
             "changing {name} must change the signed bytes"
         );
-        let verdict = dir.verify(
-            Role::Payments,
-            &signed.key,
-            at(1000),
-            &ENTITLEMENT_DOMAIN,
-            &other,
-            &signed.sig,
-        );
         assert_eq!(
-            verdict.err(),
-            Some(KeyRefusal::BadSignature),
+            verify_entitlement(&forged, &map, on(1501)).map(|_| ()),
+            Err(EntitlementError::BadSignature),
             "changing {name} must break the signature"
         );
-        let resigned = sign(&changed, &ProvisionalCanon, &pay).unwrap();
-        verify_signed(&resigned, &dir, at(1000)).unwrap();
+        let resigned = sign(&changed, &pay, &mut random(2)).unwrap();
+        assert_eq!(verdict(&resigned, &map, on(1501)), Ok(()), "{name}");
         if names.last() != Some(&name) {
             names.push(name);
         }
@@ -181,205 +227,124 @@ fn n10_signing_covers_every_field() {
 }
 
 #[test]
-fn n10_the_domain_is_inside_the_signed_bytes() {
-    let map = signer(9);
-    let pay = signer(1);
-    let dir = directory(
-        &map,
-        vec![statement(Role::Payments, 1, &pay, 100, None, "payments-1")],
-        vec![],
-    );
-    let signed = sign(&sample(), &ProvisionalCanon, &pay).unwrap();
-    assert_eq!(ENTITLEMENT_DOMAIN.as_str(), "azlin-entitlement-v2");
-    // the signer framed domain || 0x00 || bytes: the same bytes under any other domain do not verify
-    let framed = signing_input(&ENTITLEMENT_DOMAIN, &signed.bytes);
-    assert!(framed.starts_with(b"azlin-entitlement-v2\0"));
-    assert_eq!(&framed[21..], signed.bytes.as_slice());
-    for other in [
-        "azlin-entitlement-v1",
-        "azlin-credential-v2",
-        "azlin-team-log-v1",
-        "azlin-entitlement-v",
-    ] {
-        let verdict = dir.verify(
-            Role::Payments,
-            &signed.key,
-            at(1000),
-            &Domain::new(other),
-            &signed.bytes,
-            &signed.sig,
-        );
-        assert_eq!(
-            verdict.err(),
-            Some(KeyRefusal::BadSignature),
-            "under {other}"
-        );
-    }
-    // a boundary moved between the domain and the message does not verify either
-    let verdict = dir.verify(
-        Role::Payments,
-        &signed.key,
-        at(1000),
-        &Domain::new("azlin-entitlement-v"),
-        &[b"2".as_slice(), &signed.bytes].concat(),
-        &signed.sig,
-    );
-    assert_eq!(verdict.err(), Some(KeyRefusal::BadSignature));
-}
-
-#[test]
 fn n10_the_bytes_of_a_draft_have_one_spelling_and_a_second_signing_is_a_repeat() {
-    let map = signer(9);
     let pay = signer(1);
-    let dir = directory(
-        &map,
-        vec![statement(Role::Payments, 1, &pay, 100, None, "payments-1")],
-        vec![],
-    );
-    let a = sign(&sample(), &ProvisionalCanon, &pay).unwrap();
-    let b = sign(&sample(), &ProvisionalCanon, &pay).unwrap();
-    assert_eq!((&a.bytes, a.key), (&b.bytes, b.key));
+    let map = anchors(vec![window(&pay, 1000, None)]);
+    let mut drawn = random(3);
+    let a = sign(&sample(), &pay, &mut drawn).unwrap();
+    let b = sign(&sample(), &pay, &mut drawn).unwrap();
+    assert!(a.says_the_same(&b));
     // the post-quantum signature takes random bytes: the second signature is another one, and both verify
-    assert_ne!(a.sig, b.sig);
-    verify_signed(&a, &dir, at(1000)).unwrap();
-    verify_signed(&b, &dir, at(1000)).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(verdict(&a, &map, on(1501)), Ok(()));
+    assert_eq!(verdict(&b, &map, on(1501)), Ok(()));
     // a draft that is handed over twice (the service stopped before its mark) is queued once
     let mut queue = Outbox::new(MemOutbox::new(), OutboxConfig::default()).unwrap();
     assert_eq!(queue.enqueue(secs(0), a.clone()), Ok(Enqueued::Queued));
     assert_eq!(queue.enqueue(secs(1), b), Ok(Enqueued::AlreadyQueued));
     assert_eq!(queue.due(secs(1), 10).unwrap(), vec![a]);
-    // the features are a set: two spellings of it are one value
-    let one = EntitlementDraft {
-        features: Features::new(["team", "audit", "sso", "audit"]).unwrap(),
-        ..sample()
-    };
-    assert_eq!(one, sample());
-    assert_eq!(
-        ProvisionalCanon.signing_bytes(&one).unwrap(),
-        ProvisionalCanon.signing_bytes(&sample()).unwrap()
-    );
 }
 
 #[test]
-fn n10_a_draft_that_may_not_be_signed_or_a_signer_that_declines_makes_no_entitlement() {
-    let pay = signer(1);
+fn n10_a_draft_that_may_not_be_signed_makes_no_entitlement() {
     let zero = EntitlementDraft {
         version: 0,
         ..sample()
     };
     assert_eq!(
-        sign(&zero, &ProvisionalCanon, &pay),
+        sign(&zero, &signer(1), &mut random(1)),
         Err(SignError::Draft(DraftError::VersionZero))
     );
+}
 
-    struct Declining;
-    impl azlin_keycert::KeySigner for Declining {
-        fn key_id(&self) -> SignerId {
-            SignerId::from_bytes([0; SignerId::LEN])
-        }
-        fn sign(&self, _: &Domain, _: &[u8]) -> Result<SignatureSet, KeySignError> {
-            Err(KeySignError::Declined)
+/// A holder of a key that does not sign the way it should.
+enum BadHolder {
+    /// The person at the prompt says no.
+    Declines(SeedSigner),
+    /// It says it is one key and signs with another.
+    SignsWithAnother(SeedSigner, SeedSigner),
+}
+
+impl Signer for BadHolder {
+    fn public(&self) -> SignerPublic {
+        match self {
+            BadHolder::Declines(key) | BadHolder::SignsWithAnother(key, _) => key.public(),
         }
     }
-    assert_eq!(
-        sign(&sample(), &ProvisionalCanon, &Declining),
-        Err(SignError::Signer(KeySignError::Declined))
-    );
 
-    struct Broken;
-    impl Canon for Broken {
-        fn signing_bytes(&self, _: &EntitlementDraft) -> Result<Vec<u8>, CanonError> {
-            Err(CanonError::TooLong)
+    fn sign(&self, order: &SignOrder, ent: &mut dyn Entropy) -> Result<SignatureSet, KeySignError> {
+        match self {
+            BadHolder::Declines(_) => Err(KeySignError::Refused),
+            BadHolder::SignsWithAnother(_, other) => other.sign(order, ent),
         }
     }
-    assert_eq!(
-        sign(&sample(), &Broken, &pay),
-        Err(SignError::Canon(CanonError::TooLong))
-    );
-
-    struct Huge;
-    impl Canon for Huge {
-        fn signing_bytes(&self, _: &EntitlementDraft) -> Result<Vec<u8>, CanonError> {
-            Ok(vec![0; MAX_SIGNED.to_usize() + 1])
-        }
-    }
-    assert_eq!(sign(&sample(), &Huge, &pay), Err(SignError::TooLarge));
 }
 
 #[test]
-fn n11_only_the_payments_key_signs() {
-    const T: i64 = 1_000_000;
-    let map = signer(9);
-    let old = signer(1); // payments generation 1: until T
-    let new = signer(2); // payments generation 2: from T - 1 h
-    let ops = signer(3); // an operator key
-    let stolen = signer(4); // a payments key, revoked from second 500
-    let stranger = signer(5); // vouched for by nobody
-    let dir = directory(
-        &map,
-        vec![
-            statement(Role::Payments, 1, &old, 100, Some(T), "payments-1"),
-            statement(Role::Payments, 2, &new, T - 3600, None, "payments-2"),
-            statement(Role::Operator, 1, &ops, 100, None, "ops"),
-            statement(Role::Payments, 3, &stolen, 100, None, "payments-3"),
-        ],
-        vec![(Role::Payments, &stolen, 500)],
-    );
-    let draft = sample();
-    let by = |who: &MemorySigner| sign(&draft, &ProvisionalCanon, who).unwrap();
-
-    // the payments key signs
-    verify_signed(&by(&old), &dir, at(1000)).unwrap();
-
-    // an operator-role key does not, however valid it is in its own role
-    let verdict = verify_signed(&by(&ops), &dir, at(1000));
-    assert_eq!(verdict.err(), Some(KeyRefusal::NoSuchKey));
-    // a key nobody vouches for does not
-    assert_eq!(
-        verify_signed(&by(&stranger), &dir, at(1000)).err(),
-        Some(KeyRefusal::NoSuchKey)
-    );
-
-    // a retired key (outside its window) does not, and a not yet valid one does not
-    assert_eq!(
-        verify_signed(&by(&old), &dir, at(T)).err(),
-        Some(KeyRefusal::Expired)
-    );
-    assert_eq!(
-        verify_signed(&by(&new), &dir, at(1000)).err(),
-        Some(KeyRefusal::NotYetValid)
-    );
-    assert_eq!(
-        verify_signed(&by(&old), &dir, at(50)).err(),
-        Some(KeyRefusal::NotYetValid)
-    );
-
-    // a revoked key does not, from the second of the revocation on; before it, it still does (retroactive by design)
-    assert_eq!(
-        verify_signed(&by(&stolen), &dir, at(500)).err(),
-        Some(KeyRefusal::Revoked)
-    );
-    assert_eq!(
-        verify_signed(&by(&stolen), &dir, at(9_999)).err(),
-        Some(KeyRefusal::Revoked)
-    );
-    verify_signed(&by(&stolen), &dir, at(499)).unwrap();
-
-    // a rotation: the old key until T and the new from T - 1 h verify both inside the overlap
-    let inside = T - 1800;
-    verify_signed(&by(&old), &dir, at(inside)).unwrap();
-    verify_signed(&by(&new), &dir, at(inside)).unwrap();
-    // after T only the new one
-    assert_eq!(
-        verify_signed(&by(&old), &dir, at(T + 1)).err(),
-        Some(KeyRefusal::Expired)
-    );
-    verify_signed(&by(&new), &dir, at(T + 1)).unwrap();
+fn n10_a_holder_that_declines_or_signs_with_another_key_makes_no_entitlement() {
+    for (holder, why) in [
+        (
+            BadHolder::Declines(signer(1)),
+            EntitlementError::Sign(KeySignError::Refused),
+        ),
+        (
+            BadHolder::SignsWithAnother(signer(1), signer(2)),
+            EntitlementError::SignerFault,
+        ),
+    ] {
+        assert_eq!(
+            sign(&sample(), &holder, &mut random(1)),
+            Err(SignError::Entitlement(why))
+        );
+    }
 }
 
 #[test]
-fn n11_the_same_code_path_signs_for_the_payments_service_and_for_azctl() {
-    // AzCtl's `account invite` signs an Invited draft with the payments key from the Keychain: `sign`, the same function
+fn n11_only_a_payments_key_of_the_map_verifies() {
+    let old = signer(1); // the payments key until day 1600
+    let new = signer(2); // the payments key from day 1590 on
+    let ops = signer(3); // an operator's key
+    let stolen = signer(4); // a payments key, revoked from day 1550 on
+    let stranger = signer(5); // in no map
+    let map = AnchorSet {
+        operator: vec![window(&ops, 0, None)],
+        ..anchors(vec![
+            window(&old, 1000, Some(1600)),
+            window(&new, 1590, None),
+            KeyWindow {
+                revoked_from: Some(on(1550)),
+                ..window(&stolen, 1000, None)
+            },
+        ])
+    };
+    let by = |who: &SeedSigner, issued: u32| {
+        let draft = EntitlementDraft {
+            issued_at: day(issued),
+            ..sample()
+        };
+        verdict(
+            &sign(&draft, who, &mut random(1)).unwrap(),
+            &map,
+            on(10_000),
+        )
+    };
+    // the payments key verifies, and what it signed in its time stays good after it was replaced
+    assert_eq!(by(&old, 1500), Ok(()));
+    // an operator's key does not, however good it is for the operator's own papers, and a stranger's does not
+    assert_eq!(by(&ops, 1500), Err(EntitlementError::UnknownKey));
+    assert_eq!(by(&stranger, 1500), Err(EntitlementError::UnknownKey));
+    // around the change of the key: both on the days they share, then only the new one
+    assert_eq!((by(&old, 1595), by(&new, 1595)), (Ok(()), Ok(())));
+    assert_eq!(by(&old, 1600), Err(EntitlementError::KeyWindow));
+    assert_eq!(by(&new, 1589), Err(EntitlementError::KeyWindow));
+    // a revoked key: from the day of the revocation on
+    assert_eq!(by(&stolen, 1549), Ok(()));
+    assert_eq!(by(&stolen, 1550), Err(EntitlementError::Revoked));
+}
+
+#[test]
+fn n11_a_program_that_has_the_key_at_hand_issues_through_the_same_call() {
+    // AzCtl's `account invite` signs an Invited draft with the payments key: `PaymentsKey`
     let book = book();
     let mut l = ledger(&book);
     let draft = l
@@ -387,65 +352,38 @@ fn n11_the_same_code_path_signs_for_the_payments_service_and_for_azctl() {
         .unwrap()
         .draft
         .unwrap();
-    let map = signer(9);
     let pay = signer(1);
-    let dir = directory(
-        &map,
-        vec![statement(Role::Payments, 1, &pay, 100, None, "payments-1")],
-        vec![],
-    );
-    let signed = sign(&draft, &ProvisionalCanon, &pay).unwrap();
-    verify_signed(&signed, &dir, at(1000)).unwrap();
-    assert_eq!((signed.account, signed.version), (acct(1), 1));
+    let map = anchors(vec![window(&pay, 100, None)]);
+    let signed = PaymentsKey {
+        signer: &pay,
+        random: &mut random(1),
+    }
+    .issue(&draft)
+    .unwrap();
+    assert_eq!(verdict(&signed, &map, on(1001)), Ok(()));
+    assert_eq!((signed.account(), signed.version()), (acct(1), 1));
 }
 
 #[test]
-fn n10_the_provisional_layout_is_the_documented_one() {
-    // written from the layout in the documentation of `ProvisionalCanon`, not from its code
-    let mut want: Vec<u8> = vec![1]; // the format byte
-    want.extend_from_slice(&[1u8; 16]); // the account
-    want.push(2); // kind: team
-    want.extend_from_slice(&25u32.to_be_bytes()); // seats
-    want.extend_from_slice(&5_000_000_000_000u64.to_be_bytes()); // 5,000 GB
-    want.extend_from_slice(&90u32.to_be_bytes()); // retention
-    want.extend_from_slice(&3u16.to_be_bytes()); // three features, sorted
-    for name in ["audit", "sso", "team"] {
-        want.push(u8::try_from(name.len()).unwrap());
-        want.extend_from_slice(name.as_bytes());
-    }
-    let tail = |period: &[u8], state: u8| {
-        let mut tail = period.to_vec();
-        tail.push(state); // 0: active, 1: lapsed
-        tail.extend_from_slice(&3u16.to_be_bytes()); // three regions
-        for region in [1u16, 2, 3] {
-            tail.extend_from_slice(&region.to_be_bytes());
-        }
-        tail.extend_from_slice(&1500u32.to_be_bytes()); // issued_at
-        tail.extend_from_slice(&7u64.to_be_bytes()); // version
-        tail
-    };
-    let mut with_period = want.clone();
-    with_period.extend(tail(&[&[1u8][..], &2000u32.to_be_bytes()].concat(), 0));
-    assert_eq!(
-        ProvisionalCanon.signing_bytes(&sample()).unwrap(),
-        with_period
-    );
-
-    // the state word is one byte of its own: lapsed is 1
-    let mut lapsed = want.clone();
-    lapsed.extend(tail(&[&[1u8][..], &2000u32.to_be_bytes()].concat(), 1));
-    let draft = EntitlementDraft {
-        state: EntState::Lapsed,
-        ..sample()
-    };
-    assert_eq!(ProvisionalCanon.signing_bytes(&draft).unwrap(), lapsed);
-
-    // no end: a single 0 where the period stood
-    let mut no_period = want;
-    no_period.extend(tail(&[0u8], 0));
-    let draft = EntitlementDraft {
-        period_until: None,
-        ..sample()
-    };
-    assert_eq!(ProvisionalCanon.signing_bytes(&draft).unwrap(), no_period);
+fn an_entitlement_reads_back_from_its_row_and_an_invitation_is_none_of_an_account() {
+    let pay = signer(1);
+    let signed = sign(&sample(), &pay, &mut random(1)).unwrap();
+    let row = signed.paper().encode().unwrap();
+    assert_eq!(Issued::decode(&row), Ok(signed));
+    // a row that was cut off is an error, never an entitlement
+    assert!(matches!(
+        Issued::decode(&row[..row.len() - 1]),
+        Err(NotIssued::Malformed(_))
+    ));
+    // an invitation is good for whoever shows its secret first: it has no account to queue it under
+    let invitation = sign_entitlement(
+        &pay,
+        EntitlementClaims {
+            whom: EntitlementFor::who_shows(&Secret::from_bytes([7; 32])),
+            ..sample().claims()
+        },
+        &mut random(1),
+    )
+    .unwrap();
+    assert_eq!(Issued::of(invitation), Err(NotIssued::NotForAnAccount));
 }

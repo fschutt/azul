@@ -165,7 +165,7 @@ pub(crate) fn begin(
 /// - `EnrolledBy::Quorum`: the verified entry must carry the quorum and the account's
 ///   `device_approval` must allow it; the device stays `Pending` with `hold_until` = now plus the
 ///   policy's `enroll_hold`, exact.
-/// - `EnrolledBy::RecoveryCode`: for a MANAGED member the evidence must say the fresh single sign-on
+/// - `EnrolledBy::Code` and `EnrolledBy::Contacts`: for a MANAGED member the evidence must say the fresh single sign-on
 ///   attestation AND the escrow opening happened (each necessary, neither sufficient); for an
 ///   unmanaged member (personal, family) the hold alone applies (the passkey and code wraps are on
 ///   by default there, section 5.5). The device stays `Pending` with the hold, exact.
@@ -234,7 +234,11 @@ pub(crate) fn approve(
                 Some(hold_end(ctx, &account_row.policy.core)?),
             )
         }
-        EnrolledBy::RecoveryCode => {
+        // The first device of an account or of an invited person comes with an entry of its own, and nobody approves it here.
+        EnrolledBy::Genesis | EnrolledBy::Invite => {
+            return Ok(refused(DeviceRefusal::ApprovalNotAllowed));
+        }
+        EnrolledBy::Code | EnrolledBy::Contacts => {
             if member_row.managed {
                 let enough = matches!(
                     facts.recovery,

@@ -5,8 +5,9 @@ use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::Placer;
 
 use super::heal::{rest, Rest};
-use super::plan::Behind;
-use super::tests::{chunk, map12, write, Chunk, Stage0};
+use super::plan::{Behind, Owes};
+use super::settled_test::{with_an_odd_disk, write_oddly, NOW};
+use super::tests::{chunk, map12, read, write, Chunk, Stage0};
 use super::*;
 
 const HOUR: i64 = 3_600;
@@ -93,10 +94,11 @@ async fn what_lies_on_quiet_disks_is_no_loss_and_rings_after_an_hour() {
     assert!(!words.contains("off-site"), "{words}");
 }
 
-/// One piece is there and two lie on quiet disks: 3 are not enough, whoever comes back. RED when it is not counted
-/// whether the quiet disks have enough.
+/// One piece is there and two lie on quiet disks. The map says that 3 are all there can be, and still nobody may call the
+/// chunk lost while these disks are quiet: they may have taken other pieces for somebody who was away. It holds the update,
+/// and after an hour it rings. RED when it counts as lost, or never rings.
 #[tokio::test]
-async fn quiet_disks_that_do_not_have_enough_do_not_hide_a_loss() {
+async fn nothing_is_lost_while_a_disk_is_quiet_that_may_have_it() {
     let s = two_disks_quiet();
     let (c, quiet, others) = over_the_quiet_ones(&s);
     let without = [quiet[0], quiet[1], others[0], others[1], others[2]];
@@ -104,8 +106,89 @@ async fn quiet_disks_that_do_not_have_enough_do_not_hide_a_loss() {
     let gone = crate::util::now() + 60;
     s.pass(gone).await;
     let r = s.pass(gone + 300).await;
+    assert_eq!((r.short.all, r.short.maybe), (1, 1), "{:?}", r.short);
+    assert_eq!(r.short.ring(), Ring::Warning);
+    let health = s.engine.health();
+    assert_eq!((health.lost_chunks, health.may_come_back), (1, 1));
+
+    let r = s.pass(gone + HOUR + 1).await;
+    assert_eq!((r.short.all, r.short.long_maybe), (1, 1), "{:?}", r.short);
+    assert_eq!(r.short.ring(), Ring::Alarm);
+    let words = r.short.words();
+    assert!(words.contains("bring their server back"), "{words}");
+    assert!(!words.contains("off-site"), "{words}");
+}
+
+/// Three pieces are at home. The others lie on a disk that no list of the group names, because everybody else was away or
+/// full when they were written. RED when only the lists are asked before a chunk counts as lost: somebody would be woken,
+/// and would bring old bytes from the off-site copy. iso/mutants/LOST-WITHOUT-ASKING.patch brings the fault back.
+#[tokio::test]
+async fn a_chunk_is_lost_only_when_every_disk_has_said_that_it_has_none_of_it() {
+    let s = Stage0::new();
+    let (c, disk) = with_an_odd_disk(&s);
+    write_oddly(&s, &c, &[3, 4, 5], disk).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(r.short, Short::default());
+    assert!(r.lost.is_empty(), "{:?}", r.lost);
+    // and the same pass has brought them home
+    let homes = s.placement(c.pg).disks;
+    for pos in 0..6u8 {
+        let there = read(&s, homes[usize::from(pos)], &c, pos).await;
+        assert_eq!(
+            there.as_deref(),
+            Some(&c.shards[usize::from(pos)][..]),
+            "{pos}"
+        );
+    }
+
+    // with nothing on that disk it is a loss, and it says so at once
+    let s = Stage0::new();
+    let (c, _) = with_an_odd_disk(&s);
+    write(&s, &c, &[3, 4, 5]).await;
+    let r = s.pass(NOW).await;
     assert_eq!((r.short.all, r.short.lost()), (1, 1), "{:?}", r.short);
     assert_eq!(r.short.ring(), Ring::Alarm);
+}
+
+/// Who is asked for a chunk that the lists have too little of: every disk that serves, and a disk that was taken out of the
+/// map too, as long as its server is there. One that is away is not asked, and it counts as somebody who may have it.
+#[test]
+fn every_disk_that_serves_is_asked() {
+    let mut map = map12();
+    map.disks[4].state = DiskState::Out;
+    let now = 4_000_000_000;
+    let down = |since: i64, io_errors: bool| Liveness::Down { since, io_errors };
+    let view = |entries: &[(Subject, Liveness)]| {
+        let map = Arc::new(map.clone());
+        View::build(map, 1, entries, UnixSecs::new(now), &[], &BTreeSet::new())
+    };
+    let anybody = |view: &View, written_at: i64| {
+        view.behind_anybody(UnixSecs::new(written_at), UnixSecs::new(now))
+    };
+
+    let all_there = view(&[]);
+    let mut others = all_there.others(&[1, 2, 3]);
+    others.sort_unstable_by_key(|(disk, _)| *disk);
+    let owes = |disk: u32| match disk {
+        5 => Owes::Nothing,
+        _ => Owes::AnAnswer,
+    };
+    let expected: Vec<(DiskId, Owes)> = (4..=12).map(|disk| (disk, owes(disk))).collect();
+    assert_eq!(others, expected);
+    assert_eq!(anybody(&all_there, now - HOUR), Behind::Nobody);
+
+    let one_away = view(&[(Subject::Disk(9), down(now - 60, false))]);
+    assert!(one_away.others(&[]).iter().all(|(disk, _)| *disk != 9));
+    assert_eq!(anybody(&one_away, now - HOUR), Behind::Quiet);
+    assert_eq!(
+        anybody(&one_away, now - 30),
+        Behind::Nobody,
+        "written later"
+    );
+    let long = view(&[(Subject::Disk(9), down(now - 2 * HOUR, false))]);
+    assert_eq!(anybody(&long, now - 3 * HOUR), Behind::LongQuiet);
+    let broken = view(&[(Subject::Disk(9), down(now - 60, true))]);
+    assert_eq!(anybody(&broken, now - HOUR), Behind::Nobody);
 }
 
 /// Disks in maintenance come back by a time that somebody gave: a server that gets an update is no loss.
@@ -228,13 +311,22 @@ fn a_draining_disk_that_is_quiet_still_has_its_old_seats() {
 #[test]
 fn four_pieces_have_to_come_together() {
     use Behind::{LongQuiet, Nobody, Quiet};
-    assert_eq!(rest(3, &[Quiet, Nobody, Nobody], true), Rest::Away);
-    assert_eq!(rest(3, &[LongQuiet, Nobody, Nobody], true), Rest::LongAway);
-    assert_eq!(rest(2, &[LongQuiet, Quiet, Nobody], true), Rest::LongAway);
-    assert_eq!(rest(2, &[Quiet, Nobody, Nobody, Nobody], true), Rest::Lost);
-    assert_eq!(rest(3, &[Nobody, Nobody, Nobody], false), Rest::NotAsked);
+    let nobody = [Nobody; 3];
+    assert_eq!(rest(3, &[Quiet, Nobody, Nobody], Quiet, true), Rest::Away);
+    let long = [LongQuiet, Nobody, Nobody];
+    assert_eq!(rest(3, &long, LongQuiet, true), Rest::LongAway);
+    let both = [LongQuiet, Quiet, Nobody];
+    assert_eq!(rest(2, &both, Quiet, true), Rest::LongAway);
+    // the homes that are quiet have too few, and nobody knows what else lies there
+    let too_few = [Quiet, Nobody, Nobody, Nobody];
+    assert_eq!(rest(2, &too_few, Quiet, true), Rest::Maybe);
+    assert_eq!(rest(3, &nobody, LongQuiet, true), Rest::LongMaybe);
+    assert_eq!(rest(3, &nobody, Quiet, false), Rest::NotAsked);
+    assert_eq!(rest(3, &nobody, Nobody, false), Rest::NotAsked);
     // enough of them are known, so the missing answer changes nothing
-    assert_eq!(rest(3, &[Quiet, Nobody, Nobody], false), Rest::Away);
+    assert_eq!(rest(3, &[Quiet, Nobody, Nobody], Quiet, false), Rest::Away);
+    // every server is there, and every one has said that it has none
+    assert_eq!(rest(3, &nobody, Nobody, true), Rest::Lost);
 }
 
 fn found(lost: u64, away: u64, not_asked: u64) -> Healed {
@@ -271,8 +363,8 @@ fn of_two_looks_the_one_with_a_loss_counts() {
 }
 
 /// A disk that is there does not answer, so nobody knows whether it has the fourth piece. The next passes ask again,
-/// and after some of them it is a loss. RED when a disk that never answers keeps the alarm quiet for good, also when
-/// a pass that was stopped wipes the count.
+/// and after some of them it rings, still without calling the chunk lost. RED when a disk that never answers keeps the
+/// alarm quiet for good, also when a pass that was stopped wipes the count.
 #[test]
 fn a_disk_that_does_not_answer_delays_the_alarm_only_for_some_passes() {
     let (engine, none) = (PgEngine::for_tests(), BTreeSet::new());
@@ -288,6 +380,10 @@ fn a_disk_that_does_not_answer_delays_the_alarm_only_for_some_passes() {
         engine.not_answered(&none, &BTreeSet::from([7]));
     }
     assert_eq!(asks(7), Ring::Alarm);
+    let mut short = Short::default();
+    short.add(&found(1, 0, 1), engine.patience(7));
+    assert_eq!((short.lost(), short.silent), (0, 1));
+    assert!(!short.words().contains("off-site"), "{}", short.words());
     assert_eq!(asks(8), Ring::Warning, "another group has its own count");
     engine.not_answered(&none, &none);
     assert_eq!(asks(7), Ring::Warning, "it answered, so it begins anew");

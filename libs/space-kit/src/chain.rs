@@ -361,9 +361,6 @@ impl AccountView for View<'_> {
     fn policy(&self) -> &Policy {
         &self.policy
     }
-    fn kind(&self) -> AccountKind {
-        AccountKind::Team
-    }
     fn members_may_create(&self, _kind: SpaceKind) -> bool {
         false
     }

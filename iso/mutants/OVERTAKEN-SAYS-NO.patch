@@ -1,0 +1,20 @@
+# row: batch-entries
+# why: a write that is on its way into the log hears that it was never logged, and is there later all the same
+# killers: azinit:s3d::raft::batch::tests::a_write_that_never_left_the_queue_says_so_and_is_never_logged
+# replay: iso/scripts/mutants.sh --patch iso/mutants/OVERTAKEN-SAYS-NO.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/batch.rs
++++ b/iso/crates/azinit/src/s3d/raft/batch.rs
+@@ -251,11 +251,8 @@ impl Book {
+     }
+ 
+     fn withdraw(&self, ticket: Ticket) -> Withdrawn {
+-        if self.state().batcher.cancel(&ticket.line, &ticket.id) {
+-            Withdrawn::InTime
+-        } else {
+-            Withdrawn::TooLate
+-        }
++        self.state().batcher.cancel(&ticket.line, &ticket.id);
++        Withdrawn::InTime
+     }
+ 
+     fn next(&self) -> Next {

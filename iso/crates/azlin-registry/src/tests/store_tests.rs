@@ -4,7 +4,7 @@
 use azlin_keys::UnixTime;
 use azlin_regbase::{
     AccountId, AccountRole, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, TokenHash, UserGroupId, VoterId,
+    LeaderTime, MemberId, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
 };
 
 use crate::digest::registry_digest;
@@ -16,9 +16,11 @@ use crate::rows::{
     DeviceState, FamilyRow, KeyEpochRow, KeyKind, KeyState, LogAction, LogLine, MemberState,
     RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
+use crate::space_rows::SpaceRowKey;
 use crate::store::{
     GroupMemberKey, KeyEpochKey, LogSeq, Overlay, RegistryStore, LOG_LINES_KEPT, PAGE_MAX,
 };
+use crate::team_rows::TeamRowKey;
 use crate::testkit::{filler_signer, CountingRead, FaultyRead, Fixture, SeededRng};
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, StoreError};
 
@@ -183,6 +185,29 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             "logs_due",
             view.logs_due(at(1_900_000_000), limit).map(drop),
         ),
+        (
+            "space_row",
+            view.space_row(&k.account, &SpaceRowKey::Root).map(drop),
+        ),
+        (
+            "space_rows_page",
+            view.space_rows_page(&k.account, &SpaceRowKey::Root, EntriesLimit::MAX)
+                .map(drop),
+        ),
+        (
+            "space_owner",
+            view.space_owner(&SpaceId::from_bytes([7; 16])).map(drop),
+        ),
+        (
+            "team_row",
+            view.team_row(&k.account, &TeamRowKey::Note(k.device))
+                .map(drop),
+        ),
+        (
+            "team_rows_page",
+            view.team_rows_page(&k.account, &TeamRowKey::FIRST, EntriesLimit::MAX)
+                .map(drop),
+        ),
     ]
 }
 
@@ -197,17 +222,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 35);
+    assert_eq!(names.len(), 40);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        35,
+        40,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=35 {
+    for fail_at in 1..=40 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -220,7 +245,7 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 35);
+        assert_eq!(faulty.calls(), 40);
     }
 }
 

@@ -412,7 +412,7 @@ fn s9a_25_testkit_fixtures_are_consistent() {
     let (account, owner) = (broken.account, broken.owner);
     let hold = broken.add_device(account, owner, crate::DeviceState::Pending);
     let mut row = broken.reg.device(&hold).unwrap().unwrap();
-    row.enrolled_by = crate::EnrolledBy::RecoveryCode;
+    row.enrolled_by = crate::EnrolledBy::Code;
     broken.reg.seed(&[Change::PutDevice(row)]);
     assert!(check_fixture_invariants(&broken.reg)
         .unwrap_err()
@@ -716,7 +716,7 @@ fn s9a_every_field_of_a_row_is_in_its_bytes() {
             for (field, changed) in facts.field_mutations() {
                 assert_ne!(to_vec(&changed), to_vec(facts), "AppFacts.{field}");
             }
-            assert_eq!(AppFacts::FIELDS.len(), 4);
+            assert_eq!(AppFacts::FIELDS.len(), 3);
         }
     }
     // the columns and the fields line up: every column names a field of its row

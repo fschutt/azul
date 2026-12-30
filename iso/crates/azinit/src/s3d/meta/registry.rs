@@ -36,7 +36,11 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::MetaError;
 
+pub mod checks;
+pub mod issue;
+pub mod look;
 pub mod order;
+pub mod right;
 
 #[cfg(test)]
 #[path = "registry_entries_test.rs"]

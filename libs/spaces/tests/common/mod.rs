@@ -8,10 +8,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+use std::sync::OnceLock;
 
 use azlin_keys::{DirectoryError, StrongKey};
 use azlin_policy::Policy;
-use azlin_regbase::{EntryRead, Kept, PasskeyDocument, PasskeyId, PasskeySignature, ReadList};
+use azlin_regbase::{
+    EntryRead, Kept, PasskeyDocument, PasskeyId, PasskeySignature, ReadList, SignerPublic,
+};
 use azlin_seams::{
     AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Epoch,
     FakeScheme, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Secret, SigAlg,
@@ -23,6 +26,7 @@ use azlin_spaces::{
     Read, RekeyReason, RequestId, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp,
     SpaceProposal, SpaceRefusal, SpaceRole, SpaceState, StampsBy, Standing, TakenOut, UpTo, Why,
 };
+use azlin_teamlog::{account_number, AccountRandom};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 // ---------------------------------------------------------------------------------------------
@@ -37,9 +41,26 @@ pub fn space(n: u8) -> SpaceId {
     SpaceId::from_bytes([n; 16])
 }
 
-/// The account of the spaces under test.
+/// The key with which the first device of every test account signs: 2,624 times the byte 1.
+pub fn first_signer() -> SignerPublic {
+    SignerPublic::new(SUITE_STRONG_1024, &[1; 2_624]).expect("the length of the suite")
+}
+
+/// The random bytes in the first entry of the account `n`.
+pub fn account_random(n: u8) -> AccountRandom {
+    AccountRandom::from_bytes([n; 16])
+}
+
+/// The account `n`; the spaces under test belong to the account 1. The number of an account is a hash over the
+/// key of its first device and some random bytes, so a test cannot choose it.
 pub fn account(n: u8) -> AccountId {
-    AccountId::from_bytes([n; 16])
+    // Some tests ask for it a million times.
+    static NUMBERS: OnceLock<Vec<AccountId>> = OnceLock::new();
+    let numbers = NUMBERS.get_or_init(|| {
+        let of = |n| account_number(&first_signer(), &account_random(n));
+        (0..=u8::MAX).map(of).collect()
+    });
+    numbers[usize::from(n)]
 }
 
 /// The member `n` of the account 1.
@@ -480,10 +501,6 @@ impl AccountView for FakeAccount {
         &self.policy
     }
 
-    fn kind(&self) -> AccountKind {
-        self.kind
-    }
-
     fn members_may_create(&self, kind: SpaceKind) -> bool {
         self.creators.contains(&kind)
     }
@@ -565,12 +582,13 @@ impl AccountView for FakeAccount {
     }
 
     fn guest(&self, of: AccountId, member_id: MemberId) -> Read<GuestSays> {
-        let is_ours = (1..=9).any(|n| ext_member(n) == member_id);
+        // Everybody who is not in the account of the spaces belongs to that one.
+        let is_there = !self.people.contains_key(&member_id);
         self.guests.as_ref().and_then(|log| {
             if of != account(2) {
                 return Read::NotKnown(Why::NoAnswer);
             }
-            if !is_ours {
+            if !is_there {
                 return Read::NotThere;
             }
             let grantee = Grantee::External {

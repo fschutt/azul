@@ -11,9 +11,12 @@
 //! | its history and the retention prune: [`HistoryPage`], [`Pruned`] | [`history`] | 5.13, 5.8 |
 //! | restoring a head as of a moment: [`RestoreAuth`], [`RestoredHead`] | [`restore`] | 5.13, 2.17, 6.10 V3 |
 //! | after a lost reply: did my write land? [`resolve_lost_cas`], [`LostCas`] | [`lost_reply`] | 2.5, 6.10 A7 |
-//! | the server-sequenced append logs: [`AppendLog`], [`Record`], [`ReadPage`] | [`log`] | 5.13, 2.5 |
+//! | a record of a log and its bytes: [`RecordText`], [`SignedRecord`], [`running`] | [`record`] | 5.13, 2.5 |
+//! | the server-sequenced append logs: [`AppendLog`], [`ReadPage`] | [`log`] | 5.13, 2.5 |
+//! | what a device knows of a log that it reads: [`ReadLog`], [`BeforeFits`] | [`read_log`] | 5.13 |
 //! | the account's cap on uncompacted log bytes: [`AccountLogQuota`] | [`quota`] | 5.13, 2.5 |
-//! | compaction of a log into a pack: [`PackCovers`] | [`compact`] | 5.13 |
+//! | compaction of a log into a pack: [`TidyUp`], [`CompactRefusal`] | [`compact`] | 5.13 |
+//! | the bytes of such a pack: [`write_pack`], [`read_pack`] | [`pack`] | 5.13 |
 //! | the device's rule "a head never goes backwards": [`judge`], [`Standing`], [`Seen`] | [`guard`] | 5.13, 6.10 S15 V3, 12 E4 |
 //! | the validation of a `watch` subscription: [`validate_subscription`] | [`watch`] | 5.13, 2.5 |
 //! | what the registry is asked: [`SpaceAccess`] | [`access`] | 5.13, 5.11 |
@@ -24,16 +27,16 @@
 //! every operation that needs a time), draws no random number and does no I/O. The `heads` and `logs`
 //! tables of `meta.db` persist what it holds; the node's glue (SYNC-APPLY) loads and saves the rows and
 //! maps each refusal to its status (planning/architecture.md section 2.5). THE DEVICE HALF (`judge`,
-//! `resolve_lost_cas`) runs in the client and is pure too.
+//! `resolve_lost_cas`, `ReadLog`) runs in the client and is pure too.
 //!
 //! THE RULES, in one place. A write to a head names the version it expects, and exactly one of the
 //! writers that expect the same version wins. A head never goes backwards: the version only grows, a
 //! point-in-time restore writes a NEW, higher version with the old value and a higher restore epoch,
 //! and a device refuses a head older than the newest it has seen unless a restore the metadata group
 //! signed (the map key's signature, E4) raised the epoch and covers the space. A log is numbered by the
-//! server, each record carries its author and a signature, and the account's uncompacted bytes are capped
-//! so that no device that compacts nothing can fill the voters' disks. Everything has a limit stated up
-//! front (planning/architecture.md section 1.4 rule 4): the size of a head value, the versions and bytes
+//! server, each record carries its author, a signature and the last place that he had read, and the
+//! account's uncompacted bytes are capped so that no device that compacts nothing can fill the voters'
+//! disks. Everything has a limit stated up front (planning/architecture.md section 1.4 rule 4): the size of a head value, the versions and bytes
 //! a register keeps, the size of a record, the bytes of an account's logs, the size of a page, the spaces
 //! of a subscription.
 //!
@@ -90,15 +93,17 @@ pub mod head;
 pub mod history;
 pub mod log;
 pub mod lost_reply;
+pub mod pack;
 pub mod quota;
+pub mod read_log;
 pub mod record;
 pub mod restore;
 pub mod version;
 pub mod watch;
 
-pub use access::SpaceAccess;
+pub use access::{RecordRefused, SpaceAccess};
 pub use cas::{CasOutcome, HeadRegister, ResumeRefusal};
-pub use compact::{CompactRefusal, Freed, PackCovers};
+pub use compact::{CompactRefusal, Freed, OldPack};
 pub use guard::{baseline, judge, judge_none, NoHead, Seen, Served, Standing};
 pub use head::{
     HeadLimits, HeadRecord, HeadValue, LockTerm, Writer, HEAD_MAX, HEAD_RECORD_OVERHEAD,
@@ -106,15 +111,17 @@ pub use head::{
 };
 pub use history::{HistoryPage, Pruned, HISTORY_PAGE_BYTES, HISTORY_PAGE_MAX};
 pub use log::{
-    record_preimage, sig_max, AppendLog, AppendRefusal, Appended, LogId, LogResumeRefusal,
-    LoggedRecord, ReadPage, Record, Seq, LOG_RECORD_V1, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX,
-    RECORD_OVERHEAD,
+    record_size, AppendLog, AppendRefusal, Appended, Behind, LogId, LogResumeRefusal, LoggedRecord,
+    ReadPage, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_OVERHEAD,
 };
 pub use lost_reply::{resolve_lost_cas, LostCas};
+pub use pack::{read_pack, write_pack, NoRecordPack, RECORD_PACK_MAX};
 pub use quota::{AccountLogQuota, CompactNotice, LOG_CAP};
+pub use read_log::{BeforeFits, NotInThisLog, ReadLog, ReadRecord};
 pub use record::{
-    BeforeRecord, DeviceAuthor, HoldOn, LockKind, Order, RecordAuthor, RecordText, SignedRecord,
-    TidyUp, What, WhichLog, LOG_RECORD_V2, ORDER_NAMES_MOST,
+    running, BeforeRecord, DeviceAuthor, HoldOn, LockKind, NoRecord, NotTheRecords, Order,
+    RecordAuthor, RecordText, SignedRecord, TidyUp, What, WhichLog, HOLD_WHY_MOST, LOG_RECORD_V2,
+    ORDER_NAMES_MOST, RECORD_MAX, RECORD_PASSKEYS_MOST, RECORD_TEXT_MAX,
 };
 pub use restore::{
     Requester, RestoreAsOfRefusal, RestoreAuth, RestoreRequest, RestoreRequestVerifier,
