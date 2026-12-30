@@ -126,10 +126,12 @@ impl ChunkIndex {
             both.packs.insert(*id, Row { info, state });
         }
         for (place, lies) in &other.chunks {
-            match both.chunks.insert(*place, *lies) {
-                Some(ours) if ours != *lies => return Err(NotMerged::OtherPack),
-                Some(_) | None => {}
+            let ours = both.chunks.entry(*place).or_insert(*lies);
+            if (ours.offset, ours.len) != (lies.offset, lies.len) {
+                return Err(NotMerged::OtherPack);
             }
+            // One device that has looked is enough.
+            ours.named = ours.named.max(lies.named);
         }
         if let Some(forgotten) = forgotten {
             both.forget(forgotten);

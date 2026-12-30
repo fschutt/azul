@@ -243,7 +243,7 @@ pub fn before_apply(
 /// # Errors
 /// The old note may still be there.
 ///
-/// Caller: the order `azctl meta retry`.
+/// Caller: [`crate::guard::Guard::retry`].
 pub fn forget(notes: &mut impl MarkerStore) -> Result<(), MarkerFault> {
     notes.clear()
 }

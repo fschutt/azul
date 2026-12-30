@@ -38,6 +38,8 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--parallel",
     "--recovery-out",
     "--operator",
+    "--storage",
+    "--words",
 ];
 
 /// Flags without a value.

@@ -18,8 +18,8 @@ use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::units::{Secs, UnixSecs};
 use azlin_proto::Secret;
 use azlin_regbase::{
-    AccountId, AnchorSet, CredentialNonce, DeviceId, DocumentKey, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, Place, PolicyEpoch, SpaceId,
+    AccountId, AnchorSet, CredentialNonce, DeviceId, DocumentKey, KeyEpoch, KeyWindow, LeaderTime,
+    MemberId, MetaGroupId, Place, PolicyEpoch, SpaceId,
 };
 use azlin_seams::{hash48, RestoreEpoch};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -200,7 +200,6 @@ impl Keys {
             member,
             device: Some(device),
             holder: Holder::Key(named),
-            family: Some(FamilyId::generate(rng).map_err(id)?),
             policy_epoch: PolicyEpoch::new(1),
             scopes: Some(Scopes::new(vec![scope]).map_err(|e| fault("the scope")(&e))?),
             issued_at: at(issued_at),

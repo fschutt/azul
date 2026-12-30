@@ -19,6 +19,7 @@
 //! | [`usage`], [`args`] | the text of `--help` and the flags, as azcloud had them; the rows of the table of the program ([`crate::tools::spec_cloud`]) say the same, and `spec_test.rs` compares the two |
 //! | [`account`] | `config`, `signup`, `invite`, `join`, `status`, `info`, `refresh`, `transport`, `lockdown`, `restore`, `gc` |
 //! | [`operator`] | `operator add`, `list`, `remove`, `test`, `prices`: storage operators other than Azlin, and the way to the server of a drive |
+//! | `servers` (feature `encryption`) | the same commands for an account on storage servers (azlin/1): `signup --storage`, `join`, `invite`, `devices`, `lockdown`, the files |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
 //! | `folder` (test builds only, feature `test-hooks`) | `sync`: one pass of AzDrive's sync, for `azctl test native` |
 //! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `mail-key`, `git-remote` |
@@ -47,6 +48,8 @@ pub mod https;
 #[cfg(feature = "encryption")]
 mod keys;
 mod operator;
+#[cfg(feature = "encryption")]
+mod servers;
 mod usage;
 
 use args::Args;
@@ -94,6 +97,15 @@ fn refuse_dry_run_where_it_is_not_read(command: &str, args: &Args) -> Result<()>
     Ok(())
 }
 
+/// The commands that act on an account. In a state folder with an account on storage servers all of them go there, or are refused there: none
+/// may ask a token server about another drive by mistake.
+#[cfg(feature = "encryption")]
+static WITH_AN_ACCOUNT: &[&str] = &[
+    "signup", "invite", "join", "status", "devices", "encryption", "encrypt", "unlock", "recover", "mail-key", "rotate", "reencrypt",
+    "packs", "leaving", "git-remote", "info", "refresh", "transport", "up", "down", "ls", "rm", "sync", "share", "lockdown",
+    "lockdown-cancel", "restore", "restore-status", "gc",
+];
+
 fn run_verb(args: &Args, net: &Net) -> Result<Output> {
     let settings = Settings::from_process(&args.flags(), &os_dirs());
     let command = args
@@ -102,6 +114,10 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         .map(String::as_str)
         .unwrap_or("help");
     refuse_dry_run_where_it_is_not_read(command, args)?;
+    #[cfg(feature = "encryption")]
+    if WITH_AN_ACCOUNT.contains(&command) && servers::takes(command, &settings, args)? {
+        return servers::run(command, &settings, args);
+    }
     match command {
         "config" => account::cmd_config(&settings),
         "signup" => account::cmd_signup(&settings, net, args),
@@ -146,6 +162,7 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(not(all(feature = "encryption", feature = "test-hooks")))]
         "sync" => account::cmd_not_through_the_encryption(command),
         "share" => account::cmd_not_through_the_encryption(command),
+        "devices" => bail!("devices: this state folder has no account on storage servers (azdrive cloud signup --storage)"),
         "lockdown" => account::cmd_lockdown(&settings, net, args),
         "lockdown-cancel" => account::cmd_lockdown_cancel(&settings, net, args),
         "restore" => account::cmd_restore(&settings, net, args),
@@ -175,7 +192,7 @@ impl Why {
     fn of(e: &anyhow::Error) -> Why {
         let signed_out = e
             .chain()
-            .any(|cause| cause.downcast_ref::<CloudError>().is_some_and(CloudError::is_sign_in));
+            .any(|cause| cause.downcast_ref::<CloudError>().is_some_and(CloudError::is_sign_in) || is_out_of_the_account(cause));
         if signed_out {
             Why::SignedOut
         } else {
@@ -184,11 +201,23 @@ impl Why {
     }
 }
 
+/// Whether the storage servers have said that this computer is signed out.
+#[cfg(feature = "encryption")]
+fn is_out_of_the_account(cause: &(dyn std::error::Error + 'static)) -> bool {
+    use azcloud_kit::devices::Fault;
+    matches!(cause.downcast_ref::<Fault>(), Some(Fault::SignedOut(_)))
+}
+
+#[cfg(not(feature = "encryption"))]
+fn is_out_of_the_account(_cause: &(dyn std::error::Error + 'static)) -> bool {
+    false
+}
+
 /// The error as printed: its chain, and what to do when the storage does not know this device any more.
 fn error_text(e: &anyhow::Error, why: Why) -> String {
     match why {
         Why::SignedOut => {
-            format!("{e:#}; this device must join the drive again (azdrive cloud join --code-file <file>)")
+            format!("{e:#}; this device must join the drive again (azdrive cloud join)")
         }
         Why::Unfinished | Why::Other => format!("{e:#}"),
     }

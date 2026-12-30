@@ -167,7 +167,9 @@ pub const LOGIN_MOST: u64 = 4 * KIB as u64;
 pub const LOGIN_PROOF: u64 = 32;
 pub const TITLE_MOST: u32 = links::TITLE_MAX_LEN as u32;
 pub const MESSAGE_MOST: u32 = links::MESSAGE_MAX_LEN as u32;
-/// The changes in one `link_update`: each option once.
+/// The public key of a file request, sealed with the key of a link. The key alone has about 1.6 KB, the most of it for ML-KEM-1024.
+pub const REQUEST_KEY_SEALED_MOST: u32 = 4 * KIB;
+/// The changes in one `link_update`: each option once, and the people who are let in.
 pub const LINK_CHANGES_MOST: u32 = 32;
 /// The links that one `link_revoke` ends, and those in one answer to `link_list`.
 pub const LINKS_MOST: u32 = 1000;

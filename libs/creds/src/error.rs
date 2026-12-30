@@ -48,11 +48,14 @@ pub enum CanonicalError {
     /// A retention that is not a whole number of days (the wire holds days, never seconds).
     #[error("a retention is not a whole number of days")]
     NotWholeDays,
+    /// An invitation without the hash of a secret or without a last day. Without the last day a letter
+    /// that is found after years would still open an account.
+    #[error("an invitation needs the hash of its secret and a last day")]
+    Invitation,
 }
 
 /// Why bytes are not the strict encoding of one structure. The decoders refuse; they never repair.
-/// A field this build does not know is IGNORED unless the sender listed it in `crit` (planning/
-/// architecture.md section 5.1 principle 6), with one exception: the certificate is a closed schema.
+/// A field that this build does not know is refused: a paper has no field that a reader could skip.
 ///
 /// Caller: `Credential::decode`, `Assertion::decode`, `SignedEntitlement::decode`, `Certificate::decode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -157,7 +160,7 @@ pub enum CredError {
     #[error("the node's clock is not trusted: no decision by time")]
     ClockUntrusted,
     /// The signed bytes do not parse, or the claims break a rule of their shape: `expires_at <=
-    /// issued_at`, a device credential without its family, a credential of no device without scopes,
+    /// issued_at`, a credential of no device without scopes,
     /// scopes that are present and empty, a device or an app without the key it signs with.
     #[error("the credential is malformed")]
     Malformed,
@@ -420,6 +423,9 @@ pub enum EntitlementError {
     /// The signed bytes do not parse (or, from `sign_entitlement`, the claims cannot be encoded).
     #[error("the entitlement is malformed")]
     Malformed,
+    /// The signature is good, and the paper is made out for another account or for another secret.
+    #[error("the entitlement is made out for somebody else")]
+    ForSomebodyElse,
     /// `sign_entitlement` only: the payments key's holder refused or could not sign.
     #[error("the payments key's holder could not sign: {0}")]
     Sign(SignError),

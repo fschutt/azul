@@ -4,14 +4,14 @@ use std::fmt;
 
 use azlin_enroll::join_code::JoinCode;
 use azlin_keys::{
-    member::{KeyBundle, KeyError},
-    strong::{sign_of, StrongError, StrongKeys},
+    strong::{sign_of, KeyBundle, KeyError, StrongError, StrongKeys},
     EntropyError,
 };
 use azlin_regbase::{BoundError, DocumentKey, HardwareKey, KeyFault, StrongColumns};
-use azlin_seams::{hash48, DeviceId, Entropy, Secret};
+use azlin_seams::{hash48, DeviceId, Entropy};
 use azlin_teamlog::PublicKeys;
 use azul_crypto::sig::SigningKeys;
+use zeroize::Zeroizing;
 
 /// Why there are no keys.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -42,16 +42,12 @@ impl From<StrongError> for NoKeys {
 
 /// Keys that sign, in the form in which they sign documents.
 pub(super) fn document_key(keys: &SigningKeys) -> Result<DocumentKey, NoKeys> {
-    const SUITE: usize = 2;
-    const SIGN: usize = 64;
     let seeds = keys.to_bytes();
-    if seeds.len() != SIGN {
-        return Err(NoKeys::Signing(KeyFault::BadSecret));
-    }
-    let mut secret = Kept::<{ SUITE + SIGN }>::new();
-    secret.put(&keys.suite().0.to_be_bytes());
+    let suite = keys.suite().0.to_be_bytes();
+    let mut secret = Kept::with_room(suite.len().saturating_add(seeds.len()));
+    secret.put(&suite);
     secret.put(&seeds);
-    Ok(DocumentKey::from_secret(secret.done().expose())?)
+    Ok(DocumentKey::from_secret(&secret.done())?)
 }
 
 /// The public half of these seeds, as the team log has it.
@@ -127,7 +123,7 @@ impl OwnDevice {
         }
     }
 
-    pub(super) fn write<const N: usize>(&self, to: &mut Kept<N>) {
+    pub(super) fn write(&self, to: &mut Kept) {
         to.put(self.id.as_bytes());
         to.put(self.seeds.to_plaintext().expose());
     }
@@ -138,9 +134,6 @@ impl OwnDevice {
     }
 }
 
-/// The bytes that [`OwnDevice::to_secret_bytes`] gives.
-pub const KEPT_DEVICE: usize = BEFORE_KEPT + OwnDevice::KEPT;
-
 /// The domain of the hash over what is kept.
 const DEVICE_DOMAIN: &str = "azlin-own-device-kept-v1";
 
@@ -148,8 +141,8 @@ impl OwnDevice {
     /// What the program keeps as long as the device is in the account. Whoever has these bytes can do what the device
     /// can: they belong into the keyring of the system or into a file that only this person reads.
     #[must_use]
-    pub fn to_secret_bytes(&self) -> Secret<KEPT_DEVICE> {
-        let mut body = Kept::<{ OwnDevice::KEPT }>::new();
+    pub fn to_secret_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut body = Kept::with_room(OwnDevice::KEPT);
         self.write(&mut body);
         with_hash(DEVICE_DOMAIN, &body.done())
     }
@@ -191,20 +184,13 @@ const FORM: u8 = 1;
 /// The bytes of a hash.
 const HASH: usize = 48;
 
-/// What stands before everything that is kept: the form, and a hash over the rest.
-pub(super) const BEFORE_KEPT: usize = 1 + HASH;
-
 /// What is kept: the form, a hash, and `body`. With one wrong bit in a seed the program would have other keys than the
 /// ones in the log, and nobody would know why nothing opens.
-pub(super) fn with_hash<const BODY: usize, const ALL: usize>(
-    domain: &str,
-    body: &Secret<BODY>,
-) -> Secret<ALL> {
-    const { assert!(ALL == BEFORE_KEPT + BODY) };
-    let mut kept = Kept::new();
+pub(super) fn with_hash(domain: &str, body: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut kept = Kept::with_room(body.len().saturating_add(1 + HASH));
     kept.put(&[FORM]);
-    kept.put(hash48(domain, &[body.expose()]).as_bytes());
-    kept.put(body.expose());
+    kept.put(hash48(domain, &[body]).as_bytes());
+    kept.put(body);
     kept.done()
 }
 
@@ -224,36 +210,27 @@ pub(super) fn behind_hash<'a>(domain: &str, kept: &'a [u8]) -> Result<&'a [u8], 
 }
 
 /// The next bytes of what was kept. Only for what is no secret: they are copied and not wiped.
-pub(super) fn take<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], NoKeys> {
+fn take<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], NoKeys> {
     let (bytes, rest) = from.split_first_chunk().ok_or(NoKeys::Damaged)?;
     *from = rest;
     Ok(*bytes)
 }
 
-/// Bytes with secrets in them, written one part after the other. They are wiped when they are dropped, and they
-/// have their full length from the beginning: a buffer that grows leaves copies behind.
-pub(super) struct Kept<const N: usize> {
-    bytes: Secret<N>,
-    written: usize,
-}
+/// Bytes with secrets in them, written one part after the other. They are wiped when they are dropped, and their room is
+/// set aside from the beginning: a buffer that grows leaves copies behind.
+pub(super) struct Kept(Zeroizing<Vec<u8>>);
 
-impl<const N: usize> Kept<N> {
-    pub(super) fn new() -> Kept<N> {
-        Kept {
-            bytes: Secret::from_bytes([0; N]),
-            written: 0,
-        }
+impl Kept {
+    /// Room for all parts together.
+    pub(super) fn with_room(room: usize) -> Kept {
+        Kept(Zeroizing::new(Vec::with_capacity(room)))
     }
 
     pub(super) fn put(&mut self, part: &[u8]) {
-        let room = self.bytes.expose_mut().iter_mut().skip(self.written);
-        for (to, from) in room.zip(part) {
-            *to = *from;
-        }
-        self.written = self.written.saturating_add(part.len());
+        self.0.extend_from_slice(part);
     }
 
-    pub(super) fn done(self) -> Secret<N> {
-        self.bytes
+    pub(super) fn done(self) -> Zeroizing<Vec<u8>> {
+        self.0
     }
 }

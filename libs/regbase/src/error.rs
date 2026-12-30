@@ -52,6 +52,9 @@ pub enum BoundError {
         /// The limit.
         max: usize,
     },
+    /// Trusted keys that say of no map that it named them.
+    #[error("the keys do not say which map names them")]
+    KeysWithoutMap,
     /// A byte string that is not exactly the length its suite gives.
     #[error("{what}: {len} bytes, the suite gives {want}")]
     WrongLength {
@@ -157,13 +160,13 @@ pub enum HardwareRefusal {
     NotNamed,
 }
 
-/// Why a key proof does not hold (planning/architecture.md section 2.4 "refresh: device key or
-/// token"). The refusal of the device's own signature is one word: it says nothing about which part
-/// (purpose, account, subject, connection, signature, key) failed. `OtherKey`, `Missing` and `NotNamed`
+/// Why a key proof does not hold (planning/architecture.md section 2.4 "refresh"). The refusal of the
+/// device's own signature is one word: it says nothing about which part (purpose, account, subject,
+/// connection, signature, key) failed. `OtherKey`, `Missing` and `NotNamed`
 /// are answers to a `hello` only: a refresh is checked with the key of the registry's row.
 ///
-/// Caller: `verify_key_proof`, `verify_hello_proof`; S9b (device and app refresh), S9c
-/// (`device_enroll_finish`), the connection handler (`hello`).
+/// Caller: `verify_key_proof`, `verify_hello_proof`; S9b (device and app refresh), the connection
+/// handler (`hello`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProofError {
     /// The signature set does not verify under the key for exactly this purpose, account, subject and

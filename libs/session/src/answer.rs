@@ -1,5 +1,6 @@
 //! What the answer to a question for a new credential means for the program.
 
+use azlin_creds::OwnDevice;
 use azlin_regbase::{ClientVersion, LeaderTime, RefusalWord, SmallText};
 
 use crate::keep::KeepFault;
@@ -13,6 +14,11 @@ pub enum Answered {
         /// What the server wants the person to hear, for example that the account ends soon. The program
         /// has the texts, and leaves out a word that it does not know.
         notices: Vec<SmallText>,
+        /// The devices of this person, for the list in the settings. When one of them has a day in
+        /// `twice_on`, show the person a line: somebody else may have a copy of the key of that device, or
+        /// the device came back from a backup. The person takes it out and lets it in again. An app and a
+        /// recovery way get no list.
+        own: Vec<OwnDevice>,
         /// Whether the next start of the program finds it.
         saved: Saved,
     },
@@ -25,8 +31,8 @@ pub enum Answered {
 pub enum Saved {
     /// It is.
     Yes,
-    /// Only this run of the program has it. That happens to somebody with a key alone, and nothing is lost
-    /// by it: after the next start the program asks once more.
+    /// Only this run of the program has it. Nothing is lost by it: after the next start the program asks
+    /// once more.
     No(KeepFault),
 }
 
@@ -57,14 +63,11 @@ pub enum Refused {
 /// Why a person has to sign in again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
-    /// The server does not know the key or the token. A device with a key hears this too when somebody has
-    /// taken it out, so do not tell the person that it never belonged to the account.
+    /// The server does not know the key. A device hears this too when somebody has taken it out, so do not
+    /// tell the person that it never belonged to the account.
     NotKnown,
     /// Somebody has taken this device or this member out.
     TakenOut,
-    /// The token was used a second time. This crate does not do that, so somebody else may have a
-    /// copy of it: tell the person.
-    TokenUsedTwice,
 }
 
 /// Why an account is closed.
@@ -100,7 +103,6 @@ impl Refused {
     ) -> Refused {
         match word {
             RefusalWord::Unauthorized => Refused::SignInAgain(Ended::NotKnown),
-            RefusalWord::TokenReuse => Refused::SignInAgain(Ended::TokenUsedTwice),
             RefusalWord::CredentialsRevoked => Refused::SignInAgain(Ended::TakenOut),
             RefusalWord::DevicePending => Refused::NotYet {
                 until: until.into(),
@@ -117,7 +119,7 @@ impl Refused {
 }
 
 /// The server says yes, and what it sends is not used. The device is as it was before the question.
-/// The fault is the server's or the disk's, so the next question goes to another server.
+/// The fault is the server's, so the next question goes to another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotTaken {
     /// The credential cannot be read, or it has ended before it began.
@@ -131,13 +133,6 @@ pub enum NotTaken {
     /// Then the log has two histories, and one of them is false. The person has to hear that.
     #[error("the server knows another history of this team")]
     OtherHistory,
-    /// The server has spent the token and sends no new one.
-    #[error("the server sent no new token")]
-    NoToken,
-    /// The new token cannot be written down. It is not used: after a start without it the device
-    /// would show the old one, and that looks like a thief.
-    #[error(transparent)]
-    NotKept(#[from] KeepFault),
 }
 
 #[cfg(test)]

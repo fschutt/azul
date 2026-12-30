@@ -488,6 +488,9 @@ fn k8_5_a_pg_report_is_judged_on_the_control_database_s_clock() {
 fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
     use azlin_proto::pghealth::PgHealth;
     use azlin_proto::placement::map::{DiskState, Rule, Server};
+    use azlin_proto::server_word::PlacedPieces;
+
+    use super::super::words::tests::{pubkey_of, says};
     let dir = tempfile::tempdir().unwrap();
     let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
@@ -513,7 +516,7 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
                     id,
                     dc,
                     name: format!("s{id}"),
-                    sign_pubkey: format!("key{id}"),
+                    sign_pubkey: pubkey_of(u64::from(id)),
                     cluster_addr: format!("10.0.0.{id}:9001"),
                     ..fixture::server(id, dc)
                 },
@@ -530,23 +533,21 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
         super::super::map::publish(&ctl, &key.sign(&first).unwrap())
             .await
             .unwrap();
-        let beat = |node: i64, at: i64, settled: Option<u64>| {
+        // server `node` signed its report `ago` seconds ago
+        let beat = |node: u64, ago: i64, settled: Option<u64>| {
             let ctl = &ctl;
             async move {
-                let h = PgHealth {
-                    at,
-                    epoch: settled,
-                    settled: settled.is_some(),
-                    settled_epoch: settled,
-                    ..Default::default()
-                };
-                ctl.client
-                    .execute(
-                        "insert or replace into node_status(node_id, reported_at, disk_used, disk_total, pg_health) values(?, ?, 1, 2, ?)",
-                        azlin_proto::args![node, at, serde_json::to_string(&h).unwrap()],
-                    )
-                    .await
-                    .unwrap();
+                says(ctl, node, |facts| {
+                    facts.said_at -= ago;
+                    facts.placed = PlacedPieces::Report(Box::new(PgHealth {
+                        at: facts.said_at,
+                        epoch: settled,
+                        settled: settled.is_some(),
+                        settled_epoch: settled,
+                        ..Default::default()
+                    }));
+                })
+                .await;
             }
         };
         let settled = || {
@@ -559,19 +560,28 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
         // nobody reported
         assert_eq!(settled().await, (Some(1), Some(false), 0));
         // a node the map does not list, settled: neither counted nor listed
-        beat(9, now, Some(1)).await;
+        beat(9, 0, Some(1)).await;
         assert_eq!(settled().await, (Some(1), Some(false), 0));
         // one of the two servers settled, the other silent
-        beat(7, now, Some(1)).await;
+        beat(7, 0, Some(1)).await;
         assert_eq!(settled().await, (Some(1), Some(false), 1));
         // both: settled
-        beat(8, now, Some(1)).await;
+        beat(8, 0, Some(1)).await;
         assert_eq!(settled().await, (Some(1), Some(true), 2));
         // server 8's report gone stale
-        beat(8, now - 3_600, Some(1)).await;
+        beat(8, 3_600, Some(1)).await;
         assert_eq!(settled().await.1, Some(false), "a stale report settled it");
+        // somebody writes the report of server 7 and the time of now into its row
+        ctl.client
+            .execute(
+                "update node_status set pg_health = (select pg_health from node_status where node_id = 7), received_at = (select received_at from node_status where node_id = 7) where node_id = 8",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(settled().await.1, Some(false), "it did not sign it now");
         // a new epoch both servers settled only under the one before
-        beat(8, now, Some(1)).await;
+        beat(8, 0, Some(1)).await;
         let mut second = first.successor(now);
         second.disks[0].weight_milli = 900;
         super::super::map::publish(&ctl, &key.sign(&second).unwrap())
@@ -582,8 +592,8 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
             (Some(2), Some(false), 2),
             "settled under the epoch before"
         );
-        beat(7, now, Some(2)).await;
-        beat(8, now, Some(2)).await;
+        beat(7, 0, Some(2)).await;
+        beat(8, 0, Some(2)).await;
         assert_eq!(settled().await, (Some(2), Some(true), 2));
     });
 }

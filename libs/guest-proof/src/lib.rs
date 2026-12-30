@@ -30,7 +30,8 @@
 //!
 //! The numbers and keys of the people who write in the space and of those who brought them in, and which of the
 //! space's groups they are in. An invitation names the groups in it, so he sees the numbers of these too. He
-//! sees no name: they are sealed beside the entry, and the answer leaves them out.
+//! sees no name: they are sealed beside the entry, and the answer leaves them out. That somebody is not there is
+//! shown by two rows of others, and these come closed, as two hashes each.
 //!
 //! ## The parts
 //!
@@ -61,7 +62,7 @@ mod refuse;
 mod show;
 mod take;
 #[cfg(feature = "testkit")]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 pub mod testkit;
 
 pub use account::Account;

@@ -13,7 +13,7 @@
 //! | [`SpaceFact::Now`] | space | what the space is now: its kind, its newest key, the newest entry of its list |
 //! | [`SpaceFact::Grant`] | space, who | what somebody may do in it |
 //! | [`SpaceFact::Key`] | space, for whom, which key | a wrapped key. The registry cannot open it |
-//! | [`SpaceFact::Took`] | space, number of the entry | how far the team log was when the entry was taken |
+//! | [`SpaceFact::Took`] | space, number of the entry | how the entry was judged when it came |
 //! | [`SpaceFact::Moved`] | space, number of the head | who moved the head of the space there |
 //!
 //! They are one table, `reg_space_row`. The bytes of a key sort like the key itself, so a store that keeps the rows in the order of the
@@ -27,7 +27,8 @@ use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, RequestId, Signer
 use azlin_seams::{ByteCount, GroupId, Hash32, Hash48};
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint};
 use azlin_spaces::{
-    Grant, GrantRole, Grantee, HistoryDays, LockDays, LockRule, ShareId, Source, SpaceRow,
+    Actor, Grant, GrantRole, Grantee, HistoryDays, Judged, LockDays, LockRule, ShareId, Source,
+    SpaceRow,
 };
 use azlin_wire::limits::ENVELOPE_MOST;
 use azlin_wire::values::Envelope;
@@ -110,15 +111,14 @@ pub struct KeyRow {
     pub key: WrappedKey,
 }
 
-/// How far the team log was when the group took an entry of a member list.
+/// How an entry of a member list was judged when the group took it.
 ///
-/// Example: entry 9 lets Carol in, and Dave signed it, who was an administrator then. In June he is none any more. Whoever reads the list
-/// again asks about Dave as he was at this place of the team log, and not as he is today.
+/// Example: entry 9 lets Carol in, and Dave signed it, who was an administrator then. In June he is none any more. The entry still counts, so
+/// this row says who he was and by which right he signed. Whoever works the list out again reads it here and does not ask a second time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Took {
     pub entry: ChainSeq,
-    /// The newest entry of the team log at that moment.
-    pub team: ChainSeq,
+    pub judged: Judged,
 }
 
 /// Somebody moved the head of a space to an entry of its log.
@@ -539,6 +539,42 @@ fn get_key(r: &mut Reader<'_>, space: SpaceId) -> Result<KeyRow, CanonError> {
     })
 }
 
+fn put_judged(w: &mut Writer, judged: &Judged) {
+    let Judged {
+        by: Actor { account, member },
+        authority,
+        counts_from,
+        wait,
+    } = judged;
+    account.put(w);
+    w.raw(member.as_bytes());
+    put_word(w, authority.as_str());
+    counts_from.put(w);
+    match wait {
+        None => w.u8(0),
+        Some(how) => {
+            w.u8(1);
+            put_word(w, how.as_str());
+        }
+    }
+}
+
+fn get_judged(r: &mut Reader<'_>) -> Result<Judged, CanonError> {
+    Ok(Judged {
+        by: Actor {
+            account: AccountId::get(r)?,
+            member: MemberId::from_bytes(r.array::<16>()?),
+        },
+        authority: get_word(r, "Authority")?,
+        counts_from: LeaderTime::get(r)?,
+        wait: match r.u8()? {
+            0 => None,
+            1 => Some(get_word(r, "WaitEnd")?),
+            _ => return Err(CanonError::BadTag("WaitEnd")),
+        },
+    })
+}
+
 impl Canon for Moved {
     fn put(&self, w: &mut Writer) {
         w.u64(self.entry.number.get());
@@ -606,7 +642,7 @@ impl Canon for SpaceFact {
                 w.u8(5);
                 w.raw(space.as_bytes());
                 w.u64(took.entry.get());
-                w.u64(took.team.get());
+                put_judged(w, &took.judged);
             }
             SpaceFact::Moved(space, moved) => {
                 w.u8(6);
@@ -630,7 +666,7 @@ impl Canon for SpaceFact {
                 space,
                 Took {
                     entry: ChainSeq::new(r.u64()?),
-                    team: ChainSeq::new(r.u64()?),
+                    judged: get_judged(r)?,
                 },
             )),
             6 => Ok(SpaceFact::Moved(space, Moved::get(r)?)),

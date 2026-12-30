@@ -1,7 +1,17 @@
 //! The names of the files as a visitor sees and saves them. Whoever made the link wrote them: a name is never a way
 //! out of the folder in which it is saved, and it looks like what it is.
+//!
+//! What a name may be says the one table of `azlin-beneath`. There a bad name is refused, because a synced folder has
+//! to have the same names everywhere. Here it is changed, because the visitor wants the file: `.git/hooks/pre-commit` is
+//! saved as `_.git/hooks/pre-commit`, where no program looks for it.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use azlin_beneath::{
+    name::{name_problem, NameProblem, System},
+    shared::is_invisible,
+    Meaning, SharedName,
+};
 
 /// The longest part of a path, in bytes: what the file systems take, with room for a number.
 const PART_MAX: usize = 240;
@@ -36,8 +46,8 @@ pub fn plain<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
 
 fn part(text: &str) -> String {
     let mut out = String::new();
-    for c in text.chars().filter(|c| !turns(*c)) {
-        let c = if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c };
+    for c in text.chars().filter(|c| !is_invisible(*c)) {
+        let c = if is_no_sign_of_a_name(c) { '_' } else { c };
         if out.len() + c.len_utf8() > PART_MAX {
             break;
         }
@@ -45,21 +55,44 @@ fn part(text: &str) -> String {
     }
     // Also "." and "..": of these nothing is left.
     let out = out.trim_end_matches(['.', ' ']).trim_start();
-    // On Windows these names are devices, with any ending.
-    let stem = out.split('.').next().unwrap_or(out).trim_end().to_ascii_uppercase();
-    let port = |name: &str| stem.strip_prefix(name).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT") {
-        format!("_{out}")
-    } else {
+    if out.is_empty() || is_ordinary(out) {
         out.to_string()
+    } else {
+        format!("_{out}")
     }
 }
 
-/// Characters that turn the direction of a text around, or are not seen: with them "exe.txt" may be "txt.exe".
-pub(crate) fn turns(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}')
+/// Whether some disk does not take this sign in a name, or whether it begins a new line.
+fn is_no_sign_of_a_name(c: char) -> bool {
+    let of_signs = |problem: NameProblem| match problem {
+        NameProblem::Nul
+        | NameProblem::Backslash
+        | NameProblem::Colon
+        | NameProblem::WindowsCharacter
+        | NameProblem::ControlBelowSpace
+        | NameProblem::OtherControl
+        | NameProblem::Noncharacter => true,
+        NameProblem::Empty
+        | NameProblem::Dot
+        | NameProblem::DotDot
+        | NameProblem::TrailingDotOrSpace
+        | NameProblem::DeviceName
+        | NameProblem::TooLong => false,
+    };
+    ends_a_line(c) || name_problem(c.encode_utf8(&mut [0; 4]), of_signs).is_some()
+}
+
+/// Whether a text goes on in a new line after this sign, or whether it is a control character.
+pub(crate) fn ends_a_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Whether every system takes this name for a file like any other: no device of Windows, and no folder in which git or
+/// our own programs look for something to start.
+fn is_ordinary(name: &str) -> bool {
+    SharedName::new(name).is_ok_and(|name| {
+        name.meaning() == Meaning::Ordinary && System::ALL.iter().all(|system| name.on(*system).is_ok())
+    })
 }
 
 /// `a/plan.txt` with the number 2 is `a/plan (2).txt`.

@@ -128,7 +128,7 @@ fn s9e_13_verification_does_not_consult_revocations() {
         &VerifyRules,
     ) -> Result<VerifiedCredential, CredError>;
     let _: VerifyCredential = verify_credential;
-    // A credential whose nonce, family, device and member the registry has revoked still verifies here:
+    // A credential whose nonce, device and member the registry has revoked still verifies here:
     // there is nothing in this crate to ask.
     let (f, credential) = issue_fixture();
     assert!(verify_credential(
@@ -176,7 +176,6 @@ fn s9e_12_nothing_secret_prints() {
         g.account.to_string(),
         g.member.to_string(),
         g.device.expect("a device").to_string(),
-        g.family.expect("a family").to_string(),
         g.nonce.to_string(),
     ] {
         assert!(!text.contains(&id), "a whole id in {text}");

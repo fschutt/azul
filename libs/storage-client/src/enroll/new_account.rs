@@ -9,36 +9,32 @@ use std::{
     fmt,
 };
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{
-        person::{make_missing, Older, Person, PersonDevice, PersonKey},
-        recovery::{
-            SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
-        },
-        Signer as SealedBy,
+use azlin_keys::strong::{
+    person::{make_missing, Older, Person, PersonDevice, PersonKey},
+    recovery::{
+        SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
     },
+    KeyBundle, Signer as SealedBy,
 };
-use azlin_seams::{AccountId, ChainSeq, Entropy, Epoch, MemberId, Secret, Stamp};
-use azlin_teamlog::{account_number, AccountRandom, Op, PublicKeys, Signer};
+use azlin_policy::Policy as Rules;
+use azlin_seams::{AccountId, AccountKind, ChainSeq, Entropy, Epoch, MemberId, Stamp};
+use azlin_teamlog::{
+    account_number, canonical_of, AccountRandom, DecodedEntry, EntryCodec, EntryDecoder, Op,
+    PublicKeys, Signer, TooLong,
+};
 use azlin_wire::{
     ids::Voucher,
     values::Setting,
     verbs::{Adding, TeamChange, TeamLogAppend},
 };
 use azul_crypto::policy::Policy;
+use zeroize::Zeroizing;
 
 use super::{
     entry::{sign_all, NoEntry, Spot},
-    own_keys::{
-        behind_hash, public_of, read_seeds, take, with_hash, Kept, NoKeys, OwnDevice, BEFORE_KEPT,
-        SEEDS,
-    },
+    own_keys::{behind_hash, public_of, read_seeds, with_hash, Kept, NoKeys, OwnDevice, SEEDS},
     person::{change_of, strong_of, way_for_log},
 };
-
-/// The bytes of the time in what is kept.
-const TIME: usize = 8;
 
 /// The letters of a code, with the hyphens between its 13 groups.
 const PAPER: usize = 13 * 4 + 12;
@@ -46,11 +42,8 @@ const PAPER: usize = 13 * 4 + 12;
 /// The domain of the hash over what is kept.
 const KEPT_DOMAIN: &str = "azlin-new-account-kept-v1";
 
-/// The bytes behind the form and the hash.
-const BODY: usize = OwnDevice::KEPT + MemberId::LEN + SEEDS + AccountRandom::LEN + TIME + PAPER;
-
-/// The bytes that [`NewAccount::to_secret_bytes`] gives.
-pub const KEPT_ACCOUNT: usize = BEFORE_KEPT + BODY;
+/// What is kept, without the first entry at its end: the length of an entry differs.
+const BEFORE_ENTRY: usize = OwnDevice::KEPT + SEEDS + PAPER;
 
 /// An account that is not open yet, or of which this device does not know whether it is.
 ///
@@ -70,22 +63,32 @@ pub struct NewAccount {
     random: AccountRandom,
     /// The time that stands in the first entries. It is kept, because the same entries have to come out again.
     at: Stamp,
+    /// The rules of the account, for the same reason: a newer version of the program can begin with others.
+    rules: Rules,
     paper: StrongCode,
 }
 
 impl NewAccount {
-    /// Draws a new account.
+    /// Draws a new account, with the usual rules for this kind of account.
     ///
     /// # Errors
     ///
     /// No random numbers.
-    pub fn draw(at: Stamp, ent: &mut dyn Entropy) -> Result<NewAccount, NoKeys> {
+    pub fn draw(kind: AccountKind, at: Stamp, ent: &mut dyn Entropy) -> Result<NewAccount, NoKeys> {
         let first = OwnDevice::draw(ent)?;
         let member = MemberId::generate(ent)?;
         let person = KeyBundle::generate(ent)?;
         let random = AccountRandom::draw(ent)?;
         let paper = StrongCode::generate(ent)?;
-        NewAccount::of(first, member, person, random, at, paper)
+        NewAccount::of(
+            first,
+            member,
+            person,
+            random,
+            at,
+            paper,
+            Rules::defaults(kind),
+        )
     }
 
     fn of(
@@ -95,6 +98,7 @@ impl NewAccount {
         random: AccountRandom,
         at: Stamp,
         paper: StrongCode,
+        rules: Rules,
     ) -> Result<NewAccount, NoKeys> {
         Ok(NewAccount {
             account: account_number(first.public().signer(), &random),
@@ -105,6 +109,7 @@ impl NewAccount {
             random,
             at,
             paper,
+            rules,
         })
     }
 
@@ -228,21 +233,31 @@ impl NewAccount {
             member_keys: self.person_public.clone(),
             device_keys: self.first.public().clone(),
             random: self.random,
+            policy: self.rules.clone(),
         }
     }
 
-    /// What the program keeps until the account is open. Whoever has these bytes has the account: they belong into
-    /// the keyring of the system or into a file that only this person reads.
-    #[must_use]
-    pub fn to_secret_bytes(&self) -> Secret<KEPT_ACCOUNT> {
-        let mut body = Kept::<BODY>::new();
+    /// The bytes of the first entry that are signed.
+    fn first_entry(&self) -> Result<Vec<u8>, TooLong> {
+        let signer = Signer::Device(self.first.id());
+        Spot::first(self.account).entry(signer, self.at, self.genesis())
+    }
+
+    /// What the program keeps until the account is open: the secrets, and behind them the first entry as it is signed.
+    /// Whoever has these bytes has the account: they belong into the keyring of the system or into a file that only
+    /// this person reads.
+    ///
+    /// # Errors
+    ///
+    /// The first entry is longer than an entry may be. That does not happen with rules that this program knows.
+    pub fn to_secret_bytes(&self) -> Result<Zeroizing<Vec<u8>>, TooLong> {
+        let entry = self.first_entry()?;
+        let mut body = Kept::with_room(BEFORE_ENTRY.saturating_add(entry.len()));
         self.first.write(&mut body);
-        body.put(self.member.as_bytes());
         body.put(self.person.to_plaintext().expose());
-        body.put(self.random.as_bytes());
-        body.put(&self.at.as_secs().to_be_bytes());
         body.put(self.paper.to_text().as_bytes());
-        with_hash(KEPT_DOMAIN, &body.done())
+        body.put(&entry);
+        Ok(with_hash(KEPT_DOMAIN, &body.done()))
     }
 
     /// Reads what was kept.
@@ -254,15 +269,27 @@ impl NewAccount {
     pub fn from_secret_bytes(kept: &[u8]) -> Result<NewAccount, NoKeys> {
         let mut rest = behind_hash(KEPT_DOMAIN, kept)?;
         let first = OwnDevice::read(&mut rest)?;
-        let member = MemberId::from_bytes(take(&mut rest)?);
         let person = read_seeds(&mut rest)?;
-        let random = AccountRandom::from_bytes(take(&mut rest)?);
-        let at = Stamp::from_secs(u64::from_be_bytes(take(&mut rest)?));
-        let paper = match std::str::from_utf8(rest) {
-            Ok(text) if text.len() == PAPER => StrongCode::parse(text)?,
-            Ok(_) | Err(_) => return Err(NoKeys::Damaged),
+        let (paper, entry) = rest.split_at_checked(PAPER).ok_or(NoKeys::Damaged)?;
+        let paper = std::str::from_utf8(paper).map_err(|_| NoKeys::Damaged)?;
+        let paper = StrongCode::parse(paper)?;
+        let text = canonical_of(entry).ok_or(NoKeys::Damaged)?;
+        let DecodedEntry { at, op, .. } = EntryCodec.decode(text).map_err(|_| NoKeys::Damaged)?;
+        let Op::Genesis {
+            owner,
+            random,
+            policy,
+            ..
+        } = op
+        else {
+            return Err(NoKeys::Damaged);
         };
-        NewAccount::of(first, member, person, random, at, paper)
+        let new = NewAccount::of(first, owner, person, random, at, paper, policy)?;
+        // The entry names the keys and the number of the account too, and all of it has to fit the secrets.
+        match new.first_entry() {
+            Ok(again) if again == entry => Ok(new),
+            Ok(_) | Err(TooLong) => Err(NoKeys::Damaged),
+        }
     }
 }
 

@@ -199,6 +199,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "checkpoint",
         "ends",
         "entry",
+        "fresh",
         "heads",
         "link",
         "peers",
@@ -553,6 +554,42 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "chain_restores_end_below_accepted",
         "a_copy_does_not_end_before_the_history_that_it_was_made_in",
+    ),
+    (
+        "chain_restores_second_row_taken",
+        "a_record_with_two_rows_for_one_list_is_refused",
+    ),
+    (
+        "chain_fresh_old_head_accepted",
+        "a_head_counts_for_ten_minutes",
+    ),
+    (
+        "chain_fresh_future_head_accepted",
+        "a_head_from_a_clock_that_was_wrong_counts_for_nothing",
+    ),
+    (
+        "chain_time_of_another_group_accepted",
+        "the_time_of_another_group_is_not_taken",
+    ),
+    (
+        "chain_pin_first_head_sets_the_restore",
+        "a_number_of_a_restore_counts_only_with_its_record",
+    ),
+    (
+        "chain_pin_first_files_set_the_restore",
+        "a_restore_of_the_files_counts_only_with_its_record",
+    ),
+    (
+        "chain_pin_files_not_compared",
+        "the_files_of_a_space_do_not_go_back_with_a_later_signature",
+    ),
+    (
+        "chain_files_other_hash_is_the_same",
+        "two_entries_of_the_files_with_one_number_are_two_histories",
+    ),
+    (
+        "chain_peer_files_fork_is_quiet",
+        "two_devices_see_that_the_files_have_two_histories",
     ),
 ];
 

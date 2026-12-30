@@ -1,6 +1,7 @@
 //! The title and the message of a link. The storage keeps them sealed with the key that opens the link
 //! ([`crate::open_key`]), so it cannot read them, and neither can somebody who has the link and not its password.
 
+use azlin_beneath::shared::is_invisible;
 use azlin_keys::Entropy;
 use azlin_wire::values::{SealedMessage, SealedTitle};
 use azul_crypto::{
@@ -9,7 +10,7 @@ use azul_crypto::{
 };
 use zeroize::Zeroizing;
 
-use crate::names::turns;
+use crate::names::ends_a_line;
 
 const TITLE: Context = Context("azlin-linkkit key of the title v1");
 const MESSAGE: Context = Context("azlin-linkkit key of the message v1");
@@ -63,8 +64,8 @@ pub fn open_title(link: &[u8; 32], sealed: &SealedTitle) -> Option<String> {
     let text = open(&TITLE, link, sealed.as_bytes())?;
     let line: String = text
         .chars()
-        .filter(|c| !turns(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !is_invisible(*c))
+        .map(|c| if ends_a_line(c) { ' ' } else { c })
         .collect();
     Some(line.trim().to_string()).filter(|line| !line.is_empty())
 }
@@ -73,11 +74,13 @@ pub fn open_title(link: &[u8; 32], sealed: &SealedTitle) -> Option<String> {
 #[must_use]
 pub fn open_message(link: &[u8; 32], sealed: &SealedMessage) -> Option<String> {
     let text = open(&MESSAGE, link, sealed.as_bytes())?;
-    let text = text.replace("\r\n", "\n");
+    let text = text
+        .replace("\r\n", "\n")
+        .replace(['\u{2028}', '\u{2029}'], "\n");
     let shown: String = text
         .chars()
-        .filter(|c| !turns(*c))
-        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .filter(|c| !is_invisible(*c))
+        .map(|c| if ends_a_line(c) && c != '\n' { ' ' } else { c })
         .collect();
     Some(shown.trim().to_string()).filter(|shown| !shown.is_empty())
 }

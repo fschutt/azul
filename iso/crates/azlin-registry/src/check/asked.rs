@@ -12,8 +12,8 @@ use azlin_creds::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, Scopes, VerifiedCredential,
 };
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, LeaderTime, LogName, MemberId, ObjectName,
-    Place, PolicyEpoch, RequestId, SpaceId, Written,
+    AccountId, CredentialNonce, DeviceId, LeaderTime, LogName, MemberId, ObjectName, Place,
+    PolicyEpoch, RequestId, SpaceId, Written,
 };
 use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::ids::UploadId;
@@ -51,8 +51,6 @@ pub enum Reach {
 pub struct Known {
     /// Who it is.
     pub who: Who,
-    /// The row of tokens that the credential came from. `None` for an app and a link.
-    pub family: Option<FamilyId>,
     /// The number of this one credential. Somebody can take back a single one.
     pub nonce: CredentialNonce,
     /// The number of the rules of the account when the credential was given out.
@@ -76,7 +74,6 @@ impl Known {
                 member: credential.member(),
                 device: credential.device(),
             },
-            family: credential.family(),
             nonce: credential.nonce(),
             rules: credential.policy_epoch(),
             place: credential.place(),
@@ -415,7 +412,6 @@ impl Canon for Reach {
 impl Canon for Known {
     fn put(&self, w: &mut Writer) {
         self.who.put(w);
-        self.family.put(w);
         self.nonce.put(w);
         self.rules.put(w);
         self.place.put(w);
@@ -427,7 +423,6 @@ impl Canon for Known {
     fn get(r: &mut Reader<'_>) -> Result<Known, CanonError> {
         Ok(Known {
             who: Canon::get(r)?,
-            family: Canon::get(r)?,
             nonce: Canon::get(r)?,
             rules: Canon::get(r)?,
             place: Canon::get(r)?,

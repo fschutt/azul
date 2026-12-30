@@ -1,33 +1,54 @@
-//! What the tests of the member list stand on: a team and a space in it, both made of signed entries that went through
-//! the real checks. In the place of the real signatures there are hashes, and a sealed key is only its outside.
+//! What the tests of the member lists stand on: a registry with an account, the log of its team and its spaces.
+//!
+//! Every entry has its real bytes, and each order goes the way that it goes on a server: through [`crate::dispatch::apply`], which looks at the
+//! account first. Only the signatures are not real ones. In their place there are hashes ([`Sets`]), and a sealed key is a few bytes that say
+//! nothing. What a sealed key says on its outside is looked at before the group hears of it (`keys::sound`), and has tests of its own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use azlin_contract::native::Verb;
-use azlin_keys::envelope::Ctx;
-use azlin_known::{Read, Why};
+use azlin_policy::Policy;
+use azlin_regbase::{
+    bundle_lens, new_key_suite, AccountId, AccountKind, Again, CosignedBy, MemberKind, Place,
+    SealPublic, SignerPublic, StrongColumns,
+};
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48,
-    KeyId, MemberId, MemberKind, RestoreEpoch, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime,
-    VerifyError,
+    ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
+    SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
 };
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint, UpTo};
 use azlin_spaces::{
-    entry_hash, Grantee, HistoryMode, Payer, RekeyReason, SpaceEntry, SpaceKind, SpaceOp,
-    SpaceRole, SpaceState, SPACE_CHAIN_DOMAIN,
+    EntryText, GrantRole, GrantTo, Grantee, HistoryMode, Payer, RekeyReason, SpaceKind, SpaceOp,
+    SpaceState,
 };
 use azlin_teamlog::{
-    DecodedEntry, FakeDecoder, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState,
-    TrustedKeys, TEAM_LOG_DOMAIN,
+    account_number, entry_bytes, AccountRandom, DecodedEntry, GroupRole, InviteSecret, NewestKey,
+    NextGroupKey, Op, PublicKeys, Role, SealsTo, Signer, TeamState,
 };
-use azlin_wire::values::Envelope;
-use azlin_wire::verbs::{WrapKind, WrappedKey};
+use azlin_wire::head::Header as _;
+use azlin_wire::ids::Cosigner;
+use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
+use azlin_wire::verbs::{
+    KeyOf, SpaceChange, SpaceEntry, TeamEntry, WrapKind, WrapPlace, WrappedKey,
+};
+use azul_crypto::kem::kem_keygen_from_seed;
 
-use super::account::RootSpace;
-use super::keys::{BadEnvelope, Envelopes, KeyRow, Outside, Recipients};
-use super::{
-    message_of, take, Asker, Facts, HeadMoves, Moved, Order, Outcome, Refused, Taken, With, Write,
-};
+use super::fetch::{may_fetch, MayFetch, NoRight, Reader};
+use super::keys::KeyRefused;
+use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
+use super::sent::NotAnEntry;
+use super::waits::end_waits;
+use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
+use crate::apply::{Applied, ApplyCtx};
+use crate::check::Places;
+use crate::dispatch::team_log::{team_now, RecentTeams};
+use crate::dispatch::tests::support::{CHECKS, TODAY};
+use crate::dispatch::{Answer, Checks, Command, Entry};
+use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
+use crate::error::ApplyError;
+use crate::space_rows::{Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
+use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
+use crate::testkit::Fixture;
 
 /// Owner of the account and manager of the space.
 pub const ALICE: u8 = 1;
@@ -38,9 +59,14 @@ pub const DAVE: u8 = 4;
 /// The group of Bob and Carol.
 pub const SALES: u8 = 9;
 
-pub const ACCOUNT: AccountId = AccountId::from_bytes([0xaa; 16]);
 pub const SPACE: SpaceId = SpaceId::from_bytes([0x51; 16]);
 pub const OTHER_SPACE: SpaceId = SpaceId::from_bytes([0x52; 16]);
+
+/// So long an order waits that gives a lot and that no passkey signed.
+pub const A_DAY: u64 = 24 * 3_600;
+
+/// The memory for the teams of all tests. A team is found by the hash over its whole log, so no test meets the team of another one.
+static TEAMS: RecentTeams = RecentTeams::new(1_000);
 
 pub fn at(seconds: u64) -> Stamp {
     UnixTime::from_secs(seconds)
@@ -71,25 +97,59 @@ pub fn epoch(n: u32) -> Epoch {
     Epoch::new(n).expect("a number from 1 on")
 }
 
-/// The laptop of a member, asking.
-pub fn asks(n: u8) -> Asker {
-    Asker {
-        account: ACCOUNT,
-        member: member(n),
-        with: With::Device(device(n)),
-    }
+/// The number that the account of Alice has: the hash over her first key.
+pub fn account() -> AccountId {
+    account_number(keys(ALICE).signer(), &RANDOM)
 }
 
-fn keys(n: u8) -> PublicKeys {
-    let keys = PublicKeys::of_strong([0; 32], vec![0; 1_665], vec![n; PublicKeys::STRONG_LEN]);
-    keys.expect("the bundle has the right length")
+const RANDOM: AccountRandom = AccountRandom::from_bytes([7; 16]);
+
+/// Public keys to which something can be sealed: the log of the team takes no others. Making them takes some milliseconds, and nearly every
+/// test needs the same ones.
+fn seals_with(seed: [u8; 32]) -> Vec<u8> {
+    static MADE: Mutex<BTreeMap<[u8; 32], Vec<u8>>> = Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    let public = made.entry(seed).or_insert_with(|| {
+        let (public, _) = kem_keygen_from_seed(new_key_suite(), &seed).expect("a pair of keys");
+        public.bytes
+    });
+    public.clone()
+}
+
+/// The public keys of the laptop of `n`. Those of the person are `keys(200 + n)`.
+pub fn keys(n: u8) -> PublicKeys {
+    let suite = new_key_suite();
+    let (_, signs) = bundle_lens(suite).expect("the suite for new keys");
+    let columns = StrongColumns::new(suite, seals_with([n; 32]), vec![n; signs]);
+    PublicKeys::from_columns(columns.expect("the right lengths")).expect("keys of a device")
+}
+
+/// A public key to which something can be sealed, for whatever a test needs it.
+pub fn seal_public(n: u8) -> SealPublic {
+    let public = SealPublic::new(new_key_suite(), seals_with([0xE0 ^ n; 32]));
+    public.expect("the right length")
+}
+
+/// The next key of a group.
+fn group_key(n: u8, number: u32) -> NextGroupKey {
+    let mut seed = [100 + n; 32];
+    seed[1..5].copy_from_slice(&number.to_be_bytes());
+    let public = SealPublic::new(new_key_suite(), seals_with(seed));
+    NextGroupKey {
+        epoch: epoch(number),
+        public: public.expect("the right length"),
+    }
 }
 
 fn sign(n: u8, preimage: &[u8]) -> Vec<u8> {
     FakeScheme::sign(&KeyId::from_bytes([n; 32]), preimage)
 }
 
-/// A set of suite 3 is here the hash that [`FakeScheme`] signs with, made with the first 32 bytes of the bundle.
+fn signatures(n: u8, preimage: &[u8]) -> Signatures {
+    Signatures::new(sign(n, preimage)).expect("a short signature")
+}
+
+/// A set of signatures is here the hash that [`FakeScheme`] makes with the first 32 bytes of the public key.
 pub struct Sets;
 
 impl SignatureVerifier for Sets {
@@ -105,7 +165,7 @@ impl SignatureVerifier for Sets {
                 let key = public_key.get(..KeyId::LEN).ok_or(VerifyError::BadKey)?;
                 FakeScheme.verify(SigAlg::Ed25519, key, preimage, sig)
             }
-            // nobody here has a key of the old kind alone
+            // Nobody here has a key of the old kind alone.
             SigAlg::Ed25519 | SigAlg::MlDsa65 | SigAlg::EcdsaP256 => {
                 Err(VerifyError::Unsupported(alg))
             }
@@ -113,222 +173,65 @@ impl SignatureVerifier for Sets {
     }
 }
 
-/// The log of the team.
-pub struct Team {
-    pub state: TeamState,
-    decoder: FakeDecoder,
-}
-
-impl Team {
-    fn new() -> Team {
-        let mut team = Team {
-            state: TeamState::empty(ACCOUNT, AccountKind::Team),
-            decoder: FakeDecoder::new(),
-        };
-        let genesis = Op::Genesis {
-            owner: member(ALICE),
-            device: device(ALICE),
-            member_keys: keys(200 + ALICE),
-            device_keys: keys(ALICE),
-        };
-        team.adds(ALICE, &[], genesis, 1_000);
-        team
-    }
-
-    /// The next entry, signed by the laptop of `by`.
-    pub fn adds(&mut self, by: u8, cosigners: &[u8], op: Op, now: u64) {
-        let (seq, prev) = match self.state.head() {
-            Some(head) => (head.seq.next().expect("a short log"), head.hash),
-            None => (ChainSeq::MIN, Hash48::ZERO),
-        };
-        let signed = DecodedEntry {
-            account: ACCOUNT,
-            seq,
-            prev,
-            at: at(now),
-            epoch: RestoreEpoch::ZERO,
-            signer: Signer::Device(device(by)),
-            op,
-        };
-        let text = format!("{signed:?}").into_bytes();
-        self.decoder.register(text.clone(), signed.clone());
-        let preimage = signing_input(&TEAM_LOG_DOMAIN, &text);
-        let cosigs = cosigners.iter().map(|n| (device(*n), sign(*n, &preimage)));
-        let entry = RawEntry {
-            account: signed.account,
-            seq: signed.seq,
-            prev: signed.prev,
-            hash: azlin_teamlog::entry_hash(&preimage),
-            at: signed.at,
-            epoch: signed.epoch,
-            signer: signed.signer,
-            op: signed.op,
-            sig: sign(by, &preimage),
-            cosigs: cosigs.collect(),
-            assertions: Vec::new(),
-            preimage: preimage.clone(),
-            sealed: None,
-        };
-        let trusted = TrustedKeys::new(Vec::new());
-        let before = self.state.clone();
-        let after =
-            azlin_teamlog::replay(before, &[entry], &Sets, &trusted, &self.decoder, &[at(now)]);
-        self.state = after.expect("the entry of the team log is right");
-    }
-
-    pub fn joins(&mut self, n: u8, now: u64) {
-        let secret = InviteSecret([n; 32]);
-        let invite = Op::MemberInvite {
-            member: member(n),
-            kind: MemberKind::Person,
-            role: Role::Member,
-            invite_hash: azlin_teamlog::invite_hash(&secret),
-            groups: BTreeSet::new(),
-            app: None,
-        };
-        self.adds(ALICE, &[], invite, now);
-        let join = Op::MemberJoin {
-            member: member(n),
-            device: device(n),
-            member_keys: keys(200 + n),
-            device_keys: keys(n),
-            secret,
-        };
-        self.adds(n, &[ALICE], join, now);
-    }
-
-    pub fn puts(&mut self, n: u8, into: u8, present: bool, now: u64) {
-        let op = Op::GroupMember {
-            group: group(into),
-            member: member(n),
-            present,
-        };
-        self.adds(ALICE, &[], op, now);
-    }
-
-    pub fn leaves(&mut self, n: u8, now: u64) {
-        self.adds(ALICE, &[], Op::MemberRemove { member: member(n) }, now);
-    }
-
-    pub fn place(&self) -> ChainSeq {
-        self.state.head().expect("a genesis").seq
-    }
-}
-
-/// The public keys of everybody. A test takes one away or makes it unreadable.
-#[derive(Default)]
-pub struct Book {
-    pub none: BTreeSet<Grantee>,
-    pub unreadable: BTreeSet<Grantee>,
-}
-
-/// The public key to which something for somebody is wrapped.
-pub fn key_id(of: &Grantee) -> KeyId {
-    let (first, second) = match of {
-        Grantee::Member(member) => (1, *member.as_bytes()),
-        Grantee::Group(group) => (2, *group.as_bytes()),
-        Grantee::External { member, .. } => (3, *member.as_bytes()),
-        Grantee::Capability(_) => (4, [0; 16]),
-    };
-    let mut bytes = [first; KeyId::LEN];
-    bytes[1..17].copy_from_slice(&second);
-    KeyId::from_bytes(bytes)
-}
-
-impl Recipients for Book {
-    fn key_of(&self, to: &Grantee) -> Read<KeyId> {
-        if self.unreadable.contains(to) {
-            Read::NotKnown(Why::NoAnswer)
-        } else if self.none.contains(to) {
-            Read::NotThere
-        } else {
-            Read::Known(key_id(to))
-        }
-    }
-}
-
-/// A sealed key of the tests: whether its signature holds, who signed it, to whom it is, and what it is.
-pub fn sealed(holds: bool, outside: &Outside) -> Envelope {
-    let mut bytes = vec![u8::from(holds)];
-    bytes.extend(outside.signer.as_bytes());
-    bytes.extend(outside.recipient.as_bytes());
-    bytes.extend(outside.about.as_str().as_bytes());
-    Envelope::new(bytes).expect("not empty and not long")
-}
-
-pub struct Outsides;
-
-impl Envelopes for Outsides {
-    fn outside(&self, envelope: &[u8], _at: Stamp) -> Result<Outside, BadEnvelope> {
-        let form = || BadEnvelope::Form;
-        let (holds, rest) = envelope.split_first().ok_or_else(form)?;
-        let (signer, rest) = rest.split_first_chunk::<16>().ok_or_else(form)?;
-        let (recipient, about) = rest.split_first_chunk::<32>().ok_or_else(form)?;
-        let about = std::str::from_utf8(about).map_err(|_| BadEnvelope::Form)?;
-        if *holds != 1 {
-            return Err(BadEnvelope::Signature);
-        }
-        Ok(Outside {
-            signer: DeviceId::from_bytes(*signer),
-            about: Ctx::parse(about).map_err(|_| BadEnvelope::Form)?,
-            recipient: KeyId::from_bytes(*recipient),
-        })
-    }
-}
-
-/// Key `number` of the space, wrapped to somebody by the laptop of `by`.
-pub fn key_for(by: u8, to: &Grantee, number: u32) -> WrappedKey {
-    let outside = Outside {
-        signer: device(by),
-        about: Ctx::space_epoch(&SPACE, epoch(number)),
-        recipient: key_id(to),
-    };
+/// Key `number` of the space for whoever has this public key. Its inside is nothing, because the group never looks there.
+pub fn wrapped(kind: WrapKind, recipient: KeyId, number: u32) -> WrappedKey {
     WrappedKey {
-        kind: WrapKind::SpaceKey,
+        kind,
         epoch: epoch(number),
-        recipient: outside.recipient,
-        envelope: sealed(true, &outside),
+        recipient,
+        of: KeyOf::Space { space: SPACE },
+        envelope: Envelope::new(vec![1, 2, 3]).expect("a few bytes"),
     }
 }
 
 /// Key `number`, wrapped to the next one.
-pub fn link(by: u8, number: u32) -> WrappedKey {
-    let outside = Outside {
-        signer: device(by),
-        about: Ctx::chain(&SPACE, epoch(number)),
-        recipient: KeyId::from_bytes([0x77; KeyId::LEN]),
-    };
-    WrappedKey {
-        kind: WrapKind::Older,
-        epoch: epoch(number),
-        recipient: outside.recipient,
-        envelope: sealed(true, &outside),
-    }
+pub fn link(number: u32) -> WrappedKey {
+    wrapped(WrapKind::Older, KeyId::from_bytes([0x77; 32]), number)
 }
 
 pub fn create(history: HistoryMode) -> SpaceOp {
+    create_a(SpaceKind::Shared, history)
+}
+
+pub fn create_a(kind: SpaceKind, history: HistoryMode) -> SpaceOp {
     SpaceOp::Create {
-        kind: SpaceKind::Shared,
+        kind,
         history,
         first_manager: member(ALICE),
         key_id: KeyId::from_bytes([1; KeyId::LEN]),
     }
 }
 
-pub fn grant(to: Grantee, role: SpaceRole) -> SpaceOp {
+/// `grantee` as the entry names him. A guest names more, and has a test of his own.
+pub fn grant(grantee: Grantee, role: GrantRole) -> SpaceOp {
+    let to = match grantee {
+        Grantee::Member(member) => GrantTo::Member(member),
+        Grantee::Group(group) => GrantTo::Group(group),
+        Grantee::Capability(hash) => GrantTo::Capability(hash),
+        Grantee::External { account, member } => GrantTo::Guest {
+            account,
+            member,
+            first_entry: Hash48::from_bytes([3; 48]),
+            log: Place {
+                seq: ChainSeq::MIN,
+                hash: Hash48::from_bytes([3; 48]),
+                restores: RestoreEpoch::ZERO,
+            },
+        },
+    };
     SpaceOp::Grant {
-        grantee: to,
+        to,
         role,
         cap_bytes: None,
         payer: Payer::Owner,
     }
 }
 
-pub fn revoke(from: Grantee) -> SpaceOp {
-    SpaceOp::Revoke { grantee: from }
+pub fn revoke(grantee: Grantee) -> SpaceOp {
+    SpaceOp::Revoke { grantee }
 }
 
-pub fn rekey(number: u32, after: UpTo, team_log: ChainSeq) -> SpaceOp {
+pub fn rekey(number: u32, after: UpTo) -> SpaceOp {
     let mut id = [0x40; KeyId::LEN];
     id[..4].copy_from_slice(&number.to_be_bytes());
     SpaceOp::Rekey {
@@ -336,7 +239,8 @@ pub fn rekey(number: u32, after: UpTo, team_log: ChainSeq) -> SpaceOp {
         key_id: KeyId::from_bytes(id),
         reason: RekeyReason::Manual,
         after,
-        team_log,
+        ends: None,
+        guests: None,
     }
 }
 
@@ -344,218 +248,558 @@ pub fn rekey(number: u32, after: UpTo, team_log: ChainSeq) -> SpaceOp {
 pub fn point(number: u64) -> LogPoint {
     LogPoint {
         number: EntryNumber::new(number).expect("a number from 1 on"),
-        hash: Hash48::from_bytes([u8::try_from(number).expect("a small number"); 48]),
+        hash: Hash48::from_bytes([u8::try_from(number % 251).expect("below 251"); 48]),
     }
 }
 
-/// The team, the space, and what the group remembers of it.
+/// The order that carries this entry.
+pub fn order(sent: Sent, op: &SpaceOp) -> SpacesCmd {
+    match op {
+        SpaceOp::Create { .. } => SpacesCmd::Create(sent),
+        SpaceOp::Grant { .. } => SpacesCmd::GrantSet(sent),
+        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => SpacesCmd::GrantRevoke(sent),
+        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => SpacesCmd::KeyRotate(sent),
+        SpaceOp::History { .. } => SpacesCmd::HistorySet(sent),
+        SpaceOp::Keep(_) => SpacesCmd::RetentionSet(sent),
+        SpaceOp::RequestSet(_) => SpacesCmd::RequestCreate(sent),
+        SpaceOp::RequestEnd { .. } => SpacesCmd::RequestRevoke(sent),
+    }
+}
+
+/// An entry with its keys, as the message brings it.
+pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
+    SpaceChange {
+        entry,
+        keys: List::new(keys).expect("not more than 1,000 keys"),
+        ends: Setting::Unset,
+        guests: Setting::Unset,
+    }
+}
+
+fn checks(spaces: &dyn SpaceStates) -> Checks<'_> {
+    Checks {
+        signatures: &Sets,
+        teams: &TEAMS,
+        spaces,
+        ..CHECKS
+    }
+}
+
+/// One refusal of each kind.
+pub fn every_refusal() -> Vec<Refused> {
+    let places = Places {
+        team: Some(Place {
+            seq: ChainSeq::new(4),
+            hash: Hash48::from_bytes([4; 48]),
+            restores: RestoreEpoch::new(1),
+        }),
+        space: None,
+    };
+    let keys = [
+        KeyRefused::NoneFor {
+            to: person(BOB),
+            epoch: epoch(2),
+        },
+        KeyRefused::NoLink { of: epoch(1) },
+        KeyRefused::NotNeeded { epoch: epoch(3) },
+        KeyRefused::OfSomethingElse { epoch: epoch(4) },
+        KeyRefused::NoPublicKey(team_of(SALES)),
+        KeyRefused::NoAddressFor(person(CAROL)),
+        KeyRefused::NotAnyMore(person(DAVE)),
+    ];
+    let lists = [
+        ListSays::NoEntry,
+        ListSays::Signature,
+        ListSays::Role,
+        ListSays::Quorum,
+        ListSays::NoPasskey,
+        ListSays::Policy,
+        ListSays::NoSuchPerson,
+        ListSays::LastManager,
+        ListSays::Full,
+        ListSays::Archived,
+        ListSays::NotKnown,
+    ];
+    let own = [
+        Refused::NotAnEntry(NotAnEntry::Text),
+        Refused::NotAnEntry(NotAnEntry::SignedByAWayBack),
+        Refused::OtherSpace,
+        Refused::OtherMessage,
+        Refused::NumberTaken,
+        Refused::NoSpace,
+        Refused::NotNewest {
+            seq: ChainSeq::new(3),
+            hash: Hash48::from_bytes([3; 48]),
+        },
+        Refused::ReadOn(places),
+        Refused::OtherAccount,
+        Refused::NotAFamily,
+        Refused::NoTeam,
+        Refused::TablesNotTaken,
+        Refused::NamesOldFiles,
+        Refused::WriterNotKnown,
+    ];
+    let own = own.into_iter();
+    own.chain(keys.map(Refused::Key))
+        .chain(lists.map(Refused::List))
+        .collect()
+}
+
+/// A registry with the account of Alice.
 pub struct Bed {
-    pub team: Team,
-    pub list: SpaceState,
-    pub rows: BTreeMap<(super::keys::KeyPlace, super::keys::KeyFor), KeyRow>,
-    pub moves: Vec<Moved>,
-    pub all_from: EntryNumber,
-    pub book: Book,
-    pub root: RootSpace,
+    pub reg: MemRegistry,
+    /// The lists that this server has in its memory.
+    pub memory: RecentSpaces,
     pub now: u64,
+    index: u64,
 }
 
 impl Bed {
+    /// Alice has opened an account of this kind and is alone in it.
+    pub fn alone(kind: AccountKind) -> Bed {
+        let mut bed = Bed {
+            reg: MemRegistry::new(),
+            memory: RecentSpaces::new(10_000),
+            now: TODAY,
+            index: 1,
+        };
+        let row = Fixture::new().account_row(account(), kind);
+        bed.reg.seed(&[Change::PutAccount(row)]);
+        let genesis = Op::Genesis {
+            owner: member(ALICE),
+            device: device(ALICE),
+            member_keys: keys(200 + ALICE),
+            device_keys: keys(ALICE),
+            random: RANDOM,
+            policy: Policy::defaults(kind),
+        };
+        bed.team_adds(ALICE, &[], genesis);
+        bed
+    }
+
     /// Alice, Bob, Carol and Dave, the group of Bob and Carol, and no space yet.
     pub fn before() -> Bed {
-        let mut team = Team::new();
+        let mut bed = Bed::alone(AccountKind::Team);
         for n in [BOB, CAROL, DAVE] {
-            team.joins(n, 1_000);
+            bed.joins(n);
         }
         let sales = Op::GroupCreate {
             group: group(SALES),
             parent: None,
         };
-        team.adds(ALICE, &[], sales, 1_000);
+        bed.team_adds(ALICE, &[], sales);
         for n in [BOB, CAROL] {
-            team.puts(n, SALES, true, 1_000);
+            bed.puts(n, SALES, true);
         }
-        Bed {
-            team,
-            list: SpaceState::new(SPACE, ACCOUNT),
-            rows: BTreeMap::new(),
-            moves: Vec::new(),
-            all_from: EntryNumber::FIRST,
-            book: Book::default(),
-            root: RootSpace::NotYet,
-            now: 2_000,
-        }
+        bed.gives_a_group_its_key(SALES, 1);
+        bed
     }
 
     /// Alice has made the space.
     pub fn new(history: HistoryMode) -> Bed {
         let mut bed = Bed::before();
-        bed.does(ALICE, create(history), &[key_for(ALICE, &person(ALICE), 1)]);
+        let first = bed.key_for(&person(ALICE), 1);
+        bed.does(ALICE, create(history), vec![first]);
         bed
     }
 
-    pub fn facts(&self) -> Facts<'_> {
-        Facts {
-            space: &self.list,
-            team: &self.team.state,
-            root: self.root,
-            moves: HeadMoves {
-                all_from: self.all_from,
-                list: &self.moves,
-            },
-            recipients: &self.book,
-            envelopes: &Outsides,
-            signatures: &Sets,
-        }
-    }
+    // ---- the team ----
 
-    /// The next entry of the list, signed by the laptop of `by`.
-    pub fn entry(&self, by: u8, op: SpaceOp) -> SpaceEntry {
-        self.entry_in(SPACE, by, op)
-    }
-
-    pub fn entry_in(&self, space: SpaceId, by: u8, op: SpaceOp) -> SpaceEntry {
-        let (seq, prev) = match self.list.chain_head() {
-            Some(head) => (head.seq.next().expect("a short list"), head.hash),
-            None => (ChainSeq::MIN, Hash48::ZERO),
-        };
-        let signer = device(by);
-        let text = format!("{space}|{seq}|{prev}|{signer}|{op:?}");
-        let preimage = signing_input(&SPACE_CHAIN_DOMAIN, text.as_bytes());
-        SpaceEntry {
-            space,
-            seq,
-            prev,
-            hash: entry_hash(&preimage),
+    /// The next entry of the team log, signed by the laptop of `by`.
+    pub fn team_adds(&mut self, by: u8, cosigners: &[u8], op: Op) {
+        let account = account();
+        let before = self.reg.log_mark(&account, &LogOf::Team);
+        let before = before.expect("a registry that answers");
+        let head = before.as_ref().map(|_| self.team_place());
+        let entry = DecodedEntry {
+            account,
+            seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short log")),
+            prev: head.map_or(Hash48::ZERO, |head| head.hash),
+            at: at(self.now),
             epoch: RestoreEpoch::ZERO,
-            signer,
+            signer: Signer::Device(device(by)),
             op,
-            sig: sign(by, &preimage),
-            cosigs: Vec::new(),
-            preimage,
+        };
+        let bytes = entry_bytes(&entry).expect("a short entry");
+        let along = cosigners.iter().map(|n| Cosigner {
+            by: CosignedBy::Device { device: device(*n) },
+            signatures: signatures(*n, &bytes),
+        });
+        let whole = TeamEntry {
+            entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
+            signatures: signatures(by, &bytes),
+            cosigners: List::new(along.collect()).expect("a few people"),
+            passkeys: List::new(Vec::new()).expect("nobody"),
+            names: Setting::Unset,
+        };
+        let row = EntryRow {
+            account,
+            key: EntryKey {
+                log: LogOf::Team,
+                seq: entry.seq,
+            },
+            time: at(self.now),
+            hash: azlin_teamlog::entry_hash(&bytes),
+            entry: whole.encode().expect("a message with small fields"),
+        };
+        let mark = LogMark::after(before.as_ref(), &row, None);
+        self.commits(&[Change::AddEntry(row), Change::PutLogMark(mark)]);
+        self.now += 10;
+    }
+
+    pub fn joins(&mut self, n: u8) {
+        let secret = InviteSecret([n; 32]);
+        let invite = Op::MemberInvite {
+            member: member(n),
+            kind: MemberKind::Person,
+            role: Role::Member,
+            invite_hash: azlin_teamlog::invite_hash(&secret),
+            groups: std::collections::BTreeSet::new(),
+            app: None,
+        };
+        self.team_adds(ALICE, &[], invite);
+        let join = Op::MemberJoin {
+            member: member(n),
+            device: device(n),
+            member_keys: keys(200 + n),
+            device_keys: keys(n),
+            secret,
+        };
+        self.team_adds(n, &[ALICE], join);
+    }
+
+    pub fn puts(&mut self, n: u8, into: u8, present: bool) {
+        let op = Op::GroupMember {
+            group: group(into),
+            member: member(n),
+            present,
+        };
+        self.team_adds(ALICE, &[], op);
+    }
+
+    /// He stays in the group until this time.
+    pub fn ends_in_group(&mut self, n: u8, of: u8, ends: u64) {
+        let op = Op::GroupRole {
+            group: group(of),
+            member: member(n),
+            role: GroupRole::Member,
+            ends: Some(at(ends)),
+        };
+        self.team_adds(ALICE, &[], op);
+    }
+
+    pub fn leaves(&mut self, n: u8) {
+        self.team_adds(ALICE, &[], Op::MemberRemove { member: member(n) });
+    }
+
+    pub fn gives_a_group_its_key(&mut self, n: u8, number: u32) {
+        let op = Op::GroupRekey {
+            group: group(n),
+            keys: group_key(n, number),
+        };
+        self.team_adds(ALICE, &[], op);
+    }
+
+    pub fn team(&self) -> Arc<TeamState> {
+        let team = team_now(&self.reg, &TEAMS, &account(), at(self.now));
+        team.expect("a team log that can be read")
+    }
+
+    /// The newest place of the team log.
+    pub fn team_place(&self) -> Place {
+        let team = self.team();
+        let head = team.head().expect("a first entry");
+        Place {
+            seq: head.seq,
+            hash: head.hash,
+            restores: team.tip().epoch(),
         }
     }
 
-    /// The entry comes from the laptop that signed it, with its own message.
-    pub fn sends(
-        &self,
-        by: u8,
-        entry: &SpaceEntry,
-        keys: &[WrappedKey],
-    ) -> Result<Outcome, Refused> {
-        self.sends_as(asks(by), message_of(entry.op.name()), entry, keys)
+    // ---- the space ----
+
+    pub fn commits(&mut self, changes: &[Change]) {
+        self.reg.commit(changes).expect("rows that fit");
+        self.index += 1;
     }
 
-    pub fn sends_as(
-        &self,
-        by: Asker,
-        verb: Verb,
-        entry: &SpaceEntry,
-        keys: &[WrappedKey],
-    ) -> Result<Outcome, Refused> {
-        let order = Order {
-            by,
-            verb,
-            space: SPACE,
-            entry,
-            keys,
+    /// The list as a server without a memory works it out.
+    pub fn list_of(&self, space: SpaceId) -> Option<Arc<SpaceState>> {
+        let list = list_now(&self.reg, &NoMemory, &account(), &space);
+        list.expect("a list that can be read")
+    }
+
+    pub fn list(&self) -> Arc<SpaceState> {
+        self.list_of(SPACE).expect("a space")
+    }
+
+    /// How far the two lists go.
+    pub fn places(&self) -> Places {
+        let list = self.list_of(SPACE);
+        let head = list.as_ref().and_then(|list| list.chain_head());
+        Places {
+            team: Some(self.team_place()),
+            space: head.map(|head| Place {
+                seq: head.seq,
+                hash: head.hash,
+                restores: RestoreEpoch::ZERO,
+            }),
+        }
+    }
+
+    /// What this member gets of the keys.
+    pub fn may_fetch(&self, n: u8) -> Result<MayFetch, NoRight> {
+        let reader = Reader {
+            account: account(),
+            member: member(n),
         };
-        take(&order, &self.facts(), at(self.now))
+        may_fetch(&reader, &self.list(), &self.team(), at(self.now))
     }
 
-    pub fn tries(&self, by: u8, op: SpaceOp, keys: &[WrappedKey]) -> Result<Outcome, Refused> {
-        self.sends(by, &self.entry(by, op), keys)
+    /// The next entry of the list, signed by the laptop of `by`, which has read the whole team log.
+    pub fn entry(&self, by: u8, op: SpaceOp) -> SpaceEntry {
+        self.entry_in(SPACE, by, op, self.team_place())
     }
 
-    pub fn is_refused(&self, by: u8, op: SpaceOp, keys: &[WrappedKey]) -> Refused {
+    pub fn entry_in(&self, space: SpaceId, by: u8, op: SpaceOp, team: Place) -> SpaceEntry {
+        let head = self.list_of(space).and_then(|list| list.chain_head());
+        let text = EntryText {
+            space,
+            seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short list")),
+            prev: head.map_or(Hash48::ZERO, |head| head.hash),
+            epoch: RestoreEpoch::ZERO,
+            signer: device(by),
+            team,
+            op,
+        };
+        let bytes = text.preimage().expect("a short entry");
+        SpaceEntry {
+            signatures: signatures(by, &bytes),
+            entry: SpaceEntryBytes::new(bytes).expect("a short entry"),
+            cosigners: List::new(Vec::new()).expect("nobody"),
+            passkeys: List::new(Vec::new()).expect("nobody"),
+        }
+    }
+
+    /// The order comes to a server with this memory. Nothing is written yet.
+    pub fn applies(
+        &self,
+        rows: &impl RegistryRead,
+        spaces: &dyn SpaceStates,
+        cmd: &SpacesCmd,
+    ) -> Result<Applied<Answer>, ApplyError> {
+        let entry = Entry {
+            ctx: self.ctx(),
+            checks: &checks(spaces),
+        };
+        crate::dispatch::apply(rows, &entry, &Command::Spaces(cmd.clone()))
+    }
+
+    fn ctx(&self) -> ApplyCtx {
+        Fixture::new().ctx(self.index, self.now)
+    }
+
+    /// The regular work comes to this list. Nothing is written yet.
+    pub fn ends_waits(
+        &self,
+        rows: &impl RegistryRead,
+        spaces: &dyn SpaceStates,
+    ) -> Result<Applied<()>, ApplyError> {
+        let entry = Entry {
+            ctx: self.ctx(),
+            checks: &checks(spaces),
+        };
+        end_waits(rows, &entry, &account(), &SPACE)
+    }
+
+    /// The regular work of the group, for this list.
+    pub fn does_the_regular_work(&mut self) {
+        let applied = self.ends_waits(&self.reg, &self.memory);
+        self.commits(&applied.expect("a registry that answers").changes);
+        self.now += 10;
+    }
+
+    /// Somebody gets the right to manage. No passkey signed it, so it counts a day later.
+    pub fn makes_a_manager(&mut self, n: u8) {
+        self.does(ALICE, grant(person(n), GrantRole::Manager), Vec::new());
+        self.now += A_DAY;
+        self.does_the_regular_work();
+    }
+
+    /// The order comes, and its rows are written.
+    pub fn gives(&mut self, cmd: &SpacesCmd) -> Result<Added, Refused> {
+        let applied = self
+            .applies(&self.reg, &self.memory, cmd)
+            .expect("a registry that answers");
+        self.commits(&applied.changes);
+        self.now += 10;
+        match applied.reply {
+            Answer::Spaces(SpacesReply::Added(added)) => {
+                // This server goes on with the list that it has worked out. Another one reads it from the rows, and it is the same.
+                let space = cmd.sent().space;
+                let kept = list_now(&self.reg, &self.memory, &account(), &space);
+                let kept = kept.expect("a list that can be read").expect("a space");
+                let read = self.list_of(space).expect("a space");
+                assert_eq!(kept.state_hash(), read.state_hash(), "{cmd:?}");
+                Ok(added)
+            }
+            Answer::Spaces(SpacesReply::Refused(why)) => {
+                assert!(applied.changes.is_empty(), "{why}, and it wrote something");
+                assert!(applied.events.is_empty(), "{why}, and somebody hears of it");
+                Err(why)
+            }
+            other => panic!("no answer of a list: {other:?}"),
+        }
+    }
+
+    /// An entry comes with its own message.
+    pub fn sends(
+        &mut self,
+        op: &SpaceOp,
+        entry: SpaceEntry,
+        keys: Vec<WrappedKey>,
+    ) -> Result<Added, Refused> {
+        self.gives(&order(
+            Sent {
+                account: account(),
+                space: SPACE,
+                change: change(entry, keys),
+            },
+            op,
+        ))
+    }
+
+    pub fn tries(&mut self, by: u8, op: SpaceOp, keys: Vec<WrappedKey>) -> Result<Added, Refused> {
+        let entry = self.entry(by, op.clone());
+        self.sends(&op, entry, keys)
+    }
+
+    /// The change is taken.
+    pub fn does(&mut self, by: u8, op: SpaceOp, keys: Vec<WrappedKey>) {
+        let what = format!("{op:?}");
+        match self.tries(by, op, keys) {
+            Ok(added) => assert_eq!(added.again, Again::Now, "{what}"),
+            Err(why) => panic!("{by} cannot do {what}: {why}"),
+        }
+    }
+
+    pub fn is_refused(&mut self, by: u8, op: SpaceOp, keys: Vec<WrappedKey>) -> Refused {
         let what = format!("{op:?}");
         match self.tries(by, op, keys) {
             Err(why) => why,
-            Ok(outcome) => panic!("{by} may do {what}: {outcome:?}"),
+            Ok(added) => panic!("{by} may do {what}: {added:?}"),
         }
     }
 
-    /// The change is taken and its rows are stored.
-    pub fn does(&mut self, by: u8, op: SpaceOp, keys: &[WrappedKey]) -> Vec<Write> {
-        let entry = self.entry(by, op);
-        self.stores(by, &entry, keys)
-    }
-
-    pub fn stores(&mut self, by: u8, entry: &SpaceEntry, keys: &[WrappedKey]) -> Vec<Write> {
-        let taken: Taken = match self.sends(by, entry, keys) {
-            Ok(Outcome::Taken(taken)) => *taken,
-            Ok(Outcome::Already(added)) => panic!("{entry:?} is there already: {added:?}"),
-            Err(why) => panic!("{by} cannot do {entry:?}: {why}"),
+    /// The public key to which something for somebody is wrapped now. `None`: he has no good one.
+    pub fn key_of(&self, to: &Grantee) -> Option<KeyId> {
+        let whom = match to {
+            Grantee::Member(member) => SealsTo::Member(*member),
+            Grantee::Group(group) => SealsTo::Group(*group),
+            Grantee::External { .. } | Grantee::Capability(_) => return None,
         };
-        self.list = taken.state;
-        for write in &taken.writes {
-            match write {
-                Write::Key(row) => {
-                    self.rows.insert((row.place(), row.to), row.clone());
-                }
-                Write::DropKeys { to, through } => self.rows.retain(|_, row| {
-                    row.to != super::keys::KeyFor::Somebody(*to) || row.key.epoch > *through
-                }),
-                Write::Entry { .. } | Write::Space(_) | Write::Grant(_) => {}
-            }
+        let team = self.team();
+        let keys = team.keys_now(at(self.now)).expect("the whole log");
+        match keys.of(whom) {
+            NewestKey::Good { id } => Some(id),
+            NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => None,
         }
-        self.now += 10;
-        taken.writes
+    }
+
+    pub fn key_for(&self, to: &Grantee, number: u32) -> WrappedKey {
+        let recipient = self.key_of(to).expect("somebody with a key");
+        wrapped(WrapKind::SpaceKey, recipient, number)
     }
 
     /// Alice lets somebody in and gives him the newest key. In a space without a look back he waits for the next one.
-    pub fn lets_in(&mut self, to: Grantee, role: SpaceRole) {
-        let newest = self.list.key_epoch().expect("a space").get();
-        let keys = match self.list.history().expect("a space") {
-            HistoryMode::Full => vec![key_for(ALICE, &to, newest)],
+    pub fn lets_in(&mut self, to: Grantee, role: GrantRole) {
+        let list = self.list();
+        let newest = list.key_epoch().expect("a first key").get();
+        let keys = match list.history().expect("a space") {
+            HistoryMode::Full => vec![self.key_for(&to, newest)],
             HistoryMode::Forward => Vec::new(),
         };
-        self.does(ALICE, grant(to, role), &keys);
+        self.does(ALICE, grant(to, role), keys);
     }
 
-    /// The keys that have to come with key `number`: one for everybody who reads and is still in the team, and the key
-    /// before it.
-    pub fn keys_of(&self, by: u8, number: u32) -> Vec<WrappedKey> {
-        let readers = self.list.active_grants().filter(|grant| grant.reads());
-        let there = readers.filter(|grant| match grant.grantee {
-            Grantee::Member(id) => {
-                let place = self
-                    .team
-                    .state
-                    .at_place(self.team.place())
-                    .expect("the newest place");
-                place.is_active(&id, at(self.now))
-            }
-            Grantee::Group(_) | Grantee::External { .. } | Grantee::Capability(_) => true,
-        });
-        let mut keys: Vec<WrappedKey> = there.map(|to| key_for(by, &to.grantee, number)).collect();
-        match self.list.history() {
-            Some(HistoryMode::Full) => keys.push(link(by, number - 1)),
+    /// The keys that have to come with key `number`: one for everybody who reads and can get one, and the key before it.
+    pub fn keys_of(&self, number: u32) -> Vec<WrappedKey> {
+        let list = self.list();
+        let readers = list.active_grants().filter(|grant| grant.reads());
+        let wraps = readers.filter_map(|grant| self.key_of(&grant.grantee));
+        let mut keys: Vec<WrappedKey> = wraps
+            .map(|id| wrapped(WrapKind::SpaceKey, id, number))
+            .collect();
+        match list.history() {
+            Some(HistoryMode::Full) => keys.push(link(number - 1)),
             Some(HistoryMode::Forward) | None => {}
         }
         keys
     }
 
-    /// Alice gives the space its next key, after this entry of its log.
+    /// Alice gives the space its next key, after this entry of its files.
     pub fn gets_a_key(&mut self, after: UpTo) {
-        let number = self.list.key_epoch().expect("a space").get() + 1;
-        let keys = self.keys_of(ALICE, number);
-        self.does(ALICE, rekey(number, after, self.team.place()), &keys);
+        let number = self.list().key_epoch().expect("a first key").get() + 1;
+        let keys = self.keys_of(number);
+        self.does(ALICE, rekey(number, after), keys);
     }
 
     /// Somebody's laptop moved the head of the space to this entry.
     pub fn moves_the_head(&mut self, by: u8, number: u64) {
-        let suite = azlin_regbase::new_key_suite();
-        let bundle = vec![by; PublicKeys::STRONG_LEN];
-        let signer = azlin_regbase::SignerPublic::new(suite, &bundle);
-        self.moves.push(Moved {
+        let suite = new_key_suite();
+        let (_, length) = bundle_lens(suite).expect("the suite for new keys");
+        let signer = SignerPublic::new(suite, &vec![by; length]).expect("the right length");
+        let moved = Moved {
             entry: point(number),
             author: Author {
                 home: Home::Here,
                 member: member(by),
                 device: device(by),
-                signer: signer.expect("the bundle has the right length").id(),
+                signer: signer.id(),
             },
-        });
+        };
+        let changes = super::heads::moved(&self.reg, account(), SPACE, moved);
+        self.commits(&changes.expect("a registry that answers"));
+    }
+
+    // ---- the rows ----
+
+    pub fn row(&self, key: SpaceRowKey) -> Option<SpaceFact> {
+        let row = self.reg.space_row(&account(), &key);
+        row.expect("a registry that answers").map(|row| row.fact)
+    }
+
+    /// Every row of the space.
+    pub fn rows(&self) -> Vec<SpaceRowOf> {
+        let mut rows = Vec::new();
+        let read =
+            crate::space_rows::each_space_row(&self.reg, &account(), SpaceRowKey::Root, |row| {
+                rows.push(row);
+                Ok::<_, crate::error::StoreError>(crate::space_rows::Further::Yes)
+            });
+        read.expect("a registry that answers");
+        rows
+    }
+
+    /// The places of the keys that lie there for somebody.
+    pub fn keys_that_lie_there(&self, to: &Grantee) -> Vec<WrapPlace> {
+        let mine = crate::space_rows::KeyFor::Somebody(*to);
+        let rows = self.rows().into_iter();
+        rows.filter_map(|row| match row.fact {
+            SpaceFact::Key(_, row) if row.to == mine => Some(row.key.place()),
+            SpaceFact::Root(_)
+            | SpaceFact::Now(_)
+            | SpaceFact::Grant(..)
+            | SpaceFact::Key(..)
+            | SpaceFact::Took(..)
+            | SpaceFact::Moved(..) => None,
+        })
+        .collect()
+    }
+
+    /// The numbers of the keys that lie there for somebody.
+    pub fn numbers_for(&self, to: &Grantee) -> Vec<u32> {
+        let places = self.keys_that_lie_there(to).into_iter();
+        places.map(|place| place.epoch.get()).collect()
     }
 }

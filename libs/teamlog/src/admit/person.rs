@@ -8,7 +8,9 @@
 use super::*;
 use crate::change::MOST_ENTRIES_OF_A_CHANGE;
 use crate::devices::EnrolledBy;
+use crate::members::KeyStands;
 use crate::order::{wait_of, who_wins, Standing, Wins, A_DAY, ONE_DEVICE_ALONE};
+use crate::waiting::Waiting;
 
 /// The most orders of one person that may wait at the same time.
 const MOST_WAITING: usize = 64;
@@ -42,12 +44,16 @@ fn enough_were_seen(c: &Ctx<'_>, people: &BTreeSet<MemberId>) -> Seen {
 }
 
 /// Everybody whose signature beside the signer's counted: the devices of the `counted` members, and for a set of
-/// ways the ways that the person has now.
+/// ways the ways that the person has now. A second device of the signer is nobody else: an order that a stolen
+/// phone gave, with a laptop of the thief beside it, ends when the phone is out.
 pub(super) fn helpers(c: &Ctx<'_>, counted: &[MemberId]) -> Vec<CosignedBy> {
     let is_a_set = matches!(c.op, Op::RecoverySet { .. });
+    let signer = c.actor().member();
     let counts = |by: &&CosignedBy| match by {
         CosignedBy::Device { device } => c.state.device(device).is_some_and(|device| {
-            counted.contains(&device.member) && device.state.is_active_at(c.now)
+            counted.contains(&device.member)
+                && Some(device.member) != signer
+                && device.state.is_active_at(c.now)
         }),
         CosignedBy::Recovery { member, .. } => is_a_set && is_about(c, member),
     };
@@ -140,6 +146,31 @@ pub(super) fn when(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
     Ok(when)
 }
 
+/// Whether an order whose wait is over waited as long as the column asks for today. `c` is the case as it stands at
+/// the end of the wait.
+///
+/// Example: a program on the computer of an owner removes the admin Bob, without a passkey. That is 24 hours. An
+/// hour later Bob becomes an owner, and the removal of an owner takes a passkey and 48 hours. So the next day it
+/// does not count.
+///
+/// The length of the wait says whether passkeys were used: an order that takes passkeys and a wait was never let
+/// into the log without them, and one that came without them waited for 24 hours and no longer.
+pub(super) fn waited_long_enough(c: &Ctx<'_>, waiting: &Waiting) -> Result<(), Refusal> {
+    let needs = match row(c.name()).person.of(facts(c)) {
+        Person::Never | Person::PersonIfAny => return Ok(()),
+        Person::PersonOrDay => A_DAY,
+        Person::PersonAndWait(wait) => wait,
+        // How long somebody waits under a rule that can change is settled with the entry.
+        Person::PersonAndWaitOfThePolicy | Person::ByTheOrder => return Ok(()),
+    };
+    let from = waiting.asked_at.checked_add(needs);
+    if from.is_some_and(|from| from <= waiting.counts_from) {
+        Ok(())
+    } else {
+        Err(Refusal::AssertionMissing)
+    }
+}
+
 fn after(c: &Ctx<'_>, wait: Span) -> Result<When, Refusal> {
     c.now
         .checked_add(wait)
@@ -200,7 +231,35 @@ fn by_the_order(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
             Ok(when)
         }
         Op::RecoverySet { member, .. } => of_a_set(c, member, counted),
-        _ => Err(Refusal::Invalid(Invalid::StateDamaged(
+        Op::Genesis { .. }
+        | Op::DeviceRemove { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::Stop { .. }
+        | Op::AccountDelete => Err(Refusal::Invalid(Invalid::StateDamaged(
             "the table asks for the order of section 7.5 where there is none",
         ))),
     }
@@ -218,12 +277,16 @@ fn of_a_device(c: &Ctx<'_>, member: &MemberId, counted: &[MemberId]) -> Result<W
     }
 }
 
-/// A device that waits already gets a second yes only when it is in at once with it, or sooner and by somebody
-/// who stands higher.
+/// A device that waits already gets a second yes only from somebody who stands higher, and only when it is in
+/// sooner with it.
 ///
 /// Example: Anna's paper brings in her laptop, in 48 hours. An admin without a passkey says yes too, and that
 /// would be 24 hours. But every device of Anna can stop an order without a passkey, also the phone that the thief
 /// has. So the paper's order stays, and the admin uses his passkey.
+///
+/// A yes of the phone does not count either, although it would let the laptop in at once. The laptop would then be
+/// one that the phone brought in, and a second later the phone would take it out, which it cannot do as long as
+/// the laptop waits for the paper.
 fn waits_less_than_before(
     c: &Ctx<'_>,
     device: &DeviceId,
@@ -234,23 +297,29 @@ fn waits_less_than_before(
         return Ok(());
     };
     let sooner = match (when, there.hold) {
-        (When::AtOnce, _) => return Ok(()),
+        (When::AtOnce, _) => true,
         (When::From(new), Some(old)) => new < old,
         (When::From(_), None) => false,
     };
-    let mine = match &c.who {
-        Who::Recovery { way, .. } => Standing::of_way(*way),
-        Who::Member { .. } | Who::NewDevice { .. } | Who::Delegate(_) | Who::Payments => {
-            match everybody_was_seen(c, counted) {
-                Seen::ByThePerson => Standing::Above,
-                Seen::ByNobody => Standing::NobodySeen,
-            }
-        }
-    };
+    let mine = standing_of_a_yes(c, &there.member, counted);
     if sooner && who_wins(mine, there.enrolled_by.standing()) == Wins::First {
         Ok(())
     } else {
         Err(Refusal::AnotherOneWaits)
+    }
+}
+
+/// Where those stand who let a device of this member in.
+pub(super) fn standing_of_a_yes(c: &Ctx<'_>, of: &MemberId, counted: &[MemberId]) -> Standing {
+    match &c.who {
+        Who::Recovery { way, .. } => Standing::of_way(*way),
+        Who::Member { member, .. } if member.id == *of => Standing::OneDevice,
+        Who::Member { .. } => match everybody_was_seen(c, counted) {
+            Seen::ByThePerson => Standing::Above,
+            Seen::ByNobody => Standing::NobodySeen,
+        },
+        // They let nobody in.
+        Who::NewDevice { .. } | Who::Delegate(_) | Who::Payments => Standing::NobodySeen,
     }
 }
 
@@ -298,9 +367,14 @@ fn is_of_a_newcomer(c: &Ctx<'_>) -> bool {
     is_first && came_with_this_change(c, device)
 }
 
-/// A device that a way back in or somebody above the person brought has had its wait, and the first change that it
-/// signs brings a new set of ways and the next key of the person. Both count at once. The set comes first in that
-/// change, because after the key the device has made its first change.
+/// A device that a way back in or somebody above the person brought has had its wait. When the person lost her
+/// other devices, the first change that it signs brings a new set of ways and her next key. Both count at once.
+/// The set comes first in that change, because with the new key this right is over.
+///
+/// Her key has to be due since before the device came. Example: Anna's paper takes out all her devices and brings
+/// in a laptop, and that laptop makes her a new paper at once. The other case: Anna has her phone, and an admin
+/// brings in a laptop as her second device. Her key is not due. A thief who steals that laptop a year later makes
+/// no new paper at once, not even when he takes the phone out first. In this case the old paper signs along.
 fn is_the_first_change_of_a_new_device(c: &Ctx<'_>, subject: &Member) -> bool {
     let Who::Member { device, .. } = &c.who else {
         return false;
@@ -313,7 +387,13 @@ fn is_the_first_change_of_a_new_device(c: &Ctx<'_>, subject: &Member) -> bool {
         .recovery
         .as_ref()
         .is_none_or(|set| set.log_seq < device.log_seq);
-    was_helped_in && is_newer_than_the_set && subject.key_seq < device.log_seq
+    let was_due_before = match subject.key_stands {
+        // The same place is possible: a change that waited counts from the next entry on, and that entry may be
+        // the one that brings the device.
+        KeyStands::Due { since } => since <= device.log_seq,
+        KeyStands::InUse => false,
+    };
+    was_helped_in && is_newer_than_the_set && was_due_before
 }
 
 /// What the case says about the column `person`.
@@ -322,7 +402,35 @@ fn facts(c: &Ctx<'_>) -> PersonFacts {
     let (had, gets) = match c.op {
         Op::MemberRole { member, role, .. } => (role_of(member), Some(*role)),
         Op::MemberSuspend { member } | Op::MemberRemove { member } => (role_of(member), None),
-        _ => (None, None),
+        // They change the role of nobody who is there.
+        Op::Genesis { .. }
+        | Op::DeviceAdd { .. }
+        | Op::DeviceRemove { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. }
+        | Op::Stop { .. }
+        | Op::AccountDelete => (None, None),
     };
     PersonFacts {
         had,
@@ -331,7 +439,8 @@ fn facts(c: &Ctx<'_>) -> PersonFacts {
     }
 }
 
-/// Whether the order gives or loosens something. The table asks it only of the five orders that can do both.
+/// Whether the order gives or loosens something. The table asks it only of the five orders that can do both; for
+/// every other one the answer is the strict one.
 fn gives(c: &Ctx<'_>) -> Gives {
     let takes = match c.op {
         Op::DeviceRemove { wipe, .. } => match wipe {
@@ -351,7 +460,32 @@ fn gives(c: &Ctx<'_>) -> Gives {
             // The first list of a newcomer comes with him.
             brings_none || is_of_a_newcomer(c)
         }
-        _ => false,
+        Op::Genesis { .. }
+        | Op::DeviceAdd { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::RecoverySet { .. }
+        | Op::Stop { .. }
+        | Op::AccountDelete => false,
     };
     if takes {
         Gives::Takes

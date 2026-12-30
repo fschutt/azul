@@ -5,6 +5,8 @@ use azlin_proto::units::ByteSize;
 use azlin_wire::bad::{Bad, NotWritten};
 use azlin_wire::head::Header;
 use azlin_wire::question::{Answer, Answered};
+use azlin_wire::values::List;
+use azlin_wire::verbs::{PackReceipt, PackReceipts};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
@@ -88,6 +90,38 @@ impl<S: Store> Reply<S> {
         let written = document.encode().map_err(|why| ours(what, &why))?;
         Reply::bytes(answer, Bytes::from(written))
     }
+
+    /// The same for a document whose fields say something about each other. The client refuses one in which they do not
+    /// fit together, so this node does not send it.
+    ///
+    /// # Errors
+    /// See [`Reply::document`].
+    pub fn checked<A: Answer>(
+        answer: A,
+        what: &'static str,
+        document: &impl azlin_wire::body::Body,
+    ) -> Result<Reply<S>, Refused> {
+        let written = document.write().map_err(|why| ours(what, &why))?;
+        Reply::bytes(answer, Bytes::from(written))
+    }
+}
+
+/// The receipts of the servers for one object, in the order of the servers and one for each. `None`: no server has given
+/// one.
+///
+/// # Errors
+/// There are more than an answer can carry.
+pub fn receipts(mut all: Vec<PackReceipt>) -> Result<Option<PackReceipts>, Refused> {
+    all.sort_by(|one, next| one.text.node.cmp(&next.text.node));
+    all.dedup_by(|next, one| next.text.node == one.text.node);
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let receipts = List::new(all).ok_or_else(|| {
+        log::error!(target: "azlin::native", "azlin/1: more servers gave a receipt than an answer can carry");
+        Refused::NotReadable
+    })?;
+    Ok(Some(PackReceipts { receipts }))
 }
 
 /// The first bytes of an answer.
@@ -120,7 +154,7 @@ pub async fn tell<S: Store>(
 ) -> Result<Status, Gone> {
     let Reply { start, rest } = match said {
         Ok(reply) => reply,
-        Err(refused) => match refused.told() {
+        Err(refused) => match with_its_body(refused.told()) {
             Told::Nothing => return Err(Gone::Left),
             Told::Refusal(refusal, body) => {
                 let start = Start::refusal(refusal).map_err(|why| {
@@ -142,6 +176,23 @@ pub async fn tell<S: Store>(
     }
     out.end()?;
     Ok(status)
+}
+
+/// The refusal as it goes out. The header says whether a body follows, and a client takes an answer without it for a
+/// broken one. So a refusal without the body that belongs to it is not sent: the client hears "another server can tell
+/// you".
+fn with_its_body(told: Told) -> Told {
+    let (status, fits) = match &told {
+        Told::Nothing => return Told::Nothing,
+        Told::Refusal(refusal, body) => (refusal.status(), refusal.body().fits(body.len() as u64)),
+    };
+    match fits {
+        Ok(()) => told,
+        Err(why) => {
+            log::error!(target: "azlin::native", "azlin/1: a refusal ({status:?}) has another body than its header says: {why}");
+            Refused::NotReadable.told()
+        }
+    }
 }
 
 async fn pieces(mut bytes: Bytes, out: &mut impl Out) -> Result<(), Gone> {
