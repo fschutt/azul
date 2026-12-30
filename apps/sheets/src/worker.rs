@@ -15,21 +15,26 @@
 //! came, and runs on the finished workbook as soon as it is there: an edit made while the workbook calculates is not lost, it
 //! is applied after the load, before anything sent later. When the UI drops the sender (the person cancelled and the workbook was
 //! closed), the loader thread runs to its end by itself and its result is dropped.
+//!
+//! A command that makes the engine panic is answered with an error and is not done; the window and the other workbooks go on. The engine
+//! runs behind a wall (`azlin_contain`), and a new one does again what the old one did since the last save (`crate::desk`).
 
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap},
     sync::{
-        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
+        mpsc::{RecvTimeoutError, Sender, TryRecvError},
         Arc,
     },
     time::{Duration, Instant},
 };
 
+use azlin_contain::Fault;
 use azoffice::xlsx_peek::Peek;
 use azul_appkit::job::Token;
 
 use crate::{
+    desk::{AfterPanic, Desk, Failed},
     engine::{
         CellAddr, CellArea, CellStyle, CellValue, CondLook, CondRule, ConditionalFormat, DefinedName, EngineError,
         FillTo, SheetEngine,
@@ -654,54 +659,35 @@ fn run(
     }
 }
 
-/// The text of a panic's payload.
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        String::from("unknown panic")
-    }
-}
-
-/// Runs one message: the command, then the snapshot. A failing command (or
-/// one the engine panics on) answers an `Err` in `result` and the snapshot
-/// of the workbook as it stands.
-///
-/// The guard around the command catches a panic in a debug build and in tests. The shipped profile aborts on a panic, so a shipped
-/// app never relies on it: the engine's panics are kept out by the repairs and checks in front of it. Opening a file has a wall that
-/// holds in a shipped app as well ([`run_load`]).
+/// Runs one message: the command, then the snapshot. A failing command answers an `Err` in `result` and the snapshot of the workbook as
+/// it stands.
 pub fn handle(engine: &mut dyn SheetEngine, msg: &EngineMsg) -> Reply {
     handle_with(engine, msg, &mut Origin::default())
 }
 
 /// [`handle`] with the file the workbook came from: a save keeps what the engine does not.
 pub fn handle_with(engine: &mut dyn SheetEngine, msg: &EngineMsg, origin: &mut Origin) -> Reply {
+    answer_to(engine, msg.seq, &msg.command, &msg.view, origin)
+}
+
+/// [`handle_with`] for a message whose way back is on the desk.
+fn answer_to(engine: &mut dyn SheetEngine, seq: u64, asked: &Command, view: &ViewRequest, origin: &mut Origin) -> Reply {
     let started = Instant::now();
     let mut extras = Extras::default();
-    let command = concrete(&*engine, &msg.command);
+    let command = concrete(&*engine, asked);
     origin.before(&command, &*engine);
     let made = engine.undo_steps_made();
-    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(engine, &command, &mut extras, origin)
-    })) {
-        Ok(result) => result,
-        Err(payload) => Err(crate::engine::keyed_error(
-            "azsheets-engine-failed",
-            &panic_text(payload.as_ref()),
-        )),
-    };
+    let result = run(engine, &command, &mut extras, origin);
     // a workbook loaded from a file is remembered with the file; one made here has no file
     if result.is_ok() {
-        match &msg.command {
+        match asked {
             Command::Load { bytes, .. } => *origin = Origin::loaded(bytes),
             Command::New { .. } | Command::Sample { .. } => *origin = Origin::default(),
             _ => {}
         }
     }
     let steps = usize::try_from(engine.undo_steps_made().saturating_sub(made)).unwrap_or(usize::MAX);
-    reply_of(engine, msg.seq, result, extras, &msg.view, started, steps)
+    reply_of(engine, seq, result, extras, view, started, steps)
 }
 
 /// The reply to message `seq`: its outcome and the view of the workbook as it stands.
@@ -750,7 +736,6 @@ struct Load {
     peek: Option<Arc<Peek>>,
     token: Option<Token>,
     view: ViewRequest,
-    reply: Sender<Reply>,
 }
 
 /// The reply to a `Fetch` that arrives while the workbook loads: the first picture.
@@ -772,17 +757,18 @@ fn picture_reply(msg: &EngineMsg, peek: &Peek, name: &str, comma: bool) -> Reply
     }
 }
 
-/// Runs a load: the workbook is built on a thread of its own while this one answers. Returns the messages that had to wait (they run
-/// next, in order), `None` when the UI is gone.
-fn run_load(
-    engine: &mut Box<dyn SheetEngine>,
-    origin: &mut Origin,
-    rx: &Receiver<EngineMsg>,
-    build: &Arc<Builder>,
-    load: Load,
-) -> Option<Vec<EngineMsg>> {
+/// Whether the workbook has a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Open,
+    Closed,
+}
+
+/// Runs a load: the workbook is built on a thread of its own while this one answers. The other messages that come meanwhile wait on the
+/// desk.
+fn run_load(engine: &mut Box<dyn SheetEngine>, origin: &mut Origin, desk: &Desk, build: &Arc<Builder>, load: Load) -> Window {
     let started = Instant::now();
-    let Load { seq, bytes, name, peek, token, view, reply } = load;
+    let Load { seq, bytes, name, peek, token, view } = load;
     let token = token.unwrap_or_else(Token::free);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let spawned = {
@@ -797,7 +783,6 @@ fn run_load(
             let _ = done_tx.send(built);
         })
     };
-    let mut waiting: Vec<EngineMsg> = Vec::new();
     let built = match spawned {
         Err(e) => Err(crate::engine::keyed_error("azsheets-engine-failed", &e.to_string())),
         Ok(_) => loop {
@@ -806,7 +791,7 @@ fn run_load(
                 Err(TryRecvError::Disconnected) => break Err(crate::engine::keyed_error("azsheets-engine-failed", "the loader ended")),
                 Err(TryRecvError::Empty) => {}
             }
-            match rx.recv_timeout(LOAD_POLL) {
+            match desk.next_within(LOAD_POLL) {
                 // A view is answered from the first picture. A workbook with none (a small one, or one the picture could not be made of)
                 // answers it after the load: the blank workbook it would show instead is not what the person asked for.
                 Ok(msg) if only_looks(&msg.command) && peek.is_some() => {
@@ -815,9 +800,9 @@ fn run_load(
                         let _ = msg.reply.send(picture_reply(&msg, peek, &name, engine.decimal_comma()));
                     }
                 }
-                Ok(msg) => waiting.push(msg),
+                Ok(msg) => desk.wait(msg),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Disconnected) => return Window::Closed,
             }
         },
     };
@@ -831,57 +816,107 @@ fn run_load(
         Err(e) => Err(e),
     };
     let answer = reply_of(engine.as_ref(), seq, result, Extras::default(), &view, started, 0);
-    let _ = reply.send(answer);
-    Some(waiting)
+    desk.did(Command::Load { bytes, name, peek: None, token: None }, &answer, String::new);
+    desk.answer(answer);
+    Window::Open
 }
 
-/// The engine thread's body: every message in order, until every sender is
-/// gone. A load runs in the background and the messages that come meanwhile
-/// wait for it (see the module's docs).
-pub fn engine_loop(mut engine: Box<dyn SheetEngine>, rx: Receiver<EngineMsg>, build: Arc<Builder>) {
+/// Why the engine thread has no more to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Every sender is gone: the workbook was closed.
+    Closed,
+    /// The file the workbook began with was read before and is not read now.
+    NotRestored,
+}
+
+/// How much memory an engine has for each byte of its file, about: XML that is packed to a tenth, and a cell takes more than its XML.
+const HOLDS_PER_BYTE: u64 = 30;
+
+/// The workbook that `past` makes ([`Desk::past`]).
+///
+/// # Errors
+/// Its file is not read any more.
+fn restored(mut engine: Box<dyn SheetEngine>, past: &[Command], build: &Arc<Builder>) -> Result<(Box<dyn SheetEngine>, Origin), EngineError> {
     let mut origin = Origin::default();
-    let mut backlog: VecDeque<EngineMsg> = VecDeque::new();
-    loop {
-        let msg = match backlog.pop_front() {
-            Some(msg) => msg,
-            None => match rx.recv() {
-                Ok(msg) => msg,
-                Err(_) => return,
-            },
-        };
-        let EngineMsg { seq, command, view, reply } = msg;
-        if let Command::Load { bytes, name, peek, token } = command {
-            let load = Load { seq, bytes, name, peek, token, view, reply };
-            let Some(waiting) = run_load(&mut engine, &mut origin, &rx, &build, load) else {
-                return;
-            };
-            for msg in waiting.into_iter().rev() {
-                backlog.push_front(msg);
-            }
-            continue;
+    for command in past {
+        if let Command::Load { bytes, name, .. } = command {
+            // drop: the memory is there or the wall says so at the next panic
+            let _ = azlin_contain::will_hold((bytes.len() as u64).saturating_mul(HOLDS_PER_BYTE));
+            engine = build(bytes, name, &Token::free())?;
+            origin = Origin::loaded(bytes);
+        } else {
+            // drop: whoever sent it has the answer, also of one that was refused
+            let _ = answer_to(engine.as_mut(), 0, command, &ViewRequest::default(), &mut origin);
         }
-        let msg = EngineMsg { seq, command, view, reply };
-        let answer = handle_with(engine.as_mut(), &msg, &mut origin);
-        // The UI may have stopped listening (a window closed): not an error.
-        let _ = msg.reply.send(answer);
     }
+    Ok((engine, origin))
+}
+
+/// The engine thread's work: every message in order, until every sender is gone. A load runs in the background and the messages that
+/// come meanwhile wait for it (see the module's docs).
+fn serve(engine: Box<dyn SheetEngine>, desk: &Desk, build: &Arc<Builder>) -> End {
+    let Ok((mut engine, mut origin)) = restored(engine, &desk.past(), build) else {
+        return End::NotRestored;
+    };
+    if let Some(Failed { seq, place, view }) = desk.failed() {
+        let why = Err(crate::engine::keyed_error("azsheets-engine-failed", &place));
+        desk.answer(reply_of(engine.as_ref(), seq, why, Extras::default(), &view, Instant::now(), 0));
+    }
+    while let Some(EngineMsg { seq, command, view, reply }) = desk.next() {
+        desk.begin(seq, view.clone(), reply);
+        if let Command::Load { bytes, name, peek, token } = command {
+            match run_load(&mut engine, &mut origin, desk, build, Load { seq, bytes, name, peek, token, view }) {
+                Window::Open => continue,
+                Window::Closed => return End::Closed,
+            }
+        }
+        let answer = answer_to(engine.as_mut(), seq, &command, &view, &mut origin);
+        desk.did(command, &answer, || engine.workbook_name());
+        desk.answer(answer);
+    }
+    End::Closed
+}
+
+/// The engine thread: [`serve`] behind the wall, with a new engine after each panic.
+fn engine_thread<F>(make: F, desk: Desk, build: Arc<Builder>)
+where
+    F: Fn() -> Box<dyn SheetEngine> + Send + Sync + 'static,
+{
+    let (make, desk) = (Arc::new(make), Arc::new(desk));
+    loop {
+        let work = {
+            let (make, desk, build) = (Arc::clone(&make), Arc::clone(&desk), Arc::clone(&build));
+            move |_: &azlin_contain::Parts<'_, ()>| serve(make(), &desk, &build)
+        };
+        match azlin_contain::run_with_stack(ENGINE_STACK_BYTES, work, |()| true) {
+            Ok(End::Closed | End::NotRestored) | Err(Fault::Declined | Fault::Full) => break,
+            Err(Fault::Panicked(place)) => match desk.panicked(place) {
+                AfterPanic::Restore => {}
+                AfterPanic::GiveUp => break,
+            },
+        }
+    }
+    // a thread that sleeps has the desk too: without this the window would wait for its answers for ever
+    desk.close();
 }
 
 /// Starts the engine thread ("azsheets_engine", [`ENGINE_STACK_BYTES`] of
 /// stack) and returns where to send it messages. `make` builds the engine ON
-/// that thread, `build` the workbook of a [`Command::Load`] on a thread of its own. The thread ends when the last sender is dropped.
+/// that thread (again after a panic), `build` the workbook of a [`Command::Load`] on a thread of its own. The thread ends when the last
+/// sender is dropped.
 ///
 /// # Errors
 /// The operating system's, when the thread cannot start.
 pub fn spawn_engine_with<F>(make: F, build: Arc<Builder>) -> std::io::Result<Sender<EngineMsg>>
 where
-    F: FnOnce() -> Box<dyn SheetEngine> + Send + 'static,
+    F: Fn() -> Box<dyn SheetEngine> + Send + Sync + 'static,
 {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name(String::from("azsheets_engine"))
         .stack_size(ENGINE_STACK_BYTES)
-        .spawn(move || engine_loop(make(), rx, build))?;
+        .spawn(move || engine_thread(make, Desk::new(rx), build))?;
     Ok(tx)
 }
 
@@ -891,7 +926,7 @@ where
 /// As [`spawn_engine_with`].
 pub fn spawn_engine<F>(make: F) -> std::io::Result<Sender<EngineMsg>>
 where
-    F: FnOnce() -> Box<dyn SheetEngine> + Send + 'static,
+    F: Fn() -> Box<dyn SheetEngine> + Send + Sync + 'static,
 {
     spawn_engine_with(make, fake_builder())
 }
@@ -1119,7 +1154,7 @@ mod tests {
     #[test]
     fn the_engine_loop_ends_when_the_last_sender_is_dropped() {
         let (tx, rx) = channel::<EngineMsg>();
-        let thread = std::thread::spawn(move || engine_loop(Box::new(FakeEngine::new()), rx, fake_builder()));
+        let thread = std::thread::spawn(move || engine_thread(|| Box::new(FakeEngine::new()), Desk::new(rx), fake_builder()));
         drop(tx);
         thread.join().expect("the loop returned");
     }
@@ -1248,7 +1283,7 @@ mod tests {
     fn closing_the_workbook_during_a_load_ends_the_engine_thread_and_the_loader_finishes_alone() {
         let (open, build) = gated_builder();
         let (tx, rx) = channel::<EngineMsg>();
-        let thread = std::thread::spawn(move || engine_loop(Box::new(FakeEngine::new()), rx, build));
+        let thread = std::thread::spawn(move || engine_thread(|| Box::new(FakeEngine::new()), Desk::new(rx), build));
         let (rtx, rrx) = channel();
         tx.send(load(1, None, None, rtx)).unwrap();
         drop(tx);
