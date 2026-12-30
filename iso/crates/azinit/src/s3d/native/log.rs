@@ -21,7 +21,7 @@ use azlin_registry::dispatch::sync::{
 };
 use azlin_registry::sync_rows::pack_object;
 use azlin_registry::{RegistryRead as _, StoreError};
-use azlin_sync_node::{SignedRecord, TidyUp, What, WhichLog, RECORD_PACK_MAX};
+use azlin_sync_node::{LogId, SignedRecord, TidyUp, What, WhichLog, RECORD_PACK_MAX};
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
 use azlin_wire::ids::LogName;
@@ -46,7 +46,8 @@ impl Asked for LogAppend {
 }
 
 impl Asked for LogGet {
-    /// The log of orders and the table of all ends are about the space, and every other question about one log.
+    /// The log of the orders has a case of its own, because the owners of an account read it also when they are not in the space. The table of all ends is
+    /// about the space, and every other question about one log.
     fn about(&self) -> About {
         match &self.what {
             LogWanted::Records {
@@ -56,9 +57,8 @@ impl Asked for LogGet {
             LogWanted::Records {
                 of: RecordsOf::Orders,
                 ..
-            }
-            | LogWanted::Ends
-            | LogWanted::SignedEnds { .. } => About::Space(self.space),
+            } => About::Orders(self.space),
+            LogWanted::Ends | LogWanted::SignedEnds { .. } => About::Space(self.space),
         }
     }
 }
@@ -160,7 +160,11 @@ async fn opened<S: Store>(
         return Err(Refused::NotReadable);
     }
     let tidy = *tidy;
-    let read = tokio::task::spawn_blocking(move || PackRead::of(&tidy, &pack, older)).await;
+    let log = LogId {
+        space,
+        log: WhichLog::Named { log },
+    };
+    let read = tokio::task::spawn_blocking(move || PackRead::of(&tidy, log, &pack, older)).await;
     let read = read.map_err(|broken| {
         log::error!(target: "azlin::native", "azlin/1: summing up a pack with records broke off: {broken}");
         Refused::NotReadable

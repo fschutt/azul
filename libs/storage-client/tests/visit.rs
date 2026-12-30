@@ -5,13 +5,15 @@ mod common;
 use std::sync::Arc;
 
 use azlin_client::{AsksOnAVisit, Client, NoLink, NotDone, Visitor, VisitsAs};
+use azlin_content::pack::pack_name;
 use azlin_contract::native::Verb;
+use azlin_regbase::{DropId, RequestId};
 use azlin_wire::{
     question::Answered,
-    values::Setting,
+    values::{ObjectLength, Setting},
     verbs::{
-        AskedLink, LinkLogin, LinkLoginAnswer, LinkOpened, LinkResolve, LinkResolveAnswer,
-        LinkStep, LoginOutcome, LoginStep,
+        AskedLink, Dropped, LinkLogin, LinkLoginAnswer, LinkOpened, LinkResolve, LinkResolveAnswer,
+        LinkStep, LoginOutcome, LoginStep, MayLose, Pieces, RequestUpload, RequestUploadAnswer,
     },
 };
 use azul_testroom::Room;
@@ -112,4 +114,38 @@ async fn without_a_sign_in_there_is_no_visit_as_a_person() {
         Ok(_) => panic!("a visit as nobody"),
     }
     assert_eq!(storage.state().count(Verb::Hello), 0);
+}
+
+/// He sends a file back through the link. The first server that he asks does not answer, so the next one gets the same file with the same id.
+/// None of them hears who he is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_sends_a_file_back_and_stays_unknown() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    let sealed = Bytes::from_static(b"a sealed file");
+    let ask = RequestUpload {
+        request: RequestId::from_bytes([1; 16]),
+        drop: DropId::from_bytes([2; 16]),
+        length: ObjectLength::new(sealed.len() as u64).unwrap(),
+        hash: pack_name(&sealed),
+        sender: Setting::Unset,
+        first: Setting::Unset,
+    };
+    let may_lose = MayLose::OneServer;
+    let outcome = Dropped::Now {
+        pieces: Pieces::Home { may_lose },
+    };
+    {
+        let mut state = storage.state();
+        state.fate(Verb::RequestUpload, Fate::QuestionLost);
+        let says = Fate::says(RequestUploadAnswer { outcome });
+        state.fate(Verb::RequestUpload, says);
+    }
+    let said = client.upload_as_nobody(ask, sealed).await.unwrap();
+    assert_eq!(*said.to_show(), outcome);
+    assert_eq!(storage.state().count(Verb::RequestUpload), 2);
+    assert_eq!(storage.person().was_asked(), 0);
+    client.stop().await;
 }

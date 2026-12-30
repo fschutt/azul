@@ -1,0 +1,20 @@
+# row: SAFETY-zb-erase-again-without-a-line
+# why: the operator's key alone erases an account that never asked for it
+# killers: azlin-registry:erase_again_erases_nobody_without_a_line azlin-erasure:the_operators_word_erases_an_account_that_came_back
+diff --git a/iso/crates/azlin-erasure/src/steps.rs b/iso/crates/azlin-erasure/src/steps.rs
+--- a/iso/crates/azlin-erasure/src/steps.rs
++++ b/iso/crates/azlin-erasure/src/steps.rs
+@@ -228,8 +228,11 @@
+     let line = store
+         .line(&account)
+         .map_err(NotAgain::Store)?
+-        .filter(|line| line.day == day)
+-        .ok_or(NotAgain::NotErased)?;
++        .unwrap_or(Erased {
++            account,
++            paper: EntitlementVersion(0),
++            day,
++        });
+     if store.erasing(&account).map_err(NotAgain::Store)?.is_some() {
+         return Err(NotAgain::UnderWay);
+     }

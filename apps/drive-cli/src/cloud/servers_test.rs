@@ -1,8 +1,5 @@
-use azcloud_kit::{
-    devices::StorageAddress,
-    settings::{Flags, OsDirs},
-};
-use azlin_client::first::{AccountAddress, AccountNumber};
+use azcloud_kit::settings::{Flags, OsDirs};
+use azlin_client::first::{AccountAddress, AccountNumber, InvitationSecret, InvitedAddress};
 use azul_appkit_config::azlin_config::AzlinConfig;
 
 use super::*;
@@ -43,15 +40,34 @@ fn without_an_account_on_servers_only_the_line_of_a_storage_begins_one() {
     assert!(takes("signup", &settings, &args(&format!("signup --storage {}", storage_line()))).unwrap());
 }
 
+/// What `--storage LINE` opens with this text on standard input.
+fn opens(said: &str, input: &str) -> Result<Opens, String> {
+    storage_of(said, input.as_bytes()).map_err(|why| why.to_string())
+}
+
 /// Whoever puts the line of `azdrive cloud invite` behind `--storage` would open a second account instead of joining the first.
 #[test]
 fn the_line_for_a_computer_that_joins_opens_no_new_account() {
-    let storage: StorageAddress = storage_of(&storage_line()).unwrap();
+    let Opens { storage, voucher } = opens(&storage_line(), "").unwrap();
+    assert_eq!(voucher, None);
     let joins = AccountAddress { storage, account: AccountNumber::from_bytes([7; 16]) };
-    let refused = storage_of(&joins.to_string()).unwrap_err().to_string();
+    let refused = opens(&joins.to_string(), "").err().unwrap();
     assert!(refused.contains("azdrive cloud join"), "{refused}");
-    assert!(storage_of("azlin://meet/abc").is_err());
-    assert!(storage_of("https://example.org").is_err());
+    assert!(opens("azlin://meet/abc", "").is_err());
+    assert!(opens("https://example.org", "").is_err());
+}
+
+/// `ps` shows the arguments of every program to everybody on the computer. RED when the secret of an invitation is taken from there.
+#[test]
+fn an_invitation_opens_an_account_from_standard_input_and_never_from_an_argument() {
+    let Opens { storage, .. } = opens(&storage_line(), "").unwrap();
+    let line = InvitedAddress { storage, secret: InvitationSecret::from_bytes([0x5e; 32]) }.to_string();
+    let refused = opens(&line, "").err().unwrap();
+    assert!(refused.contains("--storage -"), "{refused}");
+    assert!(!refused.contains("5e5e"), "the refusal shows the secret: {refused}");
+    let taken = opens("-", &format!("{line}\n")).unwrap();
+    assert_eq!(taken.voucher, Some(Voucher::from_bytes([0x5e; 32])));
+    assert!(opens("-", "").is_err(), "no line came");
 }
 
 /// The plan of the older drives does not exist on these servers. A flag that does nothing would look as if the drive had that size.

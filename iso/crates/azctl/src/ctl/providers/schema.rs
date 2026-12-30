@@ -338,7 +338,7 @@ pub const TURSO_DATABASE: ProviderType = ProviderType {
         FieldSpec::choice(
             "database",
             "Database",
-            &["ops", "accounts", "biz"],
+            &["rel", "ops", "accounts", "biz", "fleet", "tele", "bulk"],
             "Which database of the set this is.",
         ),
         FieldSpec::text(
@@ -366,7 +366,7 @@ pub const SQLD_DATABASE: ProviderType = ProviderType {
         FieldSpec::choice(
             "database",
             "Database",
-            &["ops", "accounts", "biz"],
+            &["rel", "ops", "accounts", "biz", "fleet", "tele", "bulk"],
             "Which database of the set this is.",
         ),
         FieldSpec::text(

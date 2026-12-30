@@ -83,13 +83,13 @@ impl<'a> Inside<'a> {
 /// afterwards: whoever is, gets the key of the person. Without the copy it would have to know the rules a second time.
 /// Example: a new paper that one device made alone waits for 30 days, and until then both papers have to open the
 /// account.
-pub(super) struct Signed {
-    pub(super) entries: Vec<TeamEntry>,
+pub(crate) struct Signed {
+    pub(crate) entries: Vec<TeamEntry>,
     pub(super) after: TeamState,
 }
 
 impl Signed {
-    pub(super) fn behind(
+    pub(crate) fn behind(
         log: &TeamState,
         by: (Signer, &DocumentKey),
         now: Stamp,

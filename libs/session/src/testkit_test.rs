@@ -4,17 +4,18 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use azlin_creds::{
-    certify, Certificate, Credential, CredentialClaims, Holder, OwnDevice, RefreshAnswerWire,
-    SeedSigner,
+    certify, verify_given_out, Canonical, Certificate, Credential, CredentialClaims, Holder,
+    OwnDevice, RefreshAnswerWire, SeedSigner, CREDENTIAL_V3,
 };
 use azlin_keys::{ChainSeq, Entropy, EntropyError, UnixTime};
 use azlin_regbase::{
-    new_key_suite, AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey,
-    Exporter, KeyEpoch, LeaderTime, MemberId, MetaGroupId, Place, PolicyEpoch, SignatureSet,
+    new_key_suite, AccountId, AnchorSet, ClientVersion, CredentialNonce, DayStart, DeviceId,
+    DocumentKey, Exporter, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId, Place,
+    PolicyEpoch, SignatureSet,
 };
 use azlin_seams::{hash48, RestoreEpoch};
 
-use crate::{Keep, KeepFault, LocalTime, Me, NotAlone, Stored, Who};
+use crate::{Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotGivenOut, Stored, Who};
 
 pub(crate) const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
 pub(crate) const MEMBER: MemberId = MemberId::from_bytes([2; 16]);
@@ -124,24 +125,80 @@ pub(crate) fn claims(after: u64) -> CredentialClaims {
     }
 }
 
-/// The bytes of a credential. The signature is a real one over other bytes: the device does not check it,
-/// and to sign each of them would take long.
+/// Until when the first key of the servers signs, in seconds after the first credential.
+pub(crate) const KEY_ENDS: u64 = 28 * 24 * HOUR;
+
+/// The key of the servers with this number.
+fn group_key(number: KeyEpoch) -> DocumentKey {
+    key(21 + u8::try_from(number.get()).unwrap())
+}
+
+/// The certificate of that key, signed by the identity key of the servers.
+fn certificate(number: KeyEpoch) -> Certificate {
+    certify(
+        &SeedSigner::new(key(21)),
+        MetaGroupId::new(1),
+        number,
+        group_key(number).public().clone(),
+        LeaderTime::from_secs(SERVER_NOW - 86_400),
+        LeaderTime::from_secs(SERVER_NOW + KEY_ENDS),
+        &mut random(),
+    )
+    .unwrap()
+}
+
+/// The bytes of a credential that the servers have given out. The number of their key stands in the claims.
+pub(crate) fn signed(claims: CredentialClaims) -> Vec<u8> {
+    let key = group_key(claims.key_epoch);
+    let payload = claims.canonical_bytes().unwrap();
+    let signature = key.sign(&CREDENTIAL_V3, &payload, &mut random()).unwrap();
+    let certificate = certificate(claims.key_epoch);
+    let made = Credential::from_parts(claims, certificate, signature).unwrap();
+    made.encode().unwrap()
+}
+
+/// The signed list of the servers. It names their identity key, and the first of their keys that counts.
+pub(crate) struct List {
+    pub(crate) signs_from: KeyEpoch,
+}
+
+impl Issuers for List {
+    fn gave_out(&self, credential: &Credential) -> Result<(), NotGivenOut> {
+        let window = KeyWindow {
+            public: key(21).public().clone(),
+            not_before: LeaderTime::from_secs(0),
+            not_after: None,
+            revoked_from: None,
+        };
+        let anchors = AnchorSet {
+            identity: vec![(MetaGroupId::new(1), window)],
+            ..AnchorSet::empty()
+        };
+        let still_signs = credential.certificate().epoch >= self.signs_from;
+        match verify_given_out(credential, &anchors) {
+            Ok(()) if still_signs => Ok(()),
+            Ok(()) | Err(_) => Err(NotGivenOut),
+        }
+    }
+}
+
+/// For the tests that are not about the signature of the servers: each credential is one of theirs.
+pub(crate) struct TakesAll;
+
+impl Issuers for TakesAll {
+    fn gave_out(&self, _: &Credential) -> Result<(), NotGivenOut> {
+        Ok(())
+    }
+}
+
+/// The bytes of a credential that somebody has made up: a true certificate beside a true signature over other
+/// bytes. Most tests take it for a good one ([`TakesAll`]), because to sign each of them would take long.
 pub(crate) fn credential(claims: CredentialClaims) -> Vec<u8> {
     static MADE: OnceLock<(Certificate, SignatureSet)> = OnceLock::new();
     let (certificate, signature) = MADE.get_or_init(|| {
-        let certificate = certify(
-            &SeedSigner::new(key(21)),
-            MetaGroupId::new(1),
-            KeyEpoch::new(1),
-            key(22).public().clone(),
-            LeaderTime::from_secs(SERVER_NOW - 86_400),
-            LeaderTime::from_secs(SERVER_NOW + 28 * 86_400),
-            &mut random(),
-        )
-        .unwrap();
-        let domain = azlin_creds::CREDENTIAL_V3;
-        let signature = key(22).sign(&domain, b"a test", &mut random()).unwrap();
-        (certificate, signature)
+        let first = KeyEpoch::new(1);
+        let signature = group_key(first).sign(&CREDENTIAL_V3, b"a test", &mut random());
+        (certificate(first), signature.unwrap())
     });
     Credential::from_parts(claims, certificate.clone(), signature.clone())
         .unwrap()

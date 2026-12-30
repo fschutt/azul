@@ -9,6 +9,8 @@ use azlin_proto::raft::RaftResponse;
 use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
 use openraft::{BasicNode, CommittedLeaderId, LogId, Vote};
 
+use super::clock::ClockWord;
+use super::network::Appended;
 use super::tests::{group_of, put, test_net};
 use super::{all_hold, Earlier, Group, Membership, Metrics, OwnCopy, RaftNode, Voters, VotersStay};
 use crate::s3d::meta::{LogStore, StateMachine};
@@ -134,11 +136,13 @@ async fn a_new_leader_says_how_much_was_saved_only_after_an_entry_of_its_own_cou
             entries: vec![],
             leader_commit,
         };
-        let answer = node.append(word).await;
-        assert!(
-            matches!(answer, Ok(AppendEntriesResponse::Success)),
-            "{leader_commit:?}: {answer:?}"
-        );
+        let answer = node.append(word).await.unwrap();
+        // it has asked no time server yet, so it does not say what its clock shows
+        let taken = Appended {
+            raft: AppendEntriesResponse::Success,
+            clock: ClockWord::NotTrusted,
+        };
+        assert_eq!(answer, taken, "{leader_commit:?}");
         assert_eq!(node.own_copy(), copy, "{leader_commit:?}");
     }
     node.shutdown().await;

@@ -61,7 +61,7 @@ pub(crate) fn dkeys(n: u8) -> PublicKeys {
 /// The domain that the passkeys of the tests are made for.
 pub(crate) const PASSKEYS_OF: &str = "azlin.io";
 /// The program that asks them.
-pub(crate) const ASKS: &str = "https://app.azlin.io";
+pub(crate) const ASKS: &str = "https://workspace.azlin.io";
 
 /// What the check trusts from outside the log: the payments key, and our passkeys.
 pub(crate) fn trusted() -> TrustedKeys {
@@ -70,10 +70,7 @@ pub(crate) fn trusted() -> TrustedKeys {
 
 /// For whom the passkeys of the tests are made.
 pub(crate) fn party() -> PasskeyParty {
-    PasskeyParty {
-        name: PASSKEYS_OF.to_string(),
-        origins: vec![ASKS.to_string()],
-    }
+    PasskeyParty::of_our_apps()
 }
 
 /// A signature of `preimage` by the key number `n`.
@@ -218,11 +215,17 @@ impl SignedKit {
         kit
     }
 
+    /// The next entry of the same change, signed by device `device_n`: it has the stamp of the entry before.
+    pub(crate) fn in_the_same_change(&mut self, device_n: u8, op: Op) -> Effects {
+        self.now -= 10;
+        let entry = self.entry_by(device_n, &[], op);
+        self.must_push(entry)
+    }
+
     /// The first list of the passkeys of member `n`, who came with the entry before, signed by his device `n` in
     /// the same change.
     fn first_passkey(&mut self, n: u8) {
-        self.now -= 10;
-        self.must(n, passkeys_op(n, &[n]));
+        self.in_the_same_change(n, passkeys_op(n, &[n]));
     }
 
     /// The leader's stamp of the next entry.

@@ -1,47 +1,25 @@
-//! Revocation and the small commands of a device (planning/architecture.md section 5.3
-//! `reg_revocation` and `reg_device` columns `wipe_requested_at`, `push_sealed`, `p2p_id`; section
-//! 5.9 `device_remove`; section 5.13 events `revoked` and `wipe_requested`; section 2.4 "a stolen
-//! credential stops at revocation"; build unit S9, lane W1-S9c).
+//! A device or a person is taken out: the rows, the line in the log of the account, and who hears of it.
 //!
-//! The one primitive is [`revoke_device`]: the row of the device says that it is out, and a revocation row
-//! records why. Cancel, lockdown, removal and the expiry of a begin nobody approved all use it. The nodes
-//! refuse the credentials of a device with such a row, and the next refresh looks at the row of the device,
-//! so its key is worth nothing from this entry on. This file also holds the shared builders of the module's
-//! log lines and events.
+//! The one step is [`revoke_device`]: the row of the device says that it is out, and a revocation row records why. The nodes refuse
+//! the credentials of a device with such a row, and at the next refresh the row of the device is looked at, so its key is worth
+//! nothing from this entry on.
 
-use azlin_keys::Span;
-use azlin_regbase::{
-    AccountId, AccountRole, CredentialNonce, DayStart, DeviceId, LeaderTime, MemberId, SealedBlob,
-    SmallText,
-};
+use azlin_regbase::{AccountId, DayStart, MemberId, SmallText};
 
+use super::refusal::DeviceRefusal;
+use super::{refused, unchanged, DeviceOutcome};
 use crate::apply::{Applied, ApplyCtx};
-use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::{Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject};
+use crate::error::{ApplyError, Invariant};
+use crate::events::{Audience, DerivedEvent, Effect, EventKind, EventSubject};
 use crate::rows::{
-    DeviceRow, DeviceState, LogAction, LogActor, LogLine, MemberState, RevocationRow,
-    RevocationSubject, RevokeReason,
+    DeviceRow, DeviceState, LogAction, LogActor, LogLine, RevocationRow, RevocationSubject,
+    RevokeReason,
 };
 use crate::store::{Change, RegistryRead};
 
-use super::facts::{DeviceRemoveFacts, RevokedBy, WipeBy};
-use super::refusal::DeviceRefusal;
-use super::{nothing, refused, written, DeviceOutcome, DeviceReply, OP_DEVICE_REMOVE};
-
-// ---- builders shared by the units of the module -------------------------------------------------
-
-/// A closed word as a [`SmallText`]. Every word of this module is a constant that a test runs
-/// through `SmallText::new`; the error arm is a broken invariant, not a lenient default.
+/// One line of the log of the account. The `detail` is the word of a way in or of a reason, and never free text.
 ///
-/// Caller: `log_change`, `enroll::approve`, `remove`.
-pub(crate) fn word(text: &'static str) -> Result<SmallText, ApplyError> {
-    SmallText::new(text).map_err(|_| ApplyError::Invariant(Invariant::new("devices_word_too_long")))
-}
-
-/// One line of the account's log (the old lockdown log): the `detail` is one of this module's closed
-/// words (a path of enrollment or a reason of revocation), never free text.
-///
-/// Caller: `enroll::approve`, `enroll::cancel`, `lockdown::lockdown`, `remove`, `revoke_member`.
+/// Caller: `revoke_member`, the team log.
 pub(crate) fn log_change(
     account: AccountId,
     today: DayStart,
@@ -49,27 +27,20 @@ pub(crate) fn log_change(
     by: Option<LogActor>,
     detail: &'static str,
 ) -> Result<Change, ApplyError> {
+    let detail = SmallText::new(detail)
+        .map_err(|_| ApplyError::Invariant(Invariant::new("devices_word_too_long")))?;
     Ok(Change::AppendLog(LogLine {
         account,
         at: today,
         action,
         by,
-        detail: word(detail)?,
+        detail,
     }))
 }
 
-/// A count of devices as the `u16` of a reply: a member has at most `MEMBER_DEVICES_MAX` rows, so
-/// the error arm is a broken invariant.
+/// The device itself hears that it is out, whatever its state is.
 ///
-/// Caller: `lockdown::lockdown`, `revoke_member`.
-pub(crate) fn count_u16(count: usize) -> Result<u16, ApplyError> {
-    u16::try_from(count).map_err(|_| ApplyError::Invariant(Invariant::new("device_count_too_big")))
-}
-
-/// The `revoked` event of a revoked device addressed to the device itself, whatever its state (a
-/// revoked device must learn it: `Audience::Device`).
-///
-/// Caller: `device_revoked_events`, `revoke_member`.
+/// Caller: `device_revoked_events`, `revoke_member`, the team log.
 pub(crate) fn device_event(ctx: &ApplyCtx, row: &DeviceRow) -> DerivedEvent {
     DerivedEvent {
         kind: EventKind::Revoked,
@@ -80,12 +51,9 @@ pub(crate) fn device_event(ctx: &ApplyCtx, row: &DeviceRow) -> DerivedEvent {
     }
 }
 
-/// The two `revoked` events of a revoked device: one to the admins and the member's remaining
-/// devices, one to the device itself (planning/architecture.md section 5.13: "Security events
-/// (`revoked`, ...) reach every device of the member, whatever it asked for"; a removed device must
-/// learn it).
+/// The admins, the other devices of the person and the device itself hear that it is out.
 ///
-/// Caller: `enroll::cancel`, `lockdown::lockdown`, `remove`.
+/// Caller: the team log.
 pub(crate) fn device_revoked_events(ctx: &ApplyCtx, row: &DeviceRow) -> [DerivedEvent; 2] {
     [
         DerivedEvent {
@@ -99,47 +67,7 @@ pub(crate) fn device_revoked_events(ctx: &ApplyCtx, row: &DeviceRow) -> [Derived
     ]
 }
 
-/// Whether `member` is an ACTIVE owner or admin of `account` (planning/architecture.md section 7.5:
-/// "Any admin ... can cancel"; helpdesk, group admins, members and guests cannot).
-///
-/// Caller: `enroll::cancel`, `wipe`, `revoke_credential`.
-pub(crate) fn is_active_admin(
-    view: &impl RegistryRead,
-    account: &AccountId,
-    member: &MemberId,
-) -> Result<bool, StoreError> {
-    Ok(match view.member(account, member)? {
-        Some(row) => {
-            matches!(row.role, AccountRole::Owner | AccountRole::Admin)
-                && row.state == MemberState::Active
-        }
-        None => false,
-    })
-}
-
-/// Whether `device` is an ACTIVE device of `member` of `account`: a pending device signs nothing,
-/// a revoked one never again (the authority table v0 of the team log).
-///
-/// Caller: `enroll::approve`, `enroll::cancel`, `wipe`, `revoke_credential`.
-pub(crate) fn is_active_device_of(
-    view: &impl RegistryRead,
-    account: &AccountId,
-    member: &MemberId,
-    device: &DeviceId,
-) -> Result<bool, StoreError> {
-    Ok(match view.device(device)? {
-        Some(row) => {
-            row.account == *account && row.member == *member && row.state == DeviceState::Active
-        }
-        None => false,
-    })
-}
-
-// ---- the revocation primitive ---------------------------------------------------------------------
-
-/// When a device was revoked.
-///
-/// Caller: [`revoke_device`]; `lockdown`, `revoke_member` count the devices.
+/// When a device was taken out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cut {
     /// By this call: the changes hold its row and the revocation row.
@@ -148,13 +76,10 @@ pub(crate) enum Cut {
     Before,
 }
 
-/// Revokes one device: its row and a revocation row that records why. A device that is revoked already
-/// keeps both, so the first reason stays.
+/// Takes one device out: its row and a revocation row that records why. A device that is out already keeps both, so the first
+/// reason stays.
 ///
-/// Implements planning/architecture.md section 5.3 (`reg_revocation`: "subject (device, member,
-/// credential nonce), `at`, `reason`").
-///
-/// Caller: `enroll::cancel`, `lockdown::lockdown`, `remove`, `revoke_member`, `hold::sweep_holds`.
+/// Caller: `revoke_member`, `sweep_begins`, the team log.
 pub(crate) fn revoke_device(
     row: &DeviceRow,
     today: DayStart,
@@ -180,99 +105,23 @@ pub(crate) fn revoke_device(
     Cut::Now
 }
 
-// ---- device_remove ---------------------------------------------------------------------------------
-
-/// `device_remove` (planning/architecture.md section 5.9: "`device_add`, `device_remove`: the
-/// member's own device; or a quorum (7.5)"): the device is revoked, a revocation
-/// row, a log line, `log_appended` to the admins and the member's devices and `revoked` to them and
-/// to the removed device itself. The signer must be an ACTIVE device of the same member (the device
-/// itself may remove itself) or the entry must carry the quorum. A removal of a device that is
-/// revoked already is a no-op; the last device of a member may be removed (the person recovers,
-/// section 7.5).
+/// Takes a person out: all devices, also those that still wait, and the links that he made. The reply says how many devices went
+/// out now. The row of the member is written by the team log. A second call changes nothing.
 ///
-/// Caller: `apply_device` (`DeviceCmd::Remove`).
-pub(crate) fn remove(
-    view: &impl RegistryRead,
-    ctx: &ApplyCtx,
-    facts: &DeviceRemoveFacts,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    let Some(row) = view.device(&facts.device)? else {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    };
-    if row.account != facts.account {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    }
-    let signer = view.device(&facts.signer)?;
-    let (related, own_active) = match &signer {
-        Some(found) if found.account == facts.account && found.member == row.member => {
-            (true, found.state == DeviceState::Active)
-        }
-        _ => (false, false),
-    };
-    if !facts.quorum_met && !own_active {
-        return Ok(refused(if related {
-            DeviceRefusal::NotYourDevice
-        } else {
-            DeviceRefusal::QuorumNotMet
-        }));
-    }
-    if row.state == DeviceState::Revoked {
-        return Ok(nothing(DeviceReply::Revoked { devices: 0 }));
-    }
-    let today = DayStart::of(ctx.now);
-    let mut changes = Vec::new();
-    revoke_device(
-        &row,
-        today,
-        RevokeReason::DeviceRemoved,
-        Some(facts.entry_seq.get()),
-        &mut changes,
-    );
-    changes.push(log_change(
-        facts.account,
-        today,
-        LogAction::DeviceRemove,
-        Some(LogActor::Device(facts.signer)),
-        RevokeReason::DeviceRemoved.as_str(),
-    )?);
-    let mut events = vec![DerivedEvent {
-        kind: EventKind::LogAppended,
-        account: facts.account,
-        subject: EventSubject::TeamLog {
-            seq: facts.entry_seq,
-            op: word(OP_DEVICE_REMOVE)?,
-            subject: LogSubject::Device(facts.device),
-        },
-        audience: Audience::AdminsAndMemberDevices(row.member),
-        index: ctx.index,
-    }];
-    events.extend(device_revoked_events(ctx, &row));
-    Ok(Applied {
-        changes,
-        events,
-        effects: Vec::new(),
-        reply: DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 }),
-    })
-}
-
-// ---- the consequence of a member's removal ------------------------------------------------------------
-
-/// The consequence of a `member_remove` entry (planning/architecture.md section 5.9) or of an
-/// operator revocation: every device of the member (any state) is revoked,
-/// pending enrollments are cancelled with them, the member gets a revocation row and a log line,
-/// the member's links are revoked through an effect, and each revoked device and the admins hear of
-/// it. The member's own row is not changed here: its state and `removed_at` are the team log's
-/// (the glue writes them). A second call changes nothing.
+/// *Example:* Bob leaves the company. His phone and his laptop are out, the new tablet that nobody has let in yet too, and the
+/// links that he sent to customers open nothing any more.
 ///
-/// Caller: `apply_device` (`DeviceCmd::RevokeMember`); constructed by the TEAMLOG-APPLY glue and by
-/// the operator path of S9d (COMMON-W1R R5, brief override P-S9c-1).
+/// # Errors
+/// The store did not answer.
+///
+/// Caller: the team log.
 pub(crate) fn revoke_member(
     view: &impl RegistryRead,
     ctx: &ApplyCtx,
     account: &AccountId,
     member: &MemberId,
     reason: RevokeReason,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
+) -> Result<Applied<DeviceOutcome<usize>>, ApplyError> {
     if view.account(account)?.is_none() {
         return Ok(refused(DeviceRefusal::NoSuchAccount));
     }
@@ -282,11 +131,11 @@ pub(crate) fn revoke_member(
     let today = DayStart::of(ctx.now);
     let mut changes = Vec::new();
     let mut events = Vec::new();
-    let mut revoked = 0usize;
+    let mut out = 0usize;
     for row in view.devices_of_member(account, member)? {
         match revoke_device(&row, today, reason, None, &mut changes) {
             Cut::Now => {
-                revoked += 1;
+                out += 1;
                 events.push(device_event(ctx, &row));
             }
             Cut::Before => {}
@@ -316,8 +165,8 @@ pub(crate) fn revoke_member(
             index: ctx.index,
         });
     }
-    if !first && revoked == 0 {
-        return Ok(nothing(DeviceReply::Revoked { devices: 0 }));
+    if !first && out == 0 {
+        return Ok(unchanged(0));
     }
     Ok(Applied {
         changes,
@@ -326,180 +175,6 @@ pub(crate) fn revoke_member(
             account: *account,
             member: *member,
         }],
-        reply: DeviceOutcome::Done(DeviceReply::Revoked {
-            devices: count_u16(revoked)?,
-        }),
+        reply: DeviceOutcome::Done(out),
     })
-}
-
-// ---- one credential -------------------------------------------------------------------------------------
-
-/// Revokes one credential by its nonce (planning/architecture.md section 5.3 `reg_revocation`:
-/// "credential nonce"; section 2.4: "a stolen credential stops at revocation"): a revocation row
-/// whose `prune_after` is the day after the credential expires (it is forgotten once it cannot be
-/// used any more: `hold::sweep_revocations`). Revoking the same nonce again changes nothing. The
-/// operator, an owner or admin of the account, or an active device of it may ask.
-///
-/// Caller: `apply_device` (`DeviceCmd::RevokeCredential`).
-pub(crate) fn revoke_credential(
-    view: &impl RegistryRead,
-    ctx: &ApplyCtx,
-    account: &AccountId,
-    nonce: &CredentialNonce,
-    expires: LeaderTime,
-    by: &RevokedBy,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    if view.account(account)?.is_none() {
-        return Ok(refused(DeviceRefusal::NoSuchAccount));
-    }
-    let reason = match by {
-        RevokedBy::Operator => RevokeReason::Operator,
-        RevokedBy::Admin(member) => {
-            if !is_active_admin(view, account, member)? {
-                return Ok(refused(DeviceRefusal::NotYourDevice));
-            }
-            RevokeReason::Operator
-        }
-        RevokedBy::Device(device) => {
-            let Some(row) = view.device(device)? else {
-                return Ok(refused(DeviceRefusal::NoSuchDevice));
-            };
-            if row.account != *account || row.state != DeviceState::Active {
-                return Ok(refused(DeviceRefusal::NotActive));
-            }
-            RevokeReason::Compromised
-        }
-    };
-    let subject = RevocationSubject::CredentialNonce(*nonce);
-    if view.revocation(&subject)?.is_some() {
-        return Ok(nothing(DeviceReply::None));
-    }
-    // the credential cannot be used from the day after its expiry on: the row may go then. A time so
-    // far ahead that a day cannot be added is `None`: the row is kept for ever (the safe side).
-    let prune_after = DayStart::of(expires).plus_days(Span::days(1));
-    Ok(written(
-        vec![Change::PutRevocation(RevocationRow {
-            subject,
-            at: DayStart::of(ctx.now),
-            reason,
-            prune_after,
-        })],
-        DeviceReply::None,
-    ))
-}
-
-// ---- wipe, push, p2p ----------------------------------------------------------------------------------------
-
-/// A request that a device wipes itself (planning/architecture.md section 5.3
-/// `wipe_requested_at`: "a wipe the client honours"; section 5.13 event `wipe_requested`). An active
-/// device of the same member, or an owner or admin of the account whose scope holds the member
-/// (`in_scope`), may ask; the device itself, a plain member, helpdesk and an admin out of scope may
-/// not. The first request sets the day and tells the device; a second one keeps the day and tells
-/// nobody.
-///
-/// Caller: `apply_device` (`DeviceCmd::WipeRequest`).
-pub(crate) fn wipe(
-    view: &impl RegistryRead,
-    ctx: &ApplyCtx,
-    account: &AccountId,
-    device: &DeviceId,
-    by: &WipeBy,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    let Some(row) = view.device(device)? else {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    };
-    if row.account != *account {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    }
-    let allowed = match by {
-        WipeBy::OtherDevice(other) => {
-            other != device && is_active_device_of(view, account, &row.member, other)?
-        }
-        WipeBy::Admin { member, in_scope } => *in_scope && is_active_admin(view, account, member)?,
-    };
-    if !allowed {
-        return Ok(refused(DeviceRefusal::NotYourDevice));
-    }
-    if row.wipe_requested_at.is_some() {
-        return Ok(nothing(DeviceReply::None));
-    }
-    let event = DerivedEvent {
-        kind: EventKind::WipeRequested,
-        account: *account,
-        subject: EventSubject::Device(*device),
-        audience: Audience::Device(*device),
-        index: ctx.index,
-    };
-    Ok(Applied {
-        changes: vec![Change::PutDevice(DeviceRow {
-            wipe_requested_at: Some(DayStart::of(ctx.now)),
-            ..row
-        })],
-        events: vec![event],
-        effects: Vec::new(),
-        reply: DeviceOutcome::Done(DeviceReply::None),
-    })
-}
-
-/// `push_register` (planning/architecture.md section 5.3 `push_sealed`: "push token sealed to the
-/// push relay's key"): the device sets its own sealed push token; the last write wins and nothing
-/// else changes. Only an ACTIVE device may.
-///
-/// Caller: `apply_device` (`DeviceCmd::PushSet`).
-pub(crate) fn set_push(
-    view: &impl RegistryRead,
-    device: &DeviceId,
-    caller: &DeviceId,
-    sealed: &SealedBlob,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    if caller != device {
-        return Ok(refused(DeviceRefusal::NotYourDevice));
-    }
-    let Some(row) = view.device(device)? else {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    };
-    if row.state != DeviceState::Active {
-        return Ok(refused(DeviceRefusal::NotActive));
-    }
-    if row.push_sealed.as_ref() == Some(sealed) {
-        return Ok(nothing(DeviceReply::None));
-    }
-    Ok(written(
-        vec![Change::PutDevice(DeviceRow {
-            push_sealed: Some(sealed.clone()),
-            ..row
-        })],
-        DeviceReply::None,
-    ))
-}
-
-/// The device's own iroh id for LAN sync and calls (planning/architecture.md section 5.3 `p2p_id`):
-/// the last write wins and nothing else changes. Only an ACTIVE device may.
-///
-/// Caller: `apply_device` (`DeviceCmd::P2pSet`).
-pub(crate) fn set_p2p(
-    view: &impl RegistryRead,
-    device: &DeviceId,
-    caller: &DeviceId,
-    id: &[u8; 32],
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    if caller != device {
-        return Ok(refused(DeviceRefusal::NotYourDevice));
-    }
-    let Some(row) = view.device(device)? else {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    };
-    if row.state != DeviceState::Active {
-        return Ok(refused(DeviceRefusal::NotActive));
-    }
-    if row.p2p_id == Some(*id) {
-        return Ok(nothing(DeviceReply::None));
-    }
-    Ok(written(
-        vec![Change::PutDevice(DeviceRow {
-            p2p_id: Some(*id),
-            ..row
-        })],
-        DeviceReply::None,
-    ))
 }

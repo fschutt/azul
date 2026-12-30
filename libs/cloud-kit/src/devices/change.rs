@@ -29,12 +29,12 @@ use super::{
 };
 
 /// How often a change is made anew when others are faster.
-const TRIES: usize = 4;
+pub(super) const TRIES: usize = 4;
 /// How often one change is sent when no answer comes. The servers take the same entry once.
 const SENDS: usize = 3;
 /// How often the log is read until the entry is in it, and how long between two times. A server can be a moment behind the one that took it.
-const LOOKS: usize = 10;
-const LOOK_AGAIN: Duration = Duration::from_millis(500);
+pub(super) const LOOKS: usize = 10;
+pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 /// One device of the person, as the signed log has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +197,7 @@ impl ThisDevice {
     }
 
     /// Makes a change, sends it, and reads it back.
-    fn changes(
+    pub(super) fn changes(
         &self,
         sends: Sends,
         make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
@@ -255,7 +255,7 @@ impl ThisDevice {
 
 /// Which question carries the change.
 #[derive(Clone, Copy)]
-enum Sends {
+pub(super) enum Sends {
     /// Something new comes into the log.
     New,
     /// Devices go. The servers do this at once, also when they are busy.
@@ -289,10 +289,10 @@ fn last_of(change: &TeamChange) -> Option<Hash48> {
 
 /// The entry can be in the log although this answer came: the answer to the first sending was lost, or somebody else's entry stands at the
 /// place, and then this one is made anew.
-fn may_be_there(why: &NotDone) -> bool {
+pub(super) fn may_be_there(why: &NotDone) -> bool {
     match why {
         NotDone::Unknown(_) => true,
-        NotDone::Refused(why) => why.status() == Status::Conflict,
+        NotDone::Refused(why) => why.to_ask_next().status() == Status::Conflict,
         NotDone::NoNode(_)
         | NotDone::NoRightAnyMore
         | NotDone::Later { .. }

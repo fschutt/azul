@@ -4,10 +4,10 @@
 //!
 //! ```text
 //! azlin-deliver.service   reads the mail and seals it          /etc/azlin/rules.json, /etc/azlin/drop.json
-//! azlin-sync.service      brings the sealed mail to the storage    /etc/azlin/drive.json, and the key of the storage
+//! azlin-sync.service      brings the sealed mail to the storage    /etc/azlin/drive.json, and the key for the storage
 //! ```
 //!
-//! The key of the storage lies in `/etc/azlin/drive.credentials.json`, locked with a key of this server (`systemd-creds`). A copy of the disk without that
+//! The key for the storage lies in `/etc/azlin/drive.credentials.json`, locked with a key of this server (`systemd-creds`). A copy of the disk without that
 //! one shows nothing. systemd opens it in memory for the second service alone.
 //!
 //! `azdrive` is started by systemd (`systemd-run`) with the account of its service, and never by root itself: what it reads was written by strangers, for
@@ -35,7 +35,7 @@ use super::{
     system::{as_nobody, as_service, Answered, Said, System},
 };
 use crate::{
-    drive::{Again, Back, Brought, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then, Version, FILE_MOST},
+    drive::{Again, Back, Base64, Brought, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then, Version, FILE_MOST},
     mail::Address,
     Seen,
 };
@@ -59,7 +59,7 @@ pub const RULES: &str = "/etc/azlin/rules.json";
 pub const SEAL_TO: &str = "/etc/azlin/drop.json";
 pub const DRIVE: &str = "/etc/azlin/drive.json";
 
-/// The key of the storage, locked with the one of this server.
+/// The key for the storage, locked with the one of this server.
 pub const KEY: &str = "/etc/azlin/drive.credentials.json";
 /// One that is tried and not in use.
 const KEY_NEW: &str = "/etc/azlin/drive.credentials.json.new";
@@ -81,7 +81,7 @@ const TRY_OPEN_KEY: &str = "/run/credentials/azlin-key-try.service/drive-key";
 const RECORD_LINES: &str = "50";
 
 const TO_ANSWER: Duration = Duration::from_secs(30);
-/// The storage is asked about a dozen things.
+/// The storage is asked whether it lets this server in. One server after the other may not answer.
 const TO_TRY: Duration = Duration::from_secs(90);
 const TO_BRING_BACK: Duration = Duration::from_secs(15 * 60);
 
@@ -181,32 +181,36 @@ pub(super) fn program_is_there(place: &Place) -> Result<(), No> {
 
 // ---- the files ----
 
+/// The form of both files that `azdrive` reads today.
+const FORM: u32 = 2;
+
 /// `drive.json`
 #[derive(Serialize)]
 struct DriveFile<'a> {
     version: u32,
-    drive: &'a str,
-    endpoint: &'a str,
-    region: &'a str,
-    bucket: &'a str,
-    path_style: bool,
-    credentials_file: &'static str,
+    storage: &'a str,
+    cluster: &'a str,
+    space: &'a str,
+    /// Where the key lies.
+    key: &'static str,
 }
 
-/// `drop.json`. `store` names the storage, because `azdrive` deletes only mail that this storage confirmed.
+/// `drop.json`. It names the storage too, because `azdrive` deletes only mail for which enough servers of this storage have signed. The first service
+/// reads it and cannot read the other file, so the second one cannot tell it of another storage.
 #[derive(Serialize)]
-struct SealToFile<'a> {
+struct DropFile<'a> {
     version: u32,
-    drive: &'a str,
-    store: String,
-    drop: DropKey<'a>,
+    storage: StorageName<'a>,
+    space: &'a str,
+    request: &'a str,
+    /// The public key of the request.
+    key: &'a str,
 }
 
 #[derive(Serialize)]
-struct DropKey<'a> {
-    suite: u16,
-    key_id: &'a str,
-    public: &'a str,
+struct StorageName<'a> {
+    root: &'a str,
+    cluster: &'a str,
 }
 
 /// `rules.json`. What is not in it has the value that `azdrive` gives it.
@@ -231,8 +235,9 @@ struct MailboxRule {
 #[derive(Serialize)]
 struct KeyFile<'a> {
     version: u32,
-    access_key_id: &'a str,
-    secret_access_key: &'a str,
+    account: &'a str,
+    member: &'a str,
+    key: &'a str,
 }
 
 fn json(value: &impl Serialize) -> Result<Content, No> {
@@ -247,11 +252,10 @@ fn json(value: &impl Serialize) -> Result<Content, No> {
 ///
 /// None that a value of an order can cause.
 pub fn drive_files(drive: &Drive) -> Result<[Content; 2], No> {
-    let (name, endpoint, bucket) = (drive.name.as_str(), drive.endpoint.as_str(), drive.bucket.as_str());
-    let link = DriveFile { version: 1, drive: name, endpoint, region: drive.region.as_str(), bucket, path_style: true, credentials_file: OPEN_KEY };
-    let seal_to = &drive.seal_to;
-    let drop = DropKey { suite: seal_to.suite, key_id: seal_to.key_id.as_str(), public: seal_to.public.as_str() };
-    Ok([json(&link)?, json(&SealToFile { version: 1, drive: name, store: format!("{endpoint}/{bucket}"), drop })?])
+    let Drive { storage, cluster, root, space, request, seal_to } = drive;
+    let link = DriveFile { version: FORM, storage: storage.as_str(), cluster: cluster.as_str(), space: space.as_str(), key: OPEN_KEY };
+    let name = StorageName { root: root.as_str(), cluster: cluster.as_str() };
+    Ok([json(&link)?, json(&DropFile { version: FORM, storage: name, space: space.as_str(), request: request.as_str(), key: seal_to.as_str() })?])
 }
 
 /// `rules.json`
@@ -279,8 +283,9 @@ pub fn rules_file(rules: &Rules) -> Result<Content, No> {
 /// [`No::KeyUnfit`].
 pub fn key_text(key: &Key) -> Result<Zeroizing<Vec<u8>>, No> {
     key.check().map_err(|_| No::KeyUnfit)?;
-    let mut text = Zeroizing::new(Vec::with_capacity(4 * Key::MOST + 256));
-    serde_json::to_writer(&mut *text, &KeyFile { version: 1, access_key_id: key.id.expose(), secret_access_key: key.secret.expose() }).map_err(|_| No::KeyUnfit)?;
+    let mut text = Zeroizing::new(Vec::with_capacity(Key::MOST + 256));
+    let file = KeyFile { version: FORM, account: key.account.as_str(), member: key.member.as_str(), key: key.key.expose() };
+    serde_json::to_writer(&mut *text, &file).map_err(|_| No::KeyUnfit)?;
     Ok(text)
 }
 
@@ -446,6 +451,24 @@ fn half(why: No) -> Carried<Done, No> {
     Carried::Stopped { why, left: Left::Changed }
 }
 
+/// What `azdrive deliver key` prints. It makes the key when there is none, in the folder of the first service.
+fn show_sender(system: &dyn System, place: &Place) -> Carried<Done, No> {
+    if let Err(no) = program_is_there(place).and_then(|()| READS.account(place).map(drop)) {
+        return Carried::No(no);
+    }
+    let printed = match READS.azdrive(system, &[], &["key"], Input::Closed, TO_ANSWER) {
+        Said::Code { code: 0, printed } => printed,
+        Said::Code { .. } | Said::NotThere => return Carried::No(No::Refused),
+        Said::NoAnswer => return Carried::NotSeen,
+    };
+    let key = printed.lines().find_map(|line| line.trim().strip_prefix("SENDER="));
+    match key.map(|key| Base64::try_from(key.to_string())) {
+        Some(Ok(key)) => Carried::Done(Done::Sender(key)),
+        // one from before it signed
+        Some(Err(_)) | None => Carried::No(No::OldProgram),
+    }
+}
+
 fn set_drive(drive: &Drive, system: &dyn System, place: &Place) -> Carried<Done, No> {
     let ready = || -> Result<_, No> {
         program_is_there(place)?;
@@ -498,25 +521,25 @@ fn about_key(code: i32, printed: &str) -> Result<(), No> {
     }
     let value = |name: &str| printed.lines().find_map(|line| line.trim().strip_prefix(name));
     if let Some(problem) = value("AZ-DRIFT=") {
-        return Err(match problem.split(':').next().unwrap_or(problem) {
+        return Err(match problem {
+            // this program has written the file, so the one that reads it knows only an older form
+            "link-bad:version" | "program-too-old" => No::OldProgram,
             "storage-down" => No::Storage(StorageSays::Down),
-            "storage-denied" | "readback-denied" => No::Storage(StorageSays::Denied),
-            "credentials-expired" => No::Storage(StorageSays::KeyEnded),
+            "storage-denied" => No::Storage(StorageSays::Denied),
             "storage-full" | "storage-readonly" => No::Storage(StorageSays::Full),
-            "clock-skew" => No::Storage(StorageSays::Clock),
-            "etag-unproven" => No::Storage(StorageSays::Unproven),
-            "storage-unsupported" => No::Storage(StorageSays::Unsupported),
-            "trust-unreadable" => No::Storage(StorageSays::Trust),
-            "credentials-missing" => No::KeyNotOpened,
-            "link-bad" => No::NoDrive,
+            "storage-other" => No::Storage(StorageSays::OtherStorage),
+            "key-missing" | "key-unreadable" => No::KeyNotOpened,
+            "key-bad" => No::KeyUnfit,
+            // where the client of the storage keeps the list of its servers
+            "state-unusable" => No::NotWritten,
+            problem if problem.starts_with("link-bad") => No::NoDrive,
             _ => No::Storage(StorageSays::Other),
         });
     }
-    match (value("AZ-MISSING="), value("KEY_REACH=")) {
+    match (value("AZ-MISSING="), value("SIGNED_IN=")) {
         (Some(_), _) => Err(No::NoDrive),
-        (None, Some("drop")) => Ok(()),
-        (None, Some(_)) => Err(No::KeyTooWide),
-        (None, None) => Err(No::OldProgram),
+        (None, Some("yes")) => Ok(()),
+        (None, Some(_) | None) => Err(No::OldProgram),
     }
 }
 
@@ -698,6 +721,8 @@ pub fn rights(order: &Order) -> &'static [Right] {
         Order::Look | Order::StopDeleting { .. } | Order::GoOnDeleting { .. } | Order::BringBack { .. } => &[],
         // systemd-run makes the accounts and their folders. The rest belongs to root
         Order::Bring { .. } => &[],
+        // `azdrive` makes the key in a folder of its own account
+        Order::ShowSender => &[],
         // the files belong to the accounts of the services
         Order::SetDrive { .. } | Order::SetRules { .. } => &[Right::Files],
         // systemd gives the open key to the account of its service, and the chip that locks it belongs to an account of its own
@@ -710,6 +735,7 @@ pub fn carry_out(order: Order, system: &dyn System, place: &Place, file: &FileOf
     match order {
         Order::Look => Carried::Done(Done::Looked(look(system, place))),
         Order::Bring { version, sha384, bytes: _ } => bring(version, sha384, file, system, place),
+        Order::ShowSender => show_sender(system, place),
         Order::SetDrive { drive } => set_drive(&drive, system, place),
         Order::SetRules { rules } => set_rules(&rules, system, place),
         Order::GiveKey { key } => give_key(&key, system, place),

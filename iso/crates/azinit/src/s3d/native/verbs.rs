@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSIONS_PER_DEVICE};
 use azlin_regbase::ClientVersion;
-use azlin_wire::question::{Ask, Question};
-use azlin_wire::verbs::Hello;
+use azlin_registry::dispatch::spaces::Message;
+use azlin_wire::question::Question;
+use azlin_wire::verbs::{Adding, Hello, LogEntryKind, LogWanted, Reading, RecordsOf};
 use futures::StreamExt;
 
-use super::allowed::{Free, Right, Who};
+use super::allowed::{may, Free, Who};
 use super::answer::Refused;
 use super::between::{After, Behind, Body, Link, Out};
 use super::counts::Counts;
@@ -25,7 +26,9 @@ use super::store::Store;
 use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
-use super::{guests, heads, objects, packs, pay, refresh, watch};
+use super::{
+    guests, heads, object_restore, objects, packs, pay, refresh, retention, spaces, team_log, watch,
+};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -191,20 +194,117 @@ impl<S: Store> Inner<S> {
                 heads::head_set(self.enter(guest, &ask).await?, ask, body).await
             }
             Question::HeadList(ask) => heads::head_list(self.enter(guest, &ask).await?, ask).await,
-            // a message and the word that a pack has the old ones need two rights
-            Question::LogAppend(ask) if ask.right() == Right::Append => {
-                space_logs::message(self.enter(guest, &ask).await?, ask, body).await
+            // a message, and the word that a pack has the old ones, need two rights
+            Question::LogAppend(ask) => match ask.kind {
+                LogEntryKind::Message => {
+                    space_logs::message(self.enter(guest, &ask).await?, ask, body).await
+                }
+                LogEntryKind::TidyUp => {
+                    space_logs::tidy_up(self.enter(guest, &ask).await?, ask, body).await
+                }
+            },
+            Question::LogGet(ask) => match &ask.what {
+                LogWanted::Records {
+                    of: RecordsOf::Comments { .. },
+                    ..
+                } => space_logs::comments(self.enter(guest, &ask).await?, ask).await,
+                LogWanted::Records {
+                    of: RecordsOf::Orders,
+                    ..
+                } => space_logs::orders(self.enter(guest, &ask).await?, ask).await,
+                LogWanted::Records {
+                    of: RecordsOf::Named { .. },
+                    ..
+                }
+                | LogWanted::Ends
+                | LogWanted::SignedEnds { .. } => {
+                    space_logs::log_get(self.enter(guest, &ask).await?, ask).await
+                }
+            },
+            Question::LockSet(ask) => {
+                retention::lock_set(self.enter(guest, &ask).await?, body).await
             }
-            Question::LogAppend(ask) => {
-                space_logs::tidy_up(self.enter(guest, &ask).await?, ask, body).await
+            Question::HoldSet(ask) => {
+                retention::hold_set(self.enter(guest, &ask).await?, body).await
             }
-            Question::LogGet(ask) if ask.right() == Right::Append => {
-                space_logs::comments(self.enter(guest, &ask).await?, ask).await
+            Question::LockGet(ask) => {
+                retention::lock_get(self.enter(guest, &ask).await?, ask).await
             }
-            Question::LogGet(ask) if ask.right() == Right::Manage => {
-                space_logs::orders(self.enter(guest, &ask).await?, ask).await
+            Question::ObjectRestore(ask) => {
+                object_restore::object_restore(self.enter(guest, &ask).await?, body).await
             }
-            Question::LogGet(ask) => space_logs::log_get(self.enter(guest, &ask).await?, ask).await,
+            Question::ObjectVerify(ask) => {
+                object_restore::object_verify(self.enter(guest, &ask).await?, body).await
+            }
+            Question::RestoreAsOf(ask) => {
+                object_restore::restore_as_of(self.enter(guest, &ask).await?, ask, body).await
+            }
+            Question::SpaceCreate(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::SpaceCreate, body).await
+            }
+            Question::SpaceKeyRotate(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::SpaceKeyRotate, body).await
+            }
+            Question::SpaceHistorySet(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::SpaceHistorySet, body).await
+            }
+            Question::GrantSet(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::GrantSet, body).await
+            }
+            Question::GrantRevoke(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::GrantRevoke, body).await
+            }
+            Question::RetentionSet(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::RetentionSet, body).await
+            }
+            Question::RequestCreate(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::RequestCreate, body).await
+            }
+            Question::RequestRevoke(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::RequestRevoke, body).await
+            }
+            Question::SpaceChainGet(ask) => {
+                spaces::space_chain_get(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::SpaceKeyGet(ask) => {
+                spaces::space_key_get(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::KeysAdd(ask) => spaces::keys_add(self.enter(guest, &ask).await?, body).await,
+            Question::TeamLogAppend(ask) => match ask.adding {
+                Adding::Member => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Signed>(allowed, ask, body).await
+                }
+                Adding::Invited { .. } | Adding::First { .. } => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Joining>(allowed, ask, body).await
+                }
+                Adding::Recovering => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Recovering>(allowed, ask, body).await
+                }
+            },
+            Question::TeamLogGet(ask) => match ask.reading {
+                Reading::Member => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_get::<S, may::Member>(allowed, ask).await
+                }
+                Reading::Recovering => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_get::<S, may::Recovering>(allowed, ask).await
+                }
+            },
+            Question::DeviceRemove(ask) => {
+                team_log::device_remove(self.enter(guest, &ask).await?, ask, body).await
+            }
             Question::MemberGet(ask) => guests::member_get(self, guest, ask).await,
             Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
             Question::SessionRefresh(ask) => {
@@ -222,38 +322,18 @@ impl<S: Store> Inner<S> {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::ObjectRestore(_)
-            | Question::KeysAdd(_)
-            | Question::DeviceEnrollBegin(_)
-            | Question::DeviceRemove(_)
+            Question::DeviceEnrollBegin(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
-            | Question::RestoreAsOf(_)
-            | Question::SpaceKeyGet(_)
-            | Question::SpaceCreate(_)
-            | Question::SpaceKeyRotate(_)
-            | Question::RetentionSet(_)
-            | Question::SpaceChainGet(_)
-            | Question::SpaceHistorySet(_)
             | Question::LinkCreate(_)
             | Question::LinkUpdate(_)
             | Question::LinkRevoke(_)
             | Question::LinkList(_)
             | Question::LinkResolve(_)
             | Question::LinkLogin(_)
-            | Question::GrantSet(_)
-            | Question::GrantRevoke(_)
-            | Question::RequestCreate(_)
             | Question::RequestUpload(_)
-            | Question::RequestRevoke(_)
             | Question::InboxList(_)
-            | Question::TeamLogAppend(_)
-            | Question::TeamLogGet(_)
-            | Question::ObjectVerify(_)
-            | Question::LockSet(_)
-            | Question::LockGet(_)
-            | Question::HoldSet(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),
