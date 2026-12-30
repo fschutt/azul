@@ -1,6 +1,5 @@
 //! The certificate of a site goes from a server that has it to the others of the network, so that a new server shows the lock at once, and a
-//! renewal on one server is one on all. The way between the servers is the one of [`crate::catchup`]: the answer is sealed to the key of the
-//! server that asked.
+//! renewal on one server is one on all. The way between the servers is a link of the network ([`crate::peers`]).
 //!
 //! * Only for a site that the owner put on the network by a signed text ([`crate::netsite`]), and only to servers of its signed list. These
 //!   servers all serve the site, so each of them needs the key of the certificate.
@@ -10,8 +9,8 @@
 //! * A server that a stranger took over could hand out a certificate that no browser trusts and that ends in ten years. So where browsers trust
 //!   the one that is here, they must trust the other one too; one of a company's own authority gives way only to one of the same authority; and
 //!   one that is its own issuer never takes the place of any.
-//! * The seal says who may read an answer, not who made it. So the server that answers signs it, for this question, with the key that the owner's
-//!   list names for it ([`signed`], [`opened`]): somebody on the way between two servers can give neither a certificate nor an account.
+//! * The answer comes over a link on which the other server has proved the key that the owner's list names for it. So somebody on the way between two servers
+//!   can neither read it nor give a certificate or an account of his own.
 //! * A site that is kept by ACME brings its settings and the account of the network, so that a new server answers the authority as the others
 //!   do. It takes the certificate of the server that orders ([`crate::orderer`]) and asks the authority by itself only when that one fails. The
 //!   token of a DNS company never travels: a new server then takes the certificate and orders none.
@@ -20,12 +19,7 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::text::{hex, unhex_vec};
-use azul_crypto::{
-    hash::blake3_256,
-    sig::{self, SigSet, VerifyKeys},
-    Rng,
-};
+use azlin_sdt::text::hex;
 use rustls::RootCertStore;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -36,7 +30,7 @@ use crate::{
     certs::{self, CertStatus, State},
     limits::Limits,
     netsite,
-    proxylist::Member,
+    serverlist::Member,
     store::Store,
     tls::{self, Loaded, Policy},
 };
@@ -44,59 +38,10 @@ use crate::{
 /// The seconds before its end in which a certificate gives way to one that ends later.
 pub const SOON: u64 = 30 * 86_400;
 
-/// The most bytes that a server hands over or takes: a bundle and the settings, with room for the way JSON writes line breaks, and the signature.
+/// The most bytes that a server hands over or takes: a bundle and the settings, with room for the way JSON writes line breaks.
 #[must_use]
 pub fn most_bytes(limits: &Limits) -> u64 {
-    (certs::bundle_cap(limits) as u64).saturating_mul(2).saturating_add(64 * 1024 + MOST_HEAD as u64)
-}
-
-/// The domain of the signature of an answer.
-const DOMAIN: &str = "azproxy-certificate-share-1";
-/// The most bytes of the first line of an answer: a public key, a time and a signature.
-const MOST_HEAD: usize = 64 * 1024;
-/// How old an answer may be, and how far two clocks may differ.
-const ANSWER_SECONDS: u64 = 86_400;
-
-/// What a server signs: the question, who asked it, when it was answered, and the answer.
-fn message(network: &str, host: &str, asker: &[u8], at: u64, answer: &[u8]) -> Vec<u8> {
-    format!("{network}\n{host}\n{}\n{at}\n{}\n", hex(&blake3_256(asker)), hex(&blake3_256(answer))).into_bytes()
-}
-
-/// The answer with a first line that proves who made it. `asker` is the public key of the server that asked.
-///
-/// # Errors
-///
-/// The failures of the key for the links, and of the signature.
-pub fn signed(proxy: &Store, network: &str, host: &str, asker: &[u8], answer: &[u8], rng: &mut dyn Rng, now: u64) -> Result<Zeroizing<Vec<u8>>, Failure> {
-    let keys = proxy.link_key()?;
-    let set = sig::sign(&azul_crypto::Policy::strongest().at(now), &keys, DOMAIN, &message(network, host, asker, now, answer), rng).map_err(|error| Failure::new(exit::FAILED, "certificate-share", format!("the answer could not be signed: {error:?}")))?;
-    let head = json!({"by": hex(&keys.verify_keys().to_bytes()), "at": now, "sig": hex(&set.to_bytes())}).to_string();
-    Ok(Zeroizing::new([head.as_bytes(), b"\n", answer].concat()))
-}
-
-/// The answer, when the server `by` of the signed list made it for this question of this server.
-///
-/// # Errors
-///
-/// A refusal (2) for one that another made, one for another question, and one that is older than a day.
-pub fn opened<'a>(bytes: &'a [u8], by: &azlin_mesh::Id, network: &str, host: &str, asker: &[u8], now: u64) -> Result<&'a [u8], Failure> {
-    let refused = |why: &str| Failure::new(exit::REFUSED, "certificate-share", why.to_string());
-    let bad = || refused("the answer cannot be read");
-    let at = bytes.iter().take(MOST_HEAD).position(|byte| *byte == b'\n').ok_or_else(bad)?;
-    let (head, answer) = (&bytes[..at], &bytes[at + 1..]);
-    let head: Value = serde_json::from_slice(head).map_err(|_| bad())?;
-    let part = |name: &str| head.get(name).and_then(Value::as_str).and_then(unhex_vec).ok_or_else(bad);
-    let (key, signature, made) = (part("by")?, part("sig")?, head.get("at").and_then(Value::as_u64).ok_or_else(bad)?);
-    let policy = azul_crypto::Policy::strongest().at(now);
-    let key = VerifyKeys::from_bytes(azlin_mesh::SUITE, &key).map_err(|_| bad())?;
-    let set = SigSet::from_bytes(&signature, &policy.limits).map_err(|_| bad())?;
-    if azlin_mesh::Id::of(&key) != *by || set.suite != key.suite || !sig::verify(&policy, &key, DOMAIN, &message(network, host, asker, made, answer), &set).is_verified() {
-        return Err(refused("the server that the list names did not make this answer"));
-    }
-    if made.abs_diff(now) > ANSWER_SECONDS {
-        return Err(refused("the answer is older than a day, or a clock is wrong by more than that"));
-    }
-    Ok(answer)
+    (certs::bundle_cap(limits) as u64).saturating_mul(2).saturating_add(64 * 1024)
 }
 
 /// Whether the certificate of `host` is one of the network `network`: the owner put the site on it.
@@ -209,7 +154,7 @@ enum Joined {
     OtherAccount,
 }
 
-/// Takes what a server of the network handed over for `host`; who made it was checked by [`opened`].
+/// Takes what a server of the network handed over for `host`.
 ///
 /// # Errors
 ///

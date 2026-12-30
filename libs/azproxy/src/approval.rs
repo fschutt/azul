@@ -156,7 +156,7 @@ pub fn set(proxy: &Store, host: &str, build: Option<&ApprovedBuild>, limits: &Sd
     drop(held);
     // a follower that refused the file before asks for it again
     let _ = fs::remove_file(site.seen_file());
-    let kept = site.version_dir(&build.root).map(|dir| dir.join(crate::catchup::SIGNED_FILE)).filter(|path| path.is_file());
+    let kept = site.version_dir(&build.root).map(|dir| dir.join(crate::store::SIGNED_FILE)).filter(|path| path.is_file());
     if let Some(path) = kept {
         // A copy that cannot be read costs only the comparison: later builds then ask again.
         if let Ok(source) = FileSource::open(&path) {

@@ -441,9 +441,9 @@ impl Adopter<'_> {
         if let Some(signed) = self.key {
             deploykey::take::add_mark(&target, signed, signed.ticket.what)?;
         }
-        // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::catchup`) and checks it as
+        // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::peers::takes`) and checks it as
         // a push is checked.
-        crate::catchup::keep_signed(part, &target);
+        crate::store::keep_signed(part, &target);
         if self.key.is_none() && (pinned.is_none() || (approval.is_some() && saved != Some(file.sig.publisher))) {
             save_publisher(self.store, &file.sig.publisher)?;
         }

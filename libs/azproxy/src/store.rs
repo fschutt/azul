@@ -84,6 +84,46 @@ pub fn is_version_name(name: &str) -> bool {
     number.len() == 20 && number.bytes().all(|b| b.is_ascii_digit()) && root.len() == 64 && root.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The name of the signed file beside a version.
+pub static SIGNED_FILE: &str = "signed.sdt";
+
+/// Keeps the signed file `file` beside the version folder `version` (`<version>/signed.sdt`), once. A copy that fails costs only
+/// the way of the version to another server, so it is not an error of the adoption.
+pub fn keep_signed(file: &Path, version: &Path) {
+    let target = version.join(SIGNED_FILE);
+    if target.is_file() {
+        return;
+    }
+    let part = version.join(format!("{SIGNED_FILE}.part"));
+    if fs::copy(file, &part).is_ok() {
+        let _ = fs::rename(&part, &target);
+    }
+    let _ = fs::remove_file(&part);
+}
+
+/// The live version of a site: its number and the folder name.
+#[must_use]
+pub fn live_of(site: &Store) -> Option<(u64, String)> {
+    let dir = site.current().ok().flatten()?;
+    let name = dir.file_name()?.to_str()?.to_string();
+    if !is_version_name(&name) {
+        return None;
+    }
+    Some((name.split_once('-')?.0.parse().ok()?, name))
+}
+
+/// Whether this server keeps the signed file of the version `version` of the owner already, live or not (a preview of a deploy key may have the
+/// same number and is another one): a version that waits for a rollout (the mode staged) or that
+/// was rolled back here is not asked for at every look.
+pub(crate) fn keeps(site: &Store, version: u64) -> bool {
+    let Ok(entries) = fs::read_dir(site.versions_dir()) else { return false };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| is_version_name(name)) else { return false };
+        name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok()) == Some(version) && entry.path().join(SIGNED_FILE).is_file() && !crate::deploykey::take::is_of_key(&entry.path())
+    })
+}
+
 impl Store {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Store {

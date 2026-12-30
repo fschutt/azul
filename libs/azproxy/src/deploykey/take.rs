@@ -51,12 +51,11 @@ use super::{
 use crate::{
     adopt::{lock_adoption, Adopter, Already, Outcome},
     app_database::Holds,
-    catchup::{live_of, SIGNED_FILE},
     limits::Limits,
     plan::{Grant, Plan, MAX_GRANTS},
     site::Live,
     status::Seen,
-    store::Store,
+    store::{live_of, Store, SIGNED_FILE},
     visitor::access,
 };
 

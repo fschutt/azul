@@ -1,9 +1,11 @@
 //! How the servers of a site keep the same deploy keys and the same versions of them. A server gives what it holds to the servers that the
 //! signed list names, and to no other one: the list, the keys on it that it saw stopped, and the tickets of the versions that are here. The way
-//! between them is the one of [`crate::catchup`], sealed to the server that asked.
+//! between them is a link between two servers of one network ([`crate::peers`]).
 //!
 //! The list is signed by the owner and a ticket by its key, and the package names the ticket's build. So a server that was taken over can hold
 //! something back or say that a key is over, and never bring a key or a version. What it hands over is checked here as at the door, except for the age of the ticket.
+
+use std::path::{Path, PathBuf};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::text::{hex, unhex};
@@ -15,7 +17,7 @@ use super::{
     take::{self, Done},
     ticket::{self, Do, Signed},
 };
-use crate::{limits::Limits, records::MAX_SKEW_SECONDS, site::Live, store::Store};
+use crate::{limits::Limits, records::MAX_SKEW_SECONDS, site::Live, store::{Store, SIGNED_FILE}};
 
 /// The most tickets that a server hands over or takes: the open previews, what waits and what is live.
 pub const MOST_TICKETS: usize = 16;
@@ -148,35 +150,28 @@ pub fn fits(site: &Store, signed: &Signed, limits: &Limits, now: u64) -> Result<
     })
 }
 
-/// The package of the build `root`, when a ticket for it is here.
+/// The file with the package of the build `root`, when a ticket for it is here.
 #[must_use]
-pub fn package(site: &Store, asker: &str, root: &[u8; 32], now: u64) -> Option<Vec<u8>> {
+pub fn package(site: &Store, asker: &str, root: &[u8; 32], now: u64) -> Option<PathBuf> {
     let keys = list::held(site, now).ok()??;
     if !keys.servers.iter().any(|server| server == asker) || !take::tickets(site).iter().any(|signed| signed.ticket.build == *root) {
         return None;
     }
-    let path = site.version_dir(root)?.join(crate::catchup::SIGNED_FILE);
-    if std::fs::metadata(&path).ok()?.len() > crate::catchup::MOST_FILE_BYTES {
-        return None;
-    }
-    std::fs::read(path).ok()
+    Some(site.version_dir(root)?.join(SIGNED_FILE)).filter(|path| path.is_file())
 }
 
-/// Takes the package that another server gave for `signed` ([`take`] said that it is wanted).
+/// Takes the package in `file` that another server gave for `signed` ([`take`] said that it is wanted). The file is gone after it.
 ///
 /// # Errors
 ///
 /// As [`take::take_in`].
-pub fn take_package(site: &Store, bytes: &[u8], signed: &Signed, limits: &Limits, now: u64) -> Result<String, Failure> {
+pub fn take_package(site: &Store, file: &Path, signed: &Signed, limits: &Limits, now: u64) -> Result<String, Failure> {
     if !site.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away while the file was on its way"));
     }
-    site.ensure()?;
-    take::deal_with(site, signed, now)?;
-    let path = site.incoming_dir().join(format!("shared-{}.sdt", hex(&signed.ticket.nonce)));
-    azdrive_cli::tools::perm::write_file(&path, bytes, 0o600, true)?;
-    let done = take::take_in(site, limits, now, &path, signed);
-    let _ = std::fs::remove_file(&path);
+    let done = site.ensure().and_then(|()| take::deal_with(site, signed, now)).and_then(|_| take::take_in(site, limits, now, file, signed));
+    // drop: what stays there is taken away with the packages of uploads that did not end
+    let _ = std::fs::remove_file(file);
     let version = signed.ticket.version;
     done.map(|done| match done {
         Done::Live => format!("version {version} is live"),

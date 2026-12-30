@@ -44,7 +44,6 @@ use super::{
     PATH,
 };
 use crate::{
-    catchup::MOST_FILE_BYTES,
     firstrun::{self, Outcome},
     http::{self, Response},
     limits::Limits,
@@ -66,6 +65,8 @@ pub const MOST_OF_SITE: usize = 3;
 /// The tickets that are read at the same moment before anybody has proven anything: of all addresses, and of one.
 pub const MOST_UNPROVEN: usize = 64;
 const MOST_OF_ADDRESS: usize = 4;
+/// The most bytes of a package. A visitor of the internet sends it, before its publisher is known.
+const MOST_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The seconds that a ticket has to come: it is a few kilobytes in one piece. A place that somebody holds with nothing is free again soon.
 const TICKET_SECONDS: u64 = 4;
 /// When a stranger hears that there is nothing, counted from the end of his ticket: longer than the look at the list and the check of a

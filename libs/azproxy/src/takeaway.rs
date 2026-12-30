@@ -16,9 +16,8 @@ use azdrive_cli::tools::{
 use serde_json::{json, Value};
 
 use crate::{
-    catchup::{live_of, SIGNED_FILE},
     relay::command::is_own,
-    store::{is_version_name, valid_site_name, Store},
+    store::{is_version_name, live_of, valid_site_name, Store, SIGNED_FILE},
 };
 
 #[cfg(feature = "server")]

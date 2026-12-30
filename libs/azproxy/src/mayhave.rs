@@ -1,4 +1,4 @@
-//! What another server of a network may have of the sites that are here. This is the one place that decides it: [`crate::catchup`] makes every
+//! What another server of a network may have of the sites that are here. This is the one place that decides it: `crate::peers::shares` makes every
 //! answer from a [`Peer`] or from a [`Shared`], and neither of them gives out the folder of this server or of a site.
 //!
 //! Example: this server is in the networks `agency` and `clinic`, and the owner put `intranet.clinic.example` on `clinic`. A server of `agency`
@@ -11,37 +11,31 @@
 //! * A site with settings goes only to the servers that these settings name. Another server of its network hears that the site is closed, so that it
 //!   does not show to everybody what is for some, and it gets no version, no key and no certificate.
 
-use std::{fs, net::IpAddr};
+use std::path::PathBuf;
 
-use azdrive_cli::tools::exit::Failure;
-use azul_crypto::Rng;
 use zeroize::Zeroizing;
 
 use crate::{
-    catchup::{MOST_FILE_BYTES, SIGNED_FILE},
     certshare,
     deploykey::{list, share as deploys, take},
     limits::Limits,
     netsite,
-    proxylist::{self, ProxyList},
-    records::fingerprint,
     released,
-    store::Store,
+    serverlist::{LinkId, ServerList},
+    store::{Store, SIGNED_FILE},
     visitor::{access, access::Access, share as visitors},
 };
 
-/// What an answer holds. It is wiped after it was sealed: it can be the key of a certificate.
+/// What an answer holds. It is wiped after it was sent: it can be the key of a certificate.
 pub type Bytes = Zeroizing<Vec<u8>>;
 
-/// A server that asked: the signed list of the network names its key, and the question came from one of its addresses.
+/// A server that asked: the signed list of the network names the key that it proved on its link.
 pub struct Peer<'a> {
     proxy: &'a Store,
-    network: &'a str,
-    key: &'a [u8],
-    /// The fingerprint of `key`.
-    id: String,
     /// The signed list of the network.
-    list: ProxyList,
+    list: &'a ServerList,
+    /// The fingerprint of its key, which is its name inside azproxy.
+    id: String,
     now: u64,
 }
 
@@ -103,23 +97,18 @@ fn settings(site: &Store, id: &str, now: u64) -> Settings {
 }
 
 impl<'a> Peer<'a> {
-    /// The server with the public key `key`, when this server is in `network`, the signed list of it names that key, and `client` is one of the
-    /// addresses that the list gives for it. `None` says no more than that: whoever asks does not hear which of the three it was.
+    /// The server that proved the key `link` on its link, when `list`, the one that this server holds now, names it.
     #[must_use]
-    pub fn of(proxy: &'a Store, network: &'a str, key: &'a [u8], client: Option<IpAddr>, now: u64) -> Option<Peer<'a>> {
-        let list = proxylist::held(proxy.root(), network).ok()??;
-        let id = fingerprint(key);
-        if !list.members.iter().any(|member| member.id == id && client.is_some_and(|ip| member.addresses.contains(&ip))) {
-            return None;
-        }
-        Some(Peer { proxy, network, key, id, list, now })
+    pub fn of(proxy: &'a Store, list: &'a ServerList, link: &LinkId, now: u64) -> Option<Peer<'a>> {
+        let id = list.members.iter().find(|member| member.link == *link)?.id.clone();
+        Some(Peer { proxy, list, id, now })
     }
 
     /// What this server may have of `host`.
     #[must_use]
     pub fn may_have(&'a self, host: &'a str) -> MayHave<'a> {
         let Ok(site) = self.proxy.site(host) else { return MayHave::Nothing };
-        let access = match (word(self.proxy, self.network, host), settings(&site, &self.id, self.now)) {
+        let access = match (word(self.proxy, &self.list.network, host), settings(&site, &self.id, self.now)) {
             (Word::Away, _) | (Word::Silent, Settings::NameOthers) => return MayHave::Nothing,
             // With `closed: true` and no settings: they are still to come, and only they say for whom the site is.
             (Word::On { .. }, Settings::NameOthers) | (Word::On { closed: true }, Settings::Open) => return MayHave::ThatItIsClosed,
@@ -177,7 +166,7 @@ impl<'a> Peer<'a> {
             if let Some((version, _)) = site.version() {
                 text.push_str(&format!("{host} {version}\n"));
             }
-            certificates.extend(limits.as_ref().and_then(|limits| certshare::line(self.proxy, host, self.network, limits)));
+            certificates.extend(limits.as_ref().and_then(|limits| certshare::line(self.proxy, host, &self.list.network, limits)));
         }
         text + &certificates
     }
@@ -186,36 +175,36 @@ impl<'a> Peer<'a> {
     /// about this network alone: each server of the network hears them, also of a site that is closed.
     #[must_use]
     pub fn site_words(&self) -> String {
-        netsite::list_text(self.proxy, self.network)
+        netsite::list_text(self.proxy, &self.list.network)
     }
 
     /// The signed text about one of them. One that cannot be read is said by the look of this server.
     #[must_use]
     pub fn site_word(&self, host: &str) -> Option<String> {
-        netsite::held_text(self.proxy.root(), self.network, host).ok()?
+        netsite::held_text(self.proxy.root(), &self.list.network, host).ok()?
     }
 
     /// The sites with a release of the network, and when each was issued.
     #[must_use]
     pub fn releases(&self) -> String {
-        released::list_text(self.proxy, self.network)
+        released::list_text(self.proxy, &self.list.network)
     }
 
     #[must_use]
     pub fn release(&self, host: &str) -> Option<String> {
-        released::held(self.proxy.root(), host).filter(|release| release.network == self.network)?;
+        released::held(self.proxy.root(), host).filter(|release| release.network == self.list.network)?;
         released::held_text(self.proxy.root(), host)
     }
 
     /// The sites with a word of the owner about a pause on the network.
     #[must_use]
     pub fn pauses(&self) -> String {
-        crate::pause::list_text(self.proxy, self.network)
+        crate::pause::list_text(self.proxy, &self.list.network)
     }
 
     #[must_use]
     pub fn pause(&self, host: &str) -> Option<String> {
-        crate::pause::held_text(self.proxy.root(), self.network, host)
+        crate::pause::held_text(self.proxy.root(), &self.list.network, host)
     }
 }
 
@@ -225,15 +214,11 @@ impl Shared<'_> {
         take::of_owner(&self.site).filter(|(_, name)| self.site.versions_dir().join(name).join(SIGNED_FILE).is_file())
     }
 
-    /// The signed file of the version `version`, when it is the one that is offered, and not too big.
+    /// The signed file of the version `version`, when it is the one that is offered.
     #[must_use]
-    pub fn file(&self, version: u64) -> Option<Bytes> {
+    pub fn file(&self, version: u64) -> Option<PathBuf> {
         let (_, name) = self.version().filter(|(offered, _)| *offered == version)?;
-        let path = self.site.versions_dir().join(name).join(SIGNED_FILE);
-        if fs::metadata(&path).ok()?.len() > MOST_FILE_BYTES {
-            return None;
-        }
-        fs::read(path).ok().map(Zeroizing::new)
+        Some(self.site.versions_dir().join(name).join(SIGNED_FILE))
     }
 
     /// The settings that say who may see the site, with the sign-outs and the passkeys.
@@ -250,20 +235,16 @@ impl Shared<'_> {
 
     /// The package of the build `root` of a deploy key, when the list of the keys names the server.
     #[must_use]
-    pub fn build(&self, root: &[u8; 32]) -> Option<Bytes> {
-        deploys::package(&self.site, &self.peer.id, root, self.peer.now).map(Zeroizing::new)
+    pub fn build(&self, root: &[u8; 32]) -> Option<PathBuf> {
+        deploys::package(&self.site, &self.peer.id, root, self.peer.now)
     }
 
-    /// The certificate with its key, signed by this server for the one that asked. `None` when this server hands none out.
-    ///
-    /// # Errors
-    ///
-    /// As [`certshare::signed`].
-    pub fn certificate(&self, rng: &mut dyn Rng) -> Result<Option<Bytes>, Failure> {
-        let Peer { proxy, network, key, list, now, .. } = self.peer;
-        let own = proxy.bridge_public().ok().map(|key| fingerprint(&key)).and_then(|id| list.members.iter().find(|member| member.id == id));
-        let Some(bytes) = limits_of(proxy).and_then(|limits| certshare::export(proxy, self.host, network, own, &limits, *now)) else { return Ok(None) };
-        certshare::signed(proxy, network, self.host, key, &bytes, rng, *now).map(Some)
+    /// The certificate with its key. `None` when this server hands none out.
+    #[must_use]
+    pub fn certificate(&self) -> Option<Bytes> {
+        let Peer { proxy, list, now, .. } = self.peer;
+        let own = crate::control::proxy_fingerprint(proxy).ok().and_then(|id| list.member(&id));
+        certshare::export(proxy, self.host, &list.network, own, &limits_of(proxy)?, *now)
     }
 }
 

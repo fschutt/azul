@@ -99,7 +99,7 @@ pub(crate) fn name_for(store: &Store, site: &Site) -> Option<String> {
     }
     let main = Store::new(store.proxy_root()).site(first).ok()?;
     let same = crate::adopt::publisher_of(store).is_some_and(|key| crate::adopt::publisher_of(&main) == Some(key));
-    Some(if same && crate::catchup::live_of(&main).is_some() { first.clone() } else { own })
+    Some(if same && crate::store::live_of(&main).is_some() { first.clone() } else { own })
 }
 
 fn has_app(site: &Site) -> bool {
