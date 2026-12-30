@@ -83,7 +83,7 @@ pub use account::Account;
 pub use own::{compare, OwnRoot};
 pub use refuse::{NoProof, SignedLie, WhoIsWrong};
 pub use right::{Disk, Heads, Me, OrderedBy, Out, OwnList, OwnLog, Reader, What};
-pub use right_show::{show_out, show_out_of_a_space, show_request, RightEntries, RowSays};
+pub use right_show::{is_out, show_out, show_out_of_a_space, show_request, RightEntries, RowSays};
 pub use right_space::{MadeBy, OutOfSpace};
 pub use show::{show, NotShown, LOOK_BACK_MOST};
 pub use take::{Head, Keys};

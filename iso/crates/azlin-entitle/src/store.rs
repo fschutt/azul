@@ -263,6 +263,9 @@ pub struct AccountState {
     pub seen: SeenIds,
     /// The reversals waiting for their grants.
     pub pending: PendingReversals,
+    /// So many of the days that are left came from a voucher or from the operator. Nobody gets money for them. The days that were
+    /// paid for run first: with 20 of those and 30 from a voucher, a refund tomorrow can take 19 back, and one in three weeks none.
+    pub gifts: Days,
 }
 
 /// Caller: the ledger, the daily pass and the stores in this crate.
@@ -279,7 +282,28 @@ impl AccountState {
             handed_over: 0,
             seen: SeenIds::new(),
             pending: PendingReversals::new(),
+            gifts: Days::new(0),
         }
+    }
+
+    /// The days from `today` to the end of the period; 0 when it is over or has no end.
+    #[must_use]
+    pub fn left(&self, today: Day) -> Days {
+        self.period_until
+            .and_then(|end| end.since(today))
+            .unwrap_or(Days::new(0))
+    }
+
+    /// The days that somebody paid for and that nobody has used. Today counts as used.
+    ///
+    /// Example: an account has storage until the 31st, and ten of its days came from a voucher. On the 1st there are 30 days left, and
+    /// 19 of them can be paid back: not today and not the ten. A clock that was set back behind the newest entitlement gives no used day
+    /// back.
+    #[must_use]
+    pub fn paid_left(&self, today: Day) -> Days {
+        let today = self.last_issued.map_or(today, |day| day.max(today));
+        let later = self.left(today).get().saturating_sub(1);
+        Days::new(later.saturating_sub(self.gifts.get()))
     }
 
     /// Whether the state keeps the rules of its shape.

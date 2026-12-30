@@ -70,22 +70,20 @@ fn the_account_key_and_the_order_show_the_case() {
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars(), |ctl| async move {
         let now = azinit::util::now();
         customer(&ctl, now).await;
-        let d = doc(&ctl, &format!(" {KEY}\n"), Some("ck_1"))
+        let typed = format!(" {KEY}\n");
+        let d = doc(&ctl, Said::of(Some(&typed), &[]), Some("ck_1"))
             .await
             .expect("the case");
-        assert_eq!(
-            (d.account.drive.as_str(), d.account.hours_unknown),
-            ("d_a", 0)
-        );
+        let drive = d.account.clone().expect("a drive");
+        assert_eq!((drive.drive.as_str(), drive.hours_unknown), ("d_a", 0));
         let hours = (now - azlin_proto::time::day_start(now)).div_euclid(3_600) + 1 + 239;
         assert!(
-            (i64::from(d.account.hours_stored) - hours).abs() <= 1,
-            "{:?}",
-            d.account
+            (i64::from(drive.hours_stored) - hours).abs() <= 1,
+            "{drive:?}"
         );
-        assert_eq!(d.account.days.len(), 11);
-        assert_eq!(d.account.days[0].bytes.get(), 5_000);
-        assert!(d.account.first_upload.is_some() && d.account.end.is_none());
+        assert_eq!(drive.days.len(), 11);
+        assert_eq!(drive.days[0].bytes.get(), 5_000);
+        assert!(drive.first_upload.is_some() && drive.end.is_none());
         let settled = d.settled.clone().expect("what it comes to");
         assert_eq!(
             settled.back_hours, 720,
@@ -113,17 +111,27 @@ fn the_account_key_and_the_order_show_the_case() {
             .unwrap();
         assert_eq!(status.first().unwrap().str("status"), "approved");
         // without the order only the account
-        assert!(doc(&ctl, KEY, None).await.unwrap().order.is_none());
+        assert!(doc(&ctl, Said::Key(KEY), None)
+            .await
+            .unwrap()
+            .order
+            .is_none());
 
         // a refund of all of it says where the months end, a part leaves the order running
-        assert!(ends(&ctl, "ck_1", false, None).await.unwrap().is_none());
-        let unsaid = ends(&ctl, "ck_1", true, None).await.err().expect("where?");
+        assert!(ends(&ctl, "ck_1", false, Said::Nothing)
+            .await
+            .unwrap()
+            .is_none());
+        let unsaid = ends(&ctl, "ck_1", true, Said::Nothing)
+            .await
+            .err()
+            .expect("where?");
         assert!(unsaid.to_string().contains("--account"), "{unsaid}");
-        let e = ends(&ctl, "ck_1", true, Some(KEY))
+        let e = ends(&ctl, "ck_1", true, Said::Key(KEY))
             .await
             .unwrap()
             .expect("it ends");
-        let said = steps("ck_1", e.drive.as_deref(), &e.settled).join(" ");
+        let said = steps("ck_1", &e.at, &e.settled).join(" ");
         assert!(
             said.contains("drive d_a") && said.contains("read-only from now on"),
             "{said}"
@@ -140,14 +148,14 @@ fn the_account_key_and_the_order_show_the_case() {
             other.to_string().contains("no money was asked for"),
             "{other}"
         );
-        let after = doc(&ctl, KEY, Some("ck_1")).await.unwrap();
-        assert_eq!(after.account.status, "read_only");
+        let after = doc(&ctl, Said::Key(KEY), Some("ck_1")).await.unwrap();
+        assert_eq!(after.account.clone().unwrap().status, "read_only");
         let due = after.settled.unwrap().due_cents;
         assert!(due < e.settled.due_cents, "{due}");
         // it is on the list until the money is back, and run again it needs no account and is the same sum
         let open = open_doc(&ctl).await.unwrap();
         assert!(open_text(&open).contains("ck_1") && open.open[0].agreed_cents == due);
-        let again = ends(&ctl, "ck_1", true, None)
+        let again = ends(&ctl, "ck_1", true, Said::Nothing)
             .await
             .unwrap()
             .expect("ended before");
@@ -219,6 +227,124 @@ fn a_key_of_a_removed_device_or_a_made_up_row_finds_nothing() {
             "{forged}"
         );
     });
+}
+
+const ANNA: &str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+
+fn month() -> MonthNumber {
+    "0c".repeat(32).parse().unwrap()
+}
+
+/// Anna's account on a storage, with 40 days of 100 GB that she paid for, and the order of a month that she put there. The row and its
+/// seal are written here by hand, as a payment service writes them.
+async fn customer_with_an_account(ctl: &Ctl, now: i64) {
+    ctl.apply_schema().await.unwrap();
+    crate::ctl::faulty_db_tests::sign_rows(ctl).await;
+    let today = now.div_euclid(DAY);
+    let until = today + 40;
+    let msg = rowsig::Msg::new("paid_accounts")
+        .text(ANNA)
+        .int(1)
+        .opt_text(Some("100GB"))
+        .opt_int(Some(until))
+        .int(1)
+        .opt_int(Some(today))
+        .int(1)
+        .text("")
+        .text("")
+        .int(0)
+        .bytes();
+    let mac = rowsig::row_mac(&ctl.token_master().unwrap(), &msg);
+    let year: i64 = azlin_proto::time::ymd(now)[..4].parse().unwrap();
+    let name = format!("azlin-period-v1:100GB:{year}:{}", month().as_str());
+    let name = blake3::hash(name.as_bytes()).to_hex();
+    for sql in [
+        format!("insert into paid_accounts(account, rev, tier, period_until, version, last_issued, handed_over, seen, pending, gifts, mac) values('{ANNA}', 1, '100GB', {until}, 1, {today}, 1, '', '', 0, '{mac}')"),
+        format!("insert into period_tokens(nonce_hash, tier, drive) values('{name}', '100GB', 'account:{ANNA}')"),
+        format!("insert into checkouts(id, tier, method, months, amount_cents, status, created_at, approved_at, currency, provider, vat_country, tokens_only, tokens_issued) values('ck_2', '100GB', 'card', 1, 720, 'approved', {now}, {now}, 'EUR', 'stripe', 'DE', 1, 1)"),
+        format!("insert into payment_events(id, at, checkout_id, kind, amount_cents) values(9, {now}, 'ck_2', 'paid', 720)"),
+    ] {
+        ctl.client.execute(&sql, vec![]).await.unwrap();
+    }
+}
+
+/// Anna sends the number of her order and the number of the month that her app put on her account. The operator sees what goes back,
+/// and the refund takes the days off the account. RED when the money goes back and the account keeps the month.
+#[test]
+fn the_number_of_a_month_ends_the_order_on_the_account_that_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars(), |ctl| async move {
+        let now = azinit::util::now();
+        customer_with_an_account(&ctl, now).await;
+        let months = [month()];
+        let said = Said::of(None, &months);
+        let d = doc(&ctl, said, Some("ck_2")).await.expect("the case");
+        assert!(d.account.is_none(), "{:?}", d.account);
+        assert_eq!(d.settled.clone().expect("a sum").back_hours, 720);
+        let number = month();
+        let command = format!("azctl payments refund 9 --month {}", number.as_str());
+        assert_eq!(d.commands, [command]);
+        let shown = text(&d);
+        assert!(shown.contains("30 day(s) go off the account"), "{shown}");
+        // the operator needs no name of an account for it
+        assert!(!shown.contains(ANNA), "{shown}");
+
+        let e = ends(&ctl, "ck_2", true, said).await.unwrap();
+        let e = e.expect("it ends");
+        let plan = steps("ck_2", &e.at, &e.settled).join(" ");
+        assert!(plan.contains("take 30 day(s) off the account"), "{plan}");
+        end_as_shown(&ctl, "ck_2", &e, None, |due| due)
+            .await
+            .expect("as shown");
+        let sql = "select period_until, version, handed_over from paid_accounts";
+        let rows = ctl.client.query(sql, vec![]).await.unwrap();
+        let r = rows.first().unwrap();
+        assert_eq!(r.i64("period_until"), now.div_euclid(DAY) + 10);
+        // `azctl pay deliver` brings the storage the new end
+        assert!(r.i64("version") > r.i64("handed_over"));
+
+        // run again, with the month or without it: the same sum, and no other day goes
+        for said in [said, Said::Nothing] {
+            let again = ends(&ctl, "ck_2", true, said).await.unwrap();
+            let again = again.expect("ended before");
+            assert_eq!(again.settled.due_cents, 720);
+            let plan = steps("ck_2", &again.at, &again.settled).join(" ");
+            assert!(plan.contains("already"), "{plan}");
+        }
+    });
+}
+
+/// The number of a month that is on no account ends nothing, and an account key is no number.
+#[test]
+fn a_made_up_number_of_a_month_ends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars(), |ctl| async move {
+        customer_with_an_account(&ctl, azinit::util::now()).await;
+        let made_up = ["0d".repeat(32).parse::<MonthNumber>().unwrap()];
+        let refused = ends(&ctl, "ck_2", true, Said::Months(&made_up)).await;
+        let refused = refused.err().expect("no such month");
+        assert_eq!(out::kind_of(&refused), out::NOT_FOUND, "{refused}");
+        let sql = "select status from checkouts";
+        let rows = ctl.client.query(sql, vec![]).await.unwrap();
+        assert_eq!(rows.first().unwrap().str("status"), "approved");
+    });
+    assert!(KEY.parse::<MonthNumber>().is_err());
+}
+
+#[test]
+fn the_two_options_say_where_the_months_are() {
+    let months = [month()];
+    assert_eq!(Said::of(None, &[]), Said::Nothing);
+    assert_eq!(Said::of(Some(" none "), &[]), Said::Nobody);
+    assert_eq!(Said::of(Some(KEY), &[]), Said::Key(KEY));
+    assert_eq!(Said::of(None, &months), Said::Months(&months));
+    let two = [month(), month()];
+    let number = month();
+    let number = number.as_str();
+    assert_eq!(
+        Said::Months(&two).options(),
+        format!(" --month {number} --month {number}")
+    );
 }
 
 #[test]

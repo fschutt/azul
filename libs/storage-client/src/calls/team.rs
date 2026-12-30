@@ -19,6 +19,7 @@ use crate::{
     fault::NotDone,
     link::Sending,
     nodes::Whom,
+    teller::Teller,
 };
 
 /// How many entries one question asks for. The storage would give 256, but each can be long, and a phone reads them into memory.
@@ -93,6 +94,42 @@ impl Client {
         from: ChainSeq,
         reading: Reading,
     ) -> Result<TeamPart, NotDone> {
+        self.team_log_by(account, from, reading, &mut Teller::default())
+            .await
+    }
+
+    /// The same for a caller who finds out only now whether the answer is right, and who asks another server when it is not
+    /// ([`Teller::doubt`]).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::team_log`].
+    pub async fn team_log_by(
+        &self,
+        account: AccountId,
+        from: ChainSeq,
+        reading: Reading,
+        teller: &mut Teller,
+    ) -> Result<TeamPart, NotDone> {
+        self.until_stopped(Box::pin(async {
+            loop {
+                let asked = Box::pin(self.team_part(account, from, reading, teller)).await;
+                match asked {
+                    Err(why) if teller.asks_another(&why) => {}
+                    done => return done,
+                }
+            }
+        }))
+        .await
+    }
+
+    async fn team_part(
+        &self,
+        account: AccountId,
+        from: ChainSeq,
+        reading: Reading,
+        teller: &mut Teller,
+    ) -> Result<TeamPart, NotDone> {
         let most = EntryCount::new(ENTRIES).ok_or_else(unwritable)?;
         let make = |_| {
             Ok(TeamLogGet {
@@ -101,25 +138,21 @@ impl Client {
                 reading,
             })
         };
-        self.until_stopped(Box::pin(async {
-            let length = most_of::<TeamRow>(ENTRIES);
-            let answer = self
-                .ask(make, Bytes::new(), length, Whom::Anybody)
-                .await
-                .map_err(Unanswered::into_not_done)?;
-            let said = answer.said.to_check();
-            let rows = row::<TeamRow>(&answer.body, said.rows)?;
-            let head = self
-                .says(account, said.head, move |head, by| {
-                    head.check(account, by).map(|says| *says.says())
-                })
-                .await?;
-            Ok(TeamPart {
-                head,
-                rows,
-                rest: said.rest,
+        let length = most_of::<TeamRow>(ENTRIES);
+        let answer = self.ask(make, Bytes::new(), length, teller.whom()).await;
+        let answer = answer.map_err(Unanswered::into_not_done)?;
+        teller.has_answered(answer.from);
+        let said = answer.said.to_check();
+        let rows = row::<TeamRow>(&answer.body, said.rows)?;
+        let head = self
+            .says(account, said.head, move |head, by| {
+                head.check(account, by).map(|says| *says.says())
             })
-        }))
-        .await
+            .await?;
+        Ok(TeamPart {
+            head,
+            rows,
+            rest: said.rest,
+        })
     }
 }

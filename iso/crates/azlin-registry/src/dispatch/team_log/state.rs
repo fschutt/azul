@@ -8,12 +8,15 @@ use std::sync::Arc;
 
 use azlin_policy::Policy;
 use azlin_regbase::{AccountId, LeaderTime, MemberId};
-use azlin_teamlog::{apply_stored, read_entry, settle, NotAnEntry, RawEntry, SentEntry, TeamState};
+use azlin_seams::Span;
+use azlin_teamlog::{
+    apply_stored, read_entry, settle, settle_and_hold, NotAnEntry, RawEntry, SentEntry, TeamState,
+};
 use azlin_wire::head::Header;
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::TeamEntry;
 
-use crate::apply::{Code, Refusal};
+use crate::apply::{settles_to, Code, Refusal};
 use crate::entries::{each_entry, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::restore::history::Floors;
@@ -62,10 +65,50 @@ impl Refusal for NoTeam {
     }
 }
 
+/// When the first of the orders that wait in this state begins to count. `None`: none waits.
+pub(super) fn first_end(state: &TeamState) -> Option<LeaderTime> {
+    state.waiting().map(|waiting| waiting.counts_from).min()
+}
+
+/// The team of `account` with its newest entry, and the latest time up to `now` for which this state is right.
+///
+/// As a rule that is `now`. It is earlier while the servers cannot agree how late it is and the end of an order that waits lies between: then
+/// it is the last second before that end. Example: a phone waits until noon, the servers lost the time at eleven, and somebody asks at three.
+/// The phone still waits, and that is right up to 11:59:59.
+///
+/// # Errors
+///
+/// See [`NoTeam`].
+///
+/// Caller: [`team_now`]; whoever has the state signed. Each device lets the orders count up to the time in the signed head and compares its
+/// state with the one there. With the time of three o'clock and a phone that waits it would say that the server lies.
+pub fn team_as_it_stands(
+    rows: &(impl RegistryRead + ?Sized),
+    teams: &dyn TeamStates,
+    account: &AccountId,
+    now: LeaderTime,
+) -> Result<(Arc<TeamState>, LeaderTime), NoTeam> {
+    let mark = rows
+        .log_mark(account, &LogOf::Team)?
+        .ok_or(NoTeam::NotBegun)?;
+    let state = team_at(rows, teams, &mark)?;
+    if mark.due.is_none_or(|due| now < due) {
+        return Ok((state, now));
+    }
+    let mut later = TeamState::clone(&state);
+    settle(&mut later, settles_to(rows, now)?);
+    let before_the_end = first_end(&later).and_then(|end| end.checked_sub(Span::secs(1)));
+    let right_until = before_the_end.map_or(now, |last| now.min(last));
+    Ok((Arc::new(later), right_until))
+}
+
 /// The state of the team of `account` at `now`: after the newest entry, with every order that waited and counts since then.
 ///
 /// Example: a second owner is taken out on Friday, and that counts 48 hours later. On Sunday evening he is out for whoever asks here, also
 /// when the regular work of the group has not come to this account yet.
+///
+/// While the servers cannot agree how late it is, no wait ends. The state is a copy then in which the open waits have no end, so it does not
+/// matter that somebody asks it with his own clock whether a phone is in. Nobody signs this copy: for that there is [`team_as_it_stands`].
 ///
 /// # Errors
 ///
@@ -78,16 +121,13 @@ pub fn team_now(
     account: &AccountId,
     now: LeaderTime,
 ) -> Result<Arc<TeamState>, NoTeam> {
-    let mark = rows
-        .log_mark(account, &LogOf::Team)?
-        .ok_or(NoTeam::NotBegun)?;
-    let state = team_at(rows, teams, &mark)?;
-    if mark.due.is_none_or(|due| now < due) {
+    let (state, right_until) = team_as_it_stands(rows, teams, account, now)?;
+    if right_until == now {
         return Ok(state);
     }
-    let mut later = TeamState::clone(&state);
-    settle(&mut later, now);
-    Ok(Arc::new(later))
+    let mut without_an_end = TeamState::clone(&state);
+    settle_and_hold(&mut without_an_end, right_until);
+    Ok(Arc::new(without_an_end))
 }
 
 /// The rules that hold for somebody in the team, see [`TeamState::policy_for`].

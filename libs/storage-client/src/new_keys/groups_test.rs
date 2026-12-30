@@ -2,7 +2,7 @@
 //! a real one.
 
 use azlin_groupkeys::KeyRing;
-use azlin_keys::strong::{KeyBundle, StrongKeys};
+use azlin_keys::strong::{Fault, KeyBundle, StrongKeys};
 use azlin_regbase::StrongColumns;
 use azlin_seams::{Epoch, GroupId, KeyId, Stamp};
 use azlin_spaces::{EntryText, GrantRole, GrantTo, Payer, SpaceOp};
@@ -13,6 +13,7 @@ use azlin_wire::{
 };
 
 use super::{
+    damaged_test::{rubbish, Said},
     groups::open_groups,
     signed,
     space_test::{at, drawn, key_of, Anna, PLANS},
@@ -97,7 +98,9 @@ impl Anna {
     fn ring(&self, person: &KeyBundle, now: Stamp) -> KeyRing {
         let keys = StrongKeys::from_bundle(person).unwrap();
         let team = self.log(now).at(now);
-        open_groups(&team, &[keys.kem_secret()], &self.wraps, now).unwrap()
+        let opened = open_groups(&team, &[keys.kem_secret()], &self.wraps, now).unwrap();
+        assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+        opened.ring
     }
 
     fn held(&self, person: &KeyBundle, now: Stamp) -> Vec<(GroupId, Epoch)> {
@@ -107,7 +110,7 @@ impl Anna {
     /// Anna with this key, and with the keys of the groups that it opens.
     fn with(&self, person: &KeyBundle, now: Stamp) -> OpensWith {
         let opens = OpensWith::new(self.new.member(), [person]).unwrap();
-        opens.with_groups(self.ring(person, now))
+        opens.with_groups(self.ring(person, now), Vec::new())
     }
 }
 
@@ -272,6 +275,30 @@ fn a_member_with_a_new_key_gets_the_keys_of_his_groups() {
     let given = part.keys.as_slice().to_vec();
     anna.wraps.extend(given);
     assert_eq!(anna.held(&anna.person[0], now).len(), 2);
+}
+
+/// The laptop is Anna's own here. What it seals counts like the envelope of somebody else.
+#[test]
+fn rubbish_as_the_key_of_a_group_does_not_open_and_names_the_device() {
+    let mut anna = Anna::in_berlin();
+    let now = at(120);
+    let said = Said::Group(BERLIN, key_id(&anna, BERLIN, now));
+    let sealed = rubbish(&said, &anna.person[0], &anna.laptop);
+    let berlin = KeyOf::Group { group: BERLIN };
+    anna.wraps.retain(|wrap| wrap.of != berlin);
+    anna.wraps.push(sealed);
+
+    let keys = StrongKeys::from_bundle(&anna.person[0]).unwrap();
+    let team = anna.log(now).at(now);
+    let opened = open_groups(&team, &[keys.kem_secret()], &anna.wraps, now).unwrap();
+    assert!(opened.ring.is_empty(), "\"Sales\" opens with \"Berlin\"");
+    let [failed] = opened.failed.as_slice() else {
+        panic!("one envelope: {:?}", opened.failed);
+    };
+    let to = key_of(&anna.person[0]);
+    assert_eq!(failed.slot, (BERLIN, FIRST, to));
+    assert_eq!(failed.made_by, anna.laptop.id());
+    assert_eq!(failed.why.fault(), Fault::Envelope);
 }
 
 /// Two devices see the same at once. The log takes the entries of one of them.

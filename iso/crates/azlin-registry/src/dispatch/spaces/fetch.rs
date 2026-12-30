@@ -13,7 +13,6 @@ use azlin_spaces::{
 };
 use azlin_teamlog::{KeysNow, NewestKey, TeamState};
 use azlin_wire::head::Header;
-use azlin_wire::ids::HeadNumber;
 use azlin_wire::verbs::{
     HeadNow, MissingWrap, Rest, SpaceRow as ListedEntry, WrapKind, WrapPlace, WrappedKey,
 };
@@ -539,10 +538,7 @@ fn files_now(
     const DAMAGED: StoreError = StoreError::Corrupt("a head that names no entry");
     let (now, value) = head_now(rows, account, space)?;
     match now {
-        HeadNow::Never { restores } => Ok(SpaceLog::Never {
-            next: NEXT_WITHOUT_FILES,
-            restores,
-        }),
+        HeadNow::Never { restores } => Ok(SpaceLog::Never { restores }),
         HeadNow::At { restores, .. } => {
             let entry = EntryRef::from_head_value(&value).map_err(|_| DAMAGED)?;
             Ok(SpaceLog::At {
@@ -555,10 +551,6 @@ fn files_now(
         }
     }
 }
-
-/// The number of the next entry in a space without files. `head_set` gives the first head this number, also after the servers were set back to a copy
-/// in which the space was empty.
-const NEXT_WITHOUT_FILES: NonZeroU64 = HeadNumber::FIRST.non_zero();
 
 #[cfg(test)]
 #[path = "fetch_test.rs"]

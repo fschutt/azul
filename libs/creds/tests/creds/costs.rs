@@ -136,6 +136,35 @@ fn a_credential_with_a_wrong_signature_says_so_before_its_times() {
     }
 }
 
+/// A tablet lay in a drawer for months. Its credential is long over, and the identity key behind it has left the map meanwhile. The server
+/// cannot check the signature any more, so it says that it does not know the key, and does not say "expired": it cannot tell this credential
+/// from a made-up one. While the key is in the map, the same tablet hears "expired". Either way the app asks for a new credential.
+#[test]
+fn an_old_credential_of_a_key_that_left_the_map_does_not_say_expired() {
+    let (f, credential) = issue_fixture();
+    let says = |anchors: &AnchorSet, secs| {
+        let verified = verify_credential(
+            &credential,
+            &shown(),
+            anchors,
+            &placement(),
+            now(secs),
+            &f.rules,
+        );
+        verified.map(drop)
+    };
+    let long_over = ISSUED + 100_000;
+    assert_eq!(says(&f.anchors, long_over), Err(CredError::Expired));
+    let without_the_key = AnchorSet::empty();
+    for secs in [ISSUED, long_over] {
+        assert_eq!(
+            says(&without_the_key, secs),
+            Err(CredError::UnknownIdentity),
+            "{secs}"
+        );
+    }
+}
+
 #[test]
 fn s9e_13_verification_does_not_consult_revocations() {
     // The signature of the function has no revocation parameter: this does not compile if one is added.

@@ -2,7 +2,7 @@
 
 use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ReadOnlyWhy};
-use azlin_proto::raft::{ObjectMeta, Proof, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, Proof, RaftResponse, Sure};
 use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::sync::{HeadDone, OrderDone, OrderSays, SyncReply};
 use azlin_registry::sync_rows::HeadPlace;
@@ -178,6 +178,7 @@ fn logged(db: &MetaDb, row: &Row, held: Option<u64>, entry: RaftRequest) -> (Raf
         snap: &rows,
         frozen_bytes: &frozen_bytes.into_iter().collect(),
         now: 1_000,
+        sure: Sure::Agreed,
         me: 1,
         group_speaks_6: false,
     };

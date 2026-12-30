@@ -69,7 +69,7 @@ use crate::apply::{Applied, ApplyCtx};
 use crate::erase_rows::erased;
 use crate::error::{ApplyError, StoreError};
 use crate::policy::AccountPolicy;
-use crate::rows::{AccountRow, AccountState, Holds, InvitationRow, LogActor};
+use crate::rows::{AccountDoor, AccountRow, AccountState, Holds, InvitationRow, LogActor};
 use crate::store::{Change, RegistryRead};
 
 /// How far ahead of the leader's day the day of an entitlement may lie: one day (the payments
@@ -439,6 +439,7 @@ fn without_a_plan<D: PolicyDefaults + ?Sized>(
         holds: Holds::empty(),
         ban_until: None,
         links_disabled: false,
+        door: AccountDoor::Open,
         opaque_setup: None,
         entitlement: None,
         entitlement_version: 0,
