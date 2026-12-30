@@ -251,7 +251,7 @@ async fn questions(front: Arc<UdpSocket>, node: SocketAddr, shared: Arc<Shared>)
         };
         let question = &datagram[..bytes];
         if shared.takes(Way::ToNode, question) {
-            // a node that was killed has no socket: the datagram is lost, as on a real line
+            // drop: a node that was killed has no socket, so the datagram is lost, as on a real line
             let _ = back.send(question).await;
         }
     }
@@ -276,6 +276,7 @@ async fn answers(
             Ok(bytes) => {
                 let answer = &datagram[..bytes];
                 if shared.takes(Way::ToClient, answer) {
+                    // drop: a client that has gone has no socket, so its answer is lost, as on a real line
                     let _ = front.send_to(answer, client).await;
                 }
             }
