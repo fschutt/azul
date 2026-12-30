@@ -2,11 +2,14 @@
 
 use azlin_keys::{ChainSeq, Epoch};
 use azlin_links::PublicLinkId;
-use azlin_regbase::{AccountId, DeviceId, LogIndex, MemberId, PolicyEpoch, SmallText, SpaceId};
+use azlin_regbase::{
+    AccountId, DeviceId, LogIndex, MemberId, PolicyEpoch, SmallText, SpaceId, UserGroupId,
+};
+use azlin_registry::events::keys::{Circle, KeyPeople};
 use azlin_registry::events::{Audience, EventKind, EventSubject, LogSubject};
 use azlin_wire::ids::{DropId, HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
-use azlin_wire::verbs::{Ended, KeyOwner, News};
+use azlin_wire::verbs::{Ended, KeyOwner, KeysAt, News};
 
 use super::super::test_source::{heads_in, Memory};
 use super::super::{Part, Parts, Scope};
@@ -345,12 +348,85 @@ fn a_long_list_is_read_in_pages_and_none_is_left_out() {
         assert!(one.items.len() <= ROWS_MOST as usize);
         seen += one.items.len();
         pages += 1;
-        match one.rest {
-            Some(next) => from = next,
-            None => break,
+        match one.rest.as_slice() {
+            [(Part::Rows, next)] => from = *next,
+            [] => break,
+            other => panic!("only these rows are many: {other:?}"),
         }
     }
     assert_eq!((seen, pages), (many as usize, 3));
+}
+
+/// Bob's phone says that a key of S1 does not open, and somebody of "Sales" says the same of the key of the group. RED when the word lies among the
+/// other rows, which are told at once, or when a second one makes a second row.
+#[test]
+fn that_somebody_waits_for_a_key_lies_apart_and_once() {
+    let group = Memory::new();
+    let (_, _, start) = rounds(&group, Since::Start);
+    let (in_space, in_account) = (
+        KeysAt::Space { space: S1 },
+        KeysAt::Account { account: ANNA },
+    );
+    let waits = |at, from| {
+        let subject = EventSubject::KeyAwaited { at, from };
+        let audience = from.audience();
+        group.says(ANNA, EventKind::KeyAwaited, subject, audience)
+    };
+    let sales = Circle::Group(UserGroupId::from_bytes([4; 16]));
+    waits(in_space, KeyPeople::Readers(S1));
+    let second = waits(in_space, KeyPeople::Readers(S1));
+    let by_managers = waits(in_space, KeyPeople::Managers(S1));
+    let of_sales = waits(in_account, KeyPeople::Circle(sales));
+    let (marks, _, _) = rounds(&group, start);
+    let (account, space) = (Scope::Account(ANNA), Scope::Space(S1));
+    assert_eq!(
+        marks,
+        [
+            (account, Part::Awaited, of_sales.get()),
+            (space, Part::Awaited, second.get()),
+        ]
+    );
+    let one = |index, whom, sees, at| Item {
+        index,
+        whom,
+        sees,
+        news: News::KeyAwaited { at },
+    };
+    assert_eq!(
+        read(&group, space, 0).items,
+        [
+            one(second, Whom::Listeners, Sees::Givers(S1), in_space),
+            one(by_managers, Whom::Listeners, Sees::Managers(S1), in_space),
+        ]
+    );
+    let of_sales = one(of_sales, Whom::Circle(sales), Sees::Watchers, in_account);
+    assert_eq!(read(&group, account, 0).items, [of_sales]);
+}
+
+/// A key has come for Bob, for "Sales" and for whoever reads in S1. He is a guest there perhaps, so his word lies in his own account.
+#[test]
+fn a_key_that_has_come_is_told_to_whoever_opens_it() {
+    let group = Memory::new();
+    let bob = MemberId::from_bytes([1; 16]);
+    let sales = Circle::Group(UserGroupId::from_bytes([4; 16]));
+    let at = KeysAt::Space { space: S1 };
+    let comes = |account, to: KeyPeople| {
+        let subject = EventSubject::KeyArrived { at, to };
+        group.says(account, EventKind::KeyArrived, subject, to.audience())
+    };
+    comes(BERT, KeyPeople::Person(bob));
+    comes(ANNA, KeyPeople::Circle(sales));
+    comes(ANNA, KeyPeople::Readers(S1));
+    let seen = |scope| {
+        let page = read(&group, scope, 0);
+        assert_eq!(news(&page), [News::KeyArrived { at }]);
+        (page.items[0].whom, page.items[0].sees)
+    };
+    let sees = Sees::Readers(S1);
+    let bobs = Whom::Devices(Audience::MemberDevices(bob));
+    assert_eq!(seen(Scope::Account(BERT)), (bobs, sees));
+    assert_eq!(seen(Scope::Account(ANNA)), (Whom::Circle(sales), sees));
+    assert_eq!(seen(Scope::Space(S1)), (Whom::Listeners, sees));
 }
 
 #[test]
