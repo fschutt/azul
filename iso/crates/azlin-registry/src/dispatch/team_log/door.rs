@@ -20,7 +20,7 @@ use azlin_teamlog::{
 use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, WhyUnsound};
 
-use super::new_account::lies_under;
+use super::new_account::{given_away, lies_under};
 use super::outside::who_seals;
 use super::refused::{InvitationSays, RuleSays};
 use super::state::{before_the_first, team_now, NoTeam};
@@ -216,7 +216,7 @@ fn opens(
     Ok(())
 }
 
-/// Whether somebody has paid for this account, or an invitation waits for whoever shows this secret.
+/// Whether somebody has paid for this account, an invitation waits for whoever shows this secret, or the operator gives storage away.
 fn may_have_storage(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
@@ -227,7 +227,7 @@ fn may_have_storage(
         return Ok(Ok(()));
     }
     let Some(secret) = secret else {
-        return Ok(Err(NotAdded::NoAccount));
+        return Ok(given_away(rows, account)?.map(|_| ()));
     };
     let row = match lies_under(secret) {
         Some(hash) => rows.invitation(&hash)?,

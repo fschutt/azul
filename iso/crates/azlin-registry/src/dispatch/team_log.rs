@@ -499,7 +499,7 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
     Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
 }
 
-/// Makes the row of a new account first when an invitation says so, and then takes the change. Both count or neither.
+/// Makes the row of a new account first when an invitation or the signed map says so, and then takes the change. Both count or neither.
 fn open_and_append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
