@@ -3177,6 +3177,7 @@ dependencies = [
  "n0-future",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
+ "netdev",
  "objc",
  "objc-foundation",
  "objc2 0.6.5",

@@ -305,6 +305,8 @@ libloading = "0.8"
 android_logger = { version = "0.14", optional = true }
 # The keyboard bridge talks to Java's `NativeInputConnection`.
 jni = { version = "0.21", optional = true }
+# iroh asks it for the networks of the phone. It is asked once by ourselves at the start (extra/iroh/mod.rs, `ask_for_the_networks_once`).
+netdev = { version = "0.47", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Opens vulkan-1.dll at run time, to ask whether it decodes H.264 (video_codec/provision.rs).
@@ -611,7 +613,7 @@ db-sqlite = ["dep:turso", "dep:aegis"]
 # PDF export. The API is always there; without the feature it is a stub.
 pdf = ["dep:printpdf", "serde_json"]
 # iroh with local discovery. The handle is always there; without the feature `bind` reports an error.
-iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azul-core/tls-roots"]
+iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:netdev", "dep:tokio", "azul-core/tls-roots"]
 # The storage engine. The classes are always there; without the feature they answer `Unsupported`. Not in `link-static`: the engine
 # is not built for phones yet.
 storage = ["dep:azlin-storage-sdk", "azlin-storage-sdk/engine", "dep:azlin-contain"]
