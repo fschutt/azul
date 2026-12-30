@@ -61,6 +61,11 @@ mod ods_room;
 mod sheet_room;
 #[cfg(any(feature = "docx", feature = "pptx", feature = "calamine"))]
 mod foreign;
+#[cfg(feature = "docx")]
+mod oxide;
+#[cfg(feature = "docx")]
+#[doc(hidden)]
+pub use oxide::word_text_from;
 #[cfg(any(feature = "crypto", feature = "calamine"))]
 mod cfb_map;
 pub mod names;

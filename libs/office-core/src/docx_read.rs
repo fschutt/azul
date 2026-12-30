@@ -8,13 +8,9 @@
 //! A run keeps a font or a size only where it differs from the body of the document. The body is the font and size most characters
 //! have. A document in Calibri 11 is not frozen into Calibri 11 in the editor, and a heading takes the editor's heading look.
 
-use std::io::Cursor;
-
 use office_oxide::{
     format::DocumentFormat,
     ir::{self, Element, InlineContent, ParagraphAlignment, UnderlineStyle},
-    options::ParseOptions,
-    Document as OfficeDocument,
 };
 
 use crate::{
@@ -35,25 +31,6 @@ pub struct Read {
 /// The most blocks one file opens as. A book of a thousand pages has about thirty thousand paragraphs.
 pub const MAX_BLOCKS: usize = 100_000;
 
-/// The memory `office_oxide` may use for one file: enough for a book, below what a phone can spare.
-const MEMORY_BYTES: u64 = 512 << 20;
-
-/// What `office_oxide` is asked for: the text as it stands, no deleted or hidden text, and a memory limit.
-pub(crate) fn parse_options() -> ParseOptions {
-    let mut options = ParseOptions::default();
-    options.include_deleted_text = false;
-    options.include_hidden_text = false;
-    // the limit names are the library's own; a name it does not know is an error that costs nothing here
-    let _ = options.set_option("memory_bytes", MEMORY_BYTES);
-    options
-}
-
-/// About what the reader holds in memory for the file at `bytes`: eight times its size (an estimate, not measured), and never more than it
-/// is allowed.
-pub(crate) fn holds(bytes: &[u8]) -> u64 {
-    (bytes.len() as u64).saturating_mul(8).min(MEMORY_BYTES)
-}
-
 /// The fonts that are monospace: a run in one is inline code.
 const MONOSPACE: [&str; 12] = [
     "courier", "courier new", "consolas", "menlo", "monaco", "lucida console", "source code pro", "dejavu sans mono", "liberation mono", "fira code", "cascadia code", "sf mono",
@@ -66,13 +43,7 @@ const MONOSPACE: [&str; 12] = [
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     let package = package::open(bytes, limits)?.expect(PackageKind::Docx)?;
     let report = report::docx(bytes, &package, &[]);
-    let options = parse_options();
-    let ir = crate::foreign::read(bytes.to_vec(), holds(bytes), move |bytes| {
-        OfficeDocument::from_reader_with(Cursor::new(bytes), DocumentFormat::Docx, &options)
-            .map(|opened| opened.to_ir())
-            .map_err(|e| e.to_string())
-    })?
-    .map_err(Refusal::Unreadable)?;
+    let ir = crate::oxide::read(bytes, DocumentFormat::Docx, Some(&package), |opened| opened.to_ir())?.map_err(Refusal::Unreadable)?;
     let (document, blocks_cut) = convert(&ir);
     Ok(Read { document, report, blocks_cut })
 }

@@ -407,7 +407,7 @@ fn decrypt(_bytes: &[u8], _limits: &Limits, password: Option<&str>) -> Result<Op
 /// package. The result passes the same checks as any package.
 #[cfg(feature = "docx")]
 fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limits) -> Result<Opened, Refusal> {
-    use office_oxide::{create::create_from_ir_to_writer, DocumentFormat, Document as OfficeDocument};
+    use office_oxide::{create::create_from_ir_to_writer, DocumentFormat};
     // a spreadsheet is read by calamine when the feature is on; office_oxide is the second try
     #[cfg(feature = "calamine")]
     {
@@ -425,13 +425,12 @@ fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limi
         DocumentFormat::Xls => (DocumentFormat::Xlsx, Family::Excel),
         _ => (DocumentFormat::Pptx, Family::PowerPoint),
     };
-    let options = crate::docx_read::parse_options();
-    let made = crate::foreign::read(bytes.to_vec(), crate::docx_read::holds(bytes), move |bytes| {
-        let opened = OfficeDocument::from_reader_with(std::io::Cursor::new(bytes), format, &options).map_err(|e| e.to_string())?;
+    let made = crate::oxide::read(bytes, format, None, move |opened| {
         let mut out = std::io::Cursor::new(Vec::new());
         create_from_ir_to_writer(&opened.to_ir(), target, &mut out).map_err(|e| e.to_string())?;
         Ok::<Vec<u8>, String>(out.into_inner())
     })?
+    .and_then(|made| made)
     .map_err(Refusal::Unreadable)?;
     let package = package::open(&made, limits)?;
     if package.kind() != family.kind() {
