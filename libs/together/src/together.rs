@@ -141,7 +141,13 @@ pub struct Counts {
 }
 
 struct Peer {
+    /// The number of the endpoint.
     handle: u64,
+    /// A number of this document, which is given once.
+    ///
+    /// Example: the window goes off the network and is back a moment later, with a new endpoint that counts from 1 again. The thread of the folder still
+    /// looks at the proof of Ben's connection 1. Its answer is not for Carl, who has the connection 1 now.
+    visit: u64,
     node: [u8; 32],
     since: u64,
     who: Option<(Writer, Person, Right)>,
@@ -625,6 +631,8 @@ pub struct Together {
     beside: Beside,
     place: Option<Place>,
     peers: Vec<Peer>,
+    /// How many connections there were.
+    visits: u64,
     dialed: BTreeMap<String, Dialed>,
     listed_at: BTreeMap<String, u64>,
     barred: BTreeMap<[u8; 32], u64>,
@@ -739,6 +747,7 @@ impl Together {
             mouth: Mouth::default(),
             place: None,
             peers: Vec::new(),
+            visits: 0,
             dialed: BTreeMap::new(),
             listed_at: BTreeMap::new(),
             barred: BTreeMap::new(),
@@ -974,8 +983,11 @@ impl Together {
             self.hangups.push(handle);
             return;
         }
+        self.visits += 1;
+        let visit = self.visits;
         self.peers.push(Peer {
             handle,
+            visit,
             node,
             since: now,
             who: None,
@@ -999,11 +1011,11 @@ impl Together {
             // for this word.
             Some(prove) => {
                 if let Ok(bytes) = prove(&self.beside.me, &node) {
-                    self.take_proof(handle, &bytes);
+                    self.take_proof(visit, &bytes);
                 }
             }
             None => {
-                self.jobs.give(Job::Prove { handle, me: self.beside.me, to: node });
+                self.jobs.give(Job::Prove { visit, me: self.beside.me, to: node });
             }
         }
     }
@@ -1017,11 +1029,15 @@ impl Together {
     /// Every connection went, also those to whom nobody said yet who they are.
     pub fn all_disconnected(&mut self) {
         self.peers.clear();
+        // Another endpoint may give these numbers to somebody else.
+        self.over_at.clear();
+        self.hangups.clear();
+        self.out.clear();
         self.phone_up();
     }
 
-    fn take_proof(&mut self, handle: u64, bytes: &[u8]) {
-        if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+    fn take_proof(&mut self, visit: u64, bytes: &[u8]) {
+        if let Some(peer) = self.peers.iter_mut().find(|p| p.visit == visit) {
             // It goes out with the next look at the connections.
             peer.hello = Some(Frame::Hello(bytes).encode(&self.doc).into());
             self.phone_up();
@@ -1061,7 +1077,7 @@ impl Together {
             (Frame::Hello(proof), None) if proof.len() <= limits::HELLO_MAX => {
                 peer.asked = true;
                 let _ = doc;
-                let job = Job::Check { handle, me: self.beside.me, from: peer.node, bytes: proof.to_vec() };
+                let job = Job::Check { visit: peer.visit, me: self.beside.me, from: peer.node, bytes: proof.to_vec() };
                 self.jobs.give(job);
             }
             (Frame::Sealed(sealed), Some((_, person, right))) => match self.keys.open(&peer.node, sealed) {
@@ -1111,7 +1127,7 @@ impl Together {
                     return;
                 }
                 peer.questions.insert(id);
-                let job = Job::Question { handle, by, device: peer.node, id, bytes: question.to_vec(), now };
+                let job = Job::Question { visit: peer.visit, by, device: peer.node, id, bytes: question.to_vec(), now };
                 self.jobs.give(job);
             }
             // The question came with the first word, which is still looked at. (A line that is to be added is asked again.)
@@ -1395,15 +1411,15 @@ impl Together {
                     });
                     self.beside.listed = verified.collect();
                 }
-                News::Proof { handle, bytes } => self.take_proof(handle, &bytes),
-                News::Checked { handle, who } => match who {
+                News::Proof { visit, bytes } => self.take_proof(visit, &bytes),
+                News::Checked { visit, who } => match who {
                     Some((by, person, right)) => {
-                        if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+                        if let Some(peer) = self.peers.iter_mut().find(|p| p.visit == visit) {
                             peer.who = Some((by, Person(person), right));
                             peer.heard = now;
                             for (id, bytes) in std::mem::take(&mut peer.early) {
                                 peer.questions.insert(id);
-                                self.jobs.give(Job::Question { handle, by, device: peer.node, id, bytes, now });
+                                self.jobs.give(Job::Question { visit, by, device: peer.node, id, bytes, now });
                             }
                             self.dialed.remove(&hex(&peer.node));
                             // The newcomer hears at once who is here.
@@ -1413,14 +1429,16 @@ impl Together {
                         self.make_room(by);
                     }
                     None => {
-                        if let Some(peer) = self.peers.iter().find(|p| p.handle == handle) {
+                        if let Some(peer) = self.peers.iter().find(|p| p.visit == visit) {
+                            let handle = peer.handle;
                             self.barred.insert(peer.node, now + limits::BAD_MS / 4);
                             self.say_over(handle, now);
                         }
                     }
                 },
-                News::Answer { handle, id, answer } => {
-                    if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+                News::Answer { visit, id, answer } => {
+                    if let Some(peer) = self.peers.iter_mut().find(|p| p.visit == visit) {
+                        let handle = peer.handle;
                         peer.questions.remove(&id);
                         let bytes = Frame::Answer(id, &answer.encode()).encode(&self.doc);
                         self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
