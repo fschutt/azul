@@ -199,6 +199,7 @@ pub(crate) fn decode_contained<T: Send + 'static>(
 
 /// A decoder is about to reserve `bytes`: they are lost when it panics. No, when works that stopped before
 /// keep so much of this program's memory already that these are not to be had.
+#[cfg(feature = "pictures")]
 pub(crate) fn hold(bytes: u64) -> Result<(), Error> {
     if azlin_contain::will_hold(bytes) {
         Ok(())
@@ -215,6 +216,6 @@ pub(crate) fn error_of(fault: Fault) -> Error {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pictures"))]
 #[path = "wall_test.rs"]
 mod tests;
