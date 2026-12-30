@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use azlin_contract::silent::Heard::{Answer, NotAsked, Nothing, OtherKey};
+use azlin_contract::silent::Heard::{Answer, NotAsked, Nothing, NoProof};
 
 use super::*;
 
@@ -57,14 +57,14 @@ fn a_server_that_loses_one_packet_is_not_named() {
 
 #[test]
 fn the_silent_server_is_named_and_the_script_hears_it() {
-    let checked = checked(&[&[Answer, Nothing, OtherKey]]);
+    let checked = checked(&[&[Answer, Nothing, NoProof]]);
     assert_eq!((checked.exit(), checked.code()), (exit::TRY_LATER, "server-silent"));
     assert_eq!(
         checked.text(),
-        "2 of 3 storage servers silent\n  server 1: answers\n  server 2: silent\n  server 3: another computer answers at its address\n"
+        "2 of 3 storage servers silent\n  server 1: answers\n  server 2: silent\n  server 3: does not prove who it is\n"
     );
     let states: Vec<Value> = checked.json()["servers"].as_array().expect("a list").iter().map(|one| one["state"].clone()).collect();
-    assert_eq!(states, ["answers", "silent", "other-key"]);
+    assert_eq!(states, ["answers", "silent", "no-proof"]);
 }
 
 /// Without a network no server is called silent, in the text and in the words for scripts.
@@ -94,7 +94,7 @@ fn no_known_server_is_a_matter_of_the_login() {
 /// The command must not sound as if it had looked at the disks.
 #[test]
 fn no_answer_is_called_health() {
-    for heard in [Answer, Nothing, NotAsked, OtherKey] {
+    for heard in [Answer, Nothing, NotAsked, NoProof] {
         let checked = checked(&[&[Answer, heard]]);
         let said = format!("{}{}", checked.text(), checked.json()).to_lowercase();
         for word in ["health", "fine", "good", "well"] {
