@@ -220,3 +220,15 @@ fn a_snapshot_with_items_without_an_end_is_refused() {
     let in_itself = holding(&[(Owner::Root, Kind::List, vec![(1, 0, 1)]), (item(0), Kind::List, vec![(1, 0, 1)])]);
     assert_eq!(State::decode(&in_itself).map(|state| state.items), Err(Bad::Form));
 }
+
+/// A device keeps a state that passed a raise over in a form of its own, and only the next level can have been passed over.
+#[test]
+fn a_state_with_a_raise_that_was_passed_over_is_no_snapshot() {
+    let mut state = State::new();
+    let plain = state.digest();
+    state.unjudged = Some(2);
+    assert_eq!(State::decode(&state.encode()).map(|state| state.unjudged), Ok(Some(2)));
+    assert_ne!(state.digest(), plain);
+    state.unjudged = Some(3);
+    assert_eq!(State::decode(&state.encode()).map(|state| state.unjudged), Err(Bad::Form));
+}

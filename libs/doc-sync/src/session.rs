@@ -17,7 +17,7 @@ use crate::{
     gate::{youngest_floor, Entry, Rights, Stop},
     id::{Id, Person},
     model::{read, Node},
-    op::{Line, Owner},
+    op::{Line, Owner, LEVEL},
     presence::{Message, Roster, Spot},
     replica::{Origin, Own, Replica},
     state::{Role, State},
@@ -449,9 +449,15 @@ impl Session {
                 }
                 return;
             }
-            // A line that cannot be judged yet, because the list of members is on its way: it goes on from there.
-            if state.fold(entry, links.rights).is_err() {
-                break;
+            match state.fold(entry, links.rights) {
+                Ok(_) => {}
+                // A line that cannot be judged yet, because the list of members is on its way: it goes on from there.
+                Err(Stop::Members(_) | Stop::Order) => break,
+                // Whoever knows this level makes snapshots that this program cannot open. So this one is not what the log says.
+                Err(Stop::Newer(_)) => {
+                    self.read_exchanged();
+                    return;
+                }
             }
         }
         self.comparing = Some((digest, state));
@@ -487,6 +493,12 @@ impl Session {
         };
         self.replica.set_role(role);
 
+        // A manager raised the document to a level that nobody had released. Now there is a program for it, or this is one: the log is read again, and the line
+        // counts this time.
+        let known = LEVEL.max(links.rights.released_level());
+        if !self.start_over && self.replica.settled().unjudged.is_some_and(|level| level <= known) {
+            self.read_anew();
+        }
         // (Not the end of the log first when it is to be read again: a log that comes in pieces is asked for one place at a time.)
         let mut read = if self.start_over { Ok(()) } else { self.read_log(links, &mut changed) };
         if self.start_over && read.is_ok() {
@@ -615,6 +627,10 @@ impl Session {
     }
 
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
+        // Who passed a raise over signs no snapshot, and those of a newer program do not open here: one that does would be a false one.
+        if self.replica.settled().unjudged.is_some() {
+            return Ok(false);
+        }
         let after = self.replica.line() + self.pace.page as u64 / 2;
         // (One that was looked at in vain is not looked at again: the lines are read then.)
         let is_new = |n: &(u64, Digest)| n.0 > after && !self.vain.contains(n);
@@ -673,6 +689,9 @@ impl Session {
                     // It goes on from here when the list of members or the program is a newer one.
                     Err(stop @ (Stop::Newer(_) | Stop::Members(_))) => {
                         self.anew_stop = Some(stop);
+                        if matches!(stop, Stop::Newer(_)) {
+                            self.replica.stop(stop);
+                        }
                         self.anew = Some((state, origin));
                         return Ok(());
                     }
@@ -752,7 +771,7 @@ impl Session {
             if let Some(by) = named.get(&name).filter(|_| !rejected.contains(&name.1)) {
                 let bytes = links.store.get(&snapshot_name(covers, &name.1))?;
                 let bytes = bytes.filter(|bytes| hash_role(HashRole::Content, bytes) == name.1);
-                let state = bytes.and_then(|bytes| State::decode(&bytes).ok()).filter(|state| state.line == covers);
+                let state = bytes.and_then(|bytes| State::decode(&bytes).ok()).filter(|state| state.line == covers && state.unjudged.is_none());
                 if let Some(state) = state {
                     return Ok(Some((state, Origin { digest: name.1, by: *by })));
                 }
@@ -880,7 +899,7 @@ impl Session {
             links.log.add(&Line::Reject { digest }.encode())?;
         }
         let settled = self.replica.settled();
-        if settled.line < self.marked + self.pace.snapshot_every {
+        if settled.unjudged.is_some() || settled.line < self.marked + self.pace.snapshot_every {
             return Ok(());
         }
         let bytes = settled.encode();

@@ -180,6 +180,8 @@ struct Roles {
     now: BTreeMap<Person, Role>,
     /// Of whom wrote a line, with the state it named.
     then: BTreeMap<(Person, u64), Role>,
+    /// The highest level of documents in the list of releases. It is not in the bytes: the program says it anew with each start.
+    released_level: u16,
 }
 
 fn role_of(right: Right) -> Role {
@@ -204,6 +206,10 @@ impl Rights for Roles {
             None if at < self.number => Some(Role::None),
             None => None,
         }
+    }
+
+    fn released_level(&self) -> u16 {
+        self.released_level
     }
 }
 
@@ -773,6 +779,13 @@ impl Together {
             out.begin(person)?;
         }
         Ok(out)
+    }
+
+    /// The signed list of releases names this as the highest level of documents. When a manager raised the document to a level that this program does not
+    /// know, it asks for an update from now on ([`Standing::NeedsNewerApp`]). As long as nobody says a level here, such a raise is passed over, and the
+    /// person writes on. It only goes up.
+    pub fn set_released_level(&mut self, level: u16) {
+        self.roles.released_level = self.roles.released_level.max(level);
     }
 
     /// Whether this device's own copy was damaged when the document was opened: what was only in it lies beside.

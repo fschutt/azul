@@ -11,7 +11,7 @@ use azul_crypto::hash::Digest;
 use crate::{
     carry::{carry, keep, words, TEXT, WAS},
     edit::{Edit, Pending, Refused},
-    gate::{Entry, Rights, Stop},
+    gate::{AsRead, Entry, Rights, Stop},
     id::{Actor, Id, Person},
     model::{read, Node},
     op::{get_digest, put_digest, Change, Kind, Line, Op, Owner, Place, Value, What, LINE_MAX},
@@ -237,7 +237,7 @@ impl Replica {
         out.me = actor;
         // Folded before the own steps are there: they are no foreign ones for that.
         for entry in tail.into_iter().filter(|e| e.number > out.settled.line).collect::<Vec<_>>() {
-            if out.settled.fold(&entry, rights).is_err() {
+            if out.settled.fold(&entry, &AsRead(rights)).is_err() {
                 break;
             }
             out.tail.push(entry);
@@ -367,6 +367,11 @@ impl Replica {
     #[must_use]
     pub fn is_waiting(&self) -> bool {
         !self.held.is_empty()
+    }
+
+    /// The log says something that this program cannot follow, and the session has found it while it read the log once more.
+    pub(crate) fn stop(&mut self, why: Stop) {
+        self.stopped = Some(why);
     }
 
     fn is_outdated(&self) -> bool {
@@ -801,8 +806,8 @@ impl Replica {
             let before = before.unwrap_or_else(|| self.settled.clone());
             self.rebase(&before, |_| true);
         } else {
-            (self.screen.line, self.screen.high, self.screen.level) =
-                (self.settled.line, self.settled.high, self.settled.level);
+            (self.screen.line, self.screen.high, self.screen.level, self.screen.unjudged) =
+                (self.settled.line, self.settled.high, self.settled.level, self.settled.unjudged);
         }
         // (After one that is not allowed the next ones are refused, too: there is nothing to do again.)
         if own_refused && !out.not_allowed {
@@ -1029,6 +1034,8 @@ impl Replica {
             self.settled.apply(&change, line);
             self.settled.line = line;
         }
+        // What begins with this state has a log of its own, without the line that was passed over.
+        self.settled.unjudged = None;
         Ok(self.settled.encode())
     }
 

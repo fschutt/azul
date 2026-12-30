@@ -165,7 +165,7 @@ impl WithOthers {
     /// The host of the document `id` lets this person only read it, or has not said yet: a tool that changes the text does nothing then.
     #[must_use]
     pub fn reads_only(&self, id: &str) -> bool {
-        self.of(id).is_some_and(|live| matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over))
+        self.of(id).is_some_and(|live| matches!(live.says(), Says::ReadOnly | Says::NeedsUpdate | Says::Opening) || (!live.may_write() && live.says() != Says::Over))
     }
 
     /// The program is about to write `doc`, the text of `id` as it is now, into its file. The file is to have the mark; `None`: the one it

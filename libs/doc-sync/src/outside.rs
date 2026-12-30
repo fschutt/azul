@@ -22,6 +22,10 @@ impl Rights for Nobody {
     fn role(&self, _: Person, _: u64) -> Option<Role> {
         None
     }
+
+    fn released_level(&self) -> u16 {
+        0
+    }
 }
 
 /// Two versions of a document as one.

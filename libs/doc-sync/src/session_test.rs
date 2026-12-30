@@ -302,6 +302,7 @@ fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
     write(&mut w, 2, 5, " and");
     tick(&mut w.sites[2]);
     let line = w.replica(0).line();
+    w.shared.borrow_mut().members.released_level = 2;
     sign(&w, 0, 0, &Line::Raise { level: 2 });
     sign(&w, 0, 0, &typed(&w, 0, 9, "from a new app"));
     rounds(&mut w, &[], 3, 5_000);
@@ -318,6 +319,89 @@ fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
     w.crash(2);
     tick(&mut w.sites[2]);
     assert_eq!(text(w.replica(2)), "hello and", "after a start, too");
+}
+
+/// "hello", then a manager raises the document to the level 2, which no program knows and no list of releases names. After that all three write.
+fn raised_too_early() -> World {
+    let mut w = World::new(51, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    sign(&w, 0, 0, &Line::Raise { level: 2 });
+    for k in 0..6 {
+        write(&mut w, k % 3, 0, "on ");
+        rounds(&mut w, &[], 2, 5_000);
+    }
+    w.settle();
+    w.check();
+    w
+}
+
+#[test]
+fn a_raise_to_a_level_that_no_release_names_stops_nobody() {
+    let mut w = raised_too_early();
+    let all = format!("{}hello", "on ".repeat(6));
+    for site in 0..3 {
+        assert_eq!(text(w.replica(site)), all);
+        assert_eq!((tick(&mut w.sites[site]).standing, w.replica(site).stopped()), (Standing::Saved, None));
+    }
+    w.crash(2);
+    assert_eq!((tick(&mut w.sites[2]).standing, text(w.replica(2))), (Standing::Saved, all), "after a start, too");
+}
+
+#[test]
+fn a_raise_that_a_newer_list_names_asks_for_an_update() {
+    let mut w = raised_too_early();
+    let all = text(w.replica(0));
+    w.shared.borrow_mut().members.released_level = 2;
+    for site in 0..3 {
+        assert_eq!(tick(&mut w.sites[site]).standing, Standing::NeedsNewerApp(2));
+        let now = w.now(site);
+        let edit = w.sites[site].session.replica.edit(now, false, |e| e.text(&body(), 0, "x", &Attrs::default()));
+        assert_eq!(edit, Err(crate::Refused::Stopped));
+        assert_eq!(text(w.replica(site)), all, "what was written meanwhile stays on the screen");
+    }
+    w.crash(2);
+    assert_eq!((tick(&mut w.sites[2]).standing, text(w.replica(2))), (Standing::NeedsNewerApp(2), all), "after a start, too");
+}
+
+/// Who passed a raise over may lack steps, so nobody gets a copy from this device. And whoever comes new believes no copy from behind the raise that opens in
+/// this program: a program that knows the level would have made one that does not.
+#[test]
+fn who_did_not_judge_a_raise_signs_no_snapshot() {
+    let mut w = World::new(52, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 5, ..Pace::default() });
+    let write_on = |w: &mut World| {
+        for k in 0..15 {
+            write(w, k % 2, 0, "on ");
+            rounds(w, &[2], 2, 5_000);
+        }
+    };
+    let marks = |w: &World| {
+        let shared = w.shared.borrow();
+        shared.log.iter().filter(|e| matches!(Line::decode(&e.body), Ok(Line::Mark { .. }))).map(|e| e.number).max().unwrap_or(0)
+    };
+    write(&mut w, 0, 0, "hello");
+    write_on(&mut w);
+    assert!(marks(&w) > 0, "without a raise there are snapshots");
+    let raise = w.shared.borrow().log.len() as u64 + 1;
+    sign(&w, 0, 0, &Line::Raise { level: 2 });
+    write_on(&mut w);
+    assert!(marks(&w) < raise, "{} is behind the raise {raise}", marks(&w));
+    assert_eq!(w.replica(0).settled().unjudged, Some(2));
+    rounds(&mut w, &[2], 2, 5_000);
+    // An editor signs one all the same. It is a right one but for the raise.
+    let mut state = w.replica(1).settled().clone();
+    state.unjudged = None;
+    let (covers, bytes) = (state.line, state.encode());
+    let digest = hash_role(HashRole::Content, &bytes);
+    w.shared.borrow_mut().store.insert(snapshot_name(covers, &digest), bytes);
+    sign(&w, 1, 0, &Line::Mark { covers, digest, floor: 0 });
+    rounds(&mut w, &[0, 1], 1, 100);
+    assert!(matches!(w.sites[2].session.basis(), Basis::Copy { by, .. } if by == person(1)));
+    rounds(&mut w, &[0, 1], 60, 1_000);
+    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (text(w.replica(0)), Basis::Log));
+    assert_eq!(w.replica(2).settled().unjudged, Some(2));
+    assert!(marks(&w) == covers + 1, "and nobody signs one after it");
 }
 
 #[test]

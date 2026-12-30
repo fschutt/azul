@@ -151,6 +151,9 @@ pub(crate) struct State {
     /// The newest rights a line was signed with.
     pub high: u64,
     pub level: u16,
+    /// A manager raised the document to this level. This program does not know it, and no list of releases named it, so the line was passed over. The state
+    /// may lack steps because of it: it is saved on the device only, and is never a snapshot for others.
+    pub unjudged: Option<u16>,
     pub next: BTreeMap<Actor, u64>,
     pub recs: BTreeMap<Id, Rec>,
     pub places: BTreeMap<Place, Seq>,
@@ -1516,6 +1519,7 @@ impl State {
             horizon: h,
             high: self.high,
             level: self.level,
+            unjudged: self.unjudged,
             next,
             recs,
             places,
@@ -1630,10 +1634,17 @@ impl State {
         hash_role(HashRole::Content, &self.encode())
     }
 
-    /// The bytes of a snapshot: the same for the same steps, however they arrived.
+    /// The bytes of a snapshot: the same for the same steps, however they arrived. A state with a raise that was passed over has another form, so no program
+    /// takes it for a snapshot of the document.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.num(1);
+        match self.unjudged {
+            None => w.num(1),
+            Some(level) => {
+                w.num(2);
+                w.num(u64::from(level));
+            }
+        }
         w.num(u64::from(self.level));
         w.num(self.line);
         w.num(self.horizon);
@@ -1710,15 +1721,19 @@ impl State {
     pub(crate) fn decode(bytes: &[u8]) -> Result<State, Bad> {
         let mut r = Reader::new(bytes);
         let r = &mut r;
-        match r.num()? {
-            1 => {}
+        let unjudged = match r.num()? {
+            1 => None,
+            2 => Some(u16::try_from(r.num()?).map_err(|_| Bad::Form)?),
             other => return Err(Bad::Unknown(other)),
-        }
+        };
         let level = u16::try_from(r.num()?).map_err(|_| Bad::Form)?;
         if level == 0 || level > crate::op::LEVEL {
             return Err(Bad::Unknown(u64::from(level)));
         }
-        let mut s = State { level, line: r.small()?, horizon: r.small()?, high: r.num()?, ..State::default() };
+        if unjudged.is_some_and(|unjudged| unjudged.checked_sub(1) != Some(level)) {
+            return Err(Bad::Form);
+        }
+        let mut s = State { level, unjudged, line: r.small()?, horizon: r.small()?, high: r.num()?, ..State::default() };
         for _ in 0..r.count()? {
             let id = r.id()?;
             s.next.insert(id.actor, id.n);

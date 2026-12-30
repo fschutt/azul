@@ -41,10 +41,36 @@ pub trait Rights {
     fn latest(&self) -> u64;
     /// What `who` might do after the entry `at`. `None`: the list does not reach there yet.
     fn role(&self, who: Person, at: u64) -> Option<Role>;
+    /// The highest level of a document that the signed list of releases names, as far as this device has the list; 0 without one. A manager may raise a
+    /// document to a level that this program does not know, and only this list says that there is a program for it.
+    fn released_level(&self) -> u16;
     /// [`HISTORY`]. Only the tests of this crate say less: their logs have a few lines, and they are about what happens when text goes.
     #[cfg(test)]
     fn history(&self) -> u64 {
         HISTORY
+    }
+}
+
+/// The rights as they were when the device's own copy was read: a level that was not released then stops nobody now, either. The session looks at the list
+/// of today with its first tick, and reads the log again when there is something to judge.
+pub(crate) struct AsRead<'a>(pub &'a dyn Rights);
+
+impl Rights for AsRead<'_> {
+    fn latest(&self) -> u64 {
+        self.0.latest()
+    }
+
+    fn role(&self, who: Person, at: u64) -> Option<Role> {
+        self.0.role(who, at)
+    }
+
+    fn released_level(&self) -> u16 {
+        0
+    }
+
+    #[cfg(test)]
+    fn history(&self) -> u64 {
+        self.0.history()
     }
 }
 
@@ -101,8 +127,10 @@ impl State {
         let line = Line::decode(&entry.body);
         // Levels go up one by one. A jump further is a line of a wrong form for everybody, for programs that know more levels, too: otherwise one line with
         // the level 65,535 would stop the document for good, because no version of the program would ever know it.
+        // The next level stops this program only when the signed list of releases names it. Else a manager could stop a document today with a level that comes
+        // in a year. Everybody writes on, and the state remembers that it did not judge this line (`State::unjudged`).
         if let (Ok(Role::Manage), Ok(Line::Raise { level })) = (role, &line) {
-            if *level > LEVEL && level.checked_sub(1) == Some(self.level) {
+            if *level > LEVEL && level.checked_sub(1) == Some(self.level) && *level <= rights.released_level() {
                 return Err(Stop::Newer(*level));
             }
         }
@@ -116,7 +144,8 @@ impl State {
         // here, and somebody who comes new would open the snapshot all the same.
         if let Ok(Line::Mark { covers, digest, .. }) = &line {
             let is_believed = rights.role(entry.by, entry.rights).is_some_and(|role| role >= Role::Edit);
-            if is_believed && *covers == self.line && self.digest() != *digest {
+            // (Not when a raise was passed over: whoever knows the level has another state, and is right.)
+            if is_believed && self.unjudged.is_none() && *covers == self.line && self.digest() != *digest {
                 out.differs = Some(digest.clone());
             }
         }
@@ -167,7 +196,11 @@ impl State {
                 if role < Role::Manage {
                     out.why = Some(Why::NotAllowed);
                 } else if level.checked_sub(1) == Some(self.level) {
-                    self.level = level;
+                    if level <= LEVEL {
+                        self.level = level;
+                    } else {
+                        self.unjudged = Some(level);
+                    }
                 } else {
                     out.why = Some(Why::Form);
                 }
