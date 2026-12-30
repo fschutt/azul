@@ -1,13 +1,11 @@
 //! The space-chain entry as it arrives, and the witness that its signatures hold (planning/architecture.md
 //! section 5.9 "Space chains": every entry is signed by a device whose member may sign it; section 2.5
-//! "Signed structures, each with its own domain string: azlin-space-chain-v1"; build unit S16, lane
-//! W1-S16b).
+//! "Signed structures, each with its own domain string"; build unit S16, lane W1-S16b).
 //!
-//! [`SpaceEntry`] is the entry decoded by the glue (azlin-cbor, S5's contract types): the typed fields,
-//! the `preimage` (the byte string every signature of the entry covers: `signing_input(`
-//! [`SPACE_CHAIN_DOMAIN`]`, canonical bytes)`) and its `hash` ([`entry_hash`] of the preimage). The glue
-//! decodes strictly and keeps the signed bytes as the preimage, so the typed fields ARE the signed
-//! content: this crate never parses a preimage and never builds one.
+//! [`EntryText`] is what the device signs, and [`SpaceEntry`] is that with everything that lies beside it: the
+//! signatures, the passkeys and the hash. The bytes under a signature are not kept: [`verify_entry`] writes
+//! them from the text. So an entry cannot say "Bob is a viewer" while its signature is over "Bob is a
+//! manager".
 //!
 //! [`SpaceProposal`] is a witness: its fields are private, it has no `Clone`, `Default` or `From`, and
 //! the only function that makes one is [`verify_entry`]. `admit` takes a `SpaceProposal`, never a
@@ -21,23 +19,27 @@
 
 use azlin_chain::ChainRefusal;
 use azlin_keys::{DirectoryError, StrongKey};
+use azlin_regbase::{PasskeyProof, Place};
 use azlin_seams::{
-    hash48, max_sig_len, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash48,
-    RestoreEpoch, SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyAt,
+    hash48, max_sig_len, mutant, signing_input, ChainSeq, DeviceDirectory, DeviceId, Domain,
+    Hash48, RestoreEpoch, SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyAt,
 };
 
 use crate::admit::SpaceRefusal;
+use crate::codec::{read_entry, write_entry, EntryFault};
 use crate::ops::SpaceOp;
 
-/// The signature domain of a space-chain entry (planning/architecture.md section 2.5:
-/// "azlin-space-chain-v1"). The preimage of every signature of an entry is
-/// `signing_input(SPACE_CHAIN_DOMAIN, canonical bytes)`.
+/// The signature domain of an entry of a member list. The bytes under every signature of an entry are
+/// `signing_input(SPACE_CHAIN_DOMAIN, the text of the entry)`.
+///
+/// Version 2: every entry says how far its author had read the log of the team. An entry of version 1 did
+/// not, so no signature of the one counts for the other.
 ///
 /// Implements planning/architecture.md section 2.5 (signed structures, each with its own domain string)
 /// and COMMON-W1R R4 (one signing rule).
 ///
-/// Caller: the glue that builds and checks the preimage (CHAIN-GLUE), the tests.
-pub const SPACE_CHAIN_DOMAIN: Domain = Domain::new("azlin-space-chain-v1");
+/// Caller: `EntryText::preimage`, the tests.
+pub const SPACE_CHAIN_DOMAIN: Domain = Domain::new("azlin-space-chain-v2");
 
 /// The hash domain of [`entry_hash`] (a domain string of a hash, never a signature domain; drift row
 /// X-DELTA-W1S16B-13).
@@ -55,13 +57,12 @@ pub const ENTRY_HASH_DOMAIN: &str = "azlin-spaces-entry-v1";
 /// Caller: `verify_entry`.
 pub const COSIGS_MAX: usize = 16;
 
-/// The largest preimage of an entry: a space-chain entry is "a few hundred bytes each in CBOR" (section
-/// 5.9); the bound is a few dozen times that (est.).
+/// The most passkeys that can say yes to one entry: one for each signature that it can have.
 ///
-/// Implements planning/architecture.md section 1.4 rule 4 and section 5.9.
+/// Implements planning/architecture.md section 1.4 rule 4.
 ///
 /// Caller: `verify_entry`.
-pub const PREIMAGE_MAX: ByteCount = ByteCount::kib(16);
+pub const PASSKEYS_MAX: usize = 16;
 
 /// The hash of an entry: SHA-384 under [`ENTRY_HASH_DOMAIN`] of its preimage. A copy whose `hash` is
 /// not this is corrupt and is fetched again from another voter.
@@ -69,7 +70,7 @@ pub const PREIMAGE_MAX: ByteCount = ByteCount::kib(16);
 /// Implements planning/architecture.md section 5.9 ("an entry that fails its hash or signature check is
 /// fetched again from another voter").
 ///
-/// Caller: `verify_entry`, `SpaceEntry::is_intact`, the glue that builds an entry (CHAIN-GLUE).
+/// Caller: `EntryText::signed`, `SpaceEntry::read`, `verify_entry`; `azlin-space-kit`.
 pub fn entry_hash(preimage: &[u8]) -> Hash48 {
     hash48(ENTRY_HASH_DOMAIN, &[preimage])
 }
@@ -87,41 +88,106 @@ pub struct Cosig {
     pub sig: Vec<u8>,
 }
 
-/// One entry of a space chain as it arrives. Every field is plain data: nothing in it has been checked.
+/// What a device signs: one entry of a member list, without the signatures.
 ///
-/// Implements planning/architecture.md section 5.9 (the chain fields `seq`, `prev`, `signer`, `op`,
-/// `cosigs`, `sig`) and section 6.10 V3 (every entry names its restore epoch). The leader's stamp is not
-/// a field: it is stored beside the entry and passed to `admit` (section 2.4).
+/// Implements planning/architecture.md section 5.9 (the chain fields) and section 6.10 V3 (every entry names
+/// its restore epoch). The leader's stamp is not a field: it is stored beside the entry and passed to
+/// `admit` (section 2.4).
 ///
-/// Caller: the glue that decodes a wire entry (CHAIN-GLUE), `verify_entry`.
+/// Caller: `SpaceEntry::text`, `codec`; the device that makes an entry (CLIENT).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpaceEntry {
+pub struct EntryText {
     /// The space the entry belongs to.
     pub space: SpaceId,
     /// The position the entry claims.
     pub seq: ChainSeq,
     /// The hash of the entry before it; zero for the `space_create`.
     pub prev: Hash48,
-    /// The hash of the entry: `entry_hash` of the preimage.
-    pub hash: Hash48,
     /// The restore epoch the entry was written in.
     pub epoch: RestoreEpoch,
-    /// The device that signed.
+    /// The device that signs.
     pub signer: DeviceId,
+    /// How far the author had read the log of the team of the space's account.
+    ///
+    /// Example: Bob leaves the company with entry 57 of the team log. A grant to Bob whose author had read
+    /// up to 56 gives him nothing: the author reads on and sees that Bob is gone.
+    pub team: Place,
     /// The op and its arguments.
     pub op: SpaceOp,
-    /// The signer's signature over the preimage.
+}
+
+impl EntryText {
+    /// The bytes under every signature of the entry.
+    ///
+    /// # Errors
+    ///
+    /// [`EntryFault::TooLong`].
+    pub fn preimage(&self) -> Result<Vec<u8>, EntryFault> {
+        Ok(signing_input(&SPACE_CHAIN_DOMAIN, &write_entry(self)?))
+    }
+
+    /// The entry with this text, the signature `sig` of its device over [`EntryText::preimage`], and what
+    /// else belongs to it. Nobody has checked any of it yet.
+    ///
+    /// # Errors
+    ///
+    /// [`EntryFault::TooLong`].
+    pub fn signed(
+        self,
+        sig: Vec<u8>,
+        cosigs: Vec<Cosig>,
+        passkeys: Vec<PasskeyProof>,
+    ) -> Result<SpaceEntry, EntryFault> {
+        Ok(SpaceEntry {
+            hash: entry_hash(&self.preimage()?),
+            text: self,
+            sig,
+            cosigs,
+            passkeys,
+        })
+    }
+}
+
+/// One entry of a space chain as it arrives. Every field is plain data: nothing in it has been checked.
+///
+/// Implements planning/architecture.md section 5.9 (the chain fields `seq`, `prev`, `signer`, `op`,
+/// `cosigs`, `sig`).
+///
+/// Caller: the glue that decodes a wire entry (CHAIN-GLUE), `verify_entry`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceEntry {
+    /// What was signed.
+    pub text: EntryText,
+    /// The hash of the entry: `entry_hash` of the bytes under the signatures.
+    pub hash: Hash48,
+    /// The signer's signature.
     pub sig: Vec<u8>,
-    /// Further signatures over the same preimage (the admin quorum).
+    /// Further signatures over the same text (the admin quorum).
     pub cosigs: Vec<Cosig>,
-    /// The bytes every signature covers.
-    pub preimage: Vec<u8>,
+    /// The passkeys of the signer that say yes to it. Each signs `hash`.
+    pub passkeys: Vec<PasskeyProof>,
 }
 
 impl SpaceEntry {
-    /// Whether this copy is intact: its hash is the hash of its preimage.
+    /// The entry whose text has these bytes, with what came beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`EntryFault`]: the bytes are no text of an entry.
+    pub fn read(
+        text: &[u8],
+        sig: Vec<u8>,
+        cosigs: Vec<Cosig>,
+        passkeys: Vec<PasskeyProof>,
+    ) -> Result<SpaceEntry, EntryFault> {
+        read_entry(text)?.signed(sig, cosigs, passkeys)
+    }
+
+    /// Whether this copy is intact: its hash is the hash of its text.
     pub fn is_intact(&self) -> bool {
-        entry_hash(&self.preimage) == self.hash
+        self.text
+            .preimage()
+            .is_ok_and(|preimage| entry_hash(&preimage) == self.hash)
     }
 }
 
@@ -158,11 +224,8 @@ fn too_big(what: &'static str) -> SpaceRefusal {
     SpaceRefusal::TooBig(what)
 }
 
-/// The size of every part of the entry against its limit.
+/// The size of everything beside the text against its limit.
 fn check_shape(e: &SpaceEntry) -> Result<(), SpaceRefusal> {
-    if ByteCount::of_len(e.preimage.len()) > PREIMAGE_MAX {
-        return Err(too_big("the preimage of an entry"));
-    }
     // The cap of a signature is the length of the longest signature set of a suite, from the
     // registry: a signature of the strongest suite (4,765 bytes) must fit.
     let sig_cap = max_sig_len();
@@ -171,6 +234,9 @@ fn check_shape(e: &SpaceEntry) -> Result<(), SpaceRefusal> {
     }
     if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|cosig| cosig.sig.len() > sig_cap) {
         return Err(too_big("the cosignatures of an entry"));
+    }
+    if e.passkeys.len() > PASSKEYS_MAX {
+        return Err(too_big("the list of passkeys of an entry"));
     }
     Ok(())
 }
@@ -217,8 +283,8 @@ fn signer_key(
 ///
 /// The order of the checks: the size of every part, the integrity of the copy (a copy that is not intact
 /// is `Chain(Corrupt)`: fetch it again), the signer's key (unknown, not active, unreadable, or one of the
-/// old kind are four different refusals), the signer's signature (`BadSignature`), then each cosignature (the ones that
-/// hold are kept, the others dropped).
+/// old kind are four different refusals), the signer's signature (`BadSignature`), then each cosignature (the
+/// ones that hold are kept, the others dropped).
 ///
 /// Implements planning/architecture.md section 5.9 (`sig`, `cosigs`; "an entry that fails its hash or
 /// signature check is fetched again from another voter") and section 2.5 (the domain).
@@ -231,12 +297,31 @@ pub fn verify_entry(
     v: &dyn SignatureVerifier,
     at: Stamp,
 ) -> Result<SpaceProposal, SpaceRefusal> {
+    let preimage = e.text.preimage();
+    let preimage = preimage.map_err(|_too_long| too_big("the text of an entry"))?;
+    verify_entry_in_another_form(e, &preimage, keys, v, at)
+}
+
+/// Like [`verify_entry`], for a list that does not write its entries in the codec of this crate. The caller
+/// has read `e` from the text in `preimage` himself, and answers for that.
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: `verify_entry`; `azlin-space-kit`, whose lists lie in a storage without servers of ours and have a
+/// text of their own.
+pub fn verify_entry_in_another_form(
+    e: &SpaceEntry,
+    preimage: &[u8],
+    keys: &dyn DeviceDirectory,
+    v: &dyn SignatureVerifier,
+    at: Stamp,
+) -> Result<SpaceProposal, SpaceRefusal> {
     check_shape(e)?;
-    if !e.is_intact() && !mutant!("spaces_hash_unchecked") {
+    if entry_hash(preimage) != e.hash && !mutant!("spaces_hash_unchecked") {
         return Err(SpaceRefusal::Chain(ChainRefusal::Corrupt));
     }
-    let key = signer_key(keys, &e.signer, at)?;
-    let signed = key.verify(v, &e.preimage, &e.sig).is_ok();
+    let key = signer_key(keys, &e.text.signer, at)?;
+    let signed = key.verify(v, preimage, &e.sig).is_ok();
     if !signed && !mutant!("spaces_signature_unchecked") {
         return Err(SpaceRefusal::BadSignature);
     }
@@ -249,7 +334,7 @@ pub fn verify_entry(
             continue;
         };
         let holds = mutant!("spaces_cosig_unchecked")
-            || cosigner_key.verify(v, &e.preimage, &cosig.sig).is_ok();
+            || cosigner_key.verify(v, preimage, &cosig.sig).is_ok();
         if holds {
             cosigners.push(cosig.device);
         }

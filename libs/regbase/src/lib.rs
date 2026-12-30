@@ -14,12 +14,19 @@
 //! | [`time`] | `LeaderTime` (the leader's stamp), `LeaderClock`, `DayStart` ("Times are day starts", D37) |
 //! | [`bytes`] | `SealedBlob`, `SignedBytes`, `SmallText`, `Features`, `RegionSet`, `UsedHashes`, `ClientVersion`: bounded, refusing, never truncating |
 //! | [`enums`] | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch` (from azlin-seams), `EntitlementState`, `RefusalWord` |
-//! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts, replicated state |
+//! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts and the map they came from, replicated state |
 //! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), the domains of the proofs |
 //! | [`document`] | `SignerPublic`, `SignerId`, `SignatureSet`, `DocumentKey`: a key with a classical and a post-quantum half, and the set of both signatures |
 //! | [`hardware`] | `HardwareKey`, `HardwareSignature`, `check_hardware`: the second signature of a device, by a key inside its chip |
 //! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of a member or a device, sized by the suite |
-//! | [`proof`] | `Challenge` and `KeyProof` ("device key or token"), `Exporter` and `HelloProof` (a new connection) |
+//! | [`proof`] | `Exporter`, `KeyProof` and `HelloProof`: somebody shows on this connection that he holds a key |
+//! | [`written`] | `Written`: the one form of these values inside a signed thing or a message |
+//! | [`place`] | `Place`, `RecordPlace`: how far somebody had read when he signed, and what a reader makes of it |
+//! | [`known`] | `Known`: what a device remembers of a signed paper with a number; `Again` |
+//! | [`object`] | `ObjectName`, `RepositoryName`, `Named`: an object of a space |
+//! | [`person`] | `PasskeyProof`, `Cosigner`, `Way`: who says yes to an order beside the device that signs it |
+//! | [`peer`] | `PeerAddress`: where a device can be reached directly, signed by the device |
+//! | [`sender`] | `Sent`: the signature of somebody who puts a file into a file request |
 //! | [`error`] | the typed refusals |
 //!
 //! One vocabulary (COMMON-W1R R3): the ids of accounts, members, devices, spaces and user groups
@@ -49,12 +56,23 @@ pub mod enums;
 pub mod error;
 pub mod hardware;
 pub mod ids;
+pub mod known;
+pub mod object;
+pub mod peer;
+pub mod person;
+pub mod place;
 pub mod proof;
+pub mod sender;
 pub mod sign;
 pub mod strong;
 pub mod time;
+pub mod written;
 
-pub use anchors::{AnchorSet, KeyWindow, ANCHOR_WINDOWS_MAX};
+pub use anchors::{AnchorSet, AnchorsFrom, KeyWindow, ANCHOR_WINDOWS_MAX};
+pub use azlin_cluster_map::{
+    mark::{Beside as MapBeside, MapEpoch, MapMark},
+    names::MapHash,
+};
 pub use bytes::{
     ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, UsedHashes,
     FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
@@ -70,16 +88,26 @@ pub use error::{
 };
 pub use hardware::{check_hardware, HardwareChip, HardwareKey, HardwareKind, HardwareSignature};
 pub use ids::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, Generation, GroupId, KeyEpoch, LogIndex,
-    MemberId, MetaGroupEpoch, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
+    AccountId, CredentialNonce, DeviceId, DropId, FamilyId, Generation, GroupId, KeyEpoch,
+    LogIndex, LogName, MemberId, MetaGroupEpoch, MetaGroupId, PeerId, RecordNumber, RequestId,
+    SpaceId, TokenHash, UserGroupId, VoterId,
 };
+pub use known::{Again, Known, WhichPaper};
+pub use object::{Named, NoName, ObjectClass, ObjectName, RepositoryName};
+pub use peer::{NoAddress, PeerAddress};
+pub use person::{
+    CosignedBy, Cosigner, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Way,
+};
+pub use place::{Beside, EntryRead, Fits, Kept, Place, ReadList, RecordPlace};
 pub use proof::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, verify_hello_proof,
     verify_key_proof, Challenge, Exporter, HelloFrom, HelloProof, KeyProof, ProofKeys,
     ProofPurpose,
 };
+pub use sender::{sender_message, sign_sender, verify_sender, Sent};
 pub use sign::{signing_input, Domain};
 pub use strong::{
     bundle_lens, strong_columns_len, strong_columns_len_max, SealPublic, StrongColumns,
 };
 pub use time::{DayStart, LeaderClock, LeaderTime};
+pub use written::{NotRead, Written};

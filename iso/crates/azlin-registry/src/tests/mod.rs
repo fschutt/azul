@@ -10,6 +10,7 @@
 //! | `work_lists_tests` | S9A-07, the tick's work lists at their boundaries |
 //! | `digest_tests` | S9A-08, -09 |
 //! | `dump_tests` | S9A-10 |
+//! | `entries_tests` | the entries of the signed logs: written with their rows, never replaced, read page by page |
 //! | `family_tests` | S9A-15 to -20 |
 //! | `events_tests` | S9A-14 and the apply plumbing |
 //! | `group_rows_tests` | the rows of the user groups and the rule that no operator database holds a group table |
@@ -20,6 +21,7 @@
 mod digest_tests;
 mod doc_tables;
 mod dump_tests;
+mod entries_tests;
 mod events_tests;
 mod family_tests;
 mod group_rows_tests;

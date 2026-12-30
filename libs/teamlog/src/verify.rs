@@ -18,14 +18,17 @@
 //! counted`). The signer's own signature failing is `BadSignature`, and so is an entry that is not what
 //! was signed.
 
+use std::collections::BTreeSet;
+
 use azlin_chain::ChainRefusal;
-use azlin_seams::{max_sig_len, mutant, ByteCount, DeviceId, SigAlg, SignatureVerifier};
+use azlin_regbase::{CosignedBy, SignerPublic, Way};
+use azlin_seams::{max_sig_len, mutant, ByteCount, DeviceId, MemberId, SigAlg, SignatureVerifier};
 
 use crate::admit::{Invalid, Refusal};
 use crate::decode::{canonical_of, EntryDecoder};
-use crate::devices::PublicKeys;
 use crate::hash::entry_hash;
 use crate::ops::{Op, SEALED_MAX};
+use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, VerifiedSigner, ASSERTIONS_MAX, COSIGS_MAX,
     PREIMAGE_MAX,
@@ -51,8 +54,8 @@ fn check_shape(e: &RawEntry) -> Result<(), Refusal> {
     if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|(_, sig)| sig.len() > sig_cap) {
         return Err(too_big("the cosignatures of an entry"));
     }
-    if e.assertions.len() > ASSERTIONS_MAX {
-        return Err(too_big("the passkey assertions of an entry"));
+    if e.passkeys.len() > ASSERTIONS_MAX {
+        return Err(too_big("the passkeys of an entry"));
     }
     if let Some(sealed) = &e.sealed {
         if ByteCount::of_len(sealed.len()) > SEALED_MAX {
@@ -91,14 +94,14 @@ fn bind(e: &RawEntry, decoder: &dyn EntryDecoder) -> Result<(), Refusal> {
     }
 }
 
-/// The keys that must verify the signature of a device that signs an entry: the keys the entry
-/// registers for a `genesis` and a `member_join` (the new device signs its own entry), and the keys of
+/// The key that must verify the signature of a device that signs an entry: the key the entry
+/// registers for a `genesis` and a `member_join` (the new device signs its own entry), and the key of
 /// the device row for every other op.
-fn device_keys<'a>(
+fn device_key<'a>(
     state: &'a TeamState,
     op: &'a Op,
     device: DeviceId,
-) -> Result<&'a PublicKeys, Refusal> {
+) -> Result<&'a SignerPublic, Refusal> {
     match op {
         Op::Genesis {
             device: new,
@@ -111,42 +114,70 @@ fn device_keys<'a>(
             ..
         } => {
             if *new == device {
-                Ok(device_keys)
+                Ok(device_keys.signer())
             } else {
                 Err(Refusal::SignerUnknown)
             }
         }
-        _ => state
-            .device(&device)
-            .map(|found| &found.keys)
-            .ok_or(Refusal::SignerUnknown),
+        _ => state.device_key(device).ok_or(Refusal::SignerUnknown),
     }
 }
 
-/// Whether `sig` is the signature of `preimage` by the device with these keys. A key with a signing
-/// bundle of suite 3 signs with a signature set of suite 3 and with nothing else: its classic signature
-/// is refused, so a signature cannot be downgraded. A key without a bundle signs with Ed25519.
-fn device_signed(
-    v: &dyn SignatureVerifier,
-    keys: &PublicKeys,
-    preimage: &[u8],
-    sig: &[u8],
-) -> bool {
-    keys.signer_key().verify(v, preimage, sig).is_ok()
+/// The key of a way back in, from the newest set of ways of the member.
+fn way_key(state: &TeamState, member: MemberId, way: Way) -> Option<&SignerPublic> {
+    let set = state.member(&member)?.recovery.as_ref()?;
+    set.ways.get(&way).map(|keys| &keys.sign)
+}
+
+/// Whether `sig` is a signature set of this key over `preimage`. The suite comes from the key, so a set of
+/// a weaker suite, or the classic signature alone, does not hold.
+fn signed(v: &dyn SignatureVerifier, key: &SignerPublic, preimage: &[u8], sig: &[u8]) -> bool {
+    v.verify(SigAlg::Set(key.suite()), key.keys(), preimage, sig)
+        .is_ok()
+}
+
+/// The members for whom a passkey of the signed list said yes to this entry. `signers` are those whose
+/// signatures hold: the passkey of somebody who did not sign says that a person looked, and not at what.
+fn persons_of(
+    state: &TeamState,
+    e: &RawEntry,
+    trusted: &TrustedKeys,
+    signers: &BTreeSet<MemberId>,
+) -> Result<BTreeSet<MemberId>, Refusal> {
+    let mut persons = BTreeSet::new();
+    for answer in &e.passkeys {
+        let party = trusted
+            .party()
+            .ok_or(Refusal::Passkey(PasskeyRefusal::NoParty))?;
+        let mut why = PasskeyRefusal::NotListed;
+        let mut found = None;
+        for id in signers {
+            let listed = state
+                .member(id)
+                .and_then(|member| member.passkeys.get(&answer.passkey));
+            let Some(key) = listed else {
+                continue;
+            };
+            match key.said_yes(answer, e.hash.as_bytes(), party) {
+                Ok(()) => found = Some(*id),
+                Err(refusal) => why = PasskeyRefusal::Answer(refusal),
+            }
+        }
+        persons.insert(found.ok_or(Refusal::Passkey(why))?);
+    }
+    Ok(persons)
 }
 
 /// Checks the signatures of an entry against the state it will be admitted to and makes the
-/// `Proposal` that `admit` takes. `v` is the signature seam (`azlin_seams::Ed25519Verifier` and
-/// `SetVerifier` in production, `FakeScheme` in tests); `trusted` holds the payments keys; `decoder` decodes the signed
+/// `Proposal` that `admit` takes. `v` is the signature seam (`azlin_seams::SetVerifier` in production, a
+/// scheme of their own in tests); `trusted` holds the payments keys and the party of the passkeys; `decoder` decodes the signed
 /// bytes (the glue's strict decoder in production, `FakeDecoder` in tests).
 ///
 /// The order of the checks: the account, the size of every part, the integrity of the copy (a copy that
 /// is not intact is `Chain(Corrupt)`: fetch it again), the binding of the typed fields to the signed
 /// bytes (`BadSignature`), then the signer's signature (`BadSignature`), then each cosignature (the ones
-/// that hold are kept, the others dropped).
-///
-/// SIGNATURE CHANGE of lane W1-S17c3 (X-DELTA-W1S47A-1): the `decoder` parameter is new; a `Proposal`
-/// now means that the signatures hold AND that the typed fields are the signed fields.
+/// that hold are kept, the others dropped), then the passkeys (`Passkey`: one that does not hold refuses
+/// the entry).
 ///
 /// Implements planning/architecture.md section 5.9 (the signature fields `sig` and `cosigs`; "the
 /// metadata group rejects an entry with a reason for ... a bad signature") and section 12 E1 (every
@@ -169,46 +200,72 @@ pub fn verify_signatures(
         return Err(Refusal::Chain(ChainRefusal::Corrupt));
     }
     bind(e, decoder)?;
+    let mut members: BTreeSet<MemberId> = BTreeSet::new();
     let signer = match e.signer {
         Signer::Device(device) => {
-            let keys = device_keys(state, &e.op, device)?;
-            if !device_signed(v, keys, &e.preimage, &e.sig) {
+            let key = device_key(state, &e.op, device)?;
+            if !signed(v, key, &e.preimage, &e.sig) {
                 return Err(Refusal::BadSignature);
             }
+            members.extend(state.device(&device).map(|found| found.member));
             VerifiedSigner::Device {
                 device,
-                key: keys.sign,
+                key: key.id(),
             }
         }
-        Signer::DelegateKey(key) => {
-            v.verify(SigAlg::Ed25519, key.as_bytes(), &e.preimage, &e.sig)
-                .map_err(|_| Refusal::BadSignature)?;
-            VerifiedSigner::Delegate(key)
+        Signer::DelegateKey(id) => {
+            let delegation = state
+                .delegation(&id)
+                .ok_or(Refusal::DelegationDoesNotCover { op: e.op_name() })?;
+            if !signed(v, &delegation.key, &e.preimage, &e.sig) {
+                return Err(Refusal::BadSignature);
+            }
+            VerifiedSigner::Delegate(id)
         }
         Signer::PaymentsKey => {
             let holds = trusted
                 .payments()
                 .iter()
-                .any(|key| v.verify(SigAlg::Ed25519, key, &e.preimage, &e.sig).is_ok());
+                .any(|key| signed(v, key, &e.preimage, &e.sig));
             if !holds {
                 return Err(Refusal::BadSignature);
             }
             VerifiedSigner::Payments
         }
+        Signer::Recovery { member, way } => {
+            let key = way_key(state, member, way).ok_or(Refusal::SignerUnknown)?;
+            if !signed(v, key, &e.preimage, &e.sig) {
+                return Err(Refusal::BadSignature);
+            }
+            members.insert(member);
+            VerifiedSigner::Recovery {
+                member,
+                way,
+                key: key.id(),
+            }
+        }
     };
-    let mut cosigners: Vec<DeviceId> = Vec::new();
-    for (device, sig) in &e.cosigs {
-        if cosigners.contains(device) {
+    let mut cosigners: Vec<CosignedBy> = Vec::new();
+    for (by, sig) in &e.cosigs {
+        if cosigners.contains(by) {
             continue;
         }
-        let Some(found) = state.device(device) else {
-            continue;
+        let (member, key) = match by {
+            CosignedBy::Device { device } => match state.device(device) {
+                Some(found) => (found.member, found.keys.signer()),
+                None => continue,
+            },
+            CosignedBy::Recovery { member, way } => match way_key(state, *member, *way) {
+                Some(key) => (*member, key),
+                None => continue,
+            },
         };
-        let holds = mutant!("teamlog_cosig_hash_unchecked")
-            || device_signed(v, &found.keys, &e.preimage, sig);
+        let holds = mutant!("teamlog_cosig_hash_unchecked") || signed(v, key, &e.preimage, sig);
         if holds {
-            cosigners.push(*device);
+            members.insert(member);
+            cosigners.push(*by);
         }
     }
-    Ok(Proposal::new(e.clone(), signer, cosigners))
+    let persons = persons_of(state, e, trusted, &members)?;
+    Ok(Proposal::new(e.clone(), signer, cosigners, persons))
 }

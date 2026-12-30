@@ -12,6 +12,7 @@ use azlin_proto::placement::DiskId;
 use azlin_proto::units::{Millis, Secs};
 use serde::Serialize;
 
+use super::device_kills::Blow;
 use super::nodes::{Cluster, Locks, Repair};
 use super::orders::Line;
 use super::pieces::{ChunkId, Lies, Stand};
@@ -129,6 +130,27 @@ pub enum Event<'a> {
         sent_after_stored: Option<u64>,
         /// The time since its line worked again.
         after_ms: Millis,
+    },
+    /// A command of `azdrive` on one of the computers of a person has ended.
+    Computer {
+        computer: &'a str,
+        verb: &'a str,
+        /// Its answer, or its reason.
+        said: &'a str,
+        /// The bytes that went over the lines meanwhile.
+        up: u64,
+        down: u64,
+        after_ms: Millis,
+    },
+    /// Something was killed in the middle of the sync of a computer.
+    Blow {
+        computer: &'a str,
+        blow: &'a Blow,
+        /// None: it was the program itself.
+        node: Option<&'a str>,
+        /// The bytes that had gone over the lines.
+        up: u64,
+        down: u64,
     },
     /// A killed node serves again.
     Back { node: &'a str, after_ms: Millis },

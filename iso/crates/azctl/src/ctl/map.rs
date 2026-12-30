@@ -19,6 +19,7 @@
 //!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -33,9 +34,10 @@ use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
     ServerState, VoterCount,
 };
-use azlin_proto::placement::names::{LinkId, RootId};
+use azlin_proto::placement::mark::MapMark;
+use azlin_proto::placement::names::{LinkId, MapHash};
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self, Dispute, MapMemory, MapRow, MapTrust};
+use azlin_proto::placement::sign::{self, Dispute, Issuer, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -56,8 +58,8 @@ pub mod settle;
 pub mod unread;
 
 pub use keys::{
-    key_doc, key_init, key_init_with, key_rotate_with, key_rows, key_text, map_key, own_card,
-    own_card_checked, own_root, own_trust, signing_key, Root,
+    key_doc, key_init, key_init_for, key_init_with, key_rotate_with, key_rows, key_text, map_key,
+    own_card, own_card_checked, own_issuer, own_trust, signing_key, OldKey, Root,
 };
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
@@ -242,6 +244,13 @@ pub fn set_voters(map: &mut ClusterMap, count: u8, among: &[ServerId]) -> anyhow
     map.voters = voters;
     map.meta_eligible = eligible;
     Ok(())
+}
+
+/// The number of receipts that fits the rule and the servers there are ([`ClusterMap::receipts_by_rule`]). Nobody chooses it, so it is
+/// worked out again wherever a map is checked or signed: a drained server gives no receipt any more, and a map that still waits for his
+/// is refused.
+pub fn settle_receipts(map: &mut ClusterMap) {
+    map.receipts_needed = map.receipts_by_rule();
 }
 
 fn is_member(map: &ClusterMap, id: ServerId) -> bool {
@@ -837,7 +846,9 @@ pub fn plan_doc(
     stored_bytes: u64,
     link_bytes_per_sec: u64,
 ) -> PlanDoc {
-    let new = &draft.map;
+    let mut new = draft.map.clone();
+    settle_receipts(&mut new);
+    let new = &new;
     let gate: Vec<GateRow> = gate::check(published, new, evidence, &draft.serials)
         .into_iter()
         .map(|s| GateRow {
@@ -1029,12 +1040,12 @@ pub async fn look(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Publish
     look_by(ctl, env, cluster, None).await
 }
 
-/// [`look`]; `root`: the cluster's root key, when the keychain cannot say it.
+/// [`look`]; `issuer`: the root key and its cluster, when the keychain cannot say them.
 async fn look_by(
     ctl: &Ctl,
     env: &str,
     cluster: &str,
-    root: Option<RootId>,
+    issuer: Option<Issuer>,
 ) -> anyhow::Result<Published> {
     let rows = newest_rows(ctl, cluster, 4).await?;
     let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
@@ -1050,8 +1061,8 @@ async fn look_by(
         };
     };
     let have = newest.epoch;
-    let trust = match root {
-        Some(root) => keys::trust_from(ctl, &root).await?,
+    let trust = match issuer {
+        Some(issuer) => keys::trust_from(ctl, &issuer).await?,
         None => own_trust(ctl, env).await?,
     };
     let held_map = held
@@ -1146,7 +1157,7 @@ fn judged(
         }
         // it was taken while its key was good, and the key's end changes nothing about that: a
         // rotation that was cut off before it signed the map again goes on from here
-        return sign::verify_row(trust, newest, i64::MIN);
+        return sign::verify_taken(trust, newest);
     }
     if let Some((row, map)) = outcome.take {
         if row.epoch == newest.epoch {
@@ -1243,11 +1254,12 @@ const LOCAL_OPERATOR: &str = "Local cluster";
 /// it, and the plan refuses the draft until then.
 async fn first_map(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ClusterMap> {
     let local = Env::of(env).is_dev();
-    let root = if local {
-        key_init(ctl, env).await?.0.root()
+    let issuer = if local {
+        key_init(ctl, env).await?.0.issuer()
     } else {
-        own_root(env)?
+        own_issuer(env)?
     };
+    keys::of_cluster(issuer, env, cluster)?;
     let operator = if local {
         LOCAL_OPERATOR.to_string()
     } else {
@@ -1258,7 +1270,7 @@ async fn first_map(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Cluste
     Ok(ClusterMap::first(Founding {
         cluster,
         operator: &operator,
-        root,
+        root: issuer.root,
         rule: Rule::ONE_SERVER,
         created_at: now(),
     }))
@@ -1773,14 +1785,31 @@ pub enum Holder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldEpoch {
     pub epoch: u64,
+    /// The hash of that map; none when the holder said only the number.
+    pub hash: Option<MapHash>,
     pub by: Holder,
+}
+
+/// The hash that the heartbeat `r` names beside its `map_epoch`.
+fn said_hash(r: &BTreeMap<String, String>) -> Option<MapHash> {
+    MapHash::parse(r.get("map_hash")?).ok()
+}
+
+/// The first of `held` that has another map than the one with this `epoch` and `hash`, under the same number: waiting does not end that.
+fn another_map(held: &[HeldEpoch], epoch: u64, hash: MapHash) -> Option<&HeldEpoch> {
+    let other = |h: &&HeldEpoch| h.epoch == epoch && h.hash.is_some_and(|theirs| theirs != hash);
+    held.iter().find(other)
 }
 
 /// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
 /// [`SETTLED_FRESH`] by the control database's clock), among `servers`. None when none does.
 pub async fn servers_epoch(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Option<HeldEpoch>> {
     let held = servers_epochs(ctl, servers).await?;
-    Ok(held.into_iter().max_by_key(|held| held.epoch))
+    Ok(newest_held(&held))
+}
+
+fn newest_held(held: &[HeldEpoch]) -> Option<HeldEpoch> {
+    held.iter().max_by_key(|held| held.epoch).copied()
 }
 
 /// The epoch that each live server among `servers` reports holding, as in [`servers_epoch`]. A server that is silent or names none is
@@ -1795,6 +1824,7 @@ async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEp
             let epoch = r.get("map_epoch")?.parse::<u64>().ok()?;
             servers.contains(&server).then_some(HeldEpoch {
                 epoch,
+                hash: said_hash(r),
                 by: Holder::Server(server),
             })
         })
@@ -1825,7 +1855,7 @@ async fn servers_ahead(
     let copy = |epoch: u64| {
         let row = kept_record(env, cluster, epoch).filter(|r| r.cluster == cluster)?;
         // an older one may be signed by a key that has ended since; it was good in its time
-        let map = sign::verify_row(&trust, &row, i64::MIN).ok()?;
+        let map = sign::verify_taken(&trust, &row).ok()?;
         Some((row, map))
     };
     let kept = match way_back(have, theirs, held.as_ref(), copy) {
@@ -1897,7 +1927,7 @@ async fn other_map_below(
         return Ok(None);
     };
     let hash = row.hash_of_body();
-    if hash == map.prev || sign::verify_row(trust, row, i64::MIN).is_err() {
+    if hash == map.prev || sign::verify_taken(trust, row).is_err() {
         return Ok(None);
     }
     Ok(Some(Dispute {
@@ -1981,6 +2011,7 @@ pub async fn apply(
         Published::Lost { have, seen } => {
             let newer = HeldEpoch {
                 epoch: seen,
+                hash: None,
                 by: Holder::ThisComputer,
             };
             return Err(servers_ahead(ctl, env, cluster, have, newer).await);
@@ -1994,12 +2025,26 @@ pub async fn apply(
     let servers: Vec<i64> = d.map.members().map(|s| i64::from(s.id)).collect();
     let kept = newest_kept(env, cluster)?.map(|epoch| HeldEpoch {
         epoch,
+        hash: None,
         by: Holder::ThisComputer,
     });
-    let held = servers_epoch(ctl, &servers).await?;
+    let reported = servers_epochs(ctl, &servers).await?;
+    let held = newest_held(&reported);
     let newest = held.into_iter().chain(kept).max_by_key(|held| held.epoch);
     if let Some(newer) = newest.filter(|held| held.epoch > have) {
         return Err(servers_ahead(ctl, env, cluster, have, newer).await);
+    }
+    if let Some(map) = &published {
+        if let Some(other) = another_map(&reported, map.epoch, sign::map_hash(map)) {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "{} another map under the number {have} than the one in the control database: a map on top of this one would not be taken there. `{}` ends it",
+                    holds(other.by),
+                    keys::SETTLE
+                ),
+            ));
+        }
     }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
         return Err(out::err(
@@ -2118,6 +2163,7 @@ pub async fn apply(
     }
     let key = signing_key(ctl, env).await?;
     d.map.created_at = now();
+    settle_receipts(&mut d.map);
     let row = key
         .sign(&d.map)
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
@@ -2132,6 +2178,49 @@ pub async fn apply(
     Ok(a)
 }
 
+/// The map that a node says it holds, beside the newest published one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holds {
+    /// It has named none, or none is published.
+    NotSaid,
+    /// It has the number of the published one, and has not said which map that is.
+    NumberOnly,
+    Published,
+    Older,
+    Newer,
+    /// Another map under the number of the published one: only the root key ends that.
+    AnotherWithThisNumber,
+}
+
+impl Holds {
+    pub(super) fn of(
+        epoch: Option<u64>,
+        hash: Option<MapHash>,
+        published: Option<MapMark>,
+    ) -> Holds {
+        let (Some(epoch), Some(published)) = (epoch, published) else {
+            return Holds::NotSaid;
+        };
+        match (epoch.cmp(&published.number().get()), hash) {
+            (Ordering::Less, _) => Holds::Older,
+            (Ordering::Greater, _) => Holds::Newer,
+            (Ordering::Equal, None) => Holds::NumberOnly,
+            (Ordering::Equal, Some(hash)) if hash == published.hash() => Holds::Published,
+            (Ordering::Equal, Some(_)) => Holds::AnotherWithThisNumber,
+        }
+    }
+
+    /// What stands behind the node's epoch.
+    const fn note(self) -> &'static str {
+        match self {
+            Holds::NotSaid | Holds::Published | Holds::Older | Holds::Newer => "",
+            Holds::NumberOnly => ", which map it is was not said",
+            Holds::AnotherWithThisNumber => ", another map under this number: `azctl map settle`",
+        }
+    }
+}
+
 /// One node's view of the map, for `map progress`.
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeEpoch {
@@ -2140,6 +2229,8 @@ pub struct NodeEpoch {
     pub name: String,
     /// The map epoch its last heartbeat named, and when that was.
     pub epoch: Option<u64>,
+    /// Which map that is, beside the published one.
+    pub holds: Holds,
     pub reported_at: Option<i64>,
     /// Whether its PG engine has settled under the newest published epoch
     /// ([`azlin_proto::pghealth::settled_under`], the rule `map apply` and AzCtl's watch use).
@@ -2170,7 +2261,14 @@ pub struct ProgressDoc {
 
 pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ProgressDoc> {
     use azlin_proto::pghealth::PgHealth;
-    let epoch = published(ctl, env, cluster).await?.map(|(r, _)| r.epoch);
+    let mark = match published(ctl, env, cluster).await? {
+        Some((row, _)) => Some(
+            row.mark()
+                .map_err(|e| out::err(out::REFUSED, e.to_string()))?,
+        ),
+        None => None,
+    };
+    let epoch = mark.map(|mark| mark.number().get());
     let nodes = ctl.nodes(None).await?;
     // the control database's clock beside each row: a report's age is read on it (K8-5)
     let rs = ctl.rows(&heartbeats_sql(), vec![]).await?;
@@ -2189,14 +2287,17 @@ pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Pro
             (Some(e), Some(h)) => super::rebalance::settled_under(pg.as_ref(), e, h.db_now.get()),
             _ => false,
         };
+        let named = r
+            .and_then(|r| r.get("map_epoch"))
+            .and_then(|v| v.parse().ok());
+        let holds = Holds::of(named, r.and_then(said_hash), mark);
         out.push(NodeEpoch {
             node_id: n.id,
             name: n.name.clone(),
-            epoch: r
-                .and_then(|r| r.get("map_epoch"))
-                .and_then(|v| v.parse().ok()),
+            epoch: named,
+            holds,
             reported_at: num("reported_at"),
-            settled,
+            settled: settled && holds != Holds::AnotherWithThisNumber,
             groups_waiting: pg.as_ref().map(|h| h.backlog.values().sum()),
             bytes_left: pg.as_ref().map(|h| h.bytes_left),
         });
@@ -2207,10 +2308,7 @@ pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Pro
     Ok(ProgressDoc {
         cluster: cluster.to_string(),
         epoch,
-        current: out
-            .iter()
-            .filter(|n| n.epoch.is_some() && n.epoch == epoch)
-            .count(),
+        current: out.iter().filter(|n| n.holds == Holds::Published).count(),
         settled: out.iter().filter(|n| n.settled).count(),
         moves_left: sum(|n| n.groups_waiting),
         bytes_left: sum(|n| n.bytes_left),
@@ -2240,7 +2338,7 @@ pub fn progress_text(p: &ProgressDoc) -> String {
             "  {:<10} {}{}\n",
             n.name,
             n.epoch
-                .map(|e| format!("epoch {e}"))
+                .map(|e| format!("epoch {e}{}", n.holds.note()))
                 .unwrap_or_else(|| "-".into()),
             if n.settled { ", settled" } else { "" }
         ));

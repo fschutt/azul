@@ -4,7 +4,7 @@
 //! changes. The file can lie in several pieces.
 
 use azlin_orders::Zeroizing;
-use azlin_proto::node_json::{NodeJson, MOST};
+use azlin_proto::node_json::{NodeJson, FILE, MOST};
 
 use super::{
     disks::Bytes,
@@ -15,8 +15,7 @@ use super::{
 use crate::SettingsNo;
 
 /// The partition of the image that has the boot loader and the settings.
-const PARTITION: &str = azlin_proto::node_toml::labels::ESP;
-const NODE: [&str; 2] = ["azlin", "node.json"];
+pub const PARTITION: &str = azlin_proto::node_toml::labels::ESP;
 
 /// What will be written, and where: `(start, bytes)`. The bytes hold the join code.
 pub struct Settings {
@@ -42,7 +41,8 @@ pub fn place(from: &dyn Bytes) -> Option<Vec<Piece>> {
     let first = from.bytes_at(0, FIRST as u64).ok()?;
     let (start, bytes) = Table::of(&first)?.partition(PARTITION)?;
     let fat = Fat::at(from, start, bytes).ok()?;
-    fat.file(&NODE, MOST as u64).ok().map(|(pieces, _)| pieces)
+    let path: Vec<&str> = FILE.split('/').collect();
+    fat.file(&path, MOST as u64).ok().map(|(pieces, _)| pieces)
 }
 
 impl Settings {

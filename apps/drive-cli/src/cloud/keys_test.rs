@@ -325,3 +325,37 @@ fn x_delta_keys2_4_a_code_that_cannot_be_written_to_its_file_is_shown_instead() 
     drop(file);
     assert!(good.exists(), "a file with the code in it stays");
 }
+
+/// After a key change the mail server still seals to the key before. `rotate` said so for the key of an older format only, so
+/// whoever has a mail server of their own was told nothing, and it went on with the key that the change was made to replace.
+#[test]
+fn a_key_change_names_the_new_key_for_the_mail_server_and_says_when_it_cannot_be_read() {
+    let record = DropPublicRecord { suite: 5, key_id: "0123456789abcdef0123456789abcdef".into(), public: "cHVibGlj".into() };
+    let said = |record| {
+        let (mut value, mut text) = (json!({"ok": true}), String::new());
+        say_new_mail_key("d_1", record, &mut value, &mut text);
+        (value, text)
+    };
+
+    let (value, text) = said(Ok(Some(record.clone())));
+    let file = value["drop_file"].as_str().expect("the line for AzWorkspace");
+    assert!(text.contains(file), "{text}");
+    let line: Value = serde_json::from_str(file).unwrap();
+    assert_eq!(line["drive"], "d_1");
+    assert_eq!(serde_json::from_value::<DropPublicRecord>(line["drop"].clone()).unwrap(), record);
+
+    let (value, text) = said(Ok(None));
+    assert_eq!((value, text.as_str()), (json!({"ok": true}), ""), "a drive without incoming mail");
+
+    let (value, text) = said(Err(azcloud_kit::error::CloudError::Failed("the bucket does not answer".into())));
+    assert_eq!(value["ok"], json!(true), "the key change itself is done");
+    assert!(value["drop_file_error"].as_str().unwrap().contains("the bucket does not answer"), "{value}");
+    assert!(text.contains("azdrive cloud mail-key"), "it says how to get the key: {text}");
+}
+
+/// The words of the mail Worker are gone from the help, and the command that took its place is in it.
+#[test]
+fn the_help_names_the_command_for_the_key_of_the_mail_server() {
+    assert!(USAGE.contains("\n  mail-key "));
+    assert!(!USAGE.contains("mail-drop") && !USAGE.contains("Worker"), "{USAGE}");
+}

@@ -1,25 +1,23 @@
-//! Key proofs: "device key or token" (planning/architecture.md section 2.4 "refresh: device key or
-//! token -> short-lived credentials"; DRIFT X-D-07 of S9b; build unit S9, lane W1-S9a).
+//! Key proofs: somebody shows that he holds a key, on this connection and on no other.
 //!
-//! A device proves that it holds its keys in two places:
+//! A device proves that it holds its keys in three places: it opens a connection and says `hello` with
+//! a credential ([`HelloProof`]), it asks for a new credential, and a new device asks for its first one
+//! ([`KeyProof`]). An app principal does the first two. Somebody without a working device does them
+//! with the key that comes out of the code on his paper ([`ProofPurpose::Recovery`]).
 //!
-//! - It lost its token (or its family was revoked by a reuse) and refreshes with its device KEY. The
-//!   node gives it a [`Challenge`], the device signs a message that names the purpose, the account, the
-//!   subject and that challenge: a [`KeyProof`].
-//! - It opens a connection and says `hello` with a credential. It signs the account, its own id and the
-//!   [`Exporter`] of the connection, a value only the two ends of this one connection know: a
-//!   [`HelloProof`]. Whoever copied the credential, or passes it on from another connection, cannot make
-//!   this signature.
+//! What is signed is the account, the id of the one who signs, and the [`Exporter`] of the connection,
+//! a value that only the two ends of this one connection know. Example: a server in between has one
+//! connection to Anna's laptop and one to the real node. It passes on what the laptop signed, and the
+//! real node sees another exporter and refuses it. So no node has to draw a challenge and remember it.
 //!
 //! The registry checks a [`KeyProof`] against the keys in the device's row ([`ProofKeys`]). A node has no
-//! such row. Its device brings the public key in the [`HelloProof`], and the credential, which the
-//! metadata group signed, names that key by its [`SignerId`] (azlin-creds' `verify_credential`). The
-//! checks are PURE: signature verifications and nothing else (no clock, no randomness, no registry
-//! read). Whether the challenge is fresh is the caller's (S9b, S9c).
+//! such row at `hello`. The device brings the public key in the [`HelloProof`], and the credential,
+//! which the metadata group signed, names that key by its [`SignerId`] (azlin-creds'
+//! `verify_credential`). The checks are PURE: signature verifications and nothing else.
 //!
-//! The message is `signing_input(domain, account || subject || fresh value)` with one domain per
-//! purpose, so a proof made for one purpose is no proof for another. The domain is NUL-free ASCII and
-//! the preimage is `domain || 0x00 || bytes` (R4): two purposes never give equal preimages.
+//! The message is `signing_input(domain, account || subject || exporter)` with one domain per purpose,
+//! so a proof made for one purpose is no proof for another. The domain is NUL-free ASCII and the
+//! preimage is `domain || 0x00 || bytes`: two purposes never give equal preimages.
 //!
 //! A proof is a [`SignatureSet`]: every algorithm of the suite signs (Ed25519 and ML-DSA-87 for the
 //! suite of today) and every one must verify. A device whose row names a hardware key signs the same
@@ -27,8 +25,8 @@
 //! and never replaces it.
 //!
 //! `subject` is the 16 bytes of the id the purpose is about: the DEVICE id for
-//! [`ProofPurpose::Refresh`] and [`ProofPurpose::EnrollFinish`], the MEMBER id of the app principal
-//! for [`ProofPurpose::AppRefresh`].
+//! [`ProofPurpose::Refresh`] and [`ProofPurpose::EnrollFinish`], the MEMBER id of the app principal for
+//! [`ProofPurpose::AppRefresh`], the MEMBER id of the person for [`ProofPurpose::Recovery`].
 
 use core::fmt;
 
@@ -39,17 +37,17 @@ use crate::error::{KeyFault, ProofError};
 use crate::hardware::{check_hardware, HardwareKey, HardwareSignature};
 use crate::ids::{AccountId, DeviceId, MemberId};
 use crate::sign::{
-    signing_input, Domain, APP_HELLO_V1, APP_REFRESH_V1, ENROLL_FINISH_V1, HELLO_V1, REFRESH_V1,
+    signing_input, Domain, APP_HELLO_V1, APP_REFRESH_V2, ENROLL_FINISH_V2, HELLO_V1, RECOVERY_V1,
+    REFRESH_V2,
 };
 
-/// A challenge a node gives a device to sign: 16 random bytes, drawn by the node (the registry
-/// draws nothing). Public data.
+/// A challenge somebody gives another one to sign: 16 random bytes. Public data.
 ///
-/// Implements planning/architecture.md section 2.4 (device key proof); the challenge travels in the
-/// `hello` answer (X-D-07).
+/// Between a client and a node it is not needed, because the connection has its [`Exporter`]. A service
+/// that runs behind the program of somebody else, for example the server of a meeting, sees no
+/// exporter and draws a challenge.
 ///
-/// Caller: S6 (the `hello` answer draws it), S9b and S9c (the proof's message), S9h (the client
-/// signs it).
+/// Caller: azlin-creds (`ShownTo::Service`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Challenge([u8; 16]);
 
@@ -111,32 +109,38 @@ impl fmt::Debug for Exporter {
 /// Implements planning/architecture.md section 2.4 and section 5.3 (app principals refresh with a
 /// key pair, never a rotating token).
 ///
-/// Caller: S9b (`Refresh` for devices, `AppRefresh` for app principals), S9c (`EnrollFinish`).
+/// Caller: S9b (`Refresh` for devices, `AppRefresh` for app principals, `Recovery` for a person without
+/// a working device), S9c (`EnrollFinish`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProofPurpose {
-    /// A device refreshes with its key instead of its token.
+    /// A device asks for a new credential.
     Refresh,
-    /// A new device claims its first token.
+    /// A new device asks for its first credential.
     EnrollFinish,
-    /// An app principal refreshes with its key pair.
+    /// An app principal asks for a new credential.
     AppRefresh,
+    /// Somebody who has lost his devices asks for a credential with the key of a recovery way. The key
+    /// says which way it is: each way of a person has its own.
+    Recovery,
 }
 
 impl ProofPurpose {
     /// Every purpose.
-    pub const ALL: [ProofPurpose; 3] = [
+    pub const ALL: [ProofPurpose; 4] = [
         ProofPurpose::Refresh,
         ProofPurpose::EnrollFinish,
         ProofPurpose::AppRefresh,
+        ProofPurpose::Recovery,
     ];
 
-    /// The signature domain of the purpose: `azlin-refresh-v1`, `azlin-enroll-finish-v1` or
-    /// `azlin-app-refresh-v1`.
+    /// The signature domain of the purpose: `azlin-refresh-v2`, `azlin-enroll-finish-v2`,
+    /// `azlin-app-refresh-v2` or `azlin-recovery-v1`.
     pub const fn domain(self) -> Domain {
         match self {
-            ProofPurpose::Refresh => REFRESH_V1,
-            ProofPurpose::EnrollFinish => ENROLL_FINISH_V1,
-            ProofPurpose::AppRefresh => APP_REFRESH_V1,
+            ProofPurpose::Refresh => REFRESH_V2,
+            ProofPurpose::EnrollFinish => ENROLL_FINISH_V2,
+            ProofPurpose::AppRefresh => APP_REFRESH_V2,
+            ProofPurpose::Recovery => RECOVERY_V1,
         }
     }
 }
@@ -170,14 +174,13 @@ impl ProofKeys<'_> {
     }
 }
 
-/// A key proof as it arrives: the challenge it answers, the device's signature set over the proof
-/// message, and the signature of its hardware key when it has one.
+/// A key proof as it arrives: the signature set over the proof message, and the signature of the
+/// hardware key of the device when it has one. It does not say for which connection it was made: whoever
+/// checks it puts in the exporter of the connection on which it came.
 ///
 /// Caller: S9b (`DeviceProof::Key`), S9c (`EnrollFinish`), azlin-creds' `RefreshProof::Key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyProof {
-    /// The challenge the signatures answer.
-    pub challenge: Challenge,
     /// The device's signature set over [`proof_message`].
     pub signature: SignatureSet,
     /// The hardware key's signature over the same message.
@@ -197,32 +200,35 @@ impl KeyProof {
     }
 }
 
-/// `account || subject || fresh value`: every part has a fixed length, so there is one way to read it.
-fn body(account: &AccountId, subject: &[u8; 16], fresh: &[u8]) -> Vec<u8> {
-    [account.as_bytes().as_slice(), subject.as_slice(), fresh].concat()
+/// `account || subject || exporter`: every part has a fixed length, so there is one way to read it.
+fn body(account: &AccountId, subject: &[u8; 16], exporter: &Exporter) -> Vec<u8> {
+    [
+        account.as_bytes().as_slice(),
+        subject.as_slice(),
+        exporter.as_bytes().as_slice(),
+    ]
+    .concat()
 }
 
 /// The bytes a device signs for a proof: `signing_input(purpose's domain, account || subject ||
-/// challenge)`.
+/// exporter)`.
 ///
 /// Caller: `verify_key_proof`; a device's chip (it signs exactly these bytes).
 pub fn proof_message(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
-    challenge: &Challenge,
+    exporter: &Exporter,
 ) -> Vec<u8> {
-    signing_input(
-        &purpose.domain(),
-        &body(account, subject, challenge.as_bytes()),
-    )
+    signing_input(&purpose.domain(), &body(account, subject, exporter))
 }
 
-/// Whether `proof` is made with `keys` over exactly this purpose, account, subject and the proof's own
-/// challenge. A proof for another purpose, account, subject or challenge, a changed signature and
-/// another key are all [`ProofError::Bad`]; nothing panics on any input.
+/// Whether `proof` is made with `keys` over exactly this purpose, account, subject and connection. A
+/// proof for another purpose, account, subject or connection, a changed signature and another key are
+/// all [`ProofError::Bad`]; nothing panics on any input.
 ///
-/// Pure: whether the challenge is fresh and `keys` are the registered ones is the caller's.
+/// Pure: whether `keys` are the registered ones is the caller's, and `exporter` is the one that the node
+/// computed itself for the connection on which the proof came, never one that somebody sent.
 ///
 /// Implements planning/architecture.md section 2.4 ("refresh: device key or token").
 ///
@@ -236,39 +242,38 @@ pub fn verify_key_proof(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
+    exporter: &Exporter,
     keys: &ProofKeys<'_>,
     proof: &KeyProof,
 ) -> Result<(), ProofError> {
-    let message = proof_message(purpose, account, subject, &proof.challenge);
+    let message = proof_message(purpose, account, subject, exporter);
     keys.check(&message, &proof.signature, proof.hardware.as_ref())
 }
 
-/// The proof a device makes: its signature set over [`proof_message`] for `challenge`, without a
+/// The proof a device makes: its signature set over [`proof_message`] for this connection, without a
 /// hardware signature ([`KeyProof::with_hardware`] adds it).
 ///
 /// # Errors
 ///
 /// [`KeyFault::Entropy`] when the random source fails: there is no proof without fresh random bytes.
 ///
-/// Seam: S9h (azlin-session signs the node's challenge with the device key) and the tests of S9b
-/// and S9c.
+/// Seam: S9h (azlin-session signs with the device key) and the tests of S9b and S9c.
 pub fn sign_key_proof(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
-    challenge: &Challenge,
+    exporter: &Exporter,
     key: &DocumentKey,
     ent: &mut dyn Entropy,
 ) -> Result<KeyProof, KeyFault> {
-    let message = body(account, subject, challenge.as_bytes());
+    let message = body(account, subject, exporter);
     Ok(KeyProof {
-        challenge: *challenge,
         signature: key.sign(&purpose.domain(), &message, ent)?,
         hardware: None,
     })
 }
 
-/// Who says `hello`: a device or an app principal. A link has no key of its own; it says `hello`
+/// Who says `hello`: a device, an app principal, or a person with a recovery way. A link has no key of its own; it says `hello`
 /// without a proof, and its credential names no key and carries the scopes of the link.
 ///
 /// Caller: the connection handler (from the verified credential), azlin-creds' `verify_credential`.
@@ -278,6 +283,8 @@ pub enum HelloFrom {
     Device(DeviceId),
     /// The app principal (a member of kind `app`) of the credential.
     App(MemberId),
+    /// The person who holds a recovery way: the credential names the key of the way.
+    Recovery(MemberId),
 }
 
 impl HelloFrom {
@@ -285,6 +292,7 @@ impl HelloFrom {
         match self {
             HelloFrom::Device(device) => (HELLO_V1, device.as_bytes()),
             HelloFrom::App(member) => (APP_HELLO_V1, member.as_bytes()),
+            HelloFrom::Recovery(member) => (RECOVERY_V1, member.as_bytes()),
         }
     }
 }
@@ -327,7 +335,7 @@ impl HelloProof {
 /// Caller: `verify_hello_proof`; a device's chip (it signs exactly these bytes).
 pub fn hello_message(from: &HelloFrom, account: &AccountId, exporter: &Exporter) -> Vec<u8> {
     let (domain, subject) = from.parts();
-    signing_input(&domain, &body(account, subject, exporter.as_bytes()))
+    signing_input(&domain, &body(account, subject, exporter))
 }
 
 /// Whether `proof` is made with the key `named`, by exactly this device (or app principal) of this
@@ -375,7 +383,7 @@ pub fn sign_hello_proof(
     ent: &mut dyn Entropy,
 ) -> Result<HelloProof, KeyFault> {
     let (domain, subject) = from.parts();
-    let message = body(account, subject, exporter.as_bytes());
+    let message = body(account, subject, exporter);
     Ok(HelloProof {
         public: key.public().clone(),
         signature: key.sign(&domain, &message, ent)?,

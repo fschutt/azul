@@ -33,9 +33,11 @@ use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
     ServerState, VoterCount,
 };
-use azlin_proto::placement::names::{LinkId, MapHash, RootId};
+use azlin_proto::placement::names::{ClusterName, LinkId, MapHash, RootId};
 use azlin_proto::placement::rows::POLL_ROWS;
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust, RootKey};
+use azlin_proto::placement::sign::{
+    self, Issuer, MapKey, MapMemory, MapRow, MapTrust, RootKey, Uses,
+};
 use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
 use azlin_proto::raft::ChunkRef;
 use azlin_proto::receipt::Receipt;
@@ -533,6 +535,7 @@ fn stage_map(stage: u8, root: RootId, keys: &BTreeMap<ServerId, SigningKey>) -> 
         0 => VoterCount::One,
         _ => VoterCount::Three,
     };
+    m.receipts_needed = m.receipts_by_rule();
     m
 }
 
@@ -657,11 +660,15 @@ impl Sim {
         }
         let root = RootKey::from_seed(&[1; 32]).expect("the root key");
         let map = stage_map(o.stage, root.id(), &keys);
-        let operator_key = MapKey::from_seed(0, root.id(), &seed32(&mut rng)).expect("the map key");
+        let issuer = Issuer {
+            root: root.id(),
+            cluster: ClusterName::parse(CLUSTER).expect("the name of the cluster"),
+        };
+        let operator_key = MapKey::from_seed(0, issuer, &seed32(&mut rng)).expect("the map key");
         let vouched = root
-            .vouch(&operator_key, T0)
+            .vouch(&operator_key, Uses::ALL, 0, T0)
             .expect("the root's word for the map key");
-        let trust = sign::key_trust(Some(&root.id()), &[], &[vouched]);
+        let trust = sign::key_trust(Some(&issuer), &[], &[vouched]);
         let mut servers = BTreeMap::new();
         for s in &map.servers {
             let Some(key) = keys.get(&s.id).cloned() else {
@@ -937,6 +944,7 @@ impl Sim {
         self.last_change = Some(self.now);
         let mut next = self.current().successor(self.time());
         change(&mut next);
+        next.receipts_needed = next.receipts_by_rule();
         Some(next)
     }
 
@@ -2116,8 +2124,8 @@ impl Sim {
                     c.copy_from_slice(&self.rng.next().to_le_bytes());
                 }
                 // it says that it is of the cluster's root key, which never vouched for it
-                let rogue =
-                    MapKey::from_seed(0, self.operator_key.root(), &rogue_seed).expect("a map key");
+                let rogue = MapKey::from_seed(0, self.operator_key.issuer(), &rogue_seed)
+                    .expect("a map key");
                 let mut forged = self.current().successor(self.time());
                 if let Some(k) = forged.disks.first_mut() {
                     k.state = DiskState::Out;

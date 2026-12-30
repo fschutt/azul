@@ -10,7 +10,7 @@ use azlin_proto::keys::Seed;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::gate::Evidence;
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Rule, Server};
-use azlin_proto::placement::sign::{MapKey, MapMemory, MapRow};
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow};
 
 use super::map::{self, Draft};
 use super::servers;
@@ -1204,11 +1204,14 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         assert!(made && g0.gen == 0);
         // the new key cannot be kept: nothing is published, the current key stays g0
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key-g1"));
-        assert!(
-            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-                .await
-                .is_err()
-        );
+        assert!(map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay
+        )
+        .await
+        .is_err());
         let rows = map::key_rows(&ctl).await.unwrap();
         assert!(
             rows.iter().all(|r| r.gen == 0),
@@ -1217,11 +1220,14 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         assert_eq!(map::map_key("trial").map(|k| k.gen), Some(0));
         // kept, published, then the current key's write fails
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
-        assert!(
-            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-                .await
-                .is_err()
-        );
+        assert!(map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay
+        )
+        .await
+        .is_err());
         // the fault fired after the publish: generation 1 is published, the current key is g0
         let rows = map::key_rows(&ctl).await.unwrap();
         let g1 = rows
@@ -1244,9 +1250,14 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         );
         // the keychain back: the re-run finishes the rotation with that key
         *store.refuse.lock().unwrap() = None;
-        let k = map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-            .await
-            .unwrap();
+        let k = map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay,
+        )
+        .await
+        .unwrap();
         assert_eq!((k.gen, k.public().to_string()), (1, g1.pubkey.clone()));
         assert_eq!(map::map_key("trial").map(|k| k.gen), Some(1));
         assert_eq!(map::key_rows(&ctl).await.unwrap().len(), 2);
@@ -1288,11 +1299,14 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
             .unwrap();
         // cut off after the publish: generation 1's row is in, the current key is still g0
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
-        assert!(
-            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-                .await
-                .is_err()
-        );
+        assert!(map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay
+        )
+        .await
+        .is_err());
         *store.refuse.lock().unwrap() = None;
         let rows = || async { map::key_rows(&ctl).await.unwrap().len() };
         assert_eq!(rows().await, 2, "generation 1 published");
@@ -1308,8 +1322,13 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
                 None => drop(store.items.lock().unwrap().remove(&kept)),
                 Some(k) => drop(store.items.lock().unwrap().insert(kept.clone(), k.clone())),
             }
-            let refused =
-                map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root())).await;
+            let refused = map::key_rotate_with(
+                &ctl,
+                "trial",
+                map::Root::Open(&fixture::root()),
+                map::OldKey::SignsOneMoreDay,
+            )
+            .await;
             let why = refused.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(why.contains("does not hold its key"), "{held:?}: {why}");
             assert_eq!(
@@ -1365,7 +1384,16 @@ where
 async fn rotate(ctl: &super::control::Ctl) -> anyhow::Result<super::out::Action> {
     let root = fixture::root();
     let ask = map::NotSignedHere::Ask;
-    map::rotate(ctl, "trial", map::Root::Open(&root), ask, true, false).await
+    map::rotate(
+        ctl,
+        "trial",
+        map::Root::Open(&root),
+        map::OldKey::SignsOneMoreDay,
+        ask,
+        true,
+        false,
+    )
+    .await
 }
 
 /// `map show` says what the draft on this computer changes, in the words of `map plan`: here one server is
@@ -1762,6 +1790,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             map::servers_epoch(&ctl, &[1]).await.unwrap(),
             Some(map::HeldEpoch {
                 epoch: 5,
+                hash: None,
                 by: map::Holder::Server(1)
             })
         );
@@ -2058,9 +2087,14 @@ fn a_changed_row_in_the_table_keeps_no_older_map_key_good() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, _| async move {
         let root = fixture::root();
-        map::key_rotate_with(&ctl, "trial", map::Root::Open(&root))
-            .await
-            .unwrap();
+        map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&root),
+            map::OldKey::SignsOneMoreDay,
+        )
+        .await
+        .unwrap();
         let ends = || async { map::own_trust(&ctl, "trial").await.unwrap().retires_at(0) };
         let end = ends().await.expect("a newer key is there");
         for sql in [
@@ -2074,8 +2108,16 @@ fn a_changed_row_in_the_table_keeps_no_older_map_key_good() {
         let row = fixture::vouched_by(&his, &fixture::map_key_of(&his, 2, 1), 0);
         ctl.client
             .execute(
-                "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
-                azlin_proto::args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
+                "insert into map_keys (gen, cluster, uses, lowest, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?, ?, 0)",
+                azlin_proto::args![
+                row.gen,
+                row.cluster.as_str(),
+                row.uses.as_str(),
+                row.lowest,
+                row.pubkey.as_str(),
+                row.vouch.as_str(),
+                row.activated_at
+            ],
             )
             .await
             .unwrap();
@@ -2141,4 +2183,74 @@ fn a_restored_database_gets_the_lost_maps_back_and_is_never_built_on() {
             .unwrap();
         assert!(map::look(&ctl, "trial", "eu1").await.is_err());
     });
+}
+
+/// Two signed maps have the number of the published one, and a server says that it holds the other. The numbers are equal, so only the
+/// hash shows it. A map on top of the published one is not signed then.
+#[test]
+fn a_server_with_another_map_under_the_same_number_stops_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let mut draft = Draft::on(&first, T0);
+        draft.map.operator = "Nord".into();
+        map::save_draft("trial", &draft).unwrap();
+        let says = |hash: Option<String>| {
+            let ctl = &ctl;
+            let epoch = i64::try_from(first.epoch).unwrap();
+            async move {
+                let now = azlin_proto::control::DB_NOW_SQL;
+                ctl.client
+                    .execute(
+                        &format!("insert or replace into node_status (node_id, received_at, reported_at, map_epoch, map_hash) values (7, {now}, {now}, ?, ?)"),
+                        azlin_proto::args![epoch, hash],
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        let plan = || map::apply(&ctl, "trial", "eu1", 1, true, true, false, None);
+        let mut other = first.clone();
+        other.operator = "Somebody else".into();
+
+        says(Some(sign::map_hash(&other).to_string())).await;
+        let why = format!("{:#}", plan().await.expect_err("two maps, one number"));
+        assert!(
+            why.contains("server 7") && why.contains("map settle"),
+            "{why}"
+        );
+
+        for hash in [None, Some(sign::map_hash(&first).to_string())] {
+            says(hash).await;
+            if let Err(e) = plan().await {
+                let why = format!("{e:#}");
+                assert!(!why.contains("map settle"), "{why}");
+            }
+        }
+    });
+}
+
+/// `map progress` counts a server as up to date only when it names the published map, number and hash.
+#[test]
+fn a_server_has_the_published_map_only_with_its_hash() {
+    let first = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
+    let row = fixture::map_key(0).sign(&first).unwrap();
+    let published = Some(row.mark().unwrap());
+    let epoch = first.epoch;
+    let own = Some(sign::map_hash(&first));
+    let other = Some(sign::map_hash(&first.successor(T0)));
+    for (named, hash, is) in [
+        (Some(epoch), own, map::Holds::Published),
+        (Some(epoch), other, map::Holds::AnotherWithThisNumber),
+        (Some(epoch), None, map::Holds::NumberOnly),
+        (Some(epoch + 1), other, map::Holds::Newer),
+        (Some(epoch - 1), other, map::Holds::Older),
+        (None, None, map::Holds::NotSaid),
+    ] {
+        assert_eq!(
+            map::Holds::of(named, hash, published),
+            is,
+            "{named:?} {hash:?}"
+        );
+    }
+    assert_eq!(map::Holds::of(Some(epoch), own, None), map::Holds::NotSaid);
 }

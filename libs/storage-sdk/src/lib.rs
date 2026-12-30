@@ -59,7 +59,7 @@ pub mod types;
 pub use folder::EventSink;
 pub use handles::{StorageCancel, StorageDrive, StorageLog, StorageSharedLink, StorageSpace, SyncClient, SyncFolder};
 #[cfg(feature = "engine")]
-pub use seams::Seams;
+pub use seams::{HostSettings, Seams};
 /// What a host hands its HTTP client in with ([`Seams::with_http`]).
 #[cfg(feature = "engine")]
 pub use net::{HttpAnswer, HttpFailure, HttpRequest, HttpSender};

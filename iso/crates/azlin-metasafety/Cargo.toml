@@ -13,11 +13,9 @@ description = "Metadata group safety: the leader's dry run, the crash-loop detec
 [dependencies]
 azlin-proto = { workspace = true }
 azlin-regbase = { workspace = true }
-ed25519-dalek = { workspace = true }
-blake3 = { workspace = true }
+azul-crypto = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 azlin-proto = { workspace = true, features = ["pins"] }
 azlin-registry = { workspace = true, features = ["testkit"] }
-azlin-creds = { workspace = true }

@@ -26,7 +26,7 @@
 //! ([`azlin_space_log`]), and the newest one that this device has accepted has to be in its history.
 //! Otherwise somebody shows this device another history than the one that it knows.
 
-use std::{fmt, future::Future};
+use std::{collections::BTreeSet, fmt, future::Future};
 
 use azlin_known::{Read, Why};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
@@ -35,8 +35,9 @@ use azlin_space_log::{
     LogPoint, Members, Remembered, Unknown,
 };
 use azlin_sync_node::Version;
+use azlin_wire::ids::ObjectName;
 
-use crate::memory::BadHead;
+use crate::{memory::BadHead, unneeded::Named};
 
 /// What the caller knows of one space.
 ///
@@ -439,6 +440,49 @@ impl fmt::Display for Unsure {
     }
 }
 
+/// A head that this device wants to put there.
+///
+/// The storage cannot read the entry, so the head says in the open which objects it needs. The leading
+/// server takes it only when all of these are stored. Example: an entry says "pack 9 is new", and pack 9
+/// never arrived. Every other device would wait for it, and the laptop that has it would free its space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewHead {
+    /// The entry that this device has made for its work.
+    pub entry: EntryRef,
+    /// The object of the entry itself, and the objects that the files need now and did not need under the
+    /// head before, new ones and old ones that are used again. At most 1,025.
+    pub needs: Vec<Named>,
+    /// The objects that nothing needs any more with this head. Only these can be deleted later. At most
+    /// 1,025.
+    pub freed: Vec<Named>,
+}
+
+impl NewHead {
+    /// The most names in one list: 1,024 packs and the entry.
+    const NAMES_MOST: usize = 1025;
+
+    /// What a server would refuse, or what would lose something later.
+    pub(crate) fn check(&self) -> Result<(), NotReady> {
+        let longest = self.needs.len().max(self.freed.len());
+        if longest > NewHead::NAMES_MOST {
+            return Err(NotReady::TooManyNames { count: longest });
+        }
+        let object = self.entry.object();
+        let is_the_entry = |named: &Named| match &named.name {
+            ObjectName::Repository { name } => name.as_str() == object,
+            ObjectName::Pack { .. } | ObjectName::Drop { .. } => false,
+        };
+        if !self.needs.iter().any(is_the_entry) {
+            return Err(NotReady::EntryNotNamed);
+        }
+        let needed: BTreeSet<&ObjectName> = self.needs.iter().map(|named| &named.name).collect();
+        if self.freed.iter().any(|named| needed.contains(&named.name)) {
+            return Err(NotReady::NeededAndFreed);
+        }
+        Ok(())
+    }
+}
+
 /// What became of a new head.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,6 +518,13 @@ pub enum NotReady {
     OtherBase,
     /// It is no entry that the other devices would take.
     Entry(log::Refusal),
+    /// [`NewHead::needs`] does not name the object of the entry. Nobody could read the head then.
+    EntryNotNamed,
+    /// One object stands in both lists of [`NewHead`].
+    NeededAndFreed,
+    /// A list of [`NewHead`] has more than 1,025 names. The caller makes several entries, with one part
+    /// of the work in each.
+    TooManyNames { count: usize },
 }
 
 /// Why a walk through the history ended early.

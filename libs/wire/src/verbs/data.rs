@@ -73,7 +73,7 @@ impl Ask for PackPut {
             return Err(Bad::NotAllowed { field: "pack" });
         }
         match self.class {
-            ObjectClass::Pack | ObjectClass::Repository => Ok(()),
+            ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Records => Ok(()),
             // `pack_commit` refuses the name of a drop, so the whole body would be sent and written for nothing.
             ObjectClass::Drop => Err(Bad::NotAllowed { field: "class" }),
         }
@@ -445,25 +445,7 @@ impl Answer for PackCancelAnswer {}
 
 // ---- object_list ----
 
-words! {
-    /// The kinds of objects of a space.
-    ObjectClass {
-        1 Pack,
-        2 Repository,
-        3 Drop,
-    }
-}
-
-impl ObjectName {
-    #[must_use]
-    pub const fn class(&self) -> ObjectClass {
-        match self {
-            ObjectName::Pack { .. } => ObjectClass::Pack,
-            ObjectName::Repository { .. } => ObjectClass::Repository,
-            ObjectName::Drop { .. } => ObjectClass::Drop,
-        }
-    }
-}
+pub use azlin_regbase::ObjectClass;
 
 choice! {
     /// Where a part of a list begins.

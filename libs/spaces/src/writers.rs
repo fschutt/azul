@@ -14,9 +14,8 @@
 //! - The member had joined and was neither suspended nor removed.
 //! - The device belonged to that member and was not taken out. When administrators let it in, its hold
 //!   (section 7.5) is over by the clock of whoever asks, and nobody took it out before that.
-//! - The member, or a group that it was in, had a role that reads and writes. A role that only writes
-//!   ("uploader") is not enough: whoever puts a new state on top of the log has to know the old one. What
-//!   an uploader sends comes in on another way (`azlin-space-kit`, `uploads`).
+//! - The member, or a group that it was in, had a role that reads and writes. An uploader has none: what he
+//!   sends comes in on another way, through a file request.
 //!
 //! ## What the two places cannot say
 //!
@@ -44,11 +43,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
-use azlin_regbase::SignerPublic;
+use azlin_regbase::Place;
 use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
-use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, PublicKeys, TeamState, Then};
-use azul_crypto::registry::SUITE_STRONG_1024;
+use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, TeamState, Then};
 
 use crate::grant::Grantee;
 use crate::ops::{RekeyReason, SpaceOp};
@@ -83,9 +81,15 @@ impl<'a> Writers<'a> {
                 SpaceOp::Create { first_manager, .. } => {
                     (Grantee::Member(*first_manager), Some(SpaceRole::Manager))
                 }
-                SpaceOp::Grant { grantee, role, .. } => (*grantee, Some(*role)),
+                SpaceOp::Grant { to, role, .. } => (to.grantee(), Some(role.word())),
                 SpaceOp::Revoke { grantee } => (*grantee, None),
-                SpaceOp::Rekey { .. } | SpaceOp::History { .. } => continue,
+                SpaceOp::Rekey { .. }
+                | SpaceOp::History { .. }
+                | SpaceOp::Keep(_)
+                | SpaceOp::RequestSet(_)
+                | SpaceOp::RequestEnd { .. }
+                | SpaceOp::LogEndAdd { .. }
+                | SpaceOp::Stop { .. } => continue,
             };
             roles.entry(grantee).or_default().push((record.seq, role));
         }
@@ -226,8 +230,8 @@ impl<'a> Writers<'a> {
         Read::Known(MayWrite::NoMore { since })
     }
 
-    /// Whether an entry of this author counts with a new key that does not name it. `team_log` is the place of
-    /// the team log that the key names.
+    /// Whether an entry of this author counts with a new key that does not name it. `team` is the place of the
+    /// team log that the key names.
     ///
     /// The devices look the author up at that place, and at the stamp that the entry of the key gets. So the
     /// `now` of these lists has to be that stamp, and the node asks this in the same step in which it takes
@@ -241,7 +245,7 @@ impl<'a> Writers<'a> {
     /// Implements planning/architecture.md section 5.6 ("What a new key says").
     ///
     /// Caller: the node, for `azlin_space_log::HeadMove` (SPACES-APPLY).
-    pub fn with_a_new_key(&self, author: &Author, team_log: ChainSeq) -> Read<WithTheKey> {
+    pub fn with_a_new_key(&self, author: &Author, team: &Place) -> Read<WithTheKey> {
         let now = self.still(author);
         now.and_then(|now| match (now, author.home) {
             (MayWrite::NoMore { .. }, _) => Read::Known(WithTheKey::Falls),
@@ -251,7 +255,7 @@ impl<'a> Writers<'a> {
                 let account = self.space.account;
                 let newest = self.space.chain.entries().last();
                 let place = newest.map_or(ChainSeq::MIN, |entry| entry.seq);
-                self.team_at(account, team_log).map(|(_, then)| {
+                self.team_at(account, team.seq).map(|(_, then)| {
                     let caps = self.caps((account, &author.member), &then, place, self.now);
                     let device = then.device(&author.device);
                     let is_there = device.is_some_and(|it| it.state != DeviceState::Revoked);
@@ -298,10 +302,6 @@ impl<'a> Writers<'a> {
                 },
             });
             let mut due: BTreeSet<Due> = by_the_list.collect();
-            match self.ended_uploads(own, key) {
-                Ok(ended) => due.extend(ended),
-                Err(NotReadSoFar { .. }) => return Read::NotKnown(Why::NoAnswer),
-            }
             for team in self.teams.iter().copied() {
                 match self.taken_out(team, key) {
                     Ok(out) => due.extend(out),
@@ -312,61 +312,6 @@ impl<'a> Writers<'a> {
             }
             Read::Known(due.into_iter().collect())
         })
-    }
-
-    /// The entries of the member list since this key that ended a grant which only writes, when somebody could
-    /// make entries with it.
-    ///
-    /// Such a grant needs another one beside it that reads, and only who knows the groups sees the two
-    /// together. So [`SpaceState::rekey_due`] does not have this reason. Example: Bob is a viewer, and his
-    /// group "sales" is an uploader, so he may change files. Then "sales" has no role any more. Bob has the
-    /// key, and his entries from before would count for ever. Somebody in "sales" who is no viewer never had
-    /// the key, and for him alone the space needs no new one.
-    fn ended_uploads(
-        &self,
-        team: &'a TeamState,
-        key: &EntryRecord,
-    ) -> Result<Vec<Due>, NotReadSoFar> {
-        let mut due = Vec::new();
-        let entries = self.space.chain.entries().iter();
-        for entry in entries.filter(|entry| entry.seq > key.seq) {
-            let grantee = match &entry.op {
-                SpaceOp::Grant { grantee, .. } | SpaceOp::Revoke { grantee } => *grantee,
-                SpaceOp::Create { .. } | SpaceOp::Rekey { .. } | SpaceOp::History { .. } => {
-                    continue
-                }
-            };
-            let Some(earlier) = place_before(entry.seq) else {
-                continue;
-            };
-            let had = self.caps_at(&grantee, earlier);
-            let has = self.caps_at(&grantee, entry.seq);
-            if had.can_read() || !had.can_write() || has.can_write() {
-                continue;
-            }
-            // An entry of the team's log can have the same second, and nobody knows which one was first.
-            let ends = [entry.at, a_second_after(entry.at)];
-            let places = ends
-                .into_iter()
-                .filter_map(|end| team.last_place_before(end));
-            for place in places {
-                let then = team.at_place(place)?;
-                let caps = |member: &MemberId, place: ChainSeq| {
-                    self.caps((team.account(), member), &then, place, entry.at)
-                };
-                let mut all = team.members().map(|member| member.id);
-                if all.any(|id| lost_a_right(caps(&id, earlier), caps(&id, entry.seq))) {
-                    due.push(Due {
-                        since: entry.at,
-                        reason: DueReason::Grant {
-                            grantee,
-                            reason: RekeyReason::Removal,
-                        },
-                    });
-                }
-            }
-        }
-        Ok(due)
     }
 
     /// Everybody who lost a right in the space with an entry of the team's log since this key.
@@ -555,7 +500,7 @@ impl Members for Writers<'_> {
                         return Read::Known(Writer::MayNot);
                     }
                     match device.counts(self.now) {
-                        Counts::Yes => key_of(device.keys),
+                        Counts::Yes => Read::Known(Writer::May(device.keys.signer().clone())),
                         Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
                         Counts::No => Read::Known(Writer::MayNot),
                     }
@@ -570,17 +515,5 @@ impl Members for Writers<'_> {
         } else {
             Read::NotKnown(Why::NoAnswer)
         }
-    }
-}
-
-/// The key with which a device signs entries. A device that has only a key of the old kind signs none.
-fn key_of(keys: &PublicKeys) -> Read<Writer> {
-    let bundle = match &keys.strong {
-        Some(bundle) => bundle,
-        None => return Read::NotThere,
-    };
-    match SignerPublic::new(SUITE_STRONG_1024, bundle) {
-        Ok(key) => Read::Known(Writer::May(key)),
-        Err(_no_key_of_this_suite) => Read::NotKnown(Why::Unreadable),
     }
 }

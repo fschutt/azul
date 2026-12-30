@@ -14,6 +14,12 @@ publish = false
 name = "azlin_sync_node"
 
 [dependencies]
+# The one codec of what is signed.
+azlin-cbor = { path = "../cbor" }
+# What a pack is: its id.
+azlin-content = { path = "../content" }
+# The id of a link, which a record can name.
+azlin-links = { path = "../links" }
 azlin-seams = { path = "../seams" }
 azlin-chain = { path = "../chain" }
 # The place in the team log that a head names.

@@ -914,6 +914,7 @@ azctl-mapedit-field-formats = Version der Formate
 azctl-mapedit-field-placement = Version der Platzierung
 azctl-mapedit-field-group-bits = Platzierungsgruppen als Zweierpotenz
 azctl-mapedit-field-votes = Anzahl der Stimmen
+azctl-mapedit-field-receipts = Server, die eine Datei bestätigen
 azctl-mapedit-field-pieces = Teile mit Daten + Reserve
 azctl-mapedit-field-every-dc = gleicher Anteil für jedes Rechenzentrum
 azctl-mapedit-field-every-server = gleicher Anteil für jeden Server

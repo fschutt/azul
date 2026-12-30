@@ -769,6 +769,9 @@ fn key_rows(gens: &[u32]) -> Vec<u8> {
         .iter()
         .map(|g| azlin_proto::placement::sign::KeyRow {
             gen: *g,
+            cluster: "eu1".into(),
+            uses: "map".into(),
+            lowest: 0,
             pubkey: format!("key of {g}"),
             vouch: "the root's word".into(),
             activated_at: 10,
