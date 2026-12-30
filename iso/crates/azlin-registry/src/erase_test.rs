@@ -31,6 +31,7 @@ use crate::account::{
 };
 use crate::apply::refusal_defects;
 use crate::columns::REGISTRY_COLUMNS;
+use crate::damaged::Called;
 use crate::digest::registry_digest;
 use crate::entries::{EntryRow, LogMark};
 use crate::erase_rows::{open_to, standing_of, OpenTo, Owner};
@@ -323,6 +324,7 @@ fn tables(account: AccountId, state: AccountState, spaces: [SpaceId; 2]) -> Vec<
                 of,
                 place: wrapped(key_of, kind, 9).place(),
                 envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
+                called: Called::Never,
             }),
         })
     };

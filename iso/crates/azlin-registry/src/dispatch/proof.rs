@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use azlin_chain::{Signed, SpaceHead, TeamHead};
+use azlin_creds::Certificate;
 use azlin_guest_proof::{
     is_out, show_out, show_out_of_a_space, show_request, Me, NotShown, RightEntries, RowSays,
 };
@@ -26,6 +27,7 @@ use azlin_seams::ChainSeq;
 use azlin_spaces::{Grantee, SpaceState};
 use azlin_teamlog::rows::RowId;
 use azlin_wire::head::Header;
+use azlin_wire::values::CertificateBytes;
 use azlin_wire::verbs::{RightProof, SpaceEntry, TeamEntry};
 
 use super::guests::{team_to_sign, TeamToSign};
@@ -68,21 +70,29 @@ impl Unsigned {
     /// The proof, as it goes to the device. `None`: a head is missing, or one of them names another end than the entries were read with. The same head
     /// may have been signed a minute ago: that is one with an earlier time.
     ///
+    /// `certificate` is the one of the key that signed the heads, and both have to be signed with this one. Example: the key changes every 30 days, and
+    /// one head was signed a moment before that. Then the answer is `None` too, and the next one is right. The device needs the certificate, because it
+    /// can have been off for months, and whoever is out gets no new credential.
+    ///
     /// Caller: the node, after the metadata group has signed [`Unsigned::team`] and [`Unsigned::space`].
     #[must_use]
     pub fn signed(
         self,
         team: Signed<TeamHead>,
         space: Option<Signed<SpaceHead>>,
+        certificate: &Certificate,
     ) -> Option<RightProof> {
         let place = space.as_ref().map(|head| head.told().place);
         let is_right = team.told().place == self.team.place
             && place == self.space.as_ref().map(|head| head.place);
-        if is_right {
-            self.entries.with_heads(team, space)
-        } else {
-            None
+        let key = certificate.cred_pub.id();
+        let of_this_key =
+            team.signer() == key && space.as_ref().is_none_or(|head| head.signer() == key);
+        if !is_right || !of_this_key {
+            return None;
         }
+        let certificate = CertificateBytes::new(certificate.encode().ok()?)?;
+        self.entries.with_heads(team, space, certificate)
     }
 }
 

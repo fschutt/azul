@@ -247,7 +247,8 @@ async fn fetch(
     let group = group.ok_or_else(|| {
         Refused::NotAnOrder(format!("the copy has no directory `{}`", asked.group))
     })?;
-    let taken = offsite::fetch_snapshot(&copy.at(&group.dir), asked.snapshot, to);
+    let there = copy.at(&group.dir);
+    let taken = offsite::fetch_snapshot(&there, asked.snapshot, to);
     let taken = taken.await.map_err(Refused::NotNow)?.ok_or_else(|| {
         Refused::NotNow("the snapshot does not say when it was made, so nobody knows which lines of the list it lacks".into())
     })?;

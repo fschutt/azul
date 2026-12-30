@@ -30,6 +30,7 @@ use azlin_wire::verbs::{TeamChange, WrapKind, WrapPlace};
 
 use super::outside::context;
 use super::rows::{broken, NotTaken, Rows};
+use crate::damaged::Called;
 use crate::dispatch::spaces::sealed::outside;
 use crate::error::StoreError;
 use crate::space_rows::Further;
@@ -209,8 +210,7 @@ impl<'s> Claims<'s> {
                 | WrapKind::Escrow
                 | WrapKind::Older
                 | WrapKind::Names
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress,
+                | WrapKind::Recovery,
             )
             | (
                 TeamKeyOf::Names,
@@ -219,8 +219,7 @@ impl<'s> Claims<'s> {
                 | WrapKind::SpaceKey
                 | WrapKind::Escrow
                 | WrapKind::Older
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress,
+                | WrapKind::Recovery,
             ) => Err(KeyRefused::NotOfTheTeam),
         }
     }
@@ -272,10 +271,9 @@ impl<'s> Claims<'s> {
                 }
                 return link(place, member.key_epoch, id_of(keys));
             }
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => return Err(KeyRefused::NotOfTheTeam),
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => {
+                return Err(KeyRefused::NotOfTheTeam)
+            }
         };
         if claim {
             Ok(())
@@ -451,10 +449,7 @@ fn stored_of(
                 epoch: place.epoch,
                 to: place.recipient,
             },
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => return Ok(Further::Yes),
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => return Ok(Further::Yes),
         };
         stored.entry(name).or_default().push(key);
         Ok(Further::Yes)
@@ -497,6 +492,7 @@ pub(super) fn take<V: RegistryRead>(
                 of,
                 place,
                 envelope: wrap.envelope.clone(),
+                called: Called::Never,
             });
         }
     }
