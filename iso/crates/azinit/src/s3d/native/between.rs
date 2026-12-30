@@ -6,7 +6,9 @@
 //! question whose header was read, a stream of bytes in and one out. All of that fits through a pair of local sockets, so the
 //! door can become a program of its own, and whoever takes it over has an open socket and no more.
 
+use std::fmt;
 use std::future::Future;
+use std::net::{IpAddr, Ipv6Addr};
 
 use azlin_proto::contract4::native::Status;
 use azlin_wire::bad::{Bad, NotWritten};
@@ -19,10 +21,80 @@ use bytes::Bytes;
 /// TLS 1.3. A proof over it holds on this connection alone.
 pub type ExporterValue = [u8; 64];
 
+/// The network that a connection comes from, for everything that is counted by address.
+///
+/// Whoever has one address of IPv6 has all of them with the same first half, so only that half counts. An IPv4 address counts as a whole, also in
+/// the clothes of IPv6. Example: `2001:db8:1:2::7` and `2001:db8:1:2:aaaa::1` are one network, `192.0.2.7` and `192.0.2.8` are two.
+///
+/// It stays in memory. No log line, no file and no entry has it, and its `Debug` does not show it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComesFrom([u8; 16]);
+
+impl ComesFrom {
+    pub const LEN: usize = 16;
+
+    #[must_use]
+    pub fn of(address: IpAddr) -> ComesFrom {
+        match address.to_canonical() {
+            // no network of the other kind begins with zeros and goes on like this
+            IpAddr::V4(four) => ComesFrom(four.to_ipv6_mapped().octets()),
+            IpAddr::V6(six) => {
+                let [a, b, c, d, ..] = six.segments();
+                ComesFrom(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).octets())
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 16]) -> ComesFrom {
+        ComesFrom(bytes)
+    }
+
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
+impl fmt::Debug for ComesFrom {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ComesFrom(..)")
+    }
+}
+
 /// One connection, before it said who it is.
 #[derive(Debug, Clone, Copy)]
 pub struct Link {
     pub exporter: ExporterValue,
+    /// Whoever types passwords of links is counted by it.
+    pub from: ComesFrom,
+}
+
+impl Link {
+    /// The length of [`Link::to_bytes`].
+    pub const LEN: usize = 64 + ComesFrom::LEN;
+
+    /// The connection as the door names it to the store: the value of its ends, and then its network.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; Link::LEN] {
+        let mut bytes = [0; Link::LEN];
+        let (exporter, from) = bytes.split_at_mut(self.exporter.len());
+        exporter.copy_from_slice(&self.exporter);
+        from.copy_from_slice(&self.from.0);
+        bytes
+    }
+
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8; Link::LEN]) -> Link {
+        let mut link = Link {
+            exporter: [0; 64],
+            from: ComesFrom([0; ComesFrom::LEN]),
+        };
+        let (exporter, from) = bytes.split_at(link.exporter.len());
+        link.exporter.copy_from_slice(exporter);
+        link.from.0.copy_from_slice(from);
+        link
+    }
 }
 
 /// The first bytes of an answer: the status and the header, as they go over the wire. The status stands

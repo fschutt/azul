@@ -588,6 +588,7 @@ fn s9d_21_refusals_are_named_in_2_5() {
         ),
         (AccountRefusal::Erased, Code::Conflict, "erased"),
         (AccountRefusal::NotErased, Code::Conflict, "not_erased"),
+        (AccountRefusal::NoSuchLink, Code::NotFound, "no_such_link"),
     ];
     assert_eq!(table.len(), AccountRefusal::ALL.len());
     let mut words = BTreeSet::new();

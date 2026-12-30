@@ -340,6 +340,19 @@ fn servers_that_do_not_know_the_time_are_not_asked_again_at_once() {
     );
 }
 
+/// The operator sets a folder back, and that takes seconds. A new head waits for it, at the same server, and a person reads why.
+#[test]
+fn a_head_waits_while_the_files_are_set_back() {
+    let set_back = Claimed::of(asks_to_wait(WhyWait::SetBack));
+    let next = attempts().refused(Verb::HeadSet, set_back.clone(), &mut Always(0));
+    assert!(matches!(next, Next::Again { at: At::Same, .. }), "{next:?}");
+    let end = end_of(|attempts| attempts.refused(Verb::HeadSet, set_back.clone(), &mut Always(0)));
+    assert_eq!(
+        end.to_string(),
+        "the files of this folder are being set back right now; it goes on by itself"
+    );
+}
+
 /// A server that is cut off from the others says so to the `hello` already. The next server is asked, as
 /// after a question. When it is only busy, the same one is asked again.
 #[test]

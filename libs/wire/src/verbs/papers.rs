@@ -94,18 +94,16 @@ impl Worth for LastEntry {
     }
 }
 
-/// How far the files of a space go. `restores` counts for this space: a `restore_as_of` of this one space is in it too.
+/// How far the files of a space go. The first entry always gets the number 1, so `Never` names none. `restores` counts for this space: a `restore_as_of` of this one space is in it too.
 impl Worth for SpaceLog {
     const KIND: Kind = cases! {
-        1 Never { next: NonZeroU64, restores: RestoreEpoch },
+        1 Never { restores: RestoreEpoch },
         2 At { entry: LastEntry, restores: RestoreEpoch },
     };
 
     fn to_value(&self) -> Value {
         Value::Array(match self {
-            SpaceLog::Never { next, restores } => {
-                vec![Value::Uint(1), next.to_value(), restores.to_value()]
-            }
+            SpaceLog::Never { restores } => vec![Value::Uint(1), restores.to_value()],
             SpaceLog::At { entry, restores } => {
                 vec![Value::Uint(2), entry.to_value(), restores.to_value()]
             }
@@ -116,7 +114,6 @@ impl Worth for SpaceLog {
         let (number, mut parts) = Parts::of(value, field)?;
         let log = match number {
             1 => SpaceLog::Never {
-                next: parts.take("next")?,
                 restores: parts.take("restores")?,
             },
             2 => SpaceLog::At {

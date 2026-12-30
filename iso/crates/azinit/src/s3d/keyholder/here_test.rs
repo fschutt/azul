@@ -208,3 +208,23 @@ fn one_account_gets_so_many_papers_in_an_hour_and_the_others_get_theirs() {
     let later = begin + Duration::from_secs(60 * 60);
     assert_eq!(papers.one_more(greedy, later), Ok(()));
 }
+
+/// A link of the account stands on a page that a million people read. RED when their credentials and those of the account's own devices are
+/// counted together: then nobody of the account gets in any more, and a stranger decides when.
+#[tokio::test]
+async fn strangers_at_a_link_take_no_paper_away_from_the_devices_of_its_account() {
+    let bed = Bed::founded().await;
+    let id = bed.keys.open().await.unwrap();
+    let account = facts(1, at(60)).account;
+    for _ in 0..VISITS_IN_AN_HOUR {
+        bed.keys.held.count(For::Visit(account)).unwrap();
+    }
+    let visitor = bed.keys.credential(id, facts(1, at(60))).await;
+    assert_eq!(visitor, Err(NotSigned::TooMany));
+    let device = GrantClaims {
+        device: Some(DeviceId::from_bytes([6; 16])),
+        holder: PaperFor::Key(SignerId::from_bytes([7; 48])),
+        ..facts(1, at(60))
+    };
+    assert!(bed.keys.credential(id, device).await.is_ok());
+}

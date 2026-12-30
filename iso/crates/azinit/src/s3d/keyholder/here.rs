@@ -22,7 +22,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use azlin_creds::{AssertionClaims, AssertionIssuer, CredentialIssuer, GrantClaims, Signer};
+use azlin_creds::{
+    AssertionClaims, AssertionIssuer, CredentialIssuer, GrantClaims, Holder as PaperFor, Signer,
+};
 use azlin_keys::OsEntropy;
 use azlin_proto::keys::Seed;
 use azlin_proto::placement::ServerId;
@@ -55,6 +57,9 @@ pub(super) const GROUP: MetaGroupId = MetaGroupId::FIRST;
 /// So many papers one account gets in an hour. Ten thousand devices that all come back in the morning get their credentials and some
 /// assertions each (est.).
 const PAPERS_IN_AN_HOUR: u32 = 50_000;
+/// So many credentials for its links one account gets in an hour (est.). They have a count of their own: strangers open a link as often as they
+/// like, and that must not take the papers away from the devices of the account.
+const VISITS_IN_AN_HOUR: u32 = 200_000;
 /// So many signed heads one account gets in an hour, those of its team log and of all its spaces (est.). A head counts for ten minutes, so
 /// the answers of these minutes can have the same one.
 const HEADS_IN_AN_HOUR: u32 = 200_000;
@@ -105,6 +110,8 @@ pub enum NoStep {
 /// For whom something is signed. Each account has so many papers and so many heads in an hour.
 pub(super) enum For {
     Paper(AccountId),
+    /// Somebody who opened a link of the account.
+    Visit(AccountId),
     Head(AccountId),
     /// The time, which many devices get in one document.
     Everybody,
@@ -217,6 +224,7 @@ struct Held {
     clock: OwnClock,
     opened: Mutex<Option<Arc<Opened>>>,
     papers: Mutex<Papers>,
+    visits: Mutex<Papers>,
     heads: Mutex<Papers>,
     all: Mutex<All>,
 }
@@ -254,6 +262,7 @@ impl Keys {
             clock,
             opened: Mutex::new(None),
             papers: Mutex::new(Papers::new(PAPERS_IN_AN_HOUR)),
+            visits: Mutex::new(Papers::new(VISITS_IN_AN_HOUR)),
             heads: Mutex::new(Papers::new(HEADS_IN_AN_HOUR)),
             all: Mutex::new(All::new()),
         };
@@ -417,6 +426,7 @@ impl Held {
         let now = Instant::now();
         let counted = match whom {
             For::Paper(account) => Some((&self.papers, account)),
+            For::Visit(account) => Some((&self.visits, account)),
             For::Head(account) => Some((&self.heads, account)),
             For::Everybody => None,
         };
@@ -587,7 +597,11 @@ impl Signs for Keys {
         key: SignerId,
         facts: GrantClaims,
     ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
-        let (whom, at) = (For::Paper(facts.account), facts.issued_at);
+        let whom = match &facts.holder {
+            PaperFor::Key(_) => For::Paper(facts.account),
+            PaperFor::WhoeverHasIt => For::Visit(facts.account),
+        };
+        let at = facts.issued_at;
         Box::pin(self.sign(key, whom, at, move |open| {
             let expires_at = end_of(&facts).ok_or("a credential that ends before it begins")?;
             let facts = GrantClaims {
