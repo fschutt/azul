@@ -269,6 +269,7 @@ pub(crate) fn whom_it_is_about(state: &TeamState, op: &Op) -> Option<MemberId> {
         | Op::DeviceRefuse { .. }
         | Op::Stop { .. }
         | Op::AccountDelete => None,
+        Op::OrderCarry { order } => whom_it_is_about(state, &order.says().op),
     }
 }
 

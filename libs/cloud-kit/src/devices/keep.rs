@@ -17,7 +17,6 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NewWays, NoEntry, NoPersonKey, Renewed},
     new_keys::{
@@ -159,7 +158,7 @@ impl ThisDevice {
             if seen.list.account() != seen.team.account() {
                 return Ok(SpaceKeyNow::OfAnotherAccount);
             }
-            let restores = Arc::new(Restores::new());
+            let restores = Arc::clone(seen.list.restores());
             let now = self.now()?;
             let lists = JustRead::of(&seen.team, &seen.list, restores, self.own(), now);
             let lists = lists.map_err(Fault::NoNewKey)?;

@@ -1371,6 +1371,7 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-invitation-v1", "hash: the secret of an invitation"),
     ("azlin-link-device-v1", "hash: a device that opened a link"),
     ("azlin-link-state-v1", "hash: the state of a link"),
+    ("azlin-list-times-v1", "hash: the times of the entries of a list"),
     (
         "azlin-operator-card-mark-v1",
         "hash: the short mark of a card",

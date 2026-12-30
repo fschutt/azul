@@ -9,18 +9,20 @@ use std::sync::Arc;
 
 use azlin_keys::{Clock, ClockError, Span, UnixTime};
 use azlin_regbase::LeaderTime;
+use serde::{Deserialize, Serialize};
 
 /// So far may a time lie from the clock of this server, before it or after it. The stamp can come from another server, whose clock is some
 /// seconds off, and a head counts for ten minutes too.
 pub const APART_MOST: Span = Span::minutes(10);
 
 /// A time that is not signed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnotherTime {
     #[error("the time {asked} lies more than ten minutes away from the clock of this server, which says {own}")]
     TooFar { asked: u64, own: u64 },
-    #[error("{0}")]
-    NoClock(ClockError),
+    #[error("the clock of this server does not say the time")]
+    NoClock,
 }
 
 /// The clock of the server on which the keys lie.
@@ -51,13 +53,21 @@ impl OwnClock {
         OwnClock(Arc::new(clock))
     }
 
+    /// The time that it shows, in seconds.
+    ///
+    /// # Errors
+    /// It does not say the time.
+    pub fn now(&self) -> Result<u64, AnotherTime> {
+        let now = self.0.now().map_err(|_| AnotherTime::NoClock)?;
+        Ok(now.as_secs())
+    }
+
     /// Looks whether `asked` is near the time that this clock shows.
     ///
     /// # Errors
     /// It is not, or the clock does not say the time. Then nothing is signed.
     pub fn agrees(&self, asked: LeaderTime) -> Result<(), AnotherTime> {
-        let own = self.0.now().map_err(AnotherTime::NoClock)?;
-        let (asked, own) = (asked.as_secs(), own.as_secs());
+        let (asked, own) = (asked.as_secs(), self.now()?);
         if asked.abs_diff(own) > APART_MOST.as_secs() {
             return Err(AnotherTime::TooFar { asked, own });
         }

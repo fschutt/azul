@@ -4,7 +4,8 @@
 //! programs beside it ([`Beside`]) follow the store that runs: node.toml says which lines a store gets, and at the other end of each line stands one
 //! program. They start and end with a new start of the store, and go on when the store ends and comes back.
 //!
-//! On the way down those that the store asks end after it. The door and the store hear it at the same time.
+//! On the way down those that the store asks end after it. The door and the store hear it at the same time. The program with the keys has no end of
+//! its own: it writes a number before it says that it did, so it can be ended at any moment.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use crate::contract::exit::CrashWindow;
 const STORE_ENDS: Duration = Duration::from_secs(40);
 /// The same for the door: the answers that are on their way. Its own limit is shorter ([`super::door`]).
 const DOOR_ENDS: Duration = Duration::from_secs(10);
-/// The same for `rows` and `copy`. The store has ended, so nobody asks them anything.
+/// The same for `rows`, `copy` and `keys`. The store and the door have ended, so nobody asks them anything.
 const OTHERS_END: Duration = Duration::from_secs(2);
 
 /// The programs that init runs.
@@ -119,7 +120,7 @@ impl Children {
             store.stop(STORE_ENDS);
         }
         self.stop_beside(&[Beside::Door], DOOR_ENDS);
-        self.stop_beside(&[Beside::Rows, Beside::Copy], OTHERS_END);
+        self.stop_beside(&[Beside::Rows, Beside::Copy, Beside::Keys], OTHERS_END);
     }
 
     fn stop_beside(&mut self, which: &[Beside], within: Duration) {
@@ -155,6 +156,9 @@ fn follow_with(
     between: &Arc<Between>,
     made: impl Fn(Supervisor) -> Supervisor,
 ) {
+    for child in beside.iter_mut() {
+        child.set_data_dirs(store.data_dirs());
+    }
     if store.child.is_none() {
         // whatever the next one gets, those that are there wait for it
         return;
@@ -172,6 +176,7 @@ fn follow_with(
         // one that is on its way out is still there, and the next pass of the main loop starts the new one
         if !beside.iter().any(|child| child.is_beside() == Some(which)) {
             let mut child = made(Supervisor::beside(which, node_toml, between));
+            child.set_data_dirs(store.data_dirs());
             child.start();
             beside.push(child);
         }

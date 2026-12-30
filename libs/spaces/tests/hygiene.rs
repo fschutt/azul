@@ -873,6 +873,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "sixty_four_orders_of_one_person_wait_and_no_more",
     ),
     (
+        "spaces_was_out_unseen",
+        "an_entry_from_before_somebody_came_back_is_not_beyond_doubt",
+    ),
+    (
         "spaces_writer_at_his_own_place",
         "who_left_the_group_before_it_got_the_role_does_not_write_with_it",
     ),

@@ -1411,6 +1411,60 @@ fn since_when_somebody_may_not_write_is_known() {
     );
 }
 
+/// Bob (5) is out of the group from 2,000 to 3,000, and Carol (7) is suspended from then on until a day after an
+/// administrator has taken it back. Their entries that name a place from before they came back can be from the time in
+/// between, so the managers get to see them.
+#[test]
+fn an_entry_from_before_somebody_came_back_is_not_beyond_doubt() {
+    const A_DAY: u64 = 86_400;
+    let laptop = Laptop::new();
+    let still_at = |w: &World, team: &Team, now: u64, n: u8, named: Position| {
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams, &team.restores, at(now));
+        writers.still_at(&author(n), &named)
+    };
+    let was_out = Read::Known(MayWrite::WasOut { since: at(2_000) });
+    let still = Read::Known(MayWrite::Still);
+
+    let (mut w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    assert_eq!(still_at(&w, &team, 1_500, 5, places(2, before)), still);
+    team.puts(5, 2, false, 2_000);
+    let out = team.place();
+    let gone = still_at(&w, &team, 2_500, 5, places(2, before));
+    assert_eq!(gone, Read::Known(MayWrite::NoMore { since: at(2_000) }));
+    team.puts(5, 2, true, 3_000);
+    let again = team.place();
+    let bobs = |w: &World, place: u64| still_at(w, &team, 4_000, 5, places(2, place));
+    assert_eq!(bobs(&w, before), was_out);
+    assert_eq!(bobs(&w, out), was_out);
+    assert_eq!(bobs(&w, again), still);
+    assert_eq!(bobs(&w, again + 1), Read::NotKnown(Why::NoAnswer));
+    let carols = still_at(&w, &team, 4_000, 7, places(2, before));
+    assert_eq!(carols, still, "she was never out");
+
+    // Somebody has made a new key before Bob came back, and had read that he was out. By this key each entry of his that
+    // names an older place is refused, so nobody has to look at one.
+    w.account.log.newest = seq(out);
+    w.clock = 2_500;
+    w.do_by(1, rekey_op(2, 2));
+    assert_eq!(bobs(&w, before), still);
+
+    // No entry of the log comes on the day on which Carol is back.
+    let (w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    team.adds(1, &[], Op::MemberSuspend { member: member(7) }, 2_000);
+    team.adds(1, &[], Op::MemberResume { member: member(7) }, 3_000);
+    let taken_back = team.place();
+    team.joins(8, 3_000 + A_DAY + 60);
+    let after = team.place();
+    let now = 3_000 + 2 * A_DAY;
+    let carols = |place| still_at(&w, &team, now, 7, places(2, place));
+    assert_eq!(carols(before), was_out);
+    assert_eq!(carols(taken_back), was_out);
+    assert_eq!(carols(after), still);
+}
+
 /// Bob (5) leaves the group and comes back. A manager reads the team log from a server that is behind, and
 /// his new key names a place in between. With it Bob's entry from before would fall on every device, although
 /// he may write now. So the node asks for the place that the key names.

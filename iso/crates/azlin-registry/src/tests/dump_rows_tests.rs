@@ -31,7 +31,7 @@ use crate::rows::{
 use crate::share_rows::{example, RequestNow, ShareFact, ShareRowOf};
 use crate::space_rows::{KeyFor, KeyRow, SpaceFact, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryStore};
-use crate::sync_rows::{AccountLogs, SignedRow, SpaceSync, SyncFact, SyncRow};
+use crate::sync_rows::{AccountUses, SignedRow, SpaceSync, SyncFact, SyncRow};
 use crate::team_rows::{TeamFact, TeamRowOf};
 use crate::testkit::{FaultyRead, Fixture};
 
@@ -295,8 +295,9 @@ fn rows() -> Vec<Change> {
         }),
         share_row(ANNA, link()),
         share_row(ANNA, ShareFact::Request(request)),
-        sync_row(SyncFact::Account(AccountLogs {
+        sync_row(SyncFact::Account(AccountUses {
             bytes: ByteCount::new(77),
+            spaces: 1,
         })),
         sync_row(SyncFact::Now(PHOTOS, SpaceSync::EMPTY)),
         sync_row(SyncFact::OfTeam(SignedRow {
@@ -375,8 +376,9 @@ fn rows_of_somebody_else_stay() {
         ..entry(LogOf::Team, 0)
     };
     let note = TeamFact::Note(PHONE, SealedNote::new(vec![2; 50]).unwrap());
-    let restores = SyncFact::Account(AccountLogs {
+    let restores = SyncFact::Account(AccountUses {
         bytes: ByteCount::new(5),
+        spaces: 1,
     });
     group
         .commit(&[

@@ -1,11 +1,12 @@
-//! The lines of init (`util::line`) between the store and the two programs beside it.
+//! The lines of init (`util::line`) between the store and the programs beside it that it asks.
 //!
 //! ```text
 //!  store ══ rows ════► azinit rows ───► the control database
 //!  store ══ copies ══► azinit copy ───► the other provider
+//!  store ══ keys ════► azinit keys      which has the secret keys of the server
 //! ```
 //!
-//! init makes both lines and gives each program its end. The store opens a wire for each question, and the program takes the wires one after
+//! init makes the lines and gives each program its end. The store opens a wire for each question, and the program takes the wires one after
 //! the other ([`Wires`]). Neither side can find the other one in another way.
 
 use std::io;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use super::talk::{Opens, Stream};
 use crate::contract::started::{LineEnd, LineName, Lines};
+use crate::s3d::keyholder::far::Connects;
 #[cfg(target_os = "linux")]
 use crate::util::line::Line;
 
@@ -31,10 +33,12 @@ pub struct Beside {
     pub rows: Option<Arc<dyn Opens>>,
     /// Copies to the other provider.
     pub copies: Option<Arc<dyn Opens>>,
+    /// Has the secret keys of the server.
+    pub keys: Option<Arc<dyn Connects>>,
 }
 
 impl Beside {
-    /// Takes the store's ends of both lines. Call it in a runtime.
+    /// Takes the store's ends of these lines. Call it in a runtime.
     ///
     /// # Errors
     /// init sent something else than the end of a line.
@@ -43,6 +47,7 @@ impl Beside {
         Ok(Beside {
             rows: opens(LineName::Rows)?,
             copies: opens(LineName::Copies)?,
+            keys: lines.take(LineName::Keys).map(connects).transpose()?,
         })
     }
 }
@@ -57,6 +62,17 @@ impl Opens for Line {
 #[cfg(target_os = "linux")]
 fn opens(end: LineEnd) -> io::Result<Arc<dyn Opens>> {
     Ok(Arc::new(Line::of(end)?))
+}
+
+/// A question about a key waits on its own thread, because the libraries that want an answer cannot wait in another way.
+#[cfg(target_os = "linux")]
+fn connects(end: LineEnd) -> io::Result<Arc<dyn Connects>> {
+    Ok(Arc::new(Line::of(end)?))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn connects(_: LineEnd) -> io::Result<Arc<dyn Connects>> {
+    Err(no_line())
 }
 
 #[cfg(not(target_os = "linux"))]

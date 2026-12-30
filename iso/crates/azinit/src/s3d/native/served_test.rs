@@ -81,6 +81,8 @@ impl Behind for Store {
 
 struct Bed {
     door: Line,
+    /// The same end, for bytes that a line does not send.
+    end: OwnedFd,
     served: Served,
     bodies: mpsc::UnboundedReceiver<(usize, Result<(), Broke>)>,
     guests: Arc<AtomicUsize>,
@@ -107,6 +109,7 @@ impl Bed {
             running: Arc::clone(&running),
         };
         Bed {
+            end: door.try_clone().unwrap(),
             door: Line::of(door).unwrap(),
             served: serve(line, store, MOST).unwrap(),
             bodies,
@@ -238,6 +241,15 @@ async fn nonsense_on_the_line_stops_nobody() {
 
 /// A door that was taken over opens as much as it can. The store works on so many questions as an honest door would ask, and holds as many
 /// connections.
+/// A message of no bytes looks as if the other end had let go. RED when the store believes it and hears no door any more.
+#[tokio::test]
+async fn an_empty_message_does_not_end_the_line() {
+    let bed = Bed::new();
+    rustix::net::send(&bed.end, &[], rustix::net::SendFlags::DONTWAIT).unwrap();
+    let client = bed.connects().await;
+    assert_eq!(asks(&client, &written(a_ping(), b""), &[]).await, yes());
+}
+
 #[tokio::test]
 async fn a_door_gets_no_more_than_its_share() {
     let bed = Bed::new();

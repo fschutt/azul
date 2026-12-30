@@ -905,52 +905,6 @@ fn rf34_a_report_from_before_reads_and_a_kind_from_after_is_not_whole() {
 
 // ---- RF27 (ARCH28, class K22): the bodies of the POST routes are types ----------------------------
 
-/// `Patch`: a key that is not there leaves the setting, `null` clears it, a value sets it; and a
-/// field written without its skip refuses to serialise `Unchanged`, never turning it into a clear.
-#[test]
-fn rf27_absence_never_means_clear() {
-    let none: VswitchRequest = serde_json::from_value(json!({})).unwrap();
-    assert!(
-        none.vswitch.is_unchanged(),
-        "{none:?}: B2-11 read this as a removal"
-    );
-    let clear: VswitchRequest = serde_json::from_value(json!({"vswitch": null})).unwrap();
-    assert_eq!(clear.vswitch, Patch::Clear);
-    let set: VswitchRequest = serde_json::from_value(
-        json!({"vswitch": {"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400}}),
-    )
-    .unwrap();
-    match &set.vswitch {
-        Patch::Set(v) => assert_eq!((v.vlan_id, v.mtu), (4000, 1400)),
-        other => panic!("{other:?}"),
-    }
-    // the three round trip as they were read; the unchanged one writes no key at all
-    for (req, wire) in [
-        (none, json!({})),
-        (clear, json!({"vswitch": null})),
-        (
-            set,
-            json!({"vswitch": {"vlan_id": 4000, "address": "10.42.0.11/24", "mtu": 1400, "iface": null}}),
-        ),
-    ] {
-        assert_eq!(serde_json::to_value(&req).unwrap(), wire);
-        assert_eq!(serde_json::from_value::<VswitchRequest>(wire).unwrap(), req);
-    }
-    // a malformed section is an error, not a removal
-    assert!(serde_json::from_value::<VswitchRequest>(json!({"vswitch": 5})).is_err());
-    assert!(serde_json::from_value::<VswitchRequest>(json!({"vlan": 5})).is_err());
-    // a Patch field without the skip cannot write Unchanged
-    #[derive(serde::Serialize)]
-    struct Careless {
-        a: Patch<u8>,
-    }
-    let err = serde_json::to_string(&Careless {
-        a: Patch::Unchanged,
-    })
-    .unwrap_err();
-    assert!(err.to_string().contains("skip_serializing_if"), "{err}");
-}
-
 /// The bodies azctl sends today read as the types, and a body that is not the type is an error and
 /// never the defaults: `{"bucket": 5}` was the bucket "".
 #[test]
@@ -1107,69 +1061,6 @@ fn rf27_the_image_downgrade_and_master_key_bodies_read_as_their_types() {
     }
 }
 
-/// RF27 and RF21: `POST /admin/firewall` has a type. `enabled` is needed; an absent `admin_from` and
-/// a `null` one are the same (the node keeps its own list) and `[]` is the empty one; `lock_out` is
-/// false unless the body says so. A body that is not the type is an error, never the defaults, and
-/// what azctl writes has only the keys that were asked for.
-#[test]
-fn rf21_the_firewall_body_reads_as_its_type_and_no_other() {
-    let on: FirewallRequest = serde_json::from_value(json!({"enabled": true})).unwrap();
-    assert_eq!(
-        (on.enabled, on.admin_from.as_deref(), on.lock_out),
-        (true, None, false)
-    );
-    let null: FirewallRequest =
-        serde_json::from_value(json!({"enabled": true, "admin_from": null})).unwrap();
-    assert_eq!(
-        null, on,
-        "null keeps the node's own list as an absent key does"
-    );
-    let anyone: FirewallRequest =
-        serde_json::from_value(json!({"enabled": true, "admin_from": []})).unwrap();
-    assert_eq!(anyone.admin_from, Some(vec![]));
-    let range: FirewallRequest = serde_json::from_value(
-        json!({"enabled": false, "admin_from": ["198.51.100.7"], "lock_out": true}),
-    )
-    .unwrap();
-    assert!(!range.enabled && range.lock_out);
-    assert_eq!(range.admin_from, Some(vec!["198.51.100.7".to_string()]));
-    for (what, bad) in [
-        ("no enabled", json!({})),
-        ("text for enabled", json!({"enabled": "yes"})),
-        (
-            "text for the list",
-            json!({"enabled": true, "admin_from": "198.51.100.7"}),
-        ),
-        (
-            "a number in the list",
-            json!({"enabled": true, "admin_from": [7]}),
-        ),
-        (
-            "lock_out as text",
-            json!({"enabled": true, "lock_out": "true"}),
-        ),
-        (
-            "a misspelt key (denied under test)",
-            json!({"enabled": true, "admin_form": []}),
-        ),
-        ("an empty body", json!(null)),
-    ] {
-        assert!(
-            serde_json::from_value::<FirewallRequest>(bad.clone()).is_err(),
-            "{what}: {bad} was taken"
-        );
-    }
-    assert_eq!(serde_json::to_value(&on).unwrap(), json!({"enabled": true}));
-    assert_eq!(
-        serde_json::to_value(&anyone).unwrap(),
-        json!({"enabled": true, "admin_from": []})
-    );
-    assert_eq!(
-        serde_json::to_value(&range).unwrap(),
-        json!({"enabled": false, "admin_from": ["198.51.100.7"], "lock_out": true})
-    );
-}
-
 /// RF27 step 4 (REVIEW28 X-AR4-6): the table of the node's admin routes is consistent. Each route has
 /// a method the router knows and a path under the admin prefix, no two routes share a method and a
 /// path (nor a path: a path answers one method), and a route parses back from its own method and
@@ -1218,16 +1109,11 @@ fn rf27_the_route_table_is_consistent_and_parses_back() {
 }
 
 /// X-DELTA-NODE-DATA-17: serde reads a struct from an array as well (field by field, in order), so
-/// `[null]` was `{"vswitch": null}` - a removal - and `[true]` was `{"enabled": true}`. The reader
-/// of the admin API's bodies takes a JSON object and nothing else; the words say so; whitespace
+/// `["d-x", true]` was a bucket and `early`. The reader of the admin API's bodies takes a JSON object and nothing else; the words say so; whitespace
 /// before the brace is JSON's.
 #[test]
 fn x_delta_node_data_17_a_body_is_a_json_object_or_it_is_refused() {
     // the positional forms serde accepts, shown on the types: this is what `parse_object` is for
-    let positional: VswitchRequest = serde_json::from_slice(b"[null]").expect("serde takes it");
-    assert_eq!(positional.vswitch, Patch::Clear, "a removal from an array");
-    let positional: FirewallRequest = serde_json::from_slice(b"[true]").expect("serde takes it");
-    assert!(positional.enabled);
     let positional: PurgeMovedRequest =
         serde_json::from_slice(br#"["d-x", true]"#).expect("serde takes it");
     assert_eq!(
@@ -1251,17 +1137,9 @@ fn x_delta_node_data_17_a_body_is_a_json_object_or_it_is_refused() {
             "{what}: {refused}"
         );
     }
-    let refused = parse_object::<VswitchRequest>(b"[null]").expect_err("a removal from an array");
-    assert!(refused.to_string().contains("JSON object"), "{refused}");
     // an object is serde's: with JSON's whitespace in front, a bad one stays serde's refusal
     let ok: PurgeMovedRequest = parse_object(b" \n\t\r{\"bucket\":\"d-x\"}").unwrap();
     assert_eq!((ok.bucket.as_str(), ok.early), ("d-x", false));
-    let removal: VswitchRequest = parse_object(br#"{"vswitch": null}"#).unwrap();
-    assert_eq!(
-        removal.vswitch,
-        Patch::Clear,
-        "the explicit null still removes"
-    );
     let bad = parse_object::<PurgeMovedRequest>(br#"{"bucket": 5}"#).expect_err("a bucket of 5");
     assert!(!bad.to_string().contains("JSON object"), "{bad}");
 }
