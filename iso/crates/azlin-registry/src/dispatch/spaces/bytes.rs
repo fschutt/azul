@@ -11,6 +11,7 @@ use super::sent::NotAnEntry;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::TimeNotAgreed;
 use crate::canon::{Canon, Reader, Writer};
+use crate::dispatch::sync::shares::SpacesFull;
 use crate::error::CanonError;
 
 messages_in_bytes! { SpaceChange, NewWraps, WrapsAdded, LogNames }
@@ -110,6 +111,8 @@ impl Canon for Refused {
                 says.put(w);
             }
             Refused::TimeNotAgreed(TimeNotAgreed) => w.u8(19),
+            Refused::SpacesFull(SpacesFull::OfOne) => w.u8(20),
+            Refused::SpacesFull(SpacesFull::OfAll) => w.u8(21),
         }
     }
 
@@ -137,6 +140,8 @@ impl Canon for Refused {
             17 => Refused::Ends(Canon::get(r)?),
             18 => Refused::Account(Canon::get(r)?),
             19 => Refused::TimeNotAgreed(TimeNotAgreed),
+            20 => Refused::SpacesFull(SpacesFull::OfOne),
+            21 => Refused::SpacesFull(SpacesFull::OfAll),
             _ => return Err(CanonError::BadTag("Refused")),
         })
     }
