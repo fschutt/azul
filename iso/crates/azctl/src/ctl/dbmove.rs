@@ -375,12 +375,12 @@ pub async fn rotate_tokens(
     a.warnings.extend(left);
     match renew {
         Renew::Servers | Renew::Server(_) => a.warnings.push(
-            "the tokens before stay good until they run out: `--stolen` ends them at once".to_string(),
-        ),
-        Renew::Stolen(db) if address_of(ctl, db) == Db::Ctl => a.warnings.push(
-            "the servers cannot ask the control database now, because their tokens have ended. Give one of them the new lists (`papers` in the answer with --json): the others get them from it"
+            "the tokens before stay good until they run out: `--stolen` ends them at once"
                 .to_string(),
         ),
+        Renew::Stolen(db) if address_of(ctl, db) == Db::Ctl => {
+            a.warnings.push(lists_by_hand(out::json()));
+        }
         Renew::Stolen(_) => {}
     }
     // the tokens in it are sealed, each to its server
@@ -391,6 +391,17 @@ pub async fn rotate_tokens(
     };
     a.finish(json!({ "lists": lines(&new), "papers": papers }));
     Ok(a)
+}
+
+/// How the servers get their new lists after every token of `ctl` has ended. `json`: the answer of this run has the lists in it. The text for
+/// a person has not, so there he makes them once more, into a file.
+fn lists_by_hand(json: bool) -> String {
+    let first = if json {
+        "Save this answer as new.json"
+    } else {
+        "`azctl db token rotate --json --yes > new.json` writes new lists into a file"
+    };
+    format!("the servers cannot ask the control database now, because their tokens have ended. {first}, and `azctl server papers NAME --file new.json` gives it to one of them. The others get the lists from it")
 }
 
 /// Whether `why` is the answer of a database that does not take azctl's token.

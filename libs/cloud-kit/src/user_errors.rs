@@ -700,14 +700,13 @@ pub const ROWS: &[Row] = &[
         code: Code::DriveArchived,
         class: Class::Fatal,
         behaviour: Behaviour::StopUploads,
-        // `{lock_days}`: the contract's day an unpaid drive is locked ([`with_contract_days`]).
-        en: "This drive is locked: it stayed unpaid for {lock_days} days after its paid period \
-             ended, so its files were moved to one offline copy. Prove it is yours and pay to get \
-             it back; restoring it can take some days.",
-        de: "Dieses Laufwerk ist gesperrt: Es blieb nach dem Ende seines bezahlten Zeitraums \
-             {lock_days} Tage unbezahlt, deshalb wurden seine Dateien in eine Offline-Kopie \
-             verschoben. Den Besitz nachweisen und bezahlen, um es zurückzubekommen. Die \
-             Wiederherstellung kann einige Tage dauern.",
+        // It names no day: no date closes an unpaid drive, only the order that says that its files lie in the offline copy.
+        en: "This drive is locked: nobody paid for it for a long time, so its files were moved to \
+             one offline copy. Prove it is yours and pay to get it back; restoring it can take \
+             some days.",
+        de: "Dieses Laufwerk ist gesperrt: Es wurde lange nicht bezahlt, deshalb wurden seine \
+             Dateien in eine Offline-Kopie verschoben. Den Besitz nachweisen und bezahlen, um es \
+             zurückzubekommen. Die Wiederherstellung kann einige Tage dauern.",
     },
     Row {
         code: Code::BadChallenge,
@@ -924,7 +923,7 @@ impl UserError {
             Lang::En => row.en,
             Lang::De => row.de,
         };
-        let mut message = with_contract_days(text)
+        let mut message = text
             .replace("{detail}", self.detail.trim())
             .replace("{seconds}", &self.seconds().to_string());
         if let Some(id) = self.error_id() {
@@ -985,15 +984,6 @@ fn busy_or_other(status: u16) -> Code {
     crate::answer::by_status(status).0
 }
 
-/// A row's text with the contract's numbers in it: `{lock_days}` is the day an unpaid drive is
-/// locked ([`azlin_contract::UNPAID_DAYS`]), so no text types a number the contract decides.
-fn with_contract_days(text: &str) -> String {
-    text.replace(
-        "{lock_days}",
-        &azlin_contract::UNPAID_DAYS.lock.to_string(),
-    )
-}
-
 /// The table in `lang` as a Fluent resource: [`Code::message_id`] `= <text>` per row
 /// (`{detail}` as `{ $detail }`), then the error ID's label ([`ID_LABEL_MESSAGE`] `= Error ID:
 /// { $id }`) - what an app gives the engine (`AppConfig::fluent_locales`) under the language's
@@ -1010,8 +1000,7 @@ pub fn fluent_source(lang: Lang) -> String {
             out,
             "{} = {}",
             row.code.message_id(),
-            with_contract_days(text)
-                .replace("{detail}", "{ $detail }")
+            text.replace("{detail}", "{ $detail }")
                 .replace("{seconds}", "{ $seconds }")
         );
     }

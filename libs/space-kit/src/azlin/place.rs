@@ -17,7 +17,7 @@ use azlin_known::{Read, Why};
 use azlin_regbase::{DocumentKey, EndOfList, FirstHad, Fits, LogName, Place, RecordPlace};
 use azlin_seams::{Epoch, SpaceId, Stamp};
 use azlin_space_log::{Author, Members, Position as At};
-use azlin_spaces::{SpaceRole, TableName};
+use azlin_spaces::SpaceRole;
 use azlin_sync_node::DeviceAuthor;
 use azlin_wire::body::Body;
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
@@ -225,19 +225,14 @@ impl Home for OnThisDevice {
         if held(&self.tables).contains_key(&which) {
             return Ok(());
         }
-        let named = list.epochs().find(|(number, _)| *number == which).and_then(|(_, key)| key.ends);
-        let came = self.way.ends(self.space, which)?;
-        let name = match &came {
-            Some(table) => Some(TableName::of(&table.write().map_err(|why| corrupt("the ends of the logs", why.to_string()))?)),
-            None => None,
+        let Some(named) = list.epochs().find(|(number, _)| *number == which).and_then(|(_, key)| key.ends) else {
+            return Ok(());
         };
-        match came {
-            Some(table) if name == named => {
-                held(&self.tables).insert(which, Arc::new(table.told().clone()));
-                Ok(())
-            }
-            Some(_) | None => Err(corrupt("the ends of the logs", format!("the storage shows another table for key {which} than the one that a manager has signed"))),
-        }
+        let Some(table) = self.way.ends(self.space, which, &named)? else {
+            return Err(corrupt("the ends of the logs", format!("no server shows the table for key {which} that a manager has signed")));
+        };
+        held(&self.tables).insert(which, Arc::new(table));
+        Ok(())
     }
 
     /// No device reads the signed records of the restores yet. Until then a log that was set back says so ([`super::Trouble::RestoreNotRead`]), and keeps its lines.
