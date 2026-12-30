@@ -363,7 +363,6 @@ impl Bed {
             random: RANDOM,
             names_key: self.names_key().id(),
             policy: Policy::defaults(AccountKind::Team),
-            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         }
     }
 
