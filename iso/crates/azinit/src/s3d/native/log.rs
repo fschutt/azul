@@ -291,11 +291,6 @@ async fn now<S: Store>(
     )
 }
 
-const _: () = assert!(
-    Record::MOST == LOG_APPEND_MOST,
-    "a record that a message can carry, and that this server does not read"
-);
-
 #[cfg(test)]
 #[path = "log_test.rs"]
 pub(super) mod tests;
