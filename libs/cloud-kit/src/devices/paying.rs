@@ -35,6 +35,7 @@ use super::{
     fault::Fault,
     folder::{here, Account, AccountFolder, Here},
     months::months_of,
+    this_device::ThisDevice,
 };
 use crate::{
     claim::ClaimKey,
@@ -465,6 +466,60 @@ impl Paying {
         })
     }
 
+    /// The payments for an account that was begun in `folder` ([`SignUp::begin`](super::SignUp::begin)) and is not open yet. `None`: its storage
+    /// takes no money, so there is nothing to pay.
+    ///
+    /// `to_site` gives the way to the site with this name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Paying::new`].
+    pub fn of_new(
+        folder: &AccountFolder,
+        client: &Client,
+        to_site: &dyn Fn(&HostName) -> Arc<dyn Transport>,
+        language: &str,
+    ) -> Result<Option<Paying>, Fault> {
+        let Some(sold_by) = SoldBy::of(client) else {
+            return Ok(None);
+        };
+        Paying::new(PayingParts {
+            folder,
+            http: to_site(&sold_by.site),
+            sold_by,
+            files: None,
+            language: language.to_string(),
+        })
+        .map(Some)
+    }
+
+    /// The payments for the account that this computer is in: its next months, and more storage. `None`: its storage takes no money.
+    ///
+    /// # Errors
+    ///
+    /// The first space of the account cannot be opened. Without it this computer would not know what the others have paid.
+    pub fn of_device(
+        device: &ThisDevice,
+        to_site: &dyn Fn(&HostName) -> Arc<dyn Transport>,
+        language: &str,
+    ) -> Result<Option<Paying>, Fault> {
+        let Some(sold_by) = SoldBy::of(device.client()) else {
+            return Ok(None);
+        };
+        let space = device.first_space()?;
+        let drive = device
+            .drive(space, "payments", None)
+            .map_err(Fault::Drive)?;
+        Paying::new(PayingParts {
+            folder: device.folder(),
+            http: to_site(&sold_by.site),
+            sold_by,
+            files: Some(Arc::clone(drive.files()) as Arc<dyn Drive>),
+            language: language.to_string(),
+        })
+        .map(Some)
+    }
+
     /// The payments for the account of this folder: one that was begun, or one that is open.
     ///
     /// # Errors
@@ -488,6 +543,15 @@ impl Paying {
             language: parts.language,
             pause: None,
         })
+    }
+
+    /// What this storage sells today ([`Paying::on_sale`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Paying::on_sale`].
+    pub fn prices(&self, client: &Client, now: i64) -> Result<OnSale, NotPaid> {
+        Paying::on_sale(&self.folder, client, self.sold_by.issuer, now)
     }
 
     /// The name of the site, to be shown before the person pays: "You pay at pay.example.com".
