@@ -21,7 +21,8 @@
 //! stage, verify) go through [`UpdateEngine`]: [`engine::ListEngine`] over azul's HTTP client
 //! ([`AzulEngine`], feature `azul`), a fake in the tests. [`background_round`] is one app's
 //! check-and-stage, the same in the app and in the manager. [`install`] puts a version in place, and
-//! [`opened`] says whether a new one has shown its window. [`seen`] keeps the newest list.
+//! [`opened`] says whether a new one has shown its window. [`seen`] keeps the newest list. [`owner`]
+//! says who installed a copy, and so who updates it.
 //!
 //! Inside an app, `app` (feature `azul`) is the kit: the registration at the start, the periodic
 //! check, the banner over the window and its "Update now".
@@ -47,6 +48,7 @@ use crate::{
 pub mod engine;
 pub mod install;
 pub mod opened;
+pub mod owner;
 pub mod seen;
 /// The update kit inside an app: registration, the periodic check, the banner, "Update now".
 #[cfg(feature = "azul")]

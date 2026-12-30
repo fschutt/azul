@@ -225,7 +225,7 @@ pub(crate) extern "C" fn on_copy_update_command(mut data: RefAny, mut info: Call
     let Some(a) = m.apps.iter().find(|a| a.entry.key == entry.key) else {
         return Update::DoNothing;
     };
-    let command = a.owner.update_command(entry);
+    let command = a.owner.update_command(&entry.packages());
     info.set_clipboard_content(ClipboardContent {
         plain_text: s(&command),
         styled_runs: StyledTextRunVec::create(),

@@ -131,6 +131,15 @@ fn facts(a: &Installed) -> String {
     parts.join(" · ")
 }
 
+/// Who brings an app its new version, or takes it away: the sentence `word` with the name of a package manager, or where the copy lies.
+fn through(owner: Owner, word: &str) -> String {
+    match owner.name() {
+        Some(manager) => t_args(word, &[("manager", Arg::from(manager))]),
+        None if owner == Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
+        None => t("azworkspace-owner-readonly"),
+    }
+}
+
 /// One installed app: its icon and name, its versions and facts, and its buttons.
 fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     let key = a.entry.key;
@@ -165,18 +174,10 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             }
         }
         // nobody updates it any more, so there is no command to copy: it is removed where it came from
-        owner if a.entry.is_retired() => lines.push(muted(&match owner {
-            Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
-            Owner::ReadOnly => t("azworkspace-owner-readonly"),
-            other => t_args("azworkspace-uninstall-through", &[("manager", Arg::from(other.name()))]),
-        })),
+        owner if a.entry.is_retired() => lines.push(muted(&through(*owner, "azworkspace-uninstall-through"))),
         owner => {
-            lines.push(muted(&match owner {
-                Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
-                Owner::ReadOnly => t("azworkspace-owner-readonly"),
-                other => t_args("azworkspace-update-through", &[("manager", Arg::from(other.name()))]),
-            }));
-            if !owner.update_command(a.entry).is_empty() {
+            lines.push(muted(&through(*owner, "azworkspace-update-through")));
+            if !owner.update_command(&a.entry.packages()).is_empty() {
                 buttons.push(button(&t("azworkspace-copy"), &format!("workspace-copy-{key}"), apps::row_ref(app, key), apps::on_copy_update_command, ButtonType::Default, ""));
             }
         }
