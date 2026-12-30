@@ -4,7 +4,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     fixtures::{container, in_network, keyset, Keyset, SITE},
-    peers::takes::tests::moves_to,
+    peers::takes::tests::{leaves, moves_to},
     records::generate_control_key,
 };
 
@@ -131,6 +131,8 @@ fn a_site_goes_when_the_network_that_the_server_is_in_takes_it_away() {
     let lines = give("other", NOW + 2, true);
     assert!(lines.iter().any(|line| line.contains("took it away")) && store.site_names().is_empty(), "{lines:?}");
     assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names().is_empty(), "the word of main does not bring it back");
+    leaves(&store, &owner);
+    assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names().is_empty(), "nor does it when the server is in no network");
 }
 
 /// The network `other` had a site of this name long ago, and the owner took it away there. Then he put it on `main`, and now a server of `main` moves to `other`: its new
@@ -184,6 +186,21 @@ fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
     assert_eq!((look().len(), store.site_names()), (1, vec![HOST.to_string()]));
     fs::remove_file(&marks).unwrap();
     assert!(look()[0].contains("took it away") && store.site_names().is_empty());
+}
+
+/// The text of the network that the server is in cannot be read: it may say that the site is here, and the site stays until the next text takes its place.
+#[test]
+fn a_site_stays_while_the_word_of_its_own_network_cannot_be_read() {
+    let dir = TempDir::new("azproxy-netsite");
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
+    let keys = keyset();
+    let signed = |issued: u64, gone: bool| sign(&NetworkSite { gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
+    apply(&store, &signed(NOW, false), NOW).unwrap();
+    fs::write(file(store.root(), "main", HOST), "azproxy-netw").unwrap();
+    assert_eq!((settle_all(&store, &Limits::default(), NOW).len(), store.site_names()), (1, vec![HOST.to_string()]));
+    let lines = apply(&store, &signed(NOW + 1, true), NOW).unwrap();
+    assert!(lines.iter().any(|line| line.contains("took it away")) && store.site_names().is_empty(), "{lines:?}");
 }
 
 /// The order of the owner to this server holds, whatever lies in its files, and a text that can be read again later does not bring the site back.
