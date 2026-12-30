@@ -4336,6 +4336,16 @@ of band (through another channel; exists: `azlin-contact:`).
 - **`objects_written`** carries the object keys before the commit (other devices prefetch them).
 - **`peer_online`** carries the device and its iroh id[^iroh], for sync over the local network (LAN sync).
 - **`link_used`** carries the link and its downloads.
+- **`key_arrived`** carries the account or the space in which a sealed key has come: for the member, or for a group in
+  which he is. It names neither the key nor who brought it. The device asks for its keys there, and checks them as always.
+- **`key_awaited`** carries the account or the space in which somebody has a sealed key that does not open. It does not
+  name him. Only a device that may bring another key hears it: for a wrap to one person, whoever has the key; for a wrap
+  that a whole group opens, whoever could give the group or the space a new key. It waits a random time of at most ten
+  minutes, asks who misses a key, and seals it again.
+  - Example: Bob's phone says that its wrap for the space "Offer" does not open. Anna's laptop hears `key_awaited` for
+    "Offer", asks, and seals the key to Bob again. Bob's phone hears `key_arrived`. Carol is a guest there and cannot
+    bring a key, so her laptop hears neither of the two.
+  - Both are hints. A device that misses one finds the key with its regular, slow question.
 
 **Where events come from.** Every event is derived from a committed Raft[^raft] entry by a pure function[^pure-function]
 of that entry (1.4 rule 3). So every replica derives the same events with the same index, the entry's Raft log index,
@@ -4386,9 +4396,13 @@ and a duplicate is recognized by its index.
   newer `head_changed` replaces an older one, because the device reads the head anyway. So a slow device's queue is
   bounded by its subscriptions, not by the number of changes. Under pressure the node sends events in this order:
   1. security events, never coalesced away;
-  2. notices;
+  2. notices, and `key_arrived`;
   3. `head_changed`;
-  4. `objects_written`, `peer_online` and `link_used`, which are dropped first.
+  4. `key_awaited`, `objects_written`, `peer_online` and `link_used`, which are dropped first.
+- **`key_awaited` once an hour.** A node says it for the same account or space at most once an hour: the first time at
+  once, and what comes in between together, when the hour is over. Otherwise one person who calls all keys that are
+  sealed to him damaged, each three times a day, makes every device of a space ask some ninety times a day. No wait is
+  lost by it: the event names no person and no key, and the list that the device then reads has everybody in it.
 - **Network changes**: the stream runs on noq's multipath QUIC[^noq][^quic], so a move from Wi-Fi to cable or mobile
   data migrates the connection instead of reconnecting. A keep-alive packet every 25 s (est.) holds the network address
   translation (NAT)[^nat] mappings open.

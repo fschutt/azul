@@ -54,7 +54,7 @@ use super::store::Store;
 use super::verbs::Inner;
 use crate::s3d::feed::compare::{differ, Own};
 use crate::s3d::feed::rows::{Item, Sees, Wanted, Whom};
-use crate::s3d::feed::{Begins, Due, Ear, LetGo, NoEar, Part, Parts, Scope, Taken, Woken};
+use crate::s3d::feed::{Begins, Due, Ear, LetGo, NoEar, Parts, Scope, Taken, Woken};
 use crate::s3d::meta::registry::order;
 
 /// The server says something at least this often. A device that hears less knows that the line is dead, and a right that has
@@ -256,13 +256,23 @@ impl<S: Store> Talk<S> {
         let now = self.allowed.free().now();
         let mut left = items.into_iter();
         let mut next = left.find(|item| !is_needless(item, &self.who, now));
+        // whoever manages a space and has its key too is meant by two rows, and hears one
+        let mut awaited = Vec::new();
         while let Some(item) = next {
             next = left.find(|item| !is_needless(item, &self.who, now));
+            if let News::KeyAwaited { at } = &item.news {
+                if awaited.contains(at) {
+                    continue;
+                }
+            }
             // it is asked right before the piece goes out: a slow device can take a minute for the piece before it
             match self.allowed.hears(&item).await {
                 Ok(Hears::Yes) => {}
                 Ok(Hears::No) => continue,
                 Err(why) => return Err(self.refused(why, out).await),
+            }
+            if let News::KeyAwaited { at } = &item.news {
+                awaited.push(*at);
             }
             let at = match next {
                 Some(_) => self.ear.place()?,
@@ -298,8 +308,8 @@ impl<S: Store> Talk<S> {
         let mut items = Vec::new();
         for (wanted, page) in wanted.iter().zip(pages) {
             items.extend(page.items);
-            if let Some(first) = page.rest {
-                let parts = Parts::of(Part::Rows);
+            for (part, first) in page.rest {
+                let parts = Parts::of(part);
                 let more = self.ear.goes_on(wanted.scope, Due { first, parts });
                 more.map_err(|LetGo| Refused::NotNow)?;
             }
@@ -408,7 +418,8 @@ impl<S: Store> Talk<S> {
 }
 
 /// What goes out first when several things are to be told: that something was taken back or has another key, then what somebody
-/// has to look at, then files, and what a device can do without comes last.
+/// has to look at, then files, and what a device can do without comes last. Whoever waits for a key asks for it now and then,
+/// so both words about keys are such that a device can do without them. The one for himself lets him read, so it goes before the files.
 const fn rank(news: &News) -> u8 {
     match news {
         News::Resync
@@ -418,11 +429,13 @@ const fn rank(news: &News) -> u8 {
         News::TeamLog { .. }
         | News::SpaceLog { .. }
         | News::InboxItem { .. }
+        | News::KeyArrived { .. }
         | News::Differ { .. } => 1,
         News::HeadChanged { .. } => 2,
         News::ObjectsWritten { .. }
         | News::PeerOnline { .. }
         | News::LinkUsed { .. }
+        | News::KeyAwaited { .. }
         | News::Alive => 3,
     }
 }
@@ -445,6 +458,8 @@ fn is_needless(item: &Item, who: &Who, now: LeaderTime) -> bool {
         | News::InboxItem { .. }
         | News::ObjectsWritten { .. }
         | News::LinkUsed { .. }
+        | News::KeyArrived { .. }
+        | News::KeyAwaited { .. }
         | News::Resync
         | News::Differ { .. }
         | News::Alive => false,

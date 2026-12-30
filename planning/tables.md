@@ -1310,6 +1310,8 @@ original layout). The bullet versions are in architecture.md.
 | `objects_written` | object keys before the commit (others prefetch) |
 | `peer_online` | device, iroh id (LAN sync) |
 | `link_used` | link, downloads |
+| `key_arrived` | account or space |
+| `key_awaited` | account or space |
 
 ### 5.13 table: `watch` levels (level, when, delivery)
 (also in bullets in architecture.md)
