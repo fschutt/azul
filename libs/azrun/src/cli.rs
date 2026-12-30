@@ -29,7 +29,7 @@ use crate::{
     server, sys, unit, VERSION,
 };
 
-const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
+const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--cache", "--set"];
 const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-landlock"];
 
 /// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
@@ -110,7 +110,7 @@ fn help_for(command: &str) -> Option<String> {
         "serve" => "Runs the runner: it listens on a unix socket (mode 0660), starts the apps that the proxy announces and passes the requests of visitors to them.
 
 usage
-  azrun serve --home DIR --engine PATH [--socket PATH] [--tools DIR] [--compiler cranelift] [--cache DIR] [--set NAME=VALUE]
+  azrun serve --home DIR --engine PATH [--socket PATH] [--tools DIR] [--cache DIR] [--set NAME=VALUE]
 
 examples
   # the runner of a proxy, as its service unit starts it
@@ -123,7 +123,6 @@ flags
   --engine PATH         the wasmer of the tools store
   --socket PATH         where to listen; HOME/azrun.sock by default
   --tools DIR           the folder with the packages of the tools store, one file for each digest; HOME/tools by default
-  --compiler NAME       cranelift (the default), llvm or singlepass
   --cache DIR           the compiled code of the runtimes, which the apps read; HOME/engine-cache by default. Each
                         processor has a folder of its own in it, so a disk that moves to another machine brings no code that does not run
   --set NAME=VALUE      one setting: instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes,
@@ -277,14 +276,9 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         if !program.is_file() {
             return Err(format!("azrun serve: the engine {} is not a file", program.display()));
         }
-        let compiler = flags.one("--compiler").unwrap_or("cranelift").to_string();
-        if !["cranelift", "llvm", "singlepass"].contains(&compiler.as_str()) {
-            return Err(format!("azrun serve: --compiler {compiler} is cranelift, llvm or singlepass"));
-        }
         Engine::Wasmer {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
-            compiler,
             landlock: if flags.switch("--without-landlock") { Landlock::GoWithout } else { Landlock::Needed },
             cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }

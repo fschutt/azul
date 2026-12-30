@@ -12,6 +12,9 @@ account published new versions of all three inside a 23-minute window. The only
 change was one line of Cargo.toml pulling in `proc-macro1`. Exposure was 86–107
 minutes. A name-keyed allowlist says yes to every one of those releases.
 
+No lock may hold a crate that deny.toml refuses by name ([bans] deny). That is looked at in every run, whatever --check says: it reads two
+files, and cargo-deny only reports in rust.yml.
+
 Four checks, in increasing cost:
 
   --check vendor    every vendored file matches the registry's published
@@ -64,6 +67,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import hashlib
+import http.client
 import json
 import re
 import subprocess
@@ -115,6 +119,30 @@ def merge_locks(paths: list[Path]) -> list[dict]:
             if key not in seen:
                 seen.add(key)
                 out.append(p)
+    return out
+
+
+DENY_FILE = sc.ROOT / "deny.toml"
+
+
+def refused_names(path: Path) -> dict[str, str]:
+    """The crates of `[bans] deny` in a deny.toml, each with its reason. One entry stands on one line."""
+    text = path.read_text(encoding="utf-8")
+    bans = re.search(r"(?ms)^\[bans\]$(.*?)(?=^\[|\Z)", text)
+    listed = re.search(r"(?ms)^deny = \[$(.*?)^\]$", bans.group(1)) if bans else None
+    if listed is None:
+        raise SystemExit(f"error: {path} has no list `deny` in [bans]")
+    out: dict[str, str] = {}
+    for line in listed.group(1).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        entry = re.fullmatch(r'\{ crate = "([A-Za-z0-9_-]+)", reason = "([^"]+)" \},', line)
+        if entry is None:
+            raise SystemExit(f"error: {path}: this line of [bans] deny is not {{ crate = \"NAME\", reason = \"WHY\" }}: {line}")
+        out[entry.group(1)] = entry.group(2)
+    if not out:
+        raise SystemExit(f"error: {path} refuses no crate by name")
     return out
 
 
@@ -188,9 +216,8 @@ def _get(url: str, timeout: int = 20) -> bytes:
 
 
 class Cache:
-    """Disk cache. The index is immutable per (crate, version) except for the
-    yank flag, so a cache makes repeat runs cheap without hiding a fresh yank:
-    `--check yanked` passes --no-cache in CI's scheduled run."""
+    """Disk cache of the publish dates: they never change, and crates.io gives them one by one. The answers of the index are not in it, because
+    a version that was yanked since the last run has to be seen."""
 
     def __init__(self, path: Path | None):
         self.path = path
@@ -213,32 +240,33 @@ class Cache:
             self.path.write_text(json.dumps(self.data), encoding="utf-8")
 
 
-def fetch_index(names: list[str], cache: Cache, workers: int = 12) -> dict:
-    """{name: {version: {"cksum":..., "yanked":...}}} from the sparse index."""
-    todo = [n for n in names if cache.get(f"idx:{n}") is None]
-    if todo:
-        def one(n):
-            try:
-                body = _get(f"{SPARSE}/{index_path(n)}")
-            except urllib.error.HTTPError as e:
-                return n, ({} if e.code == 404 else None)
-            except Exception:
-                return n, None
-            vers = {}
-            for line in body.decode("utf-8", "replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                vers[d["vers"]] = {"cksum": d.get("cksum"), "yanked": bool(d.get("yanked"))}
-            return n, vers
-        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
-            for n, vers in ex.map(one, todo):
-                if vers is not None:
-                    cache.put(f"idx:{n}", vers)
-    return {n: cache.get(f"idx:{n}") or {} for n in names}
+def _index_of(name: str, attempts: int, pause: float) -> dict | None:
+    """{version: {"cksum":..., "yanked":...}} of one crate; {} when the index has no such crate, None when it gave no answer that can be read."""
+    for n in range(attempts):
+        try:
+            lines = _get(f"{SPARSE}/{index_path(name)}").decode("utf-8").splitlines()
+            rows = [json.loads(line) for line in lines if line.strip()]
+            return {row["vers"]: {"cksum": row["cksum"], "yanked": bool(row["yanked"])} for row in rows}
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return {}
+            if e.code != 429 and e.code < 500:
+                return None
+        except (OSError, http.client.HTTPException):
+            pass  # no connection, or one that broke: the next try may get through
+        except (ValueError, KeyError, TypeError):
+            return None
+        if n + 1 < attempts:
+            time.sleep(pause * 2 ** n)
+    return None
+
+
+def fetch_index(names: list[str], workers: int = 12, attempts: int = 4, pause: float = 1.0) -> dict:
+    """{name: {version: {"cksum":..., "yanked":...}}} from the sparse index. A crate that got no answer is missing from the result, and the caller
+    must treat that as a failure: a version that nobody could look up is not one that is not yanked."""
+    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+        answers = ex.map(lambda name: (name, _index_of(name, attempts, pause)), names)
+        return {name: versions for name, versions in answers if versions is not None}
 
 
 def _created_at(name: str, version: str, attempts: int, pause: float) -> tuple[str, bool]:
@@ -403,6 +431,11 @@ def main() -> int:
     md = [f"## 📌 Lockfile integrity — {len(lock)} packages "
           f"({len(registry)} from crates.io) in {len(locks)} lock(s): {', '.join(str(p) for p in locks)}", ""]
 
+    refused = refused_names(DENY_FILE)
+    banned = [p for p in lock if p["name"] in refused]
+    violations += [{"kind": "REFUSED", "crate": f'{p["name"]} {p["version"]}', "detail": refused[p["name"]]} for p in banned]
+    md.append(f"- **refused by name (deny.toml)**: {'❌ ' + '; '.join(f'{p["name"]} {p["version"]}: {refused[p["name"]]}' for p in banned) if banned else '✅ none of ' + ', '.join(sorted(refused))}")
+
     if "vendor" in checks:
         problems = verify_vendor(args.vendor, lock)
         violations += [{"kind": p["kind"], "crate": p["crate"], "detail": p["detail"]}
@@ -423,27 +456,30 @@ def main() -> int:
         md.append(f"- **scope**: {len(scope)} version(s) changed against `{args.base_ref}`")
 
     if checks & {"yanked", "cksum"}:
-        idx = fetch_index(sorted({p["name"] for p in scope}), cache)
+        idx = fetch_index(sorted({p["name"] for p in scope}))
         yanked = cks_bad = unknown = 0
         for p in scope:
             entry = idx.get(p["name"], {}).get(p["version"])
             if entry is None:
                 unknown += 1
+                violations.append({"kind": "UNKNOWN", "crate": f'{p["name"]} {p["version"]}',
+                                   "detail": "the index of crates.io has no such version" if p["name"] in idx
+                                   else "the index of crates.io did not answer for this crate, so nobody knows whether the version is yanked"})
                 continue
             if "yanked" in checks and entry["yanked"]:
                 yanked += 1
                 violations.append({"kind": "YANKED", "crate": f'{p["name"]} {p["version"]}',
                                    "detail": "this version is yanked on crates.io"})
-            if "cksum" in checks and p["checksum"] and entry["cksum"] \
-                    and p["checksum"] != entry["cksum"]:
+            if "cksum" in checks and p["checksum"] != entry["cksum"]:
                 cks_bad += 1
                 violations.append({"kind": "CKSUM", "crate": f'{p["name"]} {p["version"]}',
-                                   "detail": f'lockfile {p["checksum"][:16]}… != index {entry["cksum"][:16]}…'})
+                                   "detail": f'lockfile {str(p["checksum"])[:16]}… != index {str(entry["cksum"])[:16]}…'})
+        not_seen = f"❌ {unknown} version(s) could not be looked up" if unknown else ""
         if "yanked" in checks:
-            md.append(f"- **yanked**: {'❌ ' + str(yanked) if yanked else '✅ none'}"
-                      + (f" ({unknown} not found in the index)" if unknown else ""))
+            md.append("- **yanked**: " + ("; ".join(filter(None, [f"❌ {yanked}" if yanked else "", not_seen])) or "✅ none"))
         if "cksum" in checks:
-            md.append(f"- **checksums**: {'❌ ' + str(cks_bad) + ' mismatched' if cks_bad else '✅ all match the registry index'}")
+            md.append("- **checksums**: " + ("; ".join(filter(None, [f"❌ {cks_bad} mismatched" if cks_bad else "", not_seen]))
+                                             or "✅ all match the registry index"))
 
     if "cooldown" in checks:
         # First-party crates are exempt. The floor defends against a stolen

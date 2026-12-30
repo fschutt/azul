@@ -414,16 +414,11 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 PY
 
 # ------------------------------------------------------------------------- self-check
-# The client's own code decides. SIGN_RELEASE_VERIFY names another command (the tests of this
-# script use it); a real release never does.
+# The client's own code decides, and no variable puts another program in its place.
 note "verifying the result the way a CLIENT will…"
 ROOT_PUB_B64="$(pub_b64 "$ROOT_PUB")"
-if [ -n "${SIGN_RELEASE_VERIFY:-}" ]; then
-  VERIFY=("$SIGN_RELEASE_VERIFY")
-else
-  VERIFY=(cargo run -q --release --manifest-path "$REPO_ROOT/Cargo.toml"
-          -p azul-layout --features updater --example verify_update_manifest --)
-fi
+VERIFY=(cargo run -q --release --locked --manifest-path "$REPO_ROOT/Cargo.toml"
+        -p azul-layout --features updater --example verify_update_manifest --)
 if ! "${VERIFY[@]}" "$MANIFEST" "$ARTIFACT" "$ROOT_PUB_B64" --app "$APP" --platform "$PLATFORM"; then
   cat >&2 <<'EOF'
 

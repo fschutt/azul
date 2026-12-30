@@ -672,6 +672,23 @@ fn a_node_keeps_plain_files_whatever_a_store_keeps() {
     assert_eq!(left, expected);
 }
 
+/// The files are long and empty, so they take no room on the disk.
+#[test]
+fn a_folder_store_is_read_up_to_a_size() {
+    let folder = folder("toolarge");
+    let (master, digests) = store_of(&folder, &three());
+    let root = root_of(&master);
+    let grow = |file: &Path, bytes: u64| fs::OpenOptions::new().write(true).open(file).unwrap().set_len(bytes).unwrap();
+    // the tool has three chunks
+    grow(&blob_of(&root, &digests[0]), 3 * LARGEST_CHUNK + 1);
+    let mine = database(folder.join("mine.db"));
+    let why = copy(&master, &mine, &["plain"]).unwrap_err();
+    assert!(why.contains(&format!("a chunk of {} is too large", digests[0])), "{why}");
+    grow(&root.join("index.json"), location::LARGEST_ANSWER + 1);
+    let why = copy(&master, &mine, &[]).unwrap_err();
+    assert!(why.contains("index.json is larger than 16777216 bytes"), "{why}");
+}
+
 #[test]
 fn a_web_store_of_packed_tools_is_read_by_the_stored_size() {
     let folder = folder("webpacked");

@@ -31,13 +31,11 @@ result "hard link reaches the disk (#7237)" $?
 [ ! -e "$D/link/first.txt" ]
 result "unlink deletes the first name (#7237)" $?
 
-for compiler in cranelift singlepass; do
-  mkdir -p "$D/$compiler"
-  echo content >"$D/$compiler/first.txt"
-  "$W" run --$compiler --disable-cache "$BUGS/hard-link-unlink.wat" --volume "$D/$compiler:/app" >/dev/null 2>&1
-  [ "$(cat "$D/$compiler/second.txt" 2>/dev/null)" = content ]
-  result "the $compiler compiler runs a module" $?
-done
+mkdir -p "$D/cranelift"
+echo content >"$D/cranelift/first.txt"
+"$W" run --cranelift --disable-cache "$BUGS/hard-link-unlink.wat" --volume "$D/cranelift:/app" >/dev/null 2>&1
+[ "$(cat "$D/cranelift/second.txt" 2>/dev/null)" = content ]
+result "the cranelift compiler runs a module" $?
 
 case "$CPU" in
   arm64 | aarch64)
@@ -57,11 +55,11 @@ t = time.time()
 r = subprocess.run(sys.argv[1:], capture_output=True, text=True)
 lines = r.stdout.strip().splitlines()
 print("%.2f %s" % (time.time() - t, lines[-1] if lines else "no output"))' "$@"; }
-first="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
+first="$(WASMER_DIR="$FEAT" timed "$W" run --cranelift "$D/features-big.wasm" --invoke go)"
 remembered="$(find "$FEAT/cache/features" -type f 2>/dev/null | wc -l | tr -d ' ')"   # <cache dir>/features/v1-<version>/<sha256>.txt
-second="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
+second="$(WASMER_DIR="$FEAT" timed "$W" run --cranelift "$D/features-big.wasm" --invoke go)"
 mv "$FEAT/cache/features" "$FEAT/cache/features-off" 2>/dev/null
-third="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
+third="$(WASMER_DIR="$FEAT" timed "$W" run --cranelift "$D/features-big.wasm" --invoke go)"
 echo "  start of a $(( $(wc -c <"$D/features-big.wasm") / 1048576 )) MB module (seconds, result): first $first; features remembered $second; features removed, detected again $third"
 [ "$remembered" = 1 ] && [ "${second#* }" = 42 ] && [ "${third#* }" = 42 ]
 result "the features of a module are remembered (files in cache/features: $remembered)" $?

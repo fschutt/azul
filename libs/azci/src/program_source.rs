@@ -196,7 +196,7 @@ pub(crate) fn place_of(store_root: &Path, file: &Listed) -> PathBuf {
 fn signed_in(folder: &Path, release: &VerifyKeys, now_s: u64) -> Result<Newest, String> {
     let manifest = fsio::read_capped(&folder.join("manifest"), MOST_MANIFEST_BYTES)?;
     let signature = fsio::read_capped(&folder.join("manifest.sig"), cache_trust::MOST_SIG_BYTES)?;
-    cache_trust::verify_release_text("manifest of azci", &manifest, &signature, release, MOST_MANIFEST_BYTES)?;
+    cache_trust::verify_release_text(cache_trust::SignedText::ManifestOfAzci, &manifest, &signature, release, MOST_MANIFEST_BYTES)?;
     parse(&manifest, now_s)
 }
 
@@ -266,7 +266,7 @@ fn signed_there(source: &Source) -> Result<SignedThere, String> {
     let release = source.release.as_ref().map_err(Clone::clone)?;
     let manifest = read(source, "azci/manifest", MOST_MANIFEST_BYTES as u64, MANIFEST_S)?;
     let signature = read(source, "azci/manifest.sig", cache_trust::MOST_SIG_BYTES as u64, MANIFEST_S)?;
-    cache_trust::verify_release_text("manifest of azci", &manifest, &signature, release, MOST_MANIFEST_BYTES)?;
+    cache_trust::verify_release_text(cache_trust::SignedText::ManifestOfAzci, &manifest, &signature, release, MOST_MANIFEST_BYTES)?;
     let newest = parse(&manifest, source.now_s)?;
     Ok(SignedThere { manifest, signature, newest })
 }
@@ -282,7 +282,7 @@ pub fn look(source: &Source) -> Result<Newest, String> {
         // the age of the kept one does not matter here: it was good when it was kept
         let before = fsio::read_capped(&file, MOST_MANIFEST_BYTES).ok().filter(|bytes| {
             let signature = fsio::read_capped(&folder.join("manifest.sig"), cache_trust::MOST_SIG_BYTES).unwrap_or_default();
-            cache_trust::verify_release_text("manifest of azci", bytes, &signature, release, MOST_MANIFEST_BYTES).is_ok()
+            cache_trust::verify_release_text(cache_trust::SignedText::ManifestOfAzci, bytes, &signature, release, MOST_MANIFEST_BYTES).is_ok()
         });
         if let Some(have) = before.as_deref().and_then(serial_in) {
             if newest.serial < have {
@@ -306,7 +306,7 @@ pub(crate) fn text_of_newest(source: &Source) -> Result<String, String> {
     let folder = release_dir(source.store_root);
     let manifest = fsio::read_capped(&folder.join("manifest"), MOST_MANIFEST_BYTES)?;
     let signature = fsio::read_capped(&folder.join("manifest.sig"), cache_trust::MOST_SIG_BYTES)?;
-    cache_trust::verify_release_text("manifest of azci", &manifest, &signature, source.release.as_ref().map_err(Clone::clone)?, MOST_MANIFEST_BYTES)?;
+    cache_trust::verify_release_text(cache_trust::SignedText::ManifestOfAzci, &manifest, &signature, source.release.as_ref().map_err(Clone::clone)?, MOST_MANIFEST_BYTES)?;
     if serial_in(&manifest).is_none_or(|serial| serial < newest.serial) {
         return Err("the manifest of azci went back while it was read".to_string());
     }
