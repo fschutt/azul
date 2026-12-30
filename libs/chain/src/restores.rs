@@ -68,7 +68,8 @@ impl Restores {
     ///
     /// # Errors
     ///
-    /// `AnotherOne` when there is another one with the same number. `EndsBelow` when it does not fit to one
+    /// `AnotherOne` when there is another one with the same number, and `TwoRows` when it is the same one and shows
+    /// another row for a list than before. `EndsBelow` when it does not fit to one
     /// that is there: the copy was made in the history of a restore, so it cannot end before the entry with
     /// which that history began. Then nothing of it is taken.
     pub fn add(&mut self, restore: VerifiedRestore) -> Result<(), RestoreRefusal> {
@@ -80,6 +81,12 @@ impl Restores {
         }
         for row in restore.rows() {
             let list = row.name();
+            let shown = self.row(&list, number);
+            if shown.is_some_and(|shown| shown != row)
+                && !mutant!("chain_restores_second_row_taken")
+            {
+                return Err(RestoreRefusal::TwoRows(list));
+            }
             let named = self
                 .row(&list, row.before())
                 .map(|earlier| (row, number, earlier, row.before()));

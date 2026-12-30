@@ -11,31 +11,31 @@ use azlin_content::units::PackLen;
 use azlin_content::PackName;
 use azlin_proto::placement::SHARDS;
 use azlin_proto::units::ByteSize;
+use azlin_regbase::{LeaderTime, MapBeside};
 use azlin_wire::bad::Bad;
-use azlin_wire::ids::{ObjectName, UploadId};
+use azlin_wire::ids::{Again, ObjectClass, ObjectName, UploadId};
 use azlin_wire::refuse::Missing;
 use azlin_wire::verbs::{
-    Cancelled, Condition, Covers, Kept, PackCancel, PackCancelAnswer, PackCommit, PackCommitAnswer,
-    PackPut, PackPutAnswer,
+    Cancelled, Kept, PackCancel, PackCancelAnswer, PackCommit, PackCommitAnswer, PackPut,
+    PackPutAnswer, PackReceipts,
 };
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::account::Writes;
-use super::allowed::{may, About, Allowed, Asked};
+use super::allowed::{may, About, Allowed, Asked, Who};
 use super::answer::Refused;
 use super::between::{Body, Broke};
-use super::commit::{version_of, Fate, Verdict, Version};
+use super::commit::{Fate, Verdict};
 use super::counts::Counted;
 use super::limit::{answer_of, BehindTheLine, Closing, Crossing, Line};
-use super::mark::Mark;
-use super::names::Lies;
-use super::reply::{Reply, PIECE};
+use super::mark::{Holds, Mark};
+use super::reply::{receipts, Reply, PIECE};
 use super::room::Room;
-use super::session::{epoch, Who};
+use super::session::mark;
 use super::store::{Moves, Store, Way};
-use super::uploads::{Done, Once, OnlyIf, Open, State, Upload};
+use super::uploads::{Done, Open, State, Upload};
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
@@ -82,9 +82,14 @@ pub(super) async fn pack_put<S: Store>(
     ask: PackPut,
     body: &mut impl Body,
 ) -> Result<Reply<S>, Refused> {
-    let newest = epoch(allowed.free().map())?;
-    if ask.map < newest {
-        return Err(Refused::OldMap { newest });
+    let newest = mark(allowed.free().map())?;
+    match ask.map.beside(&newest) {
+        // the client can have read a newer map than this server. Where the pieces go is worked out here, by the map of
+        // this server, and with the next poll it has the other one too
+        MapBeside::Same | MapBeside::Newer => {}
+        MapBeside::Older | MapBeside::AnotherWithThisNumber => {
+            return Err(Refused::OldMap { newest });
+        }
     }
     let length = ask.length.get();
     let who = allowed.who().ok_or(Refused::Stranger)?;
@@ -115,7 +120,8 @@ pub(super) async fn pack_put<S: Store>(
     match passed {
         PassedOn::Whole | PassedOn::NobodyTakesIt => said.await,
         PassedOn::Broke(broke) => {
-            // the node has cleaned up when the client hears that, as far as its time allows it
+            // drop: the node has cleaned up when the client hears that, as far as its time allows it. What the task
+            // says is that the body broke off, and that is said here
             let _ = said.await;
             Err(broke.into())
         }
@@ -214,35 +220,44 @@ pub(super) async fn pack_commit<S: Store>(
     allowed: Allowed<S, may::Change>,
     ask: PackCommit,
 ) -> Result<Reply<S>, Refused> {
-    match ask.covers {
-        Covers::Nothing => {}
-        // it is about the logs of a space, which this node does not have yet
-        Covers::Log { .. } => return Err(Refused::NotBuilt),
-    }
-    let class = ask.name.class();
-    let room = allowed.room(Writes::of(class))?;
     let who = allowed.who().ok_or(Refused::Stranger)?;
     let upload = allowed.uploads().find(&ask.upload, &who);
     let upload = upload.filter(|upload| upload.space == ask.space);
     let upload = upload.ok_or(Refused::Missing(Missing::Upload))?;
-    if class != upload.class {
-        // it got its room as another thing than it is to be now
+    if !is_for(&upload, &ask.name) {
         return Err(Refused::Bad(Bad::NotAllowed { field: "name" }));
     }
-    match &ask.name {
-        ObjectName::Pack { id } if *id != upload.pack => {
-            return Err(Refused::Bad(Bad::NotAllowed { field: "name" }));
-        }
-        ObjectName::Pack { .. } | ObjectName::Repository { .. } | ObjectName::Drop { .. } => {}
-    }
+    let room = allowed.room(Writes::of(upload.class))?;
     let line = Line::default();
     let limit = allowed.rules().answer;
     let work = name_pack(allowed, room, ask, upload, line.clone());
     answer_of(tokio::spawn(work), &line, limit, BehindTheLine::MayBeDone).await
 }
 
-/// Asks for the commit of an upload. The line is the commit. A client that hears "it may have been done" asks for
-/// the same once more, waits here until the first one has its answer, and gets that.
+/// Whether an upload can get this name. It got its room as one thing, and it cannot become another. A pack with the
+/// records of a conversation has the name of a pack.
+fn is_for(upload: &Upload, name: &ObjectName) -> bool {
+    match (upload.class, name) {
+        (ObjectClass::Pack | ObjectClass::Records, ObjectName::Pack { id }) => *id == upload.pack,
+        (ObjectClass::Repository, ObjectName::Repository { .. })
+        | (ObjectClass::Drop, ObjectName::Drop { .. }) => true,
+        (
+            ObjectClass::Pack | ObjectClass::Records | ObjectClass::Repository | ObjectClass::Drop,
+            ObjectName::Pack { .. } | ObjectName::Repository { .. } | ObjectName::Drop { .. },
+        ) => false,
+    }
+}
+
+/// The mark that the object of an upload gets.
+fn mark_of(upload: &Upload) -> Mark {
+    Mark {
+        holds: Holds::of(upload.class),
+        hash: upload.hash,
+    }
+}
+
+/// Gives an upload its name and asks the servers what they have of it. A client whose answer got lost asks for the same
+/// once more, and hears where the pieces are now.
 async fn name_pack<S: Store>(
     allowed: Allowed<S, may::Change>,
     room: Room,
@@ -250,20 +265,40 @@ async fn name_pack<S: Store>(
     upload: Arc<Upload>,
     line: Line,
 ) -> Result<Reply<S>, Refused> {
+    let (again, time) = named(&allowed, room, &ask, &upload, line).await?;
+    let stored = allowed.stored(&ask.name, &mark_of(&upload)).await?;
+    let answer = PackCommitAnswer {
+        again,
+        time,
+        pieces: stored.pieces,
+    };
+    let receipts = receipts(stored.receipts)?;
+    // The pack is there. No server has said yet that it has its pieces, so the client asks once more.
+    let receipts = receipts.ok_or(Refused::NotNow)?;
+    Reply::checked(answer, "the receipts of a pack", &PackReceipts { receipts })
+}
+
+/// Asks for the commit of an upload. The line is the commit. A client that hears "it may have been done" asks for
+/// the same once more, waits here until the first one has its answer, and gets that.
+async fn named<S: Store>(
+    allowed: &Allowed<S, may::Change>,
+    room: Room,
+    ask: &PackCommit,
+    upload: &Upload,
+    line: Line,
+) -> Result<(Again, LeaderTime), Refused> {
     let mut state = upload.state.lock().await;
     let open = match &mut *state {
         State::Open(open) => open,
         // it hears once more what it did not hear the first time
-        State::Done(done) if done.name == ask.name => {
-            return Reply::header(done.answer.clone());
-        }
+        State::Done(done) if done.name == ask.name => return Ok((Again::Already, done.time)),
         State::Done(_) | State::Over => return Err(Refused::Missing(Missing::Upload)),
     };
     let once = match &open.asked {
         Some(once) if once.name == ask.name => once.clone(),
         // it may stand under the other name by now, so it cannot get this one
         Some(_) => return Err(Refused::Missing(Missing::Upload)),
-        None => once_of(&allowed, &ask).await?,
+        None => allowed.once(ask.name.clone()),
     };
     match line.cross() {
         Crossing::Goes => {}
@@ -271,24 +306,15 @@ async fn name_pack<S: Store>(
         Crossing::Closed => return Err(Refused::TooFew),
     }
     open.asked = Some(once.clone());
-    let mark = Mark::Pack {
-        hash: upload.hash,
-        upload: upload.id,
-    };
-    let what = Lies::Object(once.name.clone());
-    let verdict = allowed.commit(&open.written, &what, &mark, &once.only_if);
+    let verdict = allowed.commit(&open.written, &once.name, &mark_of(upload));
     match verdict.await? {
-        Verdict::Counts(version) => {
-            let answer = PackCommitAnswer {
-                version: version.number,
-                time: version.time,
-            };
-            *state = State::Done(Done::now(ask.name, answer.clone()));
-            Reply::header(answer)
+        Verdict::Counts { again, time } => {
+            *state = State::Done(Done::now(once.name, time));
+            Ok((again, time))
         }
-        Verdict::NotMet => {
+        Verdict::OtherBytes(hash) => {
             *state = State::Over;
-            Err(not_met(&allowed, &ask.condition, &what).await)
+            Err(Refused::OtherBytes { hash })
         }
         Verdict::Full => {
             *state = State::Over;
@@ -302,49 +328,6 @@ async fn name_pack<S: Store>(
             *state = State::Over;
             Err(refused)
         }
-    }
-}
-
-/// What the metadata group is to be asked for. The client names a version; the group compares marks, and two
-/// versions never have the same one.
-async fn once_of<S: Store>(
-    allowed: &Allowed<S, may::Change>,
-    ask: &PackCommit,
-) -> Result<Once, Refused> {
-    let only_if = match ask.condition {
-        Condition::New => OnlyIf::Nothing,
-        Condition::Any => OnlyIf::Always,
-        Condition::Replaces { version } => {
-            let what = Lies::Object(ask.name.clone());
-            let row = allowed.row(&what, "looking for an object").await?;
-            let row = row.ok_or(Refused::NothingToReplace)?;
-            let now = version_of(row.version, row.created_at)?.number;
-            if now != version {
-                return Err(Refused::OtherVersion { now });
-            }
-            OnlyIf::Mark(row.etag)
-        }
-    };
-    Ok(allowed.once(ask.name.clone(), only_if))
-}
-
-/// The refusal of a commit whose condition did not hold: what is there instead.
-async fn not_met<S: Store>(
-    allowed: &Allowed<S, may::Change>,
-    condition: &Condition,
-    what: &Lies,
-) -> Refused {
-    match allowed.row(what, "looking for an object").await {
-        Err(refused) => refused,
-        Ok(Some(row)) => match version_of(row.version, row.created_at) {
-            Ok(Version { number, .. }) => Refused::OtherVersion { now: number },
-            Err(refused) => refused,
-        },
-        Ok(None) => match condition {
-            Condition::Replaces { .. } => Refused::NothingToReplace,
-            // something was there, and somebody deleted it meanwhile: the client sends the pack again
-            Condition::New | Condition::Any => Refused::Missing(Missing::Upload),
-        },
     }
 }
 
@@ -380,18 +363,11 @@ async fn cancelled<S: Store>(
         *state = State::Over;
         return Ok(Cancelled::Now);
     };
-    let mark = Mark::Pack {
-        hash: upload.hash,
-        upload: upload.id,
-    };
+    let mark = mark_of(upload);
     let fate = allowed.settle_upload(&open.written, once, &mark).await?;
     match fate {
-        Fate::Counted(version) => {
-            let answer = PackCommitAnswer {
-                version: version.number,
-                time: version.time,
-            };
-            let done = Done::now(once.name.clone(), answer);
+        Fate::Counted(time) => {
+            let done = Done::now(once.name.clone(), time);
             *state = State::Done(done);
             Ok(Cancelled::Committed)
         }
