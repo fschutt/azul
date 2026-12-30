@@ -1016,7 +1016,7 @@ azworkspace-gap-sampler-old = The program that records the history is too old on
 azworkspace-gap-sampler-none = No values from the server yet. History is recorded only while this app is open.
 azworkspace-gap-sampler-stale = The server has stopped recording. History is recorded only while this app is open.
 azworkspace-gap-sampler-clock = The clock of this server is ahead, so its recordings cannot be used. History is recorded only while this app is open.
-azworkspace-gap-script-unreadable = The server answered, but its answer could not be read (code { $code }).
+azworkspace-gap-answer-unreadable = The server answered, but its answer could not be read.
 azworkspace-gap-source-failed = These values could not be read.
 azworkspace-monitor-name-invalid = The name of a metric is empty, too long or has a character that is not allowed.
 azworkspace-monitor-label-key-invalid = The name of a label is not allowed.
@@ -1145,7 +1145,6 @@ azworkspace-monitor-installed = The server records the history every minute, als
 azworkspace-monitor-install-needs-key = Add a key and confirm the fingerprint of the server first.
 azworkspace-monitor-install-no-program = The backup program is not on this server yet. Set up the mail backup first.
 azworkspace-monitor-install-old-program = The program on this server is too old for the history. Update it first.
-azworkspace-monitor-install-failed = History could not be set up on the server (code { $code }).
 azworkspace-monitor-threshold-invalid = A limit must be a number.
 
 ## The page of the alerts

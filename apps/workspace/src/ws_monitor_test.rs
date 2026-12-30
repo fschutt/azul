@@ -1,10 +1,8 @@
-use std::sync::Mutex;
-
 use azworkspace_core::{
-    admin_model::sample,
+    admin_model::{sample, Lock, TakesOrders},
     limits::Limits,
     metrics::{alerts::AlertState, dump, Key, Kind, Limits as MetricLimits, Store},
-    ssh::{HostKey, Output},
+    server_orders::{Known, Number, ServerId},
 };
 
 use super::*;
@@ -12,6 +10,7 @@ use crate::{
     ws::Services,
     ws_actions::Effect,
     ws_e2e::made_key,
+    ws_fakes::{SampleDoor, SampleTimer},
     ws_monitor_scenes,
 };
 
@@ -19,65 +18,28 @@ fn window() -> Ws {
     Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), Services::sample(), None)
 }
 
-/// A server that keeps a history timer. It answers the dump of the timer, the question whether the
-/// timer is alive and the install of it. Everything else it does not know, and says so as the shell
-/// does: exit 127. (The testbeds hold a fuller machine; this one only has what the window asks.)
-struct TimerServer {
-    history: Store,
-    now: Time,
-    timer: Mutex<bool>,
-    scripts: Mutex<Vec<String>>,
+/// What a server says whose timer wrote one value of the processor a minute for `minutes`, the last of them ten minutes ago.
+fn with_history(minutes: u64) -> SampleDoor {
+    let now = now();
+    let base = (now - (minutes + 10) * 60) / 60 * 60;
+    let mut history = Store::standard();
+    let key = Key::new("server.cpu.pct", &[], &MetricLimits::default()).expect("a key");
+    for minute in 0..minutes {
+        history.push(&key, Kind::Gauge, base + minute * 60, 10.0 + minute as f64).expect("a point");
+    }
+    SampleDoor::with_timer(dump::dump(&history, 0, now).text)
 }
 
-impl TimerServer {
-    /// A server whose timer wrote one value of the processor a minute for `minutes`, the last of
-    /// them ten minutes ago.
-    fn with_history(minutes: u64) -> Arc<TimerServer> {
-        let now = now();
-        let base = (now - (minutes + 10) * 60) / 60 * 60;
-        let mut history = Store::standard();
-        let key = Key::new("server.cpu.pct", &[], &MetricLimits::default()).expect("a key");
-        for minute in 0..minutes {
-            history.push(&key, Kind::Gauge, base + minute * 60, 10.0 + minute as f64).expect("a point");
-        }
-        Arc::new(TimerServer { history, now, timer: Mutex::new(minutes > 0), scripts: Mutex::new(Vec::new()) })
-    }
-
-    fn timer_on(&self) -> bool {
-        *self.timer.lock().expect("the flag")
-    }
-}
-
-impl SshTransport for TimerServer {
-    fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
-        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
-    }
-
-    fn run(&self, _target: &Target, script: &str, _timeout: std::time::Duration) -> Outcome<Output> {
-        self.scripts.lock().expect("the list").push(script.to_string());
-        let said = |code: i32, stdout: &str| Ok(Output { code, stdout: stdout.to_string(), ..Output::default() });
-        if script.contains("monitor dump") {
-            let since: Time = script.split("--since ").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
-            said(0, &dump::dump(&self.history, since, self.now).text)
-        } else if script.contains("monitor check") {
-            said(0, if self.timer_on() { "STATE=ok\n" } else { "AZ-SAMPLER=missing\n" })
-        } else if script.contains("enable --now azlin-monitor.timer") {
-            *self.timer.lock().expect("the flag") = true;
-            said(0, "AZ-STATE=changed\n")
-        } else {
-            said(127, "")
-        }
-    }
-}
-
-/// The window of a workspace whose first server is `server`, looked at for real (what the stand-ins
+/// The window of a workspace whose first server takes orders and answers as `door`, looked at for real (what the stand-ins
 /// of a scene never do).
-fn window_on(server: &Arc<TimerServer>) -> Ws {
+fn window_on(door: SampleDoor) -> (Ws, Arc<SampleDoor>) {
     let mut ws = window();
+    let door = Arc::new(door);
     ws.workspace.servers[0].key = Some(made_key());
-    ws.services.ssh = server.clone();
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(1) }, lock: Lock::Open };
+    ws.services.door = door.clone();
     ws.monitor.invented = false;
-    ws
+    (ws, door)
 }
 
 /// The job a button asked for, if it asked for one.
@@ -132,8 +94,7 @@ fn the_step_of_the_looks_follows_the_settings_and_has_a_floor() {
 
 #[test]
 fn the_first_look_reads_the_timer_of_the_server_and_the_next_ones_only_ask_what_is_due() {
-    let sim = TimerServer::with_history(30);
-    let mut ws = window_on(&sim);
+    let (mut ws, _) = window_on(with_history(30));
     let server = ws.workspace.servers[0].id.clone();
 
     let mut out = Vec::new();
@@ -150,7 +111,9 @@ fn the_first_look_reads_the_timer_of_the_server_and_the_next_ones_only_ask_what_
         Job::Install { .. } => panic!("a look was asked for"),
     }
     let next = apply(&mut ws, run(job));
-    assert!(!next.save && next.jobs.is_empty());
+    assert!(!next.save && next.jobs.is_empty(), "the number of the last order alone is not written to the file each minute");
+    let orders = ws.workspace.servers[0].orders;
+    assert!(matches!(orders, TakesOrders::Yes { known, .. } if known.last > Number::new(1)), "but the window counts on: {orders:?}");
     assert!(!ws.monitor.busy);
     assert!(ws.monitor.fetched.contains(&server));
     assert!(ws.monitor.engine.looked_at > 0);
@@ -168,9 +131,26 @@ fn the_first_look_reads_the_timer_of_the_server_and_the_next_ones_only_ask_what_
 }
 
 #[test]
+fn a_server_that_takes_no_orders_is_left_alone_and_the_page_says_why() {
+    let (mut ws, _) = window_on(SampleDoor::refusing(Words::new("azworkspace-orders-not-yet").arg("host", "h")));
+    let server = ws.workspace.servers[0].id.clone();
+    let _next = apply(&mut ws, run(look_job(&ws, now(), true).expect("a look")));
+    assert!(ws.monitor.engine.gaps.iter().any(|gap| gap.why.key == "azworkspace-orders-not-yet"), "{:?}", ws.monitor.engine.gaps);
+    assert!(ws.monitor.engine.answer(&Query::of("server.reach.down", Range::H1), now()).lines.is_empty(), "nobody calls it dead");
+    assert!(!ws.monitor.fetched.contains(&server), "its history is asked for again at the next look");
+}
+
+#[test]
+fn a_look_is_saved_when_a_server_turned_out_to_be_another_one() {
+    let (mut ws, _) = window_on(SampleDoor::default());
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([8; 32]), last: Number::new(1) }, lock: Lock::Open };
+    let job = look_job(&ws, now(), true).expect("a look");
+    assert!(apply(&mut ws, run(job)).save);
+}
+
+#[test]
 fn only_one_look_runs_at_a_time() {
-    let sim = TimerServer::with_history(5);
-    let mut ws = window_on(&sim);
+    let (mut ws, _) = window_on(with_history(5));
     let mut out = Vec::new();
     reduce(&mut ws, MonitorAct::Refresh, &mut out);
     assert_eq!(out.len(), 1);
@@ -197,9 +177,8 @@ fn a_server_without_a_key_is_not_looked_at_and_gets_no_zero() {
 
 #[test]
 fn the_timer_is_put_on_a_server_that_has_a_key_and_a_server_without_one_says_why_not() {
-    let sim = TimerServer::with_history(0);
-    assert!(!sim.timer_on());
-    let mut ws = window_on(&sim);
+    let (mut ws, door) = window_on(SampleDoor::default());
+    assert_eq!(door.timer(), SampleTimer::Off);
     let server = ws.workspace.servers[0].id.clone();
     let mut out = Vec::new();
     reduce(&mut ws, MonitorAct::InstallTimer(server.clone()), &mut out);
@@ -213,7 +192,7 @@ fn the_timer_is_put_on_a_server_that_has_a_key_and_a_server_without_one_says_why
     let _next = apply(&mut ws, run(job));
     assert!(ws.monitor.installing.is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-installed"));
-    assert!(sim.timer_on());
+    assert!(matches!(door.timer(), SampleTimer::On { .. }));
     assert_eq!(ws.monitor.engine.looked_at, 0, "the next look reads what the timer wrote");
 
     let mut bare = window();

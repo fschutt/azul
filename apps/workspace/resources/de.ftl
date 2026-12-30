@@ -1016,7 +1016,7 @@ azworkspace-gap-sampler-old = Das Programm, das den Verlauf aufzeichnet, ist auf
 azworkspace-gap-sampler-none = Noch keine Werte vom Server. Der Verlauf wird nur aufgezeichnet, solange diese App geöffnet ist.
 azworkspace-gap-sampler-stale = Der Server zeichnet nicht mehr auf. Der Verlauf wird nur aufgezeichnet, solange diese App geöffnet ist.
 azworkspace-gap-sampler-clock = Die Uhr dieses Servers geht vor, deshalb sind seine Aufzeichnungen nicht verwendbar. Der Verlauf wird nur aufgezeichnet, solange diese App geöffnet ist.
-azworkspace-gap-script-unreadable = Der Server hat geantwortet, aber die Antwort war nicht lesbar (Code { $code }).
+azworkspace-gap-answer-unreadable = Der Server hat geantwortet, aber die Antwort war nicht lesbar.
 azworkspace-gap-source-failed = Diese Werte ließen sich nicht lesen.
 azworkspace-monitor-name-invalid = Der Name einer Messgröße ist leer, zu lang oder hat ein Zeichen, das nicht erlaubt ist.
 azworkspace-monitor-label-key-invalid = Der Name eines Labels ist nicht erlaubt.
@@ -1145,7 +1145,6 @@ azworkspace-monitor-installed = Der Server zeichnet den Verlauf jede Minute auf,
 azworkspace-monitor-install-needs-key = Fügen Sie zuerst einen Schlüssel hinzu und bestätigen Sie den Fingerabdruck des Servers.
 azworkspace-monitor-install-no-program = Das Sicherungsprogramm ist noch nicht auf diesem Server. Richten Sie zuerst die Mail-Sicherung ein.
 azworkspace-monitor-install-old-program = Das Programm auf diesem Server ist für den Verlauf zu alt. Zuerst aktualisieren.
-azworkspace-monitor-install-failed = Der Verlauf ließ sich auf dem Server nicht einrichten (Code { $code }).
 azworkspace-monitor-threshold-invalid = Ein Grenzwert muss eine Zahl sein.
 
 ## Die Seite der Warnungen

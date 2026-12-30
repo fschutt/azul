@@ -38,6 +38,7 @@ use azworkspace_core::{
         mail::Got,
         relays::{Active, OldRelays},
         signers::{Digest, Signers},
+        watch,
         Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates,
     },
     ssh::{HostKey, SshTransport, Target},
@@ -632,11 +633,32 @@ pub(crate) struct SampleDoor {
     drive_orders: Mutex<Vec<Order>>,
     /// What the servers answer when they are told where the drive is.
     no_drive: Mutex<Option<Words>>,
+    timer: Mutex<SampleTimer>,
     /// What every server answers instead.
     refuses: Option<Words>,
 }
 
+/// The timer that writes the numbers of a sample server down.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SampleTimer {
+    #[default]
+    Off,
+    /// `page` is what it wrote so far, as `azdrive monitor dump` prints it.
+    On { page: String },
+}
+
 impl SampleDoor {
+    /// Servers whose timer wrote this down.
+    #[cfg(test)]
+    pub(crate) fn with_timer(page: String) -> SampleDoor {
+        SampleDoor { timer: Mutex::new(SampleTimer::On { page }), ..SampleDoor::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn timer(&self) -> SampleTimer {
+        self.timer.lock().expect("the timer").clone()
+    }
+
     /// Servers that say `sync` about the copy of the mail to the drive.
     pub(crate) fn with_sync(sync: SyncSample) -> SampleDoor {
         SampleDoor { sync, ..SampleDoor::default() }
@@ -823,6 +845,28 @@ impl Door for SampleDoor {
             }
         };
         self.said(at, result).flat()
+    }
+
+    fn watch(&self, at: &Place, order: watch::Order) -> Came<watch::Done> {
+        let mut timer = self.timer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was = timer.clone();
+        let done = match (order, was) {
+            (watch::Order::Look { server: _ }, _) => {
+                let up = watch::Measured { name: "server.uptime.seconds".to_string(), labels: BTreeMap::new(), kind: azworkspace_core::metrics::Kind::Gauge, value: 86_400.0 };
+                watch::Done::Looked(vec![up])
+            }
+            (watch::Order::LookMail { host: _ }, _) => watch::Done::Mail(watch::Mail { waiting: Seen::Known(0), certificate_ends: Seen::NotKnown, now: Seen::NotKnown }),
+            (watch::Order::History { since: _ }, SampleTimer::Off) => watch::Done::History(watch::History::NoTimer),
+            (watch::Order::History { since: _ }, SampleTimer::On { page }) => watch::Done::History(watch::History::Page(page)),
+            (watch::Order::Timer, SampleTimer::Off) => watch::Done::Timer(watch::Timer::NoTimer),
+            (watch::Order::Timer, SampleTimer::On { .. }) => watch::Done::Timer(watch::Timer::Alive { newest: azul_appkit::update::unix_now() }),
+            (watch::Order::SetTimer, SampleTimer::Off) => {
+                *timer = SampleTimer::On { page: String::new() };
+                watch::Done::TimerSet
+            }
+            (watch::Order::SetTimer, SampleTimer::On { .. }) => watch::Done::TimerSet,
+        };
+        self.said(at, done)
     }
 }
 

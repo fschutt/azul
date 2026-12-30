@@ -35,7 +35,8 @@ use azworkspace_core::{
         source_server::{self, Fetched, Sampler},
         Agg, Key, Kind, Query, Range, Time,
     },
-    ssh::{SshTransport, Target},
+    server_orders::watch::Asks,
+    ssh::SshTransport,
     words::{Outcome, Words},
 };
 
@@ -48,6 +49,7 @@ use crate::{
     ws_lines::{Line, Place},
     ws_nav::{Section, View},
     ws_monitor_sources,
+    ws_orders::{keep_looked, Learned, Told, Way},
     ws_rule_editor::{RuleAct, RuleEditor},
     ws_servers::ServerTab,
 };
@@ -378,7 +380,6 @@ impl MonitorState {
 
 // ---- looking ----
 
-/// The world the sources look at.
 /// The way to the servers for what the monitor does by itself: a key that the app keeps is read from the keyring that never asks the
 /// person, a key file goes where it always went.
 pub(crate) fn ssh_of(ws: &Ws) -> Arc<dyn SshTransport> {
@@ -399,9 +400,11 @@ pub(crate) fn readable(ws: &Ws) -> Workspace {
     workspace
 }
 
-fn env_of(ws: &Ws, now: Time) -> Env {
+/// The world the sources look at.
+fn env_of(ws: &Ws, ways: &BTreeMap<String, Way>, now: Time) -> Env {
+    let asks = |way: &Way| -> Arc<dyn Asks> { Arc::new(way.clone()) };
     Env {
-        ssh: ssh_of(ws),
+        servers: ways.iter().map(|(server, way)| (server.clone(), asks(way))).collect(),
         reach: ws.services.reach.clone(),
         dns: Arc::from(ws.services.discovery_dns()),
         expiry: ws.monitor.expiry.clone(),
@@ -409,7 +412,6 @@ fn env_of(ws: &Ws, now: Time) -> Env {
         runners: Arc::new(ws_monitor_sources::Runners::of(ws, now)),
         watch: Arc::new(ws_monitor_sources::Watched::of(ws)),
         storage: Arc::new(NoStorage),
-        known_hosts: ws.known_hosts(),
     }
 }
 
@@ -431,7 +433,6 @@ pub(crate) fn due(ws: &Ws, now: Time) -> bool {
 #[derive(Clone)]
 pub(crate) struct Fetch {
     pub(crate) server: String,
-    pub(crate) target: Target,
     pub(crate) since: Time,
 }
 
@@ -439,10 +440,11 @@ pub(crate) struct Fetch {
 #[derive(Clone)]
 pub(crate) enum Job {
     /// Look at the sources that are due, read the timers that were not read in this run, ask the
-    /// ones that were whether they are alive.
-    Look { sources: Vec<Arc<dyn Source>>, fetches: Vec<Fetch>, checks: Vec<(String, Target)>, ssh: Arc<dyn SshTransport>, now: Time },
+    /// ones that were whether they are alive. `ways`: the way to each server that can be asked, by its id. The sources go the same ways, because each
+    /// order to a server counts on from the one before.
+    Look { sources: Vec<Arc<dyn Source>>, fetches: Vec<Fetch>, checks: Vec<String>, ways: BTreeMap<String, Way>, now: Time },
     /// Put the history timer on a server.
-    Install { server: String, target: Target, ssh: Arc<dyn SshTransport> },
+    Install { server: String, way: Way },
 }
 
 /// What a job found.
@@ -454,22 +456,28 @@ pub(crate) enum Answer {
         looked: Vec<String>,
         fetched: Vec<(String, Outcome<Fetched>)>,
         checked: Vec<(String, Outcome<Sampler>)>,
+        /// What the servers said of themselves.
+        heard: Vec<Told>,
         at: Time,
     },
-    Installed { server: String, result: Outcome<()> },
+    Installed { server: String, result: Outcome<()>, heard: Vec<Told> },
 }
 
 /// Runs `job`. Blocking.
 pub(crate) fn run(job: Job) -> Answer {
     match job {
-        Job::Look { sources, fetches, checks, ssh, now } => {
+        Job::Look { sources, fetches, checks, ways, now } => {
             let looked = sources.iter().map(|s| s.id()).collect();
             let collected = collect_parallel(&sources, &Context::at(now));
-            let fetched = fetches.into_iter().map(|f| (f.server.clone(), source_server::fetch(&*ssh, &f.target, &f.server, f.since, now))).collect();
-            let checked = checks.into_iter().map(|(server, target)| (server, source_server::check(&*ssh, &target, now))).collect();
-            Answer::Looked { collected, looked, fetched, checked, at: now }
+            let fetched = fetches.into_iter().filter_map(|f| Some((f.server.clone(), source_server::fetch(ways.get(&f.server)?, &f.server, f.since, now)))).collect();
+            let checked = checks.into_iter().filter_map(|server| Some((server.clone(), source_server::check(ways.get(&server)?, now)))).collect();
+            let heard = ways.values().flat_map(Way::heard).collect();
+            Answer::Looked { collected, looked, fetched, checked, heard, at: now }
         }
-        Job::Install { server, target, ssh } => Answer::Installed { result: source_server::install(&*ssh, &target), server },
+        Job::Install { server, way } => {
+            let result = way.set_timer();
+            Answer::Installed { server, result, heard: way.heard() }
+        }
     }
 }
 
@@ -477,7 +485,9 @@ pub(crate) fn run(job: Job) -> Answer {
 fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     let m = &ws.monitor;
     let workspace = readable(ws);
-    let sources = gather::sources(&workspace, &env_of(ws, now));
+    let reachable = gather::reachable(&workspace, &ws.known_hosts());
+    let ways: BTreeMap<String, Way> = reachable.into_iter().filter_map(|(server, _)| Some((server.clone(), Way::quiet(ws, &server)?))).collect();
+    let sources = gather::sources(&workspace, &env_of(ws, &ways, now));
     let mut sources = if all { sources } else { gather::due(sources, &m.last, now, step_of(ws)) };
     // the reputation looks are slow and ask other people's block lists: they keep their own step, also for "look now"
     sources.extend(gather::due(crate::ws_mail_reputation::monitor_sources(ws), &m.last, now, step_of(ws)));
@@ -486,15 +496,14 @@ fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     }
     let mut fetches = Vec::new();
     let mut checks = Vec::new();
-    for (server, target) in gather::reachable(&workspace, &ws.known_hosts()) {
-        if !m.fetched.contains(&server) {
-            let since = m.engine.since(&server);
-            fetches.push(Fetch { server, target, since });
-        } else if now.saturating_sub(m.checked.get(&server).copied().unwrap_or(0)) >= CHECK_EVERY {
-            checks.push((server, target));
+    for server in ways.keys() {
+        if !m.fetched.contains(server) {
+            fetches.push(Fetch { server: server.clone(), since: m.engine.since(server) });
+        } else if now.saturating_sub(m.checked.get(server).copied().unwrap_or(0)) >= CHECK_EVERY {
+            checks.push(server.clone());
         }
     }
-    Some(Job::Look { sources, fetches, checks, ssh: ssh_of(ws), now })
+    Some(Job::Look { sources, fetches, checks, ways, now })
 }
 
 /// Starts a look (when none runs and the history is real).
@@ -532,7 +541,8 @@ pub(crate) fn judge(ws: &mut Ws, at: Time) -> Vec<Event> {
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
     match answer {
-        Answer::Looked { collected, looked, fetched, checked, at } => {
+        Answer::Looked { collected, looked, fetched, checked, heard, at } => {
+            next.save = keep_looked(ws, heard) == Learned::More;
             let m = &mut ws.monitor;
             m.busy = false;
             for id in &looked {
@@ -560,7 +570,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 next.save = true;
             }
         }
-        Answer::Installed { server, result } => {
+        Answer::Installed { server, result, heard } => {
+            next.save = keep_looked(ws, heard) == Learned::More;
             ws.monitor.installing.remove(&server);
             match result {
                 Ok(()) => {
@@ -1097,15 +1108,16 @@ fn csv_all(ws: &mut Ws) {
 
 /// Puts the history timer on `server`.
 fn install(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
-    let Some(target) = ws.workspace.server(server).and_then(|s| gather::target_of(s, &ws.known_hosts())) else {
+    // a server whose code nobody confirmed is not signed in to
+    let confirmed = ws.workspace.server(server).and_then(|entry| gather::target_of(entry, &ws.known_hosts()));
+    let Some(way) = confirmed.and_then(|_| Way::to(ws, server)) else {
         say(ws, "azworkspace-monitor-install-needs-key");
         return;
     };
     if !ws.monitor.installing.insert(server.to_string()) {
         return;
     }
-    let ssh: Arc<dyn SshTransport> = if ws.services.is_real() { Arc::new(KeySsh::new(Some(ws.services.keyring.clone())).with_files(ws.services.ssh.clone())) } else { ws.services.ssh.clone() };
-    let job = Job::Install { server: server.to_string(), target, ssh };
+    let job = Job::Install { server: server.to_string(), way };
     out.push(Effect::Job(Box::new(WsJob::Monitor(Box::new(job)))));
 }
 

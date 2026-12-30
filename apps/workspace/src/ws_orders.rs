@@ -27,14 +27,16 @@ use azproxy::{home::Home, server_program::root_program};
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    admin_model::{Id, Lock, TakesOrders, Went},
+    admin_model::{Id, Lock, Server, TakesOrders, Went},
+    metrics::gather,
     server_orders::{
         drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
         mail::Got,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
         relays::{Active, OldRelays},
         signers::{Digest, Signers},
-        Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
+        watch::{self, Asks},
+        Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
     ssh::{SshTransport, Target},
@@ -165,6 +167,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// Puts the copies back into the mailbox. `told` hears after each part how far it is.
     fn bring_back(&self, at: &Place, address: &str, copies: &mut dyn Copies, told: &mut dyn FnMut(Back, u64) -> GoOn) -> Came<Back>;
+
+    /// The numbers of the server for the graphs, and the timer that writes them down.
+    fn watch(&self, at: &Place, order: watch::Order) -> Came<watch::Done>;
 }
 
 /// Orders over ssh, signed with the key from the keyring.
@@ -325,6 +330,10 @@ impl Door for RealDoor {
         let mut progress = Progress { told, wait: &mut std::thread::sleep };
         self.give(at, |server, known| server.bring_back_copies(known, address, copies, &mut OsRng, &mut progress)).flat()
     }
+
+    fn watch(&self, at: &Place, order: watch::Order) -> Came<watch::Done> {
+        self.give(at, |server, known| server.watch(known, order, &mut OsRng)).flat()
+    }
 }
 
 // ---- the sheet ----
@@ -440,8 +449,24 @@ impl Way {
         Some(Way { server, heard, door: ws.services.door.clone() })
     }
 
+    /// The way for what the app asks by itself, once a minute. A key comes from the keyring that never asks the person, and the program on the server
+    /// stays as it is, also when this app brings a newer one: a look changes nothing. `None`: the server has no key, or its code was not confirmed.
+    pub(crate) fn quiet(ws: &Ws, server: &str) -> Option<Way> {
+        let (of, place) = place_of(ws, server)?;
+        let target = gather::target_of(ws.workspace.server(server)?, &ws.known_hosts())?;
+        let place = Place { ssh: crate::ws_monitor::ssh_of(ws), target, ..place };
+        let door: Arc<dyn Door> = if ws.services.is_real() { Arc::new(RealDoor { keyring: ws.services.timer_keyring.clone(), home: None }) } else { ws.services.door.clone() };
+        let heard = Arc::new(Heard::default());
+        Some(Way { server: Arc::new(Served { of, place: Mutex::new(place), heard: heard.clone() }), heard, door })
+    }
+
     pub(crate) fn give<T>(&self, order: impl FnOnce(&dyn Door, &Place) -> Came<T>) -> Outcome<T> {
         self.server.ask(|place| order(self.door.as_ref(), place))
+    }
+
+    /// What the server said of itself since the last call, for work that hands it to the window with its answer.
+    pub(crate) fn heard(&self) -> Vec<Told> {
+        self.heard.take()
     }
 
     /// Tells the window what the server said of itself. Work calls it before it ends, also when an order was refused: its number is used up.
@@ -450,6 +475,16 @@ impl Way {
         if !heard.is_empty() {
             emit(WsResult::Heard(heard));
         }
+    }
+}
+
+impl Asks for Way {
+    fn watch(&self, order: watch::Order) -> Outcome<watch::Done> {
+        self.give(|door, at| door.watch(at, order))
+    }
+
+    fn look_drive(&self) -> Outcome<Looked> {
+        self.give(|door, at| door.look_drive(at))
     }
 }
 
@@ -665,6 +700,34 @@ pub(crate) fn keep_all(ws: &mut Ws, heard: Vec<Told>) {
     for Told { of, orders, met } in heard {
         // drop: a server that is gone from the list, or has another address now, is not the one that was heard
         let _ = keep(ws, &of, orders, met);
+    }
+}
+
+/// Whether the window learned something that belongs in the file of the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Learned {
+    /// Nothing but the numbers of the last orders. They rise with each look, once a minute. When one is lost, the server says the right one.
+    Numbers,
+    More,
+}
+
+/// The servers that take orders, and how each is locked.
+fn who_takes_orders(ws: &Ws) -> Vec<Option<(ServerId, Lock)>> {
+    let of = |server: &Server| match server.orders {
+        TakesOrders::Yes { known, lock } => Some((known.server, lock)),
+        TakesOrders::NotYet => None,
+    };
+    ws.workspace.servers.iter().map(of).collect()
+}
+
+/// Keeps what a look heard of servers.
+pub(crate) fn keep_looked(ws: &mut Ws, heard: Vec<Told>) -> Learned {
+    let before = who_takes_orders(ws);
+    keep_all(ws, heard);
+    if who_takes_orders(ws) == before {
+        Learned::Numbers
+    } else {
+        Learned::More
     }
 }
 
