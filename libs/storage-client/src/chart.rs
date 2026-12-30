@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use azlin_chain::{verify_record, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore};
 use azlin_cluster_map::{
     keys::{Issuer, KeyRow, MapTrust},
-    map::{ClusterMap, SignUp},
-    names::ClusterName,
+    map::SignUp,
+    names::{ClusterName, RootId},
     open::{open, open_seeds, Anchors, Opened, Refused, Seen},
     pay_at::PayAt,
     seeds::SeedList,
@@ -29,7 +29,8 @@ use crate::{
     turns::held,
 };
 
-/// Who sells room in this storage, by the signed map. No server can name somebody else.
+/// Who sells room in this storage, as the operator has signed it: by the map, and on a device without one by the list of the seeds. No server can name
+/// somebody else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seller {
     /// Whose prices count: the root key and the name of the cluster
@@ -42,16 +43,13 @@ pub struct Seller {
 }
 
 impl Seller {
-    /// `None` for a map whose cluster has no name. Such a map was refused before.
-    fn of(map: &ClusterMap) -> Option<Seller> {
-        let cluster = ClusterName::parse(&map.cluster).ok()?;
+    /// `None`: that is no name of a storage. A map and a list with such a name were refused before.
+    fn of(root: RootId, cluster: &str, sign_up: SignUp, pay_at: &PayAt) -> Option<Seller> {
+        let cluster = ClusterName::parse(cluster).ok()?;
         Some(Seller {
-            issuer: Issuer {
-                root: map.root,
-                cluster,
-            },
-            sign_up: map.sign_up,
-            pay_at: map.pay_at.clone(),
+            issuer: Issuer { root, cluster },
+            sign_up,
+            pay_at: pay_at.clone(),
         })
     }
 }
@@ -68,7 +66,7 @@ struct Known {
     groups: Option<GroupKeys>,
     /// What it says about receipts.
     holders: Option<Holders>,
-    /// What it says about paying.
+    /// What the newest map says about paying, or the list of the seeds before the first map is here.
     seller: Option<Seller>,
     /// Which map this device has, its number and its hash.
     mark: Option<MapMark>,
@@ -166,6 +164,9 @@ impl Chart {
             // The list does not say which map key signed it. The first map does.
             key_gen: 0,
         };
+        if matches!(known.seen, Seen::Never) {
+            known.seller = Seller::of(list.root, &list.cluster, list.sign_up, &list.pay_at);
+        }
     }
 
     /// From now on this map counts. The caller has written it to the disk before.
@@ -175,7 +176,8 @@ impl Chart {
         known.key = Some(opened.key.clone());
         known.groups = Some(GroupKeys::of(&opened.map));
         known.holders = Some(Holders::of(&opened.map));
-        known.seller = Seller::of(&opened.map);
+        let map = &opened.map;
+        known.seller = Seller::of(map.root, &map.cluster, map.sign_up, &map.pay_at);
         // An `azlin://` text does not name the storage. The first map does, and an operator can have
         // several storages under one key.
         known.anchors.cluster = Some(opened.map.cluster.clone());
@@ -213,7 +215,7 @@ impl Chart {
         held(&self.known).holders.clone()
     }
 
-    /// Whom a person pays. None: there is no map yet.
+    /// Whom a person pays. None: there is no map yet, and no list of the seeds.
     pub(crate) fn seller(&self) -> Option<Seller> {
         held(&self.known).seller.clone()
     }
@@ -278,3 +280,7 @@ pub(crate) fn nodes_of(opened: &Opened) -> Vec<NodeAt> {
         .flat_map(|(id, addresses)| addresses.iter().map(move |&address| NodeAt { id, address }))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "chart_test.rs"]
+mod tests;
