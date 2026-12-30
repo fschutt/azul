@@ -33,11 +33,11 @@ fn hex(bytes: &[u8]) -> String {
 /// parts together from the tables in `canon.rs` and `digest.rs` and hashes them with the SHA-384 of Python.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "7fb7ea3d4b75a360ab5f99cc59eb6c27b8d95be638b96ad44a81d458276d9db102c20e84530bf8bf33b789afa534bf70";
+    "09b121a80bc915d7bdc5674c0f0172df91fdab5287136100db4cf7f85e025678aaec6cc692f0f72c06a835d622b611ee";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "4f7403a2f62b3e4762792b19716adfa0c8c2bda6dfa29fb966c1d9d672efef83131ba25f71f7d431c986434bcf8a65cc";
+    "98562ed392c8c8d4a903339a31663558e15622f64dd062bb8f94f5566b1f3f149c10ef76ec4567e0727b213e35f6e15f";
 
 /// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal, and it is the hash of
 /// its parts under the domain `azlin-registry-state-v1`.

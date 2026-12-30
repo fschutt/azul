@@ -46,10 +46,11 @@ use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
 };
 use crate::rows::{
-    AccountDoor, AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
-    EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow, KeyFailure, KeyKind,
-    KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential, MemberRow, MemberState,
-    ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    AccountDoor, AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow,
+    DeviceState, EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
+    KeyFailure, KeyKind, KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential,
+    MemberRow, MemberState, ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason,
+    VoterSet,
 };
 use crate::store::{
     Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
