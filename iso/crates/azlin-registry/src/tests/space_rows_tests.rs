@@ -7,8 +7,8 @@ use azlin_regbase::{AccountId, DeviceId, MemberId, SignerId, SpaceId};
 use azlin_seams::{ByteCount, GroupId, Hash32, Hash48};
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint};
 use azlin_spaces::{
-    Deletes, Grant, GrantRole, GrantState, Grantee, HistoryDays, HistoryMode, LockDays, LockRule,
-    Payer, Source, SpaceKind, SpaceRow,
+    Actor, Authority, Deletes, Grant, GrantRole, GrantState, Grantee, HistoryDays, HistoryMode,
+    Judged, LockDays, LockRule, Payer, Source, SpaceKind, SpaceRow, WaitEnd,
 };
 use azlin_wire::values::Envelope;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
@@ -97,7 +97,14 @@ fn key_row(account: AccountId, space: SpaceId, to: KeyFor, place: WrapPlace) -> 
     };
     SpaceRowOf {
         account,
-        fact: SpaceFact::Key(space, KeyRow { to, key }),
+        fact: SpaceFact::Key(
+            space,
+            KeyRow {
+                to,
+                newest: Epoch::new(7).unwrap(),
+                key,
+            },
+        ),
     }
 }
 
@@ -132,9 +139,25 @@ fn rows() -> Vec<SpaceRowOf> {
         account: MALLORY,
         log: ChainSeq::new(12),
     };
+    let judged = Judged {
+        by: Actor {
+            account: ANNA,
+            member: MemberId::from_bytes([1; 16]),
+        },
+        authority: Authority::Manager,
+        counts_from: UnixTime::from_secs(1_800_000_000),
+        wait: Some(WaitEnd::Counts),
+    };
     let took = Took {
         entry: ChainSeq::new(3),
-        team: ChainSeq::new(41),
+        judged,
+    };
+    let still_waits = Took {
+        entry: ChainSeq::new(4),
+        judged: Judged {
+            wait: None,
+            ..judged
+        },
     };
     let root = SpaceRowOf {
         account: ANNA,
@@ -143,6 +166,10 @@ fn rows() -> Vec<SpaceRowOf> {
     let took = SpaceRowOf {
         account: ANNA,
         fact: SpaceFact::Took(PHOTOS, took),
+    };
+    let still_waits = SpaceRowOf {
+        account: ANNA,
+        fact: SpaceFact::Took(PHOTOS, still_waits),
     };
     let to_member = place(300, WrapKind::SpaceKey, 1);
     vec![
@@ -161,8 +188,9 @@ fn rows() -> Vec<SpaceRowOf> {
             place(2, WrapKind::SpaceKey, 9),
         ),
         key_row(ANNA, PHOTOS, KeyFor::Somebody(group), to_member),
-        key_row(ANNA, PHOTOS, KeyFor::NextKey, place(1, WrapKind::Older, 2)),
+        key_row(ANNA, PHOTOS, KeyFor::LaterKey, place(1, WrapKind::Older, 2)),
         took,
+        still_waits,
         moved_row(ANNA, PHOTOS, 256, Home::Here),
         moved_row(ANNA, PHOTOS, 1, elsewhere),
     ]
@@ -289,7 +317,7 @@ fn the_dry_run_reads_the_rows_of_after_the_commit() {
             account: ANNA,
             space: PHOTOS,
             which: Droppable::Key {
-                to: KeyFor::Somebody(member(n)),
+                to: member(n),
                 place: place(1, WrapKind::SpaceKey, n),
             },
         })

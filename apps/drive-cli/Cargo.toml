@@ -95,7 +95,7 @@ cloud = ["dep:azlin-cloud-kit", "dep:azlin-appkit-config", "dep:anyhow", "dep:di
 # go through the encryption and the drive index, `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`,
 # `mail-key`, `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
 # folder's secrets file.
-encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
+encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "azlin-storage/encryption"]
 # A TEST build (the E2E scripts against a local stack): `--token-url`, `--profile`, `--s3-url` and their variables
 # (`AZLIN_TOKEN_URL`, ...) and the shared config's `endpoints` choose where the drive token goes. A shipped `azdrive cloud` talks
 # to the live token server and ignores all of them (azul_appkit_config::anchors).

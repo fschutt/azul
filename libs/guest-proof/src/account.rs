@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{Signed, TeamHead};
+use azlin_chain::{Signed, TeamHead, HEAD_AGE_MOST};
 use azlin_known::{Read, Why};
 use azlin_regbase::{Beside, Place, SignerId, SignerPublic, Way};
 use azlin_seams::{
@@ -280,6 +280,19 @@ impl Account {
         }
     }
 
+    /// Whether the row came with the newest head, or with one of the same place that is at most as much older as a head
+    /// may be. In between an order that waited can have counted, without an entry of its own.
+    fn is_of_now<T>(&self, seen: &Seen<T>) -> bool {
+        self.newest.as_ref().is_some_and(|newest| {
+            let newest = newest.told();
+            let behind = newest
+                .signed
+                .as_secs()
+                .saturating_sub(seen.signed.as_secs());
+            newest.place.seq == seen.head && behind <= HEAD_AGE_MOST.as_secs()
+        })
+    }
+
     fn is_nobody(&self, id: RowId, place: ChainSeq) -> bool {
         // A row is never taken away, so whoever has none now had none before.
         self.nobody.get(&id).is_some_and(|head| place <= *head)
@@ -375,23 +388,32 @@ impl OtherTeam for Account {
         }
     }
 
+    /// Whoever is out stays out, so that can be from any head. That he is still there, or that nobody has his
+    /// number, is an answer only when it came with the newest head.
+    ///
+    /// Example: Carol's row came with the head of entry 30, and she leaves with entry 35. Then an answer about Dora
+    /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
     fn member(&self, member: &MemberId) -> Read<Belongs> {
-        let seen = self.members.get(member).and_then(|person| person.row);
-        let Some(Seen { row, head, signed }) = seen else {
-            return if self.nobody.contains_key(&RowId::Member(*member)) {
+        let not_known = Read::NotKnown(Why::NoAnswer);
+        let Some(seen) = self.members.get(member).and_then(|person| person.row) else {
+            let newest = self.newest.as_ref().map(|head| head.told().place.seq);
+            let nobody = self.nobody.get(&RowId::Member(*member)).copied();
+            return if nobody.is_some() && nobody == newest {
                 Read::NotThere
             } else {
-                Read::NotKnown(Why::NoAnswer)
+                not_known
             };
         };
+        let Seen { row, head, signed } = seen;
         match (row.out_from, row.state) {
             (Some(from), _) => Read::Known(Belongs::NoMore {
                 from,
                 since: signed,
             }),
-            (None, MemberState::Active) => Read::Known(Belongs::Yes),
+            (None, MemberState::Active) if self.is_of_now(&seen) => Read::Known(Belongs::Yes),
+            (None, MemberState::Active) => not_known,
             // He never came, so nobody has given him a role with right.
-            (None, MemberState::Invited | MemberState::Pending) => Read::NotKnown(Why::NoAnswer),
+            (None, MemberState::Invited | MemberState::Pending) => not_known,
             // `take` refuses such a row.
             (None, MemberState::Suspended | MemberState::Removed) => Read::Known(Belongs::NoMore {
                 from: head,

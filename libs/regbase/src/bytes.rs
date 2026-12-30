@@ -14,7 +14,6 @@
 //! | [`SmallText`] | a word or a short printable ASCII text, no control byte | [`SMALL_TEXT_MAX`] |
 //! | [`Features`] | a sorted set of feature words; unknown words are KEPT | [`FEATURES_MAX`] |
 //! | [`RegionSet`] | a sorted set of region ids | [`REGIONS_MAX`] |
-//! | [`UsedHashes`] | the rotated-away token hashes of a family, oldest first | [`USED_HASHES_KEPT`] |
 //! | [`ClientVersion`] | `major.minor.patch`, ordered | - |
 //!
 //! Public keys and signatures are in [`crate::document`], hardware keys in [`crate::hardware`].
@@ -24,7 +23,6 @@ use core::fmt;
 use azlin_seams::ByteCount;
 
 use crate::error::{BoundError, VersionError};
-use crate::ids::TokenHash;
 
 /// The longest sealed blob: a sealed box of a key or a small secret, a device name or a push token
 /// sealed to a key (planning/architecture.md section 5.3 `label_sealed`, `push_sealed`,
@@ -58,12 +56,6 @@ pub const FEATURES_MAX: usize = 32;
 
 /// The most regions an account can be allowed.
 pub const REGIONS_MAX: usize = 64;
-
-/// How many rotated-away token hashes a family keeps, oldest first: a hash older than this is no
-/// longer recognised, so a token leaked more than this many rotations ago reads as unknown and not
-/// as a reuse (the old code's `USED_HASHES_KEPT`; planning/architecture.md section 5.3 `reg_family`,
-/// DRIFT X-D-05: "the richer row").
-pub const USED_HASHES_KEPT: usize = 20;
 
 /// An opaque sealed envelope: the server stores it and never opens it (planning/architecture.md
 /// section 5.3 `reg_wrap`, `label_sealed`, `push_sealed`; section 2.19 "secrets on a node only
@@ -365,91 +357,6 @@ impl RegionSet {
     /// Whether the set is empty.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-}
-
-/// The rotated-away token hashes of a family, OLDEST FIRST, at most [`USED_HASHES_KEPT`]
-/// (planning/architecture.md section 5.3 `reg_family`, DRIFT X-D-05). The newest one is the token
-/// a lost refresh answer would have replaced. `Debug` prints the count only.
-///
-/// Caller: `FamilyRow::used` and azlin-registry's `family` rules (rotate, reissue).
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct UsedHashes(Vec<TokenHash>);
-
-impl UsedHashes {
-    /// No hashes yet.
-    pub const fn empty() -> UsedHashes {
-        UsedHashes(Vec::new())
-    }
-
-    /// These hashes, oldest first; refused above [`USED_HASHES_KEPT`] (never truncated).
-    pub fn new(hashes: Vec<TokenHash>) -> Result<UsedHashes, BoundError> {
-        if hashes.len() > USED_HASHES_KEPT {
-            return Err(BoundError::TooMany {
-                what: "UsedHashes",
-                count: hashes.len(),
-                max: USED_HASHES_KEPT,
-            });
-        }
-        Ok(UsedHashes(hashes))
-    }
-
-    /// The hashes, oldest first.
-    pub fn as_slice(&self) -> &[TokenHash] {
-        &self.0
-    }
-
-    /// The number of hashes.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether there are none.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The newest hash: the one rotated away last.
-    pub fn newest(&self) -> Option<&TokenHash> {
-        self.0.last()
-    }
-
-    /// These hashes with `hash` as the newest; the oldest ones beyond [`USED_HASHES_KEPT`] fall
-    /// away (the rule of a rotation: a hash 21 rotations back is forgotten, not remembered as a
-    /// reuse).
-    pub fn pushed(&self, hash: TokenHash) -> UsedHashes {
-        let mut hashes = self.0.clone();
-        hashes.push(hash);
-        UsedHashes(drop_oldest(hashes))
-    }
-
-    /// These hashes with `hash` just BEFORE the newest one (or alone when there is none): the
-    /// lost-answer swap, after which the caller's token stays the newest. The oldest beyond
-    /// [`USED_HASHES_KEPT`] fall away.
-    pub fn pushed_before_newest(&self, hash: TokenHash) -> UsedHashes {
-        let mut hashes = self.0.clone();
-        match hashes.pop() {
-            Some(newest) => {
-                hashes.push(hash);
-                hashes.push(newest);
-            }
-            None => hashes.push(hash),
-        }
-        UsedHashes(drop_oldest(hashes))
-    }
-}
-
-/// The oldest hashes beyond [`USED_HASHES_KEPT`] dropped.
-fn drop_oldest(mut hashes: Vec<TokenHash>) -> Vec<TokenHash> {
-    let excess = hashes.len().saturating_sub(USED_HASHES_KEPT);
-    hashes.drain(..excess);
-    hashes
-}
-
-/// The count only: never a hash.
-impl fmt::Debug for UsedHashes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "UsedHashes(len {})", self.0.len())
     }
 }
 

@@ -7,7 +7,6 @@ use azlin_teamlog::{note_hash, Op, Role};
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{Adding, EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
-use super::due::settle_due;
 use super::keys::KeyRefused;
 use super::refused::{Apart, RuleSays};
 use super::state::TeamStates;
@@ -16,12 +15,11 @@ use crate::apply::refusal_defects;
 use crate::canon::{from_slice, to_vec};
 use crate::check::AccountSays;
 use crate::digest::registry_digest;
-use crate::dispatch::tests::support::TODAY;
 use crate::dispatch::Command;
 use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
-use crate::store::{Change, PageLimit, RegistryRead};
+use crate::store::{Change, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
 use crate::testkit::{filler_keys, FaultyRead};
 
@@ -410,9 +408,8 @@ fn a_device_and_a_person_go_out_when_nothing_else_may_be_written() {
 
 // ---- orders that wait ----
 
-fn settles(bed: &mut Bed, teams: &dyn TeamStates, now: u64) -> usize {
-    let ctx = bed.fx.ctx(2, TODAY + now);
-    let applied = settle_due(&bed.fx.reg, &ctx, teams, PageLimit::MAX).expect("the store answers");
+fn settles(bed: &mut Bed, now: u64) -> usize {
+    let applied = bed.due(now);
     bed.fx.commit(&applied).expect("the store takes it");
     assert_eq!(applied.reply.contradictions, 0);
     applied.reply.settled
@@ -428,13 +425,12 @@ fn an_order_that_waits_counts_when_its_time_has_come() {
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
     assert_eq!(mark(&bed).due, Some(at(20 + A_DAY)));
 
-    let teams = RecentTeams::new(8);
-    assert_eq!(settles(&mut bed, &teams, 19 + A_DAY), 0);
+    assert_eq!(settles(&mut bed, 19 + A_DAY), 0);
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
-    assert_eq!(settles(&mut bed, &teams, 20 + A_DAY), 1);
+    assert_eq!(settles(&mut bed, 20 + A_DAY), 1);
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
     assert_eq!(mark(&bed).due, None);
-    assert_eq!(settles(&mut bed, &teams, 21 + A_DAY), 0);
+    assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
 }
 
 /// A row that somebody has damaged. The run says so and goes on, and this account is not the first one of every run from then on. As soon
@@ -450,9 +446,7 @@ fn a_damaged_log_does_not_stop_the_run() {
         ..right.clone()
     })]);
 
-    let ctx = bed.fx.ctx(2, TODAY + 20 + A_DAY);
-    let teams = RecentTeams::new(8);
-    let applied = settle_due(&bed.fx.reg, &ctx, &teams, PageLimit::MAX).expect("the store answers");
+    let applied = bed.due(20 + A_DAY);
     assert_eq!(
         (applied.reply.settled, applied.reply.contradictions),
         (0, 1)
@@ -462,7 +456,7 @@ fn a_damaged_log_does_not_stop_the_run() {
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
 
     bed.fx.reg.seed(&[Change::PutLogMark(right)]);
-    assert_eq!(settles(&mut bed, &teams, 21 + A_DAY), 1);
+    assert_eq!(settles(&mut bed, 21 + A_DAY), 1);
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
 }
 

@@ -16,8 +16,7 @@ use azul_crypto::policy::Policy;
 use azul_crypto::sig::VerifyKeys;
 use azul_crypto::{KeyId as AzxKeyId, SuiteId};
 
-use super::{verify_with, StrongEnvelope, StrongError};
-use crate::envelope::Ctx;
+use super::{verify_with, Ctx, StrongEnvelope, StrongError};
 use crate::ids::{DeviceId, KeyId};
 
 impl KeyId {
@@ -58,7 +57,7 @@ impl KeyId {
 /// Caller: [`StrongEnvelope::check`].
 #[derive(Clone, Copy, Debug)]
 pub struct Expected<'a> {
-    /// Which key is inside, for example `Ctx::space_epoch` with the number that the entry names.
+    /// Which key is inside: the one that the entry names, for example [`NamedSpaceKey::ctx`](super::space::NamedSpaceKey::ctx).
     pub ctx: &'a Ctx,
     /// Whose key it is wrapped to.
     pub to: &'a KeyId,

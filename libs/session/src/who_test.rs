@@ -2,7 +2,7 @@ use azlin_regbase::{verify_hello_proof, HardwareSignature, HelloFrom};
 
 use super::*;
 use crate::testkit_test::{
-    connection, device_key, key, random, with_key, with_token, Broken, ACCOUNT, DEVICE, MEMBER,
+    connection, device_key, key, laptop, random, Broken, ACCOUNT, DEVICE, MEMBER,
 };
 
 /// Signs nothing, and remembers what it was asked to sign.
@@ -29,9 +29,7 @@ impl Chip for Refuses {
 #[test]
 fn the_proof_of_one_connection_is_worth_nothing_on_another() {
     let mine = Signs::Key(device_key());
-    let proof = with_key()
-        .hello(&connection(1), mine, &mut random())
-        .unwrap();
+    let proof = laptop().hello(&connection(1), mine, &mut random()).unwrap();
     let id = device_key().public().id();
     let check = |exporter| {
         let from = HelloFrom::Device(DEVICE);
@@ -85,21 +83,13 @@ fn each_of_them_says_hello_as_himself() {
 #[test]
 fn another_key_than_the_one_of_the_device_signs_nothing() {
     let other = key(12);
-    let said = with_key().hello(&connection(1), Signs::Key(&other), &mut random());
+    let said = laptop().hello(&connection(1), Signs::Key(&other), &mut random());
     assert_eq!(said.unwrap_err(), NotSigned::OtherKey);
-    let said = with_key().hello(&connection(1), Signs::Nothing, &mut random());
-    assert_eq!(said.unwrap_err(), NotSigned::NoKey);
-}
-
-#[test]
-fn somebody_without_a_key_has_no_proof() {
-    let said = with_token().hello(&connection(1), Signs::Key(device_key()), &mut random());
-    assert_eq!(said.unwrap_err(), NotSigned::NoKey);
 }
 
 #[test]
 fn without_fresh_random_bytes_there_is_no_proof() {
-    let said = with_key().hello(&connection(1), Signs::Key(device_key()), &mut Broken);
+    let said = laptop().hello(&connection(1), Signs::Key(device_key()), &mut Broken);
     assert!(matches!(said, Err(NotSigned::Key(KeyFault::Entropy(_)))));
 }
 
@@ -108,20 +98,10 @@ fn without_fresh_random_bytes_there_is_no_proof() {
 fn the_chip_signs_the_same_message_as_the_key() {
     let chip = Asked(std::cell::RefCell::default());
     let both = Signs::KeyAndChip(device_key(), &chip);
-    let me = with_key();
+    let me = laptop();
     let hello = me.hello(&connection(1), both, &mut random()).unwrap();
-    let id = device_key().public().id();
+    let asks = me.asks(&connection(1), both, &mut random()).unwrap();
     let purpose = ProofPurpose::Refresh;
-    let asks = me
-        .asks(
-            purpose,
-            DEVICE.as_bytes(),
-            &id,
-            &connection(1),
-            both,
-            &mut random(),
-        )
-        .unwrap();
     let from = HelloFrom::Device(DEVICE);
     assert_eq!(
         *chip.0.borrow(),
@@ -138,6 +118,6 @@ fn the_chip_signs_the_same_message_as_the_key() {
 #[test]
 fn a_chip_that_does_not_sign_is_said() {
     let both = Signs::KeyAndChip(device_key(), &Refuses);
-    let said = with_key().hello(&connection(1), both, &mut random());
+    let said = laptop().hello(&connection(1), both, &mut random());
     assert_eq!(said.unwrap_err(), NotSigned::Chip(NoSignature));
 }

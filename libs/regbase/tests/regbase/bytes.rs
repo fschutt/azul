@@ -2,18 +2,13 @@
 
 use azlin_regbase::{
     BoundError, ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText,
-    TokenHash, UsedHashes, VersionError, FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX,
-    SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
+    VersionError, FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX,
 };
 
 use crate::common::Rng;
 
 fn word(text: &str) -> SmallText {
     SmallText::new(text).expect("a word")
-}
-
-fn hash(n: u8) -> TokenHash {
-    TokenHash::from_bytes([n; 32])
 }
 
 #[test]
@@ -23,7 +18,6 @@ fn s9a_29_the_limits_are_the_documented_ones() {
     assert_eq!(SMALL_TEXT_MAX.get(), 64);
     assert_eq!(FEATURES_MAX, 32);
     assert_eq!(REGIONS_MAX, 64);
-    assert_eq!(USED_HASHES_KEPT, 20);
 }
 
 #[test]
@@ -210,63 +204,6 @@ fn s9a_29_a_region_set_is_sorted_deduped_and_bounded() {
             max: 64
         })
     );
-}
-
-#[test]
-fn s9a_29_used_hashes_refuse_a_21st_and_keep_oldest_first() {
-    let twenty: Vec<TokenHash> = (1..=20).map(hash).collect();
-    let used = UsedHashes::new(twenty.clone()).expect("20 hashes");
-    assert_eq!(used.len(), 20);
-    assert_eq!(used.newest(), Some(&hash(20)));
-    assert_eq!(used.as_slice(), twenty.as_slice());
-    let mut over = twenty;
-    over.push(hash(21));
-    assert_eq!(
-        UsedHashes::new(over),
-        Err(BoundError::TooMany {
-            what: "UsedHashes",
-            count: 21,
-            max: 20
-        })
-    );
-    assert!(UsedHashes::empty().is_empty());
-    assert_eq!(UsedHashes::empty().newest(), None);
-}
-
-#[test]
-fn s9a_29_pushing_a_hash_drops_the_oldest_beyond_the_limit() {
-    let mut used = UsedHashes::empty();
-    for n in 1..=25u8 {
-        used = used.pushed(hash(n));
-        assert!(used.len() <= USED_HASHES_KEPT);
-        assert_eq!(used.newest(), Some(&hash(n)));
-    }
-    // 25 pushed, 20 kept: 6..=25, oldest first
-    let kept: Vec<TokenHash> = (6..=25).map(hash).collect();
-    assert_eq!(used.as_slice(), kept.as_slice());
-
-    // the lost-answer swap puts a hash just before the newest
-    let used = UsedHashes::new(vec![hash(1), hash(2), hash(3)]).expect("3");
-    let swapped = used.pushed_before_newest(hash(9));
-    assert_eq!(swapped.as_slice(), [hash(1), hash(2), hash(9), hash(3)]);
-    assert_eq!(
-        UsedHashes::empty().pushed_before_newest(hash(9)).as_slice(),
-        [hash(9)]
-    );
-    // and drops the oldest beyond the limit too
-    let full = UsedHashes::new((1..=20).map(hash).collect()).expect("20");
-    let swapped = full.pushed_before_newest(hash(99));
-    assert_eq!(swapped.len(), 20);
-    assert_eq!(swapped.as_slice().first(), Some(&hash(2)));
-    assert_eq!(swapped.newest(), Some(&hash(20)));
-}
-
-#[test]
-fn s9a_29_debug_of_used_hashes_prints_a_count_never_a_hash() {
-    let used = UsedHashes::new(vec![TokenHash::from_bytes([0xcd; 32]); 3]).expect("3");
-    let text = format!("{used:?}");
-    assert_eq!(text, "UsedHashes(len 3)");
-    assert!(!text.contains("cd"), "{text}");
 }
 
 #[test]

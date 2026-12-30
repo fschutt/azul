@@ -6,23 +6,21 @@
 //! Who sealed it is asked only to name somebody when the key is wrong. Example: Ben's laptop sealed the key of "Plans"
 //! to Anna and was taken out a year later. Anna still opens the envelope.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, iter::successors};
 
-use azlin_keys::{
-    strong::{
-        person::open_older,
-        space::{open_older_space_key, open_space_key, NamedSpaceKey, SpaceKey},
-        KeyBundle, KeyError, StrongDirectory, StrongEnvelope, StrongError, StrongKeys,
-        StrongPublic,
-    },
-    DirectoryError, VerifyAt,
+use azlin_keys::strong::{
+    person::open_person_keys,
+    space::{open_space_keys, NamedSpaceKey, SpaceKey},
+    KeyBundle, KeyError, StrongError, StrongKeys, StrongPublic,
 };
 use azlin_known::{Read, Why};
-use azlin_seams::{DeviceId, Epoch, KeyId, MemberId, SpaceId, Stamp};
+use azlin_seams::{DeviceId, Epoch, MemberId, SpaceId, Stamp};
 use azlin_spaces::{chain_visible_to, Grantee, Source, SpaceState};
-use azlin_teamlog::{PublicKeys, TeamState};
-use azlin_wire::verbs::{KeyOf, WrapKind, WrappedKey};
-use azul_crypto::{policy::Policy, sig::VerifyKeys};
+use azlin_teamlog::PublicKeys;
+use azlin_wire::verbs::{KeyOf, WrappedKey};
+use azul_crypto::{kem::KemSecret, policy::Policy};
+
+use crate::enroll::wraps_of;
 
 use super::team::TeamLog;
 
@@ -30,7 +28,7 @@ use super::team::TeamLog;
 /// nobody has sealed the key of the space to the newer one.
 pub struct OpensWith {
     member: MemberId,
-    keys: Vec<(KeyId, StrongKeys)>,
+    keys: Vec<StrongKeys>,
 }
 
 impl OpensWith {
@@ -43,19 +41,11 @@ impl OpensWith {
         member: MemberId,
         keys: impl IntoIterator<Item = &'a KeyBundle>,
     ) -> Result<OpensWith, StrongError> {
-        let keys = keys.into_iter().map(|bundle| {
-            let keys = StrongKeys::from_bundle(bundle)?;
-            Ok((KeyId::of_kem(&keys.public()?.kem), keys))
-        });
+        let keys = keys.into_iter().map(StrongKeys::from_bundle);
         Ok(OpensWith {
             member,
             keys: keys.collect::<Result<_, StrongError>>()?,
         })
-    }
-
-    fn find(&self, recipient: &KeyId) -> Option<&StrongKeys> {
-        let mut keys = self.keys.iter();
-        keys.find(|(id, _)| id == recipient).map(|(_, keys)| keys)
     }
 }
 
@@ -99,84 +89,43 @@ pub struct SpaceKeys {
 impl SpaceKeys {
     /// Opens what `space_key_get` gave for `KeysOf::Space`. An envelope that does not open is passed over: it is for a
     /// group, or somebody has damaged it, and then the key is missing.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// The person has a key that is none. That does not happen with keys that the log names.
     pub fn open(
         list: &SpaceState,
         person: &OpensWith,
         wraps: &[WrappedKey],
         now: Stamp,
-    ) -> SpaceKeys {
+    ) -> Result<SpaceKeys, StrongError> {
         let space = list.id();
+        let newest = list.key_epoch();
         let policy = Policy::strongest().at(now.as_secs());
-        let named = |epoch: Epoch| {
-            let id = list.commitment(epoch)?.key_id;
-            Some(NamedSpaceKey { space, epoch, id })
-        };
-        let mut keys = SpaceKeys {
+        let numbers = successors(Some(Epoch::FIRST), |epoch| epoch.next());
+        let named = numbers
+            .take_while(|epoch| newest.is_some_and(|newest| *epoch <= newest))
+            .filter_map(|epoch| {
+                let id = list.commitment(epoch)?.key_id;
+                Some(NamedSpaceKey { space, epoch, id })
+            });
+        let named: Vec<NamedSpaceKey> = named.collect();
+        let stored = wraps_of(&policy, wraps, &KeyOf::Space { space });
+        let mine: Vec<&KemSecret> = person.keys.iter().map(StrongKeys::kem_secret).collect();
+        let opened = open_space_keys(&policy, &named, &stored, &mine)?;
+        // Whose device it was that sealed another key, when nobody has sealed the right one.
+        let wrong = opened.failed.iter().filter(|failed| {
+            failed.why == StrongError::Key(KeyError::BundleMismatch)
+                && !opened.keys.contains_key(&failed.name.epoch())
+        });
+        let wrong = wrong.map(|failed| (failed.name.epoch(), failed.made_by));
+        Ok(SpaceKeys {
             space,
-            newest: list.key_epoch(),
+            newest,
             first: first_for(list, &person.member),
-            opened: BTreeMap::new(),
-            wrong: BTreeMap::new(),
-        };
-        let of_the_space = wraps
-            .iter()
-            .filter(|wrap| wrap.of == KeyOf::Space { space });
-        let mut links = BTreeMap::new();
-        for wrap in of_the_space {
-            let Ok(envelope) = StrongEnvelope::from_bytes(&policy, wrap.envelope.as_bytes()) else {
-                continue;
-            };
-            match wrap.kind {
-                WrapKind::Older => {
-                    links.insert(wrap.epoch, envelope);
-                }
-                WrapKind::SpaceKey => {
-                    let (Some(mine), Some(named)) =
-                        (person.find(&wrap.recipient), named(wrap.epoch))
-                    else {
-                        continue;
-                    };
-                    let opened = open_space_key(&policy, &envelope, &named, mine.kem_secret());
-                    keys.keep(wrap.epoch, opened, *envelope.signer());
-                }
-                WrapKind::MemberKey
-                | WrapKind::GroupKey
-                | WrapKind::Escrow
-                | WrapKind::Names
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress => {}
-            }
-        }
-        // Each key opens the envelope of the one before it.
-        for (epoch, link) in links.iter().rev() {
-            if keys.opened.contains_key(epoch) {
-                continue;
-            }
-            let newer = epoch.next().and_then(|newer| keys.opened.get(&newer));
-            let (Some(newer), Some(named)) = (newer, named(*epoch)) else {
-                continue;
-            };
-            let opened = open_older_space_key(&policy, link, &named, newer);
-            keys.keep(*epoch, opened, *link.signer());
-        }
-        keys
-    }
-
-    /// Keeps the key when it is the one that the list names, or the name of the device that has sealed another one.
-    fn keep(&mut self, epoch: Epoch, opened: Result<SpaceKey, StrongError>, by: DeviceId) {
-        match opened {
-            Ok(key) => {
-                self.wrong.remove(&epoch);
-                self.opened.insert(epoch, key);
-            }
-            Err(StrongError::Key(KeyError::BundleMismatch))
-                if !self.opened.contains_key(&epoch) =>
-            {
-                self.wrong.insert(epoch, by);
-            }
-            Err(_does_not_open) => {}
-        }
+            wrong: wrong.collect(),
+            opened: opened.keys,
+        })
     }
 
     #[must_use]
@@ -257,61 +206,22 @@ pub(super) fn strong_of(keys: &PublicKeys) -> Result<StrongPublic, StrongError> 
     StrongPublic::from_bytes(&keys.columns().to_bytes())
 }
 
-/// The earlier keys of a person, the newest of them first, opened one after the other: each lies in an envelope for the
-/// one after it. It ends at the first that did not come or is not the one of the log. What is sealed to a key before
-/// that one stays closed until somebody of the space seals it to the newest.
+/// Every key of a person that a device of hers opens, the newest first. The newest one opens the one before it, and so
+/// on. One that did not come, or that is not the one of the log, is left out. What is sealed to it stays closed until
+/// somebody of the space seals it to the newest.
 ///
 /// Example: Anna's phone was stolen, and she has new keys since. The key of the space "Plans" is still sealed to her
 /// first one.
-pub(super) fn older_keys(
+pub(super) fn keys_of_person(
     log: &TeamLog,
     member: &MemberId,
-    newest: &KeyBundle,
+    device: &StrongKeys,
     wraps: &[WrappedKey],
     now: Stamp,
-) -> Vec<KeyBundle> {
+) -> Result<Vec<KeyBundle>, StrongError> {
     let policy = Policy::strongest().at(now.as_secs());
-    let team = log.at(now);
-    let signers = Known { team: &team };
-    let mut keys: Vec<KeyBundle> = Vec::new();
-    // The first in this list is the newest, which is open already.
-    for named in log.keys_of(member).into_iter().rev().skip(1) {
-        let link = wraps.iter().find(|wrap| {
-            wrap.kind == WrapKind::Older
-                && wrap.epoch == named.epoch
-                && wrap.of == KeyOf::Member { member: *member }
-        });
-        let link = link.map(|wrap| StrongEnvelope::from_bytes(&policy, wrap.envelope.as_bytes()));
-        let Some(Ok(link)) = link else {
-            break;
-        };
-        let newer = keys.last().unwrap_or(newest);
-        match open_older(
-            &policy,
-            &link,
-            newer,
-            member,
-            &named,
-            &signers,
-            VerifyAt::Now,
-        ) {
-            Ok(key) => keys.push(key),
-            Err(_not_the_one_of_the_log) => break,
-        }
-    }
-    keys
-}
-
-/// The keys of all devices that the team ever had. The question is only who sealed something, never whether it counts:
-/// that is decided by the id of the key.
-struct Known<'a> {
-    team: &'a TeamState,
-}
-
-impl StrongDirectory for Known<'_> {
-    fn verify_keys(&self, device: &DeviceId, _at: VerifyAt) -> Result<VerifyKeys, DirectoryError> {
-        let device = self.team.device(device).ok_or(DirectoryError::Unknown)?;
-        let keys = strong_of(&device.keys).map_err(|_| DirectoryError::Unavailable)?;
-        Ok(keys.verify)
-    }
+    let named = log.keys_of(member);
+    let stored = wraps_of(&policy, wraps, &KeyOf::Member { member: *member });
+    let opened = open_person_keys(&policy, member, &named, &stored, &[device.kem_secret()])?;
+    Ok(opened.keys.into_values().rev().collect())
 }

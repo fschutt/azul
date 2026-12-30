@@ -2,10 +2,10 @@
 //! made from fixed seeds and are throw-away test keys. The derivation runs in the cheap form that only
 //! tests have; the form of the programs runs once.
 
+use super::person::{open_person_key, PersonKey};
 use super::recovery::*;
 use super::*;
-use crate::envelope::RecoveryMethod;
-use crate::ids::{AccountId, MemberId};
+use crate::ids::{AccountId, ChainSeq, Epoch, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 use azul_crypto::sig::{sign, verify};
 
@@ -21,14 +21,6 @@ fn owner() -> WayOwner {
     WayOwner { account: AccountId::from_bytes([1u8; 16]), member: member() }
 }
 
-fn code_ctx() -> Ctx {
-    Ctx::recovery(&member(), RecoveryMethod::Code)
-}
-
-fn share_ctx() -> Ctx {
-    Ctx::recovery(&member(), RecoveryMethod::Share)
-}
-
 struct Party {
     bundle: KeyBundle,
     keys: StrongKeys,
@@ -41,20 +33,27 @@ fn party(seed: u64, device: u8) -> Party {
     Party { bundle, keys, device: DeviceId::from_bytes([device; 16]) }
 }
 
-fn directory(parties: &[&Party]) -> MapStrongDirectory {
-    let mut dir = MapStrongDirectory::new();
-    for party in parties {
-        dir.insert_active(party.device, party.keys.public().expect("public keys").verify);
-    }
-    dir
-}
-
 fn signer(party: &Party) -> Signer<'_> {
     Signer { device: &party.device, keys: &party.keys }
 }
 
-fn public_of(party: &Party) -> StrongPublic {
-    party.keys.public().expect("public keys")
+/// What the log says about the key of a person.
+fn named(party: &Party) -> PersonKey {
+    PersonKey { epoch: Epoch::FIRST, keys: party.keys.public().expect("public keys"), since: ChainSeq::new(1) }
+}
+
+/// The key of a person, sealed by a laptop to a way of hers.
+fn sealed_to(way: &WayPublic, person: &Party, laptop: &Party) -> KeyWrap {
+    let name = WrapName::Key { epoch: Epoch::FIRST, to: KeyId::of_kem(&way.seal) };
+    let target = Target { to: &way.seal, ctx: &named(person).ctx(&member(), &name) };
+    let plaintext = person.bundle.to_plaintext();
+    let envelope = wrap(&Policy::strongest(), &target, plaintext.expose(), &signer(laptop), &mut SeededEntropy::from_u64(9)).expect("sealed");
+    KeyWrap { name, envelope }
+}
+
+/// What a way opens for the member whose way it is.
+fn opened(sealed: &KeyWrap, keys: &WayKeys, person: &Party) -> Result<KeyBundle, StrongError> {
+    open_person_key(&Policy::strongest(), sealed, &keys.owner().member, &named(person), keys.seal_secret())
 }
 
 fn code(seed: u64) -> StrongCode {
@@ -196,14 +195,12 @@ fn the_key_of_the_person_goes_to_a_way_and_comes_back_with_it() {
     let policy = Policy::strongest();
     let laptop = party(1, 1);
     let anna = party(2, 0);
-    let dir = directory(&[&laptop]);
     for keys in [code_keys(5), contact_keys(9)] {
-        let to = keys.public().expect("public halves");
-        let sealed = seal_to_way(&policy, &anna.bundle, &member(), &to, &signer(&laptop), &mut SeededEntropy::from_u64(9)).expect("sealed");
-        assert_eq!(sealed.header().expect("a header").suite, STRONG_SUITE);
-        assert!(sealed.to_bytes().len() < 8192);
-        let back = StrongEnvelope::from_bytes(&policy, &sealed.to_bytes()).expect("reads back");
-        let opened = open_with_way(&policy, &back, &keys, &public_of(&anna), &dir, VerifyAt::Now).expect("opens");
+        let sealed = sealed_to(&keys.public().expect("public halves"), &anna, &laptop);
+        assert_eq!(sealed.envelope.header().expect("a header").suite, STRONG_SUITE);
+        assert!(sealed.envelope.to_bytes().len() < 8192);
+        let envelope = StrongEnvelope::from_bytes(&policy, &sealed.envelope.to_bytes()).expect("reads back");
+        let opened = opened(&KeyWrap { envelope, ..sealed }, &keys, &anna).expect("opens");
         assert_eq!(opened.to_plaintext().expose(), anna.bundle.to_plaintext().expose());
         assert!(!format!("{keys:?}").contains("seed"));
     }
@@ -214,12 +211,10 @@ fn a_wrong_code_another_way_and_another_member_do_not_open() {
     let policy = Policy::strongest();
     let laptop = party(1, 1);
     let anna = party(2, 0);
-    let dir = directory(&[&laptop]);
-    let to = code_keys(5).public().expect("public halves");
-    let sealed = seal_to_way(&policy, &anna.bundle, &member(), &to, &signer(&laptop), &mut SeededEntropy::from_u64(9)).expect("sealed");
-    let open = |keys: &WayKeys| open_with_way(&policy, &sealed, keys, &public_of(&anna), &dir, VerifyAt::Now).err();
+    let sealed = sealed_to(&code_keys(5).public().expect("public halves"), &anna, &laptop);
+    let open = |keys: &WayKeys| opened(&sealed, keys, &anna).err();
     assert!(matches!(open(&code_keys(6)), Some(StrongError::Crypto(_))));
-    assert_eq!(open(&contact_keys(5)), Some(StrongError::CtxMismatch));
+    assert!(matches!(open(&contact_keys(5)), Some(StrongError::Crypto(_))));
     let somebody = WayOwner { member: MemberId::from_bytes([8u8; 16]), ..owner() };
     let theirs = WayKeys::of_code(&policy, &code(5), &somebody, LIGHT).expect("keys");
     assert_eq!(open(&theirs), Some(StrongError::CtxMismatch));
@@ -227,33 +222,17 @@ fn a_wrong_code_another_way_and_another_member_do_not_open() {
 
 #[test]
 fn a_key_that_the_log_does_not_name_is_refused() {
-    let policy = Policy::strongest();
     let laptop = party(1, 1);
     let (old, new) = (party(2, 0), party(3, 0));
-    let dir = directory(&[&laptop]);
     let keys = code_keys(5);
     let to = keys.public().expect("public halves");
     // A server hands out the envelope of last year. It is genuine, and it is not the key of today.
-    let last_year = seal_to_way(&policy, &old.bundle, &member(), &to, &signer(&laptop), &mut SeededEntropy::from_u64(9)).expect("sealed");
-    let refused = open_with_way(&policy, &last_year, &keys, &public_of(&new), &dir, VerifyAt::Now);
+    let last_year = sealed_to(&to, &old, &laptop);
+    assert_eq!(opened(&last_year, &keys, &new).err(), Some(StrongError::CtxMismatch));
+    // A thief has the laptop and seals another key as the one of today.
+    let lies = Party { bundle: old.bundle, keys: new.keys, device: new.device };
+    let refused = opened(&sealed_to(&to, &lies, &laptop), &keys, &lies);
     assert_eq!(refused.err(), Some(StrongError::Key(KeyError::BundleMismatch)));
-}
-
-#[test]
-fn the_device_that_signed_is_checked_before_the_cipher() {
-    let policy = Policy::strongest();
-    let laptop = party(1, 1);
-    let anna = party(2, 0);
-    let to = code_keys(5).public().expect("public halves");
-    let sealed = seal_to_way(&policy, &anna.bundle, &member(), &to, &signer(&laptop), &mut SeededEntropy::from_u64(9)).expect("sealed");
-    // The code is wrong on purpose: the answer has to be the one about the device.
-    let open = |dir: &MapStrongDirectory| open_with_way(&policy, &sealed, &code_keys(6), &public_of(&anna), dir, VerifyAt::Now).err();
-    assert_eq!(open(&MapStrongDirectory::new()), Some(StrongError::Directory(DirectoryError::Unknown)));
-    let mut revoked = directory(&[&laptop]);
-    revoked.revoke(&laptop.device);
-    assert_eq!(open(&revoked), Some(StrongError::Directory(DirectoryError::Revoked)));
-    let stranger = party(4, 1);
-    assert!(matches!(open(&directory(&[&stranger])), Some(StrongError::Unverified(_))));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -284,7 +263,7 @@ fn a_set_has_one_or_two_ways_with_keys_of_their_own() {
 }
 
 #[test]
-fn the_sets_that_wait_have_higher_numbers_and_new_keys() {
+fn the_sets_that_wait_have_higher_numbers() {
     let set = |number: u32, seed: u64| WaySet::new(SetNumber(number), vec![way(&code_keys(seed))]).expect("a set");
     let standing = StandingWays::new(set(3, 5), vec![set(4, 6), set(5, 7)]).expect("sets");
     let numbers: Vec<u32> = standing.all().map(|(number, _)| number.0).collect();
@@ -294,10 +273,35 @@ fn the_sets_that_wait_have_higher_numbers_and_new_keys() {
         assert_eq!(refused, Err(StrongError::Ways(WaysError::Number(SetNumber(taken)))));
     }
     assert_eq!(StandingWays::new(set(3, 5), vec![set(4, 6), set(4, 7)]), Err(StrongError::Ways(WaysError::Number(SetNumber(4)))));
-    // "A new set" with the old code would leave the old paper alive.
-    assert_eq!(StandingWays::new(set(3, 5), vec![set(4, 5)]), Err(StrongError::Ways(WaysError::SameKey(Way::Code))));
     let many = (0..=MOST_WAITING_SETS as u32).map(|n| set(4 + n, 6 + u64::from(n))).collect();
     assert_eq!(StandingWays::new(set(3, 5), many), Err(StrongError::Ways(WaysError::TooManyWaiting(MOST_WAITING_SETS + 1))));
+}
+
+#[test]
+fn a_new_set_takes_a_way_over_as_it_was_and_shares_no_other_key() {
+    let (paper, friends) = (way(&code_keys(5)), way(&contact_keys(6)));
+    let set = |number: u32, ways: Vec<WayPublic>| WaySet::new(SetNumber(number), ways).expect("a set");
+    let counts = set(3, vec![paper.clone(), friends.clone()]);
+    // Anna has a new paper. The cards of her contacts stay good, and the key is sealed to them once.
+    let new_paper = way(&code_keys(7));
+    let waits = set(4, vec![new_paper.clone(), friends.clone()]);
+    let standing = StandingWays::new(counts.clone(), vec![waits.clone()]).expect("sets");
+    let all: Vec<(u32, &WayPublic)> = standing.all().map(|(number, way)| (number.0, way)).collect();
+    assert_eq!(all, vec![(3, &paper), (3, &friends), (4, &new_paper)]);
+    // A third set that takes the new paper over.
+    let standing = StandingWays::new(counts.clone(), vec![waits, set(5, vec![new_paper])]).expect("sets");
+    assert_eq!(standing.all().count(), 3);
+
+    // One half of the keys alone, or the keys of the other way.
+    let other = way(&contact_keys(8));
+    for wrong in [
+        WayPublic { seal: friends.seal.clone(), ..other.clone() },
+        WayPublic { sign: friends.sign.clone(), ..other },
+        WayPublic { way: Way::Contacts, ..paper },
+    ] {
+        let refused = StandingWays::new(counts.clone(), vec![set(4, vec![wrong])]);
+        assert_eq!(refused, Err(StrongError::Ways(WaysError::SameKey(Way::Contacts))));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -403,32 +407,6 @@ fn a_share_is_39_bytes_and_a_bad_one_is_an_error() {
 }
 
 #[test]
-fn a_share_goes_to_a_contact_and_only_that_contact_opens_it() {
-    let policy = Policy::strongest();
-    let owner = party(1, 1);
-    let contact = party(2, 2);
-    let stranger = party(3, 3);
-    let dir = directory(&[&owner]);
-    let c = contacts(11);
-    let shares = split(&c, 2, 3, &mut SeededEntropy::from_u64(12)).expect("a split");
-
-    let sealed = seal_share(&policy, &shares[0], &public_of(&contact).kem, &share_ctx(), &signer(&owner), &mut SeededEntropy::from_u64(13)).expect("sealed");
-    assert_eq!(sealed.header().expect("a header").suite, STRONG_SUITE);
-    let opened = open_share(&policy, &sealed, &contact.keys, &share_ctx(), &dir, VerifyAt::Now).expect("opens");
-    assert_eq!(opened.to_bytes().as_slice(), shares[0].to_bytes().as_slice());
-
-    assert!(matches!(open_share(&policy, &sealed, &stranger.keys, &share_ctx(), &dir, VerifyAt::Now), Err(StrongError::Crypto(_))));
-    // The context of the code is not the share's, and another member's share context is another.
-    let wrong_method = open_share(&policy, &sealed, &contact.keys, &code_ctx(), &dir, VerifyAt::Now);
-    assert_eq!(wrong_method.err(), Some(StrongError::Code(RecoveryError::WrongCtx)));
-    let elsewhere = Ctx::recovery(&MemberId::from_bytes([8u8; 16]), RecoveryMethod::Share);
-    assert_eq!(open_share(&policy, &sealed, &contact.keys, &elsewhere, &dir, VerifyAt::Now).err(), Some(StrongError::CtxMismatch));
-    // A share is not sealed for the context of the code.
-    let outcome = seal_share(&policy, &shares[0], &public_of(&contact).kem, &code_ctx(), &signer(&owner), &mut FailingEntropy::after(0));
-    assert_eq!(outcome.err(), Some(StrongError::Code(RecoveryError::WrongCtx)));
-}
-
-#[test]
 fn a_card_reads_back_and_a_changed_one_is_found() {
     let secret = contacts(11);
     let shares = split(&secret, 2, 3, &mut SeededEntropy::from_u64(12)).expect("a split");
@@ -467,7 +445,6 @@ fn the_shares_of_the_contacts_do_not_give_the_paper_code() {
     let policy = Policy::strongest();
     let laptop = party(1, 1);
     let anna = party(2, 0);
-    let dir = directory(&[&laptop]);
     let paper = code_keys(5);
     let secret = contacts(31);
     let friends = WayKeys::of_contacts(&policy, &secret, &owner(), LIGHT).expect("keys");
@@ -479,12 +456,12 @@ fn the_shares_of_the_contacts_do_not_give_the_paper_code() {
     assert_eq!(way(&theirs), way(&friends), "they have their own way");
 
     // The envelope for the paper stays closed for them, and what they sign does not count as the paper.
-    let sealed = seal_to_way(&policy, &anna.bundle, &member(), &way(&paper), &signer(&laptop), &mut SeededEntropy::from_u64(9)).expect("sealed");
-    assert!(open_with_way(&policy, &sealed, &paper, &public_of(&anna), &dir, VerifyAt::Now).is_ok());
-    assert!(open_with_way(&policy, &sealed, &theirs, &public_of(&anna), &dir, VerifyAt::Now).is_err());
+    let sealed = sealed_to(&way(&paper), &anna, &laptop);
+    assert!(opened(&sealed, &paper, &anna).is_ok());
+    assert!(opened(&sealed, &theirs, &anna).is_err());
     let read_as_code = StrongCode::from_secret(Secret::from_bytes(*Secret::<CODE_BYTES>::generate(&mut SeededEntropy::from_u64(31)).expect("bytes").expose()));
     let tried = WayKeys::of_code(&policy, &read_as_code, &owner(), LIGHT).expect("keys");
-    assert!(open_with_way(&policy, &sealed, &tried, &public_of(&anna), &dir, VerifyAt::Now).is_err(), "typed as if it were the code");
+    assert!(opened(&sealed, &tried, &anna).is_err(), "typed as if it were the code");
     let mut ent = SeededEntropy::from_u64(1);
     let set = sign(&policy, theirs.signing_keys(), DOMAIN, b"let this laptop in", &mut EntropyRng::new(&mut ent)).expect("signed");
     assert!(matches!(verify(&policy, &way(&paper).sign, DOMAIN, b"let this laptop in", &set), Verdict::Unverified(_)));

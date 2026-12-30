@@ -358,7 +358,6 @@ impl Bed {
                 member: member(n),
                 device: Some(device(n)),
             },
-            family: None,
             nonce: CredentialNonce::from_bytes([n; 16]),
             rules: PolicyEpoch::new(1),
             place: self.place(account),

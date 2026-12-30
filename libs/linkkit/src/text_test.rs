@@ -48,14 +48,16 @@ fn a_text_does_not_look_like_another_one() {
     for (written, shown) in [
         ("a\nb\tc", Some("a b c")),
         ("in\u{202e}voice", Some("invoice")),
+        ("Offer\u{2028}Paid\u{2029}", Some("Offer Paid")),
+        ("Off\u{e0061}er", Some("Offer")),
         ("  \u{200b} ", None),
         ("", None),
     ] {
         let title = seal_title(&key, written, &mut entropy).unwrap();
         assert_eq!(open_title(&key, &title).as_deref(), shown, "{written:?}");
     }
-    let message = seal_message(&key, "a\n\u{7}b\u{202e}c\n", &mut entropy).unwrap();
-    assert_eq!(open_message(&key, &message).as_deref(), Some("a\n bc"));
+    let message = seal_message(&key, "a\n\u{7}b\u{202e}c\u{2028}d\n", &mut entropy).unwrap();
+    assert_eq!(open_message(&key, &message).as_deref(), Some("a\n bc\nd"));
 }
 
 #[test]

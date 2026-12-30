@@ -26,7 +26,6 @@ fn s9e_01_a_device_credential_round_trips() {
     assert_eq!(verified.account(), g.account);
     assert_eq!(verified.member(), g.member);
     assert_eq!(verified.device(), g.device);
-    assert_eq!(verified.family(), g.family);
     assert_eq!(verified.policy_epoch(), g.policy_epoch);
     assert!(verified.scopes().is_none(), "a device credential has none");
     assert_eq!(verified.issued_at(), g.issued_at);
@@ -60,7 +59,6 @@ fn s9e_01_an_app_principals_credential_round_trips_with_scopes_and_sso() {
     };
     let mut g = grant();
     g.device = None;
-    g.family = None;
     g.scopes = Some(scopes.clone());
     g.sso = Some(sso.clone());
     g.holder = Holder::Key(app_key().public().id());
@@ -79,7 +77,6 @@ fn s9e_01_an_app_principals_credential_round_trips_with_scopes_and_sso() {
     )
     .expect("verifies");
     assert_eq!(verified.device(), None);
-    assert_eq!(verified.family(), None);
     assert_eq!(verified.scopes(), Some(&scopes));
     assert_eq!(verified.sso(), Some(&sso));
     assert_eq!(verified.nonce(), g.nonce);

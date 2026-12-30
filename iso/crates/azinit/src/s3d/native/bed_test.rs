@@ -26,8 +26,8 @@ use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftRespo
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
-    Exporter, FamilyId, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId,
-    MetaGroupId, PolicyEpoch, SpaceId,
+    Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId,
+    PolicyEpoch, SpaceId,
 };
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
 use azlin_seams::Epoch;
@@ -672,7 +672,6 @@ impl Authority {
         let person = Person::new(account);
         let claims = GrantClaims {
             device: Some(DeviceId::from_bytes([7; 16])),
-            family: Some(FamilyId::from_bytes([8; 16])),
             ..person.claims()
         };
         person.with(self.sign(claims))
@@ -709,7 +708,6 @@ impl Person {
             account: self.account,
             member: self.member,
             device: None,
-            family: None,
             policy_epoch: PolicyEpoch::ZERO,
             scopes: None,
             issued_at: LeaderTime::from_secs(NOW),

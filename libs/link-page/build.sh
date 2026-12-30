@@ -4,6 +4,9 @@
 #     libs/link-page/build.sh OUT [HOST [STORAGE]]
 #     azproxy package OUT shared-files.sdt      # or put OUT on any web server
 #
+# The links of a storage are /l/ID, and a web server without azproxy.json has to answer them with link.html. Their files come
+# over a WebSocket of the same host, /_azl/storage. Where there is none, the page opens the link in AzDrive.
+#
 # HOST is where the page will be (open.azlin.io). It shows files of other people: nothing else belongs on that host.
 # STORAGE is where the files may come from (https://*.azlin.io), so that nobody shows files of another storage under your
 # name.
@@ -35,5 +38,7 @@ mkdir -p "$out"
 for file in azproxy.json index.html page.css page.js worker.js; do
     sed -e "s|open\.azlin\.io|$host|" -e "s|https://\*\.azlin\.io|$storage|" "$here/page/$file" > "$out/$file"
 done
+# The same page at /l/ID and /r/ID, one folder further down.
+sed -e 's|href="page\.css"|href="../page.css"|' -e 's|src="page\.js"|src="../page.js"|' "$out/index.html" > "$out/link.html"
 cp "$target/wasm32-unknown-unknown/release/azlin_link_page.wasm" "$out/link_page.wasm"
 ls -l "$out"
