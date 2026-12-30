@@ -2,10 +2,12 @@
 //!
 //! A credential is good for a few hours. So a laptop that was off over night has one that ran out, and asks for the next
 //! one before anything else. It needs none for this question. What it shows instead stands in the body: a signature
-//! of its key over this very connection, or a token when it has no key.
+//! of its key over this very connection.
 //!
 //! Every server takes the question, and the leader of the metadata group answers it (`meta::registry::issue`). This file reads the
-//! body, adds the connection on which it came, and passes the answer on.
+//! body, adds the connection on which it came, and passes the answer on. It passes no question on whose connection has
+//! ended: the client has asked another server meanwhile, and an old question that comes late only costs an entry of the
+//! log.
 
 use azlin_creds::RefreshRequest;
 use azlin_regbase::Exporter;
@@ -16,7 +18,7 @@ use bytes::Bytes;
 
 use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
-use super::between::Body;
+use super::between::{Body, Out};
 use super::reply::{whole, Reply};
 use super::store::Store;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
@@ -32,22 +34,33 @@ impl Asked for SessionRefresh {
 ///
 /// # Errors
 /// The body does not read, the registry says no, or nobody can answer now. With a "no" the client hears why, for example
-/// that his device was taken out.
+/// that his device was taken out. [`Refused::Left`]: he has gone, and what was not given to the group by then is not
+/// given to it any more.
 pub async fn session_refresh<S: Store>(
     allowed: Allowed<S, may::Anybody>,
     exporter: Exporter,
     body: &mut impl Body,
+    out: &mut impl Out,
 ) -> Result<Reply<S>, Refused> {
     let shown = whole(body, REFRESH_BODY_MOST).await?;
     // whoever sends something else hears it here, and the leader has no work with it
     if RefreshRequest::decode(&shown).is_err() {
-        return Err(Refused::Bad(Bad::NotAllowed { field: "the question for a credential" }));
+        return Err(Refused::Bad(Bad::NotAllowed {
+            field: "the question for a credential",
+        }));
     }
     let asked = AskedRefresh {
         shown,
         exporter: exporter.as_bytes().to_vec(),
     };
-    match allowed.refresh(asked).await? {
+    // A group without a leader is waited for, and that can take longer than a device waits. So the end of the connection
+    // is looked at first, each time that the work goes on.
+    let said = tokio::select! {
+        biased;
+        () = out.left() => return Err(Refused::Left),
+        said = allowed.refresh(asked) => said?,
+    };
+    match said {
         Refreshed::Granted(answer) => Reply::bytes(SessionRefreshAnswer {}, answer.into()),
         Refreshed::Refused(answer) => Err(Refused::NoCredential(Bytes::from(answer))),
         Refreshed::NotNow => Err(Refused::NotNow),

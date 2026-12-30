@@ -16,10 +16,10 @@ use crate::{
     bad::Bad,
     body::{Body, BodyLength},
     head::Header,
-    ids::{Again, Cosigner, PasskeyProof, Place, Voucher},
+    ids::{Again, Cosigner, PasskeyProof, Place, RequestId, Voucher},
     limits::{
         COSIGNERS_MOST, ENVELOPES_MOST, FIRST_CHANGE_MOST, GUESTS_MOST, LOG_ENDS_BODY_MOST,
-        TEAM_CHANGE_ENTRIES_MOST,
+        PROOF_MOST, TEAM_CHANGE_ENTRIES_MOST,
     },
     question::{Answer, Ask},
     values::{
@@ -506,6 +506,13 @@ choice! {
         /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
         /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
         5 Missing { of: KeyOf },
+        /// The proof that the key of a file request comes from somebody who manages the space, for those who may only send files to it and cannot read
+        /// the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
+        /// `request_set` of this request. `not_found` says that there is no such request, or that it is not open to the one who asks.
+        ///
+        /// Example: Bob may send files to the request "invoices". Its key came to him sealed, and he cannot tell who sealed it. He asks this, checks
+        /// that a manager signed the entry with that key, and sends his files. Another key in the entry is an alarm, and he sends nothing.
+        6 Request { space: SpaceId, request: RequestId },
     }
 }
 
@@ -523,18 +530,20 @@ header! {
     /// Asks for wrapped keys.
     SpaceKeyGet {
         1 must of: KeysOf,
-        /// The oldest key that the device still needs.
+        /// The oldest key that the device still needs. [`KeysOf::Note`] and [`KeysOf::Request`] have no numbers, and there it is the first one.
         2 must from: Epoch,
         /// The last wrap of the part before this one. The number of its key alone would not do. Example: key 7 is wrapped to Bob and to two of his
         /// groups, and the part ends after the first. "After key 7" would leave two wraps out, and "from key 7" would bring the same part again.
+        /// The note and the proof of a file request are no lists, and there it is `Unset`.
         3 must after: Setting<WrapPlace>,
     }
 }
 
 header! {
-    /// The body is a [`WrappedKeys`], for [`KeysOf::Note`] a [`SealedNote`], and for [`KeysOf::Missing`] a [`MissingWraps`].
+    /// The body is a [`WrappedKeys`], for [`KeysOf::Note`] a [`SealedNote`], for [`KeysOf::Missing`] a [`MissingWraps`], and for [`KeysOf::Request`]
+    /// a [`crate::verbs::RightProof`].
     SpaceKeyGetAnswer {
-        /// Whether there are more. The next question names the last wrap of this part.
+        /// Whether there are more. The next question names the last wrap of this part. The note and the proof come whole, and after them stands `End`.
         1 must rest: Rest,
     }
 }
@@ -633,8 +642,10 @@ header! {
 }
 
 const _: () = assert!(
-    MissingWraps::MOST <= WrappedKeys::MOST,
-    "the answer to `space_key_get` has the limit of the longer one of its bodies"
+    MissingWraps::MOST <= WrappedKeys::MOST
+        && SealedNote::MOST as u64 <= WrappedKeys::MOST
+        && PROOF_MOST <= WrappedKeys::MOST,
+    "the answer to `space_key_get` has the limit of the longest one of its bodies"
 );
 
 impl Body for MissingWraps {
@@ -652,13 +663,27 @@ impl Ask for SpaceKeyGet {
     }
 
     fn check(&self) -> Result<(), Bad> {
-        if let (KeysOf::Missing { .. }, Setting::Is(after)) = (self.of, self.after) {
+        match (self.of, self.after()) {
             // The list is about one key.
-            if after.epoch != self.from {
-                return Err(Bad::NotAllowed { field: "after" });
+            (KeysOf::Missing { .. }, Some(after)) if after.epoch != self.from => {
+                Err(Bad::NotAllowed { field: "after" })
             }
+            (KeysOf::Note | KeysOf::Request { .. }, Some(_)) => {
+                Err(Bad::NotAllowed { field: "after" })
+            }
+            (KeysOf::Note | KeysOf::Request { .. }, None) if self.from != Epoch::FIRST => {
+                Err(Bad::NotAllowed { field: "from" })
+            }
+            (
+                KeysOf::Owner
+                | KeysOf::Space { .. }
+                | KeysOf::Group { .. }
+                | KeysOf::Note
+                | KeysOf::Missing { .. }
+                | KeysOf::Request { .. },
+                _,
+            ) => Ok(()),
         }
-        Ok(())
     }
 }
 

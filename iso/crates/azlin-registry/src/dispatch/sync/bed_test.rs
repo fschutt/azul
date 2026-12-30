@@ -427,8 +427,8 @@ impl Bed {
                     space_chain: place,
                     team_log: place,
                 },
+                key_epoch: self.space.key_epoch,
             }),
-            key_epoch: self.space.key_epoch,
             before: self.end_of(log),
             what,
         }
