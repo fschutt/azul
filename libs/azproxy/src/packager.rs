@@ -136,7 +136,7 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
     }
     text.push_str(&years_line(&made.years));
     if next {
-        text.push_str(&format!("Next: azproxy deploy {}\n", made.to));
+        text.push_str(&format!("Next: azproxy preview {to}   (then: azproxy deploy {to})\n", to = made.to));
     }
     text
 }
@@ -203,6 +203,8 @@ pub enum Runtime {
     /// A job deploys with a deploy key and without `--public-code`. Nobody is there who can say yes to the list of the code that every visitor can
     /// read, so the PHP of the site runs on the server.
     NobodyToAsk,
+    /// `azproxy preview`: what is packed is shown on this computer and goes to nobody.
+    Preview,
     /// The folder that the person named (`--php-runtime DIR`).
     Folder(PathBuf),
     /// The signed release; the file is kept beside the programs for servers.
@@ -279,6 +281,7 @@ impl PartsSource for Asked<'_> {
     fn parts(&self) -> azlin_sdt::Result<Answer> {
         let found = match self.runtime {
             Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. azproxy package FOLDER FILE.sdt on your computer shows the list and its code: give the job --public-code CODE")),
+            Runtime::Preview => return Ok(Answer::Stays("a preview runs no PHP")),
             runtime => php_kit(runtime).and_then(|kit| match kit {
                 Some(kit) => Ok(Answer::Parts(Box::new(Parts { kit, statements: statements_shown(self.folder)? }))),
                 None => Ok(Answer::Stays("there is no PHP runtime for the browser: this program can check no release, or the release has none")),
@@ -295,7 +298,7 @@ impl PartsSource for Asked<'_> {
 /// The PHP runtime for the browser. `None`: this build can check no release, or the release has none.
 fn php_kit(runtime: &Runtime) -> Result<Option<Kit>, Failure> {
     match runtime {
-        Runtime::Nowhere | Runtime::NobodyToAsk => Ok(None),
+        Runtime::Nowhere | Runtime::NobodyToAsk | Runtime::Preview => Ok(None),
         Runtime::Folder(dir) => Kit::read(dir).map(Some),
         #[cfg(feature = "install")]
         Runtime::Release(source) => crate::server_program::php_for_browsers(source)

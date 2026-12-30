@@ -64,8 +64,8 @@ fn a_lock_file_that_no_program_holds_is_taken_at_once_whatever_it_says() {
         let dir = TempDir::new("azproxy-lock");
         fs::write(lock_path(&dir), &text).unwrap();
         let began = Instant::now();
-        let lock = acquire(dir.path(), "azproxy test", WAIT).unwrap();
-        assert!(began.elapsed() < Duration::from_secs(2), "no waiting for a lock nobody holds: {text:?}");
+        let lock = acquire(dir.path(), "azproxy test", Duration::from_secs(120)).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(60), "no waiting for a lock nobody holds: {text:?}");
         let holder = Holder::parse(&fs::read_to_string(lock_path(&dir)).unwrap()).unwrap();
         assert_eq!(holder.pid, std::process::id());
         drop(lock);

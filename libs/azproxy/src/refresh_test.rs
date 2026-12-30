@@ -24,7 +24,7 @@ fn the_command_makes_every_page_old_once_and_a_start_of_the_proxy_does_not() {
     let server = Store::new(dir.path().join("state"));
     let site = server.ensure_site("shop.test").unwrap();
     let root = server.root().display().to_string();
-    assert!(go(&format!("--site other.test --root {root}")).unwrap_err().contains("not a site"));
+    assert!(go(&format!("--site other.test --root {root}")).unwrap_err().contains("has no site other.test"));
     let version = bed::app_version(&dir, 1);
     let shared = Shared::new(None);
     shared.set_arc(Arc::clone(&version));

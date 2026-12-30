@@ -1,7 +1,7 @@
-use std::io::Cursor;
+use std::{cell::Cell, io::Cursor};
 
 use super::*;
-use crate::testkit::{ends, pipe, running, test_limits, Scratch, Swapper};
+use crate::testkit::{ends, running, test_limits, Scratch, Swapper};
 
 fn folder(scratch: &Scratch) -> Folder {
     let path = scratch.path().join("uploads");
@@ -163,7 +163,7 @@ fn a_file_over_the_quota_or_cut_short_leaves_nothing_behind() {
 #[test]
 fn a_file_goes_in_and_out_and_away_over_the_socket_before_the_app_is_there() {
     let running = running(test_limits());
-    let call = |method: &str, target: &str, body: &[u8]| crate::client::call(&running.socket, method, target, &[], body, Duration::from_secs(10)).unwrap();
+    let call = |method: &str, target: &str, body: &[u8]| crate::client::call(&running.socket, method, target, &[(crate::network::HEADER, running.network.as_str())], body, Duration::from_secs(10)).unwrap();
     let file = "/v1/file?site=blog.test&folder=uploads&path=2026/a%20b.png";
     assert_eq!(call("GET", file, b"").status, 404);
     assert_eq!(call("PUT", &format!("{file}&modified=7000000001&quota=1&was=none"), b"picture").status, 200);
@@ -203,16 +203,21 @@ fn a_site_that_swaps_a_folder_for_a_link_gets_no_file_of_another_site() {
     let scratch = Scratch::new("files");
     let (folder, foreign) = two_sites(&scratch, 1);
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
-    let mut own = 0;
-    for request in 1..=20_000 {
+    let read = || {
         let mut text = String::new();
         if let Some((mut file, _)) = open(&folder.path, "2026/0") {
             file.read_to_string(&mut text).unwrap();
-            own += 1;
         }
+        text
+    };
+    let own = Cell::new(0);
+    for request in app.tries(20_000, &own) {
+        let text = read();
         assert_ne!(text, "of the other", "request {request} got the file of the other site");
+        own.set(own.get() + u64::from(text == "of this site"));
     }
-    assert!(app.stop() > 100 && own > 100, "{own}");
+    app.stop();
+    assert_eq!(read(), "of this site");
 }
 
 #[test]
@@ -220,12 +225,15 @@ fn a_site_that_swaps_a_folder_for_a_link_puts_no_file_into_the_folder_of_another
     let scratch = Scratch::new("files");
     let (folder, foreign) = two_sites(&scratch, 1);
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
-    let mut written = 0;
-    for request in 1..=5_000 {
-        written += usize::from(write(&folder, &format!("2026/new-{request}"), Was::None, "x", 1).is_ok());
+    let write = |request: usize| write(&folder, &format!("2026/new-{request}"), Was::None, "x", 1);
+    let written = Cell::new(0);
+    for request in app.tries(5_000, &written) {
+        // a write in the moment where the folder is a link is refused; what counts is where the file is
+        written.set(written.get() + u64::from(write(request).is_ok()));
         assert_eq!(fs::read_dir(&foreign).unwrap().count(), 1, "request {request} wrote into the folder of the other site");
     }
-    assert!(app.stop() > 100 && written > 100, "{written}");
+    app.stop();
+    write(usize::MAX).unwrap();
 }
 
 #[test]
@@ -233,13 +241,24 @@ fn a_site_that_swaps_a_folder_for_a_link_takes_no_file_of_another_site_away() {
     const COUNT: usize = 5_000;
     let scratch = Scratch::new("files");
     let (folder, foreign) = two_sites(&scratch, COUNT);
+    // the open folder stays the same one when the app gives it another name
+    let own = theirs::Folder::open(&folder.path.join("2026")).unwrap();
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
-    let mut gone = 0;
-    for request in 0..COUNT {
-        gone += usize::from(remove(&folder, &format!("2026/{request}"), Was::File(12, 5), 10).is_ok());
-        assert!(foreign.join(request.to_string()).exists(), "request {} took the file of the other site away", request + 1);
+    let remove = |file: usize| remove(&folder, &format!("2026/{file}"), Was::File(12, 5), 10);
+    // the first file stays for the end. With more tries than files, the later ones ask for those that were refused before
+    let gone = Cell::new(0);
+    for request in app.tries(COUNT, &gone) {
+        let file = 1 + request % (COUNT - 1);
+        let there = || own.look(file.to_string()).is_ok();
+        let was_there = there();
+        // Ok says also that there was no such file, which is so in the moment without a folder. What counts is that the file went.
+        let _ = remove(file);
+        gone.set(gone.get() + u64::from(was_there && !there()));
+        assert!(foreign.join(file.to_string()).exists(), "request {request} took the file {file} of the other site away");
     }
-    assert!(app.stop() > 100 && gone > 100, "{gone}");
+    app.stop();
+    remove(0).unwrap();
+    assert!(!folder.path.join("2026/0").exists() && foreign.join("0").exists());
 }
 
 /// The other site has a file of another length, which no list of this one names.
@@ -249,11 +268,15 @@ fn a_site_that_swaps_a_folder_for_a_link_sees_no_file_of_another_site_in_its_lis
     let (folder, foreign) = two_sites(&scratch, 3);
     fs::write(foreign.join("letter"), "a letter of the other site").unwrap();
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
-    for request in 1..=5_000 {
+    let own = Cell::new(0);
+    for request in app.tries(5_000, &own) {
         let text = list(&folder).unwrap_or_default();
         assert!(!text.contains("letter"), "list {request} names the file of the other site: {text}");
+        own.set(own.get() + u64::from(text.contains("2026/0")));
     }
-    assert!(app.stop() > 100);
+    app.stop();
+    let text = list(&folder).unwrap();
+    assert!(text.contains("2026/0") && !text.contains("letter"), "{text}");
 }
 
 /// The runner once wrote down in the folder itself which folder it is. A site that put a link in the place of that note had the runner write to where
@@ -273,7 +296,7 @@ fn a_named_pipe_holds_no_request() {
     let scratch = Scratch::new("files");
     let folder = folder(&scratch);
     for name in ["a.png", ".azrun-folder"] {
-        pipe(&folder.path.join(name));
+        azul_testroom::named_pipe(&folder.path.join(name));
     }
     let path = folder.path.clone();
     assert!(ends(move || assert!(open(&path, "a.png").is_none())), "a picture that is a pipe");

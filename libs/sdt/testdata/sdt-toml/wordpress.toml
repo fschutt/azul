@@ -19,7 +19,7 @@ exclude = ["wp-content/uploads/*", "wp-content/database/*", "wp-content/cache/*"
 
 [routes]
 # A path that is no file runs index.php; azrun-router.php does that, so the proxy sends every path to the app unchanged. The installer page
-# of WordPress answers only a browser that holds the preview link of the site (azproxy preview); every other visitor gets 403.
+# of WordPress answers only a browser that holds the preview link of the site (azproxy site preview); every other visitor gets 403.
 error_503 = "/azrun-503.html"
 preview_only = ["/wp-admin/install.php"]
 deny = ["/wp-config.php", "/wp-cron.php", "/xmlrpc.php", "/readme.html", "/license.txt", "/azrun-*", "/wp-admin/includes/*", "/wp-content/database/*", "/.git*", "/.ht*", "/.env*", "*.sqlite"]
@@ -198,7 +198,7 @@ interval_seconds = 30
 fail_after = 3
 
 [deploy]
-# The first version is reachable through a preview link only, until you move it to 100 percent. Open the link of azproxy preview, install
+# The first version is reachable through a preview link only, until you move it to 100 percent. Open the link of azproxy site preview, install
 # WordPress on its own page (/wp-admin/install.php), then run azproxy deploy --percent 100.
 first = "staged"
 preview = true

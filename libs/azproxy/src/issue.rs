@@ -22,7 +22,7 @@ use azul_crypto::{sig::SigningKeys, Rng};
 use crate::{
     control::Seen,
     limits::Limits,
-    records::{self, Body, Record, MAX_RECORDS, MAX_SETTINGS, MAX_VALID_SECONDS},
+    records::{self, Body, ForServer, Record, MAX_RECORDS, MAX_SETTINGS, MAX_VALID_SECONDS},
 };
 
 /// The most days a record may be valid for: 366.
@@ -57,17 +57,17 @@ pub fn settings_of(words: &[&str]) -> Result<Vec<(String, u64)>, Failure> {
     Ok(settings)
 }
 
-/// Signs `bodies` as records for the proxy with the fingerprint `proxy`, and gives the text of the bundle. The records have no end
+/// Signs `bodies` as records for `proxy`, and gives the text of the bundle. The records have no end
 /// of their own: a proxy takes them for its setting `record-days` after `now`.
 ///
 /// # Errors
 ///
 /// As [`issue_valid`].
-pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Body>, now: u64, rng: &mut dyn Rng) -> Result<String, Failure> {
+pub fn issue(keys: &SigningKeys, proxy: &ForServer, issued_file: &Path, bodies: Vec<Body>, now: u64, rng: &mut dyn Rng) -> Result<String, Failure> {
     issue_valid(keys, proxy, issued_file, bodies, now, None, rng)
 }
 
-/// Signs `bodies` as records for the proxy with the fingerprint `proxy`, and gives the text of the bundle. With `valid_days` each
+/// Signs `bodies` as records for `proxy`, and gives the text of the bundle. With `valid_days` each
 /// record names its own end, that many days after `now` (from 1 to 366); a proxy of an older version refuses such a record as
 /// malformed.
 ///
@@ -78,7 +78,7 @@ pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Bo
 ///
 /// A usage failure (64) for no body or more than a bundle takes, a config failure (78) for a counter file that is
 /// damaged, (1) when the signature role refuses, (74) for the disk. A usage failure also for `valid_days` that is not from 1 to 366.
-pub fn issue_valid(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Body>, now: u64, valid_days: Option<u64>, rng: &mut dyn Rng) -> Result<String, Failure> {
+pub fn issue_valid(keys: &SigningKeys, proxy: &ForServer, issued_file: &Path, bodies: Vec<Body>, now: u64, valid_days: Option<u64>, rng: &mut dyn Rng) -> Result<String, Failure> {
     let until = match valid_days {
         None => None,
         Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(now.saturating_add(days * 86_400)),
@@ -96,7 +96,7 @@ pub fn issue_valid(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: 
     let mut seen = Seen::load_file(issued_file)?;
     let mut entries = Vec::with_capacity(bodies.len());
     for body in bodies {
-        let mut record = Record { proxy: proxy.to_string(), seq: 0, issued: now, until, body };
+        let mut record = Record { proxy: proxy.clone(), seq: 0, issued: now, until, body };
         let counter = record.counter();
         record.seq = now.max(seen.get(&counter).saturating_add(1));
         let entry = records::sign(keys, &record, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
@@ -121,7 +121,7 @@ pub fn merge(existing: &str, added: &str, proxy: &str) -> Result<(String, usize)
     let mut entries = records::parse_bundle(existing).map_err(|refusal| refuse("out-not-a-bundle", format!("the file is there and is no bundle of records ({refusal}): give another name, or move it away")))?;
     for entry in &entries {
         match Record::from_line(&entry.line) {
-            Ok(record) if record.proxy == proxy => {}
+            Ok(record) if record.proxy.id == proxy => {}
             _ => return Err(refuse("out-other-proxy", "the file holds a record that is not for this proxy (a file of records is for one proxy): give another name, or move it away".to_string())),
         }
     }

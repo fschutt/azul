@@ -59,9 +59,9 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
 }
 
 fn here(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let site = Store::new(root_of(parsed, "refresh")?).site(host)?;
+    let site = Store::open(&root_of(parsed, "refresh")?)?.site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::new(exit::REFUSED, "no-site", format!("{host} is not a site of this server: publish it first")));
+        return Err(crate::store::served::no_site(&site.proxy(), host));
     }
     ask(site.root(), env.now)?;
     let text = format!("every page of {host} is made again");

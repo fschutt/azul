@@ -1017,7 +1017,7 @@ fn signed_job(link: &Link, identity: &Identity, store: &BlobStore, files: Files,
     crate::package::only_here(&spec.packages)?;
     let target = link.peer().to_string();
     let tree = store.put(&files.manifest.to_bytes())?;
-    let giving = Giving::new(link.network(), store);
+    let giving = Giving::new(link.network(), *link.peer(), store);
     giving.allow(tree.clone(), store.path(&tree));
     files.paths.into_iter().chain(files.tools).for_each(|(id, path)| giving.allow(id, path));
     let text = spec.to_text();

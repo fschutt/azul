@@ -1,10 +1,10 @@
 use std::io::Cursor;
 
 use super::*;
-use crate::testkit::{live, pauses, running, test_limits, Running, Scratch};
+use crate::testkit::{live, network, pauses, running, test_limits, Running, Scratch};
 
 fn link(running: &Running) -> Link {
-    Link::new(running.socket.clone())
+    Link::new(running.socket.clone(), running.network.clone())
 }
 
 fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
@@ -24,11 +24,12 @@ fn an_upload_that_stops_for_45_seconds_goes_on_where_60_are_allowed_and_the_runn
         let came = http::copy_fixed(&mut body_of(&mut visitor, &visit, clock), 30, &mut Vec::new());
         assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{seconds} seconds");
         // What the visitor says of it himself stays behind.
-        let head = runner_head(&request("POST", "/", &[("Host", "blog.test"), (PAUSE, "3600")]), &visit, &Framing::Fixed(30));
+        let head = runner_head(&request("POST", "/", &[("Host", "blog.test"), (PAUSE, "3600"), (HEADER, "of-the-visitor")]), &network(7), &visit, &Framing::Fixed(30));
         let told = http::read_request(&mut Cursor::new(head.as_bytes()), 65_536).unwrap();
         assert_eq!((head.matches(PAUSE).count(), pause_of(&told)), (1, Some(visit.pause)), "{head}");
+        assert_eq!((head.matches(HEADER).count(), told.header(HEADER)), (1, Some(network(7).as_str())), "{head}");
     }
-    assert!(!runner_head(&request("GET", "/", &[("Host", "blog.test")]), &visit(), &Framing::None).contains(PAUSE), "a request without a body needs none");
+    assert!(!runner_head(&request("GET", "/", &[("Host", "blog.test")]), &network(7), &visit(), &Framing::None).contains(PAUSE), "a request without a body needs none");
 }
 
 /// Relays a request and returns the status, the head, the body and the report.
@@ -245,7 +246,7 @@ fn an_answer_the_runner_made_itself_shows_the_page_of_the_site() {
 #[test]
 fn a_runner_that_is_not_there_gives_503_with_a_retry_time() {
     let scratch = Scratch::new("bridge-down");
-    let down = Link::new(scratch.path().join("no-socket"));
+    let down = Link::new(scratch.path().join("no-socket"), network(1));
     assert!(!down.alive());
     let mut out = Vec::new();
     let relayed = relay(&down, &request("GET", "/", &[("Host", "blog.test")]), &mut Cursor::new(Vec::new()), &mut out, &visit());

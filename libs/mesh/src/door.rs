@@ -38,7 +38,7 @@ pub const PROOF_TIME: Duration = Duration::from_millis(if cfg!(test) { 30_000 } 
 pub const BEGIN_TIME: Duration = Duration::from_secs(5);
 
 /// The servers of one network were asked for a newer list. A server that was not running may have missed that somebody was taken out, so this comes before the
-/// first answer to anybody. `Net::start` and `open::begin` do it. [`Begun::by_itself`] is for a program that keeps its servers in something else than a [`Kept`].
+/// first answer to anybody. `Net::begin` and `open::begin` do it. [`Begun::by_itself`] is for a program that keeps its servers in something else than a [`Kept`].
 #[derive(Clone)]
 pub struct Begun {
     network: String,
@@ -218,7 +218,7 @@ impl Door {
         };
         let proved = lock(&self.0.proved).get(&address).filter(|(_, _, since)| since.elapsed() < REMEMBERED).cloned();
         let source = match proved {
-            Some((of, id, _)) if networks.iter().any(|network| network.network == of && (network.members)(&of, &id) == Member::Yes) => Source::Server(id),
+            Some((of, id, _)) if networks.iter().any(|network| network.network == of && network.members.member(&of, &id) == Member::Yes) => Source::Server(id),
             Some(_) | None => Source::Stranger(address),
         };
         (source, Some(address))

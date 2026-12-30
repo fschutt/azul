@@ -361,7 +361,7 @@ fn the_scripts_of_an_instance_use_its_own_names_and_none_of_the_first_proxy() {
         assert!(!script.contains(never), "{never:?} is a name of the first proxy\n{script}");
     }
     let check = check_script(&two());
-    for line in ["systemctl is-active azproxy-two.service", "/etc/azproxy/azproxy-two.conf", "find /var/lib/azproxy-two -maxdepth 4", "journalctl -u azproxy-two.service"] {
+    for line in ["systemctl is-active azproxy-two.service", "/etc/azproxy/azproxy-two.conf", "find /var/lib/azproxy-two/networks -maxdepth 5", "journalctl -u azproxy-two.service"] {
         assert!(check.contains(line), "{line:?}\n{check}");
     }
     for never in ["azproxy.service", "/etc/azproxy/azproxy.conf", "/var/lib/azproxy "] {
@@ -377,7 +377,7 @@ fn the_scripts_of_the_first_proxy_are_what_they_always_were() {
     }
     assert!(!script.contains("--instance") && !script.contains("azproxy-two"), "{script}");
     let check = check_script(&Instance::default());
-    assert!(check.contains("find /var/lib/azproxy -maxdepth 4") && check.contains("/etc/azproxy/azproxy.conf") && !check.contains("azproxy-"), "{check}");
+    assert!(check.contains("find /var/lib/azproxy/networks -maxdepth 5") && check.contains("/etc/azproxy/azproxy.conf") && !check.contains("azproxy-"), "{check}");
 }
 
 #[test]
@@ -447,7 +447,7 @@ fn a_record_name_is_never_taken_over_by_another_instance_of_the_same_server() {
 fn the_default_name_of_an_instance_keeps_the_instance_when_the_host_is_long() {
     assert_eq!(default_name("example.org", &Instance::default()), "example.org");
     assert_eq!(default_name("example.org", &two()), "example.org-two");
-    let long = "h".repeat(60);
+    let long = "h".repeat(NAME_MAX + 8);
     assert_eq!(default_name(&long, &Instance::default()).len(), NAME_MAX);
     let longest = Instance::new(Some("abcdefghijklmnopqrstuvwx")).unwrap();
     let name = default_name(&long, &longest);

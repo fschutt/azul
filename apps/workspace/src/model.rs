@@ -15,7 +15,7 @@ use azul_appkit::{
     anchors::{self, NoRootKey, UpdatePolicy},
     azlin_config::{AzlinConfig, Channel, UpdatesSection},
     update::{
-        audience_for, background_round, install, manifest_url_for, read_json, write_bytes,
+        audience_for, background_round, install, manifest_url_for, opened, read_json, write_bytes,
         AppPaths, ApplyRequest, Audience, Check, CheckRequest, InstallKind, Registration, Release, Round,
         RoundOutcome, Staged, UpdateEngine, Verified, APPS_DIR, REQUEST_FILE, STATE_FILE_MAX,
     },
@@ -223,37 +223,16 @@ impl AppEntry {
         }
     }
 
-    /// The name without "Az" (`Writer`): the package names are made of it.
+    /// What the package managers call it.
     #[must_use]
-    pub fn short_name(&self) -> &'static str {
-        self.name.strip_prefix("Az").unwrap_or(self.name)
-    }
-
-    /// The package a Homebrew cask or an apt package is called (`azlin-writer`).
-    #[must_use]
-    pub fn package(&self) -> String {
-        format!("azlin-{}", self.short_name().to_ascii_lowercase())
+    pub fn packages(&self) -> Packages {
+        Packages::of(self.name, self.identity().map_or("", AppIdentity::id))
     }
 
     /// The id, the names and the icon of the app; `None` for the runtime.
     #[must_use]
     pub fn identity(&self) -> Option<&'static AppIdentity> {
         IDENTITIES.iter().find(|i| i.package() == self.name)
-    }
-
-    /// The Flatpak application id: the one id of the app on every system (`io.azlin.docs`).
-    #[must_use]
-    pub fn flatpak_id(&self) -> String {
-        self.identity().map(|i| i.id().to_string()).unwrap_or_default()
-    }
-
-    /// The winget package id, `Azlin.<Slug>` (`Azlin.Docs`): `[ids] windows_identity` of apps/app_common.toml.
-    #[must_use]
-    pub fn winget_id(&self) -> String {
-        let id = self.flatpak_id();
-        let slug = id.rsplit('.').next().unwrap_or_default();
-        let (first, rest) = slug.split_at(slug.len().min(1));
-        format!("Azlin.{}{rest}", first.to_ascii_uppercase())
     }
 }
 
@@ -490,7 +469,8 @@ impl PackageManager {
         if apps.is_empty() {
             return Vec::new();
         }
-        let packages: Vec<String> = apps.iter().map(|a| a.package()).collect();
+        let name = |package: Option<PackageName>| package.map(|name| name.as_str().to_string());
+        let packages: Vec<String> = apps.iter().filter_map(|a| name(a.packages().plain)).collect();
         let run = |head: &[&str], tail: Vec<String>| -> Vec<String> {
             head.iter().map(|w| (*w).to_string()).chain(tail).collect()
         };
@@ -504,20 +484,21 @@ impl PackageManager {
             PackageManager::Pacman => vec![run(&["pkexec", "pacman", "-S", "--noconfirm"], packages)],
             PackageManager::Flatpak => vec![run(
                 &["flatpak", "install", "--user", "-y", "azlin"],
-                apps.iter().map(|a| a.flatpak_id()).collect(),
+                apps.iter().filter_map(|a| name(a.packages().flatpak)).collect(),
             )],
             PackageManager::Winget => apps
                 .iter()
-                .map(|a| {
-                    run(
+                .filter_map(|a| {
+                    let package = name(a.packages().winget)?;
+                    Some(run(
                         &["winget", "install", "--id"],
                         vec![
-                            a.winget_id(),
+                            package,
                             String::from("-e"),
                             String::from("--accept-package-agreements"),
                             String::from("--accept-source-agreements"),
                         ],
-                    )
+                    ))
                 })
                 .collect(),
         }
@@ -617,78 +598,7 @@ pub fn detect_package_manager(path_var: &str, os: Os) -> Option<PackageManager> 
     })
 }
 
-/// Who owns an installed copy of an app.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Owner {
-    /// The manager installed it: Update, Revert and Uninstall are its.
-    Manager,
-    /// Homebrew (`/opt/homebrew`, a `Cellar` or a `Caskroom`).
-    Homebrew,
-    /// The system's package manager (dpkg / rpm, `/usr`, `/opt`).
-    System,
-    Flatpak,
-    Snap,
-    WindowsStore,
-    /// A copy the user can write to that the manager did not install (a developer's build).
-    Elsewhere,
-    /// A copy nobody here can write to.
-    ReadOnly,
-}
-
-impl Owner {
-    /// The owner of the program at `program` that `kind` describes; `managed`: the manager's
-    /// registration says it installed it.
-    #[must_use]
-    pub fn of(kind: InstallKind, program: &Path, managed: bool) -> Owner {
-        let text = program.to_string_lossy();
-        match kind {
-            InstallKind::SystemPackageManager
-                if text.contains("/homebrew/")
-                    || text.contains("/Cellar/")
-                    || text.contains("/Caskroom/") =>
-            {
-                Owner::Homebrew
-            }
-            InstallKind::SystemPackageManager => Owner::System,
-            InstallKind::Snap => Owner::Snap,
-            InstallKind::Flatpak => Owner::Flatpak,
-            InstallKind::WindowsStore => Owner::WindowsStore,
-            InstallKind::UserWritable if managed => Owner::Manager,
-            InstallKind::UserWritable => Owner::Elsewhere,
-            InstallKind::ReadOnly => Owner::ReadOnly,
-        }
-    }
-
-    /// The command that updates `app` through its owner (empty: none to show).
-    #[must_use]
-    pub fn update_command(&self, app: &AppEntry) -> String {
-        match self {
-            Owner::Homebrew => format!("brew upgrade --cask {}", app.package()),
-            Owner::System => format!(
-                "sudo apt update && sudo apt install --only-upgrade {}",
-                app.package()
-            ),
-            Owner::Flatpak => format!("flatpak update {}", app.flatpak_id()),
-            Owner::Snap => format!("sudo snap refresh {}", app.package()),
-            Owner::Manager | Owner::WindowsStore | Owner::Elsewhere | Owner::ReadOnly => {
-                String::new()
-            }
-        }
-    }
-
-    /// The owner's name for "Update through ..." (empty for the manager's own copies).
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        match self {
-            Owner::Manager | Owner::Elsewhere | Owner::ReadOnly => "",
-            Owner::Homebrew => "Homebrew",
-            Owner::System => "apt",
-            Owner::Flatpak => "Flatpak",
-            Owner::Snap => "Snap",
-            Owner::WindowsStore => "Microsoft Store",
-        }
-    }
-}
+pub use azul_appkit::update::owner::{Computer, Owner, PackageName, Packages};
 
 // ---------------------------------------------------------------------------
 // The places
@@ -751,7 +661,7 @@ pub fn place(
 ) -> Result<Registration, String> {
     let paths = places.app(entry.key);
     let program = entry.file_name(places.os);
-    let installing = install::Installing { paths: &paths, name: entry.name, program: &program, channel, now_unix };
+    let installing = install::Installing { paths: &paths, name: entry.name, program: &program, channel, now_unix, is_running: process_alive };
     let registration = install::place(&installing, verified, release)?;
     forget_staged(&paths, &release.version);
     Ok(registration)
@@ -793,6 +703,15 @@ pub fn revert(
     // A staged copy of the version just left would be offered again.
     forget_staged(&paths, &from);
     Ok((from, registration))
+}
+
+/// Goes back like [`revert`], from a version that did not open. That one stays on offer: it may have been the computer, and it can close a hole.
+///
+/// # Errors
+///
+/// As [`revert`].
+pub fn go_back(places: &Places, entry: &AppEntry, now_unix: u64) -> Result<(String, Registration), String> {
+    install::revert(&places.app(entry.key), entry.name, now_unix)
 }
 
 /// The bytes of `path`, at most `max` of them: a file past that is an error (`InvalidData`) and is
@@ -897,7 +816,7 @@ fn remove_app(places: &Places, entry: &AppEntry, paths: &AppPaths) -> Result<(),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
         _ => Ok(()),
     };
-    for file in [paths.registration(), paths.staged(), paths.request()] {
+    for file in [paths.registration(), paths.staged(), paths.request(), opened::file(paths)] {
         gone(&file, std::fs::remove_file(&file))?;
     }
     for folder in [paths.staging(), paths.registry.join("state")] {
@@ -1446,6 +1365,7 @@ pub fn sample_installed(now_unix: u64) -> Vec<Installed> {
 /// (`engine`'s install kind of its program) and its policy.
 #[must_use]
 pub fn installed(engine: &dyn UpdateEngine, places: &Places, updates: &UpdatesSection) -> Vec<Installed> {
+    let computer = Computer::this();
     std::iter::once(&RUNTIME)
         .chain(APPS.iter())
         .chain(RETIRED_APPS.iter())
@@ -1458,7 +1378,7 @@ pub fn installed(engine: &dyn UpdateEngine, places: &Places, updates: &UpdatesSe
                 read_json(&places.app(former).registration())
             })?;
             let program = Path::new(&registration.binary);
-            let owner = Owner::of(engine.install_kind(program), program, registration.managed);
+            let owner = computer.owner(engine.install_kind(program), program, registration.managed, &entry.packages());
             let policy = updates.policy_for(entry.key);
             Some(Installed {
                 entry,
@@ -2254,13 +2174,13 @@ mod model_tests {
         assert_eq!(writer().file_name(Os::Linux), "AzWriter");
         assert_eq!(writer().file_name(Os::Windows), "AzWriter.exe");
         assert_eq!(RUNTIME.file_name(Os::MacOs), "libazul.dylib");
-        assert_eq!(writer().package(), "azlin-writer");
-        assert_eq!(entry("azvideocut").unwrap().flatpak_id(), "io.azlin.videocut");
-        assert_eq!(writer().flatpak_id(), "io.azlin.docs");
+        assert_eq!(writer().packages().plain, PackageName::checked("azlin-writer"));
+        assert_eq!(entry("azvideocut").unwrap().packages().flatpak, PackageName::checked("io.azlin.videocut"));
+        assert_eq!(writer().packages().flatpak, PackageName::checked("io.azlin.docs"));
         // every app of the catalog and every retired one has its files, and the runtime none
         for app in APPS.iter().chain(&RETIRED_APPS) {
-            assert!(app.flatpak_id().starts_with("io.azlin."), "{}", app.name);
-            assert!(app.winget_id().len() > "Azlin.".len(), "{}", app.name);
+            assert!(app.packages().flatpak.is_some_and(|id| id.as_str().starts_with("io.azlin.")), "{}", app.name);
+            assert!(app.packages().winget.is_some(), "{}", app.name);
         }
         assert_eq!(IDENTITIES.len(), APPS.len() + RETIRED_APPS.len());
         for identity in &IDENTITIES {
@@ -2380,21 +2300,6 @@ mod model_tests {
         assert_eq!(previous_step(&plain, Step::Installing), Step::Installing);
         assert_eq!(next_step(&plain, Step::Finish), Step::Finish);
         assert_eq!(step_line(&own, Step::Components), "AZWORKSPACE_STEP 3 components");
-    }
-
-    #[test]
-    fn an_installed_copys_owner_decides_who_updates_it() {
-        let usr = Path::new("/usr/bin/AzWriter");
-        assert_eq!(Owner::of(InstallKind::SystemPackageManager, usr, false), Owner::System);
-        let brew = Path::new("/opt/homebrew/Caskroom/azlin-writer/2.0/AzWriter.app");
-        assert_eq!(Owner::of(InstallKind::SystemPackageManager, brew, false), Owner::Homebrew);
-        let home = Path::new("/home/ann/.azlin/apps/azwriter/current/AzWriter");
-        assert_eq!(Owner::of(InstallKind::UserWritable, home, true), Owner::Manager);
-        assert_eq!(Owner::of(InstallKind::UserWritable, home, false), Owner::Elsewhere);
-        assert_eq!(Owner::Homebrew.update_command(writer()), "brew upgrade --cask azlin-writer");
-        assert_eq!(Owner::Flatpak.update_command(writer()), "flatpak update io.azlin.docs");
-        assert_eq!(Owner::Manager.update_command(writer()), "");
-        assert_eq!(Owner::Homebrew.name(), "Homebrew");
     }
 
     #[test]
@@ -3211,7 +3116,7 @@ mod model_tests {
         assert_eq!(apps.iter().map(|a| a.entry.key).collect::<Vec<_>>(), vec!["azwriter", "azmail"]);
         assert_eq!(apps[0].owner, Owner::Manager);
         assert_eq!(apps[0].previous.as_deref(), Some("1.0.0"));
-        assert_eq!(apps[1].owner, Owner::System);
+        assert!(!matches!(apps[1].owner, Owner::Manager | Owner::Elsewhere), "whose it is depends on the computer of the test: {:?}", apps[1].owner);
         assert_eq!(apps[1].channel, Channel::Beta);
         let round = round_for(&f, &apps[1]).unwrap();
         assert_eq!(round.audience, Audience::NotifyOnly, "a package manager's copy waits for the full rollout");

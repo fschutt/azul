@@ -48,7 +48,7 @@ use crate::{
     install::{elf_arch, elf_interpreter, BINARY_MAX},
     outcome,
     random::hex_token,
-    remote::{pick, Remote},
+    remote::{pick, Remote, HOSTS},
     server_program::{newest, program, Listed, Part, Release, ServerSource, TRIPLES},
     unit::{Instance, Mode},
 };
@@ -369,7 +369,7 @@ main() {{
   # the new program asks the questions: one that cannot ask a proxy that answers the old one is not put in its place. A proxy
   # that answers nobody is the reason for an update or a rollback, and stops neither
   if [ "$TASK" = upgrade ] && [ "$ACTIVE" = active ] && ! answers "$PROBE" && answers "$STAGE/old"; then echo 'AZ-ERROR=probe'; return 42; fi
-  ALL=$($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9.-]*$')
+  ALL=$({HOSTS})
   SITES=$(printf '%s\n' "$ALL" | head -n {SITES_MOST})
   COUNT=$(printf '%s\n' "$ALL" | grep -c .)
   if [ "$COUNT" -gt {SITES_MOST} ]; then echo "AZ-NOT-ASKED=$((COUNT - {SITES_MOST}))"; fi
@@ -1104,7 +1104,7 @@ HOST=$($SUDO sed -n 's/^bind //p' "$CONF" | head -n 1)
 PORT=$($SUDO sed -n 's/^port //p' "$CONF" | head -n 1)
 case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
 N=0
-for S in $($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9.-]*$' | head -n {SITES_MOST}); do
+for S in $({HOSTS} | head -n {SITES_MOST}); do
   ( C=$("$BIN" probe --host "$HOST" --port "$PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-HTTP=//p'); echo "SITE=$S ${{C:-0}}" ) &
   N=$((N + 1))
   if [ "$N" -ge {SITES_AT_ONCE} ]; then wait; N=0; fi

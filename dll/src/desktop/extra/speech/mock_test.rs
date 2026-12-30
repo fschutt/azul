@@ -52,12 +52,12 @@ fn words_come_with_their_times_and_the_moment_the_audio_began() {
 #[test]
 fn a_delay_costs_the_clock_and_not_a_real_second() {
     let clock = ManualClock::new(ORIGIN);
-    let mut mock = MockSpeech::new(Kind::Scripted, vec![say(3_000, "hello")]);
+    let mut mock = MockSpeech::new(Kind::Scripted, vec![say(300_000, "hello")]);
     let real = std::time::Instant::now();
-    let answer = listen_once(&mut mock, &clock, 5_000);
+    let answer = listen_once(&mut mock, &clock, 500_000);
     assert_eq!(answer.outcome, Outcome::Heard);
-    assert_eq!(clock.now_ms(), 3_000, "the clock moved by the delay");
-    assert!(real.elapsed() < std::time::Duration::from_millis(500), "and nothing really slept");
+    assert_eq!(clock.now_ms(), 300_000, "the clock moved by the delay");
+    assert!(real.elapsed() < std::time::Duration::from_secs(60), "five minutes on the clock of the test alone");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -33,6 +33,8 @@ use crate::{
     limits::Limits,
     logs::Logs,
     mounts,
+    network::Network,
+    networks::Networks,
     plan::{Announce, Mode, Plan},
     ports::PortPool,
     runner::Runner,
@@ -103,7 +105,8 @@ impl Drop for Scratch {
 /// first and opens it then can get the file of the other site.
 pub struct Swapper {
     stop: Arc<AtomicBool>,
-    swaps: Option<thread::JoinHandle<u64>>,
+    swaps: Arc<AtomicU64>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Swapper {
@@ -112,10 +115,10 @@ impl Swapper {
     pub fn start(folder: &Path, foreign: &Path) -> Swapper {
         let (at, link, aside) = (folder.to_path_buf(), folder.with_extension("link"), folder.with_extension("aside"));
         std::os::unix::fs::symlink(foreign, &link).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let swaps = thread::spawn(move || {
-            let (mut swaps, mut made) = (0, 0);
+        let (stop, swaps) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (stopped, counted) = (Arc::clone(&stop), Arc::clone(&swaps));
+        let thread = thread::spawn(move || {
+            let mut made = 0;
             while !stopped.load(Ordering::Relaxed) {
                 for (from, to) in [(&at, &aside), (&link, &at), (&at, &link), (&aside, &at)] {
                     // The runner may have made a folder of this name in the moment where there was none: it gives way.
@@ -124,25 +127,40 @@ impl Swapper {
                         let _ = std::fs::rename(to, to.with_extension(format!("made{made}")));
                     }
                 }
-                swaps += 1;
+                counted.fetch_add(1, Ordering::Relaxed);
             }
-            swaps
         });
-        Swapper { stop, swaps: Some(swaps) }
+        Swapper { stop, swaps, thread: Some(thread) }
     }
 
-    /// Ends it, with the folder back in its place, and says how often it was swapped.
-    pub fn stop(mut self) -> u64 {
+    /// The numbers 0, 1, 2 and so on, one for each try of a test. They end when there were `least` tries, a hundred swaps meanwhile and a hundred
+    /// tries that worked: the test adds 1 to `worked` for each of those. On a busy computer that takes more tries. A program that refuses every
+    /// request while the folder is swapped would keep all foreign files safe too, and is red here after two minutes.
+    pub fn tries<'a>(&'a self, least: usize, worked: &'a Cell<u64>) -> impl Iterator<Item = usize> + 'a {
+        const EACH: u64 = 100;
+        let (first, began) = (self.swaps.load(Ordering::Relaxed), Instant::now());
+        (0..).take_while(move |number| {
+            let (swaps, worked) = (self.swaps.load(Ordering::Relaxed) - first, worked.get());
+            let enough = swaps >= EACH && worked >= EACH;
+            assert!(enough || began.elapsed() < Duration::from_secs(120), "{swaps} swaps in two minutes, and {worked} of {number} tries worked");
+            *number < least || !enough
+        })
+    }
+
+    /// Ends it, with the folder back in its place. What the test tried before has to work from here on.
+    pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.swaps.take().map_or(0, |swaps| swaps.join().unwrap())
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
     }
 }
 
 impl Drop for Swapper {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(swaps) = self.swaps.take() {
-            let _ = swaps.join();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -155,11 +173,6 @@ pub fn ends(work: impl FnOnce() + Send + 'static) -> bool {
         let _ = done.send(());
     });
     wait.recv_timeout(Duration::from_secs(10)).is_ok()
-}
-
-/// Makes a named pipe.
-pub fn pipe(path: &Path) {
-    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
 }
 
 /// The command that starts the fake app: this test program, running the test `fake_app_entry`.
@@ -319,7 +332,7 @@ pub fn rig(limits: Limits) -> Rig {
     drop(probe);
     let limits = Limits { port_first: first, port_last: first + 29, ..limits };
     let site = Arc::new(SiteShared::new(Logs::open(None, &limits), Gate::new(1)));
-    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), callers: Callers::find(&(limits.port_first..=limits.port_last)).unwrap(), compiled: Default::default(), limits, crews: Default::default(), caps: Default::default(), on_disk: Default::default() });
+    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), callers: Arc::new(Callers::find(&(limits.port_first..=limits.port_last)).unwrap()), compiled: Default::default(), limits, crews: Default::default(), caps: Default::default(), on_disk: Default::default(), versions: Default::default(), sandboxes: Default::default() });
     Rig { scratch, ctx, site }
 }
 
@@ -387,6 +400,9 @@ pub fn start(rig: &Rig, plan: Plan) -> Arc<Instance> {
 /// A runner that listens on a socket, with the fake app as its site `blog.test`; the server and the runner stop when this is dropped.
 pub struct Running {
     pub rig: Rig,
+    pub networks: Arc<Networks>,
+    /// The network that the tests call about, and its runner.
+    pub network: Network,
     pub runner: Arc<Runner>,
     pub server: Server,
     pub socket: PathBuf,
@@ -395,25 +411,33 @@ pub struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.server.stop();
-        self.runner.shutdown();
+        self.networks.shutdown();
         self.server.wait();
     }
 }
 
+/// The name of a network, another one for each number.
+pub fn network(number: u8) -> Network {
+    Network::parse(&format!("{number:032x}.1")).unwrap()
+}
+
 pub fn running(limits: Limits) -> Running {
-    let rig = rig(limits);
-    let runner = Runner::start(Arc::clone(&rig.ctx), SdtMode::Author);
+    let mut rig = rig(limits);
+    let networks = Networks::new(rig.ctx.in_the_home(rig.ctx.home.clone()), SdtMode::Author);
+    let network = network(1);
+    let runner = networks.of(&network).unwrap();
+    rig.ctx = Arc::clone(runner.context());
     let socket = rig.scratch.path().join("s");
     let listener = crate::server::bind(&socket).unwrap();
-    let server = Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::Began::ByHand);
-    Running { rig, runner, server, socket }
+    let server = Server::spawn(Arc::clone(&networks), listener, socket.clone(), crate::unit::Began::ByHand);
+    Running { rig, networks, network, runner, server, socket }
 }
 
 /// Announces version `version` of `blog.test` over the socket, as the proxy does.
 pub fn announce(running: &Running, version: u64, mode: &str, limits_toml: &str) {
     let dir = version_dir(&running.rig, version, limits_toml, "", "");
     let body = serde_json::json!({ "site": "blog.test", "version": version, "dir": dir.display().to_string(), "mode": mode, "secrets": { "APP_SECRET": "s3cret-value" } }).to_string();
-    let reply = crate::client::post_json(&running.socket, "/v1/version", &body).unwrap();
+    let reply = crate::client::post_json(&running.socket, &running.network, "/v1/version", &body).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
 }
 

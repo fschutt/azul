@@ -273,29 +273,21 @@ fn the_heartbeat_keeps_a_job_alive_while_the_supervisor_is_busy_and_ends_with_it
     assert_eq!(last_beat(&job), last, "the thread has ended");
 }
 
-/// The state letters of the process `pid` as `ps` prints them; empty when the process is gone.
-#[cfg(unix)]
-fn process_state(pid: u32) -> String {
-    let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 #[cfg(unix)]
 #[test]
 fn a_process_that_ended_is_waited_for_by_the_process_that_started_it() {
     let store = store("reap");
     let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
-    let pid = spawn_program(Path::new("true"), &store, &job, "__supervise", &[], &job.dir.join("reap.err")).unwrap();
+    let ends = azul_testroom::stand_in(&store.root, "ends", &[]);
+    let pid = spawn_program(&ends, &store, &job, "__supervise", &[], &job.dir.join("reap.err")).unwrap();
     // this test process stays alive: an ended child stays a defunct entry until its parent waits for it
-    let mut last = String::new();
     for _ in 0..200 {
-        last = process_state(pid);
-        if last.is_empty() {
+        if !azul_testroom::signal(pid, 0) {
             return;
         }
         thread::sleep(Duration::from_millis(25));
     }
-    panic!("the process {pid} ended and still shows {last:?} in the table of processes: its parent has to wait for it");
+    panic!("the process {pid} ended and is still in the list of the system: its parent has to wait for it");
 }
 
 #[test]
@@ -325,13 +317,12 @@ fn the_steps_of_a_job_share_tmp_and_their_home() {
     assert!(home(&wasmer_args(None, &Spec::default(), None)).is_empty());
 }
 
-/// A program that stands for the engine: a shell script in a scratch folder.
+/// A program that stands for the engine and does what `words` say, in a scratch folder.
 #[cfg(unix)]
-fn fake_engine(name: &str, script: &str) -> Held<PathBuf> {
+fn fake_engine(name: &str, words: &[&str]) -> Held<PathBuf> {
     let folder = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runner-engine-{name}-{}", std::process::id())));
     fs::create_dir_all(&*folder).unwrap();
-    let file = folder.join("wasmer");
-    crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{script}\n")).unwrap();
+    let file = azul_testroom::stand_in(&folder, "wasmer", words);
     Held::new(file, folder)
 }
 
@@ -340,8 +331,12 @@ fn fake_engine(name: &str, script: &str) -> Held<PathBuf> {
 fn an_engine_run_that_prints_the_host_panic_of_its_tag_fails_even_with_exit_0() {
     let engine = fake_engine(
         "panics",
-        "echo \"thread 'tokio-runtime-worker' panicked at lib/wasix/src/a.rs:1:2:\" >&2\n\
-         echo \"wasmer host panic [$WASMER_HOST_PANIC_TAG]: panicked at lib/wasix/src/a.rs:1:2: boom\" >&2\nexit 0",
+        &[
+            "err",
+            "thread 'tokio-runtime-worker' panicked at lib/wasix/src/a.rs:1:2:",
+            "err",
+            "wasmer host panic [{env:WASMER_HOST_PANIC_TAG}]: panicked at lib/wasix/src/a.rs:1:2: boom",
+        ],
     );
     let why = String::from(started(&engine, None).unwrap_err());
     assert!(why.ends_with("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"), "{why}");
@@ -352,11 +347,17 @@ fn an_engine_run_that_prints_the_host_panic_of_its_tag_fails_even_with_exit_0() 
 fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
     let engine = fake_engine(
         "guest",
-        "echo out\necho \"thread 'main' panicked at src/lib.rs:3:5:\" >&2\n\
-         echo 'wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at x:1:1: y' >&2\nexit 0",
+        &[
+            "out",
+            "out",
+            "err",
+            "thread 'main' panicked at src/lib.rs:3:5:",
+            "err",
+            "wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at x:1:1: y",
+        ],
     );
     assert_eq!(started(&engine, None).unwrap(), b"out\n");
-    let failing = fake_engine("exit3", "exit 3");
+    let failing = fake_engine("exit3", &["code", "3"]);
     assert!(String::from(started(&failing, None).unwrap_err()).contains("failed"));
 }
 
@@ -369,14 +370,14 @@ fn started(engine: &Path, limit_mb: Option<u64>) -> Result<Vec<u8>, Unready> {
 #[cfg(unix)]
 #[test]
 fn a_compiler_that_takes_more_memory_than_the_job_may_have_is_ended_and_the_reason_names_what_it_compiled() {
-    // awk holds 400 MB and counts for a while: the limit is 64
-    let eats = fake_engine("eats", "exec awk 'BEGIN { x = \"x\"; while (length(x) < 1000000) x = x x; for (i = 0; i < 400; i++) a[i] = x i; for (i = 0; i < 1000000000; i++) n += i; print n }'");
+    // it holds 400 MB for a while: the limit is 64
+    let eats = fake_engine("eats", &["hold", "400", "wait", "60000"]);
     let began = Instant::now();
     let why = started(&eats, Some(64)).unwrap_err();
     assert!(matches!(&why, Unready::Full(Full::Memory(64), _)), "{why:?}");
     assert_eq!(String::from(why), "it used more than 64 MB of memory and was ended, while preparing bash, coreutils, python/python");
     assert!(began.elapsed() < Duration::from_secs(20), "it went on for {:?}", began.elapsed());
-    let calm = fake_engine("calm", "echo fits");
+    let calm = fake_engine("calm", &["out", "fits"]);
     assert_eq!(started(&calm, Some(64)).unwrap(), b"fits\n");
 }
 
@@ -386,7 +387,7 @@ fn what_azci_says_of_the_limits_is_said_before_the_engine_starts() {
     let order = std::cell::RefCell::new(Vec::new());
     let start = |group: Option<&cgroup::Group>| {
         order.borrow_mut().push(format!("start, in a group: {}", group.is_some()));
-        Command::new("true").spawn()
+        Command::new(azul_testroom::child()).spawn()
     };
     let mut say = |line: &str| order.borrow_mut().push(line.to_string());
     let mut started = in_the_group(Some(Err("Permission denied (os error 13)".to_string())), &mut say, &start).unwrap();

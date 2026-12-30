@@ -156,10 +156,11 @@ fn a_manifest_of_many_strings_is_read_in_linear_time() {
     let item = format!("\"{}\u{e9}{}\"", "a".repeat(19), "b".repeat(20));
     let text = format!("[{}]", vec![item; 22_000].join(","));
     assert!(text.len() > 900_000);
-    let started = azul_storage::testing::Worked::new();
+    let before = azul_testroom::thread_time();
     let value = parse(text.as_bytes(), 1024 * 1024).unwrap();
+    let took = azul_testroom::thread_time() - before;
     assert_eq!(value.as_arr().map(<[Json]>::len), Some(22_000));
-    assert!(started.elapsed().as_secs() < 2, "the reading took {:?}", started.elapsed());
+    assert!(took.as_secs() < 2, "the reading took {took:?}");
 }
 
 #[test]

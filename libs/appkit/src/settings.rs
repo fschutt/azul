@@ -9,6 +9,9 @@
 //! start; writing is stable (sorted keys, pretty-printed) so the file diffs
 //! cleanly under version control or a sync.
 //!
+//! What this version does not know is written back as it was. Somebody who goes back from a newer version, or has two versions on two computers,
+//! finds the theme that only the newer one has again: `"theme": "neon"` shows the default here and still says `neon` after a save.
+//!
 //! The defaults are never written over a file that was not read ([`load`]): a damaged file is kept beside, and one that the disk
 //! did not give is left alone until the next start.
 
@@ -19,6 +22,7 @@ use std::{
 
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     args::{AppArgs, Choice, LanguagePref, ModePref, TextSize, Theme},
@@ -43,6 +47,19 @@ struct SettingsFile {
     mode: String,
     #[serde(default)]
     values: BTreeMap<String, String>,
+    /// The fields that this version does not know.
+    #[serde(flatten)]
+    rest: BTreeMap<String, Value>,
+}
+
+/// What a newer version wrote into the file and this one does not know.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FromNewer {
+    /// The theme, while the default stands in for it.
+    theme: Option<String>,
+    /// The mode, while the default stands in for it.
+    mode: Option<String>,
+    fields: BTreeMap<String, Value>,
 }
 
 /// An app's settings.
@@ -54,6 +71,8 @@ pub struct AppSettings {
     pub mode: ModePref,
     /// The app's own settings.
     pub values: BTreeMap<String, String>,
+    /// Goes back into the file with the next save.
+    newer: FromNewer,
 }
 
 impl AppSettings {
@@ -88,8 +107,14 @@ impl AppSettings {
     /// Takes over what a person chose.
     pub fn choose(&mut self, choice: Choice) {
         match choice {
-            Choice::Theme(theme) => self.theme = theme,
-            Choice::Mode(mode) => self.mode = mode,
+            Choice::Theme(theme) => {
+                self.theme = theme;
+                self.newer.theme = None;
+            }
+            Choice::Mode(mode) => {
+                self.mode = mode;
+                self.newer.mode = None;
+            }
             Choice::Language(language) => self.set_language(language),
             Choice::TextSize(TextSize::System) => {
                 self.values.remove(TEXT_SIZE_KEY);
@@ -136,11 +161,13 @@ impl AppSettings {
         match serde_json::from_str::<SettingsFile>(json) {
             Ok(file) => {
                 let mut problems = Vec::new();
+                let mut newer = FromNewer { fields: file.rest, ..FromNewer::default() };
                 let theme = if file.theme.trim().is_empty() {
                     Theme::default()
                 } else {
                     Theme::parse(&file.theme).unwrap_or_else(|| {
                         problems.push(format!("unknown theme {:?}", file.theme));
+                        newer.theme = Some(file.theme.clone());
                         Theme::default()
                     })
                 };
@@ -149,6 +176,7 @@ impl AppSettings {
                 } else {
                     ModePref::parse(&file.mode).unwrap_or_else(|| {
                         problems.push(format!("unknown mode {:?}", file.mode));
+                        newer.mode = Some(file.mode.clone());
                         ModePref::default()
                     })
                 };
@@ -156,6 +184,7 @@ impl AppSettings {
                     theme,
                     mode,
                     values: file.values,
+                    newer,
                 };
                 if problems.is_empty() {
                     Read::Whole(settings)
@@ -170,10 +199,14 @@ impl AppSettings {
     /// The file's text: pretty-printed JSON with sorted keys and a final newline.
     #[must_use]
     pub fn to_json(&self) -> String {
+        // An unknown word stays only while the default stands in for it.
+        let theme = self.newer.theme.as_deref().filter(|_| self.theme == Theme::default());
+        let mode = self.newer.mode.as_deref().filter(|_| self.mode == ModePref::default());
         let file = SettingsFile {
-            theme: self.theme.name().to_string(),
-            mode: self.mode.name().to_string(),
+            theme: theme.unwrap_or(self.theme.name()).to_string(),
+            mode: mode.unwrap_or(self.mode.name()).to_string(),
             values: self.values.clone(),
+            rest: self.newer.fields.clone(),
         };
         let mut text = serde_json::to_string_pretty(&file).unwrap_or_else(|_| "{}".to_string());
         text.push('\n');
@@ -222,7 +255,7 @@ impl AppSettings {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Read {
     Whole(AppSettings),
-    /// A theme or a mode in it is not known here: that one is the default.
+    /// A theme or a mode in it is not known here: the default stands in for it.
     Partly { settings: AppSettings, problem: String },
     /// It is no settings file.
     Damaged { problem: String },

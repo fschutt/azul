@@ -9,7 +9,7 @@ use crate::{
 };
 
 fn visitor(running: &Running, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> client::Reply {
-    let mut all = vec![("X-Azrun-Site", "blog.test"), (crate::bridge::PAUSE, "30")];
+    let mut all = vec![("X-Azrun-Site", "blog.test"), (crate::network::HEADER, running.network.as_str()), (crate::bridge::PAUSE, "30")];
     all.extend_from_slice(headers);
     client::call(&running.socket, method, target, &all, body, Duration::from_secs(30)).unwrap()
 }
@@ -48,11 +48,11 @@ fn a_visitor_request_goes_through_the_socket_to_the_app_and_back() {
 fn the_calls_work_over_the_socket_and_the_state_names_the_live_version() {
     let running = running(test_limits());
     live(&running, 1, "memory_mb = 64");
-    let state = client::get(&running.socket, "/v1/state").unwrap().json().unwrap();
+    let state = client::get(&running.socket, &running.network, "/v1/state").unwrap().json().unwrap();
     assert_eq!(state["sites"]["blog.test"]["live"], 1);
-    let logs = client::get(&running.socket, "/v1/logs?site=blog.test&lines=50").unwrap();
+    let logs = client::get(&running.socket, &running.network, "/v1/logs?site=blog.test&lines=50").unwrap();
     assert!(logs.text().contains("v1 is live"), "{}", logs.text());
-    let missing = client::get(&running.socket, "/v1/unknown").unwrap();
+    let missing = client::get(&running.socket, &running.network, "/v1/unknown").unwrap();
     assert_eq!(missing.status, 404);
     assert!(missing.json().unwrap()["error"].as_str().unwrap().contains("is no call"));
 }
@@ -61,7 +61,7 @@ fn the_calls_work_over_the_socket_and_the_state_names_the_live_version() {
 fn a_refusal_reaches_the_caller_although_the_body_was_not_read() {
     let running = running(test_limits());
     let big = vec![b'x'; 600 * 1024];
-    let reply = client::call(&running.socket, "POST", "/v1/unknown", &[], &big, Duration::from_secs(30)).unwrap();
+    let reply = client::call(&running.socket, "POST", "/v1/unknown", &[(crate::network::HEADER, running.network.as_str())], &big, Duration::from_secs(30)).unwrap();
     assert_eq!(reply.status, 404, "{}", reply.text());
     let reply = visitor(&running, "POST", "/echo", &[], &big);
     assert_eq!(reply.status, 503, "no version is announced yet: {}", reply.text());
@@ -86,18 +86,18 @@ fn a_runner_full_of_visitors_refuses_the_next_with_its_mark_and_still_answers_th
     let running = running(Limits { connections: 1, read_seconds: 5, ..test_limits() });
     let _idle = UnixStream::connect(&running.socket).unwrap();
     thread::sleep(Duration::from_millis(200));
-    let visitor = || client::call(&running.socket, "GET", "/", &[("X-Azrun-Site", "blog.test")], &[], Duration::from_secs(10)).unwrap();
+    let visitor = || client::call(&running.socket, "GET", "/", &[("X-Azrun-Site", "blog.test"), (crate::network::HEADER, running.network.as_str())], &[], Duration::from_secs(10)).unwrap();
     let refused = visitor();
     assert_eq!((refused.status, refused.header("Retry-After"), refused.header(crate::forward::REFUSAL_HEADER)), (503, Some("5"), Some("not-known")), "the mark says that another server may be asked");
     assert!(refused.text().contains("as many connections"), "{}", refused.text());
-    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200, "a call has a place of its own");
+    assert_eq!(client::get_of_all(&running.socket, "/v1/health").unwrap().status, 200, "a call has a place of its own");
     // The places for calls have an end too.
     let more: Vec<UnixStream> = (0..CALLS).map(|_| UnixStream::connect(&running.socket).unwrap()).collect();
     thread::sleep(Duration::from_millis(300));
-    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 503);
+    assert_eq!(client::get_of_all(&running.socket, "/v1/health").unwrap().status, 503);
     drop((_idle, more));
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while client::get(&running.socket, "/v1/health").unwrap().status != 200 {
+    while client::get_of_all(&running.socket, "/v1/health").unwrap().status != 200 {
         assert!(std::time::Instant::now() < until, "the places are not free again");
         thread::sleep(Duration::from_millis(50));
     }
@@ -129,7 +129,7 @@ fn stopping_the_server_removes_the_socket_and_ends_the_loop() {
     running.server.stop();
     running.server.wait();
     assert!(!running.socket.exists());
-    assert!(client::get(&running.socket, "/v1/health").is_err());
+    assert!(client::get_of_all(&running.socket, "/v1/health").is_err());
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn a_version_is_announced_with_the_call_the_proxy_makes() {
     let running = running(test_limits());
     let dir = version_dir(&running.rig, 4, "memory_mb = 64", "", "");
     let call = Announce { site: "blog.test".to_string(), version: 4, dir, mode: crate::plan::Mode::Candidate, secrets: vec![("APP_SECRET".to_string(), "abc".to_string())], relay: None, outside: None, apart: false };
-    let reply = client::post_json(&running.socket, "/v1/version", &call.to_json()).unwrap();
+    let reply = client::post_json(&running.socket, &running.network, "/v1/version", &call.to_json()).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
     assert_eq!(reply.json().unwrap()["version"], 4);
 }
@@ -152,7 +152,7 @@ fn calls_of_functions_that_wait_take_no_place_from_the_pages() {
         },
     };
     let running = running(Limits { connections: 2, sandboxes_per_site: 1, function_connections: 5, function_queue_seconds: 60, ..test_limits() });
-    let link = Link::new(running.socket.clone());
+    let link = Link::new(running.socket.clone(), running.network.clone());
     let set = guest::set("shop.test", 1, running.rig.scratch.path());
     assert_eq!(link.announce_functions(&set).unwrap()["functions"], 2);
     assert_eq!(link.state(None).unwrap()["server_functions"], true);
@@ -172,7 +172,7 @@ fn calls_of_functions_that_wait_take_no_place_from_the_pages() {
             .collect();
         thread::sleep(Duration::from_millis(200));
         // Five calls are open, one runs and four wait, and a page would still get through.
-        assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200);
+        assert_eq!(client::get_of_all(&running.socket, "/v1/health").unwrap().status, 200);
         calls.into_iter().map(|call| call.join().unwrap()).collect()
     });
     let turned_away = results.iter().filter(|result| matches!(result, Err(Failure::Busy { retry_after_s: 2 }))).count();

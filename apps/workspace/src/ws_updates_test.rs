@@ -116,3 +116,25 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     m.apps = sample_installed(1_800_000_000);
     assert!(crate::any_app(&m));
 }
+
+#[test]
+fn an_app_that_did_not_open_after_its_update_says_so_and_offers_the_version_before() {
+    use azul_appkit::update::{opened::DidNotOpen, seen::Hole};
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    m.apps[0].previous = Some("0.0.1".into());
+    let one = m.apps[0].clone();
+    let key = one.entry.key;
+    let line = DidNotOpen { version: one.registration.version.clone(), back: "0.0.1".into(), hole: Hole::Known };
+    m.did_not_open = vec![(key.to_string(), line.clone())];
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(has_id(&dom, &format!("workspace-go-back-{key}")));
+    assert!(!has_id(&dom, &format!("workspace-revert-{key}")), "one button for one thing");
+    let shown = format!("{dom:?}");
+    assert!(shown.contains("did not open") && shown.contains("has a known security hole"), "it is said before the click");
+    // the version that is there now is another one
+    m.did_not_open = vec![(key.to_string(), DidNotOpen { version: "9.9.9".into(), ..line })];
+    assert!(!has_id(&apps_page(&m, &RefAny::new(0u8)), &format!("workspace-go-back-{key}")));
+}

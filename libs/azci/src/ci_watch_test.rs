@@ -1110,23 +1110,10 @@ fn scratch(name: &str) -> Scratch {
     Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-{name}-{}", std::process::id())))
 }
 
-/// A program that lives for three seconds and then ends with a failure and leaves its summary missing, as a run does that dies on the way. It is
-/// started once when it is made: a file that was written a moment ago may be busy for a spawn that happens at the same time.
+/// A program that lives for three seconds and then ends with a failure and leaves its summary missing, as a run does that dies on the way.
 #[cfg(unix)]
 fn dying_program(folder: &Path) -> PathBuf {
-    let program = folder.join("dies.sh");
-    crate::scratch::write_exe(&program, "#!/bin/sh\nsleep 3\nexit 1\n").unwrap();
-    for _ in 0..50 {
-        match Command::new(&program).arg("check").spawn() {
-            Ok(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return program;
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(40)),
-        }
-    }
-    program
+    azul_testroom::stand_in(folder, "dies", &["wait", "3000", "code", "1"])
 }
 
 #[cfg(unix)]
@@ -1364,7 +1351,7 @@ fn a_fetch_that_names_another_commit_than_the_listed_one_is_taken_at_the_next_lo
 fn a_call_that_takes_longer_than_its_limit_is_ended_and_named() {
     let folder = scratch("calls");
     let began = std::time::Instant::now();
-    let why = limited_text(Command::new("sh").args(["-c", "sleep 30"]), &folder, 1, Duration::from_millis(300), Duration::from_millis(200), "gh").unwrap_err();
+    let why = limited_text(Command::new(azul_testroom::child()).args(["wait", "30000"]), &folder, 1, Duration::from_millis(300), Duration::from_millis(200), "gh").unwrap_err();
     assert_eq!(why, "gh took longer than 300ms and was ended");
     assert!(began.elapsed() < Duration::from_secs(10));
 }
@@ -1373,9 +1360,9 @@ fn a_call_that_takes_longer_than_its_limit_is_ended_and_named() {
 #[test]
 fn a_call_gives_its_whole_answer_and_the_last_line_of_a_failure_and_clears_its_files() {
     let folder = scratch("answers");
-    let long = limited_text(Command::new("sh").args(["-c", "head -c 300000 /dev/zero | tr '\\0' x"]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
+    let long = limited_text(Command::new(azul_testroom::child()).args(["fill", "300000"]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
     assert_eq!(long.len(), 300_000, "an answer longer than a pipe holds is read in full");
-    let why = limited_text(Command::new("sh").args(["-c", "echo first >&2; echo boom here >&2; exit 3"]), &folder, 2, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap_err();
+    let why = limited_text(Command::new(azul_testroom::child()).args(["err", "first", "err", "boom here", "code", "3"]), &folder, 2, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap_err();
     assert_eq!(why, "git: boom here");
     let left = fs::read_dir(&folder).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("call-")).count();
     assert_eq!(left, 0);
@@ -1385,8 +1372,11 @@ fn a_call_gives_its_whole_answer_and_the_last_line_of_a_failure_and_clears_its_f
 #[test]
 fn a_ref_name_in_latin_1_is_skipped_and_the_other_refs_of_the_list_stay() {
     let folder = scratch("latin1");
-    let script = format!("printf '{}\\trefs/heads/main\\n{}\\trefs/heads/caf\\351\\n{}\\trefs/heads/last\\n'", sha(1), sha(2), sha(3));
-    let answer = limited_text(Command::new("sh").args(["-c", &script]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
+    let says = folder.join("says");
+    let text = [format!("{}\trefs/heads/main\n{}\trefs/heads/caf", sha(1), sha(2)).as_bytes(), b"\xe9", format!("\n{}\trefs/heads/last\n", sha(3)).as_bytes()].concat();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&says, text).unwrap();
+    let answer = limited_text(Command::new(azul_testroom::child()).arg("cat").arg(&says), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
     assert_eq!(answer.lines().count(), 3, "{answer:?}");
     assert!(answer.contains('\u{fffd}'), "{answer:?}");
     assert!(!ref_name_is_fine("refs/heads/caf\u{fffd}"));

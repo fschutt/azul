@@ -1,5 +1,5 @@
 //! The test binary of a primary package: the command line, the key, the pending entries that wait for a green run, who starts the
-//! binary, and the scope of the local store, with a rustc and a linker that are shell scripts.
+//! binary, and the scope of the local store, with programs that stand for rustc and for the linker.
 
 use super::*;
 use crate::scratch::Scratch;
@@ -7,66 +7,6 @@ use crate::scratch::Scratch;
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
-
-const FAKE_RUSTC: &str = r#"#!/bin/sh
-COUNT='@COUNT@'
-D=$(dirname "$COUNT")
-if [ "$1" = "-vV" ]; then
-  printf 'rustc 1.80.0 (fake 2024-01-01)\nbinary: rustc\nrelease: 1.80.0\nhost: x86_64-fake-linux\n'
-  exit 0
-fi
-if [ "$1" = "--print" ]; then
-  echo '@SYSROOT@'
-  exit 0
-fi
-name=''; out=''; extra=''; emit=''; depfile=''; src=''; prev=''
-for a in "$@"; do
-  case "$prev" in
-    --crate-name) name="$a";;
-    --out-dir) out="$a";;
-    -C) case "$a" in extra-filename=*) extra="${a#extra-filename=}";; esac;;
-  esac
-  case "$a" in
-    --emit=dep-info=*) depfile="${a#--emit=dep-info=}";;
-    --emit=*) emit="${a#--emit=}";;
-    *.rs) src="$a";;
-  esac
-  prev="$a"
-done
-if [ -n "$depfile" ]; then
-  printf 'x.d: %s\n' "$src" > "$depfile"
-  if [ -f "$D/bin-exe" ]; then printf '# env-dep:CARGO_BIN_EXE_tool=/x/tool\n' >> "$depfile"; fi
-  exit 0
-fi
-if [ -z "$emit" ]; then exit 0; fi
-echo x >> "$COUNT"
-extraword=''
-if [ -f "$D/nondeterministic" ]; then extraword="$(wc -l < "$COUNT")"; fi
-exe="$out/$name$extra"
-{
-  printf '#!/bin/sh\n'
-  printf 'echo x >> "%s/started"\n' "$D"
-  printf 'if [ "$1" = "--list" ]; then\n'
-  if [ -f "$D/nolist" ]; then
-    printf '  echo hello\n'
-  else
-    n=0
-    for t in $(cat "$src"); do
-      printf '  echo "%s: test"\n' "$t"
-      n=$((n + 1))
-    done
-    printf '  echo; echo "%s tests, 0 benchmarks"\n' "$n"
-  fi
-  printf '  exit 0\nfi\n'
-  printf '# built from %s %s\n' "$(cat "$src")" "$extraword"
-} > "$exe"
-chmod 755 "$exe"
-printf '%s: %s\n' "$exe" "$src" > "$out/$name$extra.d"
-echo "warning: fake test compile of $name" >&2
-exit 0
-"#;
-
-const FAKE_CC: &str = "#!/bin/sh\necho \"fake-cc $(cat '@VERSION@')\"\n";
 
 struct Bench {
     folder: PathBuf,
@@ -77,15 +17,6 @@ struct Bench {
     source: PathBuf,
     config: Config,
     chain: ChainStore,
-}
-
-fn executable(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
 }
 
 const RUN: &str = "run1";
@@ -105,19 +36,11 @@ impl Bench {
         fs::write(sysroot.join("bin/rustc"), "the compiler").unwrap();
         fs::write(sysroot.join("lib/librustc_driver-fake.so"), "the compiler as a library").unwrap();
         fs::write(sysroot.join("lib/rustlib/x86_64-fake-linux/lib/libstd-fake.rlib"), "the standard library").unwrap();
-        let script_path = folder.join("fake-rustc.sh");
-        let fake = FAKE_RUSTC.replace("@COUNT@", &count.display().to_string()).replace("@SYSROOT@", &sysroot.display().to_string());
-        executable(&script_path, &fake);
-        fs::write(folder.join("cc-version"), "1.0").unwrap();
-        let cc_path = folder.join("fake-cc.sh");
-        executable(&cc_path, &FAKE_CC.replace("@VERSION@", &folder.join("cc-version").display().to_string()));
-        // a program that was just written can be busy for a moment when another test forks
-        for _ in 0..100 {
-            if Command::new(&script_path).arg("--print").arg("x").output().is_ok() && Command::new(&cc_path).output().is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let script_path = azul_testroom::stand_in_for_rustc(&folder);
+        // the linker says its version, which the file changes
+        let version = folder.join("cc-version");
+        fs::write(&version, "1.0").unwrap();
+        let cc_path = azul_testroom::stand_in(&folder, "cc", &["cat", version.to_str().unwrap()]);
         let source = folder.join("src/lib.rs");
         fs::write(&source, "alpha beta\n").unwrap();
         let dir = folder.join("cache");
