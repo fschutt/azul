@@ -1,20 +1,22 @@
 //! The list of time servers in the map of a cluster.
 
+use azlin_proto::placement::{fixture, time_servers};
+use azlin_timeguard::roughtime::servers::MAX_SERVERS;
 use azlin_timeguard::sources::SourceId;
 
 use super::*;
 
 /// Three keys that are points on the curve: the public keys of three seeds.
-fn keys() -> [[u8; 32]; 3] {
+fn keys() -> [TimeKey; 3] {
     [1u8, 2, 3].map(|seed| {
         let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
-        key.verifying_key().to_bytes()
+        TimeKey::from_bytes(key.verifying_key().to_bytes())
     })
 }
 
 /// A list with these operators and hosts.
 fn these(rows: &[(&str, &str)]) -> Vec<TimeServer> {
-    let one = |((operator, host), key): (&(&str, &str), [u8; 32])| TimeServer {
+    let one = |((operator, host), key): (&(&str, &str), TimeKey)| TimeServer {
         operator: (*operator).to_owned(),
         host: (*host).to_owned(),
         key,
@@ -90,8 +92,9 @@ fn a_list_with_a_fault_is_refused_as_a_whole() {
         (
             "a key that anybody can sign for",
             changed(|all| {
-                all[0].key = [0; 32];
-                all[0].key[0] = 1;
+                let mut one = [0; 32];
+                one[0] = 1;
+                all[0].key = TimeKey::from_bytes(one);
             }),
         ),
         ("no operator", changed(|all| all[0].operator = " ".into())),
@@ -104,6 +107,20 @@ fn a_list_with_a_fault_is_refused_as_a_whole() {
         listed(Some(&good), BuildKind::Release),
         Listed::Servers(_)
     ));
+}
+
+/// The operator signs a map, and every server can work with the list in it. RED when the map lets a list pass that the program then
+/// refuses: all servers of the cluster would stand without a time at once.
+#[test]
+fn a_list_that_a_map_may_have_is_good_for_the_program() {
+    assert_eq!(time_servers::MAX_SERVERS, MAX_SERVERS);
+    assert_eq!(time_servers::MIN_OPERATORS, MIN_OPERATORS);
+    let named = TimeServers::These(fixture::time_servers());
+    assert_eq!(named.check(), Ok(()));
+    let Listed::Servers(servers) = listed(Some(&named), BuildKind::Release) else {
+        panic!("{:?}", listed(Some(&named), BuildKind::Release));
+    };
+    assert_eq!(servers.list().operators(), 3);
 }
 
 /// A new cluster names no time servers of its own, and a server that has just been installed has no map yet. RED when a key in the list of

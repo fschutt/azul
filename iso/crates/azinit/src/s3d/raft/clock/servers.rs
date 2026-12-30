@@ -7,16 +7,16 @@
 //! The servers have to speak version 1 of Roughtime (RFC 10049) at its own port, the only one that this program may send such packets to.
 //! Three different operators are the least: one that lies is then outvoted by the other two.
 //!
-//! A list with a fault is not replaced by that of the program. The time is then not certain, and the status says what is wrong.
+//! A map with a fault in this list is refused as a whole, already when the operator signs it. A list that this program cannot use after all
+//! is not replaced by that of the program: the time is then not certain, and the status says what is wrong.
 
-use azlin_proto::placement::map::{TimeServer, TimeServers};
+use azlin_proto::placement::time_servers::{TimeKey, TimeServer, TimeServers};
 use azlin_proto::units::Millis;
 use azlin_regbase::SmallText;
 use azlin_timeguard::roughtime::servers::MIN_OPERATORS;
 use azlin_timeguard::roughtime::{ServerEntry, ServerKey, ServerList};
 use azlin_timeguard::sources::{SourceId, SourceKind};
 use azlin_timeguard::{OperatorId, SourceReading, WallTime};
-use base64::Engine;
 use futures::future::BoxFuture;
 
 use super::{program_millis, Asked, Clocks, NoServers, Reply, Round, Rounds};
@@ -131,14 +131,12 @@ pub fn listed(named: Option<&TimeServers>, kind: BuildKind) -> Listed {
 
 impl Row {
     fn of_the_program(known: &Known) -> Result<Row, String> {
-        let key = base64::engine::general_purpose::STANDARD.decode(known.key);
-        let key = key.map_err(|why| why.to_string())?;
+        let key = TimeKey::parse(known.key).map_err(|why| format!("{}: {why}", known.host))?;
         Ok(Row {
             operator: known.operator.to_owned(),
             host: known.host.to_owned(),
             port: PORT,
-            key: <[u8; 32]>::try_from(key.as_slice())
-                .map_err(|_| format!("the key of {} is no key", known.host))?,
+            key: *key.as_bytes(),
         })
     }
 
@@ -147,7 +145,7 @@ impl Row {
             operator: server.operator.clone(),
             host: server.host.clone(),
             port: PORT,
-            key: server.key,
+            key: *server.key.as_bytes(),
         }
     }
 }
