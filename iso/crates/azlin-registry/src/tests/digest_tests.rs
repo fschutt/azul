@@ -33,11 +33,11 @@ fn hex(bytes: &[u8]) -> String {
 /// messages together from the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "74381d71529fedd8eb796f66d5a0aea763b28e22c81ff29214adc5bebf2d53e1";
+    "ce1646714cd22877c633b4897d984f62977a4bdaa7f6cb6d62edb72d2ad11ea8";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "b32cffd923e621bdc267b5ed8bbfc42bf501d3128a8edbb6c51dea2b89bff92d";
+    "20e83fa9fa7e852ace29e35892e6d26bb39bfa7750d30929e08763dac120bd76";
 
 /// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal; the hashed
 /// message starts with the domain `azlin-registry-state-v1` and a version byte, and its BLAKE3 is

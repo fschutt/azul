@@ -18,6 +18,7 @@ azlin-creds = { workspace = true }
 azlin-proto = { workspace = true }
 azlin-contract = { workspace = true }
 # the signed logs of the teams and the spaces, and what a client asks about them (dispatch/team_log.rs, dispatch/spaces.rs)
+azlin-cbor = { workspace = true }
 azlin-chain = { workspace = true }
 azlin-content = { workspace = true }
 azlin-known = { workspace = true }

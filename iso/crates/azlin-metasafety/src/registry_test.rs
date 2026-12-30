@@ -25,33 +25,11 @@ fn apply(
     ctx: &ApplyCtx,
     ask: &Ask,
 ) -> Result<Applied<AccountOutcome>, ApplyError> {
-    let entry_hash = [7; 32];
     match *ask {
-        Ask::Delete(account) => apply_delete(
-            view,
-            ctx,
-            &DeleteFacts::Requested {
-                account,
-                entry_hash,
-            },
-        ),
-        Ask::Cancel(account) => apply_delete(
-            view,
-            ctx,
-            &DeleteFacts::Cancelled {
-                account,
-                entry_hash,
-            },
-        ),
+        Ask::Delete(account) => apply_delete(view, ctx, &DeleteFacts::Requested { account }),
+        Ask::Cancel(account) => apply_delete(view, ctx, &DeleteFacts::Cancelled { account }),
         Ask::Trap(account) => {
-            let done = apply_delete(
-                view,
-                ctx,
-                &DeleteFacts::Requested {
-                    account,
-                    entry_hash,
-                },
-            );
+            let done = apply_delete(view, ctx, &DeleteFacts::Requested { account });
             panic!("a fault in the program: {}", done.is_ok());
         }
     }
