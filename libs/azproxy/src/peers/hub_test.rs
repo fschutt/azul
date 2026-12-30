@@ -866,7 +866,7 @@ fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_the
     assert_eq!(b.hub().status()["sites"][0]["runs_on"], "this server");
     // a has the secret that b made, for the day on which a person has the app run on a.
     let made = Secret { name: "APP_SECRET".to_string(), value: "of-b".to_string(), made: 1_700_000_000 };
-    made.keep(b.store.root(), HOST).unwrap();
+    made.keep(&b.store, HOST).unwrap();
     a.look();
     a.hub().settle_secrets();
     assert_eq!(a.hub().held_secrets(HOST), [made]);
@@ -1335,10 +1335,10 @@ fn an_app_with_its_database_on_another_machine_runs_on_every_server() {
     let config = crate::relay::store::RelayConfig { site: HOST.to_string(), engine: crate::relay::backend::BackendKind::MySql, mode: crate::relay::store::RelayMode::Text, ..Default::default() };
     for node in [&a, &b] {
         // One for the visitors alone: the app keeps its file.
-        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(node.store.root(), HOST), &crate::relay::store::RelayConfig { mode: crate::relay::store::RelayMode::Handles, ..config.clone() }).unwrap();
+        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(&node.store, HOST), &crate::relay::store::RelayConfig { mode: crate::relay::store::RelayMode::Handles, ..config.clone() }).unwrap();
         node.look();
         assert_ne!(node.hub().place(HOST), Place::Any);
-        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(node.store.root(), HOST), &config).unwrap();
+        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(&node.store, HOST), &config).unwrap();
         node.look();
         assert_eq!(node.hub().place(HOST), Place::Any);
     }
@@ -1384,7 +1384,7 @@ fn each_secret_goes_its_own_way_and_one_that_a_person_set_goes_nowhere() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     let made = Secret { name: "APP_SECRET".to_string(), value: "of-b".to_string(), made: 1_700_000_000 };
-    made.keep(b.store.root(), HOST).unwrap();
+    made.keep(&b.store, HOST).unwrap();
     set_by_a_person(&b, "MAIL_PASSWORD", "hunter2");
     start(&mut [&mut a, &mut b]);
     // Of one app: the one that azproxy made comes, the other one is asked of the owner.
@@ -1425,7 +1425,7 @@ fn a_secret_of_which_nobody_knows_what_is_said_is_neither_made_nor_taken_away() 
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     let made = Secret { name: "APP_SECRET".to_string(), value: "of-a".to_string(), made: 1_700_000_000 };
-    made.keep(a.store.root(), HOST).unwrap();
+    made.keep(&a.store, HOST).unwrap();
     start(&mut [&mut a, &mut b]);
     let later = format!("azproxy-health 1\nversion 0.9.0\nrunner 0.9.0\nboot 7\ncores 8\nrunning 0\nsite {HOST} 1 0000000000000000 ready 4 0 - 0 APP_SECRET:sealed:9,MAIL_PASSWORD:sealed:9\n");
     a.hub().peers()[0].take(super::health::Report::parse(&later).unwrap());
@@ -1450,7 +1450,7 @@ fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away()
     assert!(matches!(again.missing_secret(HOST, "MAIL_PASSWORD"), Missing::Set(_)));
     // One that this server made before a person set it on the other one goes.
     let own = Secret { name: "APP_SECRET".to_string(), value: "made here".to_string(), made: 1_700_000_000 };
-    own.keep(a.store.root(), HOST).unwrap();
+    own.keep(&a.store, HOST).unwrap();
     set_by_a_person(&b, "APP_SECRET", "set there");
     let mut c = node(&dir, "c", true, "");
     set_by_a_person(&c, "APP_SECRET", "set there");

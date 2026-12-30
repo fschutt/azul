@@ -1,5 +1,6 @@
 use std::{
     os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::Path,
 };
 
 use azul_storage::testing::TempDir;

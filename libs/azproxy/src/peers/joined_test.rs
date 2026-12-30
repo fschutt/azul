@@ -243,7 +243,7 @@ fn a_server_that_starts_while_all_others_are_away_shows_its_pages_and_gives_noth
         value: "of-a".to_string(),
         made: 1_700_000_000,
     }
-    .keep(a.store.root(), HOST)
+    .keep(&a.store, HOST)
     .unwrap();
     let all = [&a, &b, &c];
     list(&all, &all);
@@ -588,7 +588,7 @@ fn a_server_that_was_moved_gives_nothing_of_the_sites_of_its_network_from_before
             value: "of-b".to_string(),
             made: 1_700_000_000,
         };
-        secret.keep(b.store.root(), HOST).unwrap();
+        secret.keep(&b.store, HOST).unwrap();
         let pause = Pause {
             network: before.to_string(),
             origin,

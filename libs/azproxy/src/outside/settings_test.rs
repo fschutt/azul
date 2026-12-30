@@ -22,10 +22,10 @@ fn the_settings_are_one_private_file_and_come_back_as_they_were() {
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!settings.to_json(false).to_string().contains("s3cret"), "a screen never gets the password");
     assert_eq!(settings.to_json(false)["server"]["password"], true);
-    forget(dir.path(), HOST).unwrap();
-    forget(dir.path(), HOST).unwrap();
+    forget(&Store::new(dir.path()), HOST).unwrap();
+    forget(&Store::new(dir.path()), HOST).unwrap();
     assert_eq!(stand(&Store::new(dir.path()), HOST), Stand::NotSetUp);
-    assert!(forget(dir.path(), "../other").is_err());
+    assert!(forget(&Store::new(dir.path()), "../other").is_err());
 }
 
 #[test]

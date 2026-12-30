@@ -23,7 +23,7 @@ fn a_secret_that_a_server_made_travels_with_its_date() {
     secret.made = 1_700_000_000;
     let got = Secret::parse(&secret.to_text(), "WP_SECRET", 1_700_000_100).unwrap();
     assert_eq!(got, secret);
-    got.keep(&b, APP).unwrap();
+    got.keep(&Store::new(&b), APP).unwrap();
     assert_eq!(Secret::read(&Store::new(&b), APP, "WP_SECRET").unwrap(), secret);
     assert!(!format!("{secret:?}").contains("one"), "a value is never printed");
 }
@@ -57,7 +57,7 @@ fn the_one_made_first_wins_and_a_secret_that_was_set_never_gives_way() {
     let set = put(dir.path(), "WP_SECRET", "set by hand", false);
     assert_eq!((set.made, set.told().made), (0, None));
     assert!(!set.gives_way_to((5, [0; 16])));
-    set.drop_made(dir.path(), APP);
+    set.drop_made(&Store::new(dir.path()), APP);
     assert!(Secret::read(&Store::new(dir.path()), APP, "WP_SECRET").is_some(), "what a person set is never taken away");
 }
 
