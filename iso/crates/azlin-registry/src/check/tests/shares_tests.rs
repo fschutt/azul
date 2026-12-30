@@ -337,7 +337,7 @@ fn whoever_knows_the_address_of_a_file_request_sends_to_it() {
             made_at: at(0),
             by: Actor {
                 account: account(),
-                member: ANNA,
+                member: member(ANNA),
             },
             set_at: at(0),
             ended_at,
