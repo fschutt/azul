@@ -12,12 +12,13 @@
 //! |---|---|
 //! | [`names`] | the number, the hash and the name of an entry; the value of a head |
 //! | [`body`] | what an entry says: the files, the packs, the author, the entry before it |
+//! | [`kind`] | what an entry is, how many files it takes away, and what it did to each file |
 //! | [`mod@entry`] | the signed bytes of an entry, made and read |
 //! | [`space`] | what the check has to know of a space: who may write there, its new keys, its restores |
 //! | [`mod@check`] | from the opened bytes and the head to a [`Checked`], or a refusal |
 //! | [`walk`] | whether a newer entry goes on from the one that this device took last |
 //! | [`mod@part`] | the newest entry that two histories have in common |
-//! | [`versions`] | the versions of files that an entry brought: the list that it names |
+//! | [`versions`] | the files that an entry touched: the list that it names |
 //! | [`origins`] | who wrote a version, and the table that says so for the ones from long ago |
 //! | [`new_key`] | what a new key of the space names, and what a node asks before it takes the key |
 //! | `testkit` | people with keys and a log in memory, for tests; only with the feature of that name |
@@ -83,7 +84,6 @@ mod cuts;
 pub mod entry;
 mod guests;
 mod history;
-/// The kinds of an entry as the next form has them, with what an entry takes away. `body::Kind` is the form that is written today.
 pub mod kind;
 mod look_back;
 pub mod names;
@@ -96,15 +96,13 @@ pub mod testkit;
 pub mod versions;
 pub mod walk;
 
-pub use body::{
-    Author, Before, Body, FilesRoot, Flaw, Home, Kind, Pack, Position, Sealed, Versions,
-};
+pub use body::{Author, Before, Body, FilesRoot, Flaw, Home, Pack, Position, Sealed};
 pub use check::{
     check, named_body, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown,
     MOST_LEFT_OUT,
 };
-pub use entry::{MakeError, Written, ENTRY_V1};
-pub use kind::{Losses, PathHash, Row};
+pub use entry::{MakeError, Written, ENTRY_V2};
+pub use kind::{Kind, Losses, PathHash, Row};
 pub use look_back::LookBack;
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 pub use new_key::{
@@ -114,5 +112,5 @@ pub use new_key::{
 pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
 pub use part::{part, Deletions, Ours, Part, Parting, PassedOver};
 pub use space::{KeyChange, Members, Place, Space, Writer};
-pub use versions::{FileVersion, ListFault, Lists, TooManyVersions, VersionId, VersionList};
+pub use versions::{FileVersion, ListFault, Lists, RowList, TooManyRows, VersionId};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

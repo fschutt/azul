@@ -11,7 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use azlin_seams::{AccountId, ChainSeq};
+use azlin_chain::is_earlier;
+use azlin_regbase::Place;
+use azlin_seams::AccountId;
 
 use crate::body::{Author, Body, Home};
 use crate::check::Refusal;
@@ -28,18 +30,19 @@ pub const MOST_PLACES: usize = 4;
 /// A place in the log of a guest's account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GuestPlace {
-    pub(crate) log: ChainSeq,
+    pub(crate) log: Place,
     /// The first entry that named it.
     pub(crate) named_by: EntryNumber,
 }
 
-/// The places of the guests, for each account the older one first. Both numbers rise.
+/// The places of the guests, for each account the older one first. Each is a later one than the one before it, by the number of the restore
+/// first and then by its own number.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuestPlaces(BTreeMap<AccountId, Vec<GuestPlace>>);
 
 impl Author {
     /// The account of a guest and the place that he names in its team log.
-    pub(crate) fn guest_place(&self) -> Option<(AccountId, ChainSeq)> {
+    pub(crate) fn guest_place(&self) -> Option<(AccountId, Place)> {
         match self.home {
             Home::Here => None,
             Home::Elsewhere { account, log } => Some((account, log)),
@@ -61,7 +64,12 @@ impl GuestPlaces {
             return;
         }
         let places = self.0.entry(account).or_default();
-        if places.last().is_some_and(|last| place.log <= last.log) {
+        // With one number and another hash one of the two guests has invented his place. The first one stays, and no later one is refused
+        // for it.
+        if places
+            .last()
+            .is_some_and(|last| !is_earlier(&last.log, &place.log))
+        {
             return;
         }
         if places.len() >= MOST_PLACES {
@@ -85,7 +93,7 @@ impl GuestPlaces {
         };
         let places = self.0.get(&account).into_iter().flatten();
         match places.rev().find(|it| it.named_by < body.number) {
-            Some(last) if log < last.log => Err(Refusal::GuestFell {
+            Some(last) if is_earlier(&log, &last.log) => Err(Refusal::GuestFell {
                 number: body.number,
                 named: log,
                 before: last.log,

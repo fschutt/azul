@@ -33,20 +33,21 @@ use core::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
-use azlin_regbase::{DocumentKey, KeyFault, SignerPublic};
+use azlin_regbase::{DocumentKey, KeyFault, Place, SignerPublic};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    AccountId, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, MemberId, RestoreEpoch, SpaceId,
-    UnixTime,
+    hash48, AccountId, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, MemberId, RestoreEpoch,
+    SpaceId, UnixTime,
 };
 
-use crate::body::{Author, Before, Body, FilesRoot, Home, Kind, Pack, Position, Sealed, Versions};
+use crate::body::{Author, Before, Body, FilesRoot, Home, Pack, Position, Sealed};
 use crate::check::Checked;
 use crate::entry::{hash_of, MakeError};
+use crate::kind::{Kind, Losses};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::origins::{Line, NewTable, Origins};
 use crate::space::{KeyChange, Members, Writer};
-use crate::versions::{FileVersion, Lists, VersionId, VersionList};
+use crate::versions::{FileVersion, Lists, RowList, VersionId};
 use crate::walk::Entries;
 
 /// Random numbers from a seed.
@@ -91,7 +92,7 @@ impl Person {
     pub fn guest(number: u8, account: u8, log: u64) -> Result<Person, KeyFault> {
         let home = Home::Elsewhere {
             account: AccountId::from_bytes([account; 16]),
-            log: ChainSeq::new(log),
+            log: place(account, log),
         };
         Person::with_home(number, home)
     }
@@ -179,12 +180,30 @@ impl Default for People {
     }
 }
 
+/// The member list of the space, for [`place`].
+const SPACE_CHAIN: u8 = 0;
+
+/// The log of the team, for [`place`].
+const TEAM_LOG: u8 = 255;
+
+/// The place with this number in a list that no restore has touched. The hash comes from the number, so everybody names the same entry. The
+/// guests of an account have a list of their own, with the number of the account.
+#[must_use]
+pub fn place(list: u8, number: u64) -> Place {
+    let seq = number.to_be_bytes();
+    Place {
+        seq: ChainSeq::new(number),
+        hash: hash48("azlin-space-log-testkit-place", &[&[list], &seq]),
+        restores: RestoreEpoch::ZERO,
+    }
+}
+
 /// A position from its two numbers.
 #[must_use]
-pub const fn at(space_chain: u64, team_log: u64) -> Position {
+pub fn at(space_chain: u64, team_log: u64) -> Position {
     Position {
-        space_chain: ChainSeq::new(space_chain),
-        team_log: ChainSeq::new(team_log),
+        space_chain: place(SPACE_CHAIN, space_chain),
+        team_log: place(TEAM_LOG, team_log),
     }
 }
 
@@ -237,12 +256,12 @@ impl Members for People {
         let Some(right) = self.rights.iter().find(|right| right.author == *author) else {
             return Read::NotThere;
         };
-        let place = at.space_chain.get();
+        let place = at.space_chain.seq.get();
         let may = right.from <= place
             && right.taken_out.is_none_or(|end| place < end)
             && right
                 .left_the_team
-                .is_none_or(|end| at.team_log.get() < end);
+                .is_none_or(|end| at.team_log.seq.get() < end);
         Read::Known(if may {
             Writer::May(right.key.clone())
         } else {
@@ -322,22 +341,21 @@ impl Log {
             key_epoch: Epoch::FIRST,
             restore_epoch: RestoreEpoch::ZERO,
             made_at: UnixTime::from_secs(1_800_000_000),
-            kind: Kind::Change(Versions::Listed(sealed(b"the versions of entry "))),
+            kind: Kind::Change {
+                rows: sealed(b"the rows of entry "),
+                losses: Losses::none(0),
+            },
         }
     }
 
-    /// A change by this person that brings these versions, on top of the newest entry, stored with its list.
+    /// A change by this person with these rows, on top of the newest entry, stored with its list.
     ///
     /// # Errors
     ///
     /// The entry was not made ([`Body::sign`]).
-    pub fn bring(
-        &mut self,
-        person: &Person,
-        versions: &VersionList,
-    ) -> Result<EntryRef, MakeError> {
+    pub fn bring(&mut self, person: &Person, rows: &RowList) -> Result<EntryRef, MakeError> {
         let body = self.change(person);
-        self.add_with_list(person, body, versions)
+        self.add_with_list(person, body, rows)
     }
 
     /// Signs this change with this list, and stores both.
@@ -349,12 +367,18 @@ impl Log {
         &mut self,
         person: &Person,
         mut body: Body,
-        versions: &VersionList,
+        rows: &RowList,
     ) -> Result<EntryRef, MakeError> {
-        let sealed = seal(&versions.to_bytes());
-        body.kind = Kind::Change(Versions::Listed(Sealed::of(&sealed)));
+        let sealed = seal(&rows.to_bytes());
+        body.kind = Kind::Change {
+            rows: Sealed::of(&sealed),
+            losses: Losses {
+                taken: rows.gone(),
+                ..Losses::none(rows.gone())
+            },
+        };
         let entry = self.add(person, &body)?;
-        self.lists.insert(entry.versions_object(), sealed);
+        self.lists.insert(entry.rows_object(), sealed);
         Ok(entry)
     }
 
@@ -374,7 +398,7 @@ impl Log {
             Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => {
                 *origins = Sealed::of(&sealed);
             }
-            Kind::Change(_) => {}
+            Kind::Change { .. } | Kind::SetBack { .. } | Kind::Yes { .. } => {}
         }
         let entry = self.add(person, &body)?;
         self.lists.extend(table.pages);

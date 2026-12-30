@@ -94,6 +94,7 @@ impl PassedOver {
                 Unknown::Unreadable | Unknown::Flaw(_) => Some(PassedOver::NoEntry(entry)),
                 Unknown::Missing
                 | Unknown::Newer { .. }
+                | Unknown::NotYet { .. }
                 | Unknown::Author { .. }
                 | Unknown::TooFar
                 | Unknown::NotRead(Why::Unreadable | Why::TooLong { .. })

@@ -76,7 +76,10 @@ impl<'a> LookBack<'a> {
     fn enter(&mut self, entry: Checked) {
         self.next = match entry.body().kind {
             Kind::Checkpoint { .. } => None,
-            Kind::Change(_) | Kind::Compaction { .. } => {
+            Kind::Change { .. }
+            | Kind::Compaction { .. }
+            | Kind::SetBack { .. }
+            | Kind::Yes { .. } => {
                 // Where two entries can stand side by side nobody sets anything back.
                 match named_by(entry.body(), &self.space).as_slice() {
                     [before] if self.way.len() < MOST_OPENED => Some(*before),

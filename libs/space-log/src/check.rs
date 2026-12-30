@@ -26,9 +26,9 @@
 use core::cmp::Ordering;
 
 use azlin_known::{Read, Why};
-use azlin_regbase::{document_verifier, SetError, SignerPublic};
+use azlin_regbase::{document_verifier, Place as PlaceInAList, SetError, SignerPublic};
 use azlin_seams::{
-    ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime, VerifyError,
+    DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime, VerifyError,
 };
 
 use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
@@ -82,7 +82,10 @@ impl Checked {
             Kind::Checkpoint { start, listed, .. } => {
                 start.point == *point || listed.contains(&point.hash)
             }
-            Kind::Change(_) | Kind::Compaction { .. } => false,
+            Kind::Change { .. }
+            | Kind::Compaction { .. }
+            | Kind::SetBack { .. }
+            | Kind::Yes { .. } => false,
         }
     }
 }
@@ -305,14 +308,14 @@ pub enum Refusal {
         before: Position,
     },
     /// A guest names an earlier place in the team log of his own account than an entry of the same account before it.
-    #[error("entry {number} was looked up at place {named} of the log of its guest's account, and an entry before it at place {before}")]
+    #[error("entry {number} was looked up at place {} of the log of its guest's account, and an entry before it at place {}", .named.seq, .before.seq)]
     GuestFell {
         /// The number of the entry.
         number: EntryNumber,
         /// The place that it names.
-        named: ChainSeq,
+        named: PlaceInAList,
         /// The place that the entry before it names.
-        before: ChainSeq,
+        before: PlaceInAList,
     },
     /// An entry stands in an earlier restore epoch than the one before it.
     #[error(
@@ -401,6 +404,12 @@ pub enum Unknown {
     /// Who may write in the space cannot be found out now.
     #[error("who may write in this space is not known now: {0}")]
     Members(Why),
+    /// This program does not judge an entry of this kind yet.
+    #[error("this version of the program cannot judge entry {number} yet")]
+    NotYet {
+        /// The number of the entry.
+        number: EntryNumber,
+    },
     /// The note about the last entry that this device took cannot be read.
     #[error("the note about the last entry of this space cannot be read")]
     Note,
@@ -616,6 +625,13 @@ fn judge(
         text,
         signatures,
     } = raw;
+    // What these two say has no check yet, and nobody goes on from an entry that was not judged.
+    if let Kind::SetBack { .. } | Kind::Yes { .. } = body.kind {
+        return Err(Unknown::NotYet {
+            number: body.number,
+        }
+        .into());
+    }
     place_of_the_entry(&body, space)?;
     let claim = Claim {
         point: entry.point,
@@ -637,7 +653,7 @@ fn its_key(body: &Body, changes: &[KeyChange]) -> Result<(), Refusal> {
     let place = body.position.space_chain;
     let known = changes
         .iter()
-        .filter(|change| change.at.space_chain <= place);
+        .filter(|change| change.at.space_chain.seq <= place.seq);
     let at_its_place = known
         .map(|change| change.epoch)
         .max()

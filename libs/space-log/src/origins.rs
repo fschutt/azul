@@ -40,14 +40,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{DeviceId, Hash48};
 
-use crate::body::{Kind, Sealed, Versions};
+use crate::body::{Kind, Sealed};
 use crate::check::{check_named, counts_in_no_history, Checked, NotTaken, Unknown};
 use crate::codec;
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::space::Space;
-use crate::versions::{
-    opened, FileVersion, ListFault, Lists, VersionId, VersionList, MOST_VERSIONS,
-};
+use crate::versions::{opened, FileVersion, ListFault, Lists, RowList, VersionId, MOST_VERSIONS};
 use crate::walk::{goes_on, named_by, GoesOn, MOST_OPENED};
 
 /// The most pages of one table. That is room for more than thirty million versions.
@@ -198,6 +196,7 @@ impl Doubt {
                 NotTaken::NotKnown(why) => match why {
                     Unknown::NotRead(_)
                     | Unknown::Newer { .. }
+                    | Unknown::NotYet { .. }
                     | Unknown::Waiting { .. }
                     | Unknown::Members(_) => true,
                     Unknown::HeadValue
@@ -336,7 +335,7 @@ impl Origins {
             });
         }
         let list = list_of(&entry, lists).map_err(|why| Doubt::List { entry: number, why })?;
-        if !list.has(&line.version.id) {
+        if !list.has_brought(&line.version.id) {
             return Err(Doubt::NotInItsList { entry: number });
         }
         if self.in_the_log.contains(&line.entry.point) {
@@ -393,14 +392,17 @@ impl Origins {
         let brought: BTreeSet<&EntryRef> = self.lines.iter().map(|line| &line.entry).collect();
         let mut names: BTreeSet<String> = brought
             .into_iter()
-            .flat_map(|entry| [entry.object(), entry.versions_object()])
+            .flat_map(|entry| [entry.object(), entry.rows_object()])
             .collect();
         let mut starts: Vec<EntryRef> = Vec::new();
         way_back(newest, space, lists, |entry| {
             names.insert(entry.entry().object());
             names.extend(named_objects(entry, lists)?);
             Ok(match &entry.body().kind {
-                Kind::Change(_) | Kind::Compaction { .. } => Way::GoesOn,
+                Kind::Change { .. }
+                | Kind::Compaction { .. }
+                | Kind::SetBack { .. }
+                | Kind::Yes { .. } => Way::GoesOn,
                 Kind::Checkpoint { start, .. } => {
                     starts.push(*start);
                     Way::Ends
@@ -611,7 +613,7 @@ impl ReadOn {
             why,
         };
         let origins = match &body.kind {
-            Kind::Change(_) => None,
+            Kind::Change { .. } | Kind::SetBack { .. } | Kind::Yes { .. } => None,
             Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => Some(origins),
         };
         if let Some(named) = origins {
@@ -646,7 +648,7 @@ impl ReadOn {
             entry: at,
         };
         let list = list_of(entry, lists).map_err(not_read)?;
-        self.lines.extend(list.iter().map(line));
+        self.lines.extend(list.brought().map(line));
         self.in_the_log.insert(at.point);
         Ok(Way::GoesOn)
     }
@@ -666,16 +668,17 @@ fn table(lists: &dyn Lists, entry: &EntryRef, named: &Sealed) -> Result<Vec<Seal
     codec::read_table(&opened(lists, &entry.origins_object(), named)?)
 }
 
-/// The list of an entry; empty for one that brought no version.
-fn list_of(entry: &Checked, lists: &dyn Lists) -> Result<VersionList, ListFault> {
+/// The list of an entry; empty for one that is no change. An entry that sets the files back brings no version: each one that is there again
+/// was brought by the entry that is named for it already.
+fn list_of(entry: &Checked, lists: &dyn Lists) -> Result<RowList, ListFault> {
     match &entry.body().kind {
-        Kind::Change(Versions::Listed(list)) => {
-            let bytes = opened(lists, &entry.entry().versions_object(), list)?;
-            VersionList::from_bytes(&bytes)
+        Kind::Change { rows, .. } => {
+            RowList::from_bytes(&opened(lists, &entry.entry().rows_object(), rows)?)
         }
-        Kind::Change(Versions::None) | Kind::Compaction { .. } | Kind::Checkpoint { .. } => {
-            Ok(VersionList::default())
-        }
+        Kind::Compaction { .. }
+        | Kind::Checkpoint { .. }
+        | Kind::SetBack { .. }
+        | Kind::Yes { .. } => Ok(RowList::default()),
     }
 }
 
@@ -683,8 +686,8 @@ fn list_of(entry: &Checked, lists: &dyn Lists) -> Result<VersionList, ListFault>
 fn named_objects(entry: &Checked, lists: &dyn Lists) -> Result<Vec<String>, NotReadOn> {
     let at = entry.entry();
     match &entry.body().kind {
-        Kind::Change(Versions::None) => Ok(Vec::new()),
-        Kind::Change(Versions::Listed(_)) => Ok(vec![at.versions_object()]),
+        Kind::SetBack { .. } | Kind::Yes { .. } => Ok(Vec::new()),
+        Kind::Change { .. } => Ok(vec![at.rows_object()]),
         Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => {
             let pages = table(lists, at, origins).map_err(|why| NotReadOn::List {
                 entry: at.number(),

@@ -11,8 +11,10 @@
 
 use std::collections::BTreeMap;
 
+use azlin_chain::is_earlier;
 use azlin_known::Read;
-use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch};
+use azlin_regbase::Place as PlaceInAList;
+use azlin_seams::{AccountId, Hash48, RestoreEpoch};
 
 use crate::body::{Author, Body, Kind, Position};
 use crate::check::{
@@ -281,7 +283,9 @@ pub(crate) fn named_by(body: &Body, space: &Space<'_>) -> Vec<(EntryRef, Link)> 
             };
             vec![(*start, link)]
         }
-        Kind::Change(_) | Kind::Compaction { .. } => before(body).collect(),
+        Kind::Change { .. } | Kind::Compaction { .. } | Kind::SetBack { .. } | Kind::Yes { .. } => {
+            before(body).collect()
+        }
     }
 }
 
@@ -307,7 +311,7 @@ pub struct Walk<'a> {
     /// The one that was asked for last.
     asked: Option<Wanted>,
     /// For each account of a guest on the way, the place in the entry that was read last, and the number of that entry.
-    guests: BTreeMap<AccountId, (ChainSeq, EntryNumber)>,
+    guests: BTreeMap<AccountId, (PlaceInAList, EntryNumber)>,
     met: bool,
     answer: Option<GoesOn>,
 }
@@ -553,7 +557,7 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         if let Some((later, number)) = self.guests.insert(account, (log, body.number)) {
-            if later < log {
+            if is_earlier(&later, &log) {
                 return Err(Refusal::GuestFell {
                     number,
                     named: later,
