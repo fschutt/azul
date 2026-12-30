@@ -14,7 +14,7 @@ use azlin_sdt::{
     sitemeta_web::{Code, CodeProgram, ServerFunction},
 };
 use azrun::{
-    bridge,
+    bridge::{self, Link},
     functions::{
         set::{self, FunctionSet, Runtime},
         GUEST_TREE,
