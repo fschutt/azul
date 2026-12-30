@@ -27,6 +27,7 @@ use azlin_teamlog::{Device, DeviceState, PasskeyParty, TeamState, Then};
 
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
+use crate::restore::history::kept_since;
 use crate::store::RegistryRead;
 
 /// Whether the account has its root space.
@@ -156,9 +157,14 @@ impl<R: RegistryRead + ?Sized> ReadList for Account<'_, R> {
         }
     }
 
-    /// The rows do not say how much of the log a restore kept.
-    fn kept_since(&self, _: RestoreEpoch) -> Kept {
-        Kept::NotKnown
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        match kept_since(self.rows, self.team, restores) {
+            Ok(kept) => kept,
+            Err(why) => {
+                self.failed.set(Some(why));
+                Kept::NotKnown
+            }
+        }
     }
 }
 

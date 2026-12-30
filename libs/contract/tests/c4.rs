@@ -1517,6 +1517,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "hash: over the rows of the spaces of an account",
     ),
     (
+        "azlin-erase-rows-v1",
+        "hash: the rows about erased accounts",
+    ),
+    (
         "azlin-account-team-rows-v1",
         "hash: over the rows of the team of an account",
     ),

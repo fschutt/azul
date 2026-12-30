@@ -621,17 +621,20 @@ impl<'a, R: RegistryRead> RowsOf<'a, R> {
             let rows = changes.len();
             return Ok(self.goes(changes, rows, 0));
         }
-        let rows = self
+        // What the operator signed when the team log was set back stays beside that log: without it nobody can check the entries behind it.
+        // These rows are the last ones of an account.
+        let changes: Vec<Change> = self
             .seen
-            .sync_rows_page(account, &SyncRowKey::Account, pages(most)?)?;
-        if !rows.is_empty() {
-            let changes: Vec<Change> = rows
-                .iter()
-                .map(|row| Change::DropSyncRow {
-                    account: *account,
-                    key: row.key(),
-                })
-                .collect();
+            .sync_rows_page(account, &SyncRowKey::Account, pages(most)?)?
+            .iter()
+            .map(SyncRow::key)
+            .take_while(|key| !matches!(key, SyncRowKey::OfTeam(_)))
+            .map(|key| Change::DropSyncRow {
+                account: *account,
+                key,
+            })
+            .collect();
+        if !changes.is_empty() {
             let rows = changes.len();
             return Ok(self.goes(changes, rows, 0));
         }
@@ -696,7 +699,8 @@ fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => InRow::Behind,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => InRow::Behind,
     }
 }
 

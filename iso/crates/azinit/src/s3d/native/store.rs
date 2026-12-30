@@ -16,7 +16,6 @@ use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
-use azlin_registry::check::may;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
@@ -30,6 +29,7 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
+use super::limits::Fair;
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
 use super::pay::Prices;
@@ -39,9 +39,11 @@ use crate::s3d::feed::Feed;
 use crate::s3d::group_signs::GroupSigns;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
+use crate::s3d::memory::pressure::{Begin, Body};
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
-use crate::s3d::meta::registry::{right, SqlRegistry};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::right;
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
     mono_now, BucketRates, KeyLimits, KeySlot, Rates, WriteSlot, WriteSlots,
@@ -141,6 +143,12 @@ pub trait Store: Send + Sync + 'static {
         asked: AskedRefresh,
     ) -> impl Future<Output = Result<Refreshed, NodeError>> + Send;
 
+    /// Has the leader of the metadata group sign a paper that says who somebody is in his account.
+    fn assert_member(
+        &self,
+        asked: AskedPaper,
+    ) -> impl Future<Output = Result<Paper, NodeError>> + Send;
+
     /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
 
@@ -176,6 +184,10 @@ pub trait Store: Send + Sync + 'static {
     /// Tells the connections that `watch` what changes in the metadata group.
     fn feed(&self) -> &Arc<Feed>;
 
+    /// The shares of the customers in the streams of news. Questions and bodies count in [`Shares`], as long as there is
+    /// another door that takes from them too.
+    fn fair(&self) -> &Fair;
+
     /// Who leads the metadata group, as far as this server knows.
     fn leader(&self) -> impl Future<Output = Leader> + Send;
 
@@ -198,8 +210,14 @@ pub trait Store: Send + Sync + 'static {
     /// Counts bytes that came in or went out for an account.
     fn charge(&self, bucket: &Bucket, bytes: ByteSize);
 
-    /// Waits for a place among the bodies that move at the same time. `None`: there is none now.
-    fn turn(&self, bucket: &Bucket, way: Way) -> impl Future<Output = Option<Self::Turn>> + Send;
+    /// Waits for a place among the bodies that move at the same time. `None`: there is none now, or the body of
+    /// `size` is large and the node cannot read how much memory it has.
+    fn turn(
+        &self,
+        bucket: &Bucket,
+        way: Way,
+        size: ByteSize,
+    ) -> impl Future<Output = Option<Self::Turn>> + Send;
 
     fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
 
@@ -272,17 +290,19 @@ pub struct Shares {
 pub struct NodeStore {
     node: Arc<Node>,
     shares: Shares,
+    fair: Fair,
     feed: Arc<Feed>,
     signs: GroupSigns,
 }
 
 impl NodeStore {
     #[must_use]
-    pub fn new(node: Arc<Node>, shares: Shares, feed: Arc<Feed>) -> NodeStore {
+    pub fn new(node: Arc<Node>, shares: Shares, fair: Fair, feed: Arc<Feed>) -> NodeStore {
         let signs = GroupSigns::new(node.keys.clone());
         NodeStore {
             node,
             shares,
+            fair,
             feed,
             signs,
         }
@@ -353,20 +373,9 @@ impl Store for NodeStore {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        let (whether, now) = (whether.clone(), self.now());
-        // one state of the database for the right and for what it lets him see
-        let read = self.node.sm.read(move |db| {
-            let view = SqlRegistry::new(&db.conn);
-            let checks = db.checker.checks();
-            let seen = match may(&view, checks.teams, &whether, now) {
-                Ok(May::Yes(_)) => rows(&view, &checks).map(Seen::Answer),
-                Ok(may_not) => Ok(Seen::MayNot(may_not)),
-                Err(why) => Err(why),
-            };
-            seen.map_err(|why| view.why(why))
-        });
-        match read.await {
-            Ok(seen) => Read::Known(seen),
+        match look::look_as_with(&self.node.sm, whether.clone(), self.now(), rows).await {
+            Ok(LookedAt::Rows(_, rows)) => Read::Known(Seen::Answer(rows)),
+            Ok(LookedAt::MayNot(may_not)) => Read::Known(Seen::MayNot(may_not)),
             Err(why) => {
                 log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
                 Read::NotKnown(Why::Unreadable)
@@ -382,6 +391,10 @@ impl Store for NodeStore {
         self.node.refresh(&asked).await
     }
 
+    async fn assert_member(&self, asked: AskedPaper) -> Result<Paper, NodeError> {
+        self.node.assert_member(&asked).await
+    }
+
     async fn proof(&self, _: &Whether) -> Read<Ended> {
         // nobody signs the heads of the logs yet, and without them the entries prove nothing
         Read::NotKnown(Why::NoAnswer)
@@ -389,16 +402,15 @@ impl Store for NodeStore {
 
     async fn stand(&self, account: &AccountId) -> Read<PlaceInLog> {
         let (account, now) = (*account, self.now());
-        let read = self.node.sm.read(move |db| {
-            let rows = SqlRegistry::new(&db.conn);
-            match team_now(&rows, db.checker.teams(), &account, now) {
+        let read = look::look_with(&self.node.sm, move |rows, checks| {
+            match team_now(rows, checks.teams, &account, now) {
                 Ok(team) => Ok(team.head().map(|head| PlaceInLog {
                     seq: head.seq,
                     hash: head.hash,
                     restores: team.tip().epoch(),
                 })),
                 Err(NoTeam::NotBegun) => Ok(None),
-                Err(NoTeam::Unreadable(why)) => Err(why.to_string()),
+                Err(NoTeam::Unreadable(why)) => Err(why),
             }
         });
         match read.await {
@@ -451,6 +463,10 @@ impl Store for NodeStore {
         &self.feed
     }
 
+    fn fair(&self) -> &Fair {
+        &self.fair
+    }
+
     async fn leader(&self) -> Leader {
         let leader = self.node.raft.leader().await;
         let rows = self.node.control.get();
@@ -468,6 +484,11 @@ impl Store for NodeStore {
     }
 
     fn load(&self) -> Load {
+        match self.node.pressure.begin(Body::NotSaid) {
+            Begin::Yes => {}
+            // it sends uploads away, whatever is free
+            Begin::NotNow => return Load::Full,
+        }
         match self.standing() {
             Standing::Left | Standing::Draining => Load::Full,
             Standing::Works | Standing::RowsTooOld => {
@@ -519,14 +540,18 @@ impl Store for NodeStore {
         self.shares.rates.charge(bucket.as_str(), bytes.get());
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Way) -> Option<WriteSlot> {
+    async fn turn(&self, bucket: &Bucket, way: Way, size: ByteSize) -> Option<WriteSlot> {
         let places = match way {
             Way::In => self.shares.writes,
             Way::Out => self.shares.reads,
         };
         let place = tokio::time::timeout(TURN, places.acquire(bucket.as_str()));
         // policy: no place within the time is "none now", and the client is sent to another node
-        place.await.ok().flatten()
+        let place = place.await.ok().flatten();
+        match self.node.pressure.begin(Body::Of(size)) {
+            Begin::Yes => place,
+            Begin::NotNow => None,
+        }
     }
 
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {

@@ -70,7 +70,7 @@ use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::{Leader, Missing, WhatRevoked};
+use azlin_wire::refuse::{Leader, Missing, WhatRevoked, WhyForbidden, WhyNoAccount};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
@@ -85,6 +85,7 @@ use super::verbs::{Inner, Rules};
 use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
@@ -101,15 +102,26 @@ pub mod orders;
 /// are taken.
 fn not_there(about: &About) -> Refused {
     match about {
-        About::Space(_) | About::Object(_, _) | About::Part(_, _, _) | About::Log(_, _) => {
-            Refused::Missing(Missing::Space)
-        }
+        About::Space(_)
+        | About::Object(_, _)
+        | About::Part(_, _, _)
+        | About::Log(_, _)
+        | About::Members(_)
+        | About::Orders(_) => Refused::Missing(Missing::Space),
         About::Upload(_) => Refused::Missing(Missing::Upload),
         About::Request(_) => Refused::Missing(Missing::Request),
         About::Link(_) => Refused::Missing(Missing::Link),
         About::Invitation { .. } => Refused::Missing(Missing::Person),
-        // everybody knows his own account, and whoever makes a new one drew its number himself
-        About::Account | About::NewAccount(_) => Refused::OutOfScope,
+        // the secret of an invitation has 32 bytes, so nobody finds one by trying
+        About::NewAccount { voucher, .. } => {
+            let why = match voucher {
+                None => WhyNoAccount::NobodyPaid,
+                Some(_) => WhyNoAccount::InvitationUnknown,
+            };
+            Refused::Forbidden(WhyForbidden::NewAccount { why })
+        }
+        // everybody knows his own account, and whoever makes a new space drew its number himself
+        About::Account | About::NewSpace(_) => Refused::OutOfScope,
     }
 }
 
@@ -550,9 +562,7 @@ fn in_time_of(whether: &Whether, now: LeaderTime) -> Result<(), Refused> {
         (_, HangsOn::SomethingElse) => Ok(()),
         (Asker::Known(known), HangsOn::TheCredential) if now < known.until => Ok(()),
         (Asker::Known(_), HangsOn::TheCredential) => Err(Refused::Expired),
-        (Asker::Stranger | Asker::Service(_) | Asker::OtherNode, HangsOn::TheCredential) => {
-            Err(Refused::Stranger)
-        }
+        (Asker::Stranger | Asker::OtherNode, HangsOn::TheCredential) => Err(Refused::Stranger),
     }
 }
 
@@ -581,7 +591,7 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     pub fn who(&self) -> Option<Who> {
         match &self.whether.asker {
             Asker::Known(known) => Some(known.who),
-            Asker::Stranger | Asker::Service(_) | Asker::OtherNode => None,
+            Asker::Stranger | Asker::OtherNode => None,
         }
     }
 
@@ -721,6 +731,35 @@ impl<S: Store> Allowed<S, may::Anybody> {
     pub(super) async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, Refused> {
         let said = self.inner.free.store.refresh(asked).await;
         said.map_err(|why| Refused::by_store(&why, "giving out a credential"))
+    }
+}
+
+impl<S: Store> Allowed<S, may::Own> {
+    /// Has the leader of the metadata group sign a paper that says who this person is in his account, and gives the first
+    /// second in which it no longer counts. When he says that this one may have none, this server reads as far as he has,
+    /// looks again, and says what it finds.
+    ///
+    /// # Errors
+    /// He was taken out, he asks without a device, or nobody can answer now.
+    pub(super) async fn assert_member(&self) -> Result<(Vec<u8>, LeaderTime), Refused> {
+        let known = match &self.whether.asker {
+            Asker::Known(known) if known.who.device.is_some() => known,
+            // the paper names the device that shows it, and an app has none
+            Asker::Known(_) | Asker::Stranger | Asker::OtherNode => {
+                return Err(Refused::OutOfScope)
+            }
+        };
+        let store = &self.inner.free.store;
+        let said = store.assert_member(AskedPaper::of(known)).await;
+        match said.map_err(|why| Refused::by_store(&why, "signing who somebody is"))? {
+            Paper::Signed { paper, until } => return Ok((paper, LeaderTime::from_secs(until))),
+            Paper::NotNow => return Err(Refused::NotNow),
+            Paper::MayNot => {}
+        }
+        self.catch_up().await?;
+        self.still().await?;
+        // he may again: somebody let him in again in this moment
+        Err(Refused::NotNow)
     }
 }
 

@@ -299,7 +299,7 @@ pub fn written<R: RegistryRead + ?Sized>(
     let id = row.request.request;
     let before = match view.share_owner(&SharedId::Request(id))? {
         None => None,
-        Some(owner) if owner == account => request(view, &account, &id)?,
+        Some(owner) if owner.is(&account) => request(view, &account, &id)?,
         Some(_) => return Ok(Err(NumberTaken)),
     };
     let now = match before {

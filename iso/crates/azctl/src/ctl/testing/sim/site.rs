@@ -24,7 +24,7 @@ use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whe
 use azinit::s3d::native::answer::Ended;
 use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
-use azinit::s3d::native::limits::{Seat as Seated, Turn};
+use azinit::s3d::native::limits::{Fair, Seat as Seated, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
 use azinit::s3d::native::pay::Prices;
@@ -197,7 +197,7 @@ fn map() -> MapMark {
 fn may(whether: &Whether) -> May {
     let known = match &whether.asker {
         Asker::Known(known) => known,
-        Asker::Stranger | Asker::Service(_) | Asker::OtherNode => return May::Never,
+        Asker::Stranger | Asker::OtherNode => return May::Never,
     };
     let yes = May::Yes(Yes {
         owner: Some(known.who.account),
@@ -320,6 +320,10 @@ impl Store for Front {
         &self.feed
     }
 
+    fn fair(&self) -> &Fair {
+        self.machine.fair()
+    }
+
     async fn leader(&self) -> Leader {
         Leader::Electing
     }
@@ -348,7 +352,7 @@ impl Store for Front {
         self.machine.charge(bucket, bytes);
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Direction) -> Option<Turn> {
+    async fn turn(&self, bucket: &Bucket, way: Direction, _size: ByteSize) -> Option<Turn> {
         self.machine.turn(bucket, way).await
     }
 

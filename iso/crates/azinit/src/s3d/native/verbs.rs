@@ -242,6 +242,9 @@ impl<S: Store> Inner<S> {
                 let allowed = self.enter(guest, &ask).await?;
                 refresh::session_refresh(allowed, guest.exporter(), body, out).await
             }
+            Question::MemberAssert(ask) => {
+                refresh::member_assert(self.enter(guest, &ask).await?).await
+            }
             Question::EntitlementPut(ask) => {
                 pay::entitlement_put(self.enter(guest, &ask).await?, ask, body).await
             }
@@ -253,7 +256,6 @@ impl<S: Store> Inner<S> {
             Question::KeysAdd(_)
             | Question::DeviceEnrollBegin(_)
             | Question::DeviceRemove(_)
-            | Question::MemberAssert(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)

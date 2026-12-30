@@ -20,6 +20,8 @@ const ROOTS: [Root; 1] = [Root {
 /// The modules whose functions run on init's main thread (the main loop and what it calls).
 const MAIN_THREAD: &[&str] = &[
     "iso/crates/azinit/src/init/mod.rs",
+    "iso/crates/azinit/src/init/between_programs.rs",
+    "iso/crates/azinit/src/init/children.rs",
     "iso/crates/azinit/src/init/config_source.rs",
     "iso/crates/azinit/src/init/installer.rs",
     "iso/crates/azinit/src/init/jobs.rs",
@@ -205,7 +207,7 @@ fn allows() -> Vec<Allow> {
         Allow::exactly("iso/crates/azinit/src/init/installer.rs", "std::fs::", 2, "the command line of the kernel, and /proc/<pid>/status of a program at the door"),
         Allow::exactly("iso/crates/azinit/src/init/mod.rs", "std::fs::", 9, "the run directories and node.toml's copy (tmpfs /run), the early mounts' table and targets, the boot id (procfs)"),
         Allow::exactly("iso/crates/azinit/src/init/netx.rs", "std::fs::", 1, "node.toml's copy in /run (tmpfs): its length and time"),
-        Allow::exactly("iso/crates/azinit/src/init/supervisor.rs", "std::fs::", 2, "/proc/<pid>/status of a child just started, and the pipe with its settings"),
+        Allow::exactly("iso/crates/azinit/src/init/supervisor.rs", "std::fs::", 3, "/proc/<pid>/status and oom_score_adj of a child just started, and the pipe with its settings"),
         Allow::exactly("iso/crates/azinit/src/init/supervisor.rs", "rustix::fs::", 1, "that pipe does not block"),
         Allow::exactly("iso/crates/azinit/src/init/sys.rs", "std::fs::", 3, TMPFS),
         Allow::exactly("iso/crates/azinit/src/init/sys.rs", "File::open", 1, "syncfs of a mount point (a job of the disk worker or the shutdown)"),
@@ -606,7 +608,7 @@ fn x_delta_node_init_18_s3d_is_started_only_where_the_start_gate_says_go() {
             &[
                 "start::may_start_s3d(",
                 "start::Gate::Go",
-                "Some(start_s3d("
+                "start_s3d(&mut children,"
             ]
         ),
         Ok(())

@@ -19,14 +19,13 @@
 //!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use azlin_clusterkeys::identity::{check_keys, Reason};
 use azlin_proto::args;
-use azlin_proto::control::{Heard, Node};
+use azlin_proto::control::Node;
 use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
 use azlin_proto::node_toml::NATIVE_PORT;
 use azlin_proto::placement::diff::{self, Plan};
@@ -35,9 +34,10 @@ use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
     ServerState, VoterCount,
 };
-use azlin_proto::placement::mark::MapMark;
+use azlin_proto::placement::mark::{Beside, MapMark};
 use azlin_proto::placement::names::{BoxId, LinkId, MapHash};
 use azlin_proto::placement::sign::{self, Dispute, Issuer, MapMemory, MapRow, MapTrust};
+use azlin_proto::server_word::{HeldMap, PlacedPieces, Word};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -49,8 +49,11 @@ use super::env::Env;
 use super::out::{self, Action};
 use super::seen::Seen;
 use super::target::{Target, TargetKind, Targets};
+use super::words::Said;
 
 pub mod changes;
+pub mod end_key;
+pub mod held;
 pub mod keys;
 pub mod root;
 pub mod rotate;
@@ -60,6 +63,8 @@ pub mod sign_up;
 pub mod trusted;
 pub mod unread;
 
+pub use end_key::{revoke_key, revoke_text, EndedKey};
+pub use held::Asked;
 pub use keys::{
     key_doc, key_init, key_init_for, key_init_with, key_rotate_with, key_rows, key_text, map_key,
     own_card, own_card_checked, own_issuer, own_trust, price_anchor, signing_key, OldKey, Root,
@@ -69,7 +74,10 @@ pub use rotate::{rotate, NotSignedHere};
 pub use rows::drop_rows;
 pub use settle::{settle, Answers};
 pub use sign_up::{set_sign_up, SignUpArgs};
-pub use trusted::{first_group_key, group_key, name_group_key, name_payments_key, payments_key};
+pub use trusted::{
+    first_group_key, group_key, name_group_key, name_payments_key, payments_key, GroupKeyCmd,
+    PaymentsKeyCmd,
+};
 pub use unread::{unread, UnreadMap};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
@@ -1480,29 +1488,6 @@ pub fn settle_wait(moves: bool, drained_out: &[DiskId], unsettled: &[u64]) -> Op
 /// gone (a lost datacenter) must not hold every map change back. The PG reports' own bound.
 const SETTLED_FRESH: Secs = azlin_proto::pghealth::SETTLED_FRESH;
 
-/// `node_status` with the control database's clock beside each row (`db_now`): a heartbeat's
-/// age is read on that clock alone ([`heard_recently`]). `*`, so a database without
-/// `received_at` (schema 7) still answers.
-fn heartbeats_sql() -> String {
-    format!(
-        "select *, {} as db_now from node_status",
-        azlin_proto::control::DB_NOW_SQL
-    )
-}
-
-/// Whether the `node_status` row `r` (read by [`heartbeats_sql`]) was heard within `fresh`, by
-/// the control database's clock (ARCH27 K8-5): this computer's clock is not read. It counted the
-/// operator's clock minus the node's `reported_at`: a computer ten minutes ahead dropped every
-/// node from the settled gate (a third unsettled epoch was published), and a node whose clock
-/// ran ahead and that died counted as live and held every map change.
-pub fn heard_recently(r: &BTreeMap<String, String>, fresh: Secs) -> bool {
-    let num = |k: &str| r.get(k).and_then(|v| v.parse::<i64>().ok());
-    let Some(db_now) = num("db_now") else {
-        return false;
-    };
-    Heard::new(db_now, num("received_at"), num("reported_at")).within(fresh)
-}
-
 /// What the servers' heartbeats say about the published epochs ([`settling`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settling {
@@ -1528,31 +1513,21 @@ impl Settling {
 }
 
 /// The cluster's published epochs above the lowest one its live servers settled under, from the
-/// placement-group engines' reports in their heartbeats (`node_status.pg_health`).
+/// placement-group engines' reports in the signed words of the servers.
 pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<u64>> {
     Ok(settling(ctl, published).await?.epochs)
 }
 
 /// [`unsettled`], and whether any server of `published` was heard at all.
 pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settling> {
-    let servers: Vec<i64> = published.members().map(|s| i64::from(s.id)).collect();
-    let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
-    let of_map: Vec<&BTreeMap<String, String>> = rows
-        .iter()
-        .filter(|r| {
-            r.get("node_id")
-                .and_then(|v| v.parse::<i64>().ok())
-                .is_some_and(|id| servers.contains(&id))
-        })
-        .collect();
-    let settled_of = |r: &&BTreeMap<String, String>| {
-        r.get("pg_health")
-            .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
-            .and_then(|h| h.settled_through())
+    let words = held::words(ctl, &held::members(published)).await?;
+    let settled_of = |word: &Word| match &word.facts().placed {
+        PlacedPieces::Report(health) => health.settled_through(),
+        PlacedPieces::NoneHere => None,
     };
-    let settled: Vec<Option<u64>> = of_map
-        .iter()
-        .filter(|r| heard_recently(r, SETTLED_FRESH))
+    let settled: Vec<Option<u64>> = words
+        .values()
+        .filter(|word| word.heard().within(SETTLED_FRESH))
         .map(settled_of)
         .collect();
     // nobody heard: what the servers said last still counts the epochs published since, so
@@ -1560,7 +1535,7 @@ pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settl
     // map_tests.rs:772: a move with every server stale waited for nothing). Stale rows never
     // count while some server is heard: a lost datacenter holds no change back.
     let last_said: Vec<Option<u64>> = if settled.is_empty() {
-        of_map.iter().map(settled_of).collect()
+        words.values().map(settled_of).collect()
     } else {
         settled.clone()
     };
@@ -1792,7 +1767,7 @@ pub fn way_back(
 pub enum Holder {
     /// This computer, in a copy or in its memory.
     ThisComputer,
-    /// The server with this number, as its heartbeat says.
+    /// The server with this number, as its signed word says.
     Server(i64),
 }
 
@@ -1800,14 +1775,9 @@ pub enum Holder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldEpoch {
     pub epoch: u64,
-    /// The hash of that map; none when the holder said only the number.
+    /// The hash of that map; none for a copy on this computer.
     pub hash: Option<MapHash>,
     pub by: Holder,
-}
-
-/// The hash that the heartbeat `r` names beside its `map_epoch`.
-fn said_hash(r: &BTreeMap<String, String>) -> Option<MapHash> {
-    MapHash::parse(r.get("map_hash")?).ok()
 }
 
 /// The first of `held` that has another map than the one with this `epoch` and `hash`, under the same number: waiting does not end that.
@@ -1816,42 +1786,8 @@ fn another_map(held: &[HeldEpoch], epoch: u64, hash: MapHash) -> Option<&HeldEpo
     held.iter().find(other)
 }
 
-/// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
-/// [`SETTLED_FRESH`] by the control database's clock), among `servers`. None when none does.
-pub async fn servers_epoch(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Option<HeldEpoch>> {
-    let held = servers_epochs(ctl, servers).await?;
-    Ok(newest_held(&held))
-}
-
 fn newest_held(held: &[HeldEpoch]) -> Option<HeldEpoch> {
     held.iter().max_by_key(|held| held.epoch).copied()
-}
-
-/// The epoch that each live server among `servers` reports holding, as in [`servers_epoch`]. A server that is silent or names none is
-/// not in the answer.
-async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEpoch>> {
-    servers_epochs_of(ctl, |server| servers.contains(&server)).await
-}
-
-/// [`servers_epochs`] of the servers that `asked` says yes to.
-async fn servers_epochs_of(
-    ctl: &Ctl,
-    asked: impl Fn(i64) -> bool,
-) -> anyhow::Result<Vec<HeldEpoch>> {
-    let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
-    Ok(rows
-        .iter()
-        .filter(|r| heard_recently(r, SETTLED_FRESH))
-        .filter_map(|r| {
-            let server = r.get("node_id")?.parse::<i64>().ok()?;
-            let epoch = r.get("map_epoch")?.parse::<u64>().ok()?;
-            asked(server).then_some(HeldEpoch {
-                epoch,
-                hash: said_hash(r),
-                by: Holder::Server(server),
-            })
-        })
-        .collect())
 }
 
 /// The servers hold epochs of `cluster` up to `newer` that the database lacks (it holds `have`):
@@ -1960,6 +1896,18 @@ async fn other_map_below(
     }))
 }
 
+/// `other` is held under the number `have`, which the control database has for another map.
+fn another_below(other: HeldEpoch, have: u64) -> anyhow::Error {
+    out::err(
+        out::REFUSED,
+        format!(
+            "{} another map under the number {have} than the one in the control database: a map on top of this one would not be taken there. `{}` ends it",
+            holds(other.by),
+            keys::SETTLE
+        ),
+    )
+}
+
 fn holds(by: Holder) -> String {
     match by {
         Holder::ThisComputer => "this computer has seen".to_string(),
@@ -1967,8 +1915,8 @@ fn holds(by: Holder) -> String {
     }
 }
 
-/// What to do when the holder is wrong. A heartbeat is not signed, so one server that somebody else runs
-/// could hold up every change of the map, its own removal too.
+/// What to do when the holder is wrong. A server signs what it says, and one that somebody else runs says what he likes: it could hold up
+/// every change of the map, its own removal too.
 fn not_true(by: Holder) -> String {
     match by {
         Holder::ThisComputer => "Restore a newer export of the control database".to_string(),
@@ -2042,16 +1990,21 @@ pub async fn apply(
     };
     let mut d = draft_on(ctl, env, cluster, published.as_ref()).await?;
     let fingerprint = draft_hash(&d);
+    let without_an_answer = held::without_an_answer(&fingerprint);
+    // the person has read that no server says which map it holds
+    let read = planned.is_some_and(|planned| planned == without_an_answer);
+    let planned = planned.filter(|_| !read);
     same_as_planned(planned, &fingerprint, "the draft")?;
     let have = published.as_ref().map(|m| m.epoch).unwrap_or(0);
     // the servers that the draft keeps: one that says what is not true can be removed
-    let servers: Vec<i64> = d.map.members().map(|s| i64::from(s.id)).collect();
+    let servers = held::members(&d.map);
     let kept = newest_kept(env, cluster)?.map(|epoch| HeldEpoch {
         epoch,
         hash: None,
         by: Holder::ThisComputer,
     });
-    let reported = servers_epochs(ctl, &servers).await?;
+    let words = held::words(ctl, &servers).await?;
+    let reported = held::recently(&words);
     let held = newest_held(&reported);
     let newest = held.into_iter().chain(kept).max_by_key(|held| held.epoch);
     if let Some(newer) = newest.filter(|held| held.epoch > have) {
@@ -2059,14 +2012,7 @@ pub async fn apply(
     }
     if let Some(map) = &published {
         if let Some(other) = another_map(&reported, map.epoch, sign::map_hash(map)) {
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "{} another map under the number {have} than the one in the control database: a map on top of this one would not be taken there. `{}` ends it",
-                    holds(other.by),
-                    keys::SETTLE
-                ),
-            ));
+            return Err(another_below(*other, have));
         }
     }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
@@ -2085,7 +2031,7 @@ pub async fn apply(
         None => None,
     };
     let from_elsewhere = from_elsewhere.unwrap_or_default();
-    if yes && !dry_run && planned.is_none() && !from_elsewhere.is_empty() {
+    if yes && !dry_run && planned.is_none() && !read && !from_elsewhere.is_empty() {
         return Err(out::err(
             out::REFUSED,
             format!(
@@ -2145,6 +2091,10 @@ pub async fn apply(
     a.warnings = plan.warnings.clone();
     a.details = serde_json::to_value(&plan)?;
     a.details["draft_hash"] = serde_json::json!(fingerprint);
+    if published.is_some() && !held::somebody_speaks(&words) && !Env::of(env).is_dev() {
+        a.warnings.push(held::nobody_said(have));
+        a.details["draft_hash"] = serde_json::json!(without_an_answer);
+    }
     if !plan.ok {
         return Err(out::err(
             out::REFUSED,
@@ -2185,6 +2135,20 @@ pub async fn apply(
     if !super::config::confirm(&format!("sign and publish epoch {}?", d.map.epoch), yes)? {
         return Err(out::err(out::REFUSED, "cancelled"));
     }
+    if !read && !Env::of(env).is_dev() {
+        let asked = match &published {
+            Some(_) => servers,
+            None => held::registered(ctl).await?,
+        };
+        match held::ask(ctl, &asked, published.as_ref()).await? {
+            Asked::NothingNewer => {}
+            Asked::Newer(newer) => {
+                return Err(servers_ahead(ctl, env, cluster, have, newer).await);
+            }
+            Asked::Another(other) => return Err(another_below(other, have)),
+            Asked::Nobody => return Err(out::err(out::REFUSED, held::nobody_said(have))),
+        }
+    }
     let key = signing_key(ctl, env).await?;
     d.map.created_at = now();
     settle_receipts(&mut d.map);
@@ -2208,8 +2172,6 @@ pub async fn apply(
 pub enum Holds {
     /// It has named none, or none is published.
     NotSaid,
-    /// It has the number of the published one, and has not said which map that is.
-    NumberOnly,
     Published,
     Older,
     Newer,
@@ -2218,20 +2180,15 @@ pub enum Holds {
 }
 
 impl Holds {
-    pub(super) fn of(
-        epoch: Option<u64>,
-        hash: Option<MapHash>,
-        published: Option<MapMark>,
-    ) -> Holds {
-        let (Some(epoch), Some(published)) = (epoch, published) else {
+    pub(super) fn of(held: Option<MapMark>, published: Option<MapMark>) -> Holds {
+        let (Some(held), Some(published)) = (held, published) else {
             return Holds::NotSaid;
         };
-        match (epoch.cmp(&published.number().get()), hash) {
-            (Ordering::Less, _) => Holds::Older,
-            (Ordering::Greater, _) => Holds::Newer,
-            (Ordering::Equal, None) => Holds::NumberOnly,
-            (Ordering::Equal, Some(hash)) if hash == published.hash() => Holds::Published,
-            (Ordering::Equal, Some(_)) => Holds::AnotherWithThisNumber,
+        match held.beside(&published) {
+            Beside::Same => Holds::Published,
+            Beside::Older => Holds::Older,
+            Beside::Newer => Holds::Newer,
+            Beside::AnotherWithThisNumber => Holds::AnotherWithThisNumber,
         }
     }
 
@@ -2239,7 +2196,6 @@ impl Holds {
     const fn note(self) -> &'static str {
         match self {
             Holds::NotSaid | Holds::Published | Holds::Older | Holds::Newer => "",
-            Holds::NumberOnly => ", which map it is was not said",
             Holds::AnotherWithThisNumber => ", another map under this number: `azctl map settle`",
         }
     }
@@ -2284,7 +2240,6 @@ pub struct ProgressDoc {
 }
 
 pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ProgressDoc> {
-    use azlin_proto::pghealth::PgHealth;
     let mark = match published(ctl, env, cluster).await? {
         Some((row, _)) => Some(
             row.mark()
@@ -2293,34 +2248,31 @@ pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Pro
         None => None,
     };
     let epoch = mark.map(|mark| mark.number().get());
-    let nodes = ctl.nodes(None).await?;
-    // the control database's clock beside each row: a report's age is read on it (K8-5)
-    let rs = ctl.rows(&heartbeats_sql(), vec![]).await?;
     let mut out = Vec::new();
-    for n in nodes {
-        let r = rs
-            .iter()
-            .find(|r| r.get("node_id").map(String::as_str) == Some(n.id.to_string().as_str()));
-        let num = |k: &str| r.and_then(|r| r.get(k)).and_then(|v| v.parse::<i64>().ok());
-        let heard = num("db_now").map(|t| Heard::new(t, num("received_at"), num("reported_at")));
-        let pg = r
-            .and_then(|r| r.get("pg_health"))
-            .and_then(|b| serde_json::from_str::<PgHealth>(b).ok())
-            .map(|h| super::rebalance::on_db_clock(&h, heard));
+    for Said { node, word } in ctl.words().await? {
+        let word = word.ok();
+        let heard = word.as_ref().map(Word::heard);
+        let facts = word.as_ref().map(Word::facts);
+        // a report's time on the clock of the control database (K8-5)
+        let pg = facts.and_then(|facts| match &facts.placed {
+            PlacedPieces::Report(health) => Some(super::rebalance::on_db_clock(health, heard)),
+            PlacedPieces::NoneHere => None,
+        });
         let settled = match (epoch, heard) {
             (Some(e), Some(h)) => super::rebalance::settled_under(pg.as_ref(), e, h.db_now.get()),
-            _ => false,
+            (Some(_) | None, _) => false,
         };
-        let named = r
-            .and_then(|r| r.get("map_epoch"))
-            .and_then(|v| v.parse().ok());
-        let holds = Holds::of(named, r.and_then(said_hash), mark);
+        let held = facts.and_then(|facts| match facts.map {
+            HeldMap::Map(held) => Some(held),
+            HeldMap::None => None,
+        });
+        let holds = Holds::of(held, mark);
         out.push(NodeEpoch {
-            node_id: n.id,
-            name: n.name.clone(),
-            epoch: named,
+            node_id: node.id,
+            name: node.name.clone(),
+            epoch: held.map(|held| held.number().get()),
             holds,
-            reported_at: num("reported_at"),
+            reported_at: facts.map(|facts| facts.said_at),
             settled: settled && holds != Holds::AnotherWithThisNumber,
             groups_waiting: pg.as_ref().map(|h| h.backlog.values().sum()),
             bytes_left: pg.as_ref().map(|h| h.bytes_left),

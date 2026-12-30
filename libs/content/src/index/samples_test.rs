@@ -2,11 +2,11 @@
 //!
 //! [`pack`] makes only what the index knows of a pack. Real packs with real bytes are in [`Sealer`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::{Epoch, Secret, SeededEntropy, SpaceId};
 
-use super::{ChunkIndex, EntryAt, Safe};
+use super::{ChunkIndex, EntryAt, NotRead, Objects, Safe, ShardName, Shards};
 use crate::{
     chunk::{identity, seal_chunk, KChunk},
     codec::{CompressPolicy, StoredOnly},
@@ -70,6 +70,7 @@ pub(crate) fn index(at: u64, packs: &[PackSummary]) -> ChunkIndex {
     index
         .write_entry(entry(at), packs, &BTreeSet::new(), &BTreeSet::new())
         .unwrap();
+    index.divide();
     index
 }
 
@@ -94,11 +95,34 @@ impl Safe for Proof {
     }
 }
 
+/// The objects of a stored index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stored(pub(crate) BTreeMap<ShardName, Vec<u8>>);
+
+impl Shards for Stored {
+    fn bytes(&self, name: ShardName) -> Result<Vec<u8>, NotRead> {
+        self.0.get(&name).cloned().ok_or(NotRead::NotThere)
+    }
+}
+
+impl Stored {
+    /// Does what an entry says about the objects. The names stand for the bytes that they have in the newest entry.
+    pub(crate) fn take(&mut self, objects: &Objects) {
+        for (name, bytes) in &objects.write {
+            self.0.insert(*name, bytes.clone());
+        }
+        for name in &objects.gone {
+            assert!(self.0.remove(name).is_some(), "{name}");
+        }
+    }
+}
+
 /// Seals real chunks and real packs for one space.
 pub(crate) struct Sealer {
     pub(crate) space: SpaceId,
     pub(crate) key: KChunk,
     pub(crate) ent: SeededEntropy,
+    pub(crate) geometry: PackGeometry,
 }
 
 /// Packs of at most 16 KiB, in steps of 1 KiB.
@@ -122,7 +146,13 @@ impl Sealer {
         key[..16].copy_from_slice(space.as_bytes());
         let key = KChunk::from_secret(Secret::from_bytes(key));
         let ent = SeededEntropy::from_u64(1);
-        Sealer { space, key, ent }
+        let geometry = SMALL;
+        Sealer {
+            space,
+            key,
+            ent,
+            geometry,
+        }
     }
 
     pub(crate) fn id(&self, content: &[u8]) -> ChunkId {
@@ -155,7 +185,7 @@ impl Sealer {
     ) -> SealedPack {
         let key = seal_key(epoch);
         let class = PackClass::Content;
-        let mut builder = PackBuilder::new(self.space, class, key, SMALL, Padding::Buckets);
+        let mut builder = PackBuilder::new(self.space, class, key, self.geometry, Padding::Buckets);
         for (id, sealed) in chunks {
             assert_eq!(builder.add(id, &sealed), Ok(AddOutcome::Fits));
         }
