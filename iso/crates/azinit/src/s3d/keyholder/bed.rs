@@ -1,0 +1,212 @@
+//! One server with its folder, its database, its maps and its keys, for the tests of this folder.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use azlin_proto::keys::{strong_public_of, Seed};
+use azlin_proto::placement::fixture::{dc, first, map_key, root, server, vouched};
+use azlin_proto::placement::map::{GroupKey, Rule};
+use azlin_proto::placement::names::BoxId;
+use azlin_proto::placement::sign::PublicKeys;
+use azlin_proto::placement::{ClusterMap, Server, ServerId};
+use azlin_regbase::{
+    AnchorSet, AnchorsFrom, KeyWindow, LeaderTime, LogIndex, MetaGroupId, SignerPublic, VoterId,
+};
+use azlin_registry::keys::{apply_key, KeyCmd, KeyOutcome, KeyRows, RotationRules};
+use azlin_registry::rows::{KeyEpochRow, VoterSet};
+use azlin_registry::{ApplyCtx, Change, RegistryRead, RegistryStore};
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+use super::{Before, Keys, NoStep, Pins, Step};
+use crate::s3d::map::MapState;
+use crate::s3d::meta::registry::{SqlRegistry, SCHEMA};
+use crate::s3d::meta::StateMachine;
+use crate::s3d::BuildKind;
+
+pub const GROUP: MetaGroupId = MetaGroupId::FIRST;
+pub const T0: i64 = 1_760_000_000;
+pub const ME: ServerId = 1;
+pub const DAY: u64 = 24 * 60 * 60;
+
+pub fn at(seconds: u64) -> LeaderTime {
+    LeaderTime::from_secs(T0.unsigned_abs() + seconds)
+}
+
+/// Server `id` as the map names it: with the hash of the box key that it makes from `seed`.
+pub fn server_of(id: ServerId, seed: &Seed) -> Server {
+    let key = strong_public_of(&seed.box_key().public_b64()).unwrap();
+    Server {
+        seal: BoxId::of(&key),
+        ..server(id, 1)
+    }
+}
+
+/// One server: its folder, its database, the map it holds and its keys.
+pub struct Bed {
+    pub dir: TempDir,
+    pub seed: Seed,
+    /// Writes into the same file from which the server reads.
+    pub db: Connection,
+    pub maps: Arc<MapState>,
+    pub map: ClusterMap,
+    pub pins: Arc<Pins>,
+    pub keys: Keys,
+    pub index: u64,
+}
+
+impl Bed {
+    /// A server that has taken the first map, which names no identity key.
+    pub fn new() -> Bed {
+        let dir = tempfile::tempdir().unwrap();
+        let sm = StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snaps"));
+        let sm = sm.unwrap();
+        let db = crate::util::sqlite::open(&dir.path().join("meta.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(30)).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let seed = Seed::generate();
+        let release = BuildKind::Release;
+        let maps = Arc::new(MapState::load("eu1", Some(root().id()), release, None));
+        let mut map = first("eu1", Rule::ONE_SERVER, T0);
+        map.dcs.push(dc(1));
+        map.servers.push(server_of(ME, &seed));
+        map.seeds = vec![ME];
+        let folders = [dir.path().to_path_buf()];
+        let pins = Arc::new(Pins::open(&folders, seed.clone(), ME, Before::New));
+        let keys = Keys::new(&seed, ME, dir.path(), pins.clone(), maps.clone(), sm);
+        let mut bed = Bed {
+            dir,
+            seed,
+            db,
+            maps,
+            map,
+            pins,
+            keys,
+            index: 0,
+        };
+        bed.sign_map();
+        bed
+    }
+
+    /// The operator signs the map as it stands, the server takes it, and the leader writes who votes and what the map trusts.
+    pub fn sign_map(&mut self) {
+        let key = map_key(0);
+        let row = key.sign(&self.map).unwrap();
+        let report = self.maps.judge(&[vouched(&key, T0)], &[row], T0);
+        assert_eq!(report.took, Some(self.map.epoch), "{report:?}");
+        let current = self.maps.current().unwrap();
+        let identity = self.map.groups.iter().map(|named| {
+            let window = KeyWindow {
+                public: SignerPublic::from_bytes(
+                    &[&3u16.to_be_bytes()[..], &named.key.to_bytes()].concat(),
+                )
+                .unwrap(),
+                not_before: LeaderTime::from_secs(named.from.unsigned_abs()),
+                not_after: None,
+                revoked_from: None,
+            };
+            (GROUP, window)
+        });
+        let voters = self.map.eligible();
+        let voters = voters.map(|server| VoterId::new(u64::from(server.id)));
+        self.commit(&[
+            Change::PutAnchors(AnchorSet {
+                identity: identity.collect(),
+                from: AnchorsFrom::Map(current.memory.mark().unwrap()),
+                ..AnchorSet::empty()
+            }),
+            Change::PutVoters(VoterSet::new(voters.collect()).unwrap()),
+        ]);
+    }
+
+    pub fn commit(&self, changes: &[Change]) {
+        SqlRegistry::new(&self.db).commit(changes).unwrap();
+    }
+
+    /// An entry of the log, as the state machine applies it: the numbers are on the disk before the rows are.
+    pub fn apply(&mut self, cmd: &KeyCmd, now: LeaderTime) {
+        assert_eq!(self.log(cmd, now), KeyOutcome::Done, "{cmd:?}");
+    }
+
+    /// The same, and what the entry says.
+    pub fn log(&mut self, cmd: &KeyCmd, now: LeaderTime) -> KeyOutcome {
+        self.index += 1;
+        let ctx = ApplyCtx::new(GROUP, LogIndex::new(self.index), now);
+        self.db.execute_batch("begin immediate").unwrap();
+        let mut registry = SqlRegistry::new(&self.db);
+        let applied = apply_key(&registry, &ctx, cmd).unwrap();
+        registry.commit(&applied.changes).unwrap();
+        let rows = KeyRows::read(&registry, GROUP).unwrap();
+        self.pins.looked_at(&rows).unwrap();
+        self.db.execute_batch("commit").unwrap();
+        applied.reply
+    }
+
+    /// The leader does what the plan says until it says no more.
+    pub async fn lead(&mut self, now: LeaderTime) {
+        for _ in 0..4 {
+            let plan = self.keys.plan(now, RotationRules::DEFAULT).await.unwrap();
+            let cmd = if let Some(next) = plan.stage {
+                self.keys.step(Step::NextKey(next), now).await.unwrap()
+            } else if plan.probe.is_some() {
+                self.keys.step(Step::Try, now).await.unwrap()
+            } else if let Some(epoch) = plan.activate {
+                KeyCmd::Activate { epoch }
+            } else {
+                return;
+            };
+            self.apply(&cmd, now);
+        }
+        panic!("the plan has no end");
+    }
+
+    /// The operator lets server `id` in, which has made its keys from `seed`.
+    pub fn let_in(&mut self, id: ServerId, seed: &Seed) {
+        self.map = self.map.successor(T0);
+        self.map.servers.push(server_of(id, seed));
+        self.sign_map();
+    }
+
+    /// This server makes the identity key, and the operator signs a map that names it.
+    pub async fn name_the_identity(&mut self) {
+        let made = self.keys.identity_to_name().await.unwrap();
+        self.map = self.map.successor(T0);
+        self.map.groups = vec![GroupKey {
+            group: GROUP.get(),
+            key: PublicKeys::from_bytes(made.keys()).unwrap(),
+            from: T0,
+            until: None,
+        }];
+        self.sign_map();
+    }
+
+    /// The first identity key: made here, named by the operator, brought in, and the first credential key after it.
+    pub async fn founded() -> Bed {
+        let mut bed = Bed::new();
+        bed.keys.identity_to_name().await.unwrap();
+        assert_eq!(
+            bed.keys.step(Step::Identity, at(0)).await,
+            Err(NoStep::NotNamed),
+            "a key that the map does not name comes in on nobody's word"
+        );
+        bed.name_the_identity().await;
+        let cmd = bed.keys.step(Step::Identity, at(0)).await.unwrap();
+        bed.apply(&cmd, at(0));
+        bed.lead(at(0)).await;
+        bed
+    }
+
+    /// The same server after a restart.
+    pub fn restart(&mut self) {
+        let db = self.dir.path().join("meta.db");
+        let sm = StateMachine::open(&db, &self.dir.path().join("snaps")).unwrap();
+        let folders = [self.dir.path().to_path_buf()];
+        self.pins = Arc::new(Pins::open(&folders, self.seed.clone(), ME, Before::Known));
+        let (pins, maps) = (self.pins.clone(), self.maps.clone());
+        self.keys = Keys::new(&self.seed, ME, self.dir.path(), pins, maps, sm);
+    }
+
+    pub fn key_rows(&self) -> Vec<KeyEpochRow> {
+        SqlRegistry::new(&self.db).key_epochs(GROUP).unwrap()
+    }
+}
