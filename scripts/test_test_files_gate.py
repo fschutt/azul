@@ -32,6 +32,11 @@ class Files(unittest.TestCase):
                  ("three", "python3 -m unittest discover -s t -p rows_test.py")]
         self.assertEqual(wrong(files, gates), [])
 
+    def test_two_loops_of_one_line_run_the_scripts_of_both(self):
+        files = ["a/x-test.py", "a/y-test.py", "b/z-test.py"]
+        line = 'for t in x y; do python3 "a/$t-test.py"; done && for t in z; do python3 "b/$t-test.py" "$(mktemp -d)"; done'
+        self.assertEqual(wrong(files, [("both", line)]), [])
+
     def test_a_pattern_does_not_reach_into_the_folders_below(self):
         self.assertEqual(len(wrong(["s/test_a.py", "s/deep/test_b.py"], [("one", "python3 s/test_*.py")])), 1)
 
