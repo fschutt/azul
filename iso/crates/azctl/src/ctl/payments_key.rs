@@ -7,7 +7,7 @@
 //! The servers believe the payments keys that the signed map names. So [`name_first`] puts the public half into the first map,
 //! and nobody can open an account before that.
 //!
-//! *Example:* the computer with the key burns. `azctl map payments-key` on the new one makes another key and names it in the
+//! *Example:* the computer with the key burns. `azctl map payments-key set` on the new one makes another key and names it in the
 //! draft, and `azctl map apply` tells the servers. What the old key has signed goes on counting: every account keeps its plan.
 
 use azlin_creds::{SeedSigner, Signer};
@@ -55,7 +55,7 @@ pub fn name_first(map: &mut ClusterMap, env: &str, now: i64) -> anyhow::Result<F
     })
 }
 
-/// The public half of the payments key of this computer, for `azctl map payments-key` without a file. The key is made when there is
+/// The public half of the payments key of this computer, for `azctl map payments-key set` without a file. The key is made when there is
 /// none.
 ///
 /// # Errors
@@ -81,7 +81,7 @@ pub(crate) fn own_in(env: &str, map: &ClusterMap, now: i64) -> anyhow::Result<Se
         keychain::Read::Absent => {
             return Err(out::err(
                 out::NOT_CONFIGURED,
-                format!("this computer has no payments key of {env}, so it can sign no invitation. `azctl map payments-key` makes one and names it in the draft, and `azctl map apply` tells the servers. If another computer has the key, run this there"),
+                format!("this computer has no payments key of {env}, so it can sign no invitation. `azctl map payments-key set` makes one and names it in the draft, and `azctl map apply` tells the servers. If another computer has the key, run this there"),
             ))
         }
         keychain::Read::Failed(why) => return Err(keychain::not_read(WHAT, &why)),
@@ -94,7 +94,7 @@ pub(crate) fn own_in(env: &str, map: &ClusterMap, now: i64) -> anyhow::Result<Se
         return Err(out::err(
             out::REFUSED,
             format!(
-                "the map of cluster {} does not name the payments key of this computer ({}), so the servers would refuse the invitation. `azctl map payments-key` names it in the draft, and `azctl map apply` tells the servers",
+                "the map of cluster {} does not name the payments key of this computer ({}), so the servers would refuse the invitation. `azctl map payments-key set` names it in the draft, and `azctl map apply` tells the servers",
                 map.cluster,
                 fingerprint(&public.signer_id())
             ),

@@ -465,7 +465,7 @@ impl<P: Ports> DiskReconcilers<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::init::census::{Probed, Seen};
+    use crate::init::census::{Probed, Seen, Xfs};
 
     /// What the fake machine is and what was done to it.
     #[derive(Default)]
@@ -523,7 +523,7 @@ mod tests {
                         name: d.clone(),
                         whole: true,
                         seen: Seen::Read {
-                            xfs: label.clone(),
+                            xfs: label.as_deref().map(Xfs::labelled),
                             fat: None,
                             blank: Some(false),
                         },

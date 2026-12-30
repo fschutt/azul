@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{ChainSeq, GroupId, KeyId, MemberId, Stamp};
+use azul_crypto::kem::KemPublic;
 
 use crate::effective::{counts_for_everyone, GUEST_MEMBERSHIP_GOES_UP};
 use crate::group_keys::GroupKeyNow;
@@ -131,6 +132,42 @@ impl<'a> KeysNow<'a> {
                     None => NewestKey::NoneYet,
                 },
                 Some(GroupKeyNow::NobodyIn) | None => NewestKey::Nobody,
+            },
+        }
+    }
+
+    /// The key itself, to seal something to it. `None`: nobody may seal to this member or this group now, and
+    /// [`KeysNow::of`] says why.
+    ///
+    /// Implements planning/architecture.md section 5.6.
+    ///
+    /// Caller: the device that wraps the key of a space or of a group (KEYS-IN).
+    pub fn public_key(&self, whom: SealsTo) -> Option<KemPublic> {
+        match whom {
+            SealsTo::Member(id) => {
+                if !self.newest.is_active(&id, self.now) {
+                    return None;
+                }
+                match self.state.member_key_now(&id) {
+                    MemberKeyNow::Good { keys, .. } => {
+                        let columns = keys.columns();
+                        Some(KemPublic {
+                            suite: columns.suite(),
+                            bytes: columns.kem_pub().to_vec(),
+                        })
+                    }
+                    MemberKeyNow::Due(_) | MemberKeyNow::NobodyThere => None,
+                }
+            }
+            SealsTo::Group(id) => match self.groups.get(&id)? {
+                GroupKeyNow::Good(named) => {
+                    let public = &named.key.public;
+                    Some(KemPublic {
+                        suite: public.suite(),
+                        bytes: public.keys().to_vec(),
+                    })
+                }
+                GroupKeyNow::Due(_) | GroupKeyNow::NobodyIn => None,
             },
         }
     }

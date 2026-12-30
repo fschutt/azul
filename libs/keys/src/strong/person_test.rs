@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azul_crypto::sig::{sign, verify};
 
+use super::hierarchy::new_group_key;
 use super::person::*;
 use super::recovery::*;
 use super::*;

@@ -1206,6 +1206,14 @@ pub const TABLES: &[Table] = &[
         &[],
         &[Use::Route],
     ),
+    // a map key that may sign orders signs the text
+    row(
+        "key_ends",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
     row(
         "node_inventory",
         GRANTS_ALL_NONE,
