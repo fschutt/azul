@@ -526,6 +526,14 @@ fn case(name: &'static str, change: fn(&mut TeamState)) -> Case {
     (name, change)
 }
 
+/// The end of the log at this head, with a stamp that is `later` by so many seconds. The stamps of all entries together stay
+/// as they are, so that each case changes one field.
+fn stands_at(s: &TeamState, head: Head, later: u64, epoch: RestoreEpoch) -> Tip {
+    let stamp = s.tip.last_at().expect("a stamp");
+    let times = s.tip.times().expect("read from the first entry");
+    Tip::resume(head, at(stamp.as_secs() + later), epoch).with_times(times)
+}
+
 fn cases() -> Vec<Case> {
     vec![
         // ---- TeamState --------------------------------------------------------------------
@@ -544,40 +552,24 @@ fn cases() -> Vec<Case> {
         case("genesis_hash none", |s| s.genesis_hash = None),
         case("tip head hash", |s| {
             let head = s.tip.head().expect("a head");
-            s.tip = Tip::resume(
-                Head {
-                    hash: hash(0x66),
-                    ..head
-                },
-                s.tip.last_at().expect("a stamp"),
-                s.tip.epoch(),
-            );
+            let hash = hash(0x66);
+            s.tip = stands_at(s, Head { hash, ..head }, 0, s.tip.epoch());
         }),
         case("tip head seq", |s| {
             let head = s.tip.head().expect("a head");
-            s.tip = Tip::resume(
-                Head {
-                    seq: ChainSeq::new(head.seq.get() + 1),
-                    ..head
-                },
-                s.tip.last_at().expect("a stamp"),
-                s.tip.epoch(),
-            );
+            let seq = ChainSeq::new(head.seq.get() + 1);
+            s.tip = stands_at(s, Head { seq, ..head }, 0, s.tip.epoch());
         }),
         case("tip last stamp", |s| {
-            let stamp = s.tip.last_at().expect("a stamp");
-            s.tip = Tip::resume(
-                s.tip.head().expect("a head"),
-                at(stamp.as_secs() + 1),
-                s.tip.epoch(),
-            );
+            let head = s.tip.head().expect("a head");
+            s.tip = stands_at(s, head, 1, s.tip.epoch());
         }),
         case("tip restore epoch", |s| {
-            s.tip = Tip::resume(
-                s.tip.head().expect("a head"),
-                s.tip.last_at().expect("a stamp"),
-                RestoreEpoch::new(5),
-            );
+            let head = s.tip.head().expect("a head");
+            s.tip = stands_at(s, head, 0, RestoreEpoch::new(5));
+        }),
+        case("tip stamps of all entries", |s| {
+            s.tip = s.tip.clone().with_times(hash(0x67));
         }),
         case("members: one more", |s| {
             let mut copy = member_mut(s, 2).clone();

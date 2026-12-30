@@ -385,6 +385,23 @@ fn an_entry_from_after_its_own_head_is_noticed() {
     );
 }
 
+/// The entries and the team are the same, and the group has signed other times than those with which this device has read
+/// the log.
+#[test]
+fn a_head_with_other_times_is_compared_too() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let right = *theirs.head(&servers).told();
+    let read = |times| {
+        let head = servers.sign(TeamHead { times, ..right });
+        compare(theirs.state(), &head).expect("a tree")
+    };
+    assert_eq!(read(right.times), OwnRoot::Right);
+    let other = read(theirs.first_entry());
+    assert!(matches!(other, OwnRoot::OtherTimes(_)), "{other:?}");
+}
+
 /// The rows of these members and of their first devices.
 fn people(numbers: &[u8]) -> Vec<RowId> {
     let each = numbers.iter().flat_map(|n| {

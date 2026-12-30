@@ -468,6 +468,7 @@ impl Company {
             account: self.account,
             place: self.place(),
             state,
+            times: self.state.tip().times().expect("a first entry"),
             signed: self.now,
         }
     }
@@ -627,6 +628,7 @@ impl Space {
     /// The head that honest servers sign now.
     pub fn head(&self, company: &Company, servers: &Servers) -> Signed<SpaceHead> {
         let newest = self.state().chain_head().expect("a first entry");
+        let times = self.state().chain().tip().times();
         servers.sign(SpaceHead {
             account: company.account(),
             space: self.id(),
@@ -635,6 +637,7 @@ impl Space {
                 hash: newest.hash,
                 restores: RestoreEpoch::new(0),
             },
+            times: times.expect("a first entry"),
             log: SpaceLog::Never {
                 restores: RestoreEpoch::new(0),
             },

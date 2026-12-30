@@ -1,6 +1,6 @@
 //! The members of an account check the root that their guests go by.
 
-use azlin_chain::{Signed, TeamHead};
+use azlin_chain::{OtherTimes, SeenHead, Signed, TeamHead};
 use azlin_regbase::{Beside, Place};
 use azlin_teamlog::rows::NoRow;
 use azlin_teamlog::{settle_to_head, EntryAfterHead, TeamState};
@@ -18,6 +18,9 @@ pub enum OwnRoot {
     NotThere,
     /// The head names another entry at this place than the one that was read. The log has two histories.
     OtherEntry,
+    /// The entries are the same, and one of them has another time than under the head. With another time an order counts
+    /// earlier or later, so this is a lie as well: do the same as for [`OwnRoot::Lie`].
+    OtherTimes(OtherTimes),
     /// The newest entry has a later time than the head that covers it. A time that lies in two weeks ends every
     /// wait that is not over yet, so this is a lie as well: do the same as for [`OwnRoot::Lie`].
     LaterThanTheHead(EntryAfterHead),
@@ -26,7 +29,8 @@ pub enum OwnRoot {
     Lie,
 }
 
-/// Compares the root that the metadata group signed with the team that this device has read itself.
+/// Compares the root that the metadata group signed, and the times of the entries, with the team that this device has read
+/// itself.
 ///
 /// Every device of a member does it with each new head. So a storage that shows a guest somebody who is not in
 /// the team, or somebody as a member who has left, has signed that where the members see it.
@@ -43,12 +47,14 @@ pub enum OwnRoot {
 ///
 /// Caller: the client of a member, after it has checked the signature of the head and read the log.
 pub fn compare(team: &TeamState, head: &Signed<TeamHead>) -> Result<OwnRoot, NoRow> {
+    let says = head.told();
     let TeamHead {
         account,
         place,
         state,
+        times: _,
         signed,
-    } = *head.told();
+    } = *says;
     let Some(newest) = team.head() else {
         return Ok(OwnRoot::NotThere);
     };
@@ -66,6 +72,9 @@ pub fn compare(team: &TeamState, head: &Signed<TeamHead>) -> Result<OwnRoot, NoR
         Beside::Before | Beside::After | Beside::EarlierRestore | Beside::LaterRestore => {
             return Ok(OwnRoot::NotThere)
         }
+    }
+    if let Err(other) = SeenHead::from(says).check_times(team.tip()) {
+        return Ok(OwnRoot::OtherTimes(other));
     }
     let mut then = team.clone();
     let _what_counts_now = match settle_to_head(&mut then, signed) {
