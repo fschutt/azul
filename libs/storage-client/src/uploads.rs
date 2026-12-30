@@ -250,7 +250,7 @@ impl Client {
             if let Read::Known(Note {
                 stage: Stage::Sent(Sent { node, upload }),
                 ..
-            }) = self.note(space, pack).await?
+            }) = self.note_of(space, pack).await?
             {
                 let make = |_| Ok(PackCancel { upload });
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
@@ -273,7 +273,7 @@ impl Client {
         let _turn = self.packs.take((space, pack)).await;
         // It is closed never, so the only way to an error is a client that is gone.
         let _slot = self.slots.acquire().await.map_err(|_| NotDone::Stopped)?;
-        let mut known = match self.note(space, pack).await? {
+        let mut known = match self.note_of(space, pack).await? {
             Read::NotThere => None,
             Read::Known(note) if note.under == parcel.under => Some(note.stage),
             // It is about another name for the same bytes, or it cannot be read. The storage knows.
@@ -316,7 +316,7 @@ impl Client {
     }
 
     async fn resuming(&self, space: SpaceId, pack: PackId) -> Result<Option<Resumed>, NotDone> {
-        let note = match self.note(space, pack).await? {
+        let note = match self.note_of(space, pack).await? {
             Read::Known(note) => note,
             // Settled meanwhile.
             Read::NotThere => return Ok(None),
@@ -516,7 +516,7 @@ impl Client {
         })
     }
 
-    async fn note(&self, space: SpaceId, pack: PackId) -> Result<Read<Note>, NotDone> {
+    async fn note_of(&self, space: SpaceId, pack: PackId) -> Result<Read<Note>, NotDone> {
         let read = self
             .on_disk(move |folder| folder.read(Name::Upload(space, pack)))
             .await?;

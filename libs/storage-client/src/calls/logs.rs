@@ -148,9 +148,7 @@ impl Client {
                 Ok(SpaceEnds::Signed(document))
             }
             LogPage::NoEnds => Ok(SpaceEnds::NoLog),
-            LogPage::Records { .. } | LogPage::InPacks { .. } => {
-                Err(NotDone::NoAnswer(Lost::Odd))
-            }
+            LogPage::Records { .. } | LogPage::InPacks { .. } => Err(NotDone::NoAnswer(Lost::Odd)),
         }
     }
 
