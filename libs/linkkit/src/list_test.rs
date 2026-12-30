@@ -1,7 +1,7 @@
 use azlin_keys::{FailingEntropy, SeededEntropy};
 
 use super::*;
-use crate::fixture::{shared, Packs, TurnedAround, PIECE, SPACE};
+use crate::testing::{shared, Packs, TurnedAround, PIECE, SPACE};
 
 const LINK: [u8; 32] = [1; 32];
 

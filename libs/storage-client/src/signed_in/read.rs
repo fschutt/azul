@@ -10,6 +10,7 @@ use azlin_keys::member::KeyBundle;
 use azlin_known::{Read, Why};
 use azlin_regbase::{Place, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
+use azlin_teamlog::MAX_AHEAD;
 use azlin_wire::verbs::{KeysOf, Reading, Rest};
 
 use crate::{
@@ -187,9 +188,9 @@ async fn team_once(
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
         let part = client.team_log(log.account(), from, reading).await?;
-        // Asked after the answer: an entry that came in meanwhile does not lie ahead then.
-        let now = client.time().await??;
-        log.take(&part.rows, now).map_err(bad)?;
+        let signed = part.head.signed;
+        head_is_from_now(client, signed).await?.map_err(bad)?;
+        log.take(&part.rows, signed).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
             Rest::More => {}
@@ -199,6 +200,17 @@ async fn team_once(
             }
         }
     }
+}
+
+/// Compares the time of a signed head with the signed time. A head from next week would end every wait of this week.
+async fn head_is_from_now(client: &Client, signed: Stamp) -> Result<Result<(), BadList>, NotRead> {
+    let now = client.time().await??;
+    let ahead = signed.elapsed_since(now);
+    Ok(if ahead.is_some_and(|ahead| ahead > MAX_AHEAD) {
+        Err(BadList::HeadAhead { signed, now })
+    } else {
+        Ok(())
+    })
 }
 
 /// Reads the member list of a space on to its end, and the team log too when an entry names something later than what
@@ -250,7 +262,9 @@ async fn space_once(
     loop {
         let from = list.next().unwrap_or(ChainSeq::MIN);
         let part = client.space_chain(team.account(), space, from).await?;
-        list.take(&part.rows, team).map_err(bad)?;
+        let signed = part.head.signed;
+        head_is_from_now(client, signed).await?.map_err(bad)?;
+        list.take(&part.rows, team, signed).map_err(bad)?;
         match part.rest {
             Rest::More => {}
             Rest::End => {

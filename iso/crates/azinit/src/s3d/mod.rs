@@ -1591,8 +1591,8 @@ impl Node {
                 let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
                     Ok(()) => {
-                        let logged = upkeep::identity_of_a_server(self, &order).await;
-                        Some(logged.map_err(internal)?)
+                        let taken = upkeep::identity_of_a_server(self, &order).await;
+                        Some(taken.map_err(internal)?)
                     }
                     Err(_) => None,
                 };
@@ -2464,14 +2464,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
-    let keys = keyholder::Keys::new(
-        &cfg.seed,
-        me,
-        home.dir(),
-        key_pins,
-        maps,
-        sm.clone(),
-    );
+    let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
@@ -2681,7 +2674,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
-    // the signed map and what is due in the registry of the metadata group
+    // the keys of the metadata group, the signed map, and what is due in the group's registry
     tokio::spawn(upkeep::run(node.clone()));
     tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status

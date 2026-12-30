@@ -9,7 +9,6 @@ use std::sync::{
     Arc,
 };
 
-use azlin_chain::Restores;
 use azlin_client::signed_in::{NoSpaceKey, Who};
 use azlin_content::pack::SealKey;
 use azlin_keys::strong::space::SpaceKey;
@@ -60,8 +59,7 @@ impl Lists for SpaceReads {
         self.device.ready()?;
         let seen = self.seen()?;
         let now = self.device.now()?;
-        // The restores are not read yet, so an entry after one has a writer who is not known.
-        let who = Who::new(&seen.team, &seen.list, Arc::new(Restores::new()), now);
+        let who = seen.who(now)?;
         let ends = (seen.list.place(), seen.team.place());
         let (Some(space_chain), Some(team_log)) = ends else {
             return Err(DriveError::Transport(

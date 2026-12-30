@@ -704,6 +704,7 @@ fn s9e_15_the_manifest_lists_the_final_dependencies_no_feature_and_no_forbidden_
         "azlin-keys",
         "azlin-seams",
         "azlin-cbor",
+        "azlin-chain",
         "subtle",
         "thiserror",
         "zeroize",

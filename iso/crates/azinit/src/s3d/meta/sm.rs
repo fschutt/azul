@@ -1613,6 +1613,10 @@ pub fn replay_restores(opened: &MetaOpened, purged: Option<u64>) -> Option<&'sta
 mod batch_tests;
 
 #[cfg(test)]
+#[path = "sm_pins_test.rs"]
+mod pins_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::s3d::raft::RaftNode;

@@ -69,7 +69,7 @@ async fn delete(ctl: &Ctl, epoch: u64) {
 
 /// The newest row of the database, whatever azctl thinks of it.
 async fn newest_row(ctl: &Ctl) -> MapRow {
-    let rows = map::newest_rows(ctl, "eu1", 1).await.unwrap();
+    let rows = map::rows::newest(ctl, "eu1").await.unwrap();
     rows.into_iter().next().expect("a row")
 }
 
