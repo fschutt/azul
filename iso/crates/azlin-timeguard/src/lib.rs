@@ -53,7 +53,7 @@ pub use rules::RuleFault;
 pub use sources::{
     assess_sources, ClockHealth, OperatorId, SourceCheck, SourceReading, SourceRules,
 };
-pub use stamp::{Held, How, Leadership, Stamp, StampRules, Stamper};
+pub use stamp::{Held, How, Leadership, Stamp, StampRules, Stamper, Sure};
 pub use voters::{time_has_passed, Passed, VoterClocks, VoterRules, VoterSays, Whose};
 
 #[cfg(test)]
