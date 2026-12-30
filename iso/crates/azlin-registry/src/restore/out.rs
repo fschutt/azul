@@ -15,11 +15,28 @@
 //! Nothing here can bring somebody back. The number of a device is never used again, so whoever lets a lost phone in once more makes a new
 //! device out of it.
 //!
-//! What is not in the file: somebody who was suspended, a role that became smaller, a guest who was taken out of one space, a link that was
-//! closed. After a restore these are as they were in the copy, until a device of the owner sends the entry again.
+//! # Ways back
+//!
+//! Anna's printed code lay in the bag that was stolen, so at one o'clock she prints a new one. The team log of the copy of noon knows only the
+//! stolen code. With the line about her ways nobody comes in with it: neither signs it an entry nor does it give a credential. The new code is
+//! in no log here either, so it opens nothing until her laptop has sent the entry of one o'clock again, or she prints one more. Somebody who
+//! has no device left and only this new code needs an admin of the account. The other way round would be worse: the thief would be in.
+//!
+//! A person has one row that says which set of ways counted last ([`TeamFact::Newest`]), and the line is written from it. The same is true for a
+//! key that signed for the account without a person ([`TeamFact::Gone`]).
+//!
+//! # What is not in the file
+//!
+//! - Somebody who was suspended, a role that became smaller, a guest who was taken out of one space, a link that was closed.
+//! - A way back that is barred for 30 days, because somebody above has stopped what it had ordered.
+//! - A `stop`. Example: a thief orders at noon that the account is deleted, and at one o'clock Anna stops that. In the copy of noon the order
+//!   waits, and it counts at the end of its 14 days.
+//!
+//! After a restore these are as they were in the copy, until a device of the account sends the entry again. Every device that was on the network
+//! between the copy and the fire has it.
 
-use azlin_erasure::{Journal, Out, Who};
-use azlin_regbase::{AccountId, CosignedBy, DayStart, DeviceId, MemberId};
+use azlin_erasure::{Journal, KeyHalf, Out, Ways, Who};
+use azlin_regbase::{AccountId, CosignedBy, DayStart, DeviceId, MemberId, Way};
 use azlin_teamlog::{Op, RawEntry, Signer};
 
 use crate::devices::{revoke_device, Cut};
@@ -28,7 +45,11 @@ use crate::error::StoreError;
 use crate::rows::{
     DeviceRow, DeviceState, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason,
 };
+use crate::space_rows::Further;
 use crate::store::{Change, PageLimit, RegistryRead, RegistryStore};
+use crate::team_rows::{
+    each_team_row, GoneBy, GoneKey, NewestWays, TeamFact, TeamRowKey, TeamRowOf, WaysStand,
+};
 
 /// How many lines go into one step.
 const AT_ONCE: usize = 1_000;
@@ -46,7 +67,7 @@ pub fn list(rows: &(impl RegistryRead + ?Sized)) -> Result<Journal, StoreError> 
     loop {
         let page = rows.revocations_page(after.as_ref(), PageLimit::MAX)?;
         let Some(last) = page.last().map(|row| row.subject) else {
-            return Ok(all);
+            break;
         };
         for row in &page {
             if let Some(line) = line_of(rows, row)? {
@@ -55,9 +76,48 @@ pub fn list(rows: &(impl RegistryRead + ?Sized)) -> Result<Journal, StoreError> 
         }
         after = Some(last);
     }
+    let mut after: Option<AccountId> = None;
+    loop {
+        let page = rows.accounts_page(after.as_ref(), PageLimit::MAX)?;
+        let Some(last) = page.last().map(|row| row.account) else {
+            return Ok(all);
+        };
+        for row in &page {
+            beside_the_log(rows, &row.account, &mut all)?;
+        }
+        after = Some(last);
+    }
 }
 
-/// All who were taken out of one account.
+/// The lines that come out of the rows beside the team log: the ways back, and the keys that signed without a person.
+fn beside_the_log(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    all: &mut Journal,
+) -> Result<(), StoreError> {
+    each_team_row(rows, account, TeamRowKey::FIRST_FOR_THE_LIST, |row| {
+        match row.fact {
+            TeamFact::Newest(newest) => all.add_ways(Ways {
+                account: *account,
+                member: newest.member,
+                set: newest.set,
+                day: newest.day,
+            }),
+            TeamFact::Gone(gone) => all.add_out(Out {
+                account: *account,
+                who: Who::Delegate(gone.key),
+                entry: gone.entry,
+                day: gone.day,
+            }),
+            TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Way(_) => return Err(OTHER_ROW),
+        }
+        Ok(Further::Yes)
+    })
+}
+
+const OTHER_ROW: StoreError = StoreError::Corrupt("a row of the team under the key of another one");
+
+/// The lines of one account: all who were taken out of it, and which ways back count.
 ///
 /// # Errors
 ///
@@ -67,11 +127,14 @@ pub fn list(rows: &(impl RegistryRead + ?Sized)) -> Result<Journal, StoreError> 
 pub fn of_account(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
-) -> Result<Vec<Out>, StoreError> {
-    let mut out = Vec::new();
+) -> Result<Journal, StoreError> {
+    let mut all = Journal::default();
+    beside_the_log(rows, account, &mut all)?;
     let mut add = |subject| -> Result<(), StoreError> {
         if let Some(row) = rows.revocation(&subject)? {
-            out.extend(line_of(rows, &row)?);
+            if let Some(line) = line_of(rows, &row)? {
+                all.add_out(line);
+            }
         }
         Ok(())
     };
@@ -93,7 +156,7 @@ pub fn of_account(
     loop {
         let page = rows.members_page(account, after.as_ref(), PageLimit::MAX)?;
         let Some(last) = page.last().map(|row| row.member) else {
-            return Ok(out);
+            return Ok(all);
         };
         for row in page {
             match row.state {
@@ -150,7 +213,8 @@ fn line_of(
 }
 
 /// Writes the file that lay beside the copies into `store`, the registry of an older copy. The erased accounts are closed after that, and
-/// whoever is in the list gets no credential, no wrapped key and no entry into the team log. A second time it changes nothing.
+/// whoever is in the list gets no credential, no wrapped key and no entry into the team log. The same is true for a way back that was replaced. A
+/// second time it changes nothing.
 ///
 /// # Errors
 ///
@@ -168,6 +232,49 @@ pub fn keep_out<S: RegistryStore>(store: &mut S, beside: &Journal) -> Result<(),
         }
         store.commit(&changes)?;
     }
+    let lines: Vec<&Ways> = beside.ways().collect();
+    for lines in lines.chunks(AT_ONCE) {
+        let mut changes = Vec::new();
+        for line in lines {
+            older_ways_go(&*store, line, &mut changes)?;
+        }
+        store.commit(&changes)?;
+    }
+    Ok(())
+}
+
+/// Nobody comes in with a set of ways that is older than the one of the line.
+fn older_ways_go(
+    rows: &impl RegistryRead,
+    line: &Ways,
+    changes: &mut Vec<Change>,
+) -> Result<(), StoreError> {
+    let held = newest_ways(rows, &line.account, &line.member)?;
+    if held.is_some_and(|held| held.set >= line.set) {
+        return Ok(());
+    }
+    for way in [Way::Code, Way::Contacts] {
+        let key = TeamRowKey::Way {
+            member: line.member,
+            way,
+        };
+        if rows.team_row(&line.account, &key)?.is_some() {
+            changes.push(Change::DropTeamRow {
+                account: line.account,
+                key,
+            });
+        }
+    }
+    let newest = TeamFact::Newest(NewestWays {
+        member: line.member,
+        set: line.set,
+        day: line.day,
+        stand: WaysStand::Closed,
+    });
+    changes.push(Change::PutTeamRow(TeamRowOf {
+        account: line.account,
+        fact: newest,
+    }));
     Ok(())
 }
 
@@ -202,6 +309,21 @@ fn one_out(
             for held in rows.devices_of_member(&line.account, &member)? {
                 out_since_then(&held, line.day, None, changes);
             }
+            Ok(())
+        }
+        Who::Delegate(key) => {
+            if gone_by(rows, &line.account, &key)?.is_some() {
+                return Ok(());
+            }
+            changes.push(Change::PutTeamRow(TeamRowOf {
+                account: line.account,
+                fact: TeamFact::Gone(GoneKey {
+                    key,
+                    entry: line.entry,
+                    day: line.day,
+                    by: GoneBy::TheList,
+                }),
+            }));
             Ok(())
         }
     }
@@ -252,6 +374,50 @@ pub(crate) fn stays_out(
         .map(|row| row.at))
 }
 
+/// Which set of ways back of a person counted last. `None`: she never had one.
+///
+/// # Errors
+///
+/// The rows cannot be read.
+///
+/// Caller: whoever writes the rows after an entry of the team log.
+pub(crate) fn newest_ways(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    member: &MemberId,
+) -> Result<Option<NewestWays>, StoreError> {
+    let row = rows.team_row(account, &TeamRowKey::Newest(*member))?;
+    match row.map(|row| row.fact) {
+        None => Ok(None),
+        Some(TeamFact::Newest(row)) => Ok(Some(row)),
+        Some(TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Gone(_)) => {
+            Err(OTHER_ROW)
+        }
+    }
+}
+
+/// Who says that a key does not sign for the account any more. `None`: nobody does.
+///
+/// # Errors
+///
+/// As [`newest_ways`].
+///
+/// Caller: the same.
+pub(crate) fn gone_by(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    key: &KeyHalf,
+) -> Result<Option<GoneBy>, StoreError> {
+    let row = rows.team_row(account, &TeamRowKey::Gone(*key))?;
+    match row.map(|row| row.fact) {
+        None => Ok(None),
+        Some(TeamFact::Gone(row)) => Ok(Some(row.by)),
+        Some(TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_)) => {
+            Err(OTHER_ROW)
+        }
+    }
+}
+
 /// Whether one of these entries needs the word of somebody who is out. The team log of an older copy would take it.
 ///
 /// *Example.* The thief has a friend in the account. The friend sends an entry that the stolen phone has signed, and with it a new device.
@@ -275,11 +441,19 @@ pub(crate) fn needs_somebody_out(
     let person = |member: &MemberId| -> Result<bool, StoreError> {
         Ok(stays_out(rows, &RevocationSubject::Member(*account, *member))?.is_some())
     };
+    let way = |member: &MemberId| -> Result<bool, StoreError> {
+        let newest = newest_ways(rows, account, member)?;
+        let closed = newest.is_some_and(|newest| newest.stand == WaysStand::Closed);
+        Ok(closed || person(member)?)
+    };
     for entry in entries {
         let signer = match &entry.signer {
             Signer::Device(by) => device(by)?,
-            Signer::Recovery { member, .. } => person(member)?,
-            Signer::DelegateKey(_) | Signer::PaymentsKey => false,
+            Signer::Recovery { member, .. } => way(member)?,
+            Signer::DelegateKey(key) => {
+                gone_by(rows, account, &KeyHalf::from(key))? == Some(GoneBy::TheList)
+            }
+            Signer::PaymentsKey => false,
         };
         let joins = match &entry.op {
             Op::MemberJoin { member, .. } => person(member)?,
@@ -291,7 +465,7 @@ pub(crate) fn needs_somebody_out(
         for (by, _) in &entry.cosigs {
             let out = match by {
                 CosignedBy::Device { device: by } => device(by)?,
-                CosignedBy::Recovery { member, .. } => person(member)?,
+                CosignedBy::Recovery { member, .. } => way(member)?,
             };
             if out {
                 return Ok(true);

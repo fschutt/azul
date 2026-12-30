@@ -364,7 +364,12 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 match self.rows.team_row(&self.account, &key)?.map(|row| row.fact) {
                     None => {}
                     Some(TeamFact::Key(key)) => first.take(&key),
-                    Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
+                    Some(
+                        TeamFact::Note(..)
+                        | TeamFact::Way(_)
+                        | TeamFact::Newest(_)
+                        | TeamFact::Gone(_),
+                    ) => return Err(OTHER_ROW),
                 }
             }
             if first.is_full() {
@@ -382,7 +387,11 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         let page = self.rows.team_rows_page(&self.account, &from, one)?;
         Ok(page.into_iter().next().and_then(|row| match row.fact {
             TeamFact::Key(key) if key.of == of => Some(key.place.epoch),
-            TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Way(_) => None,
+            TeamFact::Key(_)
+            | TeamFact::Note(..)
+            | TeamFact::Way(_)
+            | TeamFact::Newest(_)
+            | TeamFact::Gone(_) => None,
         }))
     }
 
@@ -399,7 +408,9 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         match row.map(|row| row.fact) {
             None => Err(NONE.into()),
             Some(TeamFact::Note(_, note)) => Ok(Given::Note(note)),
-            Some(TeamFact::Key(_) | TeamFact::Way(_)) => Err(OTHER_ROW.into()),
+            Some(TeamFact::Key(_) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_)) => {
+                Err(OTHER_ROW.into())
+            }
         }
     }
 
@@ -557,7 +568,9 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 // One that somebody calls damaged is given out, and counts as missing.
                 Some(TeamFact::Key(key)) if !key.called.is_missing() => continue,
                 Some(TeamFact::Key(_)) | None => {}
-                Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
+                Some(
+                    TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_),
+                ) => return Err(OTHER_ROW),
             }
             if wraps.len() >= MISSING_PART {
                 return Ok((wraps, Rest::More));
