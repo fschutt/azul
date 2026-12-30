@@ -29,6 +29,7 @@
 //! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
 //! | [`share_rows`] | `ShareRowOf`: the links and the file requests of an account, and the files that came in |
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
+//! | [`own_spaces`] | the spaces in which somebody has a role now, those of other accounts too |
 //! | [`cluster_rows`] | the root key whose maps the group takes, and `TakenMap`, the newest of them |
 //! | [`sync_rows`] | `SyncRow`: the heads and logs of a space, what needs an object, what was deleted, locks and holds |
 //! | [`restore`] | the whole storage comes back from a copy: the table that the operator signs, and the rows after it |
@@ -67,6 +68,7 @@ pub mod rows;
 #[macro_use]
 pub mod store;
 pub mod apply;
+mod as_guest;
 pub mod cluster_rows;
 pub mod digest;
 pub mod dump;
@@ -75,6 +77,7 @@ pub mod erase;
 pub mod erase_rows;
 pub mod events;
 pub mod groups;
+pub mod own_spaces;
 pub mod said;
 pub mod share_rows;
 pub mod space_rows;

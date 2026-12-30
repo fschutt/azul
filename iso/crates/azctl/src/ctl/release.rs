@@ -25,6 +25,10 @@ use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 use super::words::{speaker, Speaker};
 
+mod patience;
+
+use patience::{Patience, Shut, Then};
+
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
 /// at build time, comma-separated base64.
 pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
@@ -1201,9 +1205,9 @@ pub async fn rollout_held(
             // heartbeats arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
             // The pieces of all servers must be at home too, which takes as long as the repair does, so for them the
             // rollout waits as long as for a node. The node asks the other servers itself before it goes down.
-            let started = std::time::Instant::now();
             let healthy_in = Duration::from_secs(120);
-            let home_in = Duration::from_secs(wait.map_or(0, |(secs, _)| secs)).max(healthy_in);
+            let home_in = Duration::from_secs(wait.map_or(0, |(secs, _)| secs));
+            let mut patience = Patience::new(std::time::Instant::now(), healthy_in, home_in);
             let mut said = false;
             let unhealthy = loop {
                 op.checkpoint()?;
@@ -1222,10 +1226,10 @@ pub async fn rollout_held(
                             .then(|| format!("{}: {}", x.name, blockers.join(", ")))
                     })
                     .collect();
-                let at_most = if unhealthy.is_empty() {
-                    home_in
+                let shut = if unhealthy.is_empty() {
+                    Shut::PiecesAway
                 } else {
-                    healthy_in
+                    Shut::NotHealthy
                 };
                 let of_block: Vec<&Node> = nodes
                     .iter()
@@ -1233,8 +1237,12 @@ pub async fn rollout_held(
                     .map(|x| &**x)
                     .collect();
                 unhealthy.extend(pieces_away(&home_reports(ctl, &of_block).await?));
-                if unhealthy.is_empty() || started.elapsed() >= at_most {
+                if unhealthy.is_empty() {
                     break unhealthy;
+                }
+                match patience.after(shut, std::time::Instant::now()) {
+                    Then::LooksAgain => {}
+                    Then::GivesUp => break unhealthy,
                 }
                 if !said {
                     said = true;

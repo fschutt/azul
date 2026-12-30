@@ -1,0 +1,15 @@
+# row: C1
+# why: a file is lost while a server that has its pieces starts again
+# killers: azinit:s3d::stored::tests::nobody_calls_a_file_lost_while_somebody_has_not_answered
+# replay: iso/scripts/mutants.sh --patch iso/mutants/object-silent-server-is-lost.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/stored.rs
++++ b/iso/crates/azinit/src/s3d/stored.rs
+@@ -262,7 +262,7 @@
+         .iter()
+         .fold(Disks::AllSaid, |all, one| all.and(one.disks));
+     let one_map = whole.iter().all(|holds| holds.map == *here);
+-    if whole.len() < answers.len() || !one_map || disks == Disks::SomeSilent {
++    if whole.len() > answers.len() || !one_map || disks == Disks::SomeSilent {
+         let why = WhyNotKnown::NoAnswer;
+         return ObjectHealth::NotKnown { why };
+     }

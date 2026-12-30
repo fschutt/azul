@@ -476,7 +476,7 @@ fn a_map_key_comes_once_and_stays() {
     let brings = |keys: &[&KeyRow]| MapCmd::Keys(keys.iter().copied().cloned().collect());
     let no_root = MapReply::Refused(MapRefused::NoRootKey);
     assert_eq!(group.hears(&brings(&[&two])), no_root);
-    assert_eq!(group.map_keys(), []);
+    assert!(group.map_keys().is_empty());
 
     let mut group = Group::with(&one);
     let first = group.map_keys();

@@ -130,6 +130,7 @@ verbs! {
     DeviceRemove = 0x000a, "device_remove", Session;
     MemberAssert = 0x000b, "member_assert", Session;
     PushRegister = 0x000c, "push_register", Session;
+    NodeOrder = 0x000d, "node_order", Session;
     PackPut = 0x0101, "pack_put", Data;
     ShardPut = 0x0102, "shard_put", Data;
     ShardForward = 0x0103, "shard_forward", Data;
@@ -224,6 +225,7 @@ impl Verb {
             | Verb::DeviceRemove
             | Verb::MemberAssert
             | Verb::PushRegister
+            | Verb::NodeOrder
             | Verb::PackPut
             | Verb::ShardPut
             | Verb::ShardForward

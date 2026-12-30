@@ -5,14 +5,16 @@ use std::collections::BTreeSet;
 use azlin_links::counters::{
     count_bytes_served, count_download_complete, count_open, Completed, OpenRefusal,
 };
+use azlin_links::credential::CredentialSpec;
 use azlin_links::notify::LinkUsed;
 use azlin_links::{DeviceToken, LinkRecord, PublicLinkId};
-use azlin_regbase::AccountId;
+use azlin_regbase::{AccountId, LeaderTime};
 use azlin_seams::ByteCount;
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::{LinkOpened, LinkResolveAnswer, LinkStep};
 
 use super::change::ended;
+use super::files::Files;
 use super::look::{self, Closed, Door, Opens, Today, UnderId, Visit};
 use super::make::put;
 use super::{
@@ -20,16 +22,30 @@ use super::{
     DOWNLOADS_MOST,
 };
 use crate::apply::Applied;
+use crate::dispatch::team_log::TeamStates;
 use crate::dispatch::Entry;
+use crate::error::{ApplyError, StoreError};
 use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::said::Said;
 use crate::share_rows::{LinkNow, ShareFact};
 use crate::store::RegistryRead;
 
-/// The step of a person who has pressed the button. The server has asked the same question a moment before and looked at what only it knows: the
-/// links that the operator has blocked, and the bytes of the day.
-pub(super) fn open(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Open) -> Done {
-    let When { now, index } = When::of(entry);
+/// Everything about an opening, before anything of it is written.
+struct Opening {
+    door: Door,
+    /// The link after it.
+    record: LinkRecord,
+    /// What the one who made the link hears of it.
+    heard: Option<LinkUsed>,
+}
+
+/// Asks the link, its account and the one who made it whether it opens for this visitor now. It writes nothing.
+fn opening<R: RegistryRead + ?Sized>(
+    view: &R,
+    teams: &dyn TeamStates,
+    cmd: &Open,
+    now: LeaderTime,
+) -> Result<Opening, Stop> {
     let ask = cmd.ask.header();
     let told = match ask.step {
         LinkStep::Open => false,
@@ -37,23 +53,12 @@ pub(super) fn open(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Open) -> D
         // these two count nothing, so no server gives an order for them
         LinkStep::Look | LinkStep::GoOn => return Err(NoLink::BadForm.into()),
     };
-    let teams = entry.checks.teams;
     let door = Door::find(view, teams, &ask.asked, cmd.by.as_ref(), now)?
         // a name can have come to another account since the server looked
         .filter(|door| door.account == cmd.account)
         .ok_or(NoLink::NoSuchLink)?;
     let nothing_blocked = BTreeSet::new();
-    let visit = Visit {
-        asked: &ask.asked,
-        by: cmd.by.as_ref(),
-        device: match &ask.device {
-            Setting::Is(token) => Some(DeviceToken::from_bytes(*token.as_bytes())),
-            Setting::Unset => None,
-        },
-        password: cmd.password,
-        blocked: &nothing_blocked,
-        today: Today::NOT_ASKED,
-    };
+    let visit = cmd.visit(&nothing_blocked);
     let question = door.question(&visit, now, Opens::ByAPerson);
     let mut record = door.record.clone();
     let opened = match count_open(&mut record, &question, told) {
@@ -63,21 +68,99 @@ pub(super) fn open(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Open) -> D
         Err(OpenRefusal::NotTheHumanStep) => return Err(NoLink::BadForm.into()),
     };
     door.maker_allows().map_err(shut)?;
+    Ok(Opening {
+        door,
+        record,
+        heard: opened.notify,
+    })
+}
+
+impl Open {
+    fn visit<'a>(&'a self, blocked: &'a BTreeSet<PublicLinkId>) -> Visit<'a> {
+        let ask = self.ask.header();
+        Visit {
+            asked: &ask.asked,
+            by: self.by.as_ref(),
+            device: match &ask.device {
+                Setting::Is(token) => Some(DeviceToken::from_bytes(*token.as_bytes())),
+                Setting::Unset => None,
+            },
+            password: self.password,
+            blocked,
+            today: Today::NOT_ASKED,
+        }
+    }
+}
+
+/// What a visitor would hear who presses the button now.
+pub enum Would {
+    /// The link opens, and this is what its credential may do.
+    Open(Box<Door>, CredentialSpec),
+    /// The word for him.
+    Hear(LinkOpened),
+    /// There is no such link.
+    NotThere,
+}
+
+/// Asks what an opening would do. The leader does that before he gives the order, and a visitor who only hears "not for you" costs no entry of
+/// the log. Example: a program that opens a link of somebody else ten thousand times.
+///
+/// # Errors
+/// The store did not answer, or contradicts itself.
+pub fn would_open<R: RegistryRead + ?Sized>(
+    view: &R,
+    teams: &dyn TeamStates,
+    cmd: &Open,
+    now: LeaderTime,
+) -> Result<Would, StoreError> {
+    let door = match opening(view, teams, cmd, now) {
+        Ok(opening) => opening.door,
+        Err(Stop::Says(reply)) => {
+            return Ok(match *reply {
+                LinksReply::Opened(answer) => Would::Hear(answer.into_header().outcome),
+                LinksReply::Refused(_)
+                | LinksReply::Made(_)
+                | LinksReply::Updated(_)
+                | LinksReply::Ended(_)
+                | LinksReply::Counted(_) => Would::NotThere,
+            })
+        }
+        Err(Stop::No(_)) => return Ok(Would::NotThere),
+        Err(Stop::Failed(ApplyError::Store(why))) => return Err(why),
+        Err(Stop::Failed(ApplyError::Invariant(broken))) => {
+            return Err(StoreError::Corrupt(broken.name))
+        }
+    };
+    let nothing_blocked = BTreeSet::new();
+    Ok(match door.opens(&cmd.visit(&nothing_blocked), now) {
+        Ok(resolved) => Would::Open(Box::new(door), resolved.credential),
+        Err(Closed::NotThere) => Would::NotThere,
+        Err(Closed::Says(outcome)) => Would::Hear(outcome),
+    })
+}
+
+/// The step of a person who has pressed the button. The server has asked the same question a moment before and looked at what only it knows: the
+/// links that the operator has blocked, and the bytes of the day.
+pub(super) fn open(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Open) -> Done {
+    let When { now, index } = When::of(entry);
+    let Opening {
+        door,
+        record,
+        heard,
+    } = opening(view, entry.checks.teams, cmd, now)?;
     let link = door.now.link();
     let used = record.counters().clone();
-    let heard = opened
-        .notify
-        .map(|LinkUsed { downloads, .. }| DerivedEvent {
-            kind: EventKind::LinkUsed,
-            account: door.account,
-            subject: EventSubject::Link {
-                space: door.now.space(),
-                link,
-                downloads,
-            },
-            audience: Audience::MemberDevices(door.now.by),
-            index,
-        });
+    let heard = heard.map(|LinkUsed { downloads, .. }| DerivedEvent {
+        kind: EventKind::LinkUsed,
+        account: door.account,
+        subject: EventSubject::Link {
+            space: door.now.space(),
+            link,
+            downloads,
+        },
+        audience: Audience::MemberDevices(door.now.by),
+        index,
+    });
     Ok(Applied {
         changes: vec![put(door.account, ShareFact::Used(link, used))],
         events: heard.into_iter().collect(),
@@ -119,6 +202,7 @@ pub(super) fn count(
         return Err(NoLink::BadForm.into());
     }
     let mut changes = Vec::new();
+    let mut files = Files::default();
     let mut said = Vec::with_capacity(went.len());
     for went in went {
         let Some(UnderId::Link(row)) = look::under_id(view, account, &went.link)? else {
@@ -134,9 +218,11 @@ pub(super) fn count(
             changes.push(put(*account, ShareFact::Used(went.link, after.clone())));
         }
         if let Some(over) = used_up(&row, &record, entry) {
+            files.lets_go(&row);
             changes.push(put(*account, ShareFact::Link(over)));
         }
     }
+    changes.extend(files.changes(view, *account)?);
     Ok(Applied {
         changes,
         ..Applied::nothing(LinksReply::Counted(said))

@@ -32,6 +32,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{ByteCount, ChainSeq, Hash48};
 
+use crate::as_guest::{self, ChangedGuests, Guests};
 use crate::cluster_rows::{adds_map_key, TakenMap};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::erase_rows::{
@@ -275,6 +276,8 @@ macro_rules! registry_read_methods {
             fn space_rows_page(&self, account: &AccountId, from: &$crate::space_rows::SpaceRowKey, limit: EntriesLimit) -> Vec<$crate::space_rows::SpaceRowOf>;
             /// Who has the space with this number, or `None` when nobody ever made one.
             fn space_owner(&self, space: &$crate::base::SpaceId) -> Option<$crate::erase_rows::Owner>;
+            /// The spaces of other accounts that somebody was let into and where his grant has not ended, in the order of their numbers, behind `after`.
+            fn spaces_as_guest(&self, account: &AccountId, member: &MemberId, after: Option<&$crate::base::SpaceId>, limit: PageLimit) -> Vec<$crate::base::SpaceId>;
             /// One row beside the team log of an account: a wrapped key, a note, a way back.
             fn team_row(&self, account: &AccountId, key: &$crate::team_rows::TeamRowKey) -> Option<$crate::team_rows::TeamRowOf>;
             /// The rows beside the team log of an account from the key `from` on, that one included.
@@ -710,6 +713,7 @@ pub struct MemRegistry {
     space_rows: BTreeMap<(AccountId, SpaceRowKey), SpaceRowOf>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, ShareRowOf>>,
     space_owners: BTreeMap<SpaceId, Owner>,
+    guests: Guests,
     share_owners: BTreeMap<SharedId, Owner>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), TeamRowOf>,
     sync: SyncTable,
@@ -923,6 +927,7 @@ impl MemRegistry {
             Taken::SpaceRow(key) => {
                 self.space_rows.remove(&(account, *key));
                 self.space_owners.extend(ends_space(key));
+                self.guests.put(as_guest::taken(key));
             }
             Taken::ShareRow(key) => {
                 if let Some(rows) = self.share_rows.get_mut(&account) {
@@ -998,6 +1003,7 @@ impl MemRegistry {
             }
             Change::PutSpaceRow(row) => {
                 self.space_owners.extend(begins_space(row));
+                self.guests.put(as_guest::said_by(row));
                 self.space_rows
                     .insert((row.account, row.key()), row.clone());
             }
@@ -1447,6 +1453,16 @@ impl RegistryRead for MemRegistry {
         Ok(self.space_owners.get(space).copied())
     }
 
+    fn spaces_as_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        after: Option<&SpaceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<SpaceId>, StoreError> {
+        Ok(self.guests.page((account, member), after, limit))
+    }
+
     fn team_row(
         &self,
         account: &AccountId,
@@ -1728,6 +1744,7 @@ pub struct Overlay<'a, R: RegistryRead> {
     space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, Option<ShareRowOf>>>,
     space_owners: BTreeMap<SpaceId, Owner>,
+    guests: ChangedGuests,
     share_owners: BTreeMap<SharedId, Owner>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), Option<TeamRowOf>>,
     sync: SyncOver,
@@ -1761,6 +1778,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             log_marks: BTreeMap::new(),
             space_rows: BTreeMap::new(),
             space_owners: BTreeMap::new(),
+            guests: ChangedGuests::default(),
             share_rows: BTreeMap::new(),
             share_owners: BTreeMap::new(),
             team_rows: BTreeMap::new(),
@@ -1792,6 +1810,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             Taken::SpaceRow(key) => {
                 self.space_rows.insert((account, *key), None);
                 self.space_owners.extend(ends_space(key));
+                self.guests.put(as_guest::taken(key));
             }
             Taken::ShareRow(key) => {
                 self.share_rows
@@ -1900,6 +1919,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 }
                 Change::PutSpaceRow(row) => {
                     self.space_owners.extend(begins_space(row));
+                    self.guests.put(as_guest::said_by(row));
                     self.space_rows
                         .insert((row.account, row.key()), Some(row.clone()));
                 }
@@ -2519,6 +2539,19 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(account) => Ok(Some(*account)),
             None => self.base.space_owner(space),
         }
+    }
+
+    fn spaces_as_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        after: Option<&SpaceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<SpaceId>, StoreError> {
+        self.guests.page((account, member), after, limit, |from| {
+            self.base
+                .spaces_as_guest(account, member, from, PageLimit::MAX)
+        })
     }
 
     fn team_row(
