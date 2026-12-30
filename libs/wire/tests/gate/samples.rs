@@ -1,7 +1,7 @@
 //! One header or more of each kind, with small values that a person can find again in the bytes. Here are the first verbs and the refusals, in the
 //! files beside it the others.
 
-mod chain;
+pub mod chain;
 mod devices;
 mod durability;
 pub mod heads;
