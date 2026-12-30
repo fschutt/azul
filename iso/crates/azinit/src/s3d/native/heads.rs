@@ -7,6 +7,8 @@
 //! In the same step the registry looks whether the files are there that the new head needs, and notes what still needs
 //! them. So nobody can delete a file between the look and the head.
 
+use azlin_known::Read;
+use azlin_registry::dispatch::spaces::fetch::space_head_of;
 use azlin_registry::dispatch::sync::{read, HeadBy, HeadDone, HeadSet as Set, SyncCmd, SyncReply};
 use azlin_wire::ids::{Named, ObjectName};
 use azlin_wire::values::Setting;
@@ -63,10 +65,23 @@ pub(super) async fn head_get<S: Store>(
     ask: HeadGet,
 ) -> Result<Reply<S>, Refused> {
     allowed.lets_read()?;
+    // from before this server reads on: what it reads then is at least as new
+    let now = allowed.free().now();
     let seen = seen(&allowed).await;
     let (account, space) = (allowed.account(), allowed.space());
-    let there = allowed.look(move |rows| read::head_now(rows, &account, &space));
-    let (head, value) = there.await?;
+    let there = allowed.look_with(move |rows, checks| {
+        let (head, value) = read::head_now(rows, &account, &space)?;
+        let signs = match (head, seen) {
+            (HeadNow::Never { .. }, Seen::Leader) => {
+                space_head_of(rows, checks, &account, &space, now)?
+            }
+            // An old state is not signed. Example: this server has not read yet that Alice has put 300 files there. With a
+            // signed "there are none" her new laptop would begin with an empty folder.
+            (HeadNow::Never { .. }, Seen::MaybeOld) | (HeadNow::At { .. }, _) => None,
+        };
+        Ok((head, value, signs))
+    });
+    let (head, value, signs) = there.await?;
     let number = match head {
         HeadNow::Never { .. } => None,
         HeadNow::At { number, .. } => Some(number),
@@ -87,12 +102,15 @@ pub(super) async fn head_get<S: Store>(
             return Err(Refused::Behind { leader });
         }
     }
-    let answer = HeadGetAnswer {
-        head,
-        seen,
-        // nobody builds yet what the group signs about a space without an entry; the device asks again
-        signed: Setting::Unset,
+    let signed = match signs {
+        Some(says) => match allowed.free().space_head(says).await {
+            Read::Known(signed) => Setting::Is(signed),
+            // nobody signs now, and the device asks again
+            Read::NotThere | Read::NotKnown(_) => Setting::Unset,
+        },
+        None => Setting::Unset,
     };
+    let answer = HeadGetAnswer { head, seen, signed };
     match head {
         HeadNow::Never { .. } => Reply::header(answer),
         HeadNow::At { .. } => Reply::bytes(answer, Bytes::from(value)),

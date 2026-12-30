@@ -6,8 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azul_testroom::Room;
+
 use super::*;
 use crate::{
+    node_linux::tests::{child, End},
     number_of,
     ways::{serve, Internet, Ways, MOST, PAUSE},
     NOT_THERE, NO_SUCH_SOCKET, REFUSED,
@@ -495,4 +498,29 @@ fn the_numbers_are_the_ones_of_this_machine() {
     for (name, number) in known {
         assert_eq!(number_of(name, machine).map(libc::c_long::from), Some(number), "{name}");
     }
+}
+
+/// `mkfs.xfs` starts this way. What such a program may not do fails, in it and in the one that it becomes, and the rest goes on.
+#[test]
+fn a_program_that_works_alone_makes_no_process_and_leaves_the_mode_of_a_file() {
+    let room = Room::new("alone");
+    let file = room.path().join("file");
+    std::fs::write(&file, "one").unwrap();
+    let mode = || std::fs::metadata(&file).unwrap().permissions().mode();
+    let before = mode();
+    let (end, said) = child(|| {
+        no_new_rights().unwrap();
+        install(Who::Job { bound: false }).unwrap();
+        install_alone().unwrap();
+        assert!(std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).is_err());
+        // SAFETY: were a process made, both of them would go on in this child, and the comparison ends the new one.
+        assert_eq!(unsafe { libc::fork() }, -1);
+        assert_eq!(std::thread::spawn(|| 7).join().unwrap(), 7);
+        // the brackets ask for a process of their own
+        let why = Command::new("/bin/sh").args(["-c", "echo started >&2; (echo forked >&2)"]).exec();
+        panic!("it did not start: {why}");
+    });
+    assert!(said.contains("started") && !said.contains("forked"), "{end:?} {said}");
+    assert_ne!(end, End::Exit(0));
+    assert_eq!(mode(), before);
 }

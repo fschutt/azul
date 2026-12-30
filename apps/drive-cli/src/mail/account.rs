@@ -25,7 +25,7 @@ use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
 use azlin_keys::OsEntropy;
 use azlin_regbase::{AccountId, DocumentKey, Exporter, MemberId};
 use azlin_session::{
-    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Question, QuestionNumber, Session, Show, Signs, Stored, Turn, Who,
+    Answered, Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Question, QuestionNumber, Session, Show, Signs, Stored, Turn, Who,
 };
 use azlin_wire::values::CredentialBytes;
 use serde::Deserialize;
@@ -264,16 +264,17 @@ impl Renewal for Renews {
         Ok(request)
     }
 
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Self::Answered> {
+    fn answered(&self, answer: RefreshAnswerWire, issuers: &dyn Issuers) -> Renewed<Self::Answered> {
         // The client gives an answer only to a question that went out.
         let Some(number) = held(&self.last).take() else {
             return Renewed::AskAnother;
         };
-        match self.turn.answered(number, answer, now()) {
+        match self.turn.answered(number, answer, issuers, now()) {
             // The fault of this server, or a count that this program has caught up with now. The next server can give an answer that counts.
-            Ok(Answered::AskAgain) | Err(NotTaken::Unreadable | NotTaken::ForSomebodyElse | NotTaken::Older | NotTaken::OlderList) => {
-                Renewed::AskAnother
-            }
+            Ok(Answered::AskAgain)
+            | Err(
+                NotTaken::Unreadable | NotTaken::ForSomebodyElse | NotTaken::NotGivenOut(_) | NotTaken::Older | NotTaken::OlderList,
+            ) => Renewed::AskAnother,
             answer @ (Ok(Answered::Renewed { .. } | Answered::Refused(_)) | Err(NotTaken::OtherHistory | NotTaken::GivenUp)) => {
                 Renewed::Over(answer)
             }

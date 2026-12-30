@@ -98,6 +98,8 @@ libc = "0.2"
 [dev-dependencies]
 # tests/space.rs: the test storage of the client, over real QUIC.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
+# A storage with one link in memory (devices/links_test.rs, devices/link_visit_test.rs).
+azlin-linkkit = { path = "../linkkit", features = ["testing"] }
 azlin-creds = { path = "../creds" }
 azlin-mesh = { path = "../mesh" }
 azlin-space-log = { path = "../space-log", features = ["testkit"] }

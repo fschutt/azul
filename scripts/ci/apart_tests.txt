@@ -6,7 +6,7 @@
 #
 # Fewer passed tests than the number is red. A number goes down only with the reason in the commit.
 700 | - | iso | -p azlin-proto
-1400 | - | iso | -p azctl --features dev
+1400 | - | iso | -p azctl --features dev,native-test
 2500 | - | iso | --workspace --exclude azlin-proto --exclude azctl
 380 | libazul | apps/azctl |
 40 | - | libs/localai-candle |

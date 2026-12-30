@@ -2,7 +2,7 @@
 
 use azlin_regbase::AccountKind;
 use azlin_spaces::Grantee;
-use azlin_teamlog::Op;
+use azlin_teamlog::{Op, Which, Wipe};
 
 use super::super::bed::{account as bed_account, *};
 use super::*;
@@ -67,6 +67,27 @@ fn the_time_in_a_group_begins_again_after_a_break() {
     assert!(carols < at(back - 2_000), "she never left it: {carols:?}");
 }
 
+/// Carol is in the group since the first day, and a month has gone by. No rule asks which day that was, so only the last days of the log are looked
+/// at.
+#[test]
+fn a_month_in_a_group_is_long_enough() {
+    let mut bed = Bed::before();
+    bed.now += 31 * A_DAY;
+    let month_later = bed.now;
+    bed.puts(DAVE, SALES, true);
+    let Read::Known(since) = asks(&bed, bed.now, |a| {
+        a.in_group_since(member(CAROL), group(SALES))
+    }) else {
+        panic!("she is in it");
+    };
+    let managed = at(bed.now).elapsed_since(since).expect("a time before now");
+    assert!(managed >= LONG_AGO, "{since:?}");
+    let new = asks(&bed, bed.now, |a| {
+        a.in_group_since(member(DAVE), group(SALES))
+    });
+    assert_eq!(new, Read::Known(at(month_later)));
+}
+
 /// An administrator lets in a second laptop for Bob, so it has to wait. Until then it signs nothing.
 #[test]
 fn a_device_signs_only_while_it_counts() {
@@ -89,7 +110,11 @@ fn a_device_signs_only_while_it_counts() {
     assert_eq!(key(&bed, hold - 1), Err(DirectoryError::NotYetActive));
     assert_eq!(key(&bed, hold), Ok(bundle));
     bed.now = hold + 10;
-    bed.team_adds(BOB, &[], Op::DeviceRemove { device: second });
+    let out = Op::DeviceRemove {
+        which: Which::One { device: second },
+        wipe: Wipe::Keep,
+    };
+    bed.team_adds(BOB, &[], out);
     assert_eq!(key(&bed, bed.now), Err(DirectoryError::Revoked));
     let unknown = asks(&bed, bed.now, |a| a.strong_key(&device(77), VerifyAt::Now));
     assert_eq!(unknown, Err(DirectoryError::Unknown));

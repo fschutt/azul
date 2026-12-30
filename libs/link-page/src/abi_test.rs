@@ -1,5 +1,5 @@
 use azlin_keys::SeededEntropy;
-use azlin_linkkit::testing::{elsewhere, Connection, Storage, DEVICE};
+use azlin_linkkit::testing::{Connection, Storage, DEVICE};
 
 use super::*;
 use crate::lib_test::{noise, Lab};
@@ -217,14 +217,12 @@ fn the_page_visits_a_link_through_the_c_functions() {
 #[test]
 fn a_link_that_this_page_cannot_open_says_why() {
     let whole = Storage::link("https://open.example.org").to_text();
-    let elsewhere = Storage::link("https://open.example.org").at_storage(elsewhere()).to_text();
     let without_key = whole.split_once('#').unwrap().0.to_string();
     let mut out: Out = [0; 6];
     for (text, answer) in [
         ("https://open.example.org/", NO_LINK),
         (&without_key, NO_KEY),
         (&whole[..whole.len() - 3], BAD_LINK),
-        (&elsewhere, OTHER_STORAGE),
     ] {
         assert_eq!(unsafe { az_visit(text.as_ptr(), text.len(), &mut out) }, answer, "{text}");
     }
