@@ -1836,9 +1836,10 @@ impl MetaCatalog {
         }
     }
 
-    /// Whether this server has applied every entry that some member had applied when it was asked. The leader applies a
-    /// commit before it says "saved", and it is one of the members, so then every saved file is in this server's copy.
-    /// One member that does not answer may be the newest, so then this copy may be behind.
+    /// Whether every file that was saved before this question is in this server's copy. The leader applies a commit
+    /// before it says "saved", and it is one of the members, so this server asks each of them how far it is and waits
+    /// until it is there itself ([`newest`](super::pg::unsaved::newest), [`has_all`](super::pg::unsaved::has_all)). It
+    /// also waits for the end of its own log: after a power cut of all servers that may be further than what they applied.
     async fn how_fresh(&self) -> Freshness {
         let m = self.raft.metrics();
         if m.running_state.is_err() {
@@ -1849,17 +1850,22 @@ impl MetaCatalog {
         if !known(&self.me) || !m.current_leader.as_ref().is_some_and(known) {
             return Freshness::MayBeBehind;
         }
+        let term = m.current_term;
         let others = members.into_iter().filter(|id| *id != self.me);
         let asked = others.map(|id| async move {
             let said = self.cluster.ping(id).await;
-            said.ok().map(|ping| ping.applied)
+            said.ok().and_then(|ping| super::raft::PeerRaft::of(&ping))
         });
         let said = tokio::time::timeout(HOW_FAR_WAIT, futures::future::join_all(asked)).await;
-        let Some(newest) = said.ok().and_then(super::pg::unsaved::newest) else {
+        let newest = said
+            .ok()
+            .and_then(|said| super::pg::unsaved::newest(term, said));
+        let Some(newest) = newest else {
             return Freshness::MayBeBehind;
         };
+        let newest = m.last_log_index.map_or(newest, |end| end.max(newest));
         let there = async {
-            while self.raft.metrics().last_applied.map_or(0, |at| at.index) < newest {
+            while !super::pg::unsaved::has_all(self.raft.metrics().last_applied, term, newest) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };

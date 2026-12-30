@@ -11,8 +11,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use azlin_proto::outcome::Read;
+use openraft::LogId;
 
 use super::check::Catalog;
+use crate::s3d::raft::PeerRaft;
 
 /// So many chunks one walk over the groups asks the metadata about. While more than that wait for something, a repair
 /// has work to do, and it does not matter which of them no file has.
@@ -65,11 +67,23 @@ impl Unsaved {
     }
 }
 
-/// How far the newest member of the metadata group is, from what each of the others `said`. One that did not answer may
-/// be the newest, so then nobody knows.
-pub fn newest(said: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
-    said.into_iter()
-        .try_fold(0, |newest: u64, applied| Some(newest.max(applied?)))
+/// Up to which entry of the log this server must have applied everything, from what each of the other members of the
+/// metadata group `said`. Nobody knows it when
+/// - one did not answer, or runs without its part of the group ([`PeerRaft::of`]): it may be the newest;
+/// - one is in another `term` than this server: a leader that this server does not know yet may have saved a file.
+pub fn newest(term: u64, said: impl IntoIterator<Item = Option<PeerRaft>>) -> Option<u64> {
+    said.into_iter().try_fold(0, |newest: u64, peer| {
+        let peer = peer.filter(|peer| peer.term == term)?;
+        Some(newest.max(peer.applied))
+    })
+}
+
+/// Whether a server that `applied` so much has everything up to `newest`, and everything that was saved before `term`
+/// began. Just after a new leader was chosen, an entry of the leader before it may be saved and in the log, and no member
+/// has applied it yet. A new leader begins its term with an entry of its own, so whoever has applied an entry of this
+/// term has those as well.
+pub fn has_all(applied: Option<LogId<u64>>, term: u64, newest: u64) -> bool {
+    applied.is_some_and(|at| at.leader_id.term == term && at.index >= newest)
 }
 
 #[cfg(test)]
