@@ -2,8 +2,9 @@
 //! window locks (`ws_lock`). It locks after the same time behind another program too, which these clocks do not see: the app runs on
 //! there, and the window hears of it by its focus (`azul_appkit::away`).
 //!
-//! The system tells of most of it, a locked screen too (`azul_appkit::suspend`, in the window's layout). This is the second look,
-//! for a sleep nobody told of.
+//! The system tells of most of it, a locked screen too (`azul_appkit::suspend`, in the window's layout), and azul finds a sleep that nobody
+//! told of by its own clocks. This is the second look, for the first press after it: azul tells of the wake together with the events of
+//! the same moment, so a button could do its work before the window has locked. Here the clocks are asked before every action.
 //!
 //! The timer asks twice at every step: what the clock on the wall says, and how long the program ran. On a Mac and on Linux the
 //! second one stands still while the computer sleeps, so the difference is the time it was away, and a step that comes late because
