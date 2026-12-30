@@ -167,8 +167,8 @@ pub async fn run(node: Arc<Node>) {
             }
         }
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
-            for line in operator.look(&*node, &*node).await {
-                crate::event!(log::Level::Error, "operator_orders", "{line}");
+            for notice in operator.look(&*node, &*node).await {
+                notice.write();
             }
             let mut faults = do_what_is_due(&*node).await;
             faults.extend(deletions::go_on(&*node, &*node).await);

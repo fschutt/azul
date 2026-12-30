@@ -19,7 +19,15 @@ use crate::util::http::control_client;
 
 const ANNA: AccountId = AccountId::from_bytes([0xa0; 16]);
 const BOB: AccountId = AccountId::from_bytes([0xb0; 16]);
-const QUIET: [String; 0] = [];
+const QUIET: [Notice; 0] = [];
+
+impl Notice {
+    fn text(&self) -> &str {
+        match self {
+            Notice::Orders(text) | Notice::SchemaBehind(text) => text,
+        }
+    }
+}
 
 /// The control database, and the client that a server has for it.
 struct Database {
@@ -28,7 +36,7 @@ struct Database {
 }
 
 impl Tables for Database {
-    async fn page(&self, table: Table, after: i64) -> anyhow::Result<Vec<Row>> {
+    async fn page(&self, table: Table, after: i64) -> Result<Vec<Row>, Stopped> {
         page_of(&self.client, table, after).await
     }
 }
@@ -141,12 +149,32 @@ async fn a_row_that_the_operator_did_not_sign_is_told_and_not_sent() {
     let before = leader.entries();
     let told = operator.look(&leader, &database).await;
     assert_eq!(told.len(), 2, "{told:?}");
-    assert!(told[0].contains("a0a0a0a0 1"), "{told:?}");
-    assert!(told[1].contains("nobody 7"), "{told:?}");
+    assert!(told[0].text().contains("a0a0a0a0 1"), "{told:?}");
+    assert!(told[1].text().contains("nobody 7"), "{told:?}");
     assert_eq!(leader.entries(), before + 1);
     assert!(!is_locked(&leader, ANNA).await);
     assert!(is_locked(&leader, BOB).await);
     assert_eq!(operator.look(&leader, &database).await, QUIET);
+    // it is there a day later too, and the alert must not go away
+    leader.days_later(1);
+    assert_eq!(operator.look(&leader, &database).await, told);
+}
+
+/// The table of the orders comes with a newer schema, and nobody has applied it. The ends of keys go on, and the operator hears what to do.
+#[tokio::test]
+async fn a_database_without_the_table_is_told() {
+    let (leader, database) = (leader().await, Database::new());
+    let payments = look(&leader.sm, |view| Ok(view.anchors()?.payments)).await;
+    let key = payments.unwrap()[0].id();
+    database.end(Role::Payments, key, T0, &map_key(0));
+    database.turso.exec("drop table account_orders");
+    let before = leader.entries();
+    let told = Operator::default().look(&leader, &database).await;
+    assert!(
+        matches!(told.as_slice(), [Notice::SchemaBehind(text)] if text.contains("account_orders")),
+        "{told:?}"
+    );
+    assert_eq!(leader.entries(), before + 1);
 }
 
 /// Only a locked account can be archived. The operator hears that his order did nothing, and the next one about the account is carried out.
@@ -158,7 +186,7 @@ async fn an_order_that_a_rule_refuses_is_told_with_the_reason() {
     let mut operator = Operator::default();
     let told = operator.look(&leader, &database).await;
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("order 1") && told[0].contains("not_locked"));
+    assert!(told[0].text().contains("order 1") && told[0].text().contains("not_locked"));
     assert!(is_locked(&leader, ANNA).await);
     assert_eq!(operator.look(&leader, &database).await, QUIET);
 }
@@ -214,7 +242,7 @@ async fn the_twenty_first_order_in_an_hour_is_told() {
     database.order(BOB, 1, Does::LinksOff, &map_key(0));
     let told = operator.look(&leader, &database).await;
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].starts_with("21 orders"), "{told:?}");
+    assert!(told[0].text().starts_with("21 orders"), "{told:?}");
 }
 
 /// The control database is away for a while. Its orders are there when it is back.
