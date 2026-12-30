@@ -58,6 +58,12 @@ pub enum Act {
     BecameOwner,
     /// The owner said that this entry is somebody else's: it lost the account of the owner, and is a member.
     LostAccount,
+    /// An owner said that the workspace belongs to this person, who is an owner since.
+    MadeOwner,
+    /// This owner can be taken out after a wait (`crate::leaving`).
+    AskedToGo,
+    /// This owner stays.
+    Stays,
 }
 
 /// One entry.

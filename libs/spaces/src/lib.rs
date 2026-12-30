@@ -182,7 +182,7 @@ pub use grant::{
     capability_hash, Deletes, Grant, GrantState, Grantee, Payer, ShareId, Source,
     CAPABILITY_HASH_DOMAIN,
 };
-pub use guests::{Belongs, GuestsNow, InGroup, OtherTeam, Stood, ToAsk};
+pub use guests::{Belongs, GuestsNow, InGroup, Moment, OtherTeam, Stood, ToAsk};
 pub use keep::{HistoryDays, Keep, LockDays, LockRule};
 pub use kind::{HistoryMode, SpaceKind};
 pub use ops::{GrantTo, RekeyReason, SpaceOp, SpaceOpName, TableName};

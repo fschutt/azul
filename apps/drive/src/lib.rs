@@ -654,6 +654,9 @@ pub(crate) struct Slot {
     /// An Azlin drive's own handle (the same drive): its lockdown ("I was hacked"), its node's
     /// count of stored bytes (HeadBucket).
     pub azlin: Option<Arc<azcloud_kit::AzlinAccount>>,
+    /// The drive of a space (the same drive as `drive`): what a person has to hear about it, and the notice for its sync.
+    #[cfg(feature = "encryption")]
+    pub space: Option<azcloud_kit::space::SpaceDrive>,
     /// An Azlin drive's AZL1 objects kept on this computer, below its encryption: a synced
     /// encrypted drive's "encrypted local copies".
     #[cfg(feature = "encryption")]
@@ -710,6 +713,8 @@ impl Slot {
             auto: None,
             operator: None,
             azlin: None,
+            #[cfg(feature = "encryption")]
+            space: None,
             #[cfg(feature = "encryption")]
             objects: None,
         }
@@ -894,6 +899,11 @@ impl Slot {
         matches!(self.entry.location, DriveLocation::Local { .. })
     }
 
+    /// A drive in which this app seals every file before it leaves the computer: an Azlin drive, or the files of a space.
+    pub fn is_encrypted_by_us(&self) -> bool {
+        self.entry.azlin().is_some() || self.entry.space().is_some()
+    }
+
     /// Home and the Azlin data tree: always there, never in the drives file, never removed.
     pub fn is_built_in(&self) -> bool {
         self.entry.id == HOME_ID || self.entry.id == DATA_ID
@@ -912,7 +922,7 @@ impl Slot {
             "folder_special"
         } else if self.is_local() {
             "storage"
-        } else if self.entry.azlin().is_some() {
+        } else if self.is_encrypted_by_us() {
             "cloud_done"
         } else if let Some(spec) = azul_storage::catalog::service_of(&self.entry)
             .filter(|_| !matches!(self.entry.location, DriveLocation::S3 { .. }))
@@ -2143,7 +2153,7 @@ pub(crate) fn open_slot(s: &mut DriveState, index: usize) -> Option<Arc<dyn Driv
     let keyring = s.keyrings.user().clone();
     let folder = match &s.slots.get(index)?.entry.location {
         DriveLocation::Local { root } => Some(s.folder_drive(root)),
-        DriveLocation::S3 { .. } | DriveLocation::Opendal { .. } | DriveLocation::Database { .. } => None,
+        DriveLocation::S3 { .. } | DriveLocation::Opendal { .. } | DriveLocation::Database { .. } | DriveLocation::Space { .. } => None,
     };
     let slot = s.slots.get_mut(index)?;
     if slot.drive.is_none() {
