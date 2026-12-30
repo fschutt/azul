@@ -212,6 +212,22 @@ fn work_without_a_thread_of_its_own_gets_the_answers_it_waits_for() {
     assert_eq!(value, Ok(Some(30)));
 }
 
+/// A shipped program aborts at a panic. Without a thread to put to sleep the work is not begun there.
+#[test]
+fn a_program_that_aborts_begins_no_work_without_a_thread_for_it() {
+    assert_eq!(without_a_thread(After::Sleep), Err(Fault::NoThread));
+    assert_eq!(without_a_thread(After::Unwind), Ok(()));
+}
+
+#[test]
+fn a_server_goes_on_after_a_panic_in_work_without_a_thread_of_its_own() {
+    let ended = as_a_server("a_server_goes_on_after_a_panic_in_work_without_a_thread_of_its_own", || {
+        let result = run_here(|_: &Parts<()>| -> u32 { panic!("as planned") }, |()| true);
+        assert!(place(result).starts_with("lib_test.rs:"));
+    });
+    assert!(ended.success(), "{ended}");
+}
+
 /// The review of F-01: sixteen files of 16 KB kept 4.9 GB, because threads were counted and not what
 /// they hold. A work that needs more than is left stops by itself, and a small one still runs.
 #[test]

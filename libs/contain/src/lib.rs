@@ -90,6 +90,8 @@ pub enum Fault {
     /// Works that stopped keep so much memory already that this one is not begun or not gone on
     /// with. It says nothing about the content.
     Full,
+    /// The system started no thread for it, so there was no wall to put around it, and it was not begun. It says nothing about the content.
+    NoThread,
 }
 
 impl fmt::Display for Fault {
@@ -100,6 +102,7 @@ impl fmt::Display for Fault {
             Fault::Full => f.write_str(
                 "damaged files have stopped the decoder and keep the memory this file needs; start the program again",
             ),
+            Fault::NoThread => f.write_str("the system starts no more threads, and this file is only read on one of its own; try again later"),
         }
     }
 }
@@ -152,7 +155,8 @@ struct Memory {
 
 impl Memory {
     /// Whether a work that needs `bytes` may go on. While nothing is lost every work may: a phone
-    /// reads a picture that takes more than [`MOST_KEPT`].
+    /// reads a picture that takes more than [`MOST_KEPT`]. So the first panic can cost more than that,
+    /// up to what the decoder may reserve by its own limits, and from then on this sum counts.
     fn has_room(self, bytes: u64) -> bool {
         let kept = self.kept.load(Ordering::SeqCst);
         kept == 0 || kept.saturating_add(bytes) <= self.most
@@ -281,11 +285,12 @@ enum Said<P, T> {
 /// parts the work hands over ([`Parts::hand`]), on the calling thread and in their order; `false` from
 /// it means no more of them.
 ///
-/// The work owns what it reads (`'static`): after a panic its thread keeps it. Where no thread can
-/// be started the work runs on the calling one, without the wall.
+/// The work owns what it reads (`'static`): after a panic its thread keeps it. A browser has no threads: there the work runs on the
+/// calling one, and a build that unwinds does the same where the system starts no thread, because it holds the panic there too
+/// ([`on_this_thread`]).
 ///
 /// # Errors
-/// [`Fault`]: the work panicked, `take` declined, or too many pieces of work stand still.
+/// [`Fault`]: the work panicked, `take` declined, too many pieces of work stand still, or there was no thread for it.
 pub fn run<P, T>(
     work: impl FnOnce(&Parts<'_, P>) -> T + Send + 'static,
     take: impl FnMut(P) -> bool,
@@ -428,6 +433,7 @@ where
             })
     };
     if started.is_err() {
+        without_a_thread(after)?;
         let work = work.lock().unwrap_or_else(PoisonError::into_inner).take();
         return match work {
             Some(work) => run_here(work, take),
@@ -450,6 +456,15 @@ where
             Ok(Said::Panicked(place)) => return Err(Fault::Panicked(place)),
             Err(_) => return done.ok_or_else(|| Fault::Panicked(String::from("an unknown place"))),
         }
+    }
+}
+
+/// Whether a work may run on the thread of its caller when it got none of its own. In a program that aborts a panic would end the program there, and
+/// whoever sends a damaged file could first use up the threads. A page in a browser has no other thread, and a panic ends that page alone.
+fn without_a_thread(after: After) -> Result<(), Fault> {
+    match after {
+        After::Sleep if !cfg!(target_family = "wasm") => Err(Fault::NoThread),
+        After::Sleep | After::Unwind => Ok(()),
     }
 }
 
@@ -482,7 +497,7 @@ fn place_of(watch: &Watch) -> String {
         .unwrap_or_else(|| String::from("an unknown place"))
 }
 
-/// The work on the calling thread: no thread could be started (a browser has none, and a full system starts no more).
+/// The work on the calling thread: no thread could be started ([`without_a_thread`]).
 /// `take` gets each part at once and not at the end: the work may wait for its answer.
 fn run_here<P, T>(
     work: impl FnOnce(&Parts<'_, P>) -> T,
@@ -500,8 +515,8 @@ where
             taken
         }),
     };
-    let value = panic::catch_unwind(AssertUnwindSafe(|| work(&parts)))
-        .map_err(|_| Fault::Panicked(String::from("an unknown place")))?;
+    // the wall also keeps the panic from ending a server ([`others_end_the_program`])
+    let value = on_this_thread(|| work(&parts))?;
     if declined.get() {
         return Err(Fault::Declined);
     }

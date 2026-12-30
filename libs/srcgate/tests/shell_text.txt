@@ -40,7 +40,7 @@
 1 libs/azci/src/tag_wait.rs | SH075
 3 libs/azci/src/update.rs | SH034, SH063
 1 libs/azci/src/verdict.rs | SH075
-14 libs/azproxy/azproxy-on-host.sh | SH056
+13 libs/azproxy/azproxy-on-host.sh | SH056
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
 2 libs/azproxy/release-servers.sh | SH056
 6 libs/azproxy/src/acme_owner.rs | SH027
