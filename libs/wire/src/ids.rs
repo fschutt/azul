@@ -195,6 +195,8 @@ id! {
     StripeId = 16,
     /// The BLAKE3 hash of a stripe or of a shard.
     ShardHash = 32,
+    /// What a desk of a server drew when it was set up, see [`crate::verbs::NodeOrderAnswer`]. It is random and no secret.
+    DeskSalt = 32,
     /// A hash of the tree over the rows of a restore. It is SHA-384, `azlin_merkle::TreeAlg::Sha384`, and there is no field for another one.
     TreeHash = 48,
     /// A hash over a part of the list of spaces, see [`crate::verbs::SpaceRange`].

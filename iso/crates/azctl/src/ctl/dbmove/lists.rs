@@ -218,7 +218,8 @@ impl ServerTokens {
 
 // ---- the lists that there are ---------------------------------------------------------------------------------------------------
 
-/// The newest list of each of `servers` that a map key of the operator signed.
+/// The newest list of each of `servers` that a map key of the operator signed, and `counts` says of the number of this key whether it is
+/// taken: whoever stole a map key that ended a year ago can still sign a list with a higher number and put it into the table.
 ///
 /// # Errors
 /// The table could not be read. A text in it that is no list of the operator's is no error: it counts for nobody.
@@ -226,6 +227,7 @@ pub async fn newest(
     ctl: &Ctl,
     trust: &MapTrust,
     servers: &[ServerId],
+    counts: impl Fn(u32) -> bool,
 ) -> anyhow::Result<BTreeMap<ServerId, DatabaseList>> {
     let longest = i64::try_from(MAX_LIST)?;
     let reads: Vec<Stmt> = servers
@@ -235,7 +237,8 @@ pub async fn newest(
     let mut found = BTreeMap::new();
     for (server, rows) in servers.iter().zip(ctl.client.execute_many(&reads).await?) {
         for row in rows.iter() {
-            let Ok(key_gen) = u32::try_from(row.int("key_gen")?) else {
+            let key_gen = u32::try_from(row.int("key_gen")?).ok();
+            let Some(key_gen) = key_gen.filter(|gen| counts(*gen)) else {
                 continue;
             };
             let signed = SignedDatabases {
@@ -309,7 +312,7 @@ pub async fn sign(
     tokens: &[ServerTokens],
 ) -> anyhow::Result<Vec<NewList>> {
     let servers: Vec<ServerId> = tokens.iter().map(|t| t.server).collect();
-    let there = newest(ctl, trust, &servers).await?;
+    let there = newest(ctl, trust, &servers, |gen| trust.accepts(gen, now())).await?;
     let said = words(ctl).await?;
     let mut lists = Vec::new();
     for tokens in tokens {
@@ -449,11 +452,13 @@ pub fn uses(held: &HeldList, wanted: u64) -> Result<(), NotYet> {
 
 // ---- a new map key --------------------------------------------------------------------------------------------------------------
 
-/// What became of the lists when the map key was replaced.
+/// What became of the lists and of the words about ended keys when the map key was replaced.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignedAgain {
     pub lists: usize,
-    /// The lists that got no new signature, a sentence for each.
+    /// The ended keys whose word was signed again, a sentence for each: the person reads whether each of them is right.
+    pub ends: Vec<String>,
+    /// What got no new signature, a sentence for each.
     pub left: Vec<String>,
 }
 
@@ -461,7 +466,8 @@ pub struct SignedAgain {
 /// tokens stay, so no server has to try anything.
 ///
 /// The key before may have been stolen, and the thief can have signed a list that leads the servers to a database of his. So a list is
-/// signed again only when every address in it is one of `ours`, the operator's own.
+/// signed again only when every address in it is one of `ours`, the operator's own. A list that is signed by a key from before that one is
+/// passed over.
 ///
 /// # Errors
 /// The database does not answer, or `key` is of another cluster.
@@ -474,7 +480,10 @@ pub async fn sign_lists_again(
 ) -> anyhow::Result<SignedAgain> {
     let mut again = SignedAgain::default();
     let mut rows = Vec::new();
-    for (server, list) in newest(ctl, trust, servers).await? {
+    let gens = trust.trusted().iter().map(|pin| pin.gen);
+    let before = gens.filter(|gen| *gen < key.gen).max();
+    let counts = |gen: u32| Some(gen) == before || trust.accepts(gen, now());
+    for (server, list) in newest(ctl, trust, servers, counts).await? {
         if list.signed().key_gen >= key.gen {
             continue;
         }

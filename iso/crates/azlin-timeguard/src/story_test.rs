@@ -134,11 +134,8 @@ fn a_leader_whose_clock_jumps_a_day_purges_no_file_early() {
     group.last_check = LastCheck::Never;
     let stamp = group.entry();
     assert_eq!(
-        stamp,
-        Stamp {
-            time: group.book.truth().whole_secs(),
-            how: How::Clock
-        }
+        (stamp.time, stamp.how),
+        (group.book.truth().whole_secs(), How::Clock)
     );
     assert!(group.purge(due).is_err());
 
@@ -161,12 +158,10 @@ fn a_follower_whose_clock_jumps_changes_no_stamp() {
         group.jump(voter(3), by);
         for _ in 0..100 {
             group.book.pass(ms(700));
+            let stamp = group.entry();
             assert_eq!(
-                group.entry(),
-                Stamp {
-                    time: group.book.truth().whole_secs(),
-                    how: How::Clock
-                },
+                (stamp.time, stamp.how),
+                (group.book.truth().whole_secs(), How::Clock),
                 "{by:?}"
             );
         }
@@ -255,11 +250,8 @@ fn time_goes_on_while_one_of_three_is_down() {
             &mut group.voters,
         );
         assert_eq!(
-            stamp,
-            Stamp {
-                time: group.book.truth().whole_secs(),
-                how: How::Clock
-            }
+            (stamp.time, stamp.how),
+            (group.book.truth().whole_secs(), How::Clock)
         );
     }
 }

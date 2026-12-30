@@ -184,12 +184,23 @@ it in the bucket. Use it when azdrive cloud encryption says locked.",
     },
     CommandSpec {
         name: "cloud recover",
-        summary: "get the drive key with the recovery code",
-        usage: "cloud recover --code-file FILE | -",
+        summary: "get the drive key with the recovery code, or come back with the paper",
+        usage: "cloud recover --code-file FILE | - | --paper FILE [--lockdown --yes] [--recovery-out FILE]",
         details: "This device gets the key of the drive with the recovery code. The code is read \
-from a file, or from standard input with a dash; a code on the command line is refused.",
-        flags: &[valued("code-file", "FILE", "the file with the recovery code")],
-        examples: &["azdrive cloud recover --code-file ./recovery.txt"],
+from a file, or from standard input with a dash; a code on the command line is refused.\n\n\
+In an account on storage servers the paper brings you back when every computer of yours is lost. The \
+first run lets this computer in. It then waits for two days, so that you hear of it when somebody else \
+has found your paper. Run the same command again after that time. With --lockdown every other device \
+of yours is out from the first run on: use it when one was stolen. There is a new key after the wait \
+then, and a new paper with it, for which --recovery-out names the file.",
+        flags: &[
+            valued("code-file", "FILE", "the file with the recovery code"),
+            valued("paper", "FILE", "the file with the text of the paper; - reads standard input"),
+            switch("lockdown", "take every other device of yours out at once"),
+            switch("yes", "do that"),
+            valued("recovery-out", "FILE", "write the new paper into this file"),
+        ],
+        examples: &["azdrive cloud recover --code-file ./recovery.txt", "azdrive cloud recover --paper ./paper.txt"],
     },
     CommandSpec {
         name: "cloud rotate",

@@ -1,0 +1,15 @@
+# row: i-a-good-word-for-somebody-else-is-enough
+# why: whoever works in the company takes the places for the devices of everybody else
+# killers: azlin-registry:a_thousand_strangers_leave_the_owner_a_place
+diff --git a/iso/crates/azlin-registry/src/devices/enroll.rs b/iso/crates/azlin-registry/src/devices/enroll.rs
+--- a/iso/crates/azlin-registry/src/devices/enroll.rs
++++ b/iso/crates/azlin-registry/src/devices/enroll.rs
+@@ -57,7 +57,7 @@
+ 
+     /// Whether the word is about what is asked here. Mallory works in the company too, and his word is a good one, for him.
+     fn is_for(&self, cmd: &EnrollBegin) -> bool {
+-        self.account == cmd.account && self.member == cmd.member && self.device == cmd.device
++        self.account == cmd.account
+     }
+ }
+ 

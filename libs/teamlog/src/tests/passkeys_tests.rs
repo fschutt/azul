@@ -37,6 +37,14 @@ fn the_pages_of_our_apps_are_taken() {
     }
 }
 
+/// This page shows files that somebody has shared by a link, also files of strangers. If a script in one of them ever ran
+/// there, it could ask for the finger of whoever looks at the file.
+#[test]
+fn the_page_for_links_asks_for_no_passkey() {
+    let answer = asked_by("https://open.azlin.io", "azlin.io");
+    assert_eq!(answer, Err(WebauthnError::Origin));
+}
+
 /// The browser gives a passkey for `azlin.io` to every page below that name. Only the list decides which of them counts.
 #[test]
 fn another_name_below_azlin_io_is_refused() {

@@ -16,6 +16,7 @@ use azlin_seams::{ChainSeq, RestoreEpoch};
 use azlin_teamlog::{EntitlementVersion, WayKeys};
 
 use crate::apply::Applied;
+use crate::dispatch::team_log::RecentTeams;
 use crate::erase_rows::EraseRow;
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, MemberRow, MemberState,
@@ -167,6 +168,11 @@ pub fn app_cmd(fx: &Fixture, member: MemberId, proof: ProofOnConnection) -> Refr
     cmd_of(fx, RefreshSubject::App { member, proof }, 3)
 }
 
+/// The memory of a server that has just started: it has no team in it yet.
+pub fn memory() -> RecentTeams {
+    RecentTeams::new(8)
+}
+
 /// Applies a command at `unix` seconds (the entry's index is 7), failing the test on an `Err`.
 pub fn run(
     reg: &impl RegistryRead,
@@ -174,7 +180,7 @@ pub fn run(
     unix: u64,
     cmd: &RefreshCmd,
 ) -> Applied<RefreshOutcome> {
-    match apply_refresh(reg, &fx.ctx(7, unix), cmd) {
+    match apply_refresh(reg, &memory(), &fx.ctx(7, unix), cmd) {
         Ok(applied) => applied,
         Err(error) => panic!("the refresh failed: {error}"),
     }
@@ -543,6 +549,8 @@ pub fn scenarios() -> Vec<Scenario> {
         erase(fx, &being_erased(account));
     });
     device("client_old", |fx| {
+        let id = fx.owner;
+        edit_member(fx, id, |row| row.role = AccountRole::Member);
         edit_account(fx, |row| row.min_client = Some(ClientVersion::new(2, 0, 0)))
     });
     device("sso_missing", |fx| {

@@ -793,6 +793,16 @@ impl Disk {
     }
 }
 
+/// Why the metadata group takes no accounts by a map that is good for everything else
+/// ([`ClusterMap::fits_the_registry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotForTheRegistry {
+    #[error("the map names no payments key, so nobody could open an account")]
+    NoPaymentsKey,
+    #[error("the map has no server that votes, so nobody could keep the accounts")]
+    NoVoters,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MapError {
     #[error("the map is invalid: {0}")]
@@ -939,6 +949,9 @@ impl ClusterMap {
 
     /// Everything a node checks before it uses a map, signed or not: sizes, unique ids, every
     /// reference resolves, the rule makes sense. A map that fails is never used.
+    ///
+    /// The metadata group asks this too, for every map in its log, and a server that starts goes through the log
+    /// again. So another rule here is another answer to an old entry: it needs a new [`FORM`].
     ///
     /// # Errors
     /// It must not be used, or a later release made it: that is said first, because the later release may
@@ -1346,6 +1359,24 @@ impl ClusterMap {
             .collect();
         out.sort_unstable();
         out
+    }
+
+    /// Whether the registry of the metadata group takes this map, one that is valid ([`ClusterMap::validate`]). It needs somebody who
+    /// says what an account may use, and servers that keep it. `azctl` asks before it signs, and the registry asks the same: so no
+    /// map is signed that every server takes for its files and the registry refuses.
+    ///
+    /// There is no rule about the number of keys here: a valid map has at most [`MAX_KEYS`] of each kind.
+    ///
+    /// # Errors
+    /// What is missing.
+    pub fn fits_the_registry(&self) -> Result<(), NotForTheRegistry> {
+        if self.payments.is_empty() {
+            return Err(NotForTheRegistry::NoPaymentsKey);
+        }
+        if self.voting().is_empty() {
+            return Err(NotForTheRegistry::NoVoters);
+        }
+        Ok(())
     }
 
     /// The next epoch's map: the same content, `epoch + 1`, `prev` = this epoch's hash.

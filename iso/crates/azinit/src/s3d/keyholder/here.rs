@@ -13,6 +13,9 @@
 //!
 //! An example of the second line: key 5 is open, and the entry that revokes it is applied in the same second. The numbers were on the disk
 //! before that entry counted, so key 5 signs nothing any more, whoever still asks for it.
+//!
+//! Whoever asks says what stands in a paper, and [`Keys`] checks when: a time that is not near the clock of this server is not signed
+//! ([`super::clock`]). The end of a credential and the window of the next key are made here.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,14 +30,16 @@ use azlin_regbase::{
     AccountId, AnchorSet, KeyEpoch, LeaderTime, MetaGroupId, SignerId, SignerPublic, VoterId,
 };
 use azlin_registry::keys::{
-    identity_command, make_credential_key, open_identity, open_live, plan_rotation, reseal_command,
-    try_waiting_key, KeyCmd, KeyError, KeyRows, LiveKey, Pinned, PlanError, RotationPlan,
-    RotationRules, StagePlan,
+    identity_command, key_status, make_credential_key, open_identity, open_live, plan_rotation,
+    reseal_command, try_waiting_key, KeyCmd, KeyError, KeyHolder, KeyRows, KeyStatus, LiveKey,
+    Pinned, PlanError, RotationPlan, RotationRules,
 };
 use azlin_registry::rows::{KeyKind, VoterSet};
+use azlin_registry::session::MAX_CREDENTIAL_TTL;
 use azlin_registry::{RegistryRead, StoreError};
 use futures::future::BoxFuture;
 
+use super::clock::{AnotherTime, OwnClock};
 use super::holder::Holder;
 use super::identity::Waiting;
 use super::others::{NotItsKey, Others};
@@ -53,16 +58,23 @@ const PAPERS_IN_AN_HOUR: u32 = 50_000;
 /// So many signed heads one account gets in an hour, those of its team log and of all its spaces (est.). A head counts for ten minutes, so
 /// the answers of these minutes can have the same one.
 const HEADS_IN_AN_HOUR: u32 = 200_000;
+/// So many signatures in an hour are more than the largest cluster of today asks for (est.). They are made all the same, because a busy
+/// morning is no fault, and the operator hears of it once an hour: a program that somebody has taken over would ask for many.
+const MANY_IN_AN_HOUR: u32 = 1_000_000;
 /// So many accounts are counted. When there are more, all begin again at zero: the count is a brake and no lock.
 const ACCOUNTS_COUNTED: usize = 200_000;
+
+/// When a credential key gives way to the next one. It is no question of the leader's: the window of a certificate comes from it.
+const RULES: RotationRules = RotationRules::DEFAULT;
 
 /// What the leader has done for the keys of the group. Each step gives one command for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// The identity key that this server has made comes in, because the newest signed map names it.
     Identity,
-    /// The next credential key is made, as the plan says.
-    NextKey(StagePlan),
+    /// The next credential key is made, when the rows ask for one. Its number and its window come from the plan that is made here at that
+    /// moment ([`Keys::plan`]), so nobody can ask for a key that counts from next month on.
+    NextKey,
     /// The credential key that waits is tried.
     Try,
     /// A voter that has no copy of a key yet gets one.
@@ -81,6 +93,11 @@ pub enum NoStep {
     /// This server has made no identity key, or the newest map names another one.
     #[error("the newest signed map names no identity key that this server has made")]
     NotNamed,
+    /// The rows ask for no new credential key now.
+    #[error("the group needs no new credential key now")]
+    NotDue,
+    #[error("{0}")]
+    AnotherTime(#[from] AnotherTime),
     #[error("{0}")]
     Fault(String),
 }
@@ -116,6 +133,50 @@ struct Papers {
     of: HashMap<AccountId, u32>,
 }
 
+/// How many signatures all accounts together got in this hour.
+struct All {
+    since: Instant,
+    signed: u32,
+}
+
+/// How much is signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Much {
+    /// As on any day, or more than that and already said in this hour.
+    AsUsual,
+    /// This signature is the first one above [`MANY_IN_AN_HOUR`].
+    MoreThanUsual,
+}
+
+impl All {
+    fn new() -> All {
+        All {
+            since: Instant::now(),
+            signed: 0,
+        }
+    }
+
+    fn one_more(&mut self, now: Instant) -> Much {
+        if is_over(self.since, now) {
+            *self = All {
+                since: now,
+                signed: 0,
+            };
+        }
+        self.signed = self.signed.saturating_add(1);
+        if self.signed == MANY_IN_AN_HOUR {
+            Much::MoreThanUsual
+        } else {
+            Much::AsUsual
+        }
+    }
+}
+
+/// Whether the hour that began at `since` is over.
+fn is_over(since: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(since) >= Duration::from_secs(60 * 60)
+}
+
 impl Papers {
     fn new(most: u32) -> Papers {
         Papers {
@@ -126,10 +187,8 @@ impl Papers {
     }
 
     fn one_more(&mut self, account: AccountId, now: Instant) -> Result<(), NotSigned> {
-        let hour_is_over =
-            now.saturating_duration_since(self.since) >= Duration::from_secs(60 * 60);
         let is_full = self.of.len() >= ACCOUNTS_COUNTED && !self.of.contains_key(&account);
-        if hour_is_over || is_full {
+        if is_over(self.since, now) || is_full {
             self.of.clear();
             self.since = now;
         }
@@ -155,9 +214,11 @@ struct Held {
     pins: Arc<Pins>,
     maps: Arc<MapState>,
     identity: Waiting,
+    clock: OwnClock,
     opened: Mutex<Option<Arc<Opened>>>,
     papers: Mutex<Papers>,
     heads: Mutex<Papers>,
+    all: Mutex<All>,
 }
 
 impl Keys {
@@ -170,6 +231,19 @@ impl Keys {
         maps: Arc<MapState>,
         sm: StateMachine,
     ) -> Keys {
+        Keys::with_clock(seed, me, home, pins, maps, sm, OwnClock::of_this_server())
+    }
+
+    /// The same with another clock.
+    pub(crate) fn with_clock(
+        seed: &Seed,
+        me: ServerId,
+        home: &Path,
+        pins: Arc<Pins>,
+        maps: Arc<MapState>,
+        sm: StateMachine,
+        clock: OwnClock,
+    ) -> Keys {
         let holder = Holder::new(seed, me, Others::open(home), maps.clone());
         let identity = Waiting::open(home, holder.key(), me);
         let held = Held {
@@ -177,9 +251,11 @@ impl Keys {
             pins,
             maps,
             identity,
+            clock,
             opened: Mutex::new(None),
             papers: Mutex::new(Papers::new(PAPERS_IN_AN_HOUR)),
             heads: Mutex::new(Papers::new(HEADS_IN_AN_HOUR)),
+            all: Mutex::new(All::new()),
         };
         Keys {
             held: Arc::new(held),
@@ -191,11 +267,7 @@ impl Keys {
     ///
     /// # Errors
     /// This server has no numbers, or the registry has not taken the newest map yet. Then it makes no key.
-    pub async fn plan(
-        &self,
-        now: LeaderTime,
-        rules: RotationRules,
-    ) -> Result<RotationPlan, NoStep> {
+    pub async fn plan(&self, now: LeaderTime) -> Result<RotationPlan, NoStep> {
         self.with_rows(move |held, view| {
             let rows = KeyRows::read(&view, GROUP)?;
             held.identity.is_in(&rows);
@@ -203,7 +275,7 @@ impl Keys {
                 Ok(pins) => pins,
                 Err(why) => return Ok(Err(why)),
             };
-            match plan_rotation(&view, GROUP, now, &rules, &pins) {
+            match plan_rotation(&view, GROUP, now, &RULES, &pins) {
                 Ok(plan) => Ok(Ok(plan)),
                 Err(PlanError::Store(why)) => Err(why),
                 Err(why @ (PlanError::Pin(_) | PlanError::Anchors(_) | PlanError::Time)) => {
@@ -214,7 +286,31 @@ impl Keys {
         .await
     }
 
-    /// One step, and the command that the leader logs.
+    /// What is wrong with the keys of the group, as this server sees it at `now`.
+    ///
+    /// # Errors
+    /// This server's numbers are on no disk, or the database does not answer.
+    pub async fn status(&self, now: LeaderTime) -> Result<KeyStatus, NoStep> {
+        self.with_rows(move |held, view| {
+            let pins = match held.pinned(&KeyRows::read(&view, GROUP)?) {
+                Ok(pins) => pins,
+                Err(why) => return Ok(Err(why)),
+            };
+            key_status(&view, GROUP, held.holder.me(), now, &pins).map(Ok)
+        })
+        .await
+    }
+
+    /// Writes the numbers of the keys once more where that failed before ([`Pins::catch_up`]).
+    pub async fn catch_up(&self) {
+        let held = self.held.clone();
+        let written = tokio::task::spawn_blocking(move || held.pins.catch_up());
+        if let Err(why) = written.await {
+            log::warn!(target: "azlin::group_keys", "the numbers of the group's keys were not looked after: {why}");
+        }
+    }
+
+    /// One step, and the command that the leader logs. `now` is the leader's stamp.
     ///
     /// # Errors
     /// Nothing was made. The leader asks for a plan again at its next look.
@@ -285,30 +381,62 @@ impl Keys {
         asked.map_err(|why| NotSigned::Fault(why.to_string()))?
     }
 
-    /// Has something signed on a thread of its own: two signatures of suite 3 take some milliseconds.
+    /// Has something signed that has the time `at` in it. It works on a thread of its own: two signatures of suite 3 take some
+    /// milliseconds, and another thread may write the numbers of the keys to a disk at this moment, for which it waits.
     pub(super) async fn sign<T: Send + 'static>(
         &self,
         key: SignerId,
         whom: For,
+        at: LeaderTime,
         write: impl FnOnce(&Opened) -> Result<T, String> + Send + 'static,
     ) -> Result<T, NotSigned> {
-        let opened = self.held.still(key)?;
-        self.held.count(whom)?;
-        let written = tokio::task::spawn_blocking(move || write(&opened));
-        let written = written.await.map_err(|why| why.to_string()).flatten();
-        written.map_err(NotSigned::Fault)
+        let held = self.held.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            held.clock.agrees(at)?;
+            let opened = held.still(key)?;
+            held.count(whom)?;
+            write(&opened).map_err(NotSigned::Fault)
+        });
+        let written = written.await;
+        written.unwrap_or_else(|why| Err(NotSigned::Fault(why.to_string())))
     }
+}
+
+/// The end of a credential with these facts.
+///
+/// The rows say how long it lives, for example one hour when the account is banned. That is counted from the stamp, which lies near the
+/// clock of this server, and never for longer than any credential lives. So an end next week that somebody writes into the facts gives a
+/// credential of today.
+fn end_of(facts: &GrantClaims) -> Option<LeaderTime> {
+    let lives = facts.expires_at.elapsed_since(facts.issued_at)?;
+    facts.issued_at.checked_add(lives.min(MAX_CREDENTIAL_TTL))
 }
 
 impl Held {
     fn count(&self, whom: For) -> Result<(), NotSigned> {
-        let (papers, account) = match whom {
-            For::Paper(account) => (&self.papers, account),
-            For::Head(account) => (&self.heads, account),
-            For::Everybody => return Ok(()),
+        let now = Instant::now();
+        let counted = match whom {
+            For::Paper(account) => Some((&self.papers, account)),
+            For::Head(account) => Some((&self.heads, account)),
+            For::Everybody => None,
         };
-        let mut papers = papers.lock().unwrap_or_else(PoisonError::into_inner);
-        papers.one_more(account, Instant::now())
+        if let Some((papers, account)) = counted {
+            let mut papers = papers.lock().unwrap_or_else(PoisonError::into_inner);
+            papers.one_more(account, now)?;
+        }
+        let much = {
+            let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+            all.one_more(now)
+        };
+        match much {
+            Much::AsUsual => {}
+            Much::MoreThanUsual => crate::event!(
+                log::Level::Warn,
+                "group_keys",
+                "this server has signed {MANY_IN_AN_HOUR} papers and heads within one hour, more than it is asked for on a busy day"
+            ),
+        }
+        Ok(())
     }
 
     /// The numbers of the keys after a look at the newest map and at `rows`, both on the disk already.
@@ -377,13 +505,19 @@ impl Held {
     }
 
     fn step(&self, step: Step, view: &dyn RegistryRead, now: LeaderTime) -> Result<KeyCmd, NoStep> {
+        self.clock.agrees(now)?;
         let ent = &mut OsEntropy;
         let rows = KeyRows::read(&view, GROUP).map_err(KeyError::from)?;
         let pins = self.pinned(&rows)?;
         let made = match step {
             Step::Identity => return self.identity_step(view, &rows, &pins),
-            Step::NextKey(plan) => open_identity(&view, &self.holder, GROUP, &pins)
-                .and_then(|id| make_credential_key(&view, &self.holder, &id, GROUP, &plan, ent)),
+            Step::NextKey => {
+                let plan = plan_rotation(&view, GROUP, now, &RULES, &pins);
+                let next = plan.map_err(NoStep::Plan)?.stage.ok_or(NoStep::NotDue)?;
+                open_identity(&view, &self.holder, GROUP, &pins).and_then(|identity| {
+                    make_credential_key(&view, &self.holder, &identity, GROUP, &next, ent)
+                })
+            }
             Step::Try => try_waiting_key(&view, &self.holder, GROUP, &pins, now, ent),
             Step::CopyFor(kind, epoch, to) => {
                 reseal_command(&view, &self.holder, GROUP, (kind, epoch, to), &pins, ent)
@@ -453,9 +587,15 @@ impl Signs for Keys {
         key: SignerId,
         facts: GrantClaims,
     ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
-        Box::pin(self.sign(key, For::Paper(facts.account), move |open| {
+        let (whom, at) = (For::Paper(facts.account), facts.issued_at);
+        Box::pin(self.sign(key, whom, at, move |open| {
+            let expires_at = end_of(&facts).ok_or("a credential that ends before it begins")?;
+            let facts = GrantClaims {
+                expires_at,
+                ..facts
+            };
             let ent = &mut OsEntropy;
-            let (at, cert) = (facts.issued_at, open.key.certificate().clone());
+            let cert = open.key.certificate().clone();
             let issuer = CredentialIssuer::new(open.key.signer(), cert, &open.by.anchors, at, ent);
             let issuer = issuer.map_err(|why| why.to_string())?;
             let paper = issuer.issue(facts, ent).map_err(|why| why.to_string())?;
@@ -468,9 +608,10 @@ impl Signs for Keys {
         key: SignerId,
         facts: AssertionClaims,
     ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
-        Box::pin(self.sign(key, For::Paper(facts.account), move |open| {
+        let (whom, at) = (For::Paper(facts.account), facts.issued);
+        Box::pin(self.sign(key, whom, at, move |open| {
             let ent = &mut OsEntropy;
-            let (at, cert) = (facts.issued, open.key.certificate().clone());
+            let cert = open.key.certificate().clone();
             let issuer = AssertionIssuer::new(open.key.signer(), cert, &open.by.anchors, at, ent);
             let issuer = issuer.map_err(|why| why.to_string())?;
             let paper = issuer.issue(facts, ent).map_err(|why| why.to_string())?;

@@ -1,0 +1,17 @@
+# row: session-a-rule-of-a-group-is-not-asked
+# why: only the rules of the account count at the sign-in, and not the stricter ones of the groups of this person
+# killers: azlin-registry:a_rule_of_a_group_holds_for_whoever_is_in_it,
+#   azlin-registry:the_strictest_rule_counts,
+#   azlin-registry:the_life_and_the_oldest_program_come_from_the_group_too
+diff --git a/iso/crates/azlin-registry/src/session/rules.rs b/iso/crates/azlin-registry/src/session/rules.rs
+--- a/iso/crates/azlin-registry/src/session/rules.rs
++++ b/iso/crates/azlin-registry/src/session/rules.rs
+@@ -107,7 +107,7 @@
+     ) -> Result<Rules, StoreError> {
+         let of_account = Rules::from(account);
+         match member_policy(view, teams, &account.account, member, now) {
+-            Ok(policy) => Ok(of_account.and(Rules::from(&policy))),
++            Ok(_) => Ok(of_account.and(of_account)),
+             Err(NoTeam::NotBegun) => Ok(of_account),
+             Err(NoTeam::Unreadable(why)) => Err(why),
+         }

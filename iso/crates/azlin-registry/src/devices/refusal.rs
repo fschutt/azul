@@ -5,6 +5,8 @@ use crate::apply::{Code, Refusal};
 /// Why it was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceRefusal {
+    /// The word of the sign-in is about somebody else or about another device (`forbidden`, `nobody_vouches`).
+    NobodyVouches,
     /// The person has as many devices as the policy allows (`quota_exceeded`, `devices_full`).
     DevicesFull,
     /// Other devices of the person wait already (`retry_after`, `too_many_pending`).
@@ -26,7 +28,9 @@ pub enum DeviceRefusal {
 impl Refusal for DeviceRefusal {
     fn code(&self) -> Code {
         match self {
-            DeviceRefusal::MemberNotActive | DeviceRefusal::NotAPerson => Code::Forbidden,
+            DeviceRefusal::NobodyVouches
+            | DeviceRefusal::MemberNotActive
+            | DeviceRefusal::NotAPerson => Code::Forbidden,
             DeviceRefusal::DevicesFull => Code::QuotaExceeded,
             DeviceRefusal::TooManyPending => Code::RetryAfter,
             DeviceRefusal::DeviceExists => Code::Conflict,
@@ -37,6 +41,7 @@ impl Refusal for DeviceRefusal {
 
     fn reason(&self) -> &'static str {
         match self {
+            DeviceRefusal::NobodyVouches => "nobody_vouches",
             DeviceRefusal::DevicesFull => "devices_full",
             DeviceRefusal::TooManyPending => "too_many_pending",
             DeviceRefusal::DeviceExists => "device_exists",

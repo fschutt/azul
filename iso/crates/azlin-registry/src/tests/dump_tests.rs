@@ -4,12 +4,17 @@
 //! with more rows than one page is complete.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, MemberId, SealedBlob, SmallText};
+use azlin_regbase::{
+    AccountId, CredentialNonce, DayStart, KeyEpoch, MemberId, MetaGroupId, SealedBlob, SmallText,
+};
+use azlin_seams::RestoreEpoch;
 
 use crate::digest::{account_digest, registry_digest};
 use crate::dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
 use crate::error::{CanonError, DumpError};
-use crate::rows::{LogAction, LogLine, RevocationRow, RevocationSubject, RevokeReason};
+use crate::rows::{
+    LastGiven, LogAction, LogLine, LostCredential, RevocationRow, RevocationSubject, RevokeReason,
+};
 use crate::testkit::{golden_registry, FaultyRead, Fixture};
 use crate::{Change, DeviceState, MemRegistry, MemberState, PageLimit, RegistryRead, StoreError};
 
@@ -17,7 +22,24 @@ fn day(n: u64) -> DayStart {
     DayStart::of(UnixTime::from_secs(1_800_000_000 + n * 86_400))
 }
 
-/// A business account with members, devices, families, revocations, a log and an OPAQUE setup, and
+/// What a device keeps of its last refresh: a dump takes it along, or a copied key would not show after a
+/// move.
+fn last_given(n: u8) -> LastGiven {
+    let nonce =
+        |of: u8| CredentialNonce::from_bytes([of, n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    LastGiven {
+        named: Some(nonce(1)),
+        attempt: 2,
+        gave: nonce(2),
+        restores: RestoreEpoch::new(1),
+        lost: vec![LostCredential {
+            credential: nonce(3),
+            on: day(1),
+        }],
+    }
+}
+
+/// A business account with members, devices, revocations, a log and an OPAQUE setup, and
 /// a second account that must stay out of its dump.
 fn two_accounts() -> (Fixture, AccountId, AccountId) {
     let mut f = Fixture::business(2, 4);
@@ -26,13 +48,10 @@ fn two_accounts() -> (Fixture, AccountId, AccountId) {
     let mut changes = Vec::new();
     for (index, device) in devices.iter().enumerate() {
         if index % 2 == 0 {
-            let (family, _) = f.add_family(device.device).unwrap();
-            changes.push(Change::PutRevocation(RevocationRow {
-                subject: RevocationSubject::Family(family),
-                at: day(1),
-                reason: RevokeReason::Reuse,
-                prune_after: None,
-            }));
+            let mut row = device.clone();
+            row.last_given = Some(last_given(index as u8));
+            row.twice_on = Some(day(1));
+            changes.push(Change::PutDevice(row));
         }
     }
     changes.push(Change::PutRevocation(RevocationRow {
@@ -47,20 +66,18 @@ fn two_accounts() -> (Fixture, AccountId, AccountId) {
         reason: RevokeReason::MemberRemoved,
         prune_after: None,
     }));
-    // revocations that belong to no account: a credential nonce and a key epoch
+    // a revocation that belongs to no account: a key of the group
     changes.push(Change::PutRevocation(RevocationRow {
-        subject: RevocationSubject::CredentialNonce(crate::base::CredentialNonce::from_bytes(
-            [1; 16],
-        )),
+        subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(1)),
         at: day(2),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after: Some(day(3)),
     }));
     for n in 0..7u64 {
         changes.push(Change::AppendLog(LogLine {
             account: a,
             at: day(n),
-            action: LogAction::Lockdown,
+            action: LogAction::Ban,
             by: None,
             detail: SmallText::new("note").unwrap(),
         }));
@@ -83,11 +100,10 @@ fn two_accounts() -> (Fixture, AccountId, AccountId) {
     f.reg
         .seed(&[Change::PutAccount(account_b), Change::PutMember(member_b)]);
     let device_b = f.add_device(b, owner_b, DeviceState::Active);
-    let (family_b, _) = f.add_family(device_b).unwrap();
     f.reg.seed(&[Change::PutRevocation(RevocationRow {
-        subject: RevocationSubject::Family(family_b),
+        subject: RevocationSubject::Device(device_b),
         at: day(1),
-        reason: RevokeReason::Idle,
+        reason: RevokeReason::DeviceRemoved,
         prune_after: None,
     })]);
     (f, a, b)
@@ -100,16 +116,15 @@ fn s9a_10_dump_load_roundtrip() {
     let dump = dump_account(&f.reg, &a).unwrap();
     assert_eq!(dump.account.account, a);
     assert_eq!(dump.members.len(), 1 + 2 + 4);
-    assert!(!dump.devices.is_empty() && !dump.families.is_empty());
+    assert!(!dump.devices.is_empty());
     assert_eq!(dump.log.len(), 7);
     assert_eq!(dump.digest, account_digest(&f.reg, &a).unwrap());
     assert_eq!(dump.rows_digest(), dump.digest);
     // rows of the other account are not in it
     assert!(dump.members.iter().all(|r| r.account == a));
     assert!(dump.devices.iter().all(|r| r.account == a));
-    assert!(dump.families.iter().all(|r| r.account == a));
     assert!(dump.log.iter().all(|r| r.account == a));
-    // the revocations are the ones tied to the account's families, devices and members
+    // the revocations are the ones tied to the account's devices and members
     assert!(dump
         .revocations
         .iter()
@@ -118,20 +133,16 @@ fn s9a_10_dump_load_roundtrip() {
         .revocations
         .iter()
         .any(|r| matches!(r.subject, RevocationSubject::Device(..))));
-    assert!(dump
-        .revocations
-        .iter()
-        .any(|r| matches!(r.subject, RevocationSubject::Family(..))));
     assert!(!dump
         .revocations
         .iter()
-        .any(|r| matches!(r.subject, RevocationSubject::CredentialNonce(..))));
-    let b_families: Vec<_> = f.reg.families_page(&b, None, PageLimit::MAX).unwrap();
-    for family in &b_families {
+        .any(|r| matches!(r.subject, RevocationSubject::KeyEpoch(..))));
+    let b_devices = f.reg.devices_page(&b, None, PageLimit::MAX).unwrap();
+    for device in &b_devices {
         assert!(!dump
             .revocations
             .iter()
-            .any(|r| r.subject == RevocationSubject::Family(family.family)));
+            .any(|r| r.subject == RevocationSubject::Device(device.device)));
     }
 
     // loaded into an empty registry: the same account digest, the same rows, the OPAQUE setup byte for byte
@@ -160,7 +171,6 @@ fn s9a_10_dump_load_roundtrip() {
     assert_eq!(again.digest, dump.digest);
     assert_eq!(again.members, dump.members);
     assert_eq!(again.devices, dump.devices);
-    assert_eq!(again.families, dump.families);
     assert_eq!(again.revocations, dump.revocations);
     assert_eq!(again.log, dump.log);
 
@@ -282,7 +292,7 @@ fn s9a_10_a_changed_byte_is_refused() {
 }
 
 /// Loading an existing account is refused, and so is a row that belongs to another account or a
-/// device or family that already exists; nothing is overwritten and nothing is written.
+/// device that already exists; nothing is overwritten and nothing is written.
 #[test]
 fn s9a_10_loading_an_existing_account_is_refused() {
     let (f, a, b) = two_accounts();
@@ -310,11 +320,9 @@ fn s9a_10_loading_an_existing_account_is_refused() {
     );
     let mut forged = dump.clone();
     forged.revocations.push(RevocationRow {
-        subject: RevocationSubject::CredentialNonce(crate::base::CredentialNonce::from_bytes(
-            [9; 16],
-        )),
+        subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(9)),
         at: day(1),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after: None,
     });
     forged.digest = forged.rows_digest();
@@ -336,13 +344,13 @@ fn s9a_10_loading_an_existing_account_is_refused() {
 }
 
 /// Every check of `load_dump` stands on its own. A registry that holds ONE row of the account (the
-/// account's row, a member, a device or a family: the other rows are not there to say so) refuses the
+/// account's row, a member or a device: the other rows are not there to say so) refuses the
 /// dump as `Exists`. A dump with ONE row of another account in one place (a member, a device, a
-/// family, a log line, or a revocation that is not tied to the account) is a `ForeignRow` even when
+/// log line, or a revocation that is not tied to the account) is a `ForeignRow` even when
 /// its digest was made to match. A refusal writes nothing.
 #[test]
 fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
-    use crate::base::{CredentialNonce, DeviceId, FamilyId, KeyEpoch, MetaGroupId};
+    use crate::base::DeviceId;
 
     let (f, a, b) = two_accounts();
     let dump = dump_account(&f.reg, &a).unwrap();
@@ -355,7 +363,6 @@ fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
         ),
         ("a member", Change::PutMember(dump.members[0].clone())),
         ("a device", Change::PutDevice(dump.devices[0].clone())),
-        ("a family", Change::PutFamily(dump.families[0].clone())),
     ];
     for (what, change) in one_row {
         let mut target = MemRegistry::new();
@@ -390,16 +397,9 @@ fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
     forged.devices[0].account = b;
     refuses("a device of another account", forged);
     let mut forged = dump.clone();
-    forged.families[0].account = b;
-    refuses("a family of another account", forged);
-    let mut forged = dump.clone();
     forged.log[0].account = b;
     refuses("a log line of another account", forged);
     for (what, subject) in [
-        (
-            "a family that is not in the dump",
-            RevocationSubject::Family(FamilyId::from_bytes([0xf1; 16])),
-        ),
         (
             "a device that is not in the dump",
             RevocationSubject::Device(DeviceId::from_bytes([0xd1; 16])),
@@ -412,16 +412,12 @@ fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
             "a key epoch",
             RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(1)),
         ),
-        (
-            "a credential nonce",
-            RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([7; 16])),
-        ),
     ] {
         let mut forged = dump.clone();
         forged.revocations.push(RevocationRow {
             subject,
             at: day(1),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: None,
         });
         refuses(&format!("a revocation of {what}"), forged);
@@ -450,17 +446,7 @@ fn s9a_10_a_dump_of_an_account_with_more_rows_than_a_page_is_complete() {
     for _ in 0..2_050 {
         let device = crate::base::DeviceId::from_bytes(f.rng.bytes::<16>());
         let row = f.device_row(account, owner, device, DeviceState::Active);
-        let token = crate::base::TokenHash::from_bytes(f.rng.bytes::<32>());
-        let family = crate::family::first(
-            account,
-            owner,
-            device,
-            crate::base::FamilyId::from_bytes(f.rng.bytes::<16>()),
-            token,
-            day(0),
-        );
         changes.push(Change::PutDevice(row));
-        changes.push(Change::PutFamily(family));
     }
     f.reg.seed(&changes);
     // the owner has 2,050 devices: the reads of one member's devices are bounded, but the account
@@ -468,7 +454,6 @@ fn s9a_10_a_dump_of_an_account_with_more_rows_than_a_page_is_complete() {
     let dump = dump_account(&f.reg, &account).unwrap();
     assert_eq!(dump.members.len(), 3 + 2_150);
     assert_eq!(dump.devices.len(), 5 + 2_050);
-    assert_eq!(dump.families.len(), 2_050);
     let mut target = MemRegistry::new();
     load_dump(&mut target, &dump).unwrap();
     assert_eq!(account_digest(&target, &account).unwrap(), dump.digest);

@@ -17,9 +17,8 @@ use futures::future::BoxFuture;
 use tokio::net::UdpSocket;
 use tokio::time::{timeout, timeout_at, Instant};
 
-use super::servers::{listed, Listed, OwnMachine, TimeServers};
+use super::servers::{Listed, OwnMachine, TimeServers};
 use super::{Asked, Clocks, Reply, Round, Rounds};
-use crate::s3d::BuildKind;
 use crate::util::dns::NodeResolver;
 
 /// So many servers are asked in a round, each of another operator as long as there are enough. Two may be silent and one may be wrong.
@@ -28,37 +27,34 @@ const SERVERS: usize = 6;
 /// An answer is never longer than its question, which has 1024 bytes and a frame.
 const PACKET_MAX: usize = 2048;
 
-/// The time servers that stand in the settings of the cluster.
-pub struct SignedServers<S> {
-    /// Reads the setting. It is read again for every round, so a change counts without a restart.
-    setting: S,
+/// The signed time servers of a cluster.
+pub struct SignedServers<L> {
+    /// Whom to ask. It is looked up again for every round, so a change of the settings counts without a restart.
+    listed: L,
     dns: NodeResolver,
-    /// The build of this server. That of a developer takes the clock of the machine when the settings name nobody.
-    kind: BuildKind,
 }
 
-impl<S> SignedServers<S>
+impl<L> SignedServers<L>
 where
-    S: Fn() -> Option<String> + Send + Sync + 'static,
+    L: Fn() -> Listed + Send + Sync + 'static,
 {
-    /// Servers that `setting` names, with addresses that `dns` finds.
-    pub fn new(setting: S, dns: NodeResolver, kind: BuildKind) -> Arc<SignedServers<S>> {
-        Arc::new(SignedServers { setting, dns, kind })
+    /// The servers that `listed` names ([`super::servers::listed`]), with addresses that `dns` finds.
+    pub fn new(listed: L, dns: NodeResolver) -> Arc<SignedServers<L>> {
+        Arc::new(SignedServers { listed, dns })
     }
 }
 
-impl<S> Rounds for SignedServers<S>
+impl<L> Rounds for SignedServers<L>
 where
-    S: Fn() -> Option<String> + Send + Sync + 'static,
+    L: Fn() -> Listed + Send + Sync + 'static,
 {
     fn round<'a>(&'a self, clocks: &'a dyn Clocks) -> BoxFuture<'a, Round> {
-        let setting = (self.setting)();
-        match (listed(setting.as_deref()), &setting, self.kind) {
-            (Listed::Servers(servers), _, _) => {
+        match (self.listed)() {
+            Listed::Servers(servers) => {
                 Box::pin(async move { ask(&servers, &self.dns, clocks).await })
             }
-            (Listed::Nobody(_), None, BuildKind::Dev) => OwnMachine.round(clocks),
-            (Listed::Nobody(why), _, _) => Box::pin(std::future::ready(Round::Nobody(why))),
+            Listed::OwnMachine => OwnMachine.round(clocks),
+            Listed::Nobody(why) => Box::pin(std::future::ready(Round::Nobody(why))),
         }
     }
 }

@@ -5,12 +5,10 @@ rows.rs and digest.rs, and hashed with the BLAKE3 of this file, which is written
 
     python3 digest_by_hand.py
 
-It prints the digest of the registry and that of its one account, twice: first in the form before suite 3, with keys
-of 32 bytes and the number of the map alone, then in the form of today, with the keys of suite 3 and the hash of the
-map. The first line has the two values that stood in digest_tests.rs at that time.
+It prints the digest of the registry and that of its one account.
 
 Who changes the format or the golden registry changes this file too, and does not copy the values out of the failed
-test.
+test. Before a change it prints the two values that stand in digest_tests.rs: so the program and the crate agree.
 """
 import hashlib
 import struct
@@ -85,60 +83,59 @@ map_hash = lambda text: hashlib.sha384(b"azlin-map-1" + b"\0" + text.encode()).d
 UNPAID = 1  # the first bit of `holds`: ReadOnlyWhy::Unpaid
 
 
-def registry(suite3):
-    signer = (lambda b: blob(u16(3) + rep(b, SIG))) if suite3 else (lambda b: rep(b, 32))
-    seal = (lambda b: blob(u16(3) + rep(b, KEM))) if suite3 else (lambda b: rep(b, 32))
+def registry():
+    signer = lambda b: blob(u16(3) + rep(b, SIG))
+    seal = lambda b: blob(u16(3) + rep(b, KEM))
     pair = lambda kem, sig: blob(u16(3) + rep(kem, KEM) + rep(sig, SIG))
     acct, owner, app = rep(0x11, 16), rep(0x21, 16), rep(0x22, 16)
-    device, pending, revoked, family = rep(0x31, 16), rep(0x32, 16), rep(0x33, 16), rep(0x41, 16)
+    device, pending, revoked = rep(0x31, 16), rep(0x32, 16), rep(0x33, 16)
     hours = lambda n: u64(n * 3600)
-    policy = (hours(1) + u8(1) + u8(10) + u8(1) + u8(0) + NONE + hours(48) + u8(0) + hours(72)
-              + u8(0) + u8(2) + u8(1) + u8(0) + blob(b"\xf0\x0d"))
+    policy = (hours(1) + u8(1) + u8(10) + u8(1) + u8(0) + NONE + hours(72) + u8(0)
+              + u8(2) + u8(1) + u8(0) + blob(b"\xf0\x0d"))
     account = (acct + word("business") + u16(0) + some(u16(2)) + u8(1) + u8(UNPAID) + some(DAY(40)) + u8(1)
                + some(blob(rep(0xA1, 40))) + some(blob(rep(0xE1, 90))) + u64(3) + some(DAY(30)) + u64(100 << 30)
-               + (some(u64(120 << 30)) if suite3 else b"") + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
+               + some(u64(120 << 30)) + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
                + many([word("audit"), word("future_thing"), word("team")]) + u64(9) + some(DAY(12)) + policy + u32(5)
-               + some(rep(0x71, 48 if suite3 else 32)) + some(seal(0x72)) + some(seal(0x73)) + some(u16(0) + u16(3) + u16(1)))
+               + some(rep(0x71, 48)) + some(seal(0x72)) + some(seal(0x73)) + some(u16(0) + u16(3) + u16(1)))
     # who has been invited has no keys yet, so a member's keys may be missing; behind them comes their number
-    k1 = some(pair(0x82, 0x83)) + u32(2) if suite3 else rep(0x81, 32) + rep(0x82, 32) + some(blob(rep(0x83, 24)))
-    k2 = some(pair(0x84, 0x85)) + u32(1) if suite3 else rep(0x84, 32) + rep(0x85, 32) + NONE
-    k3 = pair(0xB1, 0xB2) + some(u8(1) + u8(2) + POINT) if suite3 else rep(0xB1, 32) + rep(0xB2, 32) + NONE
+    k1 = some(pair(0x82, 0x83)) + u32(2)
+    k2 = some(pair(0x84, 0x85)) + u32(1)
+    k3 = pair(0xB1, 0xB2) + some(u8(1) + u8(2) + POINT)
     m_owner = (acct + owner + word("person") + word("owner") + NONE + u8(1) + u8(2) + k1 + some(u64(50 << 30))
                + u64(4) + DAY(0) + NONE + NONE)
-    app_facts = blob(b"azmail\n") + some(DAY(60)) if suite3 else word("azmail") + blob(b"\1\2\3") + DAY(60)
+    app_facts = blob(b"azmail\n") + some(DAY(60))
     m_app = (acct + app + word("app") + word("member") + some(rep(0x91, 16)) + u8(0) + u8(3) + k2 + NONE + u64(7)
              + DAY(1) + some(DAY(20)) + some(app_facts + some(word("platform"))))
     tail = some(u8(0)) + some(blob(rep(0xB3, 20))) + some(blob(rep(0xB4, 30))) + some(rep(0xB5, 32)) + some(DAY(8))
-    d_active = device + acct + owner + k3 + u8(1) + u8(0) + NONE + tail + DAY(10) + u64(2) + NONE
+    # the credential that the device named, the number of its question, the one it got, how often the storage was set
+    # back, and the answers that never reached it with their day; behind them the day on which two asked with its key
+    last = (some(some(rep(0xC1, 16)) + u32(3) + rep(0xC2, 16) + u64(1) + many([rep(0xC3, 16) + DAY(10)]))
+            + some(DAY(9)))
+    d_active = device + acct + owner + k3 + u8(1) + u8(0) + NONE + tail + DAY(10) + last + u64(2) + NONE
     d_pending = (pending + acct + owner + k3 + u8(0) + u8(2) + some(u64(1_800_172_800 + 3600)) + NONE * 5 + DAY(10)
-                 + u64(5) + NONE)
-    d_revoked = revoked + acct + owner + k3 + u8(2) + u8(0) + NONE + tail + DAY(10) + u64(2) + some(u64(6))
-    fam = (family + acct + owner + device + rep(0xC1, 32) + many([rep(0xC2, 32), rep(0xC3, 32)]) + u32(2) + u8(1)
-           + DAY(0) + DAY(9) + DAY(10) + some(DAY(11)) + some(u8(0)))
-    r_family = u8(0) + family + DAY(11) + u8(0) + NONE
-    r_device = u8(1) + revoked + DAY(12) + u8(6) + NONE
-    r_member = u8(2) + acct + app + DAY(20) + u8(7) + NONE
-    r_nonce = u8(3) + rep(0xD1, 16) + DAY(13) + u8(8) + some(DAY(14))
-    r_epoch = u8(4) + u16(0) + u32(3) + DAY(14) + u8(9) + NONE
-    log = [acct + DAY(11) + u8(0) + some(u8(0) + owner) + word("family"),
-           acct + DAY(12) + u8(5) + some(u8(2)) + word("")]
+                 + NONE + NONE + u64(5) + NONE)
+    d_revoked = revoked + acct + owner + k3 + u8(2) + u8(0) + NONE + tail + DAY(10) + last + u64(2) + some(u64(6))
+    r_device = u8(0) + revoked + DAY(12) + u8(3) + NONE
+    r_member = u8(1) + acct + app + DAY(20) + u8(4) + NONE
+    r_nonce = u8(2) + rep(0xD1, 16) + DAY(13) + u8(5) + some(DAY(14))
+    r_epoch = u8(3) + u16(0) + u32(3) + DAY(14) + u8(6) + NONE
+    log = [acct + DAY(11) + u8(9) + some(u8(0) + owner) + word("device_removed"),
+           acct + DAY(12) + u8(3) + some(u8(2)) + word("")]
     a = (b"azlin-account-state-v1\x01" + acct + b"\1" + account + section([m_owner, m_app])
-         + section([d_active, d_pending, d_revoked]) + section([fam]) + section([r_family, r_device, r_member])
-         + section(log))
+         + section([d_active, d_pending, d_revoked]) + section([r_device, r_member]) + section(log))
     first = u64(1_700_000_000)
     anchors = (many([signer(0xE2) + first + NONE + NONE])
                + many([signer(0xE3) + first + some(u64(1_900_000_000)) + some(u64(1_850_000_000))])
                + many([u16(0) + signer(0xE4) + first + NONE + NONE])
-               + (u8(1) + u64(6) + map_hash("map 6") if suite3 else u64(6)))
+               + u8(1) + u64(6) + map_hash("map 6"))
     key = (u16(0) + u8(1) + u32(3) + signer(0xF1) + some(blob(rep(0xF2, 60))) + u64(1_799_000_000)
            + u64(1_801_600_000) + u8(3) + some(u8(4))
            + many([u64(1) + blob(rep(0xF3, 48)), u64(2) + blob(rep(0xF4, 48))]))
     of_account = blake3(a)
     m = (b"azlin-registry-state-v1\x01" + section([acct + of_account])
-         + section([r_family, r_device, r_member, r_nonce, r_epoch]) + anchors + many([u64(1), u64(2), u64(3)])
+         + section([r_device, r_member, r_nonce, r_epoch]) + anchors + many([u64(1), u64(2), u64(3)])
          + section([key]))
     return blake3(m).hex(), of_account.hex()
 
-for name, suite3 in (("keys of 32 bytes", False), ("keys of suite 3", True)):
-    of_registry, of_account = registry(suite3)
-    print(f"{name}: registry {of_registry}, account {of_account}")
+of_registry, of_account = registry()
+print(f"registry {of_registry}, account {of_account}")

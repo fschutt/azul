@@ -591,6 +591,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-rustls",
@@ -614,6 +615,7 @@ dependencies = [
  "azlin-creds",
  "azlin-erasure",
  "azlin-guest-proof",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -622,6 +624,7 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-priceview",
  "azlin-proto",
@@ -1105,6 +1108,15 @@ name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "azlin-oprows"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
