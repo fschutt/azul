@@ -9,8 +9,9 @@ use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_registry::dispatch::requests::{
     NotTaken, RequestsCmd, RequestsReply, Upload as IntoRequest,
 };
-use azlin_registry::dispatch::sync::read;
+use azlin_registry::dispatch::sync::{read, NoSync};
 use azlin_registry::dispatch::{Answer, Command};
+use azlin_registry::restore::coming::{all_back, ComesBack};
 use azlin_registry::restore::ReadBy;
 use azlin_registry::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
 use azlin_registry::{RegistryRead, StoreError};
@@ -307,6 +308,7 @@ impl<S: Store, R: Reads> Allowed<S, R> {
         match row.map_err(|why| Refused::by_store(&why, doing))? {
             RowSays::There(row) => return Ok(Some(*row)),
             RowSays::NotThere => return Ok(None),
+            RowSays::StillComing => return Err(NoSync::OnTheWay.into()),
             RowSays::RightGone => {}
         }
         self.catch_up().await?;
@@ -345,12 +347,28 @@ impl<S: Store> Allowed<S, may::Read> {
             place: what.place.clone(),
             mark,
         };
-        let health = self.inner.free.store.health(&object).await;
-        health.unwrap_or_else(|why| {
-            log::info!(target: "azlin::native", "azlin/1: the servers cannot say now whether an object is whole: {why}");
-            let why = WhyNotKnown::NoAnswer;
-            ObjectHealth::NotKnown { why }
-        })
+        let not_now = ObjectHealth::NotKnown {
+            why: WhyNotKnown::NoAnswer,
+        };
+        match self.inner.free.store.health(&object).await {
+            // while a storage comes back from a copy, the pieces that nobody has now can still come
+            Ok(ObjectHealth::Lost) => match self.comes_back().await {
+                Ok(ComesBack::Whole) => ObjectHealth::Lost,
+                Ok(ComesBack::StillComing) | Err(_) => not_now,
+            },
+            Ok(health) => health,
+            Err(why) => {
+                log::info!(target: "azlin::native", "azlin/1: the servers cannot say now whether an object is whole: {why}");
+                not_now
+            }
+        }
+    }
+
+    /// Whether the files of the space are all there again, when the storage was brought back from a copy.
+    async fn comes_back(&self) -> Result<ComesBack, Refused> {
+        let (account, space) = (self.held.owner, self.held.space);
+        self.look(move |rows| all_back(rows, &account, &space))
+            .await
     }
 }
 
@@ -435,6 +453,11 @@ impl<S: Store> Allowed<S, may::Read> {
             return Err(Refused::OutOfScope);
         }
         self.catch_up().await?;
+        match self.comes_back().await? {
+            ComesBack::Whole => {}
+            // a list says of each file that is not in it that it is gone
+            ComesBack::StillComing => return Err(NoSync::OnTheWay.into()),
+        }
         let shelf = Shelf::in_bucket(&self.held.bucket, &self.held.space, sought.class);
         let mut after = after.map(|name| shelf.key(name));
         let mut list = Vec::new();

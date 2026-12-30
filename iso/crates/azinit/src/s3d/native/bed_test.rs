@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use azlin_chain::{
-    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
+    RestoreSig, RestoreSigner, Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer,
+    TimeQuestion, TimeQuestions,
 };
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -38,8 +39,10 @@ use azlin_registry::check::{identity_keys_now, Places, SignedWith};
 use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
 use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
 use azlin_registry::keys::{credential_key_standing, EpochPin, KeyPins, KeyStanding, Pinned};
+use azlin_registry::restore::coming::{all_back, ComesBack};
+use azlin_registry::restore::Plan;
 use azlin_registry::rows::{KeyKind, KeyState};
-use azlin_registry::sync_rows::ObjectAt;
+use azlin_registry::sync_rows::{FilesBack, ObjectAt, RestoreRow, SyncFact, SyncRow};
 use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 use azlin_wire::head::Header;
@@ -575,6 +578,33 @@ impl World {
         self.may_by(&self.rights, whether)
     }
 
+    /// The storage was lost and comes back from a copy. Alice's space is there, and its files come one by one.
+    pub(crate) fn comes_back(&mut self) {
+        let time = LeaderTime::from_secs(self.now);
+        let plan = Plan::read(&self.registry, RestoreEpoch::new(NOW), time).unwrap();
+        let signed = RestoreSig {
+            by: RestoreSigner::MapKey,
+            key: Hash48::ZERO,
+            sig: vec![1; 48],
+        };
+        plan.write(&mut self.registry, vec![signed]).unwrap();
+        self.files_of_the_copy(FilesBack::OnTheWay);
+    }
+
+    /// How far the files of Alice's space are, after [`World::comes_back`].
+    pub(crate) fn files_of_the_copy(&mut self, files: FilesBack) {
+        let row = RestoreRow {
+            number: RestoreEpoch::new(NOW),
+            document: Vec::new(),
+            head: None,
+            files,
+        };
+        let fact = SyncFact::Restore(HERS, row);
+        let account = ALICE;
+        let row = Change::PutSyncRow(SyncRow { account, fact });
+        self.registry.seed(&[row]);
+    }
+
     fn leader_may(&self, whether: &Whether) -> May {
         self.may_by(&self.rights_of_the_leader, whether)
     }
@@ -873,9 +903,16 @@ impl Store for Arc<Desk> {
 
     async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
         let row = self.row(place).await?;
-        Ok(match (Desk::around(self).leader_may(whether), row) {
+        let around = Desk::around(self);
+        Ok(match (around.leader_may(whether), row) {
             (May::Yes(_), Some(row)) => RowSays::There(Box::new(row)),
-            (May::Yes(_), None) => RowSays::NotThere,
+            (May::Yes(_), None) => {
+                let lies = where_lies(place.bucket().as_str(), place.key()).unwrap();
+                match all_back(&around.registry, &lies.account, &lies.space).unwrap() {
+                    ComesBack::Whole => RowSays::NotThere,
+                    ComesBack::StillComing => RowSays::StillComing,
+                }
+            }
             (
                 May::Never
                 | May::Smaller
