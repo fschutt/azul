@@ -139,6 +139,11 @@ impl Stops {
         entry: &Entry,
         apply: impl FnOnce(&MetaDb, &Entry) -> Result<RaftResponse, MetaError>,
     ) -> Result<RaftResponse, Halt> {
+        // openraft gives the number 0 to the entry that a group begins with, the list of its servers. The guard counts from 1 on,
+        // and 0 is its word for "no entry yet"
+        if entry.log_id.index == 0 {
+            return Ok(apply(db, entry)?);
+        }
         let index = LogIndex::new(entry.log_id.index);
         let hash = hash_of(entry)?;
         self.with_guard(|guard| {
@@ -236,11 +241,11 @@ fn pass_over(db: &MetaDb, entry: &Entry, skip: &PassOver) -> Result<(), MetaErro
     Ok(())
 }
 
-/// The entries that this server passed over, the newest first, at most `most` of them.
+/// The entries that this server passed over, the newest first. They are few: the operator signed for each of them.
 ///
 /// # Errors
 /// meta.db does not answer, or a row in it is damaged.
-pub fn passed_over(conn: &Connection, most: usize) -> Result<Vec<Stuck>, MetaError> {
+pub fn passed_over(conn: &Connection) -> Result<Vec<Stuck>, MetaError> {
     let mut read =
         conn.prepare("select key, value from sm_meta where substr(key, 1, length(?1)) = ?1")?;
     let rows = read.query_map([PASSED], |row| {
@@ -258,7 +263,6 @@ pub fn passed_over(conn: &Connection, most: usize) -> Result<Vec<Stuck>, MetaErr
         passed.push(Stuck { index, entry });
     }
     passed.sort_by(|one, other| other.index.cmp(&one.index));
-    passed.truncate(most);
     Ok(passed)
 }
 
