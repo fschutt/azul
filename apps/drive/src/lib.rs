@@ -165,7 +165,9 @@
 //! <drive id> burst|mass` (asked), `AZDRIVE_SYNC_ANSWERED <drive id> burst mine|mass-delete
 //! delete|mass-delete keep`, `AZDRIVE_SYNC_HACKED <drive id>`, `AZDRIVE_SYNC_RENAMED <drive id>
 //! <key>`, `AZDRIVE_SYNC_FETCHED <drive id>` (cloud-only files a copy, move or download of a
-//! plain drive's own listing waited for).
+//! plain drive's own listing waited for). A storage of an account of azlin/1, by the number of the account:
+//! `AZDRIVE_SERVER_SILENT|BACK <account> <server>`, `AZDRIVE_SERVERS_NONE|AGAIN <account>` (none of its servers
+//! answers, one does again), `AZDRIVE_SPACE_SAYS <drive id> <key of the text>`, `AZDRIVE_SPACE_ANEW <drive id>`.
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
 #[cfg(feature = "encryption")]
@@ -201,11 +203,16 @@ mod lifecycle_tests;
 mod unlock;
 #[cfg(test)]
 mod unlock_tests;
-/// The encrypted drives lock while their user is away; their transfers pause.
+/// What there is to say about the servers of a storage: one is silent, or it is back.
+#[cfg(feature = "encryption")]
+mod server_watch;
+/// What there is to say about the drive of a space: the bar over it, and the notification.
 #[cfg(feature = "encryption")]
 mod space_state;
+/// "Other storage" in Add drive: an account on a storage that somebody else runs.
 #[cfg(feature = "encryption")]
 mod storage_page;
+/// The encrypted drives lock while their user is away; their transfers pause.
 mod suspend;
 #[cfg(test)]
 mod suspend_test;
