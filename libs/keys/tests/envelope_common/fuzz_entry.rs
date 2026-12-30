@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 
 use azlin_keys::envelope::{check_shape, open, verify_signature, Envelope, RecipientSecret};
 use azlin_keys::{
-    DeviceDirectory, DeviceId, DirectoryError, Secret, SignKeypair, VerifyAt, VerifyKey,
+    DeviceDirectory, DeviceId, DirectoryError, Secret, SignKeypair, StrongKey, VerifyAt,
+    VerifyKey,
 };
 
 /// A directory that vouches for one key for every device: random bytes never carry a valid
@@ -22,6 +23,10 @@ struct AnyDevice(VerifyKey);
 impl DeviceDirectory for AnyDevice {
     fn verify_key(&self, _device: &DeviceId, _at: VerifyAt) -> Result<VerifyKey, DirectoryError> {
         Ok(self.0)
+    }
+
+    fn strong_key(&self, _device: &DeviceId, _at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        Ok(StrongKey::OnlyClassic)
     }
 }
 

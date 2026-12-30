@@ -1,6 +1,6 @@
 //! The signature sets of suite 3 in the space chain: a device whose directory row holds a signing
 //! bundle signs its entries and its cosignatures with a signature set of suite 3 and with nothing
-//! else. A directory that has no bundle for a device is read as before, with Ed25519.
+//! else. A device that has an Ed25519 key only signs no entry.
 //!
 //! The signatures here are real (`MixedVerifier`, ML-DSA-87 and Ed25519); every other test of the crate
 //! uses the fake scheme.
@@ -11,9 +11,14 @@
 
 mod common;
 
-use azlin_keys::{DeviceDirectory, DirectoryError, VerifyAt, VerifyKey};
-use azlin_seams::{max_sig_len, sign_set, DeviceId, FakeScheme, MixedVerifier};
-use azlin_spaces::{verify_entry, HistoryMode, SpaceEntry, SpaceKind, SpaceRefusal, SpaceRole};
+use azlin_keys::{DeviceDirectory, DirectoryError, StrongKey, VerifyAt, VerifyKey};
+use azlin_seams::{
+    max_sig_len, sign_set, AccountKind, AccountRole, DeviceId, FakeScheme, MemberKind,
+    MixedVerifier, SigAlg, SignatureVerifier,
+};
+use azlin_spaces::{
+    admit, verify_entry, HistoryMode, SpaceEntry, SpaceKind, SpaceRefusal, SpaceRole,
+};
 use azul_crypto::policy::Policy;
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::rng::testing::SeqRng;
@@ -51,12 +56,12 @@ impl DeviceDirectory for StrongDirectory<'_> {
         self.inner.verify_key(device, at)
     }
 
-    fn strong_key(
-        &self,
-        device: &DeviceId,
-        _at: VerifyAt,
-    ) -> Result<Option<Vec<u8>>, DirectoryError> {
-        Ok((*device == self.device).then(|| self.bundle.clone()))
+    fn strong_key(&self, device: &DeviceId, _at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        Ok(if *device == self.device {
+            StrongKey::Bundle(self.bundle.clone())
+        } else {
+            StrongKey::OnlyClassic
+        })
     }
 }
 
@@ -128,16 +133,51 @@ fn a_set_of_another_key_or_of_another_entry_is_refused() {
     );
 }
 
+/// Before the member list asked for both signatures, an entry of a device without a bundle was checked with
+/// its Ed25519 key. Now it is refused, although that one signature is right.
 #[test]
-fn a_device_without_a_bundle_is_read_with_ed25519_as_before() {
+fn a_classic_signature_alone_is_refused() {
     let w = created();
     let (_, bundle) = strong_keys(1);
-    // The bundle is device 2's: device 1 has none, and its fake signature is checked by the fake scheme.
+    // The bundle is the one of device 2, and device 1 has none.
     let dir = StrongDirectory {
         inner: &w.dir,
         device: device(2),
         bundle,
     };
     let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
-    assert!(verify_entry(&entry, &dir, &FakeScheme, w.now()).is_ok());
+    // The signature itself is good: `FakeScheme` checks it as an Ed25519 signature.
+    let key = w.dir.verify_key(&device(1), VerifyAt::Now).expect("known");
+    let good = FakeScheme.verify(SigAlg::Ed25519, key.as_bytes(), &entry.preimage, &entry.sig);
+    assert_eq!(good, Ok(()));
+    assert_eq!(
+        verify_entry(&entry, &dir, &FakeScheme, w.now()).err(),
+        Some(SpaceRefusal::OnlyClassicKey)
+    );
+}
+
+/// The same for the second signature of a quorum: it counts for nobody.
+#[test]
+fn a_classic_cosignature_does_not_count_toward_a_quorum() {
+    let mut w = World::created(AccountKind::Business, SpaceKind::Shared, HistoryMode::Full);
+    // The only manager is gone, so an administrator may add one, with a second administrator.
+    w.account.suspend(1);
+    let (keys, bundle) = strong_keys(1);
+    let dir = StrongDirectory {
+        inner: &w.dir,
+        device: device(2),
+        bundle,
+    };
+    let mut entry = w.build(device(2), grant_op(m(7), SpaceRole::Manager), &[device(3)]);
+    entry.sig = set_signed(&entry, &keys);
+    let proposal = verify_entry(&entry, &dir, &MixedVerifier::new(policy()), w.now());
+    let proposal = proposal.expect("the signer has both signatures");
+    // Member 3 is an administrator, so with both signatures the quorum of two would be there.
+    w.account
+        .add_person(3, AccountRole::Admin, MemberKind::Person);
+    let who = w.facts(device(2));
+    assert_eq!(
+        refusal_of(admit(&w.state, &proposal, &who, &w.account, w.now())),
+        SpaceRefusal::QuorumShort { have: 1, need: 2 }
+    );
 }

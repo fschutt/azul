@@ -571,6 +571,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "several_write_grants_use_the_one_with_the_most_room",
     ),
     (
+        "spaces_classic_key_taken",
+        "a_classic_signature_alone_is_refused",
+    ),
+    (
         "spaces_cosig_unchecked",
         "admin_override_needs_the_admin_quorum",
     ),
