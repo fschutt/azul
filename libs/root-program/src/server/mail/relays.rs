@@ -32,9 +32,9 @@ const ROUTES: &str = "x:MtaRoute";
 const STRATEGIES: &str = "x:MtaTlsStrategy";
 
 /// Something that this program made in the settings of the mail server.
-struct Made {
+pub(super) struct Made {
     of: &'static str,
-    id: String,
+    pub(super) id: String,
 }
 
 #[derive(Deserialize)]
@@ -78,19 +78,19 @@ struct Destroyed {
 }
 
 /// Why nothing was made.
-enum NotMade {
+pub(super) enum NotMade {
     No(No),
     /// It may be there.
     NotKnown,
 }
 
-fn create(what: impl Serialize) -> impl Serialize {
+pub(super) fn create(what: impl Serialize) -> impl Serialize {
     BTreeMap::from([("create", BTreeMap::from([("new", what)]))])
 }
 
 impl Administered<'_> {
     /// Makes one object, and says which id it has.
-    fn make(&self, of: &'static str, what: impl Serialize) -> Result<Made, NotMade> {
+    pub(super) fn make(&self, of: &'static str, what: impl Serialize) -> Result<Made, NotMade> {
         let not = |changed| match changed {
             Changed::No(no) => NotMade::No(no),
             Changed::Made | Changed::NotKnown => NotMade::NotKnown,

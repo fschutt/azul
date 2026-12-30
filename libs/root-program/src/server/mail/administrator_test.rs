@@ -122,7 +122,7 @@ fn the_administrator_gets_a_new_password_and_every_token_ends() {
     // the mail server gets the hash, and what else was in the files is still there
     assert_eq!(environment, format!("STALWART_RECOVERY_ADMIN=admin:{{SHA256}}{}\nSTALWART_PUBLIC_URL=https://mail.example.org\n", STANDARD.encode(sha256(password.as_bytes()))));
     assert_eq!(administrator, format!("STALWART_URL=http://127.0.0.1:8080\nSTALWART_USER=admin\nSTALWART_PASSWORD={password}\n"));
-    assert_eq!((for_the_server, for_root), (0o640, 0o600));
+    assert_eq!((for_the_server, for_root), (0o600, 0o600));
     // once for the password and once for the key
     assert_eq!((bed.called(RESTART), stalwart.keys.borrow().len()), (2, 1));
     assert_eq!(STANDARD.decode(&stalwart.keys.borrow()[0]).unwrap().len(), 32);

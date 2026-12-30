@@ -16,9 +16,9 @@
 //!
 //! [`app`] has these steps for the app. The work behind the orders is in `server`, which runs on the server only.
 //!
-//! All orders of this list are for admins too. None of them puts a file, a unit or a rule there whose content the order chooses: each writes what the
+//! Nearly all orders of this list are for admins too. They put no file, no unit and no rule there whose content the order chooses: each writes what the
 //! program has in itself, with ports, addresses and names of accounts filled in. Another program and another list of keys are for an owner
-//! ([`azlin_orders::frame`]).
+//! ([`azlin_orders::frame`]), and so are the program of the mail server and the password of its administrator ([`mail::program`]).
 
 #![deny(unsafe_code)]
 
@@ -309,13 +309,13 @@ impl OrderSet for Order {
 
     fn attached(&self) -> Attached {
         match self {
+            Order::Mail(order) => order.attached(),
             Order::Drive(order) => order.attached(),
             Order::LookAround
             | Order::LockDown { .. }
             | Order::OpenPort { .. }
             | Order::ClosePort { .. }
             | Order::SecurityUpdates
-            | Order::Mail(_)
             | Order::Accounts(_)
             | Order::Watch(_) => Attached::Nothing,
         }

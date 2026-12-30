@@ -117,7 +117,8 @@ impl OwnedServer<'_> {
             | No::NotWritten
             | No::NotStarted
             | No::OldTokens
-            | No::NotReloaded => self.refused(&no),
+            | No::NotReloaded
+            | No::Program(_) => self.refused(&no),
         }
     }
 

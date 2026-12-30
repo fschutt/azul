@@ -1,0 +1,287 @@
+use std::os::unix::fs::MetadataExt as _;
+
+use azlin_orders::{frame, testing::HOSTILE, Ended, Role};
+
+use super::{
+    fake::{archive, bed, name, own, send, Mode, World, PASSWD, VERSION},
+    *,
+};
+use crate::{
+    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey},
+    server::bed::Bed,
+    No as RootNo, Order as RootOrder,
+};
+
+const UNIT: &str = "/etc/systemd/system/stalwart.service";
+const CLI: &str = "/etc/stalwart/cli.env";
+const PROGRAM: &str = "/opt/stalwart/1.4.0/stalwart";
+
+type Own = Ended<crate::Done, RootNo>;
+
+fn did(done: ProgramDone) -> Own {
+    Ended::Done(crate::Done::Mail(Done::Program(done)))
+}
+
+fn no(no: ProgramNo) -> Own {
+    Ended::No(RootNo::Mail(No::Program(no)))
+}
+
+fn lock_down(bed: &Bed) {
+    assert!(matches!(bed.owned.own(RootOrder::LockDown { open: BTreeSet::new() }), Ended::Done(_)));
+    let of = bed.owned.now();
+    bed.owned.bed.later(Duration::from_secs(5));
+    assert_eq!(bed.owned.frame(frame::Order::Keep { of }), Ended::Done(frame::Done::Kept));
+}
+
+fn set_up(bed: &Bed) -> Own {
+    own(bed, Order::SetUp { version: VERSION, domain: name("example.org"), host: name("mail.example.org") })
+}
+
+fn stand(ended: Own) -> Stand {
+    match ended {
+        Ended::Done(crate::Done::Mail(Done::Program(ProgramDone::SetUp(stand) | ProgramDone::Looked(stand)))) => stand,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn look(bed: &Bed) -> Stand {
+    stand(own(bed, Order::Look { domain: name("example.org"), host: name("mail.example.org") }))
+}
+
+/// A server that is locked down and has the program.
+fn ready(name: &str) -> (Bed, std::rc::Rc<World>) {
+    let (bed, world) = bed(name);
+    lock_down(&bed);
+    assert_eq!(send(&bed, VERSION, &archive(b"program")), did(ProgramDone::Brought));
+    (bed, world)
+}
+
+/// One that has a mail server too.
+fn whole(name: &str) -> (Bed, std::rc::Rc<World>) {
+    let (bed, world) = ready(name);
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    (bed, world)
+}
+
+#[test]
+fn the_program_lies_beside_and_does_not_run() {
+    let (bed, world) = bed("mail-bring");
+    assert_eq!(send(&bed, VERSION, &archive(b"program")), did(ProgramDone::Brought));
+    assert_eq!(bed.owned.bed.text(PROGRAM), "program");
+    let about = fs::metadata(bed.owned.bed.at(PROGRAM)).unwrap();
+    assert_eq!((about.mode() & 0o7777, about.uid()), (0o755, azlin_orders::server::kernel::user()));
+    let stand = look(&bed);
+    assert_eq!((stand.program, stand.brought, stand.runs), (Program::None, Seen::Known(BTreeSet::from([VERSION])), Seen::Known(Runs::No)));
+    assert_eq!(world.called("systemctl restart"), 0);
+}
+
+#[test]
+fn a_program_that_is_not_what_the_order_says_goes_again() {
+    let (bed, world) = bed("mail-bring-other");
+    assert_eq!(send(&bed, VERSION, b"no archive"), no(ProgramNo::Archive));
+    *world.says.borrow_mut() = "1.3.2\n".to_string();
+    assert_eq!(send(&bed, VERSION, &archive(b"old")), no(ProgramNo::OtherVersion));
+    world.fails.borrow_mut().insert("/");
+    assert_eq!(send(&bed, VERSION, &archive(b"for another processor")), no(ProgramNo::DoesNotStart));
+    assert_eq!(fs::read_dir(bed.owned.bed.at("/opt/stalwart/1.4.0")).unwrap().count(), 0, "nothing is left");
+    assert_eq!(set_up(&bed), no(ProgramNo::NotBrought));
+}
+
+/// Somebody who can write in the folder could put another program in the place of the one that was looked at.
+#[test]
+fn a_folder_that_others_can_write_in_is_not_used() {
+    let (bed, _) = bed("mail-bring-folder");
+    let folder = bed.owned.bed.at("/opt");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(send(&bed, VERSION, &archive(b"program")), no(ProgramNo::NotWritten));
+}
+
+#[test]
+fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
+    let (bed, world) = ready("mail-set-up");
+    let found = stand(set_up(&bed));
+    assert_eq!(
+        found,
+        Stand {
+            program: Program::Is(VERSION),
+            brought: Seen::Known(BTreeSet::from([VERSION])),
+            runs: Seen::Known(Runs::Yes),
+            answers: Answers::Yes,
+            ports: Seen::Known(PORTS.into_iter().collect()),
+            differs: vec![],
+            used: Seen::Known(25),
+            certificate: Seen::Known(Certificate::Own),
+            domains: Seen::Known(vec![Domain {
+                name: "example.org".into(),
+                keys: vec![PublicKey { selector: "v1-rsa".into(), kind: KeyKind::Rsa, key: "QUJD".to_string() }],
+            }]),
+        }
+    );
+    assert_eq!(world.mode.get(), Mode::Service);
+    // the pages of its administration are off before it runs as a service, so it never fetches them
+    assert_eq!(world.kept.borrow()["x:Application"]["w"]["enable"], false);
+    assert_eq!(world.kept.borrow()["x:SystemSettings"]["singleton"]["defaultHostname"], "mail.example.org");
+    assert_eq!(world.kept.borrow()["x:Http"]["singleton"]["allowedEndpoints"]["else"], "404");
+
+    let (password, changes, starts) = (bed.owned.bed.text(CLI), world.changes.borrow().len(), world.called("systemctl restart"));
+    assert_eq!(stand(set_up(&bed)), found);
+    assert_eq!((bed.owned.bed.text(CLI), world.changes.borrow().len(), world.called("systemctl restart")), (password, changes, starts));
+}
+
+/// The mail and the settings of a mail server that is there stay as they are, and only what is missing comes back.
+#[test]
+fn a_part_that_is_missing_comes_back_without_the_first_start() {
+    let (bed, world) = whole("mail-set-up-part");
+    let recoveries = || world.called("systemctl stop stalwart-recovery.service");
+    let before = recoveries();
+    world.kept.borrow_mut().get_mut("x:NetworkListener").unwrap().retain(|_, one| one["name"] != "imaps");
+    world.kept.borrow_mut().get_mut("x:Application").unwrap().get_mut("w").unwrap()["enable"] = true.into();
+    assert_eq!(look(&bed).differs, [Difference { part: Part::Listener(Listener::Imaps), is: Is::Missing }]);
+    let found = stand(set_up(&bed));
+    assert_eq!((found.differs, found.ports), (vec![], Seen::Known(PORTS.into_iter().collect())));
+    assert_eq!(recoveries(), before, "it ran, so it was asked as it ran");
+    assert_eq!(world.kept.borrow()["x:Application"]["w"]["enable"], true, "somebody switched them on");
+}
+
+/// The server lost its power after the files and before the first settings.
+#[test]
+fn a_set_up_that_was_cut_off_goes_on() {
+    let (bed, world) = whole("mail-set-up-again");
+    world.kept.borrow_mut().remove("x:NetworkListener");
+    let password = bed.owned.bed.text(CLI);
+    let found = stand(set_up(&bed));
+    assert_eq!((found.answers, found.differs, bed.owned.bed.text(CLI)), (Answers::Yes, vec![], password));
+}
+
+#[test]
+fn what_is_in_the_way_is_said_before_anything_changes() {
+    let (bed, world) = bed("mail-set-up-no");
+    let is_new = || !bed.has(UNIT) && !bed.has(CLI) && !bed.owned.bed.text(PASSWD).contains("stalwart");
+    assert_eq!(set_up(&bed), no(ProgramNo::NotBrought));
+    assert_eq!(send(&bed, VERSION, &archive(b"program")), did(ProgramDone::Brought));
+    assert_eq!(set_up(&bed), no(ProgramNo::NotLockedDown));
+    lock_down(&bed);
+    world.listen(33, &[22, 80]);
+    assert_eq!(set_up(&bed), no(ProgramNo::PortTaken(80)));
+    // another program at the port of the administration would be asked with the password
+    world.listen(33, &[8080]);
+    assert_eq!(set_up(&bed), no(ProgramNo::PortTaken(8080)));
+    fs::write(bed.owned.bed.at("/proc/net/tcp"), "head\nnonsense\n").unwrap();
+    assert_eq!(set_up(&bed), no(ProgramNo::PortsNotKnown));
+    assert!(is_new());
+    world.listen(0, &[22]);
+    bed.owned.bed.put(UNIT, "[Service]\nExecStart=/usr/bin/stalwart\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::OtherService));
+    assert_eq!(own(&bed, Order::TakeAway), no(ProgramNo::OtherService));
+    assert_eq!(bed.owned.bed.text(UNIT), "[Service]\nExecStart=/usr/bin/stalwart\n");
+}
+
+/// Its data are the ones of the version that runs, and going back from a newer one is a work of its own.
+#[test]
+fn another_version_does_not_come_by_the_way() {
+    let (bed, world) = whole("mail-set-up-version");
+    let newer = Version { major: 1, minor: 5, patch: 0 };
+    *world.says.borrow_mut() = "1.5.0\n".to_string();
+    assert_eq!(send(&bed, newer, &archive(b"newer")), did(ProgramDone::Brought));
+    assert_eq!(own(&bed, Order::SetUp { version: newer, domain: name("example.org"), host: name("mail.example.org") }), no(ProgramNo::OtherRuns(VERSION)));
+    assert_eq!(look(&bed).program, Program::Is(VERSION));
+    assert_eq!(bed.owned.bed.text(PROGRAM), "program");
+}
+
+#[test]
+fn an_error_in_the_middle_leaves_no_second_mail_server() {
+    let (bed, world) = ready("mail-set-up-half");
+    let half = |why| Ended::Stopped { why: RootNo::Mail(why), left: Left::Changed };
+    world.refuses.set(Some("x:Domain"));
+    assert_eq!(set_up(&bed), half(No::Program(ProgramNo::Setting(Part::Domain))));
+    assert_ne!(world.mode.get(), Mode::Recovery);
+    world.refuses.set(None);
+    world.silent.set(Some("x:Http"));
+    assert!(matches!(set_up(&bed), Ended::NotKnown(_)), "nobody knows whether the rule is there");
+    assert_ne!(world.mode.get(), Mode::Recovery);
+    world.silent.set(None);
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    // the domain and each listener are there once
+    assert_eq!((world.ids("x:Domain").len(), world.ids("x:NetworkListener").len(), world.ids("x:Account").len()), (1, 7, 1));
+}
+
+#[test]
+fn a_service_that_does_not_come_up_is_no_success() {
+    let (bed, world) = ready("mail-set-up-start");
+    world.fails.borrow_mut().insert("systemctl enable");
+    assert_eq!(set_up(&bed), Ended::Stopped { why: RootNo::Mail(No::Program(ProgramNo::NotAtStart)), left: Left::Changed });
+    world.fails.borrow_mut().clear();
+    world.fails.borrow_mut().insert("useradd");
+    bed.owned.bed.put(PASSWD, "root:x:0:0:root:/root:/bin/bash\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::NoAccount));
+}
+
+#[test]
+fn the_domain_gets_its_certificate_from_one_authority() {
+    let (bed, world) = whole("mail-certificate");
+    let contact = crate::mail::Address::try_from("anna@example.org".to_string()).unwrap();
+    let ask = |domain: &str| own(&bed, Order::GetCertificate { domain: name(domain), contact: contact.clone() });
+    assert_eq!(ask("example.org"), did(ProgramDone::CertificateAsked));
+    assert_eq!(ask("example.org"), did(ProgramDone::CertificateAsked));
+    let kept = world.kept.borrow();
+    let authorities = &kept["x:AcmeProvider"];
+    assert_eq!((authorities.len(), &authorities["n0"]["contact"]["anna@example.org"]), (1, &true.into()));
+    assert_eq!(kept["x:Domain"]["n0"]["certificateManagement"]["acmeProviderId"], "n0");
+    drop(kept);
+    assert_eq!(ask("other.example"), no(ProgramNo::NoDomain));
+    // it is stored, and the running mail server did not take it up
+    world.refuses.set(Some("x:Action"));
+    assert_eq!(ask("example.org"), Ended::Stopped { why: RootNo::Mail(No::NotReloaded), left: Left::Changed });
+}
+
+#[test]
+fn the_mail_stays_when_the_mail_server_goes() {
+    let (bed, world) = whole("mail-take-away");
+    let password = bed.owned.bed.text(CLI);
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert!(!bed.has(UNIT) && bed.has("/var/lib/stalwart/data") && world.mode.get() == Mode::Off);
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway), "twice is no error");
+    // and it comes back with its password
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(bed.owned.bed.text(CLI), password);
+}
+
+#[test]
+fn only_an_owner_sees_the_password_or_brings_a_program() {
+    let (bed, _) = whole("mail-show");
+    let Ended::Done(crate::Done::Mail(Done::Program(ProgramDone::Administrator { user, password }))) = own(&bed, Order::ShowAdministrator) else { panic!("no password") };
+    assert_eq!(user, "admin");
+    assert!(bed.owned.bed.text(CLI).contains(password.expose()));
+    let admin = bed.owned.let_in("Bert", Role::Admin);
+    let order = azlin_orders::Act::Own(RootOrder::Mail(crate::mail::Order::Program(Order::ShowAdministrator)));
+    let bytes = azlin_orders::seal(&admin, bed.owned.server, bed.owned.now().next().unwrap(), &order, &mut azlin_orders::OsRng).unwrap();
+    let ended: Own = azlin_orders::testing::read(&bed.owned.take(&bytes));
+    assert_eq!(ended, Ended::Refused(azlin_orders::Refusal::NotAllowed { needs: Role::Owner }));
+}
+
+#[test]
+fn the_machine_says_what_it_is_made_of() {
+    let (bed, _) = bed("mail-machine");
+    let machine = || match own(&bed, Order::LookAtMachine) {
+        Ended::Done(crate::Done::Mail(Done::Program(ProgramDone::Machine(machine)))) => machine,
+        other => panic!("{other:?}"),
+    };
+    let found = machine();
+    assert_eq!((found.system, found.memory, found.free), (Seen::NotKnown, Seen::NotKnown, Seen::Known(30_000 * 1024)));
+    assert_eq!(found.address, Seen::Known(std::net::Ipv4Addr::new(192, 0, 2, 7)));
+    fs::write(bed.owned.bed.at("/proc/meminfo"), "MemTotal:        2030412 kB\nMemFree:          100000 kB\n").unwrap();
+    fs::create_dir_all(bed.owned.bed.at("/usr/lib")).unwrap();
+    bed.owned.bed.put("/usr/lib/os-release", "NAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n");
+    let found = machine();
+    assert_eq!((found.system, found.memory), (Seen::Known("Debian GNU/Linux 13 (trixie)".into()), Seen::Known(2_030_412 * 1024)));
+}
+
+/// No name of an order becomes a word of a command, except the version, which is numbers and dots.
+#[test]
+fn no_name_of_an_order_reaches_a_program() {
+    let (_bed, world) = whole("mail-words");
+    for call in world.calls.borrow().iter() {
+        assert!(!call.contains("example.org") && HOSTILE.iter().filter(|hostile| !hostile.is_empty()).all(|hostile| !call.contains(hostile)), "{call}");
+    }
+}

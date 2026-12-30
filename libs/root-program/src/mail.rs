@@ -1,11 +1,12 @@
 //! The orders about the mail server on a server (Stalwart). It is a program of its own: `azlin-root` talks to it as its administrator.
 
+pub mod program;
 pub mod relays;
 pub mod ways;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::{Does, Role, SecretText};
+use azlin_orders::{Attached, Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
 use self::{
@@ -44,6 +45,8 @@ pub enum Order {
         #[serde(with = "azlin_orders::secret")]
         password: SecretText,
     },
+    /// Something about the program of the mail server itself.
+    Program(program::Order),
 }
 
 /// The limit for mail that is put into a mailbox and did not come over the network.
@@ -156,6 +159,7 @@ impl Order {
             Order::SetRelays { .. } => "mail-set-relays",
             Order::SetUploads { .. } => "mail-set-uploads",
             Order::TryMailbox { .. } => "mail-try-mailbox",
+            Order::Program(order) => order.word(),
         }
     }
 
@@ -173,6 +177,7 @@ impl Order {
             | Order::SetUploads { .. }
             // a message comes and goes
             | Order::TryMailbox { .. } => Does::Changes,
+            Order::Program(order) => order.does(),
         }
     }
 
@@ -195,6 +200,24 @@ impl Order {
             Order::SetUploads { .. } => Role::Admin,
             // whoever gives it has the password already
             Order::TryMailbox { .. } => Role::Admin,
+            Order::Program(order) => order.least(),
+        }
+    }
+
+    #[must_use]
+    pub fn attached(&self) -> Attached {
+        match self {
+            Order::Program(order) => order.attached(),
+            Order::AddMailbox { .. }
+            | Order::NewPassword { .. }
+            | Order::LockMailbox { .. }
+            | Order::ListMailboxes { .. }
+            | Order::ListServer
+            | Order::EndWays { .. }
+            | Order::NewAdministrator
+            | Order::SetRelays { .. }
+            | Order::SetUploads { .. }
+            | Order::TryMailbox { .. } => Attached::Nothing,
         }
     }
 }
@@ -212,6 +235,7 @@ pub enum Done {
     Relays(OldRelays),
     Uploads(Uploads),
     Tried(Tried),
+    Program(program::Done),
 }
 
 /// What became of the message to a mailbox. The time is the one from the moment when the mail server took it.
@@ -388,6 +412,7 @@ pub enum No {
     NotStored,
     /// The mail server has the new settings, and works with the old ones until it starts again.
     NotReloaded,
+    Program(program::No),
 }
 
 #[cfg(test)]

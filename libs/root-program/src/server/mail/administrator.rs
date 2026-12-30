@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use azlin_known::Read;
 use azlin_orders::{
-    server::{account, Account, Carried, Content, Place},
+    server::{Carried, Content, Place},
     Left, Rng, SecretText,
 };
 use azul_crypto::compat::sha256;
@@ -20,19 +20,24 @@ use serde::Serialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::{made, random, Administered, Changed, Domain, MailServer, ADMINISTRATOR, ADMINISTRATOR_MOST, MAIL_USER};
+use super::{made, random, Administered, Changed, Domain, MailServer, ADMINISTRATOR, ADMINISTRATOR_MOST};
 use crate::{
     mail::{Done, No},
     server::system::{Answered, System},
 };
 
 /// What the mail server gets as its environment. Its line for the administrator has the hash of the password and never the password.
-const ENVIRONMENT: &str = "/etc/stalwart/stalwart.env";
-const SERVICE: &str = "stalwart.service";
+pub(super) const ENVIRONMENT: &str = "/etc/stalwart/stalwart.env";
+pub(super) const SERVICE: &str = "stalwart.service";
 /// How long the mail server may take to stop and start. It ends its connections first.
-const TO_START: Duration = Duration::from_secs(120);
+pub(super) const TO_START: Duration = Duration::from_secs(120);
 /// How often it is asked whether it answers, once a second.
 const TRIES: u32 = 60;
+
+/// How the mail server is told the password: `admin:{SHA256}...`. 192 random bits need no slow hash.
+pub(super) fn hash_of(password: &str) -> String {
+    format!("admin:{{SHA256}}{}", STANDARD.encode(sha256(password.as_bytes())))
+}
 
 /// Both files that hold the password: the one for the mail server, and the one from which this program reads it.
 struct Files {
@@ -70,22 +75,20 @@ impl Files {
         Ok(Files { environment: read(ENVIRONMENT)?, administrator: read(ADMINISTRATOR)? })
     }
 
-    /// The same files with another password. 192 random bits need no slow hash.
+    /// The same files with another password.
     fn with(&self, password: &SecretText) -> Result<Files, No> {
-        let hash = format!("admin:{{SHA256}}{}", STANDARD.encode(sha256(password.expose().as_bytes())));
         let named = with_value(&self.administrator.bytes, "STALWART_USER", "admin")?;
         Ok(Files {
-            environment: Content { bytes: with_value(&self.environment.bytes, "STALWART_RECOVERY_ADMIN", &hash)?, mode: 0o640 },
+            environment: Content { bytes: with_value(&self.environment.bytes, "STALWART_RECOVERY_ADMIN", &hash_of(password.expose()))?, mode: 0o600 },
             administrator: Content { bytes: with_value(&named, "STALWART_PASSWORD", password.expose())?, mode: 0o600 },
         })
     }
 
     /// Writes both, starts the mail server anew and waits until it answers to the password in them.
     fn take_up(&self, server: &dyn MailServer, system: &dyn System, place: &Place) -> Result<(), No> {
-        let Read::Known(Account { group, .. }) = account(place, MAIL_USER) else { return Err(No::NotThere) };
-        // systemd reads this file for the mail server as root. The group is the one that the set-up gave it
+        // systemd reads the first one as root, and gives the mail server what is in it
         place
-            .put_for(Path::new(ENVIRONMENT), &self.environment, Account { user: place.user(), group })
+            .put(Path::new(ENVIRONMENT), &self.environment)
             .and_then(|()| place.put(Path::new(ADMINISTRATOR), &self.administrator))
             .map_err(|_| No::NotWritten)?;
         restart(server, system, place)
@@ -98,6 +101,10 @@ pub(super) fn restart(server: &dyn MailServer, system: &dyn System, place: &Plac
         Answered::Well(_) => {}
         Answered::Badly | Answered::NotThere | Answered::NoAnswer => return Err(No::NotStarted),
     }
+    until_it_answers(server, place)
+}
+
+pub(super) fn until_it_answers(server: &dyn MailServer, place: &Place) -> Result<(), No> {
     let mut last = No::NotUp;
     for _ in 0..TRIES {
         let asked = Administered::new(server, place).and_then(|mail| mail.ask(&json!([["x:Domain/get", { "ids": null, "properties": ["name"] }, "d"]])));

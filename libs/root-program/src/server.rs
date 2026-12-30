@@ -237,7 +237,8 @@ impl Root {
 
 impl Work for Root {
     type Orders = Order;
-    const FILE_MOST: u64 = crate::drive::FILE_MOST;
+    /// The largest one of all orders here. Nothing else of a file is looked at before its digest fits the signed order.
+    const FILE_MOST: u64 = crate::mail::program::FILE_MOST;
 
     fn rights(order: &Order) -> &'static [Right] {
         match order {
@@ -264,7 +265,7 @@ impl Work for Root {
                 Err(NotOn { why, left: Left::AsBefore }) => Carried::No(why.into()),
                 Err(NotOn { why, left }) => Carried::Stopped { why: why.into(), left },
             },
-            Order::Mail(order) => match mail::carry_out(order, &*self.mail, &*self.system, desk.place(), &mut OsRng) {
+            Order::Mail(order) => match mail::carry_out(order, mail::Here { server: &*self.mail, system: &*self.system, place: desk.place(), proc: &self.proc }, desk.file(), &mut OsRng) {
                 Carried::Done(done) => Carried::Done(Done::Mail(done)),
                 Carried::No(no) => Carried::No(No::Mail(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },

@@ -29,7 +29,7 @@ use super::{
     drive::{Side, PROGRAM},
     mail::{self, MailServer},
     outside,
-    system::{as_nobody, Answered, Said, System},
+    system::{as_nobody, as_service, Answered, Said, System},
 };
 use crate::{
     drive::Runs,
@@ -196,15 +196,6 @@ fn timer(system: &dyn System, place: &Place) -> Result<Timer, No> {
         // the file is from a newer version than the program
         (None, _) if value("AZ-ERROR=").is_some() => Ok(Timer::OldProgram),
         (Some(_) | None, _) => Err(No::NotRead),
-    }
-}
-
-/// Runs a program that writes the list of the accounts, or gives a folder away. It runs as a service of its own, because this process has given up the
-/// rights for that.
-fn as_service(system: &dyn System, words: &[&str], or: No) -> Result<(), No> {
-    match system.ask("systemd-run", &[&["--wait", "--collect", "--quiet", "--pipe", "--"][..], words].concat()) {
-        Answered::Well(_) => Ok(()),
-        Answered::Badly | Answered::NotThere | Answered::NoAnswer => Err(or),
     }
 }
 

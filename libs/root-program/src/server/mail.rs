@@ -20,6 +20,7 @@ mod link;
 mod live_test;
 mod lock;
 mod password;
+mod program;
 mod relays;
 mod reports;
 mod sending;
@@ -35,7 +36,7 @@ use std::{
 
 use azlin_known::Read;
 use azlin_orders::{
-    server::{account, Account, Carried, Content, Place, Right},
+    server::{account, Account, Carried, Content, FileOf, Place, Right},
     Left, Rng, SecretText,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -267,8 +268,8 @@ fn basic(user: &str, password: &str) -> Zeroizing<String> {
     login
 }
 
-/// The sign-in of the administrator.
-fn login(place: &Place) -> Result<Zeroizing<String>, No> {
+/// The name and the password of the administrator.
+fn administrator(place: &Place) -> Result<(String, SecretText), No> {
     let file = match place.read(Path::new(ADMINISTRATOR), ADMINISTRATOR_MOST) {
         Read::Known(file) => file,
         Read::NotThere => return Err(No::NotThere),
@@ -286,12 +287,13 @@ fn login(place: &Place) -> Result<Zeroizing<String>, No> {
             _ => Err(No::Administrator),
         }
     };
-    Ok(basic(value("STALWART_USER=")?, value("STALWART_PASSWORD=")?))
+    Ok((value("STALWART_USER=")?.to_string(), SecretText::new(value("STALWART_PASSWORD=")?.to_string())))
 }
 
 impl<'a> Administered<'a> {
     fn new(server: &'a dyn MailServer, place: &Place) -> Result<Administered<'a>, No> {
-        let login = login(place)?;
+        let (name, password) = administrator(place)?;
+        let login = basic(&name, password.expose());
         match account(place, MAIL_USER) {
             Read::Known(Account { user, .. }) => Ok(Administered { server, user, login }),
             Read::NotThere => Err(No::NotThere),
@@ -470,11 +472,23 @@ pub fn rights(order: &Order) -> &'static [Right] {
         | Order::SetRelays { .. }
         | Order::SetUploads { .. }
         | Order::TryMailbox { .. } => &[Right::Files],
+        Order::Program(order) => program::rights(order),
     }
 }
 
-/// Carries the order out.
-pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, place: &Place, rng: &mut dyn Rng) -> Carried<Done, No> {
+/// The machine that an order is about, with the mail server on it.
+#[derive(Clone, Copy)]
+pub struct Here<'a> {
+    pub server: &'a dyn MailServer,
+    pub system: &'a dyn System,
+    pub place: &'a Place,
+    /// `/proc`
+    pub proc: &'a Path,
+}
+
+/// Carries the order out. `file` is the one that came with it.
+pub fn carry_out(order: Order, here: Here<'_>, file: &FileOf, rng: &mut dyn Rng) -> Carried<Done, No> {
+    let Here { server, system, place, proc: _ } = here;
     match order {
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
@@ -486,6 +500,7 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
         Order::SetRelays { relays } => relays::set(server, place, &relays, rng),
         Order::SetUploads { uploads } => uploads::set(server, system, place, uploads),
         Order::TryMailbox { address, password } => trial::try_mailbox(server, place, &address, &password, rng),
+        Order::Program(order) => program::carry_out(order, here, file, rng),
     }
 }
 

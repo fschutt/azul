@@ -3,6 +3,7 @@
 //! Each is started by its path with words of its own. No shell is between, so a word stays one word whatever is in it.
 
 use std::{
+    net::{IpAddr, Ipv4Addr, UdpSocket},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -72,6 +73,17 @@ pub trait System {
         processes::end(proc, process, signal)
     }
 
+    /// The address with which the server talks to others.
+    fn own_address(&self) -> Option<Ipv4Addr> {
+        // the kernel picks it when the other end is named, and nothing is sent. Any address of the internet will do
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect((Ipv4Addr::new(1, 1, 1, 1), 53)).ok()?;
+        match socket.local_addr().ok()?.ip() {
+            IpAddr::V4(address) => Some(address),
+            IpAddr::V6(_) => None,
+        }
+    }
+
     /// Lets time go by, for a program that needs a moment to end.
     fn wait(&self, time: Duration) {
         std::thread::sleep(time);
@@ -96,6 +108,15 @@ pub fn as_nobody(system: &dyn System, words: &[&str], input: Input, time: Durati
     ];
     // systemd ends it, and says so in a moment
     system.said("systemd-run", &[&as_service[..], words].concat(), input, time + Duration::from_secs(10))
+}
+
+/// Runs a program that writes the list of the accounts, or gives a folder away. It runs as a service of its own, because this process has given up the
+/// rights for that.
+pub fn as_service<N>(system: &dyn System, words: &[&str], or: N) -> Result<(), N> {
+    match system.ask("systemd-run", &[&["--wait", "--collect", "--quiet", "--pipe", "--"][..], words].concat()) {
+        Answered::Well(_) => Ok(()),
+        Answered::Badly | Answered::NotThere | Answered::NoAnswer => Err(or),
+    }
 }
 
 /// The server that the program runs on.
