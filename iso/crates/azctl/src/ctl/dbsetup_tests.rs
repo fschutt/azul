@@ -93,15 +93,13 @@ async fn arch31_4p_each_database_takes_its_own_schema_and_records_its_version() 
         version.first().unwrap().i64("version"),
         azlin_proto::hrana::SCHEMA_VERSION
     );
-    // the other three databases have a file too, and `rel`, `fleet`, `tele` and `bulk` have none
-    for db in NEW {
-        let (h, _) = standin_handle(db);
-        apply(&h)
+    // every database has a file, and a handle that takes the tables of its own database alone accepts it
+    for db in Db::ALL {
+        let (_, client) = standin_handle(db);
+        apply(&Handle::apart(db, client))
             .await
             .unwrap_or_else(|e| panic!("{}: {e:#}", db.name()));
     }
-    let (fleet, _) = standin_handle(Db::Fleet);
-    assert!(apply(&fleet).await.is_err());
     // a handle of biz refuses accounts' file
     let (biz, _) = standin_handle(Db::Biz);
     let e = biz

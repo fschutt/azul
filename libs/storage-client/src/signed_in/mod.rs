@@ -1,0 +1,34 @@
+//! What a device that is signed in knows of its account: who is in the team, who may do what in a space, and the keys
+//! that open it.
+//!
+//! Everything here is worked out on this device. A server hands out signed entries and sealed keys, and each entry is
+//! checked again as the servers checked it when it came in ([`TeamLog::take`], [`MemberList::take`]).
+//!
+//! Example: somebody has broken into a server. He cannot write "Eve is a manager" into the member list of a space, for
+//! no device of a manager signs that. What he can do is to show an old list, in which the stolen phone still counts. So
+//! this device keeps the last place that it has ever seen of each list ([`Remembered`]), and a list that ends before
+//! that place is an alarm ([`BadList::EndsBefore`]).
+//!
+//! | part | what it does |
+//! |---|---|
+//! | `team` | the team log, entry by entry, and the team as it was at an earlier time |
+//! | `space` | the member list of a space, each entry judged by the team of its own time |
+//! | `view` | what the rules of a space ask about the team |
+//! | `keys` | the keys of a space, opened, each compared with the signed list |
+//! | `new_space` | the first entry and the first key of a space |
+//! | `read` | the way to the servers |
+
+mod bad;
+mod keys;
+mod new_space;
+mod read;
+mod space;
+mod team;
+mod view;
+
+pub use bad::{BadList, List, WhyNot};
+pub use keys::{NoSpaceKey, OpensWith, SpaceKeys};
+pub use new_space::{NewSpace, NoSpace};
+pub use read::{read_keys, read_person, read_space, read_team, NotRead, Remembered};
+pub use space::{MemberList, Who};
+pub use team::TeamLog;

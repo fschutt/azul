@@ -95,7 +95,7 @@ impl Client {
     /// says `again: Already`.
     async fn add<Q>(&self, question: Q, change: Bytes) -> Result<Claimed<EntryAdded>, NotDone>
     where
-        Q: Ask<Answer = EntryAdded> + Clone + Send + Sync,
+        Q: Ask<Answer = EntryAdded> + Clone + Send + Sync + 'static,
     {
         let make = |_| Ok(question.clone());
         let answer = self.ask(make, change, 0, Whom::Leader).await;

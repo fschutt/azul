@@ -44,11 +44,7 @@ impl Client {
     ///
     /// The storage could not be asked for the whole list, or for [`KeysOf::Note`] and [`KeysOf::Missing`], which are no lists of keys:
     /// they have [`Client::note`] and [`Client::missing_keys`].
-    pub async fn wrapped_keys(
-        &self,
-        of: KeysOf,
-        from: Epoch,
-    ) -> Result<Vec<WrappedKey>, NotDone> {
+    pub async fn wrapped_keys(&self, of: KeysOf, from: Epoch) -> Result<Vec<WrappedKey>, NotDone> {
         match of {
             KeysOf::Owner | KeysOf::Space { .. } | KeysOf::Group { .. } => {}
             KeysOf::Note | KeysOf::Missing { .. } => return Err(unwritable()),
@@ -134,7 +130,9 @@ impl Client {
             let added = WrapsAdded::decode(&answer.body).map_err(odd_after_a_write)?;
             let pairs = added.pairs(wraps).map_err(odd_after_a_write)?.into_iter();
             Ok(Claimed::of(
-                pairs.map(|(wrap, became)| (wrap.clone(), *became)).collect(),
+                pairs
+                    .map(|(wrap, became)| (wrap.clone(), *became))
+                    .collect(),
             ))
         }))
         .await
