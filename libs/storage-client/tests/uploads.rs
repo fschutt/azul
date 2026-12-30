@@ -2,15 +2,17 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use azlin_client::{Client, ClientSettings, Found, Lost, NotDone, Resumed, Step, Stored, Uploads};
-use azlin_content::PackId;
+use azlin_client::{
+    Client, ClientSettings, Found, Limits, Lost, NotDone, Resumed, Step, Stored, Uploads,
+};
+use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
 use azlin_wire::{
-    ids::{ObjectName, RepositoryName},
-    refuse::{RetryAfter, WhyWait},
+    ids::{ObjectName, ObjectVersion, RepositoryName},
+    refuse::{Conflict, Forbidden, Lost as LostTo, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
     verbs::{After, Deleted, ObjectClass, Rest},
 };
@@ -92,11 +94,7 @@ async fn a_lost_answer_is_not_a_second_commit() {
 /// comes, or too few servers are there. The look has done nothing, and the commit may have.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_lost_commit_nobody_says_that_nothing_was_done() {
-    let too_few = RetryAfter {
-        wait: Wait::new(5).unwrap(),
-        why: WhyWait::TooFew,
-    };
-    for of_look in [Fate::QuestionLost, Fate::Refused(too_few.into())] {
+    for of_look in [Fate::QuestionLost, too_few()] {
         let storage = Storage::start(1);
         for _ in 0..LIMITS.attempts {
             let mut state = storage.state();
@@ -114,6 +112,72 @@ async fn after_a_lost_commit_nobody_says_that_nothing_was_done() {
         assert_eq!(storage.state().commits.len(), 1);
         client.stop().await;
     }
+}
+
+/// Fewer servers are there than have to agree.
+fn too_few() -> Fate {
+    let wait = Wait::new(5).unwrap();
+    let why = WhyWait::TooFew;
+    Fate::Refused(RetryAfter { wait, why }.into())
+}
+
+/// This device may not read in the space.
+fn no_reader() -> Forbidden {
+    let why = WhyForbidden::Role;
+    Forbidden { why }
+}
+
+/// The commit counts, its answer gets lost, and the repeat hears that the pack is already there. The look
+/// that has to compare the bytes fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_is_gone_may_have_been_committed() {
+    for of_look in [
+        Fate::QuestionLost,
+        too_few(),
+        Fate::Refused(no_reader().into()),
+    ] {
+        let storage = Storage::start(1);
+        let with = LostTo::Version {
+            version: ObjectVersion::FIRST,
+        };
+        {
+            let mut state = storage.state();
+            state.fate(Verb::PackCommit, Fate::AnswerLost);
+            state.fate(Verb::PackCommit, Fate::Refused(Conflict { with }.into()));
+            for _ in 0..LIMITS.attempts {
+                state.fate(Verb::ObjectGet, of_look.clone());
+            }
+        }
+        let folder = Room::new("client");
+        let client = client(&storage, &folder).await;
+        let pack = sealed(SPACE, b"a file");
+        let stored = client.store(SPACE, pack.clone()).await;
+        assert_eq!(stored, Err(NotDone::Unknown(Lost::Earlier)), "{of_look:?}");
+
+        storage.state().no_more_fates();
+        client.store(SPACE, pack).await.unwrap();
+        assert_eq!(storage.state().commits.len(), 1, "{of_look:?}");
+        client.stop().await;
+    }
+}
+
+/// No answer comes to the commit, and the look is refused. The refusal is about the look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_look_says_nothing_of_the_commit() {
+    let storage = Storage::start(1);
+    {
+        let mut state = storage.state();
+        for _ in 0..LIMITS.attempts {
+            state.fate(Verb::PackCommit, Fate::AnswerLost);
+        }
+        state.fate(Verb::ObjectGet, Fate::Refused(no_reader().into()));
+    }
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let stored = client.store(SPACE, sealed(SPACE, b"a file")).await;
+    assert_eq!(stored, Err(NotDone::Unknown(Lost::Cut)));
+    assert_eq!(storage.state().commits.len(), 1);
+    client.stop().await;
 }
 
 /// The program dies in the moment in which this step stands on the disk, and before anything else
@@ -167,6 +231,103 @@ async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
         assert_eq!(next.resume(SPACE).await.unwrap(), []);
         next.stop().await;
     }
+}
+
+/// The program ends when the bytes are on a node, and says which node that is.
+async fn ends_after_the_put(storage: &Storage, folder: &Room, pack: &SealedPack) -> usize {
+    let dying = client_with(storage, folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    assert_eq!(
+        dying.store(SPACE, pack.clone()).await.unwrap_err(),
+        NotDone::Stopped
+    );
+    dying.stop().await;
+    let state = storage.state();
+    let mut asked = state.asked.iter();
+    asked.find(|(_, verb)| *verb == Verb::PackPut).unwrap().0
+}
+
+/// The next start of the program. It does not wait long for a node that is gone.
+async fn after_the_restart(storage: &Storage, folder: &Room) -> Client {
+    let settings = ClientSettings {
+        limits: Limits {
+            connect: Duration::from_secs(2),
+            ..LIMITS
+        },
+        ..settings(storage, folder)
+    };
+    let client = Client::start(settings).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    client
+}
+
+/// Whether the commit was sent before the program ended does not stand in the note. After the start
+/// neither the commit nor the look for the pack brings an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_an_upload_may_have_been_committed_before() {
+    for the_node_is_gone in [true, false] {
+        let storage = Storage::start(2);
+        let folder = Room::new("client");
+        let pack = sealed(SPACE, b"a file");
+        let node = ends_after_the_put(&storage, &folder, &pack).await;
+        storage.state().leader = 1 - node;
+        if the_node_is_gone {
+            storage.kill(node);
+        }
+        for _ in 0..LIMITS.attempts {
+            let mut state = storage.state();
+            state.fate(Verb::PackCommit, too_few());
+            state.fate(Verb::ObjectGet, too_few());
+        }
+
+        let next = after_the_restart(&storage, &folder).await;
+        let what = if the_node_is_gone { "gone" } else { "there" };
+        let earlier = NotDone::Unknown(Lost::Earlier);
+        let stored = next.store(SPACE, pack.clone()).await;
+        assert_eq!(stored, Err(earlier), "the node is {what}");
+
+        storage.state().no_more_fates();
+        next.store(SPACE, pack).await.unwrap();
+        assert_eq!(storage.state().commits.len(), 1, "the node is {what}");
+        next.stop().await;
+    }
+}
+
+/// The node with the bytes is gone, and the others refuse this device. That stays so at each call until
+/// a person does something, so he hears the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_a_person_hears_why_he_is_refused() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let pack = sealed(SPACE, b"a file");
+    let node = ends_after_the_put(&storage, &folder, &pack).await;
+    storage.state().leader = 1 - node;
+    storage.kill(node);
+    let refused = Fate::Refused(no_reader().into());
+    storage.state().fate(Verb::ObjectGet, refused);
+
+    let next = after_the_restart(&storage, &folder).await;
+    let stored = next.store(SPACE, pack).await;
+    assert_eq!(stored, Err(NotDone::Refused(no_reader().into())));
+    next.stop().await;
+}
+
+/// The first commit of a pack finds too few servers. Nothing was done, and the caller hears that. The
+/// node keeps the bytes, so the next call only commits them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_commit_with_too_few_servers_has_done_nothing() {
+    let storage = Storage::start(1);
+    for _ in 0..LIMITS.attempts {
+        storage.state().fate(Verb::PackCommit, too_few());
+    }
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let pack = sealed(SPACE, b"a file");
+    let stored = client.store(SPACE, pack.clone()).await;
+    assert!(matches!(stored, Err(NotDone::Later { .. })), "{stored:?}");
+    client.store(SPACE, pack).await.unwrap();
+    assert_eq!(storage.state().count(Verb::PackPut), 1);
+    assert_eq!(storage.state().commits.len(), 1);
+    client.stop().await;
 }
 
 /// Between a crash and the next start the node threw the upload away. The bytes go out again.

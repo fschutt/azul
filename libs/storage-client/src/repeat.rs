@@ -214,7 +214,8 @@ impl Attempts {
     /// needed for the next attempt.
     ///
     /// "Nothing was done" is not true when an earlier attempt got lost. A refusal of the question
-    /// itself stays: the caller can do something with it, and what he does next finds out the rest.
+    /// itself stays: the caller can do something with it, and what he does next finds out the rest. It
+    /// says that this attempt has done nothing, and leaves open what the lost one did.
     pub(crate) fn over(&self, end: NotDone) -> NotDone {
         match (self.lost, end) {
             (

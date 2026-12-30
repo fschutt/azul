@@ -2,13 +2,20 @@
 //!
 //! The difference that counts is whether the node may have done what was asked:
 //!
-//! | what the caller hears | was it done? |
+//! | what the caller hears | was it done by this attempt? |
 //! |---|---|
 //! | [`NotDone::NoNode`], [`NotDone::NoMapYet`], [`NotDone::Map`] | no: the question never left this device |
 //! | [`NotDone::Refused`], [`NotDone::NoRightAnyMore`], [`NotDone::Later`] | no: a node said so |
 //! | [`NotDone::NoAnswer`] | no: it only asked for something, and no answer came |
 //! | [`NotDone::Unknown`] | nobody knows: a write left, and no answer came |
 //! | [`NotDone::Stopped`], [`NotDone::Disk`] | nobody knows, when it was on its way |
+//!
+//! When an earlier attempt of a write got lost, most of these become [`NotDone::Unknown`]. A reason that
+//! a person has to do something about stays as it is: [`NotDone::Refused`], [`NotDone::NoRightAnyMore`],
+//! and for an upload that is older than this start of the program also the final ones
+//! ([`NotDone::is_final`]) among [`NotDone::NoNode`] and [`NotDone::Map`]. An example: objects are deleted,
+//! the answer gets lost, and the repeat hears `revoked`. The last attempt has done nothing, and the one
+//! before it has.
 
 use std::{fmt, io, time::Duration};
 
@@ -186,11 +193,13 @@ impl std::error::Error for Lost {}
 pub enum NotDone {
     /// No node could be reached, for the reason of the last one. Nothing was done.
     NoNode(NoLink),
-    /// A node refused, and it will refuse the same question again. Nothing was done. The refusal has
-    /// what it said about it: which line of the plan is used up, until when an object is locked.
+    /// A node refused, and it will refuse the same question again. This attempt has done nothing. An
+    /// earlier one whose answer got lost may have. The refusal has what the node said about it: which
+    /// line of the plan is used up, until when an object is locked.
     Refused(Refusal),
     /// This device, or its person, had a right in the space, and it has ended. Nothing is tried
-    /// again, and whatever was not sent stays on the device as it is.
+    /// again, and whatever was not sent stays on the device as it is. This attempt has done nothing. An
+    /// earlier one whose answer got lost may have.
     NoRightAnyMore,
     /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
     Later { why: Refusal, after: Duration },

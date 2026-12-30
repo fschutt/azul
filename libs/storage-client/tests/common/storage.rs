@@ -150,6 +150,11 @@ impl State {
         self.fates.push((verb, fate));
     }
 
+    /// From now on every question has an ordinary answer.
+    pub fn no_more_fates(&mut self) {
+        self.fates.clear();
+    }
+
     fn next_fate(&mut self, verb: Verb) -> Option<Fate> {
         let at = self.fates.iter().position(|(of, _)| *of == verb)?;
         Some(self.fates.remove(at).1)

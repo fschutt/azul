@@ -102,6 +102,15 @@ enum Commit {
     Gone,
 }
 
+/// Whether this pack may have been committed before the commit that comes now.
+#[derive(Clone, Copy)]
+enum Before {
+    NoCommit,
+    /// By an earlier try, or before a restart of the program: the note of an upload does not say
+    /// whether its commit was sent.
+    PerhapsACommit,
+}
+
 impl Client {
     /// Stores a pack. When this returns, it is in the storage and safe, and no device knows of it
     /// yet: that comes with a head that names it.
@@ -236,11 +245,17 @@ impl Client {
             // It is about another name for the same bytes, or it cannot be read. The storage knows.
             Read::Known(_) | Read::NotKnown(_) => Some(Stage::Begun),
         };
+        let mut before = match known {
+            Some(Stage::Stored { .. }) => Before::PerhapsACommit,
+            Some(Stage::Begun | Stage::Committed { .. }) | None => Before::NoCommit,
+        };
         for _ in 0..SENT_ANEW {
             let there = match known.take() {
                 None => None,
                 Some(Stage::Stored { node, upload }) => {
-                    self.commit_or_find(parcel, node, upload).await?
+                    let there = self.commit_or_find(parcel, node, upload, before).await?;
+                    before = Before::PerhapsACommit;
+                    there
                 }
                 // Also for a pack that was committed: nobody may have named it for so long that
                 // another device has cleared it away.
@@ -258,7 +273,7 @@ impl Client {
         // The last bytes that were sent have not been committed yet.
         match known {
             Some(Stage::Stored { node, upload }) => {
-                match self.commit_or_find(parcel, node, upload).await? {
+                match self.commit_or_find(parcel, node, upload, before).await? {
                     Some(version) => self.committed(parcel, version).await,
                     None => Err(NotDone::Unknown(Lost::Ended)),
                 }
@@ -286,7 +301,10 @@ impl Client {
             length: note.length,
         };
         let there = match note.stage {
-            Stage::Stored { node, upload } => self.commit_or_find(&parcel, node, upload).await?,
+            Stage::Stored { node, upload } => {
+                let before = Before::PerhapsACommit;
+                self.commit_or_find(&parcel, node, upload, before).await?
+            }
             Stage::Begun | Stage::Committed { .. } => self.find(&parcel).await?,
         };
         Ok(Some(match there {
@@ -320,23 +338,31 @@ impl Client {
         parcel: &Parcel,
         node: NodeId,
         upload: UploadId,
+        before: Before,
     ) -> Result<Option<ObjectVersion>, NotDone> {
-        match self.commit(parcel, node, upload).await {
-            Ok(Commit::Done(version)) => Ok(Some(version)),
-            Ok(Commit::Gone) => self.find(parcel).await.map_err(may_have_counted),
-            // The node that has the bytes does not answer. The commit may have counted before.
-            Err(why @ (NotDone::NoNode(_) | NotDone::Unknown(_))) => {
-                let was_sent = matches!(why, NotDone::Unknown(_));
-                let found = self.find(parcel).await;
-                found.map_err(|of_find| match of_find {
-                    // With one node both fail for one reason, and the first one says more.
-                    NotDone::NoNode(_) => why,
-                    // That nobody could look does not say that the commit was not done.
-                    NotDone::NoAnswer(_) | NotDone::Later { .. } if was_sent => why,
-                    of_find => may_have_counted(of_find),
-                })
+        let of_commit = match self.commit(parcel, node, upload).await {
+            Ok(Commit::Done(version)) => return Ok(Some(version)),
+            // The upload can be gone because it was committed.
+            Ok(Commit::Gone) => NotDone::Unknown(Lost::Earlier),
+            Err(why) if why.is_final() => return Err(why),
+            Err(why @ (NotDone::Unknown(_) | NotDone::NoNode(_))) => why,
+            Err(why @ (NotDone::Later { .. } | NotDone::NoMapYet | NotDone::Map(_))) => {
+                match before {
+                    Before::NoCommit => return Err(why),
+                    Before::PerhapsACommit => why,
+                }
             }
-            Err(why) => Err(why),
+            Err(why) => return Err(why),
+        };
+        match self.find(parcel).await {
+            Ok(Some(version)) => Ok(Some(version)),
+            Ok(None) => match of_commit {
+                // It can take long until this node is back, and another one takes the bytes now.
+                NotDone::Unknown(_) | NotDone::NoNode(_) => Ok(None),
+                // The node still has the bytes and only cannot commit them now.
+                why => Err(why),
+            },
+            Err(of_find) => Err(could_not_look(of_commit, before, of_find)),
         }
     }
 
@@ -448,11 +474,40 @@ impl Client {
     }
 }
 
-/// What the caller hears of a commit when the look for the pack got no answer. The look only reads, and
-/// the commit may have counted, now or before a restart of the program.
-fn may_have_counted(of_find: NotDone) -> NotDone {
-    match of_find {
-        NotDone::NoAnswer(lost) => NotDone::Unknown(lost),
-        why => why,
+/// What the caller hears when the commit brought no clear answer and the look for the pack failed too.
+///
+/// A look only reads. That it was refused or found no server says that the look has done nothing, and
+/// says nothing of the commit. An example: the commit counts, its answer gets lost, and then too few
+/// servers are there for the look.
+fn could_not_look(of_commit: NotDone, before: Before, of_find: NotDone) -> NotDone {
+    let is_true_anyhow = match &of_find {
+        // The first three are about this device and its right in the space, and not about the commit.
+        // With the last two the look has seen other bytes in the place of the pack.
+        NotDone::Stopped
+        | NotDone::Disk(_)
+        | NotDone::NoRightAnyMore
+        | NotDone::Unknown(_)
+        | NotDone::Refused(Refusal::Conflict(_)) => true,
+        NotDone::Refused(_)
+        | NotDone::NoNode(_)
+        | NotDone::NoAnswer(_)
+        | NotDone::Later { .. }
+        | NotDone::NoMapYet
+        | NotDone::Map(_) => false,
+    };
+    if is_true_anyhow {
+        return of_find;
+    }
+    match (of_commit, before) {
+        (NotDone::Unknown(lost), _) => NotDone::Unknown(lost),
+        // This call has committed nothing, and the note says the same after each restart. Without this
+        // line a person would never hear that he has to sign in again, as long as the node is away.
+        (_, Before::PerhapsACommit) if of_find.is_final() => of_find,
+        (_, Before::PerhapsACommit) => NotDone::Unknown(Lost::Earlier),
+        (of_commit, Before::NoCommit) => match of_find {
+            // With one node both fail for one reason, and the first one says more.
+            NotDone::NoNode(_) | NotDone::NoAnswer(_) => of_commit,
+            of_find => of_find,
+        },
     }
 }
