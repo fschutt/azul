@@ -170,7 +170,7 @@ mod here {
         lookout::{Fetch, Own, Page},
         packages,
         tell::Line,
-        watch::{self, Connects, Depth, Host, Runs, Service, Setup},
+        watch::{self, Depth, Host, Runs, Service, Setup},
     };
 
     use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
@@ -190,11 +190,10 @@ mod here {
     /// The services of a server with azproxy, and the programs that they start. The watch comes first, because its words hold the one of the proxy too.
     pub(super) static SERVICES: [Service; 3] = [
         // it asks the package manager about a file and about updates, and azrun for its unit
-        Service { program: "azproxy", word: "alert serve", starts: &["dpkg", "dpkg-query", "apt-get", "azrun"], depth: Depth::Children, connects: Connects::NotLimited },
-        Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
-        // azrun starts one `wasmer` process for each app. Where it connects to is not looked at: it has an account of its own, and the kernel shows
-        // the sockets of a process only to its own account.
-        Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::NotLimited },
+        Service { program: "azproxy", word: "alert serve", starts: &["dpkg", "dpkg-query", "apt-get", "azrun"], depth: Depth::Children },
+        Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All },
+        // azrun starts one `wasmer` process for each app
+        Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All },
     ];
 
     /// What azproxy knows of its own programs.

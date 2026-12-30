@@ -25,12 +25,12 @@ fn the_unit_sees_the_processes_and_writes_its_own_folder_only() {
 #[cfg(all(feature = "server", target_os = "linux"))]
 #[test]
 fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
-    use azlin_watch::watch::{Connects, Depth, Host, Service};
+    use azlin_watch::watch::{Depth, Host, Service};
 
     let dir = azul_storage::testing::TempDir::new("azproxy-alert-hook");
     let store = Store::new(dir.path());
     let host = here::Azproxy { store: store.clone(), units: Vec::new(), refused: Arc::default() };
-    let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All, connects: Connects::NotLimited };
+    let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All };
     let words = "/bin/sh /opt/hook.sh present example.org abc";
     let end = "/bin/sh -c kill -9 -$0 4321";
     assert!(!host.is_named(&service("azproxy"), words) && !host.is_named(&service("azproxy"), end), "no website has a hook");

@@ -104,9 +104,9 @@ impl Server {
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
             left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
             services: vec![
-                Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here },
-                Service { program: "azproxy", word: "alert serve", starts: &["dpkg"], depth: Depth::Children, connects: Connects::NotLimited },
-                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+                Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children },
+                Service { program: "azproxy", word: "alert serve", starts: &["dpkg"], depth: Depth::Children },
+                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All },
             ],
             version: "0.2.0+gabc".to_string(),
             account: 0,
@@ -866,31 +866,6 @@ fn whoever_opens_the_file_that_looks_like_a_key_is_told_at_once() {
     assert!(matches!(&alerts[..], [Alert { what: What::Touched { canary: said }, .. }] if *said == canary.display().to_string()), "{alerts:?}");
     drop(watch.end(NOW + 4_000));
     assert!(!canary.exists());
-}
-
-#[cfg(all(unix, target_endian = "little"))]
-#[test]
-fn a_service_that_connects_to_nobody_is_told_when_it_does_and_its_children_are_not() {
-    let server = Server::new();
-    let socket = |process: u32, number: u32| {
-        let folder = server.proc.0.join(format!("{process}/fd"));
-        fs::create_dir_all(&folder).unwrap();
-        std::os::unix::fs::symlink(format!("socket:[{number}]"), folder.join(number.to_string())).unwrap();
-    };
-    server.process(101, "git", 100, "git fetch");
-    let row = |local: &str, to: &str, number: u32| format!("   0: {local} {to} 01 0:0 0:0 0 0 0 {number} 1\n");
-    let listen = "   0: 00000000:0050 00000000:0000 0A 0:0 0:0 0 0 0 1 1\n";
-    let (here, came_in, of_the_child) = (row("0100007F:9000", "0100007F:1F90", 2), row("0900000A:0050", "08080808:9001", 3), row("0900000A:9002", "08080808:01BB", 4));
-    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}"));
-    [2, 3].into_iter().for_each(|number| socket(100, number));
-    socket(101, 4);
-    let (mut watch, _) = server.begin(NOW);
-    assert_eq!(sentences(&looks(&mut watch, NOW, 2)), Vec::<String>::new());
-    socket(100, 5);
-    let evil = row("0900000A:9003", "07070707:01BB", 5);
-    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}{evil}"));
-    let alerts = looks(&mut watch, NOW + 2_000, 2);
-    assert!(matches!(&alerts[..], [Alert { what: What::Connected { address, port: 443, .. }, .. }] if address == "7.7.7.7"), "{alerts:?}");
 }
 
 #[test]

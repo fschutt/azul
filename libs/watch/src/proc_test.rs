@@ -73,19 +73,6 @@ fn proc_ids(folder: &Folder, account: &dyn Fn(u32) -> Option<u32>) -> (BTreeMap<
     Proc(folder.0.clone()).ids(account).both()
 }
 
-#[cfg(target_endian = "little")]
-#[test]
-fn a_connection_is_found_behind_the_rows_of_all_the_visitors() {
-    let folder = Folder::new();
-    // 40 000 connections that came in at port 443, and one that the account 1000 made to 203.0.113.5:443
-    let row = |local: &str, account: u32, socket: u64| format!("   1: 0100000A:{local} 057100CB:01BB 01 00000000:00000000 00:00000000 00000000  {account}        0 {socket} 1\n");
-    let visitors: String = (0..40_000).map(|socket| row("01BB", 0, socket)).collect();
-    folder.write("net/tcp", format!("{HEAD}{visitors}{}{}", row("9C41", 1_000, 50_000), row("9C42", 33, 50_001)));
-    let (open, left) = Proc(folder.0.clone()).connections(1_000, &BTreeSet::from([443])).both();
-    assert_eq!(open.values().map(|row| (row.address.as_str(), row.port, row.socket)).collect::<Vec<_>>(), [("203.0.113.5", 443, 50_000)]);
-    assert!(left.is_empty());
-}
-
 #[test]
 fn a_sign_in_counts_only_below_the_ssh_service_of_root() {
     let folder = Folder::new();

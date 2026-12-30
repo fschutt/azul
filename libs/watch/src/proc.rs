@@ -1,7 +1,7 @@
 //! The processes and the listening ports of a Linux server, as every account can read them below `/proc`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -14,10 +14,9 @@ use crate::{
     share::{Found, Shared, Shares, Whose},
 };
 
-/// What is kept of the processes, of the ports, and of the connections of the one account that is asked for.
+/// What is kept of the processes and of the ports.
 static PROCESSES: Shares = Shares { root: 32_768, account: 16_384, accounts: 65_536 };
 static PORTS: Shares = Shares { root: 4_096, account: 512, accounts: 8_192 };
-static CONNECTIONS: Shares = Shares { root: 16_384, account: 16_384, accounts: 16_384 };
 /// The most bytes read of the words of a process.
 const MOST_WORDS: u64 = 1_024;
 
@@ -204,29 +203,6 @@ impl Proc {
         });
     }
 
-    /// The TCP connections to other servers that `account` made from here, by socket: not those to this server itself, and not those that came in at one of
-    /// the ports `listening`. The table has the rows of all accounts, and those of the others take no place.
-    pub fn connections(&self, account: u32, listening: &BTreeSet<u16>) -> Found<BTreeMap<u64, Connection>> {
-        let mut out = Shared::new(CONNECTIONS);
-        for file in ["tcp", "tcp6"] {
-            rows(&self.0.join("net").join(file), &mut |line| {
-                if let Some(row) = parse_connection(line, account).filter(|row| !listening.contains(&row.from)) {
-                    out.put(Whose::of(account), row.socket, || Some(row));
-                }
-                Go::On
-            });
-        }
-        out.end()
-    }
-
-    /// The sockets that a process holds. None for a process of another account.
-    #[must_use]
-    pub fn sockets_of(&self, id: u32) -> BTreeSet<u64> {
-        let handles = fs::read_dir(self.0.join(id.to_string()).join("fd")).into_iter().flatten().flatten();
-        let links = handles.take(65_536).filter_map(|handle| fs::read_link(handle.path()).ok());
-        links.filter_map(|to| to.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()).collect()
-    }
-
     /// The process that holds the socket. Only processes of the same account can be asked.
     #[must_use]
     pub fn holder(&self, socket: u64, processes: &BTreeMap<u32, Process>, account: u32) -> Option<u32> {
@@ -266,16 +242,6 @@ impl Port {
     }
 }
 
-/// A connection to another server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Connection {
-    /// The port of this end.
-    from: u16,
-    pub address: String,
-    pub port: u16,
-    pub socket: u64,
-}
-
 enum Row {
     Open(Port),
     /// A connection, not a listening port.
@@ -296,19 +262,6 @@ fn parse_socket(line: &str, protocol: Protocol) -> Row {
         Some(Port { protocol, address: parse_address(address)?, port: u16::from_str_radix(port, 16).ok()?, account: account.parse().ok()?, socket: socket.parse().ok()? })
     };
     read().map_or(Row::NotRead, Row::Open)
-}
-
-/// The same row for a connection of `account` that is there (01) or is being made (02).
-fn parse_connection(line: &str, account: u32) -> Option<Connection> {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if !matches!(*parts.get(3)?, "01" | "02") || parts.get(7)?.parse() != Ok(account) {
-        return None;
-    }
-    let (address, port) = parts.get(2)?.split_once(':')?;
-    let address = parse_address(address)?;
-    let number = |text: &str| u16::from_str_radix(text, 16).ok();
-    let from = number(parts.get(1)?.split_once(':')?.1)?;
-    (!is_here(&address)).then_some(Connection { from, address, port: number(port)?, socket: parts.get(9)?.parse().ok()? })
 }
 
 /// Whether only this server reaches the address.

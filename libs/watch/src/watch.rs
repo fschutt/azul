@@ -99,14 +99,6 @@ pub enum Depth {
     All,
 }
 
-/// Where a service itself connects to. The programs that it starts are not meant: what they may reach is the business of their wall.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Connects {
-    NotLimited,
-    /// To this server only.
-    Here,
-}
-
 /// A service of ours, and the programs that it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
@@ -116,7 +108,6 @@ pub struct Service {
     /// The names of the programs that it starts. It may always start itself.
     pub starts: &'static [&'static str],
     pub depth: Depth,
-    pub connects: Connects,
 }
 
 impl Service {
@@ -378,8 +369,6 @@ pub struct Watch {
     /// `None` before the first look.
     refused: Option<BTreeMap<Wall, Refusals>>,
     canaries: Canaries,
-    /// The connections that were looked at, by socket.
-    connections: BTreeSet<u64>,
     /// When the last opening of a marker file began.
     opened: BTreeMap<String, u64>,
     /// The notes of the updates that were already reported.
@@ -502,7 +491,6 @@ impl Watch {
             unknown: BTreeMap::new(),
             refused: None,
             canaries: Canaries::set(&own, &setup.key_folders),
-            connections: BTreeSet::new(),
             opened: BTreeMap::new(),
             left: read_json(&own.join(LEFT)).unwrap_or_default(),
             slow: Slow::default(),
@@ -704,7 +692,6 @@ impl Watch {
             self.last.tables = now;
             let begun = Instant::now();
             self.look_at_ports(now);
-            news.extend(self.look_at_connections(now));
             self.tables_costs.put(begun.elapsed());
         }
         news.extend(self.look_at_walls(now));
@@ -769,7 +756,6 @@ impl Watch {
     fn was_read(&self, list: &List) -> bool {
         match list {
             List::Setuid => self.is_whole,
-            List::Connections => self.last.tables != 0,
             List::Ports | List::Processes | List::Entries { .. } | List::Changes { .. } | List::Names { .. } | List::NotKnown => true,
         }
     }
@@ -1168,31 +1154,6 @@ impl Watch {
         found.into_iter().filter(|finding| !told.contains(finding)).map(|finding| News { what: What::Weak { finding }, times: 1 }).collect()
     }
 
-    /// Checks the services that should only talk to this server. A connection that closes between two looks is missed.
-    fn look_at_connections(&mut self, now: u64) -> Vec<News> {
-        let limited: Vec<(u32, &'static str)> = self.services.iter().filter_map(|(id, at)| self.setup.services.get(*at).filter(|service| service.connects == Connects::Here).map(|service| (*id, service.program))).collect();
-        if limited.is_empty() {
-            return Vec::new();
-        }
-        let listening = self.ports.keys().filter_map(|item| item.name.rsplit_once(':')?.1.parse().ok()).collect();
-        // the sockets of a process can only be asked for when it has the account of the watch
-        let (open, left) = self.proc.connections(self.setup.account, &listening).both();
-        self.set_short(List::Connections, left);
-        let new: Vec<_> = open.values().filter(|row| !self.connections.contains(&row.socket)).collect();
-        let mut news = Vec::new();
-        if !new.is_empty() {
-            for (id, service) in limited {
-                let held = self.proc.sockets_of(id);
-                for row in new.iter().filter(|row| held.contains(&row.socket)) {
-                    let what = What::Connected { service: service.to_string(), address: row.address.clone(), port: row.port };
-                    news.extend(self.quiet.tell(Group::Connected { service: service.to_string() }, format!("{}:{}", row.address, row.port), what, now));
-                }
-            }
-        }
-        self.connections = open.into_keys().collect();
-        news
-    }
-
     fn listen_to_others(&mut self, now: u64) -> Vec<News> {
         // drop: a list that cannot be read for a moment is no reason to call a server silent
         let Ok(members) = self.setup.desk.members() else { return Vec::new() };
@@ -1384,8 +1345,7 @@ impl Watch {
         let of_service = |service: &String| self.services.iter().filter(|(_, at)| self.setup.services[**at].program == service).map(|(id, _)| *id).collect();
         let mut out: Vec<u32> = match what {
             What::Child { process, .. } | What::SignInNotRead { process, .. } => vec![*process],
-            What::Connected { service, .. } => of_service(service),
-            What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service } | Group::Connected { service }, .. }, .. } } => of_service(service),
+            What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service }, .. }, .. } } => of_service(service),
             What::SignIn { user, .. } => {
                 let is_theirs = |process: &&Process| match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
                     Door::In { user: who, .. } => who == *user,
