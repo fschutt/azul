@@ -20,8 +20,10 @@ pub(crate) enum Copied {
     /// What the command bar says when it is copied.
     CommandBar(Text),
     /// The link that the dialog of this number has just made: the dialog says it.
+    #[cfg(feature = "encryption")]
     NewLink(u64),
     /// A link, from its Copy button in the dialog of this number.
+    #[cfg(feature = "encryption")]
     Link(Option<u64>),
     /// The password of the bridge.
     BridgePassword,
@@ -51,7 +53,9 @@ pub(crate) fn answered(s: &mut DriveState, what: Copied, answer: CopyAnswer) {
         Copied::Info(said) => tell(s, answer, |s| s.info(said)),
         Copied::Success(said) => tell(s, answer, |s| s.success(said)),
         Copied::CommandBar(said) => ui_command_bar::say(s, trouble(answer).map_or(said, Text::key)),
+        #[cfg(feature = "encryption")]
         Copied::NewLink(dialog) => crate::links::copy_answered(s, Some(dialog), answer),
+        #[cfg(feature = "encryption")]
         Copied::Link(dialog) => {
             crate::links::copy_answered(s, dialog, answer);
             tell(s, answer, |s| s.success(Text::key("azdrive-weblink-copied")));
