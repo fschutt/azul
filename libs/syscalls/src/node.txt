@@ -18,7 +18,7 @@
 # Closed for all, so that a program that was taken over cannot do it: start a program or make a process (execve, fork; `clone` makes threads only), end or trace
 # another one (kill, ptrace), make memory runnable (PROT_EXEC), io_uring, bpf, namespaces, mounts, keys, userfaultfd, memfd_create, and another filter.
 #
-# `door`, `keys` and `installer` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` has only the lines for all.
+# `door`, `keys`, `installer` and `disks` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` has only the lines for all.
 [open]
 # Files. Which files these are is a matter of Landlock.
 access store,logs,rows,copy 1 bits 0x7
@@ -32,7 +32,7 @@ fdatasync store,logs
 fstat all
 fsync store,logs
 getdents64 store,logs,rows,copy
-lseek store,logs,rows,copy 2 among 0-4
+lseek store,logs,rows,copy,disks 2 among 0-4
 lstat store,logs,rows,copy
 mkdir store,logs
 mkdirat store,logs
@@ -131,7 +131,7 @@ epoll_pwait all
 epoll_wait all
 eventfd2 all 1 bits 0x80800
 # is it a terminal, and do not wait
-ioctl all 1 among 0x5401,0x5421
+ioctl store,logs,door,keys,rows,copy,installer 1 among 0x5401,0x5421
 poll all
 ppoll all
 # The network. Ports are a matter of Landlock, and addresses one of the firewall.
@@ -172,6 +172,10 @@ setsockopt door 1 pairs 0:8,10,13 1:7,8 17:103,104 41:23,26,49,62,66
 getsockopt installer 1 pairs 1:4
 setsockopt installer 1 pairs 1:20,21
 
+# The disks. SG_IO: a command to the disk itself, for example the question how many sectors it had to replace. Without CAP_SYS_RAWIO the kernel lets only the harmless ones
+# through, and the program has this right only while it asks such a question. It reaches the one disk that it was started with.
+ioctl disks 1 among 0x2285
+
 # The store. Its files: blocks past the memory of the kernel (O_DIRECT above), room that is taken for a volume, and SQLite.
 # POSIX_FADV_RANDOM, SEQUENTIAL, WILLNEED, DONTNEED
 fadvise64 store 3 among 1-4
@@ -202,8 +206,8 @@ socket store 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17 16:2:0 16:3:0
 [quiet]
 # A name alone is for every program, else its programs follow.
 # the standard library asks the files of the kernel how many processors this program may use, and goes on without them
-open door,keys,installer
-openat door,keys,installer
+open door,keys,installer,disks
+openat door,keys,installer,disks
 # glibc makes a thread with it, and with `clone` after this answer
 clone3
 # how musl starts a program: the pipe comes first, and `fork` on x86-64 (see `quiet` above)
