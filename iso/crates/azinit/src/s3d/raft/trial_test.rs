@@ -115,7 +115,8 @@ fn an_entry_comes_to_what_its_trial_said() {
     for ((requests, entry), index) in entries.iter().zip(&trial).zip(1..) {
         for (request, fate) in requests.iter().zip(&entry.fates.0) {
             let tx = db.conn.unchecked_transaction().unwrap();
-            let answer = MetaDb::apply_logged(&tx, index, Some(LEADER), request).unwrap();
+            let answer =
+                MetaDb::apply_logged(&tx, index, Some(LEADER), request, &db.checker).unwrap();
             tx.commit().unwrap();
             match fate {
                 Fate::Passed(outcome) => assert_eq!(*outcome, outcome_of(&answer), "{answer:?}"),

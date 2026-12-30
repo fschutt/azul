@@ -64,6 +64,8 @@
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `restored` | the signed notice that the storage was set back to a copy |
 //! | [`enroll`] | opening an account, letting a device in and taking one out |
+//! | [`signed_in`] | who is in the team, who may do what in a space, and the keys that open it |
+//! | `testkit` | with the feature `testkit`: a storage made up for the tests of a program |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
 #![forbid(unsafe_code)]
@@ -93,9 +95,12 @@ mod repeat;
 mod restored;
 mod rows;
 mod settings;
+pub mod signed_in;
 mod signs;
 mod stored;
 mod tasks;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod tls;
 mod turns;
 mod unneeded;
@@ -110,8 +115,8 @@ pub use azlin_wire::{
     verbs::{Health, MayLose, Pieces, Platform},
 };
 pub use calls::{
-    AddsToSpace, Assertion, Finish, Handed, LeftNote, LogPart, Renewal, SpaceEnds, SpacePart,
-    TeamPart, WhoIsThere,
+    AddsToSpace, Assertion, Handed, LeftNote, LogPart, Renewal, SpaceEnds, SpacePart, TeamPart,
+    WhoIsThere,
 };
 pub use client::{Client, NoStart};
 pub use clock::{ComputerClock, NoTime};

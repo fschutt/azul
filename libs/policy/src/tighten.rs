@@ -7,11 +7,11 @@
 //! | rule | the tighter value | fields |
 //! |---|---|---|
 //! | [`SmallerIsTighter`] | the smaller | `credential_ttl`, `max_devices_per_member`, `request_policy.max_files`, `request_policy.max_bytes` |
-//! | [`LargerIsTighter`] | the larger | `enroll_hold`, `escrow_open_wait`, `admin_quorum` |
+//! | [`LargerIsTighter`] | the larger | `escrow_open_wait`, `admin_quorum`, `min_client` |
 //! | [`SmallerLimitIsTighter`] | a limit, and the smaller limit (no limit is the loosest) | `sso_max_age`, `link_policy.max_expiry`, `request_policy.max_expiry` |
 //! | [`OnIsTighter`] | `true` | `sso_required`, `link_policy.password_for_anyone`, `link_policy.force_preview_only`, `link_policy.force_watermark`, `link_policy.force_app_only` |
-//! | [`OffIsTighter`] | `false` | `passkey_recovery`, `browser_devices`, `request_policy.allowed`, `link_policy.uploads`, `.edit`, `.comments`, `.open_logs`, `.slugs` |
-//! | [`HigherRankIsTighter`] | the higher [`Rank`] | `device_approval` (`SelfOnly` over `SelfOrQuorum`), `audit_level` (none, admin, access_summary, access_full), `external_sharing` (`SameWorkspaceOnly` over `Allowed`) |
+//! | [`OffIsTighter`] | `false` | `browser_devices`, `request_policy.allowed`, `link_policy.uploads`, `.edit`, `.comments`, `.open_logs`, `.slugs` |
+//! | [`HigherRankIsTighter`] | the higher [`Rank`] | `device_approval` (`SelfOnly` over `SelfOrQuorum`), `audit_level` (none, admin, access_summary, access_full), `external_sharing` (`SameWorkspaceOnly` over `Allowed`), `link_policy.makers` (managers over editors over readers) |
 //! | [`SubsetIsTighter`] | the subset | `link_policy.audiences` |
 //! | [`SameAsParent`] | none: a group may not change it | `managed_default`, `updates`, `padding` |
 //!
@@ -24,13 +24,14 @@
 //! section 7.2 ("Policies (5.10) sit on the account or a group; subgroups inherit and may tighten,
 //! never loosen").
 
+use azlin_regbase::ClientVersion;
 use azlin_seams::{ByteCount, Span};
 
 use crate::fields::{
     AdminQuorum, AuditLevel, DeviceApproval, ExternalSharing, Field, ManagedDefault, PaddingPolicy,
     Policy, UpdatePolicy,
 };
-use crate::link_policy::AudienceSet;
+use crate::link_policy::{AudienceSet, LinkMakers};
 
 /// How the values of one type of field are ordered by tightness, for one direction of the order. The
 /// implementors are the rule types of this file; `policy_fields!` names one for each field.
@@ -73,8 +74,8 @@ impl<T: Ord + Clone> Tighter<T> for SmallerIsTighter {
 
 /// Larger is tighter.
 ///
-/// Implements planning/architecture.md section 5.10 (`enroll_hold`, `escrow_open_wait`,
-/// `admin_quorum`).
+/// Implements planning/architecture.md section 5.10 (`escrow_open_wait`, `admin_quorum`,
+/// `min_client`).
 ///
 /// Caller: `policy_fields!` (lib.rs).
 #[derive(Clone, Copy, Debug)]
@@ -146,7 +147,7 @@ impl Tighter<bool> for OnIsTighter {
 
 /// A permission: `false` is tighter than `true` (the policy allows something or not).
 ///
-/// Implements planning/architecture.md section 5.10 (`passkey_recovery`, `browser_devices`, the
+/// Implements planning/architecture.md section 5.10 (`browser_devices`, the
 /// allow-flags of `link_policy`, `request_policy` allowed).
 ///
 /// Caller: `policy_fields!` (lib.rs).
@@ -265,9 +266,19 @@ impl Rank for ExternalSharing {
     }
 }
 
+impl Rank for LinkMakers {
+    fn tightness(&self) -> u8 {
+        match self {
+            LinkMakers::Readers => 0,
+            LinkMakers::Editors => 1,
+            LinkMakers::Managers => 2,
+        }
+    }
+}
+
 /// The text of a value in a refusal and in a log: a duration as `43200 s`, a size as `1024 B`, a flag
 /// as `on` or `off`, a missing limit as `none`, a word as its word.
-trait Show {
+pub(crate) trait Show {
     fn show(&self) -> String;
 }
 
@@ -316,6 +327,12 @@ impl Show for AdminQuorum {
     }
 }
 
+impl Show for ClientVersion {
+    fn show(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl Show for AudienceSet {
     fn show(&self) -> String {
         self.to_string()
@@ -341,7 +358,8 @@ show_word!(
     AuditLevel,
     ExternalSharing,
     UpdatePolicy,
-    PaddingPolicy
+    PaddingPolicy,
+    LinkMakers
 );
 
 /// One field of a child policy that is not at least as tight as the parent's: the field and the
@@ -374,7 +392,7 @@ pub struct Loosened {
 pub fn check_tightens(parent: &Policy, child: &Policy) -> Result<(), Vec<Loosened>> {
     let mut loosened = Vec::new();
     macro_rules! check {
-        ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident)),+ $(,)?) => {
+        ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident, $ends:ident)),+ $(,)?) => {
             $(
                 if !<$rule as Tighter<_>>::at_least_as_tight(&parent.$($path).+, &child.$($path).+) {
                     loosened.push(Loosened {
@@ -406,7 +424,7 @@ pub fn clamp(parent: &Policy, child: &Policy) -> Policy {
     // Starts from the parent: a field that no row of the table covers could not become looser.
     let mut policy = parent.clone();
     macro_rules! tighten {
-        ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident)),+ $(,)?) => {
+        ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident, $ends:ident)),+ $(,)?) => {
             $(
                 policy.$($path).+ = <$rule as Tighter<_>>::tighter(&parent.$($path).+, &child.$($path).+);
             )+

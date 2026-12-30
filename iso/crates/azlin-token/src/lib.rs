@@ -53,6 +53,7 @@ pub mod latch;
 pub mod limits;
 pub mod links;
 pub mod money_seal;
+pub mod paid;
 pub mod payments;
 pub mod policy;
 pub mod pool;

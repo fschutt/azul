@@ -12,7 +12,7 @@ use crate::{
     letter,
     rules::{Backlog, MailboxRule, Rules},
     spool::Spool,
-    test_storage::{Receipts, Storage, ALL},
+    test_storage::{Storage, ALL},
     testdir::TestDir,
     time::FixedClock,
 };
@@ -76,7 +76,6 @@ impl Bed {
             Box::new(self.clock.clone()),
             self.connect(),
             Box::new(Seeded::new(seed.as_bytes())),
-            Box::new(Receipts),
         )
         .unwrap();
         engine.set_free(Box::new(|_| Some(u64::MAX)));

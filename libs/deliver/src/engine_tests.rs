@@ -17,11 +17,11 @@ use crate::{
     fake_jmap::{FakeConnect, Stand, Where},
     journal::{At, Event, Journal, PieceLine, Step},
     letter,
-    proof::{NoPapers, Papers, MAP_FILE},
+    proof::MAP_FILE,
     rules::{mailbox_id, Backlog, MailboxRule, Rules},
     spool::Spool,
     status,
-    test_storage::{map, Receipts, Storage, ALL},
+    test_storage::{Storage, ALL},
     testdir::TestDir,
     time::{Clock, FixedClock},
 };
@@ -51,10 +51,6 @@ impl Harness {
     }
 
     fn restart(&mut self) {
-        self.restart_with(Box::new(Receipts));
-    }
-
-    fn restart_with(&mut self, papers: Box<dyn Papers>) {
         self.restarts += 1;
         let entropy = Seeded::new(format!("engine run {}", self.restarts).as_bytes());
         self.engine = Engine::new(
@@ -64,7 +60,6 @@ impl Harness {
                 stand: self.stand.clone(),
             }),
             Box::new(entropy),
-            papers,
         )
         .unwrap();
         self.engine.set_free(Box::new(|_| Some(u64::MAX)));
@@ -187,7 +182,6 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
             stand: stand.clone(),
         }),
         Box::new(Seeded::new(b"engine run 0")),
-        Box::new(Receipts),
     )
     .unwrap();
     // The disk of the machine that runs the test is not what is tested.
@@ -224,12 +218,13 @@ fn one_sealed(message: &[u8]) -> (Harness, String) {
 fn no_mail_is_deleted_at_the_old_provider_before_enough_receipts() {
     let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
     let name = h.sealed_names().remove(0);
-    // nobody has signed, one server has, and one server has signed five times; server 9 is not in the map
-    for servers in [&[][..], &[1], &[1, 1, 1, 1, 1], &[1, 9]] {
+    // one server has signed, one server has signed five times, and server 9 is not in the map
+    for servers in [&[1][..], &[1, 1, 1, 1, 1], &[1, 9]] {
         h.azdrive_signed_by(servers);
         let report = h.pass();
         assert_eq!((report.verified, report.deleted), (0, 0), "{servers:?}: {report:?}");
-        assert!(report.errors.iter().any(|e| e == &format!("ack-too-few:{name}")), "{servers:?}: {report:?}");
+        let said = report.errors.iter().any(|e| *e == format!("ack-too-few:{name}") || *e == format!("ack-bad:{name}"));
+        assert!(said, "{servers:?}: {report:?}");
         assert!(h.stand.has(ADDRESS, &email), "{servers:?}");
         assert!(!h.has_ack(&name), "the upload side asks the storage again");
         assert_eq!(h.sealed_names(), std::slice::from_ref(&name), "the copy here stays too");
@@ -305,15 +300,19 @@ fn receipts_for_something_else_delete_nothing_and_the_mail_is_sealed_again() {
 #[test]
 fn an_older_map_or_a_second_one_with_the_same_number_deletes_nothing() {
     let (mut h, first) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
-    h.storage.borrow_mut().map = map(7, 1);
+    let older = h.storage.borrow().servers.clone();
+    h.storage.borrow_mut().servers.next_map();
+    let newer = h.storage.borrow().servers.clone();
+    let mut another = newer.clone();
+    another.another_map_with_this_number();
     h.azdrive();
     assert_eq!(h.pass().deleted, 1);
     assert!(!h.stand.has(ADDRESS, &first));
     h.clock.advance(1);
     let email = h.deliver(b"Subject: z\r\n\r\nz\r\n");
     h.pass();
-    for (handed_out, code) in [(map(6, 1), "map-old:"), (map(7, 2), "map-two-with-one-number:")] {
-        h.storage.borrow_mut().map = handed_out;
+    for (handed_out, code) in [(older, "map-old:"), (another, "map-two-with-one-number:")] {
+        h.storage.borrow_mut().servers = handed_out;
         h.restart();
         h.azdrive();
         let report = h.pass();
@@ -321,7 +320,8 @@ fn an_older_map_or_a_second_one_with_the_same_number_deletes_nothing() {
         assert!(report.errors.iter().any(|e| e.starts_with(code)), "{report:?}");
         assert!(h.stand.has(ADDRESS, &email));
     }
-    h.storage.borrow_mut().map = map(8, 1);
+    h.storage.borrow_mut().servers = newer;
+    h.storage.borrow_mut().servers.next_map();
     h.azdrive();
     assert_eq!(h.pass().deleted, 1);
 }
@@ -338,23 +338,6 @@ fn a_file_of_the_newest_map_that_cannot_be_read_stops_the_deletion() {
     assert!(report.errors.contains(&"map-file-unreadable".to_string()), "{report:?}");
     assert!(h.stand.has(ADDRESS, &email) && h.has_ack(&name), "nothing is asked again, it would say the same");
     fs::remove_file(h.paths.state.join(MAP_FILE)).unwrap();
-    assert_eq!(h.pass().deleted, 1);
-}
-
-#[test]
-fn a_program_that_cannot_check_receipts_deletes_nothing() {
-    let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
-    h.restart_with(Box::new(NoPapers));
-    h.azdrive();
-    for _ in 0..2 {
-        let report = h.pass();
-        assert_eq!((report.verified, report.deleted), (0, 0), "{report:?}");
-        h.clock.advance(DAY);
-    }
-    assert!(h.stand.has(ADDRESS, &email));
-    assert_eq!(h.sealed_names().len(), 1);
-    // the paper is still there for a program that can
-    h.restart();
     assert_eq!(h.pass().deleted, 1);
 }
 

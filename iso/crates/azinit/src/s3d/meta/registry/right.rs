@@ -12,6 +12,7 @@ use azlin_registry::check::{may, May, Whether};
 use rusqlite::Transaction;
 
 use super::super::db::{MetaDb, MetaError};
+use super::checks::Checker;
 use super::SqlRegistry;
 
 /// `request` as somebody asked for it. `whether` is the question that his server put to the registry.
@@ -34,14 +35,17 @@ pub fn apply(
     index: u64,
     by: &[u8],
     inner: &RaftRequest,
+    checker: &Checker,
 ) -> Result<RaftResponse, MetaError> {
     let whether: Whether = from_slice(by)
         .map_err(|why| MetaError::Encoding(format!("by which right somebody asks: {why}")))?;
     let registry = SqlRegistry::new(tx);
-    let looked = may(&registry, &whether, time_of(tx, inner)?);
+    let looked = may(&registry, checker.teams(), &whether, time_of(tx, inner)?);
     match looked.map_err(|why| registry.why(why))? {
-        May::Yes(_) => MetaDb::apply(tx, index, inner),
-        May::Never | May::Smaller | May::Ended | May::Behind => Ok(RaftResponse::RightGone),
+        May::Yes(_) => MetaDb::apply_any(tx, index, inner, checker),
+        May::Never | May::Smaller | May::Ended | May::Behind | May::Expired | May::Revoked(_) => {
+            Ok(RaftResponse::RightGone)
+        }
     }
 }
 

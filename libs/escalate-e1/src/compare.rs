@@ -239,8 +239,6 @@ fn to_patch(p: &MPatch) -> Result<PolicyPatch, String> {
             }
         }),
         sso_required: p.sso_required,
-        enroll_hold: p.enroll_hold,
-        passkey_recovery: p.passkey_recovery,
         escrow_open_wait: p.escrow_open_wait,
         audit_level: p.audit_level.map(audit_from),
         admin_quorum,
