@@ -283,9 +283,8 @@ fn the_matrix_has_one_cell_for_each_audience_and_caller() {
 }
 
 #[test]
-fn members_with_no_chosen_group_is_the_whole_account() {
-    // ("`members` (this account, or chosen groups)": no chosen group means the whole account.)
-    let link = build(opts(groups(&[])));
+fn a_link_for_the_members_opens_for_the_whole_account() {
+    let link = build(opts(Audience::Members));
     for groups_of_the_member in [&[][..], &[3][..], &[1, 2][..]] {
         let member_of_the_account = Caller::Member {
             account: AccountId::from_bytes([1; 16]),
