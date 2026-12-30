@@ -684,7 +684,8 @@ fn no_new_key_while_her_paper_brings_a_device_in() {
     };
     let until = at(LATER + 2 * A_DAY);
     assert_eq!(anew(stay), Some(NotAnew::AnotherComes { until }));
-    // Somebody else has her paper, and the tablet is not hers. She says so, and gets her key.
+    // Somebody else has her paper, and the tablet is not hers. She says so, and gets her key. The tablet still waits: her paper stands above
+    // her own device. A program prints a new paper with it, and that one ends what the old one has begun.
     assert_eq!(anew(OldDevices::Out { wipe: Wipe::Keep }), None);
 }
 

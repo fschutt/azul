@@ -203,7 +203,7 @@ fn the_only_device_with_her_key_is_stolen() {
 
     let out = OldDevices::Out { wipe: Wipe::Keep };
     let member = anna.member();
-    let others = has_others(&account.log.at(now), &member, laptop.own().id());
+    let others = takes_one_out(&account.log.at(now), member, laptop.own().id(), now);
     let public = new_paper(&anna).public().unwrap();
     for (paper, public, entries) in [
         (HerPaper::Stays, None, 2),
@@ -222,8 +222,52 @@ fn the_only_device_with_her_key_is_stolen() {
     assert!(!team.device_is_active_at(&phone, now));
     assert!(person_key(&team, laptop.own(), &account.keys, now).is_ok());
     // Nobody else is left, and a change that takes nobody out is none for `device_remove`.
-    let others = has_others(&team, &member, laptop.own().id());
+    let others = takes_one_out(&team, member, laptop.own().id(), now);
     assert!(matches!(sends(HerPaper::Stays, out, others), Sends::New));
+}
+
+/// Anna has nothing left, and Bob lets her laptop in. A stranger has found her old paper and comes in with it. RED when nobody names him, when he
+/// counts as a device that her laptop can take out, and when a new paper that counts at once leaves him where he is.
+#[test]
+fn a_stranger_who_comes_with_her_old_paper_is_named_and_a_new_paper_ends_it() {
+    let (anna, mut account) = Account::of_anna();
+    let bob = account.gets_bob(&anna);
+    let (member, laptop, strangers) = (anna.member(), device(), device());
+    account.orders(bob.first_device(), at(LATER), |inside| {
+        take_out_for(Theirs::All(member), Wipe::Keep, inside, &mut OsEntropy)
+    });
+    let owner = WayOwner {
+        account: anna.account(),
+        member,
+    };
+    let found = WayBack::by_code(&owner, anna.paper(), WayForm::ForTests, at(LATER)).unwrap();
+    let team = account.log.at(at(LATER));
+    let stay = OldDevices::Stay;
+    let comes = found.bring_in(&team, strangers.own(), stay, at(LATER), &mut OsEntropy);
+    account.takes(&comes.unwrap(), at(LATER));
+    account.orders(bob.first_device(), at(LATER), |inside| {
+        vouched(&laptop).let_in_for(&member, inside, &mut OsEntropy)
+    });
+
+    let (now, until) = (at(LATER + DAY), at(LATER + 2 * DAY));
+    account.is_read(now);
+    let team = account.log.at(now);
+    let named = StillComes {
+        device: strangers.own().id(),
+        until,
+    };
+    let me = laptop.own().id();
+    assert_eq!(comes_with_the_paper(&team, &member, now), Some(until));
+    assert_eq!(still_come(&team, &member, me, now), [named]);
+    assert!(!takes_one_out(&team, member, me, now));
+
+    let out = OldDevices::Out { wipe: Wipe::Keep };
+    let paper = new_paper(&anna).public().unwrap();
+    let change = account.next(laptop.own(), out, Some(&paper), now);
+    account.takes(&change.unwrap().unwrap(), now);
+    let team = account.log.at(now);
+    assert_eq!(still_come(&team, &member, me, now), []);
+    assert!(!team.device_is_active_at(&strangers.own().id(), until));
 }
 
 /// The servers know no time. RED when a key is made then: somebody may be out since the evening, and this computer would not know it.
