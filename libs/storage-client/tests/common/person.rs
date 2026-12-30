@@ -10,16 +10,17 @@ use std::{
 };
 
 use azlin_client::{Account, HelloNeeds, Holder, Introduction, NoCredential, Renewal, Renewed};
-use azlin_creds::{RefreshAnswerWire, RefreshFrom, RefreshRequest};
+use azlin_creds::{Credential, RefreshAnswerWire, RefreshFrom, RefreshRequest};
 use azlin_regbase::{
     proof::{
         sign_hello_proof, sign_key_proof, verify_hello_proof, verify_key_proof, HelloFrom,
         HelloProof, ProofKeys,
     },
-    AccountId, AsksFrom, ClientVersion, DeviceId, DocumentKey, Exporter, SignatureSet,
+    AccountId, AsksFrom, ClientVersion, DeviceId, DocumentKey, Exporter, SignatureSet, SignerId,
     SignerPublic,
 };
 use azlin_seams::{Entropy, EntropyError};
+use azlin_session::Issuers;
 use azlin_wire::{
     head::Header,
     question::Answered,
@@ -93,6 +94,11 @@ impl Person {
 
     pub fn was_asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    /// The name of the key of this device.
+    pub fn key_id(&self) -> SignerId {
+        self.key.public().id()
     }
 
     pub fn next_credential(&self) -> &[u8] {
@@ -225,13 +231,24 @@ impl Renewal for Renews {
         })
     }
 
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<RefreshAnswerWire> {
-        match answer {
+    fn answered(
+        &self,
+        answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
+    ) -> Renewed<RefreshAnswerWire> {
+        match &answer {
             RefreshAnswerWire::NotTheNewest { attempt } => {
-                self.attempt.fetch_max(attempt, Ordering::SeqCst);
+                self.attempt.fetch_max(*attempt, Ordering::SeqCst);
                 Renewed::AskAnother
             }
-            answer @ (RefreshAnswerWire::Granted { .. } | RefreshAnswerWire::Refused { .. }) => {
+            RefreshAnswerWire::Granted { credential, .. }
+                if issuers
+                    .gave_out(&Credential::decode(credential).unwrap())
+                    .is_err() =>
+            {
+                Renewed::AskAnother
+            }
+            RefreshAnswerWire::Granted { .. } | RefreshAnswerWire::Refused { .. } => {
                 Renewed::Over(answer)
             }
         }

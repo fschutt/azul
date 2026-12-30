@@ -130,9 +130,9 @@ fn a_file_waits_until_it_has_an_ack() {
 mod planted {
     use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
-    use azlin_drop::handover::{ack_file, err_file, sealed_file};
+    use azlin_drop::handover::{ack_file, ask_file, err_file, sealed_file};
 
-    use super::{A, B};
+    use super::{A, ASK, B};
     use crate::{
         spool::{Spool, SpoolError},
         testdir::TestDir,

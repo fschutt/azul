@@ -4,15 +4,15 @@ use std::sync::{Arc, Mutex};
 
 use azlin_proto::args;
 use azlin_proto::hrana::{Call, Stmt, Value};
-use azlin_proto::placement::endpoints::NotTaken;
 use azlin_proto::placement::endpoints::{NotTaken, OpenAuth};
 use azlin_proto::placement::fixture::{
     databases_at, issuer, map_key, map_key_of, root_of, unseal_of, vouched, vouched_by,
 };
 use azlin_proto::placement::sign::MapKey;
 
-use super::super::program::{Answer, Answers, Program, Question};
+use super::super::program::{Answer, Answers, Program, Question, Uses};
 use super::super::statement::{Statement, Step, Tests, Texts};
+use super::super::way::Way;
 use super::*;
 
 const T0: i64 = 1_760_000_000;
@@ -104,8 +104,12 @@ async fn answer(program: &Program<World>, change: Change) -> Changed {
 /// Where these statements go, and with which token.
 async fn asks(world: &World, program: &Program<World>, steps: Vec<Step>) -> Vec<(String, String)> {
     world.asked();
-    let call = Call::Each;
-    program.answer(Question::Rows { call, steps }).await;
+    let question = Question::Rows {
+        call: Call::Each,
+        steps,
+        uses: Uses::NodeToml,
+    };
+    program.answer(question).await;
     world.asked()
 }
 
@@ -224,6 +228,51 @@ async fn after_a_restart_no_answer_is_needed() {
     let program = World::default().program();
     let again = change(1, &at_new(1, &key), &key, First::NoQuestion);
     assert_eq!(answer(&program, again).await, Changed::Now { number: 2 });
+}
+
+/// init has started the program anew while the store went on. It knows only the address of node.toml again, where the rows of last year may
+/// lie. So nothing goes there, and the store hears that it has to hand the list over once more.
+#[tokio::test]
+async fn a_program_that_started_anew_asks_nobody_until_it_has_the_list_again() {
+    let (world, key) = (with_new(), map_key(0));
+    let program = Arc::new(Anew(Mutex::new(Arc::new(world.program()))));
+    let way = Way::here(program.clone());
+    let list = || change(1, &at_new(1, &key), &key, First::NoQuestion);
+    let texts = Texts::new();
+    let sql = texts.sql(Statement::OwnRow, &[]).expect("a statement");
+    let question = [Stmt::new(sql, args![1i64])];
+    assert_eq!(way.change(list()).await, Ok(Changed::Now { number: 2 }));
+    way.statements(Call::Each, &question).await.expect("rows");
+    assert_eq!(world.asked(), [at("new.test", "token 2 of ctl")]);
+
+    *program.0.lock().unwrap() = Arc::new(world.program());
+    let why = way.statements(Call::Each, &question).await.unwrap_err();
+    assert!(why.contains("nothing was sent"), "{why}");
+    assert_eq!(world.asked(), []);
+    way.lost_its_list().await;
+    assert_eq!(way.change(list()).await, Ok(Changed::Now { number: 2 }));
+    way.statements(Call::Each, &question).await.expect("rows");
+    assert_eq!(world.asked(), [at("new.test", "token 2 of ctl")]);
+}
+
+/// A program that init can start anew.
+struct Anew(Mutex<Arc<Program<World>>>);
+
+impl Answers for Anew {
+    fn answer(&self, question: Question) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+        let program = Arc::clone(&self.0.lock().unwrap());
+        Box::pin(async move { program.answer(question).await })
+    }
+}
+
+/// The store starts anew while the program goes on. The program knows the list already, and its first questions are answered.
+#[tokio::test]
+async fn a_store_that_started_anew_is_answered_from_the_list_that_the_program_has() {
+    let (world, key) = (with_new(), map_key(0));
+    let program = world.program();
+    answer(&program, change(1, &at_new(1, &key), &key, First::Knock)).await;
+    let asked = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(asked, [at("new.test", "token 2 of ctl")]);
 }
 
 /// The operator has given `tele` an address of its own. What the server reads in `ctl` and what it writes in `tele` go to two addresses, each

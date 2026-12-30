@@ -245,8 +245,9 @@ impl Ctl {
                 &url,
             )?;
         }
+        let moved = super::dbcheck::moved(cfg, env)?;
         Ok(Ctl {
-            client: control_client(&url, token),
+            client: control_client(&url, token).with_moved(moved),
             env: env.to_string(),
             url,
             drive_mac_setting: super::workers::deployed_drive_mac_setting(cfg, env)?,
@@ -268,15 +269,20 @@ impl Ctl {
         }
     }
 
-    /// The schema this connection applies: the whole set in one database, or what lies at `ctl`'s address once `ops`, `accounts` and `biz` have databases
-    /// of their own.
+    /// Whether the tables of `db` lie at the address of this connection.
     #[must_use]
-    pub fn schema_sql(&self) -> &'static str {
-        if self.split {
-            azlin_proto::schema::CTL_SET
-        } else {
-            SCHEMA_SQL
-        }
+    pub fn is_here(&self, db: azlin_proto::q::Db) -> bool {
+        let apart = self.split && azlin_proto::dbs::physical(db) != azlin_proto::q::Db::Ctl;
+        !apart && self.client.moved().get(db).is_none()
+    }
+
+    /// The schema this connection applies: that of every database that lies at its address.
+    #[must_use]
+    pub fn schema_sql(&self) -> String {
+        let here = azlin_proto::q::Db::ALL
+            .into_iter()
+            .filter(|db| self.is_here(*db));
+        azlin_proto::schema::of_databases(here)
     }
 
     /// How this environment reads a drive row's MAC: the generations that count (`held`) and the requirement the token server is DEPLOYED
@@ -306,7 +312,7 @@ impl Ctl {
     /// they applied.
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
         self.copy_target_columns().await?;
-        let n = self.client.apply_schema(self.schema_sql()).await?;
+        let n = self.client.apply_schema(&self.schema_sql()).await?;
         self.client
             .execute_many(&[super::schema::record_version(now())])
             .await?;
@@ -353,14 +359,12 @@ impl Ctl {
     pub async fn apply_migrations(&self) -> anyhow::Result<usize> {
         let mut added = 0;
         for (table, col, ty) in MIGRATIONS {
-            // a split `ctl` does not hold the tables of ops, accounts and biz: their own schema files make those columns
+            // the table of a database with an address of its own is not here: its own schema file makes those columns
             let at_ctl = match azlin_proto::authority::home_of(table) {
                 azlin_proto::authority::Home::Every => true,
-                azlin_proto::authority::Home::One(db) => {
-                    azlin_proto::dbs::physical(db) == azlin_proto::q::Db::Ctl
-                }
+                azlin_proto::authority::Home::One(db) => self.is_here(db),
             };
-            if self.split && !at_ctl {
+            if !at_ctl {
                 continue;
             }
             let has: bool = self

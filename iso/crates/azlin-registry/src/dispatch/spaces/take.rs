@@ -19,11 +19,11 @@ use super::keys::{self, KeyRefused};
 use super::refused::{by_the_rules, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due};
-use super::{lists, message_of, Added, SpacesCmd, SpacesReply};
+use super::{lists, message_of, Added, Message, Sent, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::Places;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
-use crate::dispatch::{account_takes, Entry, Halt, Kind, Order as _, Stopped};
+use crate::dispatch::{account_takes, Entry, Halt, Stopped};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::space_rows::{SpaceFact, SpaceRowKey, SpaceRowOf, Took};
@@ -86,13 +86,12 @@ pub(super) fn failed(why: StoreError) -> Stop {
 pub(super) fn take(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
-    cmd: &SpacesCmd,
+    sent: &Sent,
 ) -> Result<Applied<SpacesReply>, Stop> {
     let ApplyCtx { now, .. } = entry.ctx;
     let checks = entry.checks;
-    let sent = cmd.sent();
     let (account, space) = (sent.account, sent.space);
-    let signed = read(cmd)?;
+    let signed = read(sent)?;
 
     let log = LogOf::Space(space);
     let before = view.log_mark(&account, &log).map_err(failed)?;
@@ -104,7 +103,7 @@ pub(super) fn take(
     if let Some(added) = stands_there(&signed, &list)? {
         return Ok(Applied::nothing(SpacesReply::Added(added)));
     }
-    account_takes(view, &account, cmd.needs_when_new(), now)?;
+    account_takes(view, &account, sent.message.needs_when_new(), now)?;
     from_this_account(&signed.text.op)?;
     if let SpaceOp::Create { kind, .. } = &signed.text.op {
         may_begin(view, &account, &space, *kind)?;
@@ -180,12 +179,10 @@ pub(super) fn take(
         // Whoever has read the newest entry of the team log knows for whom he makes a key. Everybody else reads on first: Bob may have a new
         // key of his own since then.
         why if places.team == Some(signed.text.team) => Refused::Key(why),
-        KeyRefused::NoneFor { .. }
-        | KeyRefused::NoLink { .. }
+        KeyRefused::NotThere { .. }
         | KeyRefused::NotNeeded { .. }
         | KeyRefused::OfSomethingElse { .. }
-        | KeyRefused::NoPublicKey(_)
-        | KeyRefused::NoAddressFor(_) => Refused::ReadOn(places),
+        | KeyRefused::NoPublicKey(_) => Refused::ReadOn(places),
     })?;
 
     let whole = sent.change.entry.encode();
@@ -248,19 +245,18 @@ fn newest_place_of(team: &TeamState) -> Option<Place> {
     })
 }
 
-/// The entry in the message ([`SpacesCmd::entry`]).
-pub(super) fn read(cmd: &SpacesCmd) -> Result<SpaceEntry, Refused> {
-    let sent = cmd.sent();
+/// The entry in the message ([`Sent::entry`]).
+pub(super) fn read(sent: &Sent) -> Result<SpaceEntry, Refused> {
     sent.change.check().map_err(|_| NotAnEntry::Text)?;
     let signed = sent::read(&sent.change.entry)?;
-    names_the_same(&signed, &sent.space, cmd.kind())?;
+    names_the_same(&signed, &sent.space, sent.message)?;
     Ok(signed)
 }
 
 /// The message and the entry in it speak of the same space and of the same change.
 ///
 /// Without this somebody could send the entry for one space under the name of another one in which he has more rights.
-fn names_the_same(entry: &SpaceEntry, space: &SpaceId, message: Kind) -> Result<(), Refused> {
+fn names_the_same(entry: &SpaceEntry, space: &SpaceId, message: Message) -> Result<(), Refused> {
     if entry.text.space != *space {
         return Err(Refused::OtherSpace);
     }

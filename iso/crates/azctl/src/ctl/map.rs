@@ -55,6 +55,7 @@ pub mod changes;
 pub mod end_key;
 pub mod held;
 pub mod keys;
+pub mod restored;
 pub mod root;
 pub mod rotate;
 pub mod rows;

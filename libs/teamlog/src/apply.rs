@@ -782,6 +782,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 added_at: stamp,
                 removed_at: None,
                 out_from: None,
+                out_at: None,
                 log_seq: seq,
             };
             state.members.insert(*member, row.clone());
@@ -876,6 +877,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }
             found.state = MemberState::Suspended;
             found.out_from = Some(mark.place);
+            found.out_at = Some(stamp);
             found.log_seq = seq;
             Out::rows(vec![RegistryDelta::Member(found.clone())])
         }
@@ -1294,6 +1296,7 @@ fn member_remove(state: &mut TeamState, member: &MemberId, mark: Mark) -> Option
     found.state = MemberState::Removed;
     found.removed_at = Some(stamp);
     found.out_from = found.out_from.or(Some(mark.place));
+    found.out_at = found.out_at.or(Some(stamp));
     found.invite = None;
     let had_ways = found.recovery.take().is_some();
     found.log_seq = seq;
