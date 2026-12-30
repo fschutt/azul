@@ -111,5 +111,7 @@
 1 libs/run-program/tests/child/main.rs | the program that its tests start
 1 libs/service-parent/src/keep.rs | the parent of a service: the service lives for as long as the computer runs
 1 libs/storage/src/umask_child.rs | a helper of tests that other crates compile by its path, with the standard library only
+1 libs/testroom/build.rs | a build script: it compiles the program that tests start
+2 libs/testroom/src/child.rs | it makes the program that tests start, with the standard library only
 1 libs/watch/src/machine.rs
 1 libs/watch/src/packages.rs

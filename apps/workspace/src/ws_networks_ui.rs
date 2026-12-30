@@ -156,7 +156,7 @@ pub(crate) fn network_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &
             rows.push(plain(name).with_id(format!("workspace-network-page-{i}").as_str()));
         }
     }
-    if let Some(line) = model.network_sync(id).ok().and_then(|sync| sync.create_command()) {
+    if let Some(line) = model.network_sync(id).ok().and_then(|sync| sync.show_command()) {
         rows.extend(ws_cli::command(app, "workspace-network-command", &line));
     }
     card("workspace-network-detail", rows)
@@ -239,7 +239,7 @@ fn remove_server(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str, serve
     rows.extend(said_words(f.notice));
     if let Some(line) = model.network_sync(id).ok().and_then(|sync| {
         let proxy = model.program_name(server, Program::Azproxy);
-        sync.remove_command(&[proxy.as_str()])
+        sync.remove_command(&proxy)
     }) {
         rows.extend(ws_cli::command(app, "workspace-network-remove-command", &line));
     }

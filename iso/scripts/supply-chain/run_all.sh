@@ -31,7 +31,9 @@
 #   iso/scripts/supply-chain/run_all.sh --update-policy    refresh the build-script digests
 #
 # AZ_SC_REQUIRE=1 (CI's audit job and the weekly run): a gate whose tool is missing (cargo-deny,
-# cargo-audit, cargo-vet) fails instead of being skipped, so the gate cannot pass by not running.
+# cargo-audit, cargo-vet) fails instead of being skipped, so the gate cannot pass by not running. The root
+# scripts/supply-chain/run_all.sh sets it. Without it (CI's preflight, whose other jobs run these tools) the
+# last line names each gate that did not run.
 #
 # The vendor tree is about 400 MB and is removed on exit unless --keep-vendor. Run it under the
 # build lock like any other cargo command: `with_cargo_lock.sh zsh iso/scripts/supply-chain/run_all.sh`.
@@ -73,7 +75,8 @@ step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 rc=0
 REQUIRE="${AZ_SC_REQUIRE:-0}"
 # a missing tool: skipped by hand, a failure under AZ_SC_REQUIRE=1
-missing() { echo "$1" >&2; [ "$REQUIRE" = 1 ] && rc=1; return 0; }
+left_out=""
+missing() { echo "$1" >&2; left_out="$left_out ${1%% *}"; [ "$REQUIRE" = 1 ] && rc=1; return 0; }
 
 if [ ! -d "$VENDOR" ]; then
   step "cargo vendor (downloads sources; runs nothing)"
@@ -208,6 +211,7 @@ if [ "$COOLDOWN" = 1 ]; then
 fi
 
 printf '\n'
-if [ "$rc" = 0 ]; then echo "every supply-chain gate passed (reports in $REPORTS)"
+if [ "$rc" = 0 ] && [ -n "$left_out" ]; then echo "the supply-chain gates that ran have passed; NOT run:$left_out (reports in $REPORTS)"
+elif [ "$rc" = 0 ]; then echo "every supply-chain gate passed (reports in $REPORTS)"
 else echo "a supply-chain gate FAILED (reports in $REPORTS)"; fi
 exit "$rc"

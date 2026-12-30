@@ -24,7 +24,7 @@ impl There {
     fn new() -> There {
         let member = Arc::new(AtomicBool::new(true));
         let is_in = Arc::clone(&member);
-        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(Arc::new(move |_, _| member_if(is_in.load(Ordering::SeqCst)))));
+        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(move |_, _| member_if(is_in.load(Ordering::SeqCst))));
         let server = Server { name: "there".to_string(), id: *me.id(), addresses: vec![listener.local_addr().unwrap()], note: String::new() };
         let there = There { server, asked: Arc::default(), mood: Arc::default(), member };
         let (asked, mood, member) = (Arc::clone(&there.asked), Arc::clone(&there.mood), Arc::clone(&there.member));
@@ -186,6 +186,11 @@ fn a_server_that_was_taken_out_or_went_down_has_no_links_left() {
     assert!(matches!(peer.ask(&me, &question(b"x")), Err(Failed::Removed)));
     assert!(matches!(peer.ask_health(&me, &question(b"x")), Err(Failed::Removed)));
     assert_eq!(Arc::strong_count(&peer), 1, "no kept link holds it");
+
+    // A program that lets go of a server without a word ends its links as well.
+    let peer = there.peer();
+    peer.ask_health(&me, &question(b"x")).unwrap();
+    assert_eq!(Arc::strong_count(&peer), 1, "the link that is kept for its health does not hold it");
 
     // The other way round: the other server has a list without this one.
     let peer = there.peer();

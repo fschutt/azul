@@ -114,7 +114,7 @@ impl Rig {
             functions,
             live: true,
         };
-        Rig { pools: Pools::start(limits, Arc::new(sandboxes)), logs: Logs::open(None, &Limits::default()), dir, set }
+        Rig { pools: Pools::start(limits, Arc::new(sandboxes), &Arc::default()), logs: Logs::open(None, &Limits::default()), dir, set }
     }
 
     fn started(limits: PoolLimits, change: impl FnOnce(&Scratch, &mut FunctionSet)) -> Rig {

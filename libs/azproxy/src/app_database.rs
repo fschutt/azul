@@ -245,7 +245,7 @@ pub fn holds(site: &Store, meta: Option<&SiteMeta>) -> Holds {
     let (Some(meta), Some(host)) = (meta, site.site_name()) else { return Holds::Nothing };
     // What the owner released says how the other servers of the network keep it. One that has the address somewhere else does not count: this server
     // would begin with an empty file.
-    if !is_in_a_file(meta) || has_address(site) || released::database_of(site.proxy_root(), &host) == Database::OnAFile {
+    if !is_in_a_file(meta) || has_address(site) || released::database_of(site, &host) == Database::OnAFile {
         return Holds::Nothing;
     }
     match lives(site) {
@@ -362,7 +362,7 @@ pub(crate) enum Address {
 }
 
 pub(crate) fn address_of(store: &Store, host: &str) -> Address {
-    let folder = relay_dir_for(store.proxy_root(), host);
+    let folder = relay_dir_for(store, host);
     match load_config(&folder) {
         Ok(config) if config.engine == BackendKind::MySql && config.mode == RelayMode::Text => Address::Known,
         Ok(_) => Address::Missing,

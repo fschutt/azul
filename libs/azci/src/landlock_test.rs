@@ -48,8 +48,8 @@ fn a_job_under_the_jail_reads_its_work_folder_and_not_the_key_folder() {
     std::fs::write(base.join("work/file.txt"), "visible").unwrap();
     let jail = Jail::new(&[base.join("sign")]).unwrap();
     let read = |path: PathBuf| {
-        let mut command = std::process::Command::new("/bin/cat");
-        command.arg(path);
+        let mut command = std::process::Command::new(azul_testroom::child());
+        command.arg("cat").arg(path);
         jail.apply(&mut command);
         command.output().unwrap()
     };

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! azproxy-deploy-keys 1
-//! {"v":1,"site":"shop.example.org","servers":["32 HEX"],"serial":4,"issued":1800000000,"keys":[{"id":"64 HEX","name":"GitHub","may":"live","made":1800000000,"until":1807776000,"previews":4,"mb_day":1024}],"yes":[{"build":"64 HEX","asks":"64 HEX"}],"stopped":["64 HEX"]}
+//! {"v":1,"site":"shop.example.org","servers":["32 HEX@32 HEX"],"serial":4,"issued":1800000000,"keys":[{"id":"64 HEX","name":"GitHub","may":"live","made":1800000000,"until":1807776000,"previews":4,"mb_day":1024}],"yes":[{"build":"64 HEX","asks":"64 HEX"}],"stopped":["64 HEX"]}
 //! sig HEX
 //! ```
 //!
@@ -36,7 +36,7 @@ use azul_crypto::{
 use super::ticket::Do;
 use crate::{
     control,
-    records::{Refusal, FINGERPRINT_DIGITS, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
+    records::{not_for, ForServer, NotFor, Refusal, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
     store::Store,
 };
 
@@ -161,8 +161,8 @@ pub struct Yes {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keys {
     pub site: String,
-    /// The fingerprints of the servers that the list is for.
-    pub servers: Vec<String>,
+    /// The servers that the list is for.
+    pub servers: Vec<ForServer>,
     pub serial: u64,
     pub issued: u64,
     pub keys: Vec<Key>,
@@ -173,6 +173,12 @@ pub struct Keys {
 }
 
 impl Keys {
+    /// Whether the server with this fingerprint is one of those that the list is for, whatever network it was in.
+    #[must_use]
+    pub fn names(&self, id: &str) -> bool {
+        self.servers.iter().any(|server| server.id == id)
+    }
+
     /// The key with this id.
     #[must_use]
     pub fn key(&self, id: &[u8; 32]) -> Option<&Key> {
@@ -234,7 +240,7 @@ impl Keys {
         let line = json::to_text(&Json::Obj(vec![
             ("v".to_string(), Json::Int(1)),
             ("site".to_string(), text(&self.site)),
-            ("servers".to_string(), Json::Arr(self.servers.iter().map(|id| text(id)).collect())),
+            ("servers".to_string(), Json::Arr(self.servers.iter().map(|server| Json::Str(server.to_string())).collect())),
             ("serial".to_string(), Json::Int(self.serial)),
             ("issued".to_string(), Json::Int(self.issued)),
             ("keys".to_string(), Json::Arr(keys.collect())),
@@ -262,8 +268,7 @@ impl Keys {
         if !crate::store::valid_site_name(&site) {
             return Err(malformed(format!("{site:?} is no host name")));
         }
-        let is_server = |id: &str| id.len() == FINGERPRINT_DIGITS && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        let servers: Vec<String> = list("servers", MAX_SERVERS)?.iter().filter_map(Json::as_str).filter(|id| is_server(id)).map(str::to_string).collect();
+        let servers: Vec<ForServer> = list("servers", MAX_SERVERS)?.iter().filter_map(Json::as_str).filter_map(ForServer::of_word).collect();
         if servers.is_empty() {
             return Err(malformed("the list of deploy keys names no server that it is for"));
         }
@@ -371,7 +376,7 @@ pub fn held_text(site: &Store) -> Result<Option<String>, Failure> {
 
 /// The control key that the proxy of `store` (the proxy or one of its sites) trusts.
 fn owner_of(store: &Store) -> Result<VerifyKeys, Failure> {
-    control::read_trusted(&Store::new(store.proxy_root()))?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))
+    control::read_trusted(&store.proxy())?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))
 }
 
 fn stopped_file(site: &Store) -> PathBuf {
@@ -480,13 +485,15 @@ pub fn accept(proxy: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     let refuse = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = owner_of(proxy)?;
     let keys = open(&owner, text, now).map_err(|refusal| refuse(refusal.code, refusal.text))?;
-    if !keys.servers.contains(&control::proxy_fingerprint(proxy)?) {
-        return Err(refuse("deploy-not-here", format!("the deploy keys of {} are for other servers", keys.site)));
+    match not_for(&keys.servers, &crate::serverlist::here(proxy)?) {
+        None => {}
+        Some(NotFor::OtherServers) => return Err(refuse("deploy-not-here", format!("the deploy keys of {} are for other servers", keys.site))),
+        Some(NotFor::OtherNetwork) => return Err(refuse("deploy-network", format!("the deploy keys of {} are for this server in another network than it is in now: make new ones (azproxy deploy-key add NAME --site {})", keys.site, keys.site))),
     }
     if !proxy.site_names().contains(&keys.site) {
         return Err(refuse("deploy-no-site", format!("this server has no site {}: put its first version there (azproxy deploy FOLDER)", keys.site)));
     }
-    if keys.issued < crate::released::marks(proxy.root(), &keys.site).take {
+    if keys.issued < crate::released::marks(proxy, &keys.site).take {
         return Err(refuse("deploy-gone", format!("these deploy keys of {} are from before the site was taken away here: make new ones", keys.site)));
     }
     let site = proxy.site(&keys.site)?;
@@ -518,7 +525,7 @@ pub fn accept(proxy: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
     let names: Vec<&str> = keys.keys.iter().map(|key| key.name.as_str()).collect();
     let more = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-    crate::changes::note_or_say(proxy.proxy_root(), now, &crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::DEPLOY_KEYS, site: &keys.site, name: &format!("number {}", keys.serial), more: &more });
+    crate::changes::note_or_say(proxy.base_root(), now, &crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::DEPLOY_KEYS, site: &keys.site, name: &format!("number {}", keys.serial), more: &more });
     Ok(Taken { site: keys.site, serial: keys.serial, new: true })
 }
 

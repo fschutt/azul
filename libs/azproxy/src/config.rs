@@ -49,8 +49,6 @@ pub struct Config {
     pub proxy_from: Trusted,
     /// `None`: no HTTPS, only the plain listener on this computer.
     pub https: Option<Https>,
-    /// Who may reach the plain listener. It is never in the file: only `azproxy serve --file` sets more than this computer.
-    pub exposure: Exposure,
     /// What the servers of a network tell each other for the pages that they keep.
     pub network_pages: NetworkPages,
     /// The folder in memory that the service manager made for the program (`RuntimeDirectory=`). It is never in the file.
@@ -59,7 +57,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, network_pages: NetworkPages::USUAL, runtime: None }
+        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, network_pages: NetworkPages::USUAL, runtime: None }
     }
 }
 
@@ -101,8 +99,7 @@ impl NetworkPages {
     }
 }
 
-/// Who may reach the plain listener. A server's plain listener is for this computer only. `azproxy serve --file` is for
-/// debugging, and may be told to listen on the local network, or (with `--public`) anywhere.
+/// Who may reach the plain listener. The one of a server is for this computer only; `azproxy preview --lan` listens on the local network.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Exposure {
     /// Loopback only ([`check_bind`]).
@@ -110,8 +107,6 @@ pub enum Exposure {
     ThisComputer,
     /// Loopback and the addresses of local networks (private, link-local, unique local).
     LocalNetwork,
-    /// Any address.
-    Public,
 }
 
 /// Checks the address of a plain listener against what it may be reached from.
@@ -122,7 +117,6 @@ pub enum Exposure {
 pub fn check_exposed_bind(bind: &str, exposure: Exposure) -> Result<(), Failure> {
     match exposure {
         Exposure::ThisComputer => check_bind(bind, false),
-        Exposure::Public => Ok(()),
         Exposure::LocalNetwork => {
             if bind.parse::<std::net::IpAddr>().is_ok_and(crate::lan::is_lan_address) {
                 Ok(())
@@ -130,7 +124,7 @@ pub fn check_exposed_bind(bind: &str, exposure: Exposure) -> Result<(), Failure>
                 Err(Failure::new(
                     exit::REFUSED,
                     "plain-http-public",
-                    format!("{bind} is not an address of this computer or of a local network, and plain HTTP is not served there unless you give --public (a page would travel in plain text over the internet)"),
+                    format!("{bind} is not an address of this computer or of a local network, and plain HTTP is not served there (a page would travel in plain text over the internet)"),
                 ))
             }
         }
@@ -246,7 +240,7 @@ impl Config {
         }
         let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port (1 to 65535)"))?;
         let poll_seconds: u64 = poll.parse().ok().filter(|poll| (5..=86_400).contains(poll)).ok_or_else(|| bad("poll (5 to 86400 seconds)"))?;
-        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, exposure: Exposure::ThisComputer, network_pages, runtime: None })
+        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, network_pages, runtime: None })
     }
 }
 

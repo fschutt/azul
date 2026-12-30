@@ -33,7 +33,26 @@ fn no_sleep(_: u64) {}
 /// The two steps before anything goes to a server, for servers that have nothing for the host.
 fn planned(home: &Home, scope: &str, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut SeqRng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
     let agreed = agree(ask, connect, rng, &no_sleep, err)?;
-    prepare(home, scope, ask, &[], agreed, rng, out, err)
+    prepare(home, &acme::Holder::proxy(scope), ask, &[], agreed, rng, out, err)
+}
+
+/// Fails when a network that was founded again goes on with the account of the old one: the servers that were thrown out have its key, and could get certificates
+/// for the websites of the new one.
+#[test]
+fn a_network_that_was_founded_again_gets_an_account_of_its_own() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let connect = connect_to(&authority());
+    let account = |origin: [u8; 16], seed: u8| {
+        let (mut rng, mut out) = (SeqRng::counting(seed, 4096), Vec::new());
+        let agreed = agree(&ask(), &connect, &mut rng, &no_sleep, &mut Vec::new()).unwrap();
+        let plan = prepare(&home, &acme::Holder::network("main", &origin), &ask(), &[], agreed, &mut rng, &mut out, &mut Vec::new()).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("account of main at "), "a person reads the name");
+        (plan.account, plan.thumbprint)
+    };
+    let (old, new) = (account([1; 16], 1), account([2; 16], 100));
+    assert!(old.0 != new.0 && old.1 != new.1, "{old:?} {new:?}");
+    assert_eq!(account([1; 16], 200), old, "the key is made once");
 }
 
 fn plan_of(dir: &TempDir, renew: bool) -> Plan {
@@ -321,13 +340,22 @@ mod ssh_flow {
             network.add(name).unwrap();
         }
         home.save_network(&network).unwrap();
+        let owner = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1;
+        let list = crate::fixtures::no_servers("main");
+        crate::fixtures::keep_list(&home, &list, &owner);
         let ssh = Scripted::new(1).answering(answers);
+        *ssh.list.lock().unwrap() = Some(crate::fixtures::signed_list(&list, &owner));
         pin(&home.known_hosts(), &ssh.key).unwrap();
         (dir, home, ssh)
     }
 
+    /// The network `main` in the names of the files of its account.
+    fn main_id() -> String {
+        crate::fixtures::no_servers("main").id()
+    }
+
     fn thumbprint_of_account(home: &Home) -> String {
-        let (key, _) = acme::account_key(home, "main", DIRECTORY, &mut rng(), false).unwrap();
+        let (key, _) = acme::account_key(home, &main_id(), DIRECTORY, &mut rng(), false).unwrap();
         acme::thumbprint(&key)
     }
 
@@ -393,8 +421,8 @@ mod ssh_flow {
             assert!(script.contains("SITE=www.example.test\n"), "{step:?}");
         }
         let check = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[0xab; 64])).unwrap();
-        assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$TMP/key\" --settings-file \"$TMP/settings\""), "{check}");
-        assert!(!check.contains("acme-hold") && !check.contains("$ROOT/acme/"), "the check writes nothing");
+        assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("$AS \"$BIN\" acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$OWN/key\" --settings-file \"$OWN/settings\""), "{check}");
+        assert!(!check.contains("acme-hold") && !check.contains("$ROOM/acme/"), "the check writes nothing");
         assert!(check.contains("AZ-ACME-PORT80=ours") && check.contains("sport = :80"));
     }
 
@@ -406,9 +434,9 @@ mod ssh_flow {
         let (hold, key, acme_txt) = (arm.find("acme-hold\"").unwrap(), arm.find("$ACCOUNT.key\"").unwrap(), arm.find("acme.txt\"").unwrap());
         assert!(hold < key && key < acme_txt, "the hold first, the settings (which make a server answer) last\n{arm}");
         assert!(arm.find("acme-check").unwrap() < hold, "the pair is checked before anything is put in place");
-        assert!(arm.contains("az_put 0600 \"$ROOT/acme/$ACCOUNT.key\" < \"$TMP/key\"") && arm.contains("\naccount-main-ca.test\n") && arm.contains("az_dir \"$ROOT/sites\""), "{arm}");
+        assert!(arm.contains("az_put 0600 \"$ROOM/acme/$ACCOUNT.key\" < \"$TMP/key\"") && arm.contains("\naccount-main-ca.test\n") && arm.contains("az_dir \"$ROOM/sites\""), "{arm}");
         let go = script(&plan, &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
-        assert!(go.contains("az_rm \"$ROOT/sites/$SITE/state/acme-hold\""), "{go}");
+        assert!(go.contains("az_rm \"$ROOM/sites/$SITE/state/acme-hold\""), "{go}");
         assert!(go.contains(&format!("seq 1 {}", plan.wait_seconds / 2)));
         assert!(go.contains("if [ 0 = 1 ]") && !go.contains("if [ 1 = 1 ]"));
         let renew = script(&plan_of(&dir, true), &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
@@ -426,6 +454,64 @@ mod ssh_flow {
         assert!(text.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{text}");
         plan.host = "../x".to_string();
         assert_eq!(script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[1; 64])).unwrap_err().exit, exit::USAGE);
+    }
+
+    /// `web1` still holds the list of before a server was taken out. RED when `cert HOST --acme` puts the key of the account on it before it has the newest one.
+    #[test]
+    fn a_server_with_an_old_list_gets_no_account_key() {
+        let (dir, home, ssh) = setup(Vec::new());
+        let owner = crate::records::generate_control_key(&mut rng()).unwrap().1;
+        let before = crate::fixtures::no_servers("main");
+        let now = crate::serverlist::ServerList { serial: before.serial + 1, ..before.clone() };
+        crate::fixtures::keep_list(&home, &now, &owner);
+        *ssh.list.lock().unwrap() = Some(crate::fixtures::signed_list(&before, &owner));
+        let plan = Plan { network: Some("main".to_string()), ..plan_of(&dir, false) };
+        for step in [Step::Check, Step::Arm] {
+            // It says that it took the list, and holds the old one all the same.
+            ssh.answers.lock().unwrap().push(output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", ""));
+            assert_eq!(run_on(&ssh, &home, "web1", &plan, step, &mut rng(), &mut Vec::new()).err().unwrap().code, "list-not-there");
+        }
+        let scripts = ssh.scripts();
+        assert!(scripts.len() == 2 && scripts.iter().all(|script| script.contains(crate::serverlist::LIST_START) && !script.contains("PRIVATE KEY")), "{scripts:?}");
+        *ssh.list.lock().unwrap() = Some(crate::fixtures::signed_list(&now, &owner));
+        ssh.answers.lock().unwrap().push(output(0, &armed(&plan.thumbprint), ""));
+        run_on(&ssh, &home, "web1", &plan, Step::Arm, &mut rng(), &mut Vec::new()).unwrap();
+        assert!(ssh.scripts().last().unwrap().contains("PRIVATE KEY"));
+    }
+
+    /// Another computer of the owner made the account of `main`. RED when this one puts a second key on every server and says nothing of the first, or when
+    /// `--new-account` does not put one key on all of them.
+    #[test]
+    fn a_second_account_of_a_network_is_made_only_when_the_owner_says_that_the_first_computer_is_gone() {
+        let foreign = "k".repeat(43);
+        let file = |home: &Home| acme::account_file(home, &main_id(), DIRECTORY).unwrap();
+        let bed = |answers: Vec<_>| {
+            let (dir, home, ssh) = setup(answers);
+            *ssh.accounts.lock().unwrap() = vec![(acme::AccountName::of(&main_id(), DIRECTORY).unwrap().as_str().to_string(), foreign.clone())];
+            (dir, home, ssh)
+        };
+        let order = |home: &Home, ssh: &Scripted, new_account: bool| {
+            let mut err = Vec::new();
+            let done = run_remote(ssh, home, Scope::Network("main"), &Ask { new_account, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err);
+            (done, String::from_utf8(err).unwrap())
+        };
+        let (_dir, home, ssh) = bed(vec![looked(""), looked("")]);
+        assert_eq!(order(&home, &ssh, false).0.unwrap_err().code, "account-elsewhere");
+        assert!(!file(&home).exists() && after_the_look(&ssh).is_empty(), "no key is made, and nothing goes to a server");
+
+        // The servers do not know the new key yet, so this stops at the check. It tells which key the same randomness makes.
+        let (_dir, home, ssh) = bed(vec![looked(""), looked(""), output(0, &facts("x", "on", "80", "ours"), ""), output(0, &facts("x", "on", "80", "ours"), "")]);
+        assert_eq!(order(&home, &ssh, true).0.unwrap_err().code, "acme-not-ready");
+        let thumb = acme::thumbprint(&acme::read_key(&file(&home), "the key").unwrap());
+        let bundle = bundle_for(&[HOST]);
+        let checked = || output(0, &facts(&thumb, "on", "80", "ours"), "");
+        let (_dir, home, ssh) = bed(vec![looked(""), looked(""), checked(), checked(), output(0, &armed(&thumb), ""), output(0, &armed(&thumb), ""), output(0, &went("issued", OK_NOTE), ""), output(0, &took(&bundle), ""), output(0, &put_in_place(), ""), output(0, &went("", OK_NOTE), "")]);
+        let (done, err) = order(&home, &ssh, true);
+        assert_eq!(done.unwrap(), 0, "{err}");
+        assert!(err.contains("The old one is not ended") && err.contains("30 days at Let's Encrypt"), "{err}");
+        let key = acme::key_pem(&acme::read_key(&file(&home), "the key").unwrap());
+        let body = key.lines().nth(1).unwrap();
+        assert!(matches!(after_the_look(&ssh).as_slice(), [_, _, one, two, ..] if one.contains(body) && two.contains(body)), "both servers get this key");
     }
 
     #[test]
@@ -479,10 +565,10 @@ mod ssh_flow {
         };
         let kinds: Vec<&str> = scripts.iter().map(|script| kind(script)).collect();
         assert_eq!(kinds, ["check", "check", "arm", "arm", "go", "take", "put", "go"], "{kinds:?}");
-        assert!(scripts[2].contains("printf '%s\\n' 'web2' > \"$TMP/orderer\"") && scripts[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-orderer\""), "the server that does not order is told which one does\n{}", scripts[2]);
-        assert!(scripts[3].contains("az_rm \"$ROOT/sites/$SITE/acme-orderer\"") && !scripts[3].contains("$TMP/orderer"), "the server that orders gets no orderer line, and a file of an earlier arrangement is taken away\n{}", scripts[3]);
+        assert!(scripts[2].contains("printf '%s\\n' 'web2' > \"$TMP/orderer\"") && scripts[2].contains("az_put 0600 \"$ROOM/sites/$SITE/acme-orderer\""), "the server that does not order is told which one does\n{}", scripts[2]);
+        assert!(scripts[3].contains("az_rm \"$ROOM/sites/$SITE/acme-orderer\"") && !scripts[3].contains("$TMP/orderer"), "the server that orders gets no orderer line, and a file of an earlier arrangement is taken away\n{}", scripts[3]);
         assert!(scripts[7].contains("if [ 0 = 1 ]"), "the server that takes is not asked to order, whatever --renew said");
-        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, "main", DIRECTORY).unwrap(), "key").unwrap());
+        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, &main_id(), DIRECTORY).unwrap(), "key").unwrap());
         let tls_key = String::from_utf8(bundle).unwrap();
         for line in key.lines().chain(tls_key.lines()).filter(|line| !line.starts_with("-----") && !line.starts_with("MI") || line.len() > 40) {
             assert!(!out.contains(line) && !err.contains(line), "a key is shown");
@@ -584,7 +670,7 @@ mod ssh_flow {
         }
         let take = script(&taking, &Instance::default(), Step::Take, &mut SeqRng::new(&[1; 64])).unwrap();
         parses(&take);
-        assert!(take.contains("AZ-BUNDLE-BEGIN") && take.contains("$AS cat \"$ROOT/sites/$SITE/tls/bundle.pem\"") && !take.contains("BEGIN PRIVATE KEY"), "the script reads the file as the user of the proxy and carries no key: {take}");
+        assert!(take.contains("AZ-BUNDLE-BEGIN") && take.contains("$AS cat \"$ROOM/sites/$SITE/tls/bundle.pem\"") && !take.contains("BEGIN PRIVATE KEY"), "the script reads the file as the user of the proxy and carries no key: {take}");
         assert!(!take.contains("@ORDERER@") && !take.contains("$ACCOUNT"), "{take}");
     }
 
@@ -650,7 +736,7 @@ mod ssh_flow {
         assert!(String::from_utf8(out).unwrap().ends_with("Next: azproxy status --proxy web1\n"));
         assert_eq!(after_the_look(&ssh).len(), 3);
         assert!(acme::account_file(&home, "web1", DIRECTORY).unwrap().is_file());
-        assert!(!acme::account_file(&home, "main", DIRECTORY).unwrap().exists(), "the account of the network was not made for one proxy");
+        assert!(!acme::account_file(&home, &main_id(), DIRECTORY).unwrap().exists(), "the account of the network was not made for one proxy");
     }
 
     #[test]
@@ -686,7 +772,7 @@ mod ssh_flow {
         }
         for script in &scripts[2..4] {
             assert!(script.contains("challenge dns-01\nnames *.example.test\n") && script.contains("token tok-secret\nAZPROXY_END_"), "{script}");
-            assert!(script.contains("az_put 0600 \"$ROOT/sites/$SITE/acme-dns.txt\" < \"$TMP/dns\""), "{script}");
+            assert!(script.contains("az_put 0600 \"$ROOM/sites/$SITE/acme-dns.txt\" < \"$TMP/dns\""), "{script}");
             assert!(!script.lines().any(|line| line.contains("tok-secret") && line != "token tok-secret"), "{script}");
         }
         assert!(!scripts[0].contains("acme-dns.txt"), "the check does not look for what the command brings");
@@ -697,7 +783,7 @@ mod ssh_flow {
         assert_eq!(run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err).unwrap(), 0);
         assert!(String::from_utf8(err).unwrap().contains("as before, the names *.example.test and the proof over DNS"));
         let again = &after_the_look(&ssh)[before..];
-        assert!(again[0].contains("AZ-ERROR=no-dns-token") && again[2].contains("names *.example.test\n") && !again[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-dns.txt\"") && !again[2].contains("az_rm \"$ROOT/sites/$SITE/acme-dns.txt\""), "{}", again[2]);
+        assert!(again[0].contains("AZ-ERROR=no-dns-token") && again[2].contains("names *.example.test\n") && !again[2].contains("az_put 0600 \"$ROOM/sites/$SITE/acme-dns.txt\"") && !again[2].contains("az_rm \"$ROOM/sites/$SITE/acme-dns.txt\""), "{}", again[2]);
         again.iter().for_each(|script| parses(script));
     }
 
@@ -762,7 +848,7 @@ mod ssh_flow {
         let wait = |ask: &Ask<'_>, before: &[Before]| {
             let (_dir, home, _ssh) = setup(Vec::new());
             let agreed = Agreed { directory: DIRECTORY.to_string(), terms: None };
-            prepare(&home, "main", ask, before, agreed, &mut rng(), &mut Vec::new(), &mut Vec::new()).unwrap().wait_seconds
+            prepare(&home, &acme::Holder::proxy("main"), ask, before, agreed, &mut rng(), &mut Vec::new(), &mut Vec::new()).unwrap().wait_seconds
         };
         assert_eq!(wait(&ask(), &[]), 30, "over HTTP nothing is waited for");
         assert_eq!(wait(&ask(), &[kept(Some(300)), kept(Some(20)), kept(None)]), 330, "the longest of the servers");
@@ -850,7 +936,7 @@ mod ssh_flow {
     fn a_proof_over_http_takes_a_token_of_an_earlier_time_away() {
         let dir = TempDir::new("azproxy-acme-owner");
         let arm = script(&plan_of(&dir, false), &Instance::default(), Step::Arm, &mut SeqRng::new(&[1; 64])).unwrap();
-        assert!(arm.contains("az_rm \"$ROOT/sites/$SITE/acme-dns.txt\""), "{arm}");
+        assert!(arm.contains("az_rm \"$ROOM/sites/$SITE/acme-dns.txt\""), "{arm}");
     }
 
     #[test]

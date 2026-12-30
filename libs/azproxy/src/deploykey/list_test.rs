@@ -12,7 +12,7 @@ use crate::{
 };
 
 fn keys(bed: &Bed, names: &[&str]) -> Keys {
-    let own = control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     names.iter().fold(None, |held: Option<Keys>, name| {
         let id = Secret::generate(HOST, &mut OsRng).unwrap().id().unwrap();
         Some(next(HOST, std::slice::from_ref(&own), held.as_ref(), &Change::Add { id, wish: Wish::new(name, May::Live) }, NOW).unwrap())
@@ -78,7 +78,7 @@ fn a_server_keeps_the_newest_list_that_is_for_it() {
     accept(&bed.proxy, &sign(&second, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     assert_eq!(accept(&bed.proxy, &sign(&first, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap_err().code, "deploy-older");
     assert!(held(&bed.site, NOW).unwrap().unwrap().keys.is_empty(), "the key that was stopped does not come back");
-    let elsewhere = Keys { servers: vec!["0".repeat(32)], serial: u64::from(u32::MAX), ..first.clone() };
+    let elsewhere = Keys { servers: vec![ForServer::alone("0".repeat(32))], serial: u64::from(u32::MAX), ..first.clone() };
     assert_eq!(accept(&bed.proxy, &sign(&elsewhere, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap_err().code, "deploy-not-here");
     let other = Keys { site: "other.example.org".to_string(), ..first };
     assert_eq!(accept(&bed.proxy, &sign(&other, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap_err().code, "deploy-no-site");
@@ -113,7 +113,7 @@ fn a_list_from_before_the_site_was_taken_away_is_refused() {
     let old = sign(&keys(&bed, &["GitHub"]), &bed.owner, NOW, &mut OsRng).unwrap();
     crate::released::forget(&bed.proxy, HOST, NOW + 10).unwrap();
     assert_eq!(accept(&bed.proxy, &old, NOW + 20).unwrap_err().code, "deploy-gone");
-    let own = control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let new = next(HOST, &[own], None, &Change::Servers, NOW + 30).unwrap();
     assert!(accept(&bed.proxy, &sign(&new, &bed.owner, NOW, &mut OsRng).unwrap(), NOW + 30).unwrap().new);
 }
@@ -128,7 +128,7 @@ fn a_list_of_the_owner_of_before_opens_nothing() {
     assert!(bed.upload(&secret, Do::Live, 2, crate::deploykey::bed::CLOSED).is_err());
     assert_eq!(bed.live(), 1);
     // The next list of the owner of now takes its place, whatever its number is.
-    let own = control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let list = next(HOST, &[own], None, &Change::Servers, NOW).unwrap();
     assert!(accept(&bed.proxy, &sign(&list, &new, NOW, &mut OsRng).unwrap(), NOW).unwrap().new);
     assert!(take::settle(&bed.site, &crate::deploykey::bed::roomy(), NOW).is_empty());

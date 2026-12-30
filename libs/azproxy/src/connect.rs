@@ -160,7 +160,8 @@ pub fn server_drive_file(instance: &Instance, site: Option<&str>) -> Result<Path
     if !crate::store::valid_site_name(host) {
         return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
     }
-    Ok(PathBuf::from(instance.root()).join("sites").join(host).join("drive.json"))
+    // The script puts the folder of the network in the place of `now` ([`remote_connect::ROOM_IN_PLACE`]).
+    Ok(PathBuf::from(format!("{}/now/sites/{host}/drive.json", instance.root())))
 }
 
 #[cfg(feature = "install")]
@@ -189,6 +190,13 @@ sed "s|\$HOME/|$H/|g" "$TMP/place" > "$TMP/place.home"
 mv -f "$TMP/place.home" "$TMP/place"
 "#;
 
+    /// The place names the file of the drive in the folder of the network that the server is in now. The proxy reads it as a path, and a place in the folder of one
+    /// network never leads into the folder of the next one.
+    pub(crate) static ROOM_IN_PLACE: &str = r#"R=$(printf '%s' "$ROOM/sites/$SITE/drive.json" | sed 's/[\\&|]/\\&/g')
+sed "s|^link .*/now/sites/.*|link $R|" "$TMP/place" > "$TMP/place.room"
+mv -f "$TMP/place.room" "$TMP/place"
+"#;
+
     /// The script: the files arrive in the text itself (the standard input of `sh -s`, never an
     /// argument), each inside a here-document whose end marker is a random word that is not in the text.
     ///
@@ -208,7 +216,7 @@ mv -f "$TMP/place.home" "$TMP/place"
             }
         };
         let mut script = format!(
-            "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\naz_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n",
+            "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\naz_dir \"$ROOM/sites\" \"$ROOM/sites/$SITE\" \"$ROOM/sites/$SITE/state\"\n",
             privilege = instance.privilege(),
             binary = instance.binary(),
         );
@@ -217,20 +225,24 @@ mv -f "$TMP/place.home" "$TMP/place"
         if instance.mode() == Mode::User {
             script.push_str(HOME_IN_PLACE);
         }
+        if bundle.drive_json.is_some() {
+            script.push_str(ROOM_IN_PLACE);
+        }
         if let Some(json) = &bundle.drive_json {
             let word = marker(json, rng)?;
             script.push_str(&format!("cat > \"$TMP/drive\" <<'{word}'\n{}\n{word}\n", json.as_str()));
-            script.push_str("az_put 0600 \"$ROOT/sites/$SITE/drive.json\" < \"$TMP/drive\"\n");
+            script.push_str("az_put 0600 \"$ROOM/sites/$SITE/drive.json\" < \"$TMP/drive\"\n");
         }
         script.push_str(&format!(
-            "az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\"\n\
-             az_rm \"$ROOT/sites/$SITE/state/seen.txt\" \"$ROOT/sites/$SITE/state/status.txt\"\n\
+            "az_put 0600 \"$ROOM/sites/$SITE/place.txt\" < \"$TMP/place\"\n\
+             az_rm \"$ROOM/sites/$SITE/state/seen.txt\" \"$ROOM/sites/$SITE/state/status.txt\"\n\
              {systemctl} restart {service}\n\
              LINE=''\n\
              for _ in $(seq 1 30); do\n  LINE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
              echo \"AZ-STATUS=$LINE\"\n\
              echo \"AZ-NOTE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
+             az_stays\n\
              echo 'AZ-STATE=changed'\n",
             systemctl = instance.systemctl(),
         ));

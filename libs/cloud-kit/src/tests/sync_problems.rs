@@ -243,7 +243,7 @@ fn x_delta_azdrive_files_33_an_unchecked_check_is_a_warning_of_the_pass() {
 /// the list so far whether the problem was in it already: a pass with 100,000 refused names
 /// (symlinks pointing out, names past 4,096 bytes, a hostile index) took minutes and wrote a
 /// `problems.json` of tens of megabytes. 200,000 problems and the same 200,000 told twice: one row
-/// per (code, key), within two seconds, and a file the pass can write.
+/// per (code, key), within two seconds of the processor, and a file the pass can write.
 #[test]
 fn publishing_two_hundred_thousand_problems_takes_linear_time() {
     const N: usize = 200_000;
@@ -261,14 +261,14 @@ fn publishing_two_hundred_thousand_problems_takes_linear_time() {
     // limit instead of waiting for it.
     let (sent, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let started = std::time::Instant::now();
+        let before = azul_testroom::thread_time();
         let mut list = ProblemList::default();
         list.publish(pass, true, 100);
-        let _ = sent.send((list, started.elapsed()));
+        let _ = sent.send((list, azul_testroom::thread_time() - before));
     });
     let (list, took) = done
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .expect("publishing 400,000 problems takes more than two seconds: the dedupe is a scan of the growing list");
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("publishing 400,000 problems takes more than a minute: the dedupe is a scan of the growing list");
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     let mut seen = std::collections::HashSet::new();
     for p in &list.problems {

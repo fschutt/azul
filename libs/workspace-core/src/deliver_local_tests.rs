@@ -345,7 +345,7 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
     for (says, stays) in [("azdrive 0.4.0", false), ("azdrive 0.5.0", false), ("", false), ("azdrive 0.5.1", true), ("azdrive 0.10.0", true)] {
         let there = format!("#!/bin/sh\necho '{says}'\n");
         fs::write(&program, &there).unwrap();
-        assert!(Command::new("chmod").arg("0755").arg(&program).status().unwrap().success());
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let ran = run(&list[0].sha256);
         let said = String::from_utf8_lossy(&ran.stderr).into_owned();
         assert_eq!(ran.status.code(), Some(if stays { 23 } else { 0 }), "{says}: {said}");

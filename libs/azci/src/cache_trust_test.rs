@@ -1,10 +1,7 @@
 //! Signed entries, the pool list, the quorum and the refusals, with a store that stands for the internet: it is not trusted,
 //! so everything it answers is judged before a file is written here.
 
-#[path = "../../../scripts/ci/leave_out.rs"]
-mod leave_out;
 
-use leave_out::{leave_out, Needs};
 use serde_json::{json, Value};
 
 use super::*;
@@ -912,13 +909,9 @@ fn the_cache_signing_key_has_a_file_and_a_folder_of_its_own_apart_from_node_key(
 #[cfg(unix)]
 #[test]
 fn a_trust_with_a_signer_process_gets_its_entries_signed_there_and_holds_no_key_file() {
-    let base = folder("signer-trust");
-    // the shortest name of the folder: the path of a socket has room for a hundred letters
-    let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
-    if socket.as_os_str().len() > 100 {
-        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
-        return;
-    }
+    // the path of a socket has room for about a hundred letters: a folder for temporary files is short, a checkout may lie deep
+    let room = azul_testroom::Room::new("signer");
+    let socket = room.canonicalize().unwrap().join("run").join("signer.sock");
     let signing = Signing::generate().unwrap();
     let keys = signing.verify_keys();
     let served = socket.clone();
