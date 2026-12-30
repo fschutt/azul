@@ -5,7 +5,7 @@ use azlin_client::first::Fault as PickFault;
 use super::*;
 
 fn hex(digit: char) -> String {
-    digit.to_string().repeat(64)
+    digit.to_string().repeat(96)
 }
 
 /// The text of a storage whose root key is made of `root`.

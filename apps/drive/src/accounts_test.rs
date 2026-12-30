@@ -134,7 +134,7 @@ impl KeyringStore for NoKeys {
 }
 
 fn storage() -> StorageAddress {
-    let hex = |digit: &str| digit.repeat(64);
+    let hex = |digit: &str| digit.repeat(96);
     let text = format!("azlin://203.0.113.7:12611/{}?map={}", hex("3"), hex("5"));
     match AzlinText::read(&text).expect("the text of a storage") {
         AzlinText::Storage(address) => address,
