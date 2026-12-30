@@ -15,13 +15,12 @@ use azlin_keys::{
         person::{make_missing, Older, Person, PersonDevice, PersonKey},
         recovery::{
             SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
-            CODE_BYTES,
         },
         Signer as SealedBy,
     },
 };
 use azlin_seams::{AccountId, ChainSeq, Entropy, Epoch, MemberId, Secret, Stamp};
-use azlin_teamlog::{account_number, AccountRandom, Op, PublicKeys};
+use azlin_teamlog::{account_number, AccountRandom, Op, PublicKeys, Signer};
 use azlin_wire::{
     ids::Voucher,
     values::Setting,
@@ -41,12 +40,14 @@ use super::{
 /// The bytes of the time in what is kept.
 const TIME: usize = 8;
 
+/// The letters of a code, with the hyphens between its 13 groups.
+const PAPER: usize = 13 * 4 + 12;
+
 /// The domain of the hash over what is kept.
 const KEPT_DOMAIN: &str = "azlin-new-account-kept-v1";
 
 /// The bytes behind the form and the hash.
-const BODY: usize =
-    OwnDevice::KEPT + MemberId::LEN + SEEDS + AccountRandom::LEN + TIME + CODE_BYTES;
+const BODY: usize = OwnDevice::KEPT + MemberId::LEN + SEEDS + AccountRandom::LEN + TIME + PAPER;
 
 /// The bytes that [`NewAccount::to_secret_bytes`] gives.
 pub const KEPT_ACCOUNT: usize = BEFORE_KEPT + BODY;
@@ -69,7 +70,7 @@ pub struct NewAccount {
     random: AccountRandom,
     /// The time that stands in the first entries. It is kept, because the same entries have to come out again.
     at: Stamp,
-    paper: Secret<CODE_BYTES>,
+    paper: StrongCode,
 }
 
 impl NewAccount {
@@ -83,7 +84,7 @@ impl NewAccount {
         let member = MemberId::generate(ent)?;
         let person = KeyBundle::generate(ent)?;
         let random = AccountRandom::draw(ent)?;
-        let paper = Secret::generate(ent)?;
+        let paper = StrongCode::generate(ent)?;
         NewAccount::of(first, member, person, random, at, paper)
     }
 
@@ -93,7 +94,7 @@ impl NewAccount {
         person: KeyBundle,
         random: AccountRandom,
         at: Stamp,
-        paper: Secret<CODE_BYTES>,
+        paper: StrongCode,
     ) -> Result<NewAccount, NoKeys> {
         Ok(NewAccount {
             account: account_number(first.public().signer(), &random),
@@ -131,8 +132,8 @@ impl NewAccount {
 
     /// The code that she prints or writes down. Whoever has it can take over the account in two days.
     #[must_use]
-    pub fn paper(&self) -> StrongCode {
-        StrongCode::from_secret(self.paper.duplicate())
+    pub const fn paper(&self) -> &StrongCode {
+        &self.paper
     }
 
     /// The question that goes with [`NewAccount::first_change`]. `voucher` is the secret that came with the payment or the
@@ -167,7 +168,7 @@ impl NewAccount {
             account: self.account,
             member: self.member,
         };
-        let paper = WayKeys::of_code(&policy, &self.paper(), &owner, form).map_err(NoKeys::from)?;
+        let paper = WayKeys::of_code(&policy, &self.paper, &owner, form).map_err(NoKeys::from)?;
         let paper = paper.public().map_err(NoKeys::from)?;
         let recovery = Op::RecoverySet {
             member: self.member,
@@ -176,7 +177,7 @@ impl NewAccount {
         };
         let entries = sign_all(
             Spot::first(self.account),
-            &self.first,
+            (Signer::Device(self.first.id()), &self.first.signing_key()?),
             self.at,
             vec![self.genesis(), recovery],
             ent,
@@ -240,7 +241,7 @@ impl NewAccount {
         body.put(self.person.to_plaintext().expose());
         body.put(self.random.as_bytes());
         body.put(&self.at.as_secs().to_be_bytes());
-        body.put(self.paper.expose());
+        body.put(self.paper.to_text().as_bytes());
         with_hash(KEPT_DOMAIN, &body.done())
     }
 
@@ -257,7 +258,10 @@ impl NewAccount {
         let person = read_seeds(&mut rest)?;
         let random = AccountRandom::from_bytes(take(&mut rest)?);
         let at = Stamp::from_secs(u64::from_be_bytes(take(&mut rest)?));
-        let paper = Secret::from_slice(rest).ok_or(NoKeys::Damaged)?;
+        let paper = match std::str::from_utf8(rest) {
+            Ok(text) if text.len() == PAPER => StrongCode::parse(text)?,
+            Ok(_) | Err(_) => return Err(NoKeys::Damaged),
+        };
         NewAccount::of(first, member, person, random, at, paper)
     }
 }

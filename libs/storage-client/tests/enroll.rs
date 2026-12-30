@@ -7,16 +7,21 @@ use std::{
 };
 
 use azlin_chain::ChainRefusal;
-use azlin_client::enroll::{
-    arrived, person_key, shown, Arrived, BadNote, DeviceNote, Foreknown, Inside, NewAccount,
-    NewDevice, NoEntry, NoKeys, NoLock, NoPersonKey, NotLetIn, OtherAccount, OwnDevice, SeenCode,
-    Shown, SignOut, SignersInLog, SpaceNote, Standing, TakeOut, TooOld, Whom, CODE_LIFE, IN_TIME,
+use azlin_client::{
+    enroll::{
+        arrived, new_ways, paper_text, person_key, shown, Arrived, BadNote, DeviceNote, Foreknown,
+        Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock, NoPaper, NoPersonKey,
+        NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed, SeenCode, Shown, SignOut,
+        SignersInLog, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom, CODE_LIFE,
+        IN_TIME,
+    },
+    first::{AccountAddress, AzlinText},
 };
 use azlin_keys::{
     member::KeyBundle,
     strong::{
         person::{open_older, PersonKey},
-        recovery::{open_with_way, WayForm, WayKeys, WayOwner},
+        recovery::{StrongCode, WayForm, WayOwner},
         StrongEnvelope, StrongPublic,
     },
     EntropyError, VerifyAt,
@@ -31,7 +36,7 @@ use azlin_seams::{
 };
 use azlin_sync_node::{Served, Version};
 use azlin_teamlog::{
-    admit, apply, canonical_of, entry_bytes, read_entry, verify_signatures, DecodedEntry,
+    admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, DecodedEntry,
     EntryCodec, EntryDecoder, Op, Refusal, SentEntry, TeamState, TrustedKeys, Wipe,
     TEAM_LOG_DOMAIN,
 };
@@ -107,8 +112,10 @@ impl Server {
         self.log = log;
         self.named = named;
         for key in change.keys.as_slice() {
-            self.keys.retain(|old| old.place() != key.place());
-            self.keys.push(key.clone());
+            // An envelope that lies there already stays as it is.
+            if self.keys.iter().all(|old| old.place() != key.place()) {
+                self.keys.push(key.clone());
+            }
         }
         if let Setting::Is(note) = &change.note {
             self.note = Some(note.clone());
@@ -168,32 +175,27 @@ impl Server {
         person_key(&self.log, me, &self.keys, now)
     }
 
-    /// The key of the person, opened with the code on the paper and nothing else.
+    /// The key of the person, opened with the code on the paper and with no device of hers.
     fn key_by_paper(&self, new: &NewAccount, now: Stamp) -> KeyBundle {
-        let owner = WayOwner {
-            account: new.account(),
-            member: new.member(),
-        };
-        let way = WayKeys::of_code(&policy(), &new.paper(), &owner, WayForm::ForTests).unwrap();
-        let to = KeyId::of_kem(&way.public().unwrap().seal);
-        let member = self.log.member(&new.member()).unwrap();
-        let mut keys = self.keys.iter();
-        let mine = keys
-            .find(|key| {
-                key.kind == WrapKind::Recovery
-                    && key.recipient == to
-                    && key.epoch == member.key_epoch
-            })
-            .expect("the key is sealed to the paper");
-        let envelope = StrongEnvelope::from_bytes(&policy(), mine.envelope.as_bytes()).unwrap();
-        let signers = SignersInLog {
-            log: &self.log,
-            now,
-        };
-        let expect = strong(member.keys.as_ref().unwrap());
-        let place = VerifyAt::ChainSeq(self.place().seq);
-        open_with_way(&policy(), &envelope, &way, &expect, &signers, place).unwrap()
+        let way = way_of(owner_of(new), new.paper());
+        way.person_key(&self.log, &self.keys, now).unwrap()
     }
+
+    /// Nobody asks for a while, and the clock goes on.
+    fn waits_until(&mut self, now: Stamp) {
+        settle(&mut self.log, now);
+    }
+}
+
+fn owner_of(new: &NewAccount) -> WayOwner {
+    WayOwner {
+        account: new.account(),
+        member: new.member(),
+    }
+}
+
+fn way_of(owner: WayOwner, code: &StrongCode) -> WayBack {
+    WayBack::by_code(&owner, code, WayForm::ForTests, at(0)).unwrap()
 }
 
 fn strong(keys: &azlin_teamlog::PublicKeys) -> StrongPublic {
@@ -322,7 +324,7 @@ fn an_account_that_was_kept_sends_the_same_entries_again() {
     // The random numbers of the second time are others.
     assert_eq!(entries(&again, 11), entries(&new, 12));
     assert_eq!(again.person().public(), new.person().public());
-    assert!(again.paper().ct_eq(&new.paper()));
+    assert!(again.paper().ct_eq(new.paper()));
 }
 
 /// Changes each byte of what was kept, cuts it and adds to it, and reads it again.
@@ -629,6 +631,171 @@ fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
     assert!(server
         .log
         .device_is_active_at(&new.first_device().id(), at(120)));
+}
+
+#[test]
+fn signing_out_the_only_device_without_a_way_back_is_refused() {
+    let new = NewAccount::draw(at(0), &mut drawn(1)).unwrap();
+    let whole = first_change(&new);
+    // The first entry alone: a server that kept the second one back says that this is the account.
+    let genesis = whole.entries.as_slice().first().unwrap().clone();
+    let alone = TeamChange {
+        entries: List::new(vec![genesis]).unwrap(),
+        keys: List::new(Vec::new()).unwrap(),
+        note: Setting::Unset,
+    };
+    let sign_out = |change: &TeamChange| {
+        let mut server = Server::empty(new.account());
+        server.take(change, at(0)).unwrap();
+        let inside = server.inside(new.first_device(), new.person(), at(60));
+        SignOut::make(&inside, Wipe::Keep, &mut drawn(6)).err()
+    };
+    let last = NoEntry::Refused(Refusal::LastDevice);
+    assert_eq!(sign_out(&alone), Some(last));
+    // With the paper in a drawer she may.
+    assert_eq!(sign_out(&whole), None);
+}
+
+fn address_of(new: &NewAccount) -> AccountAddress {
+    let (key, root) = ("a1".repeat(48), "5c".repeat(48));
+    let text = format!(
+        "azlin://203.0.113.7:12611/{key}?map={root}&account={}",
+        new.account()
+    );
+    match AzlinText::read(&text).unwrap() {
+        AzlinText::Account(address) => address,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Anna opens her account on a laptop, prints the paper, and the laptop burns. The paper is all that she has.
+#[test]
+fn the_only_laptop_burns_and_the_paper_code_brings_a_new_one() {
+    const TWO_DAYS: u64 = 2 * 86_400;
+    let (anna, mut server) = anna();
+    let printed = paper_text(&address_of(&anna), &anna.member(), anna.paper());
+    let burned = anna.first_device().id();
+
+    let paper = Paper::read(&printed).unwrap();
+    assert_eq!(paper.owner(), owner_of(&anna));
+    let way = way_of(paper.owner(), &paper.code);
+    assert_eq!(way.standing(&server.log), WayStanding::Counts);
+    let laptop = laptop(Instant::now()).into_own();
+    let out = OldDevices::Out { wipe: Wipe::Keep };
+    let ent = &mut drawn(20);
+    let change = way
+        .bring_in(&server.log, &laptop, out, at(60), ent)
+        .unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    // The old one is out at once. The new one waits, so that Anna hears of it if somebody else found her paper.
+    assert!(!server.log.device_is_active_at(&burned, at(60)));
+    let too_early = at(60 + TWO_DAYS - 1);
+    server.waits_until(too_early);
+    assert!(!server.log.device_is_active_at(&laptop.id(), too_early));
+    let inside = server.inside(&laptop, anna.person(), too_early);
+    let early = Renewed::make(&inside, NewWays::AsBefore, ent).err();
+    assert_eq!(early, Some(NoEntry::NotIn));
+
+    let now = at(60 + TWO_DAYS);
+    server.waits_until(now);
+    assert!(server.log.device_is_active_at(&laptop.id(), now));
+    let key = way.person_key(&server.log, &server.keys, now).unwrap();
+    assert_eq!(key.public(), anna.person().public());
+
+    // Whoever found the paper would have the key too. So the laptop makes the next one, and a new paper with it.
+    let code = StrongCode::generate(ent).unwrap();
+    let new_way = way_of(paper.owner(), &code);
+    let ways = [new_way.public().unwrap()];
+    let inside = server.inside(&laptop, &key, now);
+    let renewed = Renewed::make(&inside, NewWays::These(&ways), ent).unwrap();
+    server.take(renewed.change(), now).unwrap();
+    assert_eq!(new_way.standing(&server.log), WayStanding::Counts);
+    assert_eq!(way.standing(&server.log), WayStanding::NotKnown);
+    let next = renewed.person().public();
+    assert_ne!(next, key.public());
+    assert_eq!(server.key_of(&laptop, now).unwrap().public(), next);
+    let by_paper = new_way.person_key(&server.log, &server.keys, now).unwrap();
+    assert_eq!(by_paper.public(), next);
+
+    // The old paper brings nobody in any more.
+    let thief = NewDevice::draw(None, Instant::now(), &mut drawn(3)).unwrap();
+    let stay = OldDevices::Stay;
+    let taken = way.bring_in(&server.log, thief.own(), stay, now, ent);
+    assert!(matches!(taken, Err(NoEntry::Refused(_))), "{taken:?}");
+}
+
+/// One device alone can be a stolen one. So the new paper waits, and in that time both have to open the account.
+#[test]
+fn a_new_paper_of_one_device_waits_and_the_old_one_opens_until_then() {
+    const THIRTY_DAYS: u64 = 30 * 86_400;
+    let (anna, mut server) = anna();
+    let phone = anna.first_device();
+    let ent = &mut drawn(20);
+    let old = way_of(owner_of(&anna), anna.paper());
+    let new = way_of(owner_of(&anna), &StrongCode::generate(ent).unwrap());
+    assert_eq!(new.standing(&server.log), WayStanding::NotKnown);
+
+    let ways = [new.public().unwrap()];
+    let inside = server.inside(phone, anna.person(), at(60));
+    let change = new_ways(&inside, &ways, ent).unwrap();
+    server.take(&change, at(60)).unwrap();
+    let until = at(60 + THIRTY_DAYS);
+    assert_eq!(new.standing(&server.log), WayStanding::Waits { until });
+    assert_eq!(old.standing(&server.log), WayStanding::Counts);
+
+    // The next key of the person, made on the way, is sealed to both.
+    let inside = server.inside(phone, anna.person(), at(120));
+    let renewed = Renewed::make(&inside, NewWays::AsBefore, ent).unwrap();
+    server.take(renewed.change(), at(120)).unwrap();
+    let next = renewed.person().public();
+    let opened = |way: &WayBack, server: &Server, now| {
+        way.person_key(&server.log, &server.keys, now)
+            .map(|key| key.public())
+    };
+    assert_eq!(opened(&old, &server, at(121)).as_ref(), Ok(&next));
+
+    server.waits_until(until);
+    assert_eq!(new.standing(&server.log), WayStanding::Counts);
+    assert_eq!(old.standing(&server.log), WayStanding::NotKnown);
+    assert_eq!(opened(&new, &server, until).as_ref(), Ok(&next));
+}
+
+#[test]
+fn a_paper_reads_as_it_was_printed_and_a_damaged_one_says_what_is_wrong() {
+    let (anna, _) = anna();
+    let address = address_of(&anna);
+    let text = paper_text(&address, &anna.member(), anna.paper());
+    let read = Paper::read(&text).unwrap();
+    assert_eq!((read.address, read.member), (address, anna.member()));
+    assert!(read.code.ct_eq(anna.paper()));
+
+    // Typed by hand: a line more, space around it, small letters.
+    let lines: Vec<&str> = text.lines().collect();
+    let [form, place, member, code] = lines[..] else {
+        panic!("a paper has four lines");
+    };
+    let small = code.to_lowercase();
+    let typed = format!("\r\n {form}\r\n\r\n{place} \r\n{member}\r\n  {small}\r\n");
+    assert!(Paper::read(&typed).unwrap().code.ct_eq(anna.paper()));
+
+    let why = |lines: &[&str]| Paper::read(&lines.join("\n")).err();
+    assert_eq!(why(&[]), Some(NoPaper::OtherText));
+    assert_eq!(why(&[place]), Some(NoPaper::OtherText));
+    let newer = ["azlin-paper:2", place, member, code];
+    assert_eq!(why(&newer), Some(NoPaper::Newer));
+    assert_eq!(why(&[form, place, member]), Some(NoPaper::NotWhole));
+    let longer = [form, place, member, code, "x"];
+    assert_eq!(why(&longer), Some(NoPaper::NotWhole));
+    let (storage, _) = place.split_once("&account=").unwrap();
+    let without = [form, storage, member, code];
+    assert_eq!(why(&without), Some(NoPaper::NoAccount));
+    let web = [form, "https://example.org", member, code];
+    assert!(matches!(why(&web), Some(NoPaper::Address(_))));
+    let other = [form, place, "anna", code];
+    assert_eq!(why(&other), Some(NoPaper::Member));
+    let cut = [form, place, member, code.split_at(20).0];
+    assert!(matches!(why(&cut), Some(NoPaper::Code(_))));
 }
 
 /// What a device has read: the hash of each entry by its number.
