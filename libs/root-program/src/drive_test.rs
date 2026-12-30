@@ -8,34 +8,36 @@ fn text<T: TryFrom<String>>(text: &str) -> Result<T, T::Error> {
 
 #[test]
 fn a_value_that_could_be_something_else_is_no_value() {
-    // a name is only ever a text in a JSON file, so one that begins like an option is no danger
-    for hostile in HOSTILE.iter().filter(|hostile| **hostile != "-rf") {
-        assert!(text::<Name>(hostile).is_err(), "{hostile:?}");
-    }
     for hostile in HOSTILE {
-        assert!(text::<Endpoint>(hostile).is_err() && text::<Endpoint>(&format!("https://{hostile}")).is_err(), "{hostile:?}");
-        assert!(text::<KeyId>(hostile).is_err(), "{hostile:?}");
+        assert!(text::<StorageText>(hostile).is_err() && text::<StorageText>(&format!("azlin://{hostile}")).is_err(), "{hostile:?}");
+        assert!(text::<Number>(hostile).is_err() && text::<Root>(hostile).is_err(), "{hostile:?}");
         assert!(text::<Base64>(hostile).is_err(), "{hostile:?}");
     }
-    // a signed request never goes without TLS
-    assert!(text::<Endpoint>("http://storage.example.org").is_err());
-    assert!(text::<Endpoint>("https://anna:secret@storage.example.org").is_err());
-    for fine in ["https://storage.example.org", "https://storage.example.org:8443", "https://[2001:db8::1]:9000", "https://example.org/s3"] {
-        assert!(text::<Endpoint>(fine).is_ok(), "{fine}");
+    // a name is only ever a text in a JSON file, so one that begins like an option is no danger
+    for hostile in HOSTILE.iter().filter(|hostile| **hostile != "-rf") {
+        assert!(text::<Cluster>(hostile).is_err(), "{hostile:?}");
     }
+    assert!(text::<StorageText>("https://storage.example.org").is_err(), "a storage of before");
+    for fine in ["azlin://203.0.113.7:12611/ab?map=cd", "azlin://[2001:db8::1]:12611/ab?map=cd"] {
+        assert!(text::<StorageText>(fine).is_ok(), "{fine}");
+    }
+    assert!(text::<Cluster>("eu-1").is_ok() && text::<Cluster>("EU1").is_err() && text::<Cluster>(&"e".repeat(33)).is_err());
+    let number = |len: usize| "0a".repeat(len / 2);
+    assert!(text::<Number>(&number(32)).is_ok() && text::<Number>(&number(34)).is_err() && text::<Number>(&number(32).to_uppercase()).is_err());
+    assert!(text::<Root>(&number(96)).is_ok() && text::<Root>(&number(32)).is_err());
     assert!(Seconds::try_from(Seconds::MOST).is_ok() && Seconds::try_from(Seconds::MOST + 1).is_err());
 }
 
 #[test]
-fn a_key_has_no_space_and_no_line_break() {
-    let key = |id: &str, secret: &str| Key { id: SecretText::new(id.to_string()), secret: SecretText::new(secret.to_string()) };
-    // every sign of a keyboard can be in one, also the quotes
-    assert_eq!(key("AKIAEXAMPLE", "a'b\"c$(d)`e`+/=").check(), Ok(()));
-    for unfit in ["", " a", "a\nb", "ä", "\u{0}"] {
-        assert_eq!(key(unfit, "secret").check(), Err(KeyPart::Id), "{unfit:?}");
-        assert_eq!(key("AKIAEXAMPLE", unfit).check(), Err(KeyPart::Secret), "{unfit:?}");
+fn a_key_is_whole_bytes_in_digits_and_is_never_shown() {
+    let number = || text::<Number>(&"0a".repeat(16)).unwrap();
+    let key = |digits: &str| Key { account: number(), member: number(), key: SecretText::new(digits.to_string()) };
+    assert_eq!(key(&"5c".repeat(66)).check(), Ok(()));
+    for unfit in ["", "5", "5C", "5c ", "\n5", "0x5c", "ää"] {
+        assert_eq!(key(unfit).check(), Err(Unfit), "{unfit:?}");
     }
-    assert_eq!(key("AKIAEXAMPLE", &"s".repeat(Key::MOST + 1)).check(), Err(KeyPart::Secret));
+    assert_eq!(key(&"5".repeat(Key::MOST + 2)).check(), Err(Unfit));
+    assert!(!format!("{:?}", key("5c5c5c")).contains("5c5c5c"));
 }
 
 #[test]

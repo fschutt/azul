@@ -1,7 +1,8 @@
 //! Which keys a change has to bring.
 
+use azlin_seams::Hash48;
 use azlin_space_log::UpTo;
-use azlin_spaces::{GrantRole, HistoryMode, RekeyReason, SpaceOp};
+use azlin_spaces::{GrantRole, GrantTo, HistoryMode, Payer, RekeyReason, SpaceOp};
 use azlin_wire::verbs::WhyUnsound;
 
 use super::super::bed::*;
@@ -31,12 +32,9 @@ fn a_new_key_comes_for_everybody_who_stays() {
         let key = keys.remove(left_out);
         let refused = bed.is_refused(ALICE, op(), keys);
         let expected = if key.kind == WrapKind::Older {
-            KeyRefused::NoLink { of: epoch(1) }
+            no_link(1, 2)
         } else {
-            KeyRefused::NoneFor {
-                to: whose(&bed, key.recipient),
-                epoch: epoch(2),
-            }
+            no_key_for(&whose(&bed, key.recipient), key.recipient, 2)
         };
         assert_eq!(refused, Refused::Key(expected));
         // The same key a second time is one too many.
@@ -52,6 +50,28 @@ fn a_new_key_comes_for_everybody_who_stays() {
     let for_dave = KeyRefused::NotNeeded { epoch: epoch(2) };
     assert_eq!(refused, Refused::Key(for_dave));
     bed.does(ALICE, op(), all);
+}
+
+/// A folder has a link that is open to everybody who has it, and Bob is taken out. The new key comes for Alice alone: whoever has the link has the keys in
+/// the link. If the group asked for a sealed key for the link, nobody could make one, and Bob would keep the only key of the folder.
+#[test]
+fn a_space_with_a_link_gets_a_new_key() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    let link = Grantee::Capability(Hash48::from_bytes([0x11; 48]));
+    let to_the_link = SpaceOp::Grant {
+        to: GrantTo::Capability(Hash48::from_bytes([0x11; 48])),
+        role: GrantRole::Viewer,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    };
+    bed.does(ALICE, to_the_link, Vec::new());
+    assert!(bed.list().grant(&link).is_some(), "the link is open");
+    bed.does(ALICE, revoke(person(BOB)), Vec::new());
+    let keys = bed.keys_of(2);
+    assert_eq!(keys.len(), 2, "Alice, and the old key");
+    bed.does(ALICE, rekey(2, UpTo::Nothing), keys);
+    assert_eq!(bed.numbers_for(&person(BOB)), [1]);
 }
 
 /// Bob left the team, and nobody has touched the list of the space since. The next key does not go to him.

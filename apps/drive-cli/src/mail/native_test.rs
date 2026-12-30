@@ -8,6 +8,8 @@ use azlin_wire::{
     values::{Amount, Wait},
 };
 
+use azlin_session::NotGivenOut;
+
 use super::*;
 use crate::mail::test_storage::Server;
 
@@ -99,6 +101,7 @@ fn the_storage_of_somebody_else_is_not_taken_for_ours() {
     }
     assert_eq!(is(not_taken(NotTaken::OtherHistory)), (Reach::Refused, "storage-other"));
     assert_eq!(not_taken(NotTaken::ForSomebodyElse), DOWN, "the next server is asked");
+    assert_eq!(not_taken(NotTaken::NotGivenOut(NotGivenOut)), DOWN, "one server made it up, or it knows an older list");
 }
 
 #[test]

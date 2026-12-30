@@ -782,6 +782,8 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 added_at: stamp,
                 removed_at: None,
                 out_from: None,
+                out_at: None,
+                locked_at: None,
                 log_seq: seq,
             };
             state.members.insert(*member, row.clone());
@@ -876,6 +878,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }
             found.state = MemberState::Suspended;
             found.out_from = Some(mark.place);
+            found.out_at = Some(stamp);
             found.log_seq = seq;
             Out::rows(vec![RegistryDelta::Member(found.clone())])
         }
@@ -1275,7 +1278,16 @@ fn device_remove(
     if hit.is_empty() {
         return None;
     }
-    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2));
+    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2).saturating_add(1));
+    match which {
+        Which::One { .. } => {}
+        Which::AllBut { member, .. } | Which::All { member } => {
+            let found = state.members.get_mut(member)?;
+            found.locked_at = Some(mark.stamp);
+            found.log_seq = mark.seq;
+            registry.push(RegistryDelta::Member(found.clone()));
+        }
+    }
     for id in &hit {
         take_device_out(state, id, wipe, mark, &mut registry);
     }
@@ -1294,6 +1306,7 @@ fn member_remove(state: &mut TeamState, member: &MemberId, mark: Mark) -> Option
     found.state = MemberState::Removed;
     found.removed_at = Some(stamp);
     found.out_from = found.out_from.or(Some(mark.place));
+    found.out_at = found.out_at.or(Some(stamp));
     found.invite = None;
     let had_ways = found.recovery.take().is_some();
     found.log_seq = seq;

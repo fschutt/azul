@@ -1680,6 +1680,14 @@ impl Node {
             ("GET", "/rpc/gc") => Ok(Bytes::from(rpc::encode(&self.gc.swept_from()))),
             ("GET", "/rpc/box-key") => Ok(Bytes::from(rpc::encode(&self.keys.box_key()))),
             ("POST", "/rpc/papers") => {
+                // the lists have the addresses of all databases and the sealed tokens for them
+                if matches!(peer, cluster::Peer::Server(_)) && self.caller_node(peer).is_none() {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "a question for papers from an id that no single node of the block has"
+                            .into(),
+                    ));
+                }
                 let (Some(papers), Some(map)) = (&self.papers, self.control.map()) else {
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,

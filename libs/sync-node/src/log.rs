@@ -91,7 +91,9 @@ impl LoggedRecord {
 }
 
 /// The number of the next record of a log. `last` is the number of the last one that is there, `None` for a log without a
-/// record. `restore` is the newest restore of the **whole storage** that the space came through, 0 without one.
+/// record. `restore` is the newest restore of the **whole storage** at this moment, 0 without one. It is this one for a space
+/// that is younger than the restore too. Otherwise the first records of such a space would say 0, and after the next
+/// restore, whose row names this one, no device could tell that they are still there.
 ///
 /// `restore_as_of` sets back the files of one space. Its logs go on, so it does not count here.
 ///

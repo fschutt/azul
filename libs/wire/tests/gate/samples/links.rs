@@ -229,7 +229,7 @@ fn listing(rows: &mut Rows) {
             options: options(Audience::Anyone),
             password: Switch::On,
             state: LinkState::Paused {
-                by: list(vec![PausedBy::Owner, PausedBy::Reports]),
+                by: list(vec![PausedBy::Owner, PausedBy::Lock]),
             },
             used: LinkUse {
                 downloads: Amount::of(2),

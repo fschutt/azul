@@ -29,12 +29,12 @@ use super::{
 };
 
 /// How often a change is made anew when others are faster.
-const TRIES: usize = 4;
+pub(super) const TRIES: usize = 4;
 /// How often one change is sent when no answer comes. The servers take the same entry once.
 const SENDS: usize = 3;
 /// How often the log is read until the entry is in it, and how long between two times. A server can be a moment behind the one that took it.
-const LOOKS: usize = 10;
-const LOOK_AGAIN: Duration = Duration::from_millis(500);
+pub(super) const LOOKS: usize = 10;
+pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 /// One device of the person, as the signed log has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ impl ThisDevice {
         let epoch = epoch.map_err(Fault::NoPersonKey)?.key_epoch;
         let missing = block_on(self.client().missing_keys(KeyOf::Member { member }, epoch))??;
         let stored = BTreeSet::new();
-        let inside = self.inside(&log, person, &stored, now)?;
+        let inside = self.inside(team, person, &stored, now)?;
         // Whom the server names counts for nothing: the key is sealed only for devices that the log has.
         if let Some(wraps) = missing_wraps(&inside, missing.to_ask_next(), &mut OsEntropy)? {
             block_on(self.client().add_keys(&wraps))??;
@@ -156,20 +156,15 @@ impl ThisDevice {
 
     fn inside<'a>(
         &'a self,
-        log: &'a azlin_teamlog::TeamState,
+        team: &TeamLog,
         person: &'a [KeyBundle],
         stored: &'a BTreeSet<azlin_keys::strong::person::WrapName>,
         now: Stamp,
     ) -> Result<Inside<'a>, Fault> {
-        Ok(Inside {
-            log,
-            me: self.own(),
-            person: person
-                .first()
-                .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?,
-            stored,
-            now,
-        })
+        let newest = person
+            .first()
+            .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?;
+        Ok(Inside::of(team, self.own(), newest, stored, now)?)
     }
 
     /// What this computer has seen of the storage.
@@ -197,7 +192,7 @@ impl ThisDevice {
     }
 
     /// Makes a change, sends it, and reads it back.
-    fn changes(
+    pub(super) fn changes(
         &self,
         sends: Sends,
         make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
@@ -205,8 +200,8 @@ impl ThisDevice {
         for _ in 0..TRIES {
             let team = self.team()?;
             let now = self.now()?;
-            let (log, person, stored) = (team.at(now), self.person(&team, now)?, BTreeSet::new());
-            let change = make(&self.inside(&log, &person, &stored, now)?, &team)?;
+            let (person, stored) = (self.person(&team, now)?, BTreeSet::new());
+            let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
             match self.send(sends, &change) {
                 Ok(added) => return self.reads_back(&mine, &added),
@@ -255,7 +250,7 @@ impl ThisDevice {
 
 /// Which question carries the change.
 #[derive(Clone, Copy)]
-enum Sends {
+pub(super) enum Sends {
     /// Something new comes into the log.
     New,
     /// Devices go. The servers do this at once, also when they are busy.
@@ -289,10 +284,10 @@ fn last_of(change: &TeamChange) -> Option<Hash48> {
 
 /// The entry can be in the log although this answer came: the answer to the first sending was lost, or somebody else's entry stands at the
 /// place, and then this one is made anew.
-fn may_be_there(why: &NotDone) -> bool {
+pub(super) fn may_be_there(why: &NotDone) -> bool {
     match why {
         NotDone::Unknown(_) => true,
-        NotDone::Refused(why) => why.status() == Status::Conflict,
+        NotDone::Refused(why) => why.to_ask_next().status() == Status::Conflict,
         NotDone::NoNode(_)
         | NotDone::NoRightAnyMore
         | NotDone::Later { .. }

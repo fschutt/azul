@@ -63,13 +63,14 @@ use azlin_chain::{
 };
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::{Leader, Missing, WhatRevoked};
+use azlin_wire::refuse::{Leader, Missing, WhatRevoked, WhyForbidden, WhyNoAccount};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
@@ -101,15 +102,26 @@ pub mod orders;
 /// are taken.
 fn not_there(about: &About) -> Refused {
     match about {
-        About::Space(_) | About::Object(_, _) | About::Part(_, _, _) | About::Log(_, _) => {
-            Refused::Missing(Missing::Space)
-        }
+        About::Space(_)
+        | About::Object(_, _)
+        | About::Part(_, _, _)
+        | About::Log(_, _)
+        | About::Members(_)
+        | About::Orders(_) => Refused::Missing(Missing::Space),
         About::Upload(_) => Refused::Missing(Missing::Upload),
         About::Request(_) => Refused::Missing(Missing::Request),
         About::Link(_) => Refused::Missing(Missing::Link),
         About::Invitation { .. } => Refused::Missing(Missing::Person),
-        // everybody knows his own account, and whoever makes a new one drew its number himself
-        About::Account | About::NewAccount(_) => Refused::OutOfScope,
+        // the secret of an invitation has 32 bytes, so nobody finds one by trying
+        About::NewAccount { voucher, .. } => {
+            let why = match voucher {
+                None => WhyNoAccount::NobodyPaid,
+                Some(_) => WhyNoAccount::InvitationUnknown,
+            };
+            Refused::Forbidden(WhyForbidden::NewAccount { why })
+        }
+        // everybody knows his own account, and whoever makes a new space drew its number himself
+        About::Account | About::NewSpace(_) => Refused::OutOfScope,
     }
 }
 
@@ -263,6 +275,8 @@ pub struct Allowed<S: Store, R: Kind> {
     inner: Arc<Inner<S>>,
     whether: Whether,
     verb: Verb,
+    /// The version of the program that asks. `None`: it has not said `hello`.
+    client: Option<ClientVersion>,
     held: R::Held,
     /// The question counts for its account until this is dropped. `None`: it is about no account.
     seat: Option<S::Seat>,
@@ -345,8 +359,14 @@ impl<S: Store> Free<S> {
     }
 
     /// The same for the ends of the logs of a space.
-    pub async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
-        self.store.sign_ends(table).await
+    pub async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.store.log_ends(table).await
+    }
+
+    /// The keys whose signature this server believes when it is about the map. The operator signs a restore with one of them.
+    #[must_use]
+    pub fn map_keys(&self) -> MapTrust {
+        self.store.map_keys()
     }
 
     /// What an account costs here.
@@ -472,6 +492,7 @@ impl<S: Store> Inner<S> {
             inner: Arc::clone(self),
             whether,
             verb: Q::VERB,
+            client: guest.client(),
             held,
             seat,
             right: PhantomData,
@@ -541,9 +562,7 @@ fn in_time_of(whether: &Whether, now: LeaderTime) -> Result<(), Refused> {
         (_, HangsOn::SomethingElse) => Ok(()),
         (Asker::Known(known), HangsOn::TheCredential) if now < known.until => Ok(()),
         (Asker::Known(_), HangsOn::TheCredential) => Err(Refused::Expired),
-        (Asker::Stranger | Asker::Service(_) | Asker::OtherNode, HangsOn::TheCredential) => {
-            Err(Refused::Stranger)
-        }
+        (Asker::Stranger | Asker::OtherNode, HangsOn::TheCredential) => Err(Refused::Stranger),
     }
 }
 
@@ -572,13 +591,19 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     pub fn who(&self) -> Option<Who> {
         match &self.whether.asker {
             Asker::Known(known) => Some(known.who),
-            Asker::Stranger | Asker::Service(_) | Asker::OtherNode => None,
+            Asker::Stranger | Asker::OtherNode => None,
         }
     }
 
     #[must_use]
     pub const fn about(&self) -> &About {
         &self.whether.about
+    }
+
+    /// The version of the program that asks, as it said it in `hello`. It is only its word. `None`: it has not said `hello`.
+    #[must_use]
+    pub const fn client(&self) -> Option<ClientVersion> {
+        self.client
     }
 
     /// What needs no right.
@@ -720,7 +745,7 @@ impl<S: Store> Allowed<S, may::Own> {
         let known = match &self.whether.asker {
             Asker::Known(known) if known.who.device.is_some() => known,
             // the paper names the device that shows it, and an app has none
-            Asker::Known(_) | Asker::Stranger | Asker::Service(_) | Asker::OtherNode => {
+            Asker::Known(_) | Asker::Stranger | Asker::OtherNode => {
                 return Err(Refused::OutOfScope)
             }
         };

@@ -393,6 +393,7 @@ dependencies = [
  "azinit",
  "azlin-chain",
  "azlin-client",
+ "azlin-cloud-kit",
  "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
@@ -413,6 +414,7 @@ dependencies = [
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-storage",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -576,17 +578,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-cfdeploy"
-version = "0.1.0"
-dependencies = [
- "azlin-proto",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 1.1.6+spec-1.1.0",
-]
-
-[[package]]
 name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
@@ -611,12 +602,14 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-enroll",
+ "azlin-groupkeys",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
  "azlin-sync-node",
@@ -636,12 +629,29 @@ name = "azlin-cloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-chain",
+ "azlin-client",
  "azlin-cluster-map",
+ "azlin-content",
  "azlin-contract",
+ "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
  "azlin-foreign-folder",
+ "azlin-keys",
+ "azlin-known",
+ "azlin-linkkit",
+ "azlin-regbase",
+ "azlin-requests",
  "azlin-run-program",
+ "azlin-seams",
+ "azlin-session",
+ "azlin-space-log",
+ "azlin-spaces",
  "azlin-storage",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-wire",
  "base64 0.22.1",
  "getrandom 0.2.17",
  "libc",
@@ -650,6 +660,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "tokio",
  "unicode-normalization",
  "zeroize",
 ]
@@ -677,6 +688,23 @@ dependencies = [
  "thiserror 2.0.21",
  "zeroize",
 ]
+
+[[package]]
+name = "azlin-compress"
+version = "0.1.0"
+dependencies = [
+ "azlin-contain",
+ "azlin-crypto",
+ "brotli",
+ "crc32fast",
+ "flate2",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "azlin-contain"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-content"
@@ -755,6 +783,18 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-drop"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-drr"
 version = "0.1.0"
 dependencies = [
@@ -800,6 +840,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-escalate-e2"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-teamlog",
+ "base64 0.22.1",
+]
+
+[[package]]
+name = "azlin-escalate-e34"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-cluster-map",
+ "azlin-crypto",
+ "azlin-escalate-e2",
+ "azlin-idtoken",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-fairshare"
 version = "0.1.0"
 dependencies = [
@@ -827,6 +894,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+]
+
+[[package]]
 name = "azlin-guest-proof"
 version = "0.1.0"
 dependencies = [
@@ -844,23 +919,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-iap"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "azlin-proto",
- "base64 0.22.1",
- "jsonwebtoken",
- "rcgen",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "x509-parser",
-]
-
-[[package]]
 name = "azlin-idp-groups"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-idtoken"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "azlin-keycert"
@@ -889,6 +962,26 @@ dependencies = [
 [[package]]
 name = "azlin-known"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-linkkit"
+version = "0.1.0"
+dependencies = [
+ "azlin-beneath",
+ "azlin-cbor",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-contract",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-linkpass",
+ "azlin-links",
+ "azlin-regbase",
+ "azlin-wire",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
 
 [[package]]
 name = "azlin-linkpass"
@@ -971,9 +1064,8 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
- "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
  "thiserror 2.0.21",
 ]
 
@@ -1024,15 +1116,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-pay-router"
-version = "0.1.0"
-dependencies = [
- "azlin-proto",
- "azlin-token",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "azlin-pay-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -1053,7 +1136,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-creds",
- "azlin-crypto",
  "azlin-fn",
  "azlin-keys",
  "azlin-proto",
@@ -1062,17 +1144,6 @@ dependencies = [
  "azlin-seams",
  "azlin-token",
  "serde_json",
-]
-
-[[package]]
-name = "azlin-payadmin"
-version = "0.1.0"
-dependencies = [
- "azlin-keycert",
- "azlin-proto",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1159,6 +1230,8 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-erasure",
+ "azlin-escalate-e2",
+ "azlin-escalate-e34",
  "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
@@ -1174,6 +1247,7 @@ dependencies = [
  "azlin-spaces",
  "azlin-sync-node",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "blake3",
  "subtle",
@@ -1276,8 +1350,11 @@ version = "0.1.0"
 dependencies = [
  "azlin-beneath",
  "azlin-build-marker",
+ "azlin-compress",
+ "azlin-content",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-drop",
  "azlin-foreign-folder",
  "azlin-run-program",
  "base64 0.22.1",
@@ -1288,6 +1365,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
  "unicode-normalization",
  "zeroize",
 ]
@@ -2702,6 +2781,7 @@ checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
+ "zlib-rs",
 ]
 
 [[package]]

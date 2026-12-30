@@ -42,7 +42,8 @@ use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpaceRowOf};
 use crate::store::{Change, MemRegistry, PageLimit, RegistryRead, RegistryStore};
 use crate::sync_rows::{
-    HeadPlace, ObjectAt, ObjectFact, ObjectRow, ObjectSeen, SyncFact, SyncPart, SyncRowKey,
+    HeadPlace, NewestRestores, ObjectAt, ObjectFact, ObjectRow, ObjectSeen, SyncFact, SyncPart,
+    SyncRow, SyncRowKey, CLUSTER,
 };
 use crate::testkit::Fixture;
 
@@ -409,7 +410,8 @@ impl Bed {
         }
     }
 
-    fn text(&self, who: Who, log: WhichLog, what: What) -> RecordText {
+    /// What somebody's device writes now. It has read the log to its end.
+    pub fn text(&self, who: Who, log: WhichLog, what: What) -> RecordText {
         let place = Place {
             seq: ChainSeq::MIN,
             hash: Hash48::from_bytes([9; 48]),
@@ -500,6 +502,24 @@ impl Bed {
             SyncReply::Appended(appended) => Ok(appended),
             other => panic!("no answer to a record: {other:?}"),
         }
+    }
+
+    /// The whole storage came back out of a copy, by this restore. How the rest of the registry comes back is tested in `restore`.
+    pub fn comes_back_by(&mut self, restore: u64) {
+        let number = RestoreEpoch::new(restore);
+        self.commits(&[Change::PutSyncRow(SyncRow {
+            account: CLUSTER,
+            fact: SyncFact::Restores(NewestRestores {
+                any: number,
+                of_storage: number,
+            }),
+        })]);
+    }
+
+    /// Whether the registry finds a contradiction in its own rows when this message comes. That is no answer to the device.
+    pub fn breaks_off(&self, append: LogAppend) -> bool {
+        let cmd = SyncCmd::LogAppend(append);
+        cmd.apply_with(&self.reg, &self.entry(), &People).is_err()
     }
 
     pub fn says(&mut self, who: Who, log: LogName, sealed: &[u8]) -> RecordPlace {
@@ -632,7 +652,7 @@ fn again<T: crate::canon::Canon>(value: &T) -> T {
 }
 
 /// Whether nobody put a finger on a passkey is seen by whether the record has a proof. Its inside is checked elsewhere.
-fn signed(text: RecordText, signature: &[u8], with: With) -> wire::Record {
+pub fn signed(text: RecordText, signature: &[u8], with: With) -> wire::Record {
     let document = || PasskeyDocument::new(vec![1; 40]).expect("a short document");
     let proofs = match with {
         With::Device => Vec::new(),

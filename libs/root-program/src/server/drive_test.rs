@@ -18,14 +18,22 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::{
-    drive::{Base64, Endpoint, KeyId, Name, SealTo, Seconds},
+    drive::{Cluster, Number, Root, Seconds, StorageText},
     server::{bed::Bed, system::text_of},
     No as RootNo, Order as RootOrder,
 };
 
-const SECRET: &str = "a'b\"c$(reboot)`id`+/=";
-/// What `azdrive` says about a key that can add copies and nothing else.
-const FITS: &str = "AZ-KEY=ok\nKEY_REACH=drop\n";
+const TEAM: &str = "11111111111111111111111111111111";
+const SPACE: &str = "22222222222222222222222222222222";
+const REQUEST: &str = "33333333333333333333333333333333";
+/// The numbers under which the team has this server, one after the other.
+const FIRST: &str = "0000000000000000000000000000000a";
+const SECOND: &str = "0000000000000000000000000000000b";
+const THIRD: &str = "0000000000000000000000000000000c";
+/// The digits of a key.
+const SECRET: &str = "00112233445566778899aabbccddeeff";
+/// What `azdrive` says about a key that the storage takes.
+const FITS: &str = "STORAGE=eu1\nSPACE=22222222222222222222222222222222\nSIGNED_IN=yes\nAZ-STATE=unchanged\n";
 
 struct Server {
     place: Place,
@@ -36,7 +44,7 @@ struct Server {
     open: RefCell<BTreeMap<String, String>>,
     /// How `azdrive` ends when a key is tried, and what it prints.
     about_key: RefCell<(i32, String)>,
-    /// A service with a key that has this id ends at once.
+    /// A service that signs in under this number ends at once.
     ends_with: RefCell<Option<&'static str>>,
     /// Whether systemd opens the key for the service.
     opens: Cell<bool>,
@@ -60,11 +68,11 @@ impl Server {
         self.place.at(Path::new(path)).exists()
     }
 
-    /// The key that lies there, as `azdrive` reads it.
-    fn key_id(&self) -> Option<String> {
+    /// The number in the key that lies there, as `azdrive` reads it.
+    fn member(&self) -> Option<String> {
         let locked = fs::read_to_string(self.place.at(Path::new(KEY))).ok()?;
         let open: Value = serde_json::from_str(self.open.borrow().get(&locked)?).unwrap();
-        Some(open["access_key_id"].as_str().unwrap().to_string())
+        Some(open["member"].as_str().unwrap().to_string())
     }
 
     fn start(&self, names: &[&str]) {
@@ -101,7 +109,7 @@ impl Server {
                 self.stop(name);
             }
             ["is-active", "--quiet", name] => {
-                let ended = self.ends_with.borrow().is_some() && self.key_id().as_deref() == *self.ends_with.borrow();
+                let ended = self.ends_with.borrow().is_some() && self.member().as_deref() == *self.ends_with.borrow();
                 return yes(self.running.borrow().contains(*name) && !(ended && *name == SENDS.service));
             }
             ["is-enabled", "--quiet", name] => return yes(self.enabled.borrow().contains(*name)),
@@ -251,17 +259,18 @@ fn stopped(why: No, left: Left) -> Ended<crate::Done, RootNo> {
     Ended::Stopped { why: RootNo::Drive(why), left }
 }
 
-fn name(text: &str) -> Name {
-    Name::try_from(text.to_string()).unwrap()
+fn number(digits: &str) -> Number {
+    Number::try_from(digits.to_string()).unwrap()
 }
 
 fn drive() -> Drive {
     Drive {
-        name: name("d-1"),
-        endpoint: Endpoint::try_from("https://storage.example.org".to_string()).unwrap(),
-        region: name("eu-central-1"),
-        bucket: name("copies"),
-        seal_to: SealTo { suite: 3, key_id: KeyId::try_from("0123456789abcdef0123456789abcdef".to_string()).unwrap(), public: Base64::try_from("QUJD".to_string()).unwrap() },
+        storage: StorageText::try_from("azlin://203.0.113.7:12611/ab?map=cd".to_string()).unwrap(),
+        cluster: Cluster::try_from("eu1".to_string()).unwrap(),
+        root: Root::try_from("cd".repeat(48)).unwrap(),
+        space: number(SPACE),
+        request: number(REQUEST),
+        seal_to: Base64::try_from("QUJD".to_string()).unwrap(),
     }
 }
 
@@ -269,8 +278,12 @@ fn address(text: &str) -> Address {
     Address::try_from(text.to_string()).unwrap()
 }
 
-fn key(id: &str) -> Order {
-    Order::GiveKey { key: Key { id: SecretText::new(id.to_string()), secret: SecretText::new(SECRET.to_string()) } }
+fn key_of(member: &str, digits: &str) -> Order {
+    Order::GiveKey { key: Key { account: number(TEAM), member: number(member), key: SecretText::new(digits.to_string()) } }
+}
+
+fn key(member: &str) -> Order {
+    key_of(member, SECRET)
 }
 
 /// The JSON in a file that only its account can read.
@@ -288,7 +301,7 @@ fn without_the_program_nothing_is_written() {
     let (bed, server) = bed("drive-no-program");
     fs::remove_file(bed.owned.bed.at(PROGRAM)).unwrap();
     assert_eq!(own(&bed, Order::Look), done(Done::Looked(Looked::NoProgram)));
-    for order in [Order::SetDrive { drive: drive() }, key("AKIA1"), Order::StopDeleting { address: address("anna@example.org") }] {
+    for order in [Order::ShowSender, Order::SetDrive { drive: drive() }, key(FIRST), Order::StopDeleting { address: address("anna@example.org") }] {
         assert_eq!(own(&bed, order), no(No::NoProgram));
     }
     assert!(server.calls.borrow().is_empty() && !server.has(DRIVE) && !server.has(KEY));
@@ -411,19 +424,36 @@ fn the_copying_starts_when_the_server_knows_the_drive_and_has_the_key() {
     let (bed, server) = bed("drive-set");
     assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), done(Done::DriveSet(Copying::WaitsForKey)));
     assert_eq!(private(&bed, DRIVE), json!({
-        "version": 1, "drive": "d-1", "endpoint": "https://storage.example.org", "region": "eu-central-1", "bucket": "copies", "path_style": true, "credentials_file": OPEN_KEY,
+        "version": 2, "storage": "azlin://203.0.113.7:12611/ab?map=cd", "cluster": "eu1", "space": SPACE, "key": OPEN_KEY,
     }));
     assert_eq!(private(&bed, SEAL_TO), json!({
-        "version": 1, "drive": "d-1", "store": "https://storage.example.org/copies",
-        "drop": { "suite": 3, "key_id": "0123456789abcdef0123456789abcdef", "public": "QUJD" },
+        "version": 2, "storage": { "root": "cd".repeat(48), "cluster": "eu1" }, "space": SPACE, "request": REQUEST, "key": "QUJD",
     }));
     assert!(server.running.borrow().is_empty());
 
-    assert_eq!(own(&bed, key("AKIA1")), done(Done::KeyKept));
+    assert_eq!(own(&bed, key(FIRST)), done(Done::KeyKept));
     assert_eq!((server.running.borrow().len(), server.enabled.borrow().len()), (2, 2));
     assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), done(Done::DriveSet(Copying::Started)));
     server.fails.borrow_mut().insert("systemctl restart");
     assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), stopped(No::NotStarted, Left::Changed));
+}
+
+#[test]
+fn the_server_shows_the_key_with_which_it_signs() {
+    let (bed, server) = bed("drive-sender");
+    *server.says.borrow_mut() = Said::Code { code: 0, printed: "SENDER=QUJDRA==\n".to_string() };
+    let key = Base64::try_from("QUJDRA==".to_string()).unwrap();
+    assert_eq!(own(&bed, Order::ShowSender), done(Done::Sender(key)));
+    assert_eq!(server.calls.borrow().iter().filter(|call| call.ends_with("-- /usr/local/bin/azdrive deliver key")).count(), 1);
+    // whatever a program prints there is a key or nothing
+    for printed in ["", "usage: azdrive deliver run|once\n", "SENDER=\n", "SENDER=$(reboot)\n"] {
+        *server.says.borrow_mut() = Said::Code { code: 0, printed: printed.to_string() };
+        assert_eq!(own(&bed, Order::ShowSender), no(No::OldProgram), "{printed:?}");
+    }
+    *server.says.borrow_mut() = Said::Code { code: 1, printed: String::new() };
+    assert_eq!(own(&bed, Order::ShowSender), no(No::Refused));
+    *server.says.borrow_mut() = Said::NoAnswer;
+    assert!(matches!(own(&bed, Order::ShowSender), Ended::NotKnown(_)));
 }
 
 #[test]
@@ -452,47 +482,52 @@ fn a_rule_says_what_becomes_of_the_mail() {
 #[test]
 fn a_key_is_locked_before_it_is_written() {
     let (bed, server) = bed("drive-key");
-    assert_eq!(own(&bed, key("AKIA1")), done(Done::KeyKept));
+    assert_eq!(own(&bed, key(FIRST)), done(Done::KeyKept));
     let locked = bed.owned.bed.text(KEY);
     let open: Value = serde_json::from_str(&server.open.borrow()[&locked]).unwrap();
-    assert_eq!(open, json!({ "version": 1, "access_key_id": "AKIA1", "secret_access_key": SECRET }));
+    assert_eq!(open, json!({ "version": 2, "account": TEAM, "member": FIRST, "key": SECRET }));
     assert_eq!(bed.owned.bed.text(KEY_LINES), format!("[Service]\nLoadCredentialEncrypted=drive-key:{KEY}\n"));
     assert!(!server.has(KEY_NEW));
     assert_eq!(fs::metadata(bed.owned.bed.at(KEY)).unwrap().permissions().mode() & 0o7777, 0o600);
 }
 
 #[test]
-fn a_key_that_no_storage_made_goes_nowhere() {
+fn a_text_that_is_no_key_goes_nowhere() {
     let (bed, server) = bed("drive-key-unfit");
-    for unfit in ["", "a b", "a\nb"] {
-        assert_eq!(own(&bed, key(unfit)), no(No::KeyUnfit), "{unfit:?}");
+    // nothing, half a byte, other letters, and a line break
+    for unfit in ["", "abc", "zz", "AB", "a\n", "a'b\"c$(reboot)`id`"] {
+        assert_eq!(own(&bed, key_of(FIRST, unfit)), no(No::KeyUnfit), "{unfit:?}");
     }
     assert!(server.calls.borrow().is_empty());
     server.fails.borrow_mut().insert("systemd-creds");
-    assert_eq!(own(&bed, key("AKIA1")), no(No::NoSeal));
+    assert_eq!(own(&bed, key(FIRST)), no(No::NoSeal));
     assert!(!server.has(KEY) && !server.has(KEY_NEW));
 }
 
 #[test]
 fn a_key_that_the_storage_does_not_take_leaves_the_old_one_in_use() {
     let (bed, server) = bed("drive-key-refused");
-    assert_eq!(own(&bed, key("AKIA1")), done(Done::KeyKept));
+    assert_eq!(own(&bed, key(FIRST)), done(Done::KeyKept));
     let (locked, starts) = (bed.owned.bed.text(KEY), called(&server, "systemctl restart"));
     for (code, printed, why) in [
-        (0, "KEY_REACH=wide\n", No::KeyTooWide),
-        // one from before it could say that
-        (0, "AZ-KEY=ok\n", No::OldProgram),
-        (0, "AZ-MISSING=drive.json\n", No::NoDrive),
-        (0, "AZ-DRIFT=storage-denied:403\nKEY_REACH=drop\n", No::Storage(StorageSays::Denied)),
-        (1, "AZ-DRIFT=storage-down\n", No::Storage(StorageSays::Down)),
-        (1, "AZ-DRIFT=credentials-expired\n", No::Storage(StorageSays::KeyEnded)),
-        (1, "AZ-DRIFT=something-new\n", No::Storage(StorageSays::Other)),
-        (1, "AZ-DRIFT=link-bad\n", No::NoDrive),
+        // one from before servers signed in with a key of their own
+        (0, "AZ-KEY=ok\nKEY_REACH=drop\nAZ-STATE=unchanged\n", No::OldProgram),
+        (2, "AZ-STATE=drift\nAZ-DRIFT=link-bad:version\n", No::OldProgram),
+        (2, "AZ-STATE=drift\nAZ-DRIFT=program-too-old\n", No::OldProgram),
+        (2, "AZ-MISSING=link-missing\nAZ-STATE=needed\n", No::NoDrive),
+        (2, "AZ-STATE=drift\nAZ-DRIFT=link-bad:storage\n", No::NoDrive),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=storage-denied\n", No::Storage(StorageSays::Denied)),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=storage-down\n", No::Storage(StorageSays::Down)),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=storage-other\n", No::Storage(StorageSays::OtherStorage)),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=storage-readonly\n", No::Storage(StorageSays::Full)),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=something-new\n", No::Storage(StorageSays::Other)),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=key-bad\n", No::KeyUnfit),
+        (2, "STORAGE=eu1\nAZ-STATE=drift\nAZ-DRIFT=key-missing\n", No::KeyNotOpened),
         (1, "", No::KeyNotOpened),
         (243, "", No::KeyNotOpened),
     ] {
         *server.about_key.borrow_mut() = (code, printed.to_string());
-        assert_eq!(own(&bed, key("AKIA2")), no(why), "{code} {printed}");
+        assert_eq!(own(&bed, key(SECOND)), no(why), "{code} {printed}");
         assert!(!server.has(KEY_NEW), "{printed}");
     }
     assert_eq!((bed.owned.bed.text(KEY), called(&server, "systemctl restart")), (locked, starts));
@@ -501,25 +536,25 @@ fn a_key_that_the_storage_does_not_take_leaves_the_old_one_in_use() {
 #[test]
 fn a_key_with_which_a_service_ends_goes_back() {
     let (bed, server) = bed("drive-key-back");
-    *server.ends_with.borrow_mut() = Some("AKIA2");
+    *server.ends_with.borrow_mut() = Some(SECOND);
     // there was none before, so both services are off again
-    assert_eq!(own(&bed, key("AKIA2")), stopped(No::DidNotStay, Left::AsBefore));
+    assert_eq!(own(&bed, key(SECOND)), stopped(No::DidNotStay, Left::AsBefore));
     assert!(!server.has(KEY) && !server.has(KEY_LINES) && server.running.borrow().is_empty() && server.enabled.borrow().is_empty());
 
-    assert_eq!(own(&bed, key("AKIA1")), done(Done::KeyKept));
-    assert_eq!(own(&bed, key("AKIA2")), stopped(No::DidNotStay, Left::AsBefore));
-    assert_eq!((server.key_id().as_deref(), server.running.borrow().len()), (Some("AKIA1"), 2));
+    assert_eq!(own(&bed, key(FIRST)), done(Done::KeyKept));
+    assert_eq!(own(&bed, key(SECOND)), stopped(No::DidNotStay, Left::AsBefore));
+    assert_eq!((server.member().as_deref(), server.running.borrow().len()), (Some(FIRST), 2));
 
     // systemd opens no key any more, so nobody knows whether the old one is in use
     server.opens.set(false);
-    assert_eq!(own(&bed, key("AKIA3")), stopped(No::KeyNotOpened, Left::NotKnown));
-    assert_eq!(server.key_id().as_deref(), Some("AKIA1"));
+    assert_eq!(own(&bed, key(THIRD)), stopped(No::KeyNotOpened, Left::NotKnown));
+    assert_eq!(server.member().as_deref(), Some(FIRST));
 }
 
 #[test]
 fn a_key_is_gone_when_both_services_have_ended() {
     let (bed, server) = bed("drive-key-take");
-    assert_eq!(own(&bed, key("AKIA1")), done(Done::KeyKept));
+    assert_eq!(own(&bed, key(FIRST)), done(Done::KeyKept));
     server.fails.borrow_mut().insert("systemctl disable --now --quiet azlin-sync.service");
     assert_eq!(own(&bed, Order::TakeKey), stopped(No::StillRuns, Left::Changed));
     server.fails.borrow_mut().clear();
@@ -584,7 +619,7 @@ fn mail_comes_back_while_the_copying_stands() {
     assert_eq!(back(&bed, b"three messages"), counts(Again::AsBefore));
     assert_eq!((server.mail.borrow().as_slice(), called(&server, "systemctl start")), (&b"three messages"[..], 0));
 
-    assert_eq!(own(&bed, key("AKIA1")), done(Done::KeyKept));
+    assert_eq!(own(&bed, key(FIRST)), done(Done::KeyKept));
     assert_eq!(back(&bed, b"three messages"), counts(Again::AsBefore));
     assert!(server.running.borrow().contains(READS.service));
     server.fails.borrow_mut().insert("systemctl start");

@@ -3,26 +3,29 @@
 //! The entries of these tests carry a refresh: it is the order of a device that says no as soon as the device was
 //! removed. The object beside it stands for the file that the device writes.
 
+use azlin_contract::native::Right;
 use azlin_keys::OsEntropy;
 use azlin_proto::raft::{
     ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse, StoredBytes,
 };
 use azlin_regbase::{
-    AsksFrom, ClientVersion, CredentialNonce, DocumentKey, PeerAddress, PeerId, SignerId, Written,
+    AsksFrom, ClientVersion, CredentialNonce, DocumentKey, PeerAddress, PeerId, Place, PolicyEpoch,
+    SignerId, Written,
 };
+use azlin_registry::check::{About, Asker, Known, Places, Reach, Whether, Who, Yes};
 use azlin_registry::dispatch::watch::{WatchCmd, WatchReply, Way};
-use azlin_registry::dispatch::{Answer, Answered, Command, Entry, Refresh, Stopped};
+use azlin_registry::dispatch::{Answer, Answered, By, Command, Entry, Refresh, Stopped};
 use azlin_registry::registry_digest;
 use azlin_registry::rows::KeyState;
 use azlin_registry::session::{RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject};
 use azlin_registry::testkit::{filler_signer, key_proof, keys_with, signing_key, Fixture};
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{ChainSeq, RestoreEpoch};
 use rusqlite::Transaction;
 
 use super::super::db::MetaDb;
 use super::bed_tests::{credential_key, filled, take_out};
 use super::checks::Checker;
-use super::order::{answer, apply, both, Logged, Outcome};
+use super::order::{answer, apply, both, Logged, Outcome, ANYBODY};
 use super::*;
 
 const BUCKET: &str = "drive";
@@ -91,8 +94,12 @@ impl Bed {
         let order = self.refresh(last, gives);
         let put = put(key);
         let index = self.index + 1;
-        self.entry(|tx, entry| both(tx, entry, &order, |tx| MetaDb::apply(tx, index, &put)))
-            .unwrap()
+        self.entry(|tx, entry| {
+            both(tx, entry, EVERYBODY, &order, |tx| {
+                MetaDb::apply(tx, index, &put)
+            })
+        })
+        .unwrap()
     }
 
     fn refresh(&self, last: Option<u8>, gives: u8) -> Command {
@@ -122,11 +129,11 @@ impl Bed {
         })
     }
 
-    /// The second device removes the first one, in an entry of its own.
+    /// The first device is taken out, in an entry of its own.
     fn remove(&mut self) {
-        let (account, device, by) = (self.base.account, self.base.device, self.second);
+        let device = self.base.device;
         self.entry(|tx, entry| {
-            take_out(tx, &entry.ctx, account, device, by);
+            take_out(tx, &entry.ctx, device);
             Ok(())
         })
         .unwrap();
@@ -145,6 +152,77 @@ impl Bed {
     /// Everything that the registry holds, as one number.
     fn registry(&self) -> [u8; 32] {
         registry_digest(&SqlRegistry::new(&self.db.conn)).unwrap()
+    }
+}
+
+/// A yes that says nothing about any account.
+static NOBODYS: Yes = Yes {
+    owner: None,
+    space: None,
+    places: Places {
+        team: None,
+        space: None,
+    },
+};
+
+/// The right of a refresh.
+const EVERYBODY: By<'static> = By::Asked {
+    whether: &ANYBODY,
+    yes: &NOBODYS,
+};
+
+/// The first device asks for something of its own, and may.
+fn of_the_laptop(bed: &Bed) -> (Whether, Yes) {
+    let who = Who {
+        account: bed.base.account,
+        member: bed.base.owner,
+        device: Some(bed.base.device),
+    };
+    let known = Known {
+        who,
+        nonce: credential(1),
+        rules: PolicyEpoch::ZERO,
+        place: Place {
+            seq: ChainSeq::MIN,
+            hash: Hash48::ZERO,
+            restores: RestoreEpoch::ZERO,
+        },
+        reach: Reach::AllOfThePerson,
+        since: LeaderTime::from_secs(1_800_000_000),
+        until: LeaderTime::from_secs(1_800_000_000 + 600),
+    };
+    let whether = Whether {
+        asker: Asker::Known(Box::new(known)),
+        right: Right::Own,
+        about: About::Account,
+    };
+    let yes = Yes {
+        owner: Some(who.account),
+        ..NOBODYS.clone()
+    };
+    (whether, yes)
+}
+
+/// Whoever asks may do one thing, and the entry has an order for another one with it. RED when the node does not hand the right on:
+/// then a server that somebody has broken into writes whatever it likes with the smallest right.
+#[test]
+fn an_order_without_its_right_changes_nothing() {
+    let mut bed = Bed::new();
+    let before = bed.registry();
+    let refresh = bed.refresh(None, 1);
+    let (whether, yes) = of_the_laptop(&bed);
+    let by = By::Asked {
+        whether: &whether,
+        yes: &yes,
+    };
+    for by in [by, By::Cluster] {
+        let outcome = bed.entry(|tx, entry| both(tx, entry, by, &refresh, |_| panic!("no object")));
+        let answer = refused(outcome.unwrap());
+        assert!(
+            matches!(answer, Answer::Stopped(Stopped::Contradiction(_))),
+            "{answer:?}"
+        );
+        assert_eq!(bed.registry(), before);
     }
 }
 
@@ -284,7 +362,11 @@ fn an_entry_that_meets_a_contradiction_changes_nothing_and_stops_nobody() {
     let before = bed.registry();
     let order = bed.refresh(None, 1);
     let broken = bed
-        .entry(|tx, entry| both(tx, entry, &order, |_| panic!("no object is written")))
+        .entry(|tx, entry| {
+            both(tx, entry, EVERYBODY, &order, |_| {
+                panic!("no object is written")
+            })
+        })
         .unwrap();
     let answer = refused(broken);
     assert!(
@@ -311,7 +393,7 @@ fn a_database_that_fails_leaves_neither_half() {
         tx.execute_batch("insert into no_such_table values(1)")?;
         Ok(RaftResponse::Ok)
     };
-    let failed = bed.entry(|tx, entry| both(tx, entry, &order, broken));
+    let failed = bed.entry(|tx, entry| both(tx, entry, EVERYBODY, &order, broken));
     assert!(matches!(failed, Err(MetaError::Sql(_))), "{failed:?}");
     assert_eq!(bed.registry(), before);
     assert!(!bed.has("a"));
@@ -319,7 +401,7 @@ fn a_database_that_fails_leaves_neither_half() {
     // while the registry is asked
     bed.db.conn.execute_batch("drop table reg_member").unwrap();
     let failed = bed.entry(|tx, entry| {
-        both(tx, entry, &order, |_| {
+        both(tx, entry, EVERYBODY, &order, |_| {
             panic!("no object is written when the registry did not answer")
         })
     });
@@ -348,6 +430,11 @@ fn what_the_devices_are_to_hear_is_written_with_the_change_or_not_at_all() {
     }));
     let reach = |bed: &mut Bed| {
         bed.index += 1;
+        let (whether, yes) = of_the_laptop(bed);
+        let by = By::Asked {
+            whether: &whether,
+            yes: &yes,
+        };
         let logged = Logged {
             from: OrderFrom::Somebody,
             at: 1_800_000_000,
@@ -355,7 +442,7 @@ fn what_the_devices_are_to_hear_is_written_with_the_change_or_not_at_all() {
             objects: None,
         };
         let tx = bed.db.conn.transaction().unwrap();
-        let said = apply(&tx, bed.index, &logged, &bed.checker)?;
+        let said = apply(&tx, bed.index, &logged, by, &bed.checker)?;
         tx.commit().unwrap();
         Ok::<_, MetaError>(said)
     };

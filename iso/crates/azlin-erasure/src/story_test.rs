@@ -1,10 +1,10 @@
 //! Whole stories: a deletion, a fire, and a copy from before it.
 
-use azlin_regbase::{AccountId, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, LeaderTime};
 
 use crate::journal::{standing, Journal, Standing, There};
 use crate::order::{due_in, NotDue};
-use crate::steps::{begin, go_on, Rows, Went};
+use crate::steps::{begin, begin_again, go_on, NotAgain, Rows, Went};
 use crate::store::AccountIs;
 use crate::testing::{account, at_day, due, order_of, place, Tables, Toy, ToyAccount, ToySpace};
 
@@ -88,6 +88,54 @@ fn a_line_alone_erases_no_account() {
     assert_eq!(closed.now.accounts, bob.accounts);
     let no_order = due_in(ANNA, None, [].into_iter(), at_day(900));
     assert_eq!(no_order, Err(NotDue::NoOrder));
+}
+
+/// The copy is older than the order, so there is no order in it. The operator signs the day that stands in the line.
+#[test]
+fn the_operators_word_erases_an_account_that_came_back() {
+    let day = DayStart::of(at_day(14));
+    let mut toy = day_thirteen();
+    let monday = toy.now.clone();
+    let before = toy.entry(|toy| begin_again(toy, ANNA, day, at_day(14)));
+    assert_eq!(before, Err(NotAgain::NotErased), "she was never erased");
+    assert_eq!(toy.now, monday);
+    erase(&mut toy, at_day(14));
+    let gone = toy.now.clone();
+    let twice = toy.entry(|toy| begin_again(toy, ANNA, day, at_day(15)));
+    assert_eq!(twice, Err(NotAgain::Gone));
+
+    let mut restored = restored(monday, &file(&toy));
+    let another = DayStart::of(at_day(13));
+    let went = restored.entry(|toy| begin_again(toy, ANNA, another, at_day(20)));
+    assert_eq!(went, Err(NotAgain::NotErased), "the line has another day");
+    restored
+        .entry(|toy| begin_again(toy, ANNA, day, at_day(20)))
+        .unwrap();
+    assert_eq!(says(&restored.now), Standing::Erasing);
+    let twice = restored.entry(|toy| begin_again(toy, ANNA, day, at_day(20)));
+    assert_eq!(twice, Err(NotAgain::UnderWay));
+    while restored
+        .entry(|toy| go_on(toy, &ANNA, at_day(20), Rows::PLAN))
+        .unwrap()
+        == Went::More
+    {}
+    // The line keeps its first day too.
+    assert_eq!(restored.now, gone);
+}
+
+/// An operator had banned the account when the copy was made. A ban keeps all of it, also here.
+#[test]
+fn a_banned_account_does_not_go_with_that_word_either() {
+    let mut toy = day_thirteen();
+    toy.now.accounts.get_mut(&ANNA).unwrap().is = AccountIs::Banned;
+    let banned = toy.now.clone();
+    toy.now.accounts.get_mut(&ANNA).unwrap().is = AccountIs::Deleting;
+    erase(&mut toy, at_day(14));
+    let mut restored = restored(banned, &file(&toy));
+    let day = DayStart::of(at_day(14));
+    let went = restored.entry(|toy| begin_again(toy, ANNA, day, at_day(20)));
+    assert_eq!(went, Err(NotAgain::Banned));
+    assert_eq!(says(&restored.now), Standing::SetAside);
 }
 
 /// The payments service sends all its papers again. The registry asks for the line first, and that is there in every copy.

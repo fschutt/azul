@@ -1,22 +1,27 @@
 //! A device: how a new one says who it is, how each one gets its next credential, and how it is reached.
 
+use azlin_cluster_map::open::Refused as NoMap;
 use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
-use azlin_regbase::{Exporter, LeaderTime};
+use azlin_regbase::{Exporter, HelloProof, LeaderTime};
+use azlin_session::Issuers;
 use azlin_wire::{
     claimed::Claimed,
     limits::DOCUMENT_MOST,
     refuse::{Forbidden, Refusal, WhyForbidden},
+    values::CredentialBytes,
     verbs::{DeviceEnrollBegin, Enrolled, Enrollment, MemberAssert, PushRegister, SessionRefresh},
 };
 use bytes::Bytes;
 use std::sync::Arc;
 
-use super::{odd_after_a_write, written};
+use super::{odd, odd_after_a_write, written};
 use crate::{
-    account::NoCredential,
+    account::{Holder, Introduction, NoCredential, Says},
     client::{unwritable, Client, Unanswered},
-    fault::{Lost, NotDone},
+    fault::{Lost, NoLink, NotDone},
+    group::GroupKeys,
     link::Sending,
+    node::NodeId,
     nodes::Whom,
 };
 
@@ -25,7 +30,7 @@ const ROUNDS: usize = 3;
 
 /// One renewal of the credential of a device, as `azlin-session` runs it.
 ///
-/// Both functions run on a thread that may wait for a keychain or for the disk, and never two of them at the same time.
+/// Its functions run on a thread that may wait for a keychain or for the disk, and never two of them at the same time.
 pub trait Renewal: Send + Sync + 'static {
     type Answered: Send + 'static;
 
@@ -37,8 +42,23 @@ pub trait Renewal: Send + Sync + 'static {
     /// The key cannot be used now.
     fn question(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential>;
 
+    /// The proof that this device has its key, for a `hello` on the connection with this exporter: the same as in
+    /// [`Account::hello`](crate::Account::hello), also when the device has no credential yet.
+    ///
+    /// The client asks for it when the servers have a newer map than this device. That map says which keys may sign a credential, and only
+    /// somebody with a credential gets it. So the client fetches it with the new one, before [`Renewal::answered`].
+    ///
+    /// # Errors
+    ///
+    /// The key cannot be used now.
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential>;
+
     /// Takes the answer to the last question, a refusal too, and writes the new credential down before it returns.
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Self::Answered>;
+    ///
+    /// `issuers` says whether the storage has given out a credential, by the newest map that this device has. A server that somebody has
+    /// taken over could send one that it made up, with a time that makes each true one look old.
+    fn answered(&self, answer: RefreshAnswerWire, issuers: &dyn Issuers)
+        -> Renewed<Self::Answered>;
 }
 
 /// What an answer was worth to a [`Renewal`].
@@ -96,8 +116,19 @@ impl Client {
                     Err(why) => return Err(why.into_not_done()),
                 };
                 let answer = RefreshAnswerWire::decode(&body).map_err(odd_after_a_write)?;
+                match self.bring_map_for(&renewal, &answer, from).await {
+                    Ok(()) => {}
+                    Err(why) if is_about_us(&why) => return Err(why),
+                    // The others do not take this credential, or none of them has a map for it.
+                    Err(_) => {
+                        had.push(from);
+                        continue;
+                    }
+                }
+                let keys = self.chart.groups().unwrap_or_else(GroupKeys::nobody);
                 let takes = Arc::clone(&renewal);
-                let taken = self.tasks.blocking(move || takes.answered(answer)).await;
+                let taken = self.tasks.blocking(move || takes.answered(answer, &keys));
+                let taken = taken.await;
                 match taken.map_err(|_| NotDone::Stopped)? {
                     Renewed::Over(answered) => {
                         self.pool.forget_links();
@@ -109,6 +140,30 @@ impl Client {
             Err(NotDone::Unknown(Lost::Odd))
         }))
         .await
+    }
+
+    /// Brings the newest map before the credential in this answer is judged.
+    async fn bring_map_for<R: Renewal>(
+        &self,
+        renewal: &Arc<R>,
+        answer: &RefreshAnswerWire,
+        from: NodeId,
+    ) -> Result<(), NotDone> {
+        let credential = match answer {
+            RefreshAnswerWire::Granted { credential, .. } => credential,
+            RefreshAnswerWire::Refused { .. } | RefreshAnswerWire::NotTheNewest { .. } => {
+                return Ok(());
+            }
+        };
+        let credential = CredentialBytes::new(credential.clone()).ok_or_else(|| odd(()))?;
+        let renewal = Arc::clone(renewal);
+        let says: Says = Arc::new(move |exporter: &Exporter| {
+            Ok(Introduction {
+                credential: credential.clone(),
+                holder: Holder::Key(renewal.proves(exporter)?),
+            })
+        });
+        self.bring_map_with(says, from).await
     }
 
     /// Says to the storage who a new device is. Somebody then approves it with an entry of the team log. The device asks this again until it
@@ -168,6 +223,25 @@ impl Client {
             answer.map(|_| ()).map_err(Unanswered::into_not_done)
         }))
         .await
+    }
+}
+
+/// Whether something is wrong on this device, so that another server does not help.
+fn is_about_us(why: &NotDone) -> bool {
+    match why {
+        NotDone::Stopped
+        | NotDone::Disk(_)
+        | NotDone::Map(NoMap::NewerThanThisProgram { .. })
+        | NotDone::NoNode(NoLink::NoCredential) => true,
+        NotDone::NoNode(_)
+        | NotDone::Refused(_)
+        | NotDone::NoRightAnyMore
+        | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
+        | NotDone::Unknown(_)
+        | NotDone::Map(_)
+        | NotDone::NoMapYet
+        | NotDone::NoWord(_) => false,
     }
 }
 

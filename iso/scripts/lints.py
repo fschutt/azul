@@ -116,7 +116,7 @@ CRATES: Tuple[Crate, ...] = (
     Crate("azlin-proto", "iso", "azlin-proto", "crates/azlin-proto"),
     Crate("azlin-token", "iso", "azlin-token", "crates/azlin-token"),
     Crate("azinit", "iso", "azinit", "crates/azinit", ("dev",)),
-    Crate("azctl", "iso", "azctl", "crates/azctl", ("dev",)),
+    Crate("azctl", "iso", "azctl", "crates/azctl", ("dev", "native-test")),
 )
 # The six azul crates of the sweep (ARCH30-2) are NOT in CRATES (X-DELTA-STRUCT4-9): the baseline has no row for them, a row that is
 # absent is 0, so a run failed each of them at its first site - red by construction for six of ten crates, or run by nobody. They

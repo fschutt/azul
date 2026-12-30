@@ -5,11 +5,12 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::native::Right;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, AnchorSet, ClientVersion, CredentialNonce,
-    DayStart, DeviceId, DocumentKey, KeyEpoch, LeaderTime, MemberId, MetaGroupId, ProofPurpose,
+    bundle_lens, new_key_suite, AccountId, AccountKind, AnchorSet, AsksFrom, ClientVersion,
+    CredentialNonce, DayStart, DeviceId, DocumentKey, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
     SignedBytes, SignerId, StrongColumns, UserGroupId,
 };
 use azlin_seams::{ByteCount, RestoreEpoch, SigAlg, SignatureVerifier, VerifyError};
@@ -60,7 +61,7 @@ impl OperatorVerifier for SaysNo {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -71,7 +72,7 @@ impl KeyRevocationVerifier for SaysNo {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -195,20 +196,22 @@ pub fn refresh(
     gives: u8,
     signs_with: SignerId,
 ) -> Command {
-    let proof = key_proof(
-        ProofPurpose::Refresh,
-        &fx.account,
-        fx.device.as_bytes(),
-        gives,
-        key,
-    );
+    let last = last.map(nonce);
+    let attempt = 1;
+    let from = AsksFrom::Device {
+        device: fx.device,
+        last,
+        attempt,
+    };
+    let proof = key_proof(&from, &fx.account, gives, key);
     Command::Refresh(Refresh {
         cmd: RefreshCmd {
             account: fx.account,
             subject: RefreshSubject::Device {
                 device: fx.device,
                 proof,
-                last: last.map(nonce),
+                last,
+                attempt,
             },
             nonce: nonce(gives),
             client: ClientVersion::new(1, 0, 0),
