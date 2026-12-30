@@ -64,6 +64,7 @@ pub struct Store {
     /// The folder of this store: the one of a site, or the one of the network.
     root: PathBuf,
     /// The command that opened it is under way, so no move takes the server to another network. It ends with the last copy of this store.
+    #[expect(dead_code, reason = "it is held, never read")]
     under_way: Option<Arc<rooms::UnderWay>>,
 }
 
@@ -800,7 +801,12 @@ fn partial_process(name: &str) -> Option<u32> {
 ///
 /// A refusal (2) that names the setting and the sites there are.
 pub fn room_for(proxy: &Store, host: &str, limits: &Limits) -> Result<(), Failure> {
-    let names = proxy.site_names();
+    let mut names = proxy.site_names();
+    // A copy of the network from before is served too.
+    let of_before = served::Served::look(proxy).map(|served| served.that_answer()).unwrap_or_default();
+    names.extend(of_before.iter().map(|old| old.host().to_string()));
+    names.sort();
+    names.dedup();
     if names.iter().any(|name| name == host) || names.len() < limits.sites {
         return Ok(());
     }
@@ -844,6 +850,7 @@ fn list_of(names: &[String]) -> String {
 }
 
 pub mod rooms;
+pub mod served;
 
 #[cfg(test)]
 #[path = "store_test.rs"]

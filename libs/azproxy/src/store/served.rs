@@ -1,0 +1,446 @@
+//! Which copy of a site its visitors get on a server that was moved to another network.
+//!
+//! The folder of the new network is empty at first ([`super::rooms`]). The sites in the folder from before go on for their visitors until the owner publishes them
+//! in the new network. For each host this module says which of the two copies answers.
+//!
+//! Example: `shop.example.org` runs on a server that the owner moves from `main` to `side`.
+//!
+//! * After the move the copy of `main` answers: its versions, its sign-in, its app.
+//! * The owner publishes the shop in `side`. When the first version is live there and the settings of its sign-in are there too, the copy of `side` answers. The
+//!   file `over/shop.example.org` in the folder of `side` says so from then on, and the copy of `main` never answers again: neither while the new one is paused nor
+//!   after it was taken away.
+//! * When the owner pauses the shop in `side` before that, the copy of `main` is paused. What makes a site stricter holds for the copy of before too, and what
+//!   opens something holds in the network of now alone ([`OldSite::shut`]).
+//!
+//! A copy of before gets no new version, no order of another server and no new secret. It gives nothing to other servers: whatever they ask for is looked up in the
+//! folder of now.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+};
+
+use azdrive_cli::tools::{exit::Failure, perm};
+use azlin_sdt::{
+    sitemeta::SiteMeta,
+    sitemeta_run::{Mount, MountSource, PreviewMode},
+};
+
+use super::{live_of, rooms::{Base, OldRoom}, valid_site_name, Store};
+use crate::{netsite, pause, visitor::access};
+
+/// The folder of the marks in the folder of a network.
+static OVER: &str = "over";
+static OVER_TEXT: &str = "azproxy-over 1\n";
+/// The folder of the answers of the owner about what the copy of before holds.
+static START: &str = "start";
+
+fn over_file(store: &Store, host: &str) -> PathBuf {
+    store.room_root().join(OVER).join(host)
+}
+
+/// Whether no copy of `host` from before this folder answers any more.
+///
+/// # Errors
+///
+/// An IO failure (74) for a mark that cannot be looked at.
+pub fn is_over(store: &Store, host: &str) -> Result<bool, Failure> {
+    let path = over_file(store, host);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Failure::io(&path.display().to_string(), &error)),
+    }
+}
+
+/// Ends the copies of `host` from before the folder of `store`: it is written before the first version of now answers, and when the owner takes the site away.
+///
+/// # Errors
+///
+/// As [`Store::site`], and an IO failure (74).
+pub fn end_before(store: &Store, host: &str) -> Result<(), Failure> {
+    // The one folder of a test has none before it.
+    if store.room_name().is_none() || is_over(store, host)? {
+        return Ok(());
+    }
+    store.site(host)?;
+    perm::make_private_dir(&store.room_root().join(OVER))?;
+    perm::write_file(&over_file(store, host), OVER_TEXT.as_bytes(), 0o600, true)
+}
+
+/// What a site of the network of now begins with when the copy of before holds files of its visitors.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// With the uploads and the secrets that azproxy made for the app, which were copied from there.
+    WithThoseOfBefore,
+    Empty,
+}
+
+impl Start {
+    fn word(self) -> &'static str {
+        match self {
+            Start::WithThoseOfBefore => "from-before",
+            Start::Empty => "empty",
+        }
+    }
+}
+
+fn start_file(store: &Store, host: &str) -> PathBuf {
+    store.room_root().join(START).join(host)
+}
+
+/// What the owner answered about `host`, `None` when he was not asked yet.
+///
+/// # Errors
+///
+/// An IO failure (74), and a config failure (78) for a file with other words.
+pub fn start_of(store: &Store, host: &str) -> Result<Option<Start>, Failure> {
+    let path = start_file(store, host);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = Store::read_text(&path)?;
+    [Start::WithThoseOfBefore, Start::Empty].into_iter().find(|start| start.word() == text.trim()).map(Some).ok_or_else(|| Failure::config("start-unread", format!("{} says neither from-before nor empty", path.display())))
+}
+
+/// Notes the answer of the owner.
+///
+/// # Errors
+///
+/// As [`Store::site`], and an IO failure (74).
+pub fn note_start(store: &Store, host: &str, start: Start) -> Result<(), Failure> {
+    store.site(host)?;
+    perm::make_private_dir(&store.room_root().join(START))?;
+    perm::write_file(&start_file(store, host), format!("{}\n", start.word()).as_bytes(), 0o600, true)
+}
+
+/// Why the copy of now does not answer yet, although it has a folder.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waits {
+    ForItsFirstVersion,
+    /// Only some visitors may see the site, and the settings that say who are not here.
+    ForItsSignIn,
+    /// The copy of before holds uploads, or secrets that azproxy made for its app: the owner says whether the new site takes them over.
+    ForTheAnswerAboutTheUploads,
+    /// A file cannot be read, and it could say one of these.
+    NotRead(String),
+}
+
+impl Waits {
+    /// What the owner does about it.
+    #[must_use]
+    pub fn words(&self, host: &str) -> String {
+        match self {
+            Waits::ForItsFirstVersion => format!("{host} has no version in this network yet"),
+            Waits::ForItsSignIn => format!("only some visitors may see {host}, and the settings that say who are not in this network yet: run azproxy access set --site {host}"),
+            Waits::ForTheAnswerAboutTheUploads => format!("the site from before has files of its visitors or secrets of its app: azproxy site uploads {host} --from-before takes them over, and azproxy site uploads {host} --empty begins without them"),
+            Waits::NotRead(why) => format!("a file of {host} cannot be read: {why}"),
+        }
+    }
+}
+
+/// The copy of a site in the folder of a network that the server went out of.
+#[derive(Clone, Debug)]
+pub struct OldSite {
+    host: String,
+    site: Store,
+    /// The folders after it, the one of now first. What makes the site stricter in any of them holds here.
+    after: Vec<Store>,
+}
+
+/// Which copy of a site answers.
+#[derive(Clone, Debug)]
+pub enum Copy {
+    Now(Store),
+    Before(Box<OldSite>),
+}
+
+impl Copy {
+    /// The folder of the site.
+    #[must_use]
+    pub fn site(&self) -> &Store {
+        match self {
+            Copy::Now(site) => site,
+            Copy::Before(old) => &old.site,
+        }
+    }
+}
+
+/// The copies of the sites of a server, as its folders are at the moment.
+pub struct Served {
+    now: Store,
+    older: Vec<OldRoom>,
+}
+
+impl Served {
+    /// # Errors
+    ///
+    /// As [`Base::old`]. Nobody may take that for a server without copies of before.
+    pub fn look(store: &Store) -> Result<Served, Failure> {
+        let older = if store.room_name().is_none() { Vec::new() } else { Base::new(store.base_root()).old()? };
+        // A command that looks after a move sees the folder it was opened in: what came later is not before it.
+        let own = store.room_name().map_or(0, |name| name.number());
+        Ok(Served { now: store.proxy(), older: older.into_iter().filter(|room| room.name().number() < own).collect() })
+    }
+
+    /// The copy that answers for each host, or the reason why nobody knows it.
+    #[must_use]
+    pub fn copies(&self) -> BTreeMap<String, Result<Copy, Failure>> {
+        let mut hosts = self.now.site_names();
+        hosts.extend(self.older.iter().flat_map(OldRoom::site_names));
+        hosts.into_iter().filter_map(|host| self.copy(&host).transpose().map(|copy| (host, copy))).collect()
+    }
+
+    /// The copy that answers for `host`; `None` when no copy does.
+    ///
+    /// # Errors
+    ///
+    /// A failure for a mark or a word of the owner that cannot be read: it could say that the site is gone.
+    pub fn copy(&self, host: &str) -> Result<Option<Copy>, Failure> {
+        let site = self.now.site(host)?;
+        let now = || site.root().is_dir().then(|| Copy::Now(site.clone()));
+        // Most servers were never moved.
+        if self.older.is_empty() {
+            return Ok(now());
+        }
+        let Some(old) = self.before(host)? else { return Ok(now()) };
+        Ok(match waits(&self.now, host, &old) {
+            None => now(),
+            Some(_) => Some(Copy::Before(Box::new(old))),
+        })
+    }
+
+    /// The copy of before that answers as long as the one of now does not; `None` when the time of all of them is over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Served::copy`].
+    pub fn before(&self, host: &str) -> Result<Option<OldSite>, Failure> {
+        if !valid_site_name(host) || ends(&self.now, host)? {
+            return Ok(None);
+        }
+        let mut after = vec![self.now.clone()];
+        // One that never answered: the server went on before it could note that.
+        let mut unmarked = None;
+        for room in &self.older {
+            let site = room.store().site(host)?;
+            let is_live = live_of(&site).is_some();
+            let is_the_last = ends(room.store(), host)?;
+            let old = || OldSite { host: host.to_string(), site: site.clone(), after: after.clone() };
+            if is_live && is_the_last {
+                return Ok(Some(old()));
+            }
+            if is_live && unmarked.is_none() {
+                unmarked = Some(old());
+            }
+            if is_the_last {
+                break;
+            }
+            after.push(room.store().clone());
+        }
+        Ok(unmarked)
+    }
+
+    /// The folders in which the certificate of `host` is looked for: the one of the site of now, then the ones of before, the last one first. The old one is shown
+    /// until there is a new one.
+    #[must_use]
+    pub fn certificates(&self, host: &str) -> Vec<Store> {
+        std::iter::once(&self.now).chain(self.older.iter().map(OldRoom::store)).filter_map(|store| store.site(host).ok()).collect()
+    }
+
+    /// The copies of before that answer now.
+    #[must_use]
+    pub fn that_answer(&self) -> Vec<OldSite> {
+        let hosts: BTreeSet<String> = self.older.iter().flat_map(OldRoom::site_names).collect();
+        let found = hosts.iter().filter_map(|host| self.copy(host).ok().flatten());
+        found.filter_map(|copy| match copy {
+            Copy::Now(_) => None,
+            Copy::Before(old) => Some(*old),
+        }).collect()
+    }
+
+    /// The hosts that lie in folders of before, and for each whether that copy answers now.
+    #[must_use]
+    pub fn hosts_of_before(&self) -> BTreeMap<String, bool> {
+        let hosts = self.older.iter().flat_map(OldRoom::site_names);
+        hosts.map(|host| (host.clone(), matches!(self.copy(&host), Ok(Some(Copy::Before(_)))))).collect()
+    }
+
+    /// The folders that the server went out of, the last one first.
+    #[must_use]
+    pub fn older(&self) -> &[OldRoom] {
+        &self.older
+    }
+}
+
+/// Whether the folder of `store` ends the copies of `host` from before it: by its mark, or by the word of the owner that the site is gone from this network.
+fn ends(store: &Store, host: &str) -> Result<bool, Failure> {
+    Ok(is_over(store, host)? || netsite::is_gone(store, host)?)
+}
+
+/// Why the copy of now does not answer for `host` yet. `None` when it is whole.
+pub fn waits(now: &Store, host: &str, old: &OldSite) -> Option<Waits> {
+    let not_read = |failure: Failure| Some(Waits::NotRead(failure.message));
+    let site = match now.site(host) {
+        Ok(site) => site,
+        Err(failure) => return not_read(failure),
+    };
+    let current = match site.current() {
+        Ok(Some(current)) => current,
+        Ok(None) => return Some(Waits::ForItsFirstVersion),
+        Err(failure) => return not_read(failure),
+    };
+    let asks = match crate::site::meta_if_any(&current) {
+        Ok(meta) => meta.is_some_and(|meta| meta.access.is_some()),
+        Err(failure) => return not_read(failure),
+    };
+    let is_closed = match netsite::is_closed(now, host) {
+        Ok(closed) => closed,
+        Err(failure) => return not_read(failure),
+    };
+    match access::held_text(&site) {
+        Ok(None) if asks || is_closed || access::is_marked(&site) => return Some(Waits::ForItsSignIn),
+        Ok(_) => {}
+        Err(failure) => return not_read(failure),
+    }
+    match start_of(now, host) {
+        Ok(None) if old.has_something_to_take_over() => Some(Waits::ForTheAnswerAboutTheUploads),
+        Ok(_) => None,
+        Err(failure) => not_read(failure),
+    }
+}
+
+/// How a copy of before runs its app.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OldApp {
+    /// It runs here. `jobs`: its jobs on a clock too, because no other server of the network from before can run them.
+    Runs { jobs: bool },
+    /// Not here, and why.
+    Stopped(String),
+}
+
+impl OldSite {
+    #[must_use]
+    pub fn site(&self) -> &Store {
+        &self.site
+    }
+
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The folder of the same site in the network that the server is in, whether or not it is there.
+    #[must_use]
+    pub fn site_of_now(&self) -> Option<Store> {
+        self.after.first()?.site(&self.host).ok()
+    }
+
+    /// The own folder and the ones after it.
+    fn all(&self) -> Vec<Store> {
+        self.after.iter().cloned().chain(std::iter::once(self.site.proxy())).collect()
+    }
+
+    /// Whether a pause of any site is known here. A copy whose version is not loaded yet does not say which other names it has.
+    #[must_use]
+    pub fn knows_a_pause(&self) -> bool {
+        self.all().iter().any(pause::any)
+    }
+
+    /// Whether the settings of ACME for the host in the folder of now take the place of the ones here.
+    #[must_use]
+    pub fn orders_no_certificate(&self) -> bool {
+        self.after.iter().filter_map(|store| store.site(&self.host).ok()).any(|site| site.acme_file().is_file())
+    }
+
+    /// Why visitors get nothing of this copy now, `None` when they get it. A visitor sees it when its own rules let him and every word of the owner in the folders
+    /// after it does. Its own rules are asked at each request; the words are looked at here. One that cannot be read is no yes.
+    #[must_use]
+    pub fn shut(&self, names: &[String], now: u64) -> Option<String> {
+        let is_paused = |store: &Store| names.iter().chain(std::iter::once(&self.host)).any(|name| pause::stops(store, name));
+        if self.all().iter().any(is_paused) {
+            return Some("the owner paused it".to_string());
+        }
+        self.after.iter().find_map(|store| self.shut_by(store, now))
+    }
+
+    fn shut_by(&self, store: &Store, now: u64) -> Option<String> {
+        let unread = |failure: Failure| Some(format!("who may see it is not known: {}", failure.message));
+        let own = match access::held(&self.site, now) {
+            Ok(own) => own,
+            Err(failure) => return unread(failure),
+        };
+        match netsite::is_closed(store, &self.host) {
+            Ok(true) if own.is_none() => return Some("only some visitors may see it, and this copy is open to everybody".to_string()),
+            Ok(true | false) => {}
+            Err(failure) => return unread(failure),
+        }
+        let site = match store.site(&self.host) {
+            Ok(site) => site,
+            Err(failure) => return unread(failure),
+        };
+        match access::held(&site, now) {
+            Err(failure) => unread(failure),
+            Ok(None) if access::is_marked(&site) => Some("the settings of its sign-in are not here".to_string()),
+            Ok(None) => None,
+            Ok(Some(word)) if own.as_ref().is_some_and(|own| own.settings.lets_in_no_more_than(&word.settings)) || word.settings.lets_everybody_in() => None,
+            Ok(Some(_)) => Some("the settings of its sign-in in the network of now are stricter than the ones of this copy".to_string()),
+        }
+    }
+
+    /// The last time at which the owner signed everybody out in the folders after this one, 0 for never.
+    #[must_use]
+    pub fn signed_out(&self, now: u64) -> u64 {
+        let held = self.after.iter().filter_map(|store| access::held(&store.site(&self.host).ok()?, now).ok()?);
+        held.map(|access| access.signed_out).max().unwrap_or(0)
+    }
+
+    /// The files of its app that visitors made, and the secrets that azproxy made for it: without them the new site shows no picture of the old one, and reads
+    /// nothing that the app encrypted.
+    #[must_use]
+    pub fn has_something_to_take_over(&self) -> bool {
+        // A cache, which a preview begins without, is nothing to take over.
+        let is_kept = |mount: &Mount| matches!(&mount.source, MountSource::Persist { version_scope: false, preview, .. } if *preview != PreviewMode::Empty);
+        let keeps_files = self.of_its_app(&|meta| meta.run.as_ref().is_some_and(|run| run.mounts.iter().any(is_kept)));
+        keeps_files || !crate::peers::secrets::made(&self.site.proxy(), &self.host).is_empty()
+    }
+
+    /// What `asks` finds in the head of its live version. One that cannot be read may name anything: true.
+    fn of_its_app(&self, asks: &dyn Fn(&SiteMeta) -> bool) -> bool {
+        let Ok(Some(dir)) = self.site.current() else { return false };
+        crate::site::meta_if_any(&dir).map_or(true, |meta| meta.is_some_and(|meta| asks(&meta)))
+    }
+
+    /// Whether this server runs the app of this copy. The other servers of the network from before may run it as well, and they are not asked any more. So an app
+    /// that keeps files runs here only when that network had given it to this server.
+    pub fn app(&self, name: &str) -> OldApp {
+        let store = self.site.proxy();
+        let own = match crate::control::proxy_fingerprint(&store) {
+            Ok(own) => own,
+            Err(failure) => return OldApp::Stopped(failure.message),
+        };
+        let alone = match crate::serverlist::mine(&store) {
+            Ok(None) => true,
+            Ok(Some(list)) => list.members.iter().all(|member| member.id == own),
+            Err(failure) => return OldApp::Stopped(failure.message),
+        };
+        if alone || !self.of_its_app(&|meta| !crate::peers::seat::tied_folders(&store, name, meta).is_empty()) {
+            return OldApp::Runs { jobs: alone };
+        }
+        match crate::peers::seat::Seat::read(&store, name) {
+            Ok(Some(seat)) if seat.server == own => OldApp::Runs { jobs: true },
+            Ok(Some(seat)) => OldApp::Stopped(format!("its files are on another server of the network from before (id {})", seat.server)),
+            Ok(None) => OldApp::Stopped("the network from before had not said which server has its files".to_string()),
+            Err(why) => OldApp::Stopped(why),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "served_test.rs"]
+mod tests;

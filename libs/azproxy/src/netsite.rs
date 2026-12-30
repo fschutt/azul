@@ -249,6 +249,24 @@ pub fn held_in(store: &Store, list: &ServerList, host: &str) -> Result<Option<Ne
     Ok(held(store, host)?.filter(|site| list.is_of(&site.network, &site.origin)))
 }
 
+/// Whether the owner took `host` away from the network whose folder `store` is.
+///
+/// # Errors
+///
+/// As [`held_in`].
+pub(crate) fn is_gone(store: &Store, host: &str) -> Result<bool, Failure> {
+    held(store, host).map(|text| text.is_some_and(|text| text.gone))
+}
+
+/// Whether the owner said that only some visitors may see `host`.
+///
+/// # Errors
+///
+/// As [`held_in`].
+pub(crate) fn is_closed(store: &Store, host: &str) -> Result<bool, Failure> {
+    held(store, host).map(|text| text.is_some_and(|text| !text.gone && text.closed))
+}
+
 fn held(store: &Store, host: &str) -> Result<Option<NetworkSite>, Failure> {
     whole(store, host).map(|found| found.map(|(_, site)| site))
 }

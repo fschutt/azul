@@ -20,7 +20,7 @@ use azlin_mesh::{
     peer::Failed,
     standing::{Change, Standing},
 };
-use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
+use azlin_sdt::sitemeta_run::MountSource;
 use azrun::{bridge::Link, stands::Stands};
 use azul_crypto::{rng::OsRng, Rng};
 use serde_json::{json, Value};
@@ -49,8 +49,8 @@ use crate::{
     server::Shared,
     serverlist::Origin,
     site::Site,
-    sites::Sites,
-    store::Store,
+    sites::{NetworkSites, Sites, SitesOfNetwork},
+    store::{rooms::NetworkRoom, Store},
 };
 
 /// How often one server is asked for its list at most, when it has another one than this server.
@@ -257,7 +257,7 @@ pub struct Hub {
     runner: PathBuf,
     boot: u64,
     cores: u32,
-    sites: Weak<Sites>,
+    sites: NetworkSites,
     roster: RwLock<Arc<Roster>>,
     peers: RwLock<Vec<Arc<Peer>>>,
     apps: Mutex<BTreeMap<String, Arc<LocalApp>>>,
@@ -310,8 +310,8 @@ impl Hub {
     /// # Errors
     ///
     /// The failure of the key of the proxy.
-    pub fn new(store: &Store, sites: &Arc<Sites>, clock: &Clock, network_pages: NetworkPages) -> Result<Hub, Failure> {
-        let store = store.proxy();
+    pub fn new(room: &NetworkRoom, sites: &Arc<Sites>, clock: &Clock, network_pages: NetworkPages) -> Result<Hub, Failure> {
+        let store = room.store().proxy();
         let own = crate::control::proxy_fingerprint(&store)?;
         let mut boot = [0u8; 8];
         if OsRng.fill(&mut boot).is_err() {
@@ -330,7 +330,7 @@ impl Hub {
             own,
             boot,
             cores: thread::available_parallelism().map_or(1, |cores| u32::try_from(cores.get()).unwrap_or(1)),
-            sites: Arc::downgrade(sites),
+            sites: NetworkSites::new(sites),
             peers: RwLock::default(),
             apps: Mutex::default(),
             runner_version: RwLock::new(None),
@@ -366,7 +366,7 @@ impl Hub {
 
     /// The sites of this server, while it runs.
     #[must_use]
-    pub fn sites(&self) -> Option<Arc<Sites>> {
+    pub fn sites(&self) -> Option<SitesOfNetwork> {
         self.sites.upgrade()
     }
 
@@ -753,17 +753,9 @@ impl Hub {
         lock(&self.apps).get(name).map(|app| app.place()).unwrap_or_default()
     }
 
-    /// The persistent folders of a version whose files belong to the app for good and tie it to one server: none that a preview starts without
-    /// (a cache, backups), none that belongs to one version, none that every server has, and no folder for a database file when the app has its
-    /// database on another machine.
+    /// [`seat::tied_folders`] of a version.
     fn kept_folders(&self, name: &str, site: &Site) -> Vec<String> {
-        let mounts = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.mounts.clone()).unwrap_or_default();
-        let database_elsewhere = crate::app_database::has_database_elsewhere(&self.store, name);
-        let kept = mounts.into_iter().filter_map(|mount| match mount.source {
-            MountSource::Persist { name, exclusive, preview, version_scope: false, everywhere: false, .. } if preview != PreviewMode::Empty && !(exclusive && database_elsewhere) => Some(name),
-            _ => None,
-        });
-        kept.collect()
+        site.meta.as_ref().map(|meta| seat::tied_folders(&self.store, name, meta)).unwrap_or_default()
     }
 
     /// The folders of the app `name` that every server of the network has; none for a server without a network.
@@ -1437,7 +1429,7 @@ impl Hub {
     /// Tells the runner which apps are paused: with other servers or alone, and for a site that is paused under another of its names too.
     fn pause_jobs(&self) {
         let Some(sites) = self.sites.upgrade() else { return };
-        let paused: Vec<String> = sites.hosts().into_iter().filter_map(|host| sites.get(&host)).filter(|shared| shared.is_paused()).filter_map(|shared| shared.app_name()).collect();
+        let paused = sites.apps_without_jobs();
         let told = lock(&self.paused_jobs).clone();
         for name in told.keys().filter(|name| !paused.contains(name)) {
             if Link::new(self.runner.clone()).pause_jobs(name, 0, RUNNER_TIME).is_ok() {
@@ -1454,7 +1446,9 @@ impl Hub {
     /// Tells the runner which apps leave their jobs to another server.
     pub fn settle_jobs(&self) {
         let ready: Vec<String> = lock(&self.apps).iter().filter(|(_, app)| app.state().live.is_some()).map(|(name, _)| name.clone()).collect();
-        for name in ready {
+        // [`Hub::pause_jobs`] says it for a copy of before.
+        let is_ours = |name: &String| self.sites.upgrade().is_none_or(|sites| !sites.is_of_before(name));
+        for name in ready.into_iter().filter(is_ours) {
             let hold = !self.runs_jobs(&name);
             let before = lock(&self.jobs).get(&name).copied();
             let due = match before {

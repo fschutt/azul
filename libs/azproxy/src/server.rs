@@ -80,8 +80,10 @@ pub struct Shared {
     /// whoever has no time to look. `false` says nothing.
     alone: AtomicBool,
     relay: RwLock<Option<Arc<crate::relay::service::SiteRelay>>>,
-    /// The other servers, for the loop of the site.
+    /// The other servers, for the loop of the site. A copy of before has none.
     hub: OnceLock<Arc<Hub>>,
+    /// Set for the copy of a site in the folder of a network that this server went out of.
+    before: OnceLock<Arc<crate::store::served::OldSite>>,
     /// The version of the app that the runner has live, 0 for none: while a new version does not start, the one before goes on answering.
     pub(crate) answering: Arc<AtomicU64>,
     /// Goes up when the loop of the site is to look at once.
@@ -161,6 +163,7 @@ impl Shared {
             alone: AtomicBool::new(false),
             relay: RwLock::new(None),
             hub: OnceLock::new(),
+            before: OnceLock::new(),
             answering: Arc::default(),
             nudges: AtomicU64::new(0),
             functions: RwLock::new(None),
@@ -235,7 +238,7 @@ impl Shared {
         hosts.dedup();
         let Some(table) = self.table.get().and_then(Weak::upgrade) else { return Vec::new() };
         let table = table.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        hosts.iter().filter_map(|host| table.get(host)).filter(|other| !std::ptr::eq(Arc::as_ptr(other), self)).cloned().collect()
+        hosts.iter().filter_map(|host| table.get(host)).filter(|other| !std::ptr::eq(Arc::as_ptr(other), self) && other.of_before().is_some() == self.of_before().is_some()).cloned().collect()
     }
 
     /// Notes a request hit at `now` (monotonic max for LRU ordering).
@@ -269,7 +272,22 @@ impl Shared {
 
     /// Hands the other servers of the network in; the first call counts.
     pub fn set_hub(&self, hub: Arc<Hub>) {
-        let _ = self.hub.set(hub);
+        // The other servers are the ones of the network of now, and a copy of before is none of its sites.
+        if self.of_before().is_none() {
+            let _ = self.hub.set(hub);
+        }
+    }
+
+    /// Says that this is a copy of before ([`crate::store::served`]); the first call counts.
+    pub fn set_before(&self, before: Arc<crate::store::served::OldSite>) {
+        // drop: a site that runs is one copy for all of its time
+        let _ = self.before.set(before);
+    }
+
+    /// The copy of before that this is, `None` for a site of the network that the server is in.
+    #[must_use]
+    pub fn of_before(&self) -> Option<&Arc<crate::store::served::OldSite>> {
+        self.before.get()
     }
 
     #[must_use]
@@ -328,7 +346,8 @@ impl Shared {
     pub(crate) fn app_of(&self) -> WhoseApp {
         let Some(name) = self.app_name().filter(|name| **name != *self.kept.host()) else { return WhoseApp::Own };
         let other = self.table.get().and_then(Weak::upgrade).and_then(|table| table.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).cloned());
-        other.map_or(WhoseApp::NotHere, WhoseApp::Other)
+        // One of the two is a copy of before: its app is not the one of this site.
+        other.filter(|other| other.of_before().is_some() == self.of_before().is_some()).map_or(WhoseApp::NotHere, WhoseApp::Other)
     }
 
     /// The counts for the limits of the site: the ones of its app, for all hosts that the app answers.

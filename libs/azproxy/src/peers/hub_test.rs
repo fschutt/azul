@@ -233,7 +233,7 @@ impl Node {
 
     /// azproxy starts on this server: it has read its list, and has asked nobody and lets nobody in yet.
     pub(super) fn wakes(&mut self, pages: NetworkPages) {
-        let hub = Arc::new(Hub::new(&self.store, &self.sites, &clock(), pages).unwrap());
+        let hub = Arc::new(Hub::new(&crate::store::rooms::NetworkRoom::of_test(&self.store), &self.sites, &clock(), pages).unwrap());
         // Its sites and listeners keep the first hub that they are given.
         self.sites.set_hub(Arc::clone(&hub));
         if let Some(before) = self.hub.replace(hub) {
@@ -434,7 +434,7 @@ pub(super) fn look_around(nodes: &[&Node]) {
 
 /// azproxy starts a second time on the server of `node`, beside the one whose hub the listeners have: it knows nothing but what is written down there.
 fn again(node: &Node) -> Arc<Hub> {
-    Arc::new(Hub::new(&node.store, &node.sites, &clock(), NetworkPages::Own).unwrap())
+    Arc::new(Hub::new(&crate::store::rooms::NetworkRoom::of_test(&node.store), &node.sites, &clock(), NetworkPages::Own).unwrap())
 }
 
 pub(super) fn talk(addr: SocketAddr, request: &[u8]) -> String {
@@ -1455,7 +1455,7 @@ fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away()
     let mut c = node(&dir, "c", true, "");
     set_by_a_person(&c, "APP_SECRET", "set there");
     start(&mut [&mut a, &mut c]);
-    let hub = Arc::new(Hub::new(&a.store, &a.sites, &clock(), NetworkPages::Own).unwrap());
+    let hub = Arc::new(Hub::new(&crate::store::rooms::NetworkRoom::of_test(&a.store), &a.sites, &clock(), NetworkPages::Own).unwrap());
     hub.look_at(&hub.peers()[0]);
     hub.settle_secrets();
     assert!(hub.held_secrets(HOST).is_empty());

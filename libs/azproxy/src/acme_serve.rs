@@ -39,7 +39,7 @@ use crate::{
     certs,
     clock::Clock,
     limits::Limits,
-    store::Store,
+    store::{served::Served, Store},
     tls::{self, Policy},
 };
 
@@ -153,6 +153,12 @@ impl Renewer<'_> {
                 self.share(&host, &site, clock(), memory, log);
             }
         }
+        // The certificates of the copies of before, with the account of the network that they came from, until the site of now has settings of its own.
+        let of_before = Served::look(self.proxy).map(|served| served.that_answer()).unwrap_or_default();
+        for old in of_before.iter().filter(|old| old.site().acme_file().is_file() && !old.orders_no_certificate()) {
+            self.site(old.host(), old.site(), clock(), rng, memory, log);
+            self.share(old.host(), old.site(), clock(), memory, log);
+        }
     }
 
     /// Puts the certificate of `host` on the other sites of this proxy that it names, when they have none of their own that serves or had
@@ -163,8 +169,9 @@ impl Renewer<'_> {
         if settings.names.is_empty() || source.is_none() {
             return;
         }
-        for other in self.proxy.site_names().into_iter().filter(|other| other != host && tls::names_host(&settings.names, other)) {
-            let Ok(target) = self.proxy.site(&other) else { continue };
+        let proxy = site.proxy();
+        for other in proxy.site_names().into_iter().filter(|other| other != host && tls::names_host(&settings.names, other)) {
+            let Ok(target) = proxy.site(&other) else { continue };
             let seen = (source, stamp_of(&target.bundle_file()), now / acme_site::DAY);
             if target.acme_file().is_file() || memory.compared.get(&other) == Some(&seen) {
                 continue;

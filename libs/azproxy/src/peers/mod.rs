@@ -56,7 +56,6 @@ pub mod peer;
 #[cfg(feature = "server")]
 pub mod roster;
 pub mod seat;
-#[cfg(feature = "server")]
 pub mod secrets;
 #[cfg(feature = "server")]
 pub mod shares;

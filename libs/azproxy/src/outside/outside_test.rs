@@ -61,7 +61,7 @@ fn the_way_out_is_the_same_after_a_start_and_another_for_another_version() {
     assert!(!one.mail.password.contains(key.as_str()));
     // The key and the login of the mail server are for no app, whatever its file asks for.
     for name in [KEY, "AZL_MAIL", "azl_mail"] {
-        assert!(app::secrets_of(&store, HOST, &[name.to_string()], None, None).is_err(), "{name}");
+        assert!(app::secrets_of(&store, HOST, &[name.to_string()], None, app::Lacking::Make).is_err(), "{name}");
     }
 }
 

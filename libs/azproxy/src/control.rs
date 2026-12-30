@@ -610,6 +610,8 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
     crate::netsite::forget(store, host, issued)?;
+    // The copies in the folders of the networks before this one do not come up in its place.
+    crate::store::served::end_before(store, host)?;
     if !from.is_dir() {
         crate::netsite::followed(store, host)?;
         if crate::memory::pinned_file(store).is_file() {

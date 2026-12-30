@@ -55,7 +55,7 @@ fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
                 let server = scope.spawn(move || {
                     let links = crate::link_sim::LinkSim::new();
                     let log = Mutex::new(Vec::new());
-                    crate::serve::serve(&root, &config, &roomy(), &NoOpener, &*links, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
+                    crate::serve::serve(&crate::store::rooms::NetworkRoom::of_test(&root), &config, &roomy(), &NoOpener, &*links, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
                 });
                 let address = SocketAddr::from(([127, 0, 0, 1], port));
                 let until = std::time::Instant::now() + Duration::from_secs(20);

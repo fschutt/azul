@@ -19,11 +19,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, OnceLock, RwLock, RwLockReadGuard,
+        Arc, OnceLock, RwLock, RwLockReadGuard, Weak,
     },
 };
 
-use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
+use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared, store::served::OldApp};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -56,6 +56,62 @@ pub struct Sites {
     bodies: Arc<crate::server::AddressCounts>,
     /// Set while this process is `azproxy preview` and no server.
     preview: OnceLock<Arc<crate::preview::Preview>>,
+}
+
+/// The table as the other servers of the network see it: without the copies of before ([`crate::store::served`]), which are no sites of this network.
+#[derive(Clone, Debug)]
+pub struct NetworkSites(Weak<Sites>);
+
+impl NetworkSites {
+    #[must_use]
+    pub fn new(sites: &Arc<Sites>) -> NetworkSites {
+        NetworkSites(Arc::downgrade(sites))
+    }
+
+    /// The table, as long as the server runs.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<SitesOfNetwork> {
+        self.0.upgrade().map(SitesOfNetwork)
+    }
+}
+
+/// See [`NetworkSites`].
+#[derive(Clone, Debug)]
+pub struct SitesOfNetwork(Arc<Sites>);
+
+impl SitesOfNetwork {
+    #[must_use]
+    pub fn get(&self, host: &str) -> Option<Arc<Shared>> {
+        self.0.get(host).filter(|shared| shared.of_before().is_none())
+    }
+
+    #[must_use]
+    pub fn hosts(&self) -> Vec<String> {
+        self.0.read().iter().filter(|(_, shared)| shared.of_before().is_none()).map(|(host, _)| host.clone()).collect()
+    }
+
+    /// The whole table, for the numbers of the visitors: they ask [`crate::peers::hub::Hub::site_for_others`] about each site.
+    pub(crate) fn table(&self) -> &Sites {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn count_keys(&self) -> Option<&Arc<crate::numbers::key::Keys>> {
+        self.0.count_keys()
+    }
+
+    /// The apps whose jobs on a clock wait: the ones of the sites that are paused, and the ones of copies of before that another server may run.
+    #[must_use]
+    pub fn apps_without_jobs(&self) -> Vec<String> {
+        let waits = |shared: &Arc<Shared>, name: &str| shared.is_paused() || shared.of_before().is_some_and(|old| old.app(name) != OldApp::Runs { jobs: true });
+        self.0.read().values().filter_map(|shared| shared.app_name().filter(|name| waits(shared, name))).collect()
+    }
+
+    /// Whether the app `name` is the one of a copy of before.
+    #[must_use]
+    pub fn is_of_before(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|shared| shared.of_before().is_some())
+    }
 }
 
 /// Where a link leads that an app builds from the `Host` header of a request ([`Sites::leads`]).

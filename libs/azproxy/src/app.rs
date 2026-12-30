@@ -71,7 +71,7 @@ use crate::{
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site, SiteFile},
     sites::{Caller, Route, Sites},
-    store::Store,
+    store::{served::{OldApp, Served}, Store},
     traffic::{Fault, Way},
     visitor::front::visitor_address,
 };
@@ -176,6 +176,27 @@ impl NoSecrets {
     }
 }
 
+/// What becomes of a secret that an app names and that is not here.
+#[derive(Clone, Copy)]
+pub(crate) enum Lacking<'a> {
+    /// This server makes it.
+    Make,
+    /// The other servers of the network may have it.
+    Ask(&'a Hub),
+    /// The app is the one of a copy of before ([`crate::store::served`]): a new secret would not fit its data.
+    Before,
+}
+
+impl<'a> Lacking<'a> {
+    pub(crate) fn of(shared: &'a Shared) -> Lacking<'a> {
+        match (shared.of_before(), shared.hub()) {
+            (Some(_), _) => Lacking::Before,
+            (None, Some(hub)) => Lacking::Ask(hub),
+            (None, None) => Lacking::Make,
+        }
+    }
+}
+
 impl From<String> for NoSecrets {
     fn from(why: String) -> NoSecrets {
         NoSecrets::Why(why)
@@ -185,7 +206,7 @@ impl From<String> for NoSecrets {
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::base_root`]).
-pub(crate) fn secrets_of(store: &Store, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, NoSecrets> {
+pub(crate) fn secrets_of(store: &Store, host: &str, names: &[String], relay: Option<&RelayLink>, lacking: Lacking<'_>) -> Result<Vec<(String, String)>, NoSecrets> {
     let folder = store.secrets_dir().join(host);
     perm::make_private_dir(&store.secrets_dir()).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
@@ -230,7 +251,10 @@ pub(crate) fn secrets_of(store: &Store, host: &str, names: &[String], relay: Opt
         }
         // The other servers of the network run this app with the secret they have: a second one would log every visitor out at each change of
         // the server.
-        if let Some(hub) = hub {
+        if let Lacking::Before = lacking {
+            return Err(NoSecrets::Why(format!("the app of {host} is the one from the network before, and its secret {name} is not there any more: no new one is made for it")));
+        }
+        if let Lacking::Ask(hub) = lacking {
             match hub.missing_secret(host, name) {
                 Missing::Fetched => {
                     let value = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
@@ -457,7 +481,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     let Has { versions: running, live, next } = known(link, &host)?;
     shared.answering.store(live.unwrap_or(0), Ordering::Relaxed);
     // Before a version is announced: one that is called live goes live by itself when it is ready, and its jobs after the start wait too.
-    if shared.is_paused() {
+    if shared.is_paused() || shared.of_before().is_some_and(|old| old.app(&host) != OldApp::Runs { jobs: true }) {
         link.pause_jobs(&host, crate::peers::hub::PAUSE_SECONDS, Duration::from_secs(5)).map_err(|note| format!("app runner: {note}"))?;
     }
     if relay.is_some() && !running.iter().any(|known| known.relay.is_some()) && !takes_a_database(link)? {
@@ -578,7 +602,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = match secrets_of(store, &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)) {
+        let secrets = match secrets_of(store, &host, &names, relay.as_ref(), Lacking::of(shared)) {
             Ok(secrets) => secrets,
             // It waits for its owner, and the other versions go on.
             Err(NoSecrets::Unset(names)) => {
@@ -684,6 +708,11 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
                 shared.kept.app_is(&site.root, true);
             }
             list.clear();
+        } else if let (Some(old), Some(host)) = (shared.of_before(), host_of(site)) {
+            match old.app(&host) {
+                OldApp::Runs { .. } => {}
+                OldApp::Stopped(why) => stuck = Some(format!("the app of the network from before does not run here: {why}")),
+            }
         } else if let (Some(hub), Some(host)) = (shared.hub(), host_of(site)) {
             // An app that keeps files runs on one server of the network. Until it is known which, nothing starts here and nothing stops. That holds
             // for a server that is alone now, too, when it has written down that the files are elsewhere.
@@ -1019,8 +1048,12 @@ impl Around for Here {
     }
 
     fn door(&self, host: &str) -> (bool, u16) {
+        let has_one = || {
+            let places = Served::look(&self.proxy).map_or_else(|_| self.proxy.site(host).into_iter().collect(), |served| served.certificates(host));
+            places.iter().any(|store| store.bundle_file().is_file())
+        };
         match self.https_port {
-            Some(port) if self.proxy.site(host).is_ok_and(|store| store.bundle_file().is_file()) => (true, port),
+            Some(port) if has_one() => (true, port),
             _ => (false, self.port),
         }
     }
@@ -1176,7 +1209,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     crate::visitor::front::without_own_cookies(&mut request.headers);
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
     let stands = stands_now(&shared, &site, now);
-    Some(Claim { shared, socket, request, probe, extras, site, stands, cookies, between, hub: sites.hub().cloned() })
+    let hub = sites.hub().filter(|_| shared.of_before().is_none()).cloned();
+    Some(Claim { shared, socket, request, probe, extras, site, stands, cookies, between, hub })
 }
 
 /// Whether a page loads files of this kind by itself: scripts, styles, fonts, pictures.

@@ -207,6 +207,12 @@ pub fn since(store: &Store, host: &str) -> Option<u64> {
     held(store, host).filter(|pause| pause.paused).map(|pause| pause.issued)
 }
 
+/// Whether `host` is paused here, or may be: a file that is there and cannot be read is no word that the site goes on.
+#[must_use]
+pub fn stops(store: &Store, host: &str) -> bool {
+    since(store, host).is_some() || (file(store, host).is_some_and(|path| path.exists()) && held(store, host).is_none())
+}
+
 /// `HOST ISSUED` for each text of the network of `list` that is held here, one line each, at most [`crate::released::MOST_RELEASES`].
 #[must_use]
 pub fn list_text(proxy: &Store, list: &ServerList) -> String {

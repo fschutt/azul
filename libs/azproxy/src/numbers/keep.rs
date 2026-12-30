@@ -83,14 +83,15 @@ impl<'a> Keeper<'a> {
         Keeper { proxy, sites, server, keys, kept: BTreeMap::new() }
     }
 
-    fn folder(&self, host: &str) -> Option<std::path::PathBuf> {
-        let state = self.proxy.site(host).ok()?.state_dir();
+    fn folder(&self, host: &str, shared: &Shared) -> Option<std::path::PathBuf> {
+        // The visitors of a copy of before are counted in its own folder.
+        let site = shared.of_before().map(|old| old.site().clone()).or_else(|| self.proxy.site(host).ok())?;
         // A site that was removed a moment ago gets no folder from here.
-        state.is_dir().then(|| self.proxy.site(host).map(|site| site.numbers_dir()).ok()).flatten()
+        site.state_dir().is_dir().then(|| site.numbers_dir())
     }
 
-    fn open(&self, host: &str) -> Result<Option<Shelf>, String> {
-        let Some(dir) = self.folder(host) else { return Ok(None) };
+    fn open(&self, host: &str, shared: &Shared) -> Result<Option<Shelf>, String> {
+        let Some(dir) = self.folder(host, shared) else { return Ok(None) };
         // Not with its parents: the site may be removed at this moment.
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -112,7 +113,7 @@ impl<'a> Keeper<'a> {
             if known {
                 continue;
             }
-            *shared.numbers.shelf() = self.open(&host).ok().flatten();
+            *shared.numbers.shelf() = self.open(&host, &shared).ok().flatten();
             Self::resume(&shared, self.server, now);
             // The writes of many sites are spread over the minute.
             self.kept.insert(host, Kept { shared, written: now.saturating_sub(at * 7 % EVERY), requests: 0, tidied: 0, key: None });
@@ -152,8 +153,9 @@ impl<'a> Keeper<'a> {
         let mut result = Ok(());
         let hosts: Vec<String> = self.kept.keys().cloned().collect();
         for host in hosts {
-            let opened = if self.kept.get(&host).is_some_and(|kept| kept.shared.numbers.shelf().is_none()) { self.open(&host) } else { Ok(None) };
-            let is_there = self.folder(&host).is_some();
+            let Some(shared) = self.kept.get(&host).map(|kept| Arc::clone(&kept.shared)) else { continue };
+            let opened = if shared.numbers.shelf().is_none() { self.open(&host, &shared) } else { Ok(None) };
+            let is_there = self.folder(&host, &shared).is_some();
             let Some(kept) = self.kept.get_mut(&host) else { continue };
             let (requests, waits) = kept.shared.numbers.state();
             let every = if requests == kept.requests && !waits { EVERY_IDLE } else { EVERY };

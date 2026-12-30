@@ -19,7 +19,11 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::filelock;
+use azlin_sdt::{
+    filelock,
+    sitemeta::SiteMeta,
+    sitemeta_run::{MountSource, PreviewMode},
+};
 
 use crate::{
     orderer, serverlist,
@@ -82,6 +86,20 @@ fn dir(store: &Store) -> PathBuf {
 #[must_use]
 pub fn file(store: &Store, app: &str) -> PathBuf {
     dir(store).join(app)
+}
+
+/// The persistent folders of a version whose files belong to the app for good and tie it to one server: none that a preview starts without
+/// (a cache, backups), none that belongs to one version, none that every server has, and no folder for a database file when the app has its
+/// database on another machine.
+#[must_use]
+pub fn tied_folders(store: &Store, app: &str, meta: &SiteMeta) -> Vec<String> {
+    let mounts = meta.run.as_ref().map(|run| &run.mounts[..]).unwrap_or_default();
+    let database_elsewhere = crate::app_database::has_database_elsewhere(store, app);
+    let kept = mounts.iter().filter_map(|mount| match &mount.source {
+        MountSource::Persist { name, exclusive, preview, version_scope: false, everywhere: false, .. } if *preview != PreviewMode::Empty && !(*exclusive && database_elsewhere) => Some(name.clone()),
+        _ => None,
+    });
+    kept.collect()
 }
 
 impl Seat {

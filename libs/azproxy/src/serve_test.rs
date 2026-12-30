@@ -42,6 +42,20 @@ fn ask(addr: SocketAddr, raw: &str) -> String {
     out
 }
 
+/// Most of these tests have all of the server in one folder.
+fn start(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
+    super::start(&NetworkRoom::of_test(proxy), config, limits, clock, log)
+}
+
+fn start_with(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str), patience: Option<Duration>, word: &dyn Fn()) -> Result<Started, Failure> {
+    super::start_with(&NetworkRoom::of_test(proxy), config, limits, clock, log, patience, word)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve(proxy: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
+    super::serve(&NetworkRoom::of_test(proxy), config, limits, opener, transport, clock, stop, log)
+}
+
 fn local(config_port: u16) -> Config {
     Config { bind: "127.0.0.1".to_string(), port: config_port, ..Config::default() }
 }
@@ -756,4 +770,52 @@ fn a_site_with_a_fault_is_looked_at_again_after_a_pause_and_ends_when_the_proxy_
         &mut |_| {},
     );
     assert!(faults == 3 && began.elapsed() < Duration::from_secs(6), "{faults} {:?}", began.elapsed());
+}
+
+/// The owner moves a server that runs to another network. The visitors get the copy from before until the site is published there, and then the new one, without a
+/// restart in between: this test starts the program anew in the new folder, as the service manager does after a move, and looks at the folders from then on.
+#[test]
+fn after_a_move_the_copy_of_before_answers_until_the_site_is_published_in_the_network_of_now() {
+    let dir = TempDir::new("azproxy-serve");
+    let base = rooms::Base::new(dir.path().join("state"));
+    let _first = base.begin(&mut azul_crypto::rng::OsRng).unwrap();
+    let keys = keyset();
+    let before = base.enter(rooms::Whose::Network([1; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap();
+    perm::write_file(&before.bridge_key_file(), keys.bridge.to_text().as_bytes(), 0o600, true).unwrap();
+    let limits = Limits::default();
+    let publish = |store: &Store, version: u64, page: &[u8]| {
+        let (bytes, _) = container(&keys, SITE, version, &[("index.html", page)]);
+        let file = dir.path().join("site.sdt");
+        std::fs::write(&file, bytes).unwrap();
+        crate::push::accept(&store.ensure_site("pages.test").unwrap(), &limits, 1, &file, crate::push::Put::AsSet).unwrap();
+    };
+    publish(&before, 7, b"the page of before");
+    let now = base.enter(rooms::Whose::Network([2; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let mut log = Vec::new();
+    let mut started = super::start(&now, &local(0), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(get_host(started.addr, "pages.test", "/").ends_with("the page of before"), "{log:?}");
+    let shown = |started: &Started| started.fleet.sites.get("pages.test").unwrap();
+    assert!(shown(&started).of_before().is_some() && shown(&started).hub().is_none());
+    assert!(started.fleet.sites.hub().unwrap().site("pages.test").is_none(), "the other servers of the network of now see no site of before");
+
+    // Paused in the network of now, where the site is not published yet.
+    let pauses = now.room_root().join("pauses");
+    std::fs::create_dir_all(&pauses).unwrap();
+    std::fs::write(pauses.join("pages.test.txt"), "nobody can read this pause").unwrap();
+    let _ = started.fleet.scan(&mut |_| {});
+    assert!(get_host(started.addr, "pages.test", "/").starts_with("HTTP/1.1 503 "));
+    std::fs::remove_file(pauses.join("pages.test.txt")).unwrap();
+
+    publish(&now, 1, b"the page of now");
+    let (added, gone) = started.fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!((added.len(), gone.len()), (1, 1), "{log:?}");
+    assert!(get_host(started.addr, "pages.test", "/").ends_with("the page of now"));
+    assert!(shown(&started).of_before().is_none());
+    // The new site breaks, and it is taken away: the one of before stays away.
+    std::fs::remove_dir_all(now.site("pages.test").unwrap().root()).unwrap();
+    let (added, gone) = started.fleet.scan(&mut |_| {});
+    assert_eq!((added.len(), gone.len()), (0, 1));
+    assert!(started.fleet.sites.get("pages.test").is_none());
+    started.stop();
 }

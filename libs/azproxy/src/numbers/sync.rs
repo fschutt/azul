@@ -104,7 +104,7 @@ pub(crate) fn answer(hub: &Hub, from: &str, words: &[&str]) -> (String, Vec<u8>)
         if !members.others.contains(&from) {
             return None;
         }
-        Some(reply(&sites, &|name| hub.is_shared(name), sites.count_keys()?, &members, from, words, hub.now()))
+        Some(reply(sites.table(), &|name| hub.site_for_others(name).is_some(), sites.count_keys()?, &members, from, words, hub.now()))
     };
     found().unwrap_or_else(none)
 }
@@ -141,7 +141,7 @@ pub fn run(sites: &Sites, hub: &Hub, stop: &AtomicBool, log: &mut dyn FnMut(&str
             if Instant::now() < *next || stop.load(Ordering::SeqCst) {
                 continue;
             }
-            let why = round(sites, &|name| hub.is_shared(name), keys, &members, &Linked { peer, id }, hub.now()).err().unwrap_or_default();
+            let why = round(sites, &|name| hub.site_for_others(name).is_some(), keys, &members, &Linked { peer, id }, hub.now()).err().unwrap_or_default();
             if why != *said {
                 log(&if why.is_empty() { format!("the numbers of {} come again", peer.name) } else { format!("no numbers from {}: {why}", peer.name) });
                 *said = why;

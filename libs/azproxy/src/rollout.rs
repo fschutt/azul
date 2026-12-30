@@ -351,7 +351,13 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
         Ok(plan) => plan,
         Err(failure) => return Some(format!("the plan of this site is damaged and is not applied: {}", failure.message)),
     };
-    let of_keys = add_previews_of_keys(store, limits, &mut plan);
+    let of_keys = if shared.of_before().is_some() {
+        // A link that the owner takes back in the network of now would open the copy of before still, so none does.
+        plan.grants.clear();
+        Vec::new()
+    } else {
+        add_previews_of_keys(store, limits, &mut plan)
+    };
     let before = shared.picture();
     if before.complete && before.plan == plan {
         return None;

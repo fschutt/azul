@@ -229,6 +229,31 @@ pub struct Settings {
     pub mail: Option<Mail>,
 }
 
+impl Settings {
+    /// Whether nobody has to sign in anywhere.
+    #[must_use]
+    pub fn lets_everybody_in(&self) -> bool {
+        self.mode == Mode::Anonymous || self.require == Require::Nothing
+    }
+
+    /// Whether everybody whom these settings let in is let in by `other` too, to the same paths. Example: the list of the team was `anna, ben`, and the owner took
+    /// ben away: the later settings let in no more than the ones of before, and the ones of before let in more. A difference that this does not know counts as more.
+    #[must_use]
+    pub fn lets_in_no_more_than(&self, other: &Settings) -> bool {
+        if other.lets_everybody_in() {
+            return true;
+        }
+        let covers = self.require == Require::Site || other.require.patterns().iter().all(|path| self.require.patterns().contains(path));
+        let team = self.team.iter().all(|one| other.team.iter().any(|two| (&one.id, &one.email) == (&two.id, &two.email)));
+        let provider = match (&self.idp, &other.idp) {
+            (Some(one), Some(two)) => (&one.issuer, &one.client_id, one.trust_email) == (&two.issuer, &two.client_id, two.trust_email),
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        self.mode == other.mode && covers && team && provider && self.users == other.users && (self.signup == other.signup || self.signup == Signup::Invite) && (self.mail.is_none() || other.mail.is_some()) && self.session_hours <= other.session_hours
+    }
+}
+
 impl Default for Settings {
     fn default() -> Settings {
         Settings { mode: Mode::Anonymous, require: Require::Site, session_hours: DEFAULT_SESSION_HOURS, title: String::new(), accent: None, users: None, idp: None, signup: Signup::Invite, team: Vec::new(), mail: None }

@@ -99,7 +99,7 @@ impl Net {
     fn start(&self, proxy: &Store, log: &mut Vec<String>) -> Started {
         let time = Arc::clone(&self.clock);
         let clock: Clock = Arc::new(move || time.load(Ordering::SeqCst));
-        start(proxy, &Config { root: proxy.root().to_path_buf(), port: 0, ..Config::default() }, &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap()
+        start(&crate::store::rooms::NetworkRoom::of_test(proxy), &Config { root: proxy.root().to_path_buf(), port: 0, ..Config::default() }, &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap()
     }
 }
 

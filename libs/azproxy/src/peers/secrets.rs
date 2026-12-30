@@ -133,6 +133,13 @@ pub fn is_marked(store: &Store, app: &str, name: &str, value: &str) -> bool {
     fs::read_to_string(mark(store, app, name)).is_ok_and(|text| text.trim() == mark_text(name, value))
 }
 
+/// The secrets of `app` that azproxy made and that are still the ones it made.
+#[must_use]
+pub fn made(store: &Store, app: &str) -> Vec<Secret> {
+    let names = fs::read_dir(store.secrets_dir().join(".made").join(app)).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    names.take(MOST).filter_map(|name| Secret::read(store, app, &name)).filter(|secret| secret.made > 0).collect()
+}
+
 impl Secret {
     /// The secret `name` of `app`; `None` when it is not there or empty.
     #[must_use]

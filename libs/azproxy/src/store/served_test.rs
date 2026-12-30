@@ -1,0 +1,304 @@
+//! A server was moved from network A to network B. Which copy of a site its visitors get, and what the copy of A may still do.
+
+use azul_crypto::{rng::OsRng, sig::SigningKeys};
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{
+    commands::{make_keys, Keys},
+    fixtures::{authored, container_with, keyset, server_at, Keyset, HOST, SITE},
+    limits::Limits,
+    netsite::NetworkSite,
+    peers::{
+        seat::{Said, Seat},
+        secrets::mark_made,
+    },
+    records::{generate_control_key, public_text},
+    serverlist::Origin,
+    store::rooms::Whose,
+    visitor::access::{Access, Member, Mode, Settings},
+};
+
+const NOW: u64 = 1_800_000_000;
+const A: Origin = [0xa0; 16];
+const B: Origin = [0xb0; 16];
+const UPLOADS: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n";
+const CACHE: &str = "\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
+
+struct Bed {
+    dir: TempDir,
+    base: Base,
+    owner: SigningKeys,
+    keys: Keyset,
+}
+
+/// A server with its keys that trusts the owner and is in network A.
+fn bed() -> Bed {
+    let dir = TempDir::new("azproxy-served");
+    let base = Base::new(dir.path().join("state"));
+    let _first = base.begin(&mut OsRng).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    make_keys(&server_at(base.root()), Keys::Missing, &mut Vec::new()).unwrap();
+    let _trusted = crate::control::trust(&server_at(base.root()), &public_text(&owner.verify_keys()), false).unwrap();
+    let bed = Bed { dir, base, owner, keys: keyset() };
+    bed.goes_to(A);
+    bed
+}
+
+impl Bed {
+    fn goes_to(&self, network: Origin) -> Store {
+        self.base.enter(Whose::Network(network), crate::store::rooms::PATIENCE, &|_| Ok(())).unwrap().store().clone()
+    }
+
+    fn now(&self) -> Store {
+        server_at(self.base.root())
+    }
+
+    fn id(&self) -> String {
+        crate::control::proxy_fingerprint(&self.now()).unwrap()
+    }
+
+    /// The owner publishes `version` in the network of now. `more` are further lines of its `sdt.toml`.
+    fn publishes(&self, version: u64, more: &str) {
+        let (bytes, _) = container_with(&self.keys, &authored(more), SITE, version, &[("index.html", b"hello")]);
+        let path = self.dir.path().join(format!("push-{version}.sdt"));
+        fs::write(&path, bytes).unwrap();
+        crate::push::accept(&self.now().ensure_site(HOST).unwrap(), &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
+    }
+
+    fn publishes_app(&self, version: u64, mounts: &str) {
+        self.publishes(version, &format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\n{mounts}", "f2".repeat(32)));
+    }
+
+    /// The version that visitors get and whether its copy is one of before; `None` when no copy answers.
+    fn shown(&self) -> Option<(u64, bool)> {
+        let copy = Served::look(&self.now()).unwrap().copy(HOST).unwrap()?;
+        let version = live_of(copy.site()).map_or(0, |(version, _)| version);
+        Some((version, matches!(copy, Copy::Before(_))))
+    }
+
+    fn old(&self) -> OldSite {
+        Served::look(&self.now()).unwrap().before(HOST).unwrap().unwrap()
+    }
+
+    fn pauses(&self, network: Origin, paused: bool, issued: u64) {
+        let store = self.now();
+        let pause = crate::pause::Pause { network: "main".to_string(), origin: network, host: HOST.to_string(), paused, issued };
+        let text = crate::pause::sign(&pause, &self.owner, NOW, &mut OsRng).unwrap();
+        perm::make_private_dir(&store.room_root().join("pauses")).unwrap();
+        fs::write(store.room_root().join("pauses").join(format!("{HOST}.txt")), text).unwrap();
+    }
+
+    /// Only these people may see the site, by an order in the network of now.
+    fn lets_in(&self, people: &[&str], signed_out: u64) {
+        let team = people.iter().map(|name| Member { id: (*name).to_string(), name: (*name).to_string(), email: format!("{name}@example.org"), groups: Vec::new() }).collect();
+        let settings = Settings { mode: Mode::Team, team, ..Settings::default() };
+        let access = Access { signed_out, ..Access::first(HOST, vec![self.id()], settings, NOW, &mut OsRng).unwrap() };
+        let text = crate::visitor::access::sign(&access, &self.owner, NOW, &mut OsRng).unwrap();
+        let _taken = access::accept(&self.now(), &text, access::From::Owner(&Limits::default()), NOW).unwrap();
+    }
+}
+
+#[test]
+fn the_copy_of_before_answers_until_the_first_version_is_live_and_never_again() {
+    let bed = bed();
+    bed.publishes(7, "");
+    assert_eq!(bed.shown(), Some((7, false)));
+    let b = bed.goes_to(B);
+    assert_eq!(bed.shown(), Some((7, true)));
+    b.ensure_site(HOST).unwrap();
+    assert_eq!(bed.shown(), Some((7, true)), "an empty folder is no site yet");
+    // The numbers of the two networks have nothing to do with each other.
+    bed.publishes(1, "");
+    assert_eq!(bed.shown(), Some((1, false)));
+    end_before(&bed.now(), HOST).unwrap();
+    fs::remove_file(b.site(HOST).unwrap().current_file()).unwrap();
+    assert_eq!(bed.shown(), Some((0, false)), "the site of now is broken, and the copy of before does not come back");
+    fs::remove_dir_all(b.site(HOST).unwrap().root()).unwrap();
+    assert_eq!(bed.shown(), None);
+}
+
+/// The server went on to a third network, or back to the first one, or into a network of the same name that was founded again.
+#[test]
+fn the_last_copy_that_answered_goes_on_in_each_further_network() {
+    let bed = bed();
+    bed.publishes(7, "");
+    let b = bed.goes_to(B);
+    bed.publishes(1, "");
+    end_before(&b, HOST).unwrap();
+    for network in [[0xc0; 16], A, B] {
+        bed.goes_to(network);
+        assert_eq!(bed.shown(), Some((1, true)));
+    }
+    // One network never had a live version: the server left it before that.
+    let bed = self::bed();
+    bed.publishes(7, "");
+    bed.goes_to(B).ensure_site(HOST).unwrap();
+    bed.goes_to(A);
+    assert_eq!(bed.shown(), Some((7, true)));
+}
+
+#[test]
+fn a_site_that_the_owner_took_away_ends_every_copy() {
+    let bed = bed();
+    bed.publishes(7, "");
+    bed.goes_to(B);
+    crate::control::remove_site(&bed.now(), HOST, NOW, NOW).unwrap();
+    assert_eq!(bed.shown(), None);
+    bed.goes_to([0xc0; 16]);
+    assert_eq!(bed.shown(), None, "nor in the next network");
+}
+
+#[test]
+fn the_word_that_the_site_is_gone_from_the_network_ends_the_copy_of_before() {
+    let bed = bed();
+    bed.publishes(7, "");
+    let b = bed.goes_to(B);
+    let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, gone: true, issued: NOW };
+    let folder = netsite::dir(&b);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
+    assert_eq!(bed.shown(), None);
+    // A text that nobody can read may say the same.
+    fs::write(folder.join(format!("{HOST}.txt")), "damaged").unwrap();
+    assert!(Served::look(&bed.now()).unwrap().copy(HOST).is_err());
+}
+
+#[test]
+fn a_closed_site_waits_for_the_settings_of_its_sign_in() {
+    let bed = bed();
+    bed.publishes(7, "");
+    let b = bed.goes_to(B);
+    bed.publishes(1, "\n[access]\nmode = \"team\"\n");
+    assert_eq!(waits(&b, HOST, &bed.old()), Some(Waits::ForItsSignIn));
+    assert_eq!(bed.shown(), Some((7, true)));
+    bed.lets_in(&["anna"], 0);
+    assert_eq!(bed.shown(), Some((1, false)));
+}
+
+#[test]
+fn the_owner_says_whether_uploads_and_made_secrets_come_along() {
+    for (mounts, is_made, asks) in [(UPLOADS, false, true), (CACHE, false, false), (CACHE, true, true), ("", false, false)] {
+        let bed = bed();
+        bed.publishes_app(7, mounts);
+        if is_made {
+            let a = bed.now();
+            fs::create_dir_all(a.secrets_dir().join(HOST)).unwrap();
+            fs::write(a.secrets_dir().join(HOST).join("APP_KEY"), "made").unwrap();
+            mark_made(&a, HOST, "APP_KEY", "made");
+        }
+        let b = bed.goes_to(B);
+        bed.publishes_app(1, mounts);
+        if !asks {
+            assert_eq!(bed.shown(), Some((1, false)), "{mounts}");
+            continue;
+        }
+        assert_eq!(waits(&b, HOST, &bed.old()), Some(Waits::ForTheAnswerAboutTheUploads), "{mounts}");
+        assert_eq!(bed.shown(), Some((7, true)));
+        fs::create_dir_all(b.room_root().join(START)).unwrap();
+        fs::write(start_file(&b, HOST), "perhaps").unwrap();
+        assert_eq!(bed.shown(), Some((7, true)), "an answer that nobody can read is none");
+        note_start(&b, HOST, Start::Empty).unwrap();
+        assert_eq!((start_of(&b, HOST).unwrap(), bed.shown()), (Some(Start::Empty), Some((1, false))));
+    }
+}
+
+#[test]
+fn a_pause_in_any_of_the_networks_holds_the_copy_of_before() {
+    let bed = bed();
+    bed.publishes(7, "");
+    bed.pauses(A, true, NOW);
+    bed.goes_to(B);
+    let paused = Some("the owner paused it".to_string());
+    assert_eq!(bed.old().shut(&[], NOW), paused, "paused in the network from before");
+    // The site goes on in B. That opens nothing in the copy of A.
+    bed.pauses(B, false, NOW + 1);
+    assert_eq!(bed.old().shut(&[], NOW), paused);
+
+    let bed = self::bed();
+    bed.publishes(7, "");
+    bed.goes_to(B);
+    assert_eq!(bed.old().shut(&[], NOW), None);
+    bed.pauses(B, true, NOW);
+    assert_eq!(bed.old().shut(&[], NOW), paused, "paused in the network of now, before the first version of it");
+    fs::write(bed.now().room_root().join("pauses").join(format!("{HOST}.txt")), "damaged").unwrap();
+    assert_eq!(bed.old().shut(&[], NOW), paused);
+}
+
+#[test]
+fn who_may_see_the_site_in_the_network_of_now_holds_for_the_copy_of_before() {
+    let bed = bed();
+    bed.publishes(7, "\n[access]\nmode = \"team\"\n");
+    bed.lets_in(&["anna", "ben"], 0);
+    bed.goes_to(B);
+    assert_eq!(bed.old().shut(&[], NOW), None);
+    bed.lets_in(&["anna", "ben", "carl"], 0);
+    assert_eq!(bed.old().shut(&[], NOW), None, "more people: the copy of before keeps its own two");
+    let other = self::bed();
+    other.publishes(7, "\n[access]\nmode = \"team\"\n");
+    other.lets_in(&["anna", "ben"], 0);
+    other.goes_to(B);
+    other.lets_in(&["anna"], NOW - 5);
+    assert!(other.old().shut(&[], NOW).unwrap().contains("stricter"), "ben is out, and the copy of before would let him in");
+    assert_eq!(other.old().signed_out(NOW), NOW - 5);
+    // A copy that is open to everybody is no place for a site that was closed.
+    let open = self::bed();
+    open.publishes(7, "");
+    open.goes_to(B);
+    open.lets_in(&["anna"], 0);
+    assert!(open.old().shut(&[], NOW).is_some());
+}
+
+#[test]
+fn the_app_of_a_copy_of_before_runs_only_where_its_files_are() {
+    let bed = bed();
+    bed.publishes_app(7, UPLOADS);
+    let a = bed.now();
+    bed.goes_to(B);
+    assert_eq!(bed.old().app(HOST), OldApp::Runs { jobs: true }, "no other server was in that network");
+    // The list of A names another server too.
+    let bed = self::bed();
+    bed.publishes_app(7, UPLOADS);
+    drop(a);
+    let a = bed.now();
+    let mut list = crate::fixtures::no_servers("main");
+    list.origin = A;
+    list.members = vec![crate::fixtures::member_of("a", &a, "203.0.113.1"), crate::serverlist::Member { id: "0".repeat(32), name: "b".to_string(), ..crate::fixtures::member_of("b", &a, "203.0.113.2") }];
+    perm::make_private_dir(&a.room_root().join("network")).unwrap();
+    fs::write(a.room_root().join("network/main.txt"), crate::fixtures::signed_list(&list, &bed.owner)).unwrap();
+    bed.goes_to(B);
+    assert!(matches!(bed.old().app(HOST), OldApp::Stopped(_)), "nobody had said where its files are");
+    let seat = |server: String| Seat { number: 1, server, said: Said::Given };
+    fs::create_dir_all(crate::peers::seat::file(&a, HOST).parent().unwrap()).unwrap();
+    for (server, expected) in [(bed.id(), Some(OldApp::Runs { jobs: true })), ("1".repeat(32), None)] {
+        let seat = seat(server);
+        fs::write(crate::peers::seat::file(&a, HOST), format!("azproxy-seat 1\nnumber {}\nserver {}\nsaid {}\n", seat.number, seat.server, seat.said.word())).unwrap();
+        match expected {
+            Some(app) => assert_eq!(bed.old().app(HOST), app),
+            None => assert!(matches!(bed.old().app(HOST), OldApp::Stopped(_))),
+        }
+    }
+}
+
+#[test]
+fn the_certificate_of_before_is_shown_until_there_is_a_new_one() {
+    let bed = bed();
+    bed.publishes(7, "");
+    let a = bed.now();
+    let b = bed.goes_to(B);
+    let places = Served::look(&b).unwrap().certificates(HOST);
+    assert_eq!(places.iter().map(Store::root).collect::<Vec<_>>()[..2], [b.site(HOST).unwrap().root(), a.site(HOST).unwrap().root()]);
+    assert!(!bed.old().orders_no_certificate());
+    fs::write(b.ensure_site(HOST).unwrap().acme_file(), "settings").unwrap();
+    assert!(bed.old().orders_no_certificate(), "the network of now has its own account for the host");
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_is_not_a_server_without_copies_of_before() {
+    let bed = bed();
+    bed.publishes(7, "");
+    bed.goes_to(B);
+    let now = bed.now();
+    fs::rename(bed.base.root().join("now"), bed.base.root().join("away")).unwrap();
+    assert!(Served::look(&now).is_err());
+}

@@ -46,7 +46,7 @@ use crate::{
     acme::{self, AccountName},
     certs, der,
     limits::Limits,
-    store::Store,
+    store::{served::Served, Store},
     strict::Lines,
     tls::{self, Policy},
 };
@@ -902,15 +902,24 @@ impl Responder {
     }
 
     /// The site whose settings stand for `host`: the one of that name, or another one that has it as a further name of its certificate (the
-    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up).
+    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up). A copy of before orders with
+    /// the account of its own network until the site of now has settings of its own ([`crate::store::served`]).
     fn kept_by(&self, host: &str) -> Option<Store> {
-        let own = self.proxy.site(host).ok()?;
+        let of_before = || {
+            let old = Served::look(&self.proxy).ok()?.before(host).ok()??;
+            (!old.orders_no_certificate()).then(|| Self::kept_in(&old.site().proxy(), host)).flatten()
+        };
+        Self::kept_in(&self.proxy, host).or_else(of_before)
+    }
+
+    fn kept_in(proxy: &Store, host: &str) -> Option<Store> {
+        let own = proxy.site(host).ok()?;
         if own.acme_file().is_file() {
             return Some(own);
         }
-        let entries = std::fs::read_dir(self.proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
+        let entries = std::fs::read_dir(proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
         entries
-            .filter_map(|entry| self.proxy.site(entry.file_name().to_str()?).ok())
+            .filter_map(|entry| proxy.site(entry.file_name().to_str()?).ok())
             .find(|site| Settings::load(site).is_ok_and(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host)))
     }
 

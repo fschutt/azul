@@ -76,7 +76,7 @@ fn local() -> Config {
 #[test]
 fn what_visitors_do_is_in_the_numbers_and_who_they_are_is_in_no_file() {
     let bed = bed();
-    let started = crate::serve::start(&bed.proxy, &local(), &Limits::default(), &bed.clock, &mut |_| {}).unwrap();
+    let started = crate::serve::start(&crate::store::rooms::NetworkRoom::of_test(&bed.proxy), &local(), &Limits::default(), &bed.clock, &mut |_| {}).unwrap();
     let keys = Keys::default();
     let mut keeper = Keeper::new(&bed.proxy, &started.fleet.sites, &keys, server_id(&bed.proxy).unwrap());
     keeper.fold(NOW, 1, true);

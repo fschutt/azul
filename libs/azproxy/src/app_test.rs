@@ -166,22 +166,22 @@ fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_al
     let dir = TempDir::new("app");
     let store = store_of(&dir);
     let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
-    let first = secrets_of(&store, "blog.example.org", &names, None, None).unwrap();
+    let first = secrets_of(&store, "blog.example.org", &names, None, Lacking::Make).unwrap();
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|(_, value)| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())), "a key of 32 bytes as it is: {first:?}");
     assert_ne!(first[0].1, first[1].1);
-    assert_eq!(secrets_of(&store, "blog.example.org", &names, None, None).unwrap(), first, "the next look reads the same values");
+    assert_eq!(secrets_of(&store, "blog.example.org", &names, None, Lacking::Make).unwrap(), first, "the next look reads the same values");
     let folder = proxy_of(&dir).root().join("secrets").join("blog.example.org");
     assert!(!store.root().join("secrets").exists(), "the secrets are in the folder of the proxy and not in the folder of the site");
     assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.join("WP_SECRET")).unwrap().permissions().mode() & 0o777, 0o600);
     fs::write(folder.join("OTHER"), "set-by-the-owner\n").unwrap();
-    assert_eq!(secrets_of(&store, "blog.example.org", &names, None, None).unwrap()[1].1, "set-by-the-owner");
+    assert_eq!(secrets_of(&store, "blog.example.org", &names, None, Lacking::Make).unwrap()[1].1, "set-by-the-owner");
     let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
     left.sort();
     assert_eq!(left, vec!["OTHER".to_string(), "WP_SECRET".to_string()], "no temporary file is left");
-    assert!(secrets_of(&store, "blog.example.org", &["../x".to_string()], None, None).unwrap_err().words("").contains("no name of a file"));
+    assert!(secrets_of(&store, "blog.example.org", &["../x".to_string()], None, Lacking::Make).unwrap_err().words("").contains("no name of a file"));
 }
 
 #[test]
@@ -194,13 +194,13 @@ fn an_empty_secret_file_counts_as_missing_and_is_replaced_whole_with_mode_0600()
     fs::set_permissions(folder.join("WP_SECRET"), fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(folder.join("BLANK"), "  \n").unwrap();
     let names = vec!["WP_SECRET".to_string(), "BLANK".to_string()];
-    let made = secrets_of(&Store::new(&root), "blog.example.org", &names, None, None).unwrap();
+    let made = secrets_of(&Store::new(&root), "blog.example.org", &names, None, Lacking::Make).unwrap();
     assert!(made.iter().all(|(_, value)| value.len() == 32), "{made:?}");
     for name in &names {
         assert_eq!(fs::metadata(folder.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
         assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 32, "{name}");
     }
-    assert_eq!(secrets_of(&Store::new(&root), "blog.example.org", &names, None, None).unwrap(), made);
+    assert_eq!(secrets_of(&Store::new(&root), "blog.example.org", &names, None, Lacking::Make).unwrap(), made);
 }
 
 #[test]
@@ -1764,26 +1764,26 @@ fn an_app_never_gets_the_password_of_the_database() {
     }
     let link = RelayLink { socket: PathBuf::from("/x"), user: "azl".into(), password: "for the relay".into(), database: "wp".into(), port: None, client: None };
     let names = ["SHOP_DB".to_string(), "DB_PASSWORD".to_string()];
-    let given = secrets_of(&proxy, HOST, &names, Some(&link), None).unwrap();
+    let given = secrets_of(&proxy, HOST, &names, Some(&link), Lacking::Make).unwrap();
     assert!(given.iter().all(|(_, value)| value == "for the relay"), "{given:?}");
     // The file of a person: whatever `load_config` takes for the name is the name.
     let path = site.relay_dir().join("config.toml");
     let text = fs::read_to_string(&path).unwrap();
     for line in ["secret_name = \"SHOP_DB\" # the password of the shop", "secret_name = 'SHOP_DB'", "secret_name='SHOP_DB'#x", "secret_name = \"SHOP_DB\"\nengine = \"what\"", "secret_name = \"SHOP_DB\" # a\n[broken", "secret_name = SHOP_DB"] {
         fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", line)).unwrap();
-        assert_eq!(secrets_of(&proxy, HOST, &names[..1], Some(&link), None).unwrap()[0].1, "for the relay", "{line}");
-        assert!(secrets_of(&proxy, HOST, &names[..1], None, None).is_err(), "{line}");
+        assert_eq!(secrets_of(&proxy, HOST, &names[..1], Some(&link), Lacking::Make).unwrap()[0].1, "for the relay", "{line}");
+        assert!(secrets_of(&proxy, HOST, &names[..1], None, Lacking::Make).is_err(), "{line}");
     }
     // A name that cannot be read: nothing that may be it is handed out, and what the proxy made itself is.
     fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", "secret_name = \"SHOP DB\"")).unwrap();
-    let error = secrets_of(&proxy, HOST, &names[..1], Some(&link), None).unwrap_err().words(HOST);
+    let error = secrets_of(&proxy, HOST, &names[..1], Some(&link), Lacking::Make).unwrap_err().words(HOST);
     assert!(error.contains("damaged") && !error.contains("the real one"), "{error}");
-    assert_eq!(secrets_of(&proxy, HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 32);
-    assert_eq!(secrets_of(&proxy, HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 32, "and a second time");
+    assert_eq!(secrets_of(&proxy, HOST, &["WP_SECRET".to_string()], Some(&link), Lacking::Make).unwrap()[0].1.len(), 32);
+    assert_eq!(secrets_of(&proxy, HOST, &["WP_SECRET".to_string()], Some(&link), Lacking::Make).unwrap()[0].1.len(), 32, "and a second time");
     fs::write(&path, &text).unwrap();
-    let error = secrets_of(&proxy, HOST, &names[..1], None, None).unwrap_err().words(HOST);
+    let error = secrets_of(&proxy, HOST, &names[..1], None, Lacking::Make).unwrap_err().words(HOST);
     assert!(error.contains("SHOP_DB") && !error.contains("the real one"), "{error}");
-    assert_eq!(secrets_of(&proxy, HOST, &names[1..], None, None).unwrap()[0].1, "the real one", "a name that no relay reads is the app's own");
+    assert_eq!(secrets_of(&proxy, HOST, &names[1..], None, Lacking::Make).unwrap()[0].1, "the real one", "a name that no relay reads is the app's own");
 }
 
 /// Started before its database can be used, WordPress would run on a new and empty file of SQLite.
