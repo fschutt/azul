@@ -59,7 +59,7 @@ use self::spaces::SpaceStates;
 use self::team_log::TeamStates;
 
 use crate::account::{
-    apply_entitlement, apply_key_revocation, apply_operator, EntitlementVerifier,
+    apply_entitlement, apply_invitation, apply_key_revocation, apply_operator, EntitlementVerifier,
     KeyRevocationVerifier, OperatorVerifier, PolicyDefaults,
 };
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
@@ -311,6 +311,10 @@ pub fn apply(
             let checks = entry.checks;
             let applied = apply_entitlement(view, checks.entitlement, checks.defaults, ctx, cmd)?;
             Ok(applied.map(Answer::Account))
+        }
+        Command::Invitation(cmd) => {
+            let applied = apply_invitation(view, entry.checks.entitlement, ctx, cmd)?;
+            Ok(applied.map(Answer::Invitation))
         }
         Command::Operator(cmd) => {
             Ok(apply_operator(view, entry.checks.operator, ctx, cmd)?.map(Answer::Account))

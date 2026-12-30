@@ -54,7 +54,7 @@ use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime,
     PolicyEpoch, RegionSet, SignedBytes,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48};
 
 use super::held::noted;
 use super::lifecycle::{settle, step_lines};
@@ -64,7 +64,7 @@ use super::refusal::{
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::ApplyError;
 use crate::policy::AccountPolicy;
-use crate::rows::{AccountRow, AccountState, Holds, LogActor};
+use crate::rows::{AccountRow, AccountState, Holds, InvitationRow, LogActor};
 use crate::store::{Change, RegistryRead};
 
 /// How far ahead of the leader's day the day of an entitlement may lie: one day (the payments
@@ -159,6 +159,20 @@ pub trait EntitlementVerifier {
         anchors: &AnchorSet,
         now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError>;
+
+    /// What `signed` gives to the first who shows the secret with this hash, or the reason why it gives nothing. The
+    /// rules are those of [`EntitlementVerifier::verify`].
+    ///
+    /// A verifier that knows no invitations refuses every one of them.
+    fn invitation(
+        &self,
+        _signed: &SignedBytes,
+        _secret_hash: &Hash48,
+        _anchors: &AnchorSet,
+        _now: LeaderTime,
+    ) -> Result<EntitlementFacts, EntitlementError> {
+        Err(EntitlementError::ForSomebodyElse)
+    }
 }
 
 /// The seam that gives a new account its policy: the defaults of its kind (section 5.10: the table is
@@ -268,28 +282,78 @@ where
     D: PolicyDefaults + ?Sized,
 {
     let anchors = view.anchors()?;
-    let facts = match ver.verify(&cmd.signed, &cmd.account, &anchors, ctx.now) {
+    let facts = match begun(
+        ver.verify(&cmd.signed, &cmd.account, &anchors, ctx.now),
+        ctx.now,
+    ) {
         Ok(facts) => facts,
-        Err(EntitlementError::NotYetIssued) => {
-            return Ok(refused(AccountRefusal::IssuedInTheFuture));
-        }
-        Err(EntitlementError::KeyRevoked) => return Ok(refused(AccountRefusal::KeyRevoked)),
-        // An invitation is one too: it comes in with the first entry of a team log, which brings the secret,
-        // and not in this way.
-        Err(EntitlementError::ForSomebodyElse) => return Ok(refused(AccountRefusal::WrongAccount)),
-        Err(
-            EntitlementError::Malformed
-            | EntitlementError::UnknownKey
-            | EntitlementError::KeyWindow
-            | EntitlementError::BadSignature,
-        ) => return Ok(refused(AccountRefusal::BadEntitlement)),
+        Err(why) => return Ok(refused(why)),
     };
-    if issued_too_late(facts.issued_at, ctx.now) {
-        return Ok(refused(AccountRefusal::IssuedInTheFuture));
-    }
     match view.account(&cmd.account)? {
-        None => create(view, defaults, ctx, cmd, &facts),
+        None => create(view, defaults, ctx, &cmd.account, &cmd.signed, &facts),
         Some(row) => update(view, defaults, ctx, cmd, &facts, &row),
+    }
+}
+
+/// The facts of a paper that counts now, or the refusal of one that does not.
+pub(super) fn begun(
+    verdict: Result<EntitlementFacts, EntitlementError>,
+    now: LeaderTime,
+) -> Result<EntitlementFacts, AccountRefusal> {
+    let facts = verdict.map_err(|why| match why {
+        EntitlementError::NotYetIssued => AccountRefusal::IssuedInTheFuture,
+        EntitlementError::KeyRevoked => AccountRefusal::KeyRevoked,
+        EntitlementError::ForSomebodyElse => AccountRefusal::WrongAccount,
+        EntitlementError::Malformed
+        | EntitlementError::UnknownKey
+        | EntitlementError::KeyWindow
+        | EntitlementError::BadSignature => AccountRefusal::BadEntitlement,
+    })?;
+    if issued_too_late(facts.issued_at, now) {
+        return Err(AccountRefusal::IssuedInTheFuture);
+    }
+    Ok(facts)
+}
+
+/// The account of somebody who has shown the secret of the invitation `row`: it gets the plan of the paper.
+///
+/// The paper is checked again, although it was good when the invitation came. *Example:* the operator invites Anna on
+/// Monday, and on Tuesday it comes out that the payments key was stolen on Sunday. On Wednesday Anna opens her link, and
+/// the paper counts for nothing: nobody can say any more who wrote it. The operator sends her a new one.
+///
+/// The caller has checked the secret, refuses a row that somebody has used, and writes the account into
+/// [`InvitationRow::used_by`] in the same step.
+///
+/// # Errors
+/// The store did not answer.
+///
+/// Caller: the order of the first entry of a team log.
+pub(crate) fn open_invited<V, D>(
+    view: &impl RegistryRead,
+    ver: &V,
+    defaults: &D,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    row: &InvitationRow,
+) -> Result<Applied<AccountOutcome>, ApplyError>
+where
+    V: EntitlementVerifier + ?Sized,
+    D: PolicyDefaults + ?Sized,
+{
+    // The row goes away on this day with the next regular work, which may come some minutes later.
+    if row.over_from <= DayStart::of(ctx.now) {
+        return Ok(refused(AccountRefusal::InvitationOver));
+    }
+    let anchors = view.anchors()?;
+    let verdict = ver.invitation(&row.signed, &row.secret_hash, &anchors, ctx.now);
+    let facts = match begun(verdict, ctx.now) {
+        Ok(facts) => facts,
+        Err(why) => return Ok(refused(why)),
+    };
+    match view.account(account)? {
+        None => create(view, defaults, ctx, account, &row.signed, &facts),
+        // Somebody has paid for this account already. An invitation never takes the place of what it has.
+        Some(_) => Ok(refused(AccountRefusal::EntitlementConflict)),
     }
 }
 
@@ -298,7 +362,8 @@ fn create<D: PolicyDefaults + ?Sized>(
     view: &impl RegistryRead,
     defaults: &D,
     ctx: &ApplyCtx,
-    cmd: &EntitlementPut,
+    account: &AccountId,
+    signed: &SignedBytes,
     facts: &EntitlementFacts,
 ) -> Result<Applied<AccountOutcome>, ApplyError> {
     // DRIFT X-DELTA-W1S9D-20: an entitlement for an account that was erased makes it again: the
@@ -306,7 +371,7 @@ fn create<D: PolicyDefaults + ?Sized>(
     // DRIFT X-DELTA-W1S9D-7: `meta_group` is the placement fact (S9g's AccountGroups reads it); it is set
     // here, from the group the entry runs in, and no put changes it
     let mut row = AccountRow {
-        account: cmd.account,
+        account: *account,
         kind: facts.kind,
         meta_group: ctx.group,
         region: None,
@@ -333,7 +398,7 @@ fn create<D: PolicyDefaults + ?Sized>(
         escrow_pub: None,
         min_client: None,
     };
-    write_plan(&mut row, facts, &cmd.signed);
+    write_plan(&mut row, facts, signed);
     let after = noted(view, settle(&row, ctx.now))?;
     // an account made already lapsed starts from a writable baseline, so its first lines say so
     let before = AccountRow {
@@ -359,7 +424,7 @@ fn create<D: PolicyDefaults + ?Sized>(
 /// *Example:* the payments service signs Anna's version 7, stops before it writes the paper down, and signs
 /// version 7 again after its restart. Each signature has random numbers in it, so the two papers have other
 /// bytes and the same claims. The second one is a repeat and no other plan.
-fn same_claims(one: &SignedBytes, other: &SignedBytes) -> bool {
+pub(super) fn same_claims(one: &SignedBytes, other: &SignedBytes) -> bool {
     if one == other {
         return true;
     }

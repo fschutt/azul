@@ -9,6 +9,7 @@
 //! | `entitlement_tests` | S9D-01 to S9D-05, S9D-07, S9D-17, S9D-18 |
 //! | `operator_tests` | S9D-10 to S9D-14 |
 //! | `held_tests` | an account that holds more than its plan, or that nobody pays for, can still delete |
+//! | `invited_tests` | a plan for the first who shows a secret |
 //! | `keyrev_tests` | S9D-23 (the operator's key revocation row; coordinator, 2026-11-14) |
 //! | `delete_tests` | S9D-15 |
 //! | `robust_tests` | S9D-19 (determinism and purity), S9D-20 (a failed read), S9D-21 (the refusals), S9D-22 (events) |
@@ -20,6 +21,7 @@
 mod delete_tests;
 mod entitlement_tests;
 mod held_tests;
+mod invited_tests;
 mod keyrev_tests;
 mod lifecycle_tests;
 mod notices_tests;

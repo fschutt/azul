@@ -5,7 +5,8 @@ use azlin_creds::Certificate;
 
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationOutcome, InvitationPut, InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome,
+    KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{Canon, Reader, Writer};
 use crate::devices;
@@ -19,6 +20,14 @@ const CERTIFICATE_MOST: usize = 32 * 1024;
 // ---- the account --------------------------------------------------------------------------------
 
 fields_in_bytes! { EntitlementPut { account, signed } }
+
+fields_in_bytes! { InvitationPut { secret_hash, signed } }
+
+variants_in_bytes! { InvitationOutcome {
+    1 => Open,
+    2 => Already,
+    3 => Refused(why),
+} }
 
 fields_in_bytes! { OperatorRowCmd { signed } }
 
