@@ -155,13 +155,13 @@ impl World {
     pub fn starts_anew(&self) {
         self.off_at.set(None);
         self.alone.set(false);
-        self.run(Mode::Off);
+        self.now_in(Mode::Off);
         if self.enabled.get() {
             self.started();
         }
     }
 
-    fn run(&self, mode: Mode) {
+    fn now_in(&self, mode: Mode) {
         let data = self.place.at(Path::new(KEPT));
         if self.mode.get() != Mode::Off {
             fs::write(&data, serde_json::to_vec(&*self.kept.borrow()).unwrap()).unwrap();
@@ -209,7 +209,7 @@ impl World {
     fn started(&self) -> Said {
         // a first start makes the folder of the data
         fs::create_dir_all(self.place.at(Path::new("/var/lib/stalwart/data"))).unwrap();
-        self.run(Mode::Service);
+        self.now_in(Mode::Service);
         Answered::Well(String::new()).into()
     }
 
@@ -236,7 +236,7 @@ impl World {
                 assert_eq!(self.mode.get(), Mode::Off, "two cannot have the data");
                 fs::create_dir_all(self.place.at(Path::new("/var/lib/stalwart/data"))).unwrap();
                 self.kept.borrow_mut().entry("x:Application".to_string()).or_default().entry("w".to_string()).or_insert_with(|| json!({ "enable": true }));
-                self.run(Mode::Recovery);
+                self.now_in(Mode::Recovery);
                 well("")
             }
             other => panic!("{other:?}"),
@@ -317,7 +317,7 @@ impl System for Rc<World> {
             }
             (["df", ..], _) => Answered::Badly.into(),
             (["systemctl", "restart", "stalwart.service"], _) => {
-                self.run(Mode::Off);
+                self.now_in(Mode::Off);
                 self.started()
             }
             (["systemctl", "start", "stalwart.service"], _) => match self.mode.get() {
@@ -352,19 +352,19 @@ impl System for Rc<World> {
                 well()
             }
             (["systemctl", "stop", "stalwart.service"], _) => {
-                self.run(Mode::Off);
+                self.now_in(Mode::Off);
                 well()
             }
             (["systemctl", "stop", "stalwart-recovery.service"], _) => match self.mode.get() {
                 Mode::Recovery => {
-                    self.run(Mode::Off);
+                    self.now_in(Mode::Off);
                     well()
                 }
                 Mode::Off | Mode::Service => Answered::Badly.into(),
             },
             (["systemctl", "disable", "--now", "--quiet", "stalwart.service"], _) => {
                 self.enabled.set(false);
-                self.run(Mode::Off);
+                self.now_in(Mode::Off);
                 well()
             }
             (["systemctl", "is-active", "--quiet", "stalwart.service"], _) => match self.mode.get() {
