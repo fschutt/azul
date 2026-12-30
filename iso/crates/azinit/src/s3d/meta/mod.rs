@@ -3,6 +3,7 @@
 
 pub mod db;
 pub mod logstore;
+pub mod registry;
 pub mod sm;
 
 pub use logstore::LogStore;

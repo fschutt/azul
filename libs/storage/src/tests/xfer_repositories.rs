@@ -163,6 +163,33 @@ fn a_setting_is_not_written_when_its_folder_became_a_repository_meanwhile() {
     }
 }
 
+/// S0697. Windows signs in at the computer that a shortcut names as soon as somebody opens the folder, and a sync alone looked at that.
+#[test]
+fn a_shortcut_to_another_computer_stays_on_the_drive_when_its_folder_is_copied() {
+    let evil = b"[InternetShortcut]\r\nURL=https://example.org\r\nIconFile=\\\\evil\\s\\a.ico\r\n";
+    // One that does not come in one piece, with the computer behind so much text that nobody looks that far.
+    let large = [vec![b' '; crate::transfer::CHUNK as usize], evil.to_vec()].concat();
+    let files = [
+        ("team/a.txt", evil.to_vec()),
+        ("team/evil.url", evil.to_vec()),
+        ("team/large.SCF", large),
+        ("team/here.url", b"URL=file:///C:/docs/a.txt\r\n".to_vec()),
+        ("team/web.url", b"URL=https://example.org//a\r\n".to_vec()),
+    ];
+    let source = drive(&files.map(|(key, bytes)| (key.to_string(), bytes)));
+    for moves in [false, true] {
+        let bed = Bed::new("xfer-shortcuts");
+        let (_, report) = bed.copy(&source, &[folder("team/")], moves);
+        let stayed: Vec<(&str, String)> = report.failed.iter().map(|(key, why)| (key.as_str(), why.to_string())).collect();
+        assert!(matches!(&stayed[..], [("team/evil.url", why), ("team/large.SCF", _)] if why.contains("the computer \"evil\"")), "{stayed:?}");
+        let mut here: Vec<_> = std::fs::read_dir(bed.here.local_path("team").unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        here.sort();
+        assert_eq!(here, ["a.txt", "here.url", "web.url"], "no part of a file stays");
+        // It is still on the drive, also when the rest was moved away.
+        assert!(source.head("team/evil.url").is_ok() && source.head("team/large.SCF").is_ok());
+    }
+}
+
 /// The same for a file of an export, which comes from an archive and not from a drive.
 #[test]
 fn a_setting_of_an_export_is_not_written_when_its_folder_became_a_repository_meanwhile() {

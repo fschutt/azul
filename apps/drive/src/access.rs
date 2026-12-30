@@ -38,9 +38,9 @@ pub(crate) fn op_of(action: &Action) -> Option<BucketOp> {
         | Action::NewWebsite(_)
         | Action::NewFromTemplate(..)
         | Action::TemplateMenu
-        | Action::PackageAsPage
-        | Action::DeployToAzPages
-        | Action::SendPage
+        | Action::PackageAsPage(_)
+        | Action::DeployToAzPages(_)
+        | Action::SendPage(_)
         | Action::Deploy(_)
         | Action::Undo
         | Action::HideSelected => Some(BucketOp::Write),

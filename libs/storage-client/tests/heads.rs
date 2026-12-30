@@ -18,7 +18,7 @@ use azlin_regbase::LeaderTime;
 use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::{
     self as log, testkit::at, Before, Contradiction, Deletions, EntryNumber, EntryRef, KeyChange,
-    Unknown, UpTo,
+    Kind, Sealed, Unknown, UpTo,
 };
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
@@ -39,6 +39,7 @@ use common::{
 const ANNA: u8 = 1;
 const BOB: u8 = 2;
 const CARL: u8 = 3;
+const DORA: u8 = 4;
 
 /// The head as the storage has it now.
 fn head(storage: &Storage) -> Head {
@@ -1587,13 +1588,118 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
     carl.add("carl.txt");
     is_false(&carl.look(None).await, &first);
     carl.sync(None).await.unwrap();
-    for file in ["1.txt", "anna.txt", "carl.txt"] {
-        assert!(
-            carl.files().iter().any(|there| there == file),
-            "{file} is not there"
-        );
-    }
+    assert_eq!(carl.files(), ["1.txt", "anna.txt", "carl.txt"]);
     assert_eq!(head(&storage).number.get(), 3);
+}
+
+/// Bob takes `1.txt` away and makes entry 4. That is a checkpoint, and its list has Anna's entry 2 and
+/// this entry 3. So Carl's computer, which stands on entry 2, takes it without a look at entry 3. Then
+/// Carl hears that Bob was taken out of the space before, and the storage shows entry 2 again.
+async fn takes_a_list_of_bob(
+    (storage, shared): (&Storage, &Shared),
+    (bob, carl): (&Device, &Device),
+    [first, second]: &[Head; 2],
+    third: &EntryRef,
+) {
+    let HeadStep::Same(base) = bob.look(None).await else {
+        panic!("he has taken it a moment ago");
+    };
+    bob.remove("1.txt");
+    bob.store_list().await.unwrap();
+    let mut body = bob.body(&base);
+    body.number = number(4);
+    body.before = Before::After(*third);
+    body.kind = Kind::Checkpoint {
+        start: entry_of(first),
+        listed: vec![entry_of(second).hash(), third.hash()],
+        origins: Sealed::of(b"which entry brought which version"),
+    };
+    let list = bob.store_entry(&body).await.unwrap();
+    storage.state().show(SPACE, 4, value(&list), 0);
+    carl.sync(None).await.unwrap();
+
+    let change = new_key_after(second);
+    storage.state().key = change.epoch;
+    shared.team.change(|people| {
+        people.take_out(&bob.who, 1);
+        people.new_key(change);
+    });
+    carl.reads(&change);
+    storage.state().heads.insert(SPACE, second.clone());
+}
+
+/// Anna has added `b.txt` with entry 3, and Carl's computer has the file from Bob's entry 4. That one
+/// falls, and the server hides Anna's. A program that leaves out all that came with Bob's entry takes
+/// `b.txt` away here, and nobody ever hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_an_entry_that_the_storage_hides_stays() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    let heads: [Head; 2] = heads.try_into().unwrap();
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    carl.sync(None).await.unwrap();
+    anna.add("b.txt");
+    anna.sync(None).await.unwrap();
+    let hidden = entry_of(&head(&storage));
+    bob.sync(None).await.unwrap();
+    takes_a_list_of_bob((&storage, &shared), (&bob, &carl), &heads, &hidden).await;
+    assert_eq!(carl.files(), ["2.txt", "b.txt"]);
+
+    // Whoever gives Anna's entry out says himself that the storage has lost it.
+    hears(&carl, None, refused(BadHead::Rollback)).await;
+    let is_not_shown = |step: HeadStep, reason: Unknown| match step {
+        HeadStep::NotShown {
+            entry,
+            why,
+            common: Some(common),
+            ours,
+            ..
+        } => {
+            assert_eq!(entry, hidden.point);
+            assert_eq!(why, log::NotTaken::from(reason));
+            assert_eq!(common.entry(), &entry_of(&heads[1]));
+            assert_eq!(Some(ours), carl.ours());
+        }
+        other => panic!("{other:?}"),
+    };
+    carl.cannot_read(Some(hidden));
+    is_not_shown(carl.look(None).await, Unknown::NotRead(Why::Unreadable));
+    // The new head is written down by now. The files say all the same where they stand.
+    is_gone(&storage, &carl, &hidden);
+    is_not_shown(carl.look(None).await, Unknown::Missing);
+
+    carl.sync(None).await.unwrap();
+    let dora = Device::new(&storage, &shared, DORA).await;
+    dora.sync(None).await.unwrap();
+    for device in [&carl, &dora] {
+        assert_eq!(device.files(), ["1.txt", "2.txt", "b.txt"]);
+    }
+}
+
+/// Bob names an entry of another space as the one before his. That is none of this space for sure, so
+/// nothing is missing, and Carl's computer goes on as after any other false entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn rubbish_that_a_false_entry_names_is_not_missing() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_anna, heads) = anna_with(&storage, &shared, 2).await;
+    let heads: [Head; 2] = heads.try_into().unwrap();
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    bob.sync(None).await.unwrap();
+    carl.sync(None).await.unwrap();
+    let HeadStep::Same(base) = bob.look(None).await else {
+        panic!("he has taken it a moment ago");
+    };
+    let mut body = bob.body(&base);
+    body.space = OTHER_SPACE;
+    let rubbish = bob.store_entry(&body).await.unwrap();
+    takes_a_list_of_bob((&storage, &shared), (&bob, &carl), &heads, &rubbish).await;
+    assert_eq!(carl.files(), ["2.txt"]);
+
+    is_false(&carl.look(None).await, &heads[1]);
+    carl.sync(None).await.unwrap();
+    assert_eq!(carl.files(), ["1.txt", "2.txt"]);
 }
 
 /// Carl has Anna's entries 2 and 3, and on top of them a false one of Bob. Then the server shows entry 1

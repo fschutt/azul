@@ -30,7 +30,7 @@ use azlin_drop::{stream::StreamMeta, DropPublic, Entropy};
 use azul_storage::{
     verbs::{
         self,
-        retention::{self, KeepPolicy, Own, PruneReport, Whose},
+        retention::{self, Check, KeepPolicy, Own, PruneReport, Whose},
         stream::{put_stream, StreamOptions, StreamPutReport},
         verify::{verify as verify_backup, Verified},
         Control, OpsError, OpsErrorKind,
@@ -52,7 +52,7 @@ use super::{
     ping::{self, Kind},
     platform::Account,
     proc::{ChildReader, ExitInfo, ProcSpec},
-    proof,
+    proof::{self, Judged},
     server::{self, Server},
     session, spec, sqlite,
     started::{self, StartsFor},
@@ -303,22 +303,35 @@ fn not_read(database: &Path, why: &sqlite::Problem) -> Failure {
     )
 }
 
-/// Looks at the copy of a database. `Some`: what is wrong with it. What cannot be answered (a collation
-/// of the database's own program) is a warning and no finding.
-fn check_copy(cx: &mut Ctx<'_, '_>, copy: &Path) -> Option<String> {
-    let short = |text: &str| text.trim().chars().take(200).collect::<String>();
+/// What azdrive knows about the database in a backup.
+enum Finding {
+    /// It is whole. A dump needs no check: the dump of a damaged database fails.
+    Whole,
+    /// SQLite could not say. The database can be healthy (a collation of its own program, a newer SQLite) or damaged.
+    NoAnswer,
+    /// What is wrong with it.
+    Damaged(String),
+}
+
+/// What the status of a run says when the check of the copy had no answer. A ping carries it to another
+/// server, so the words of SQLite, with names out of the database, are left out.
+static NOT_CHECKED: &str = "azdrive could not check its copy of the database, so the last backup that it could check is kept as well";
+
+/// Looks at the copy of a database.
+fn check_copy(cx: &mut Ctx<'_, '_>, copy: &Path) -> Finding {
+    let short = |text: &str| super::plain(text.trim()).chars().take(200).collect::<String>();
     let checked = sqlite::check(copy, sqlite::Depth::Quick, &mut sqlite::Allowance::without_end());
     match checked.unwrap_or_else(|why| sqlite::Health::CannotTell(why.to_string())) {
-        sqlite::Health::Whole => None,
+        sqlite::Health::Whole => Finding::Whole,
         sqlite::Health::RowsBreakRules(rows) => {
             warn(cx, &format!("some rows break a rule of their table, and the database is whole: {}", short(&rows)));
-            None
+            Finding::Whole
         }
         sqlite::Health::CannotTell(why) => {
             warn(cx, &format!("azdrive could not check the copy it made: {}", short(&why)));
-            None
+            Finding::NoAnswer
         }
-        sqlite::Health::Damaged(why) => Some(short(&why)),
+        sqlite::Health::Damaged(why) => Finding::Damaged(short(&why)),
     }
 }
 
@@ -330,6 +343,15 @@ pub(super) struct Track {
     tool: String,
     /// What the user should change, although the backup is good.
     pub(super) warning: Option<String>,
+}
+
+impl Track {
+    fn also_warns(&mut self, text: &str) {
+        self.warning = Some(match self.warning.take() {
+            Some(before) => format!("{before}. {text}"),
+            None => text.to_string(),
+        });
+    }
 }
 
 struct Outcome {
@@ -352,14 +374,15 @@ fn status_file(cx: &Ctx<'_, '_>, common: &Common) -> PathBuf {
 /// so that no record speaks of a backup that another server makes. A backup without it is left alone by
 /// the keep rules. A copy of a damaged database is none that a rule may count: it would remove a good one
 /// for it, one day after the database is well again ([`retention::DAMAGED`]). The same holds for a backup that
-/// was made without its `--pre` and `--post`.
+/// was made without its `--pre` and `--post`. The record of a backup whose check had no answer says so: the
+/// rules count it, and keep the last one that has an answer beside it ([`retention::plan_prune`]).
 fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str, key: &str, server: Option<&Server>, counts: Counts) {
-    let mark = match server {
-        _ if counts == Counts::No => retention::DAMAGED.to_string(),
-        Some(server) => server.mark(),
-        None => retention::NOBODY.to_string(),
+    let (mark, check) = match (counts, server) {
+        (Counts::No, _) => (retention::DAMAGED.to_string(), Check::Answered),
+        (Counts::Yes(check), Some(server)) => (server.mark(), check),
+        (Counts::Yes(check), None) => (retention::NOBODY.to_string(), check),
     };
-    let Some(record) = retention::record_key(key, &mark) else {
+    let Some(record) = retention::record_key_of(key, &mark, check) else {
         return;
     };
     let name = key.rsplit('/').next().unwrap_or(key);
@@ -369,7 +392,7 @@ fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str
         return;
     }
     match counts {
-        Counts::Yes => remember(cx, set, key, server),
+        Counts::Yes(_) => remember(cx, set, key, server),
         Counts::No => {}
     }
 }
@@ -377,7 +400,7 @@ fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str
 /// Whether a backup may take the place of an older one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Counts {
-    Yes,
+    Yes(Check),
     No,
 }
 
@@ -530,7 +553,7 @@ fn pipeline(
     let created = free_second(cx, session.handle.drive(), &base, &common.set, started, &plan.kind, server);
     let key = retention::object_key(&base, created, &plan.kind);
     let meta = StreamMeta::new(&common.set, created, &plan.engine, &plan.kind, &track.tool, &cx.parts.host);
-    let mut damaged = None;
+    let mut finding = Finding::Whole;
     let put = |source: &mut dyn Read, entropy: &mut dyn Entropy| put_sealed(session.handle.drive(), source, &key, &public, meta.clone(), entropy);
     let written = |file: &Path| fs::File::open(file).map_err(|e| Failure::io(&file.display().to_string(), &e));
     let result = match &plan.how {
@@ -557,7 +580,7 @@ fn pipeline(
         }
         How::SqliteCopy { database, copy } => {
             sqlite::copy(database, copy).map_err(|why| not_read(database, &why))?;
-            damaged = check_copy(cx, copy);
+            finding = check_copy(cx, copy);
             put(&mut written(copy)?, &mut *cx.parts.entropy)
         }
     };
@@ -570,12 +593,20 @@ fn pipeline(
             format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
         ));
     }
-    let counts = match (&damaged, &common.around) {
-        (None, Around::NoneGiven | Around::Allowed { .. }) => Counts::Yes,
-        (Some(_), _) | (None, Around::Refused(_)) => Counts::No,
+    let counts = match (&finding, &common.around) {
+        (Finding::Whole, Around::NoneGiven | Around::Allowed { .. }) => Counts::Yes(Check::Answered),
+        (Finding::NoAnswer, Around::NoneGiven | Around::Allowed { .. }) => Counts::Yes(Check::NoAnswer),
+        (Finding::Damaged(_), _) | (Finding::Whole | Finding::NoAnswer, Around::Refused(_)) => Counts::No,
     };
     leave_record(cx, session.handle.drive(), &common.set, &key, server, counts);
-    let stored = if damaged.is_none() { Stored::Whole } else { Stored::NotWhole };
+    let (stored, damaged) = match finding {
+        Finding::Whole => (Stored::Whole, None),
+        Finding::NoAnswer => {
+            track.also_warns(NOT_CHECKED);
+            (Stored::Whole, None)
+        }
+        Finding::Damaged(why) => (Stored::NotWhole, Some(why)),
+    };
     let after = around::after(cx, common, stored, &key);
     let (prune, prune_error) = match (server, &after) {
         (Some(server), After::Worked(all)) if !common.keep.is_empty() => keep_rules(cx, common, session.handle.drive(), server, &plan.kind, &key, all),
@@ -1165,7 +1196,7 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let size = size_of(&item.key);
         let shown = session::shown(cx.settings, &item.key);
         if cx.settings.json {
-            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED), "whole": item.whole });
+            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED), "whole": item.whole, "checked": item.check == Check::Answered });
             text.push_str(&format!("{line}\n"));
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
@@ -1177,7 +1208,11 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
                 _ => String::new(),
             };
             let part = if item.whole { "" } else { "  lacks files, or made without --pre and --post" };
-            text.push_str(&format!("{:>10}  {}  {shown}{server}{part}\n", timefmt::size(size), timefmt::utc(item.created)));
+            let check = match item.check {
+                Check::Answered => "",
+                Check::NoAnswer => "  azdrive could not check it",
+            };
+            text.push_str(&format!("{:>10}  {}  {shown}{server}{part}{check}\n", timefmt::size(size), timefmt::utc(item.created)));
         }
     }
     cx.print(&text)
@@ -1280,6 +1315,46 @@ pub(super) fn backup_to_restore(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::
     look_up(cx, drive, target, what, true)
 }
 
+/// The newest backups of a set.
+struct Newest {
+    /// Without known damage.
+    good: Option<retention::Candidate>,
+    /// Of those, the newest that azdrive could check.
+    checked: Option<retention::Candidate>,
+    /// The copy of a damaged database, or a backup made without its `--pre` and `--post`.
+    damaged: Option<retention::Candidate>,
+    servers: usize,
+}
+
+impl Newest {
+    fn of(all: Vec<retention::Candidate>) -> Newest {
+        let servers = servers_in(&all);
+        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
+        let last = |all: &mut dyn Iterator<Item = retention::Candidate>| all.max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
+        Newest {
+            checked: last(&mut good.iter().filter(|b| b.check == Check::Answered).cloned()),
+            good: last(&mut good.into_iter()),
+            damaged: last(&mut damaged.into_iter()),
+            servers,
+        }
+    }
+
+    /// The last good backup, for a message about a newer one that is damaged.
+    fn last_good(&self, settings: &Settings) -> String {
+        let named = |b: &retention::Candidate| format!("{} of {} UTC", session::shown(settings, &b.key), timefmt::utc(b.created));
+        let Some(good) = &self.good else {
+            return "There is no good one".to_string();
+        };
+        match (good.check, &self.checked) {
+            (Check::Answered, _) => format!("The last good one is {}", named(good)),
+            (Check::NoAnswer, Some(checked)) => {
+                format!("azdrive could not check the one before it, {}. The last one that it could check is {}", named(good), named(checked))
+            }
+            (Check::NoAnswer, None) => format!("azdrive could not check the one before it, {}, nor any other", named(good)),
+        }
+    }
+}
+
 fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str, restore: bool) -> Result<String, Failure> {
     if target.ends_with(".azb") {
         return session::remote_key(cx.settings, target);
@@ -1288,22 +1363,15 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
         return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
     }
     let folder = folder_of(cx.settings)?;
-    // The last good backup, the last copy of a damaged database, and how many servers there are.
-    type Newest = (Option<retention::Candidate>, Option<retention::Candidate>, usize);
     let settings = cx.settings;
     let newest = |set: &str| -> Result<Newest, Failure> {
         let all = retention::list_backups(drive, &set_base(settings, &folder, set)?).map_err(|e| from_ops(&e, what))?;
-        let servers = servers_in(&all);
-        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
-        let last = |all: Vec<retention::Candidate>| all.into_iter().max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
-        Ok((last(good), last(damaged), servers))
+        Ok(Newest::of(all))
     };
-    let (good, damaged, servers) = newest(target)?;
+    let here = newest(target)?;
+    let last = here.last_good(settings);
+    let Newest { good, damaged, servers, .. } = here;
     if let Some(damaged) = damaged.as_ref().filter(|d| restore && good.as_ref().is_none_or(|g| g.created < d.created)) {
-        let last = good.as_ref().map_or_else(
-            || "There is no good one".to_string(),
-            |good| format!("The last good one is {} of {} UTC", session::shown(settings, &good.key), timefmt::utc(good.created)),
-        );
         return Err(Failure::new(
             exit::INTEGRITY,
             "newest-damaged",
@@ -1320,7 +1388,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
             warn(
                 cx,
                 &format!(
-                    "{target} has a newer copy of {} UTC, of a damaged database or without its --pre and --post. This is the last good one, of {} UTC; to take the other name it: {}",
+                    "{target} has a newer copy of {} UTC, of a damaged database or without its --pre and --post. {last}. This takes the one of {} UTC; to take another name it, the newer copy is {}",
                     timefmt::utc(damaged.created),
                     timefmt::utc(good.created),
                     session::shown(settings, &damaged.key)
@@ -1334,7 +1402,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
     let ending = format!("-{target}");
     let mut others: Vec<(String, u64)> = Vec::new();
     for set in sets_in(cx, drive, what).unwrap_or_default().into_iter().filter(|set| set.ends_with(&ending)).take(OTHER_SETS_MAX) {
-        if let (Some(backup), _, _) = newest(&set)? {
+        if let Some(backup) = newest(&set)?.good {
             others.push((set, backup.created));
         }
     }
@@ -1407,7 +1475,11 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             value["content"] = json!({ "files": files, "bytes": bytes, "packs": packs });
         }
         if let Some(proof) = &proof {
-            value["restore_test"] = json!({ "things": proof.things, "count": proof.count, "in_them": proof.in_them, "rows": proof.rows, "tool": proof.tool, "left_out": proof.left_out });
+            let not_checked = match &proof.judged {
+                Judged::Whole => None,
+                Judged::NoAnswer(why) => Some(why),
+            };
+            value["restore_test"] = json!({ "things": proof.things, "count": proof.count, "in_them": proof.in_them, "rows": proof.rows, "tool": proof.tool, "left_out": proof.left_out, "not_checked": not_checked });
         }
         cx.print_json(&value)?;
     } else {
@@ -1429,6 +1501,12 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             cx.note(&format!("restore test: {} {}{rows} came back with {}, and the scratch copy is removed", proof.count, proof.things, proof.tool));
             if proof.left_out > 0 {
                 cx.note(&format!("restore test: {} event(s), view(s), trigger(s) or foreign key(s) into other databases were left out of the scratch copy", proof.left_out));
+            }
+            match &proof.judged {
+                Judged::Whole => {}
+                Judged::NoAnswer(why) => {
+                    warn(cx, &format!("restore test: SQLite could not say whether the database is whole: {why}. Its rows were counted, and it can be damaged all the same"));
+                }
             }
         }
     }

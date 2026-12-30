@@ -107,7 +107,11 @@ pub(crate) enum Unanswered {
     /// It may have been done, and a repeat could do it twice: read first.
     Look(Lost),
     /// The node refused. The body is the head that won, or the refused refresh.
-    Refused(Refusal, Vec<u8>),
+    Refused {
+        why: Refusal,
+        body: Vec<u8>,
+        from: NodeId,
+    },
     Over(NotDone),
 }
 
@@ -122,7 +126,7 @@ impl Unanswered {
     pub(crate) fn into_not_done(self) -> NotDone {
         match self {
             Unanswered::Look(lost) => NotDone::Unknown(lost),
-            Unanswered::Refused(why, _) => NotDone::Refused(why),
+            Unanswered::Refused { why, .. } => NotDone::Refused(why),
             Unanswered::Over(why) => why,
         }
     }
@@ -361,7 +365,9 @@ impl Client {
                     self.learn(&why);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
-                            return Err(Stop::Unanswered(Unanswered::Refused(why, body)));
+                            let from = node.id;
+                            let refused = Unanswered::Refused { why, body, from };
+                            return Err(Stop::Unanswered(refused));
                         }
                         next => next,
                     }

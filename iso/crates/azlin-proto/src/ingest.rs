@@ -10,13 +10,14 @@
 //! chunk, bucket and the shard length the chunk's code gives, its disk is a candidate for its
 //! position (the home, or a substitute further down the same order) and holds no other position,
 //! and its epoch is not newer than the checker's map. The valid receipts must also keep the rule's
-//! datacenter limit: three shards in one datacenter are only right while another is out.
+//! datacenter limit: three shards in one datacenter are only right while another is out. What counts
+//! are positions, never receipts: the same shard on two servers is one position, saved twice.
 //!
 //! Chunk ids come from the session's nonce, which a server picks: a client cannot choose ids that
 //! all land in one placement group, a retried chunk gets its id again, and an expired session's
 //! possible ids can be listed for cleanup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::VerifyingKey;
 
@@ -28,16 +29,17 @@ use crate::receipt::Receipt;
 
 /// Receipts a chunk needs before it counts as saved: all but one, never k alone.
 pub const ACK_RECEIPTS: usize = SHARDS - 1;
-/// The most receipts a commit may bring per chunk: one per position, once more for a position
-/// that went to a substitute after its home answered late. More is refused before any signature
-/// is checked.
+/// The most receipts a commit may bring per chunk: two for each position, on different servers: the
+/// home that answered late and its substitute, or a copy that was made because a server is away.
+/// More is refused before any signature is checked.
 pub const MAX_RECEIPTS_PER_CHUNK: usize = 2 * SHARDS;
 /// Bytes of a session nonce.
 pub const NONCE_LEN: usize = 32;
 /// How many disks of a position's candidate order a receipt may come from: every live disk.
 const ALL_CANDIDATES: usize = crate::placement::map::MAX_DISKS;
 
-/// One saved shard as the metadata group keeps it: (position, disk, BLAKE3 of its bytes).
+/// One saved shard as the metadata group keeps it: (position, disk, BLAKE3 of its bytes). A position
+/// may stand there several times, each time on another server; all of them have the same BLAKE3.
 pub type ShardRecord = (u8, u32, [u8; 32]);
 
 /// The 64-bit id of a bucket as shard headers and receipts carry it: the first eight bytes of
@@ -146,6 +148,52 @@ pub struct AckCheck {
     skip: OutSet,
 }
 
+/// What every receipt of one chunk has to say.
+struct Expected<'a> {
+    bucket: u64,
+    pg: u32,
+    placement: &'a Placement,
+    shard_len: usize,
+}
+
+/// One copy of one shard, as a valid receipt proves it.
+struct Saved {
+    pos: u8,
+    disk: u32,
+    server: ServerId,
+    dc: u32,
+    blake3: [u8; 32],
+}
+
+impl Saved {
+    /// The position as one bit.
+    fn bit(&self) -> u8 {
+        1u8.checked_shl(u32::from(self.pos)).unwrap_or(0)
+    }
+}
+
+fn why(r: &Receipt, what: &str) -> String {
+    format!("position {} on disk {}: {what}", r.pos, r.disk)
+}
+
+/// For each datacenter how many positions lie nowhere else: so many are gone when it is. A position with copies in two
+/// datacenters counts in neither.
+fn only_in_one_dc(saved: &[Saved]) -> BTreeMap<u32, u8> {
+    let mut only: BTreeMap<u32, u8> = BTreeMap::new();
+    for pos in 0..SHARDS as u8 {
+        let dcs: BTreeSet<u32> = saved
+            .iter()
+            .filter(|s| s.pos == pos)
+            .map(|s| s.dc)
+            .collect();
+        if let (1, Some(dc)) = (dcs.len(), dcs.first()) {
+            let n = only.entry(*dc).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+    only
+}
+
 impl AckCheck {
     pub fn new(map: &ClusterMap, out: &OutSet) -> AckCheck {
         AckCheck::with_skip(map, out, OutSet::default())
@@ -193,7 +241,7 @@ impl AckCheck {
     }
 
     /// Checks the receipts of one chunk (receipts of other chunks are ignored) and returns the
-    /// positions with a valid receipt as a bitmap (bit i = position i).
+    /// positions with a valid receipt as a bitmap (bit i = position i): a position with two copies is one bit.
     pub fn chunk(
         &self,
         bucket: u64,
@@ -204,9 +252,13 @@ impl AckCheck {
             .map(|(have, _)| have)
     }
 
-    /// [`AckCheck::chunk`], with the shards the valid receipts name: (position, disk, BLAKE3),
-    /// in the receipts' order. The metadata group keeps them for the check that later compares
-    /// what the disks hold with what was acknowledged.
+    /// [`AckCheck::chunk`], with the shards the valid receipts name: (position, disk, BLAKE3). First one for each
+    /// position, in the receipts' order, then the further copies of the same positions. The metadata group keeps them for
+    /// the check that later compares what the disks hold with what was acknowledged.
+    ///
+    /// One position may lie on several servers. Example: a server is away, and each of the two others holds four different
+    /// positions, so that one more of them can fail. Such a copy is checked like the first one and kept, and it never
+    /// counts as one more position. It also never makes a write fail that is saved without it.
     pub fn chunk_shards(
         &self,
         bucket: u64,
@@ -222,12 +274,17 @@ impl AckCheck {
             chunk: name.clone(),
             why: e.to_string(),
         })?;
-        let shard_len = crate::shard::shard_len(chunk.len as usize, DATA_SHARDS);
-        let mut have = 0u8;
-        let mut accepted: Vec<ShardRecord> = Vec::with_capacity(SHARDS);
-        let mut disks: Vec<u32> = Vec::with_capacity(SHARDS);
-        let mut per_dc: BTreeMap<u32, u8> = BTreeMap::new();
+        let expected = Expected {
+            bucket,
+            pg,
+            placement: &placement,
+            shard_len: crate::shard::shard_len(chunk.len as usize, DATA_SHARDS),
+        };
+        let mut saved: Vec<Saved> = Vec::with_capacity(SHARDS);
         let mut dropped = Vec::new();
+        // the further receipts of a position that has one: looked at when every position had its turn, so a copy never
+        // takes the disk of a position that has only that one
+        let mut further: Vec<&Receipt> = Vec::new();
         for r in receipts.iter().filter(|r| r.chunk == chunk.id) {
             if r.epoch > self.epoch {
                 return Err(AckRefusal::NewerEpoch {
@@ -235,55 +292,35 @@ impl AckCheck {
                     mine: self.epoch,
                 });
             }
-            let why = |what: &str| format!("position {} on disk {}: {what}", r.pos, r.disk);
-            if usize::from(r.pos) >= SHARDS {
-                dropped.push(why("no such position"));
+            if saved.iter().any(|s| s.pos == r.pos) {
+                further.push(r);
                 continue;
             }
-            let bit = 1u8 << r.pos;
-            if have & bit != 0 {
-                // a second receipt for a position already counted (a late home and its
-                // substitute): one shard per position counts
-                continue;
+            match self.valid(r, &expected, &saved) {
+                Ok(s) => saved.push(s),
+                Err(why) => dropped.push(why),
             }
-            if r.bucket != bucket {
-                dropped.push(why("another bucket"));
-                continue;
-            }
-            if r.epoch == 0 {
-                dropped.push(why("no epoch"));
-                continue;
-            }
-            if usize::try_from(r.len).ok() != Some(shard_len) {
-                dropped.push(why(&format!("{} bytes, the code gives {shard_len}", r.len)));
-                continue;
-            }
-            if disks.contains(&r.disk) {
-                dropped.push(why("the disk holds another position"));
-                continue;
-            }
-            let Some((server, dc)) = self.placer.location(r.disk) else {
-                dropped.push(why("not a disk of the map"));
-                continue;
-            };
-            let Some(key) = self.keys.get(server) else {
-                dropped.push(why("its server has no key in the map"));
-                continue;
-            };
-            if r.verify(key).is_err() {
-                dropped.push(why("the signature is not its server's"));
-                continue;
-            }
-            if !self.holds(pg, &placement, r.pos, r.disk) {
-                dropped.push(why("no candidate for the position"));
-                continue;
-            }
-            have |= bit;
-            disks.push(r.disk);
-            accepted.push((r.pos, r.disk, r.blake3));
-            let n = per_dc.entry(dc).or_insert(0);
-            *n = n.saturating_add(1);
         }
+        for r in further {
+            let Some((server, _)) = self.placer.location(r.disk) else {
+                dropped.push(why(r, "not a disk of the map"));
+                continue;
+            };
+            let copies = || saved.iter().filter(|s| s.pos == r.pos);
+            if copies().any(|s| s.server == server) {
+                // the same receipt twice, or two disks of one server: they go together
+                continue;
+            }
+            if copies().any(|s| s.blake3 != r.blake3) {
+                dropped.push(why(r, "other bytes than the first copy"));
+                continue;
+            }
+            match self.valid(r, &expected, &saved) {
+                Ok(s) => saved.push(s),
+                Err(why) => dropped.push(why),
+            }
+        }
+        let have = saved.iter().fold(0u8, |have, s| have | s.bit());
         let count = have.count_ones() as u8;
         if usize::from(count) < ACK_RECEIPTS {
             return Err(AckRefusal::TooFew {
@@ -301,15 +338,59 @@ impl AckCheck {
             self.placer.substituted(pg, &placement, &self.skip).1
         };
         let (dc_limit, _) = self.rule.limits(relax);
-        if let Some((dc, n)) = per_dc.iter().find(|(_, n)| **n > dc_limit) {
+        if let Some((dc, n)) = only_in_one_dc(&saved)
+            .into_iter()
+            .find(|(_, n)| *n > dc_limit)
+        {
             return Err(AckRefusal::Spread {
                 chunk: name,
-                dc: *dc,
-                shards: *n,
+                dc,
+                shards: n,
                 limit: dc_limit,
             });
         }
-        Ok((have, accepted))
+        let records = saved.iter().map(|s| (s.pos, s.disk, s.blake3)).collect();
+        Ok((have, records))
+    }
+
+    /// What the receipt `r` proves, or why it does not count. `saved` are the ones that count already.
+    fn valid(&self, r: &Receipt, expected: &Expected, saved: &[Saved]) -> Result<Saved, String> {
+        if usize::from(r.pos) >= SHARDS {
+            return Err(why(r, "no such position"));
+        }
+        if r.bucket != expected.bucket {
+            return Err(why(r, "another bucket"));
+        }
+        if r.epoch == 0 {
+            return Err(why(r, "no epoch"));
+        }
+        if usize::try_from(r.len).ok() != Some(expected.shard_len) {
+            let gives = expected.shard_len;
+            return Err(why(r, &format!("{} bytes, the code gives {gives}", r.len)));
+        }
+        if saved.iter().any(|s| s.disk == r.disk) {
+            return Err(why(r, "the disk holds another position"));
+        }
+        let (server, dc) = self
+            .placer
+            .location(r.disk)
+            .ok_or_else(|| why(r, "not a disk of the map"))?;
+        let key = self
+            .keys
+            .get(server)
+            .ok_or_else(|| why(r, "its server has no key in the map"))?;
+        r.verify(key)
+            .map_err(|_| why(r, "the signature is not its server's"))?;
+        if !self.holds(expected.pg, expected.placement, r.pos, r.disk) {
+            return Err(why(r, "no candidate for the position"));
+        }
+        Ok(Saved {
+            pos: r.pos,
+            disk: r.disk,
+            server,
+            dc,
+            blake3: r.blake3,
+        })
     }
 
     /// Checks every chunk of a commit; all must be saved. Returns the chunks saved with a position

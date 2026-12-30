@@ -570,6 +570,7 @@ dependencies = [
 name = "azlin-policy"
 version = "0.1.0"
 dependencies = [
+ "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
 ]
@@ -635,7 +636,9 @@ dependencies = [
 name = "azlin-regbase"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-cluster-map",
+ "azlin-content",
  "azlin-crypto",
  "azlin-keys",
  "azlin-seams",
