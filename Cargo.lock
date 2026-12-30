@@ -2557,6 +2557,7 @@ dependencies = [
 name = "azlin-search-index"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "azlin-search",
  "mail-parser",
  "tantivy",
