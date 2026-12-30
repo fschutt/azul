@@ -43,7 +43,12 @@ impl Counted {
     ///
     /// The request would hold more than it may. A manager can lower a limit under what is there: then
     /// it takes no more, and what is there stays.
-    pub fn with(self, piece: Piece, length: ByteCount, request: &FileRequest) -> Result<Counted, Full> {
+    pub fn with(
+        self,
+        piece: Piece,
+        length: ByteCount,
+        request: &FileRequest,
+    ) -> Result<Counted, Full> {
         let files = match piece {
             Piece::First => self.files.checked_add(1).ok_or(Full::Files)?,
             Piece::Later => self.files,

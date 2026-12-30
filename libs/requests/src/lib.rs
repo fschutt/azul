@@ -9,8 +9,8 @@
 //! | who | what | module |
 //! |---|---|---|
 //! | the sender | cuts a file into pieces and seals each one to the key of the request | [`sealed`], [`pieces`] |
-//! | the servers | take a piece or refuse it, and count | [`receive`] |
-//! | a device of the space | checks all of it again, opens it and puts the file into a folder | [`adopt`], [`sealed`], [`pieces`] |
+//! | the servers | take a piece or refuse it, and count | [`receive`](mod@receive) |
+//! | a device of the space | checks all of it again, opens it and puts the file into a folder | [`adopt`](mod@adopt), [`sealed`], [`pieces`] |
 //!
 //! The request itself is an order of the member list, signed by a manager ([`azlin_spaces::FileRequest`]).
 //! So nothing here makes one, and a server cannot make one or change its limits.
@@ -25,26 +25,16 @@ pub mod count;
 pub mod pieces;
 pub mod receive;
 pub mod sealed;
+pub mod signed;
 
 pub use adopt::{adopt, Adopted, Listed, Noted, WhyByHand};
-pub use count::{Counted, Full};
-pub use pieces::{Broken, Joining, Sending};
-pub use receive::{receive, Coming, DropRow, Received, Refused};
-pub use sealed::{open, seal, End, Folder, Head, Mail, Opened, SealError, SentName, What, PIECE_MOST};
-
-/// What the check of the sender's signature said. It is made with the key that the request names, and
-/// over the request, the drop, the length and the hash.
-///
-/// Caller: the check that is handed to [`receive`] and [`adopt`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signed {
-    /// By the one who may send.
-    Right,
-    /// The file has no signature.
-    Missing,
-    /// It has one, and it is not his.
-    Wrong,
-}
+pub use count::{Counted, Full, Piece};
+pub use pieces::{Broken, Joined, Joining, Rest, Sending};
+pub use receive::{is_over, receive, Coming, DropRow, Known, Received, Refused};
+pub use sealed::{
+    open, seal, End, Folder, Head, Mail, Opened, SealError, SentName, What, PIECE_MOST,
+};
+pub use signed::Signed;
 
 #[cfg(test)]
 mod testkit;

@@ -10,29 +10,23 @@
 //! **A file counts once.** The deletion of a drop is a signed record in the log of the space. So a server
 //! that brings back an old copy changes nothing: the record says that the file was seen to.
 
-use azlin_content::PackName;
-use azlin_regbase::{DropId, LeaderTime, RequestId, SignerPublic};
+use azlin_regbase::{DropId, LeaderTime, Sent, SignatureSet};
 use azlin_seams::ByteCount;
 use azlin_spaces::RequestRow;
 
 use crate::{
     count::{Counted, Full, Piece},
-    Signed,
+    signed::{signed_by, Signed},
 };
 
 /// One line of the list of what lies in the requests. A server wrote it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Listed {
-    /// The request.
-    pub request: RequestId,
-    /// The piece.
-    pub drop: DropId,
+    /// The request, the piece, its length, and the hash of its bytes. The device compares the hash with what
+    /// it gets.
+    pub sent: Sent,
     /// The first piece of its file, for a later one.
     pub first: Option<DropId>,
-    /// Its length.
-    pub length: ByteCount,
-    /// The hash of its bytes. The device compares it with what it gets.
-    pub hash: PackName,
     /// When it came, as the servers say.
     pub at: LeaderTime,
 }
@@ -86,13 +80,13 @@ pub fn adopt(
     before: Counted,
     noted: Noted,
     listed: &Listed,
-    signed: impl FnOnce(&SignerPublic) -> Signed,
+    signatures: Option<&SignatureSet>,
 ) -> Adopted {
     match noted {
         Noted::Done => return Adopted::DeleteAgain,
         Noted::No => {}
     }
-    let Some(row) = request.filter(|row| row.request.request == listed.request) else {
+    let Some(row) = request.filter(|row| row.request.request == listed.sent.request) else {
         return Adopted::ByHand(WhyByHand::NoRequest);
     };
     if row.ended_at.is_some() {
@@ -102,7 +96,7 @@ pub fn adopt(
         return Adopted::ByHand(WhyByHand::TooLate);
     }
     if let Some(writer) = &row.request.writer {
-        match signed(writer) {
+        match signed_by(writer, &listed.sent, signatures) {
             Signed::Right => {}
             Signed::Missing => return Adopted::ByHand(WhyByHand::NotSigned),
             Signed::Wrong => return Adopted::ByHand(WhyByHand::SignedByAnother),
@@ -112,7 +106,7 @@ pub fn adopt(
         None => Piece::First,
         Some(_) => Piece::Later,
     };
-    match before.with(piece, listed.length, &row.request) {
+    match before.with(piece, ByteCount::new(listed.sent.length), &row.request) {
         Ok(counted) => Adopted::TakeIn(counted),
         Err(full) => Adopted::ByHand(WhyByHand::Full(full)),
     }

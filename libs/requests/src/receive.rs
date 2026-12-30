@@ -4,29 +4,24 @@
 //! to a request that has ended. The second time in the step of the metadata group that writes the row:
 //! two senders at the same moment both see 99 files, and only one of them is the hundredth.
 
-use azlin_content::PackName;
-use azlin_regbase::{DropId, LeaderTime, RequestId, SignerPublic};
+use azlin_regbase::{DropId, LeaderTime, Sent, SignatureSet};
 use azlin_seams::ByteCount;
 use azlin_spaces::RequestRow;
 
 use crate::{
     count::{Counted, Full, Piece},
-    Signed,
+    signed::{signed_by, Signed},
 };
 
 /// A piece on its way in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Coming {
-    /// Where it goes.
-    pub request: RequestId,
-    /// Its id, drawn by the sender.
-    pub drop: DropId,
-    /// The first piece of the same file, for a later one.
+    /// Its request, its id, its length and its hash.
+    pub sent: Sent,
+    /// The first piece of the same file, for a later one. The servers count files with it and believe it: who
+    /// lies here puts more files into a request, and not more bytes. What belongs together says the sealed
+    /// head.
     pub first: Option<DropId>,
-    /// Its length, sealed.
-    pub length: ByteCount,
-    /// The hash of the sealed bytes.
-    pub hash: PackName,
 }
 
 /// A piece that came in, as the registry keeps it. The row stays when the bytes are gone, or a sender who
@@ -91,13 +86,12 @@ pub struct Known<'a> {
 /// Whether the servers take a piece. The same function on the leader before the bytes are read, and in the
 /// step that writes the row.
 ///
-/// `signed` checks the signature of the sender with the key of the request. It is asked only when the
-/// request names a sender.
+/// `signatures` are the ones of the sender. They count only when the request names a sender.
 #[must_use]
 pub fn receive(
     known: Known<'_>,
     coming: Coming,
-    signed: impl FnOnce(&SignerPublic) -> Signed,
+    signatures: Option<&SignatureSet>,
     now: LeaderTime,
 ) -> Received {
     let Some(row) = known.request else {
@@ -115,7 +109,7 @@ pub fn receive(
         return Received::Refused(Refused::Over);
     }
     if let Some(writer) = &row.request.writer {
-        match signed(writer) {
+        match signed_by(writer, &coming.sent, signatures) {
             Signed::Right => {}
             Signed::Missing | Signed::Wrong => {
                 return Received::Refused(Refused::NotFromTheSender);
@@ -126,15 +120,16 @@ pub fn receive(
         (None, _) => Piece::First,
         // the row that is named has to be a first one, in the same request
         (Some(first), Some(there))
-            if there.what.drop == first
-                && there.what.request == coming.request
+            if there.what.sent.drop == first
+                && there.what.sent.request == coming.sent.request
                 && there.what.first.is_none() =>
         {
             Piece::Later
         }
         (Some(_), _) => return Received::Refused(Refused::NoFirst),
     };
-    match known.counted.with(piece, coming.length, &row.request) {
+    let length = ByteCount::new(coming.sent.length);
+    match known.counted.with(piece, length, &row.request) {
         Ok(counted) => Received::Now {
             row: DropRow {
                 what: coming,
