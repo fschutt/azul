@@ -266,8 +266,9 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         limits.set(name, value).map_err(|why| format!("azrun serve: {why}"))?;
     }
     limits.check().map_err(|why| format!("azrun serve: {why}"))?;
+    let began = crate::unit::began(&|name| std::env::var(name).ok());
     let engine = if flags.switch("--no-sandbox-for-tests") {
-        without_a_sandbox(crate::unit::began(&|name| std::env::var(name).ok()))?
+        without_a_sandbox(began)?
     } else {
         let program = PathBuf::from(flags.one("--engine").ok_or("azrun serve: --engine PATH is needed (the wasmer of the tools store). Run azrun help serve.")?);
         if !program.is_file() {
@@ -305,7 +306,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
     let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default() });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
-    let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
+    let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone(), began));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
         let socket = socket.clone();
         // It ends with the process: systemd asks no more once the service stops.
