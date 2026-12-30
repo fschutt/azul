@@ -745,6 +745,8 @@ pub struct TextInputEventData {
     pub inserted_text: String,
     /// The text content of the node *before* this edit was applied.
     pub old_text: String,
+    /// The keyboard that wrote it (`PRIMARY_POINTER_SEAT` for the first one): the callback reads the caret of that one.
+    pub seat_id: u64,
 }
 
 /// Identifies which pending structural changeset an `EventType::DocumentEdit`

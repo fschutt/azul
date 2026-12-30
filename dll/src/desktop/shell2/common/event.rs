@@ -36,7 +36,7 @@ use azul_layout::{
     callbacks::{Callback as LayoutCallback, CallbackInfo, ExternalSystemCallbacks},
     event_determination::determine_all_events,
     hit_test::FullHitTest,
-    window::{LayoutWindow, RecordedText, ScrollbarDragState},
+    window::{is_text_of_a_field, LayoutWindow, RecordedText, ScrollbarDragState},
     window_state::{self, FullWindowState},
     window_top::{press_owner, LastPresses, PressOwner, PressUse, TitlebarDoubleClick, WindowPart},
 };
@@ -3900,18 +3900,17 @@ pub trait PlatformWindow {
     }
 
     /// The callbacks of its field hear of the text that was just recorded before it lands, whoever recorded it: they
-    /// read what will stand there, and may veto it. Several texts wait: they are told when they have landed
-    /// ([`azul_layout::window::LayoutWindow::apply_text_changeset`]).
+    /// read what will stand there, and may veto it. Several texts wait: the pass told the oldest, and the others are told
+    /// when they have landed ([`azul_layout::window::LayoutWindow::apply_text_changeset`]).
     fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
         use azul_core::{callbacks::Update, events::EventProvider};
 
         let now = azul_core::task::Instant::now();
-        let events = self
-            .get_layout_window()
-            .map_or_else(Vec::new, |lw| lw.text_input_manager.get_pending_events(now));
-        if events.len() != 1 {
+        let waiting = self.get_layout_window().map(|lw| &lw.text_input_manager);
+        let Some(waiting) = waiting.filter(|waiting| waiting.pending_changesets.len() == 1) else {
             return (ProcessEventResult::DoNothing, RecordedText::Accepted);
-        }
+        };
+        let events = waiting.get_pending_events(now);
         let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
         if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
             result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
@@ -3931,15 +3930,12 @@ pub trait PlatformWindow {
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
             callbacks::Update,
-            events::{EventData, EventSource, EventType, SyntheticEvent},
+            events::{EventSource, EventType, SyntheticEvent},
         };
 
         let mut result = ProcessEventResult::DoNothing;
         let (edited, changed) = match self.get_layout_window_mut() {
-            Some(lw) => (
-                lw.take_text_edit_notifications(),
-                lw.take_text_changed_notifications(),
-            ),
+            Some(lw) => lw.take_text_events(),
             None => return result,
         };
         if !edited.is_empty() {
@@ -3956,14 +3952,8 @@ pub trait PlatformWindow {
             }
             let events: Vec<_> = targets
                 .into_iter()
-                .map(|node| {
-                    SyntheticEvent::new(
-                        event_type,
-                        EventSource::User,
-                        node,
-                        now.clone(),
-                        EventData::None,
-                    )
+                .map(|(node, data)| {
+                    SyntheticEvent::new(event_type, EventSource::User, node, now.clone(), data)
                 })
                 .collect();
             let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&events);
@@ -7668,10 +7658,11 @@ pub trait PlatformWindow {
                             .set_paste_content(clipboard_content);
                         let affected = layout_window.record_text_input_for_seat(*seat_id, &text);
                         if affected.is_empty() {
-                            ProcessEventResult::DoNothing
-                        } else {
-                            ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                            return ProcessEventResult::DoNothing;
                         }
+                        // Its field hears of it as the first person's does, and a password puts its dots in for it.
+                        let (heard, _) = self.tell_recorded_text();
+                        heard.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow)
                     }
                     KeyboardShortcut::Undo | KeyboardShortcut::Redo => {
                         let is_undo = matches!(shortcut, KeyboardShortcut::Undo);
@@ -8495,10 +8486,13 @@ pub trait PlatformWindow {
                         }
                         EventFilter::Focus(_) => {
                             // Target focus events to the originating seat's focus, except focus-transition
-                            // events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`) which name their own node.
+                            // events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`) which name their own node, and
+                            // the text of a field, which its own callbacks hear.
                             let event_seat = azul_layout::managers::hover::seat_of_event(event);
                             let seat_focus = if is_focus_transition(event.event_type) {
                                 Some(event.target)
+                            } else if is_text_of_a_field(event.event_type) {
+                                Some(layout_window.listener_of_text(event.target))
                             } else if event_seat == azul_core::window::PRIMARY_POINTER_SEAT {
                                 focused_node
                             } else {
@@ -8690,6 +8684,7 @@ pub trait PlatformWindow {
                 dom: planned.dom_id,
                 node: NodeHierarchyItemId::from_crate_internal(Some(planned.node_id)),
             };
+            borrows.layout_window.text_edit_manager.heard_seat = planned.seat_id;
             let (changes, update) = borrows.layout_window.invoke_single_callback_at(
                 hit_node,
                 &mut callback,
@@ -8777,6 +8772,16 @@ pub trait PlatformWindow {
             }
         }
 
+        borrows.layout_window.text_edit_manager.heard_seat =
+            azul_core::window::PRIMARY_POINTER_SEAT;
+        let is_answering = events
+            .iter()
+            .any(|event| is_text_of_a_field(event.event_type));
+        let was_answering = core::mem::replace(
+            &mut borrows.layout_window.text_edit_manager.is_answering,
+            is_answering,
+        );
+
         // Drop borrows before calling apply_user_change on self
         drop(borrows);
         if let Some(asker) = first_refresher {
@@ -8790,6 +8795,7 @@ pub trait PlatformWindow {
             changes_result = changes_result.max(r);
         }
         if let Some(lw) = self.get_layout_window_mut() {
+            lw.text_edit_manager.is_answering = was_answering;
             for (timer_id, owner) in node_timers {
                 // Only a timer that is still running: a later change of the
                 // same pass may have removed it again.
@@ -9138,6 +9144,13 @@ pub trait PlatformWindow {
                 self.get_common_mut()
                     .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
             }
+        }
+
+        // The app hears now of what assistive technology wrote, not with the person's next key; and a password shows its
+        // dots before the next frame.
+        if self.dispatch_text_notifications() >= ProcessEventResult::ShouldIncrementalRelayout {
+            self.get_common_mut()
+                .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         }
 
         self.get_common_mut().a11y_dirty = true;
@@ -11440,7 +11453,8 @@ pub trait PlatformWindow {
                                             let old_text =
                                                 lw.extract_text_from_inline_content(&old_inline);
                                             use azul_layout::managers::text_input::TextInputSource;
-                                            lw.text_input_manager.record_input(
+                                            lw.text_input_manager.record_input_for_seat(
+                                                key_seat,
                                                 *target,
                                                 "\n".to_string(),
                                                 old_text,
@@ -11464,9 +11478,7 @@ pub trait PlatformWindow {
                                     // Applied outside the record pipeline's event
                                     // window — owe the host its Input dispatch.
                                     if let Some(lw) = self.get_layout_window_mut() {
-                                        lw.text_edit_manager
-                                            .pending_edit_notifications
-                                            .push(*target);
+                                        lw.text_edit_manager.owe_edit_notice(*target, key_seat);
                                     }
                                 }
 

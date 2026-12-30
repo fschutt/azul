@@ -47,7 +47,7 @@ use azul_core::{
 use azul_css::system::SystemStyle;
 use azul_layout::{
     callbacks::{CallbackChange, CallbackInfo, CallbackInfoRefData, ExternalSystemCallbacks},
-    window::{LayoutWindow, RecordedText, MAX_EVENT_RECURSION_DEPTH},
+    window::{is_text_of_a_field, LayoutWindow, RecordedText, MAX_EVENT_RECURSION_DEPTH},
     window_state::FullWindowState,
 };
 use rust_fontconfig::FcFontCache;
@@ -2029,16 +2029,17 @@ impl Runner {
     }
 
     /// The DLL's `tell_recorded_text`: the callbacks of its field hear of the text that was just recorded before it
-    /// lands, whoever recorded it: they read what will stand there, and may veto it. Several texts wait: they are told
-    /// when they have landed ([`LayoutWindow::apply_text_changeset`]).
+    /// lands, whoever recorded it: they read what will stand there, and may veto it. Several texts wait: the pass told
+    /// the oldest, and the others are told when they have landed ([`LayoutWindow::apply_text_changeset`]).
     fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
         use azul_core::{callbacks::Update, events::EventProvider};
 
         let now = self.now();
-        let events = self.layout_window.text_input_manager.get_pending_events(now);
-        if events.len() != 1 {
+        let waiting = &self.layout_window.text_input_manager;
+        if waiting.pending_changesets.len() != 1 {
             return (ProcessEventResult::DoNothing, RecordedText::Accepted);
         }
+        let events = waiting.get_pending_events(now);
         let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
         if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
             result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
@@ -2074,12 +2075,11 @@ impl Runner {
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
             callbacks::Update,
-            events::{EventData, EventSource, EventType, SyntheticEvent},
+            events::{EventSource, EventType, SyntheticEvent},
         };
 
         let mut result = ProcessEventResult::DoNothing;
-        let edited = self.layout_window.take_text_edit_notifications();
-        let changed = self.layout_window.take_text_changed_notifications();
+        let (edited, changed) = self.layout_window.take_text_events();
         let now = self.now();
         for (event_type, targets) in [
             (EventType::Input, edited),
@@ -2090,14 +2090,8 @@ impl Runner {
             }
             let events: Vec<_> = targets
                 .into_iter()
-                .map(|node| {
-                    SyntheticEvent::new(
-                        event_type,
-                        EventSource::User,
-                        node,
-                        now.clone(),
-                        EventData::None,
-                    )
+                .map(|(node, data)| {
+                    SyntheticEvent::new(event_type, EventSource::User, node, now.clone(), data)
                 })
                 .collect();
             let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&events);
@@ -2133,6 +2127,8 @@ impl Runner {
             /// Which event this callback answers: a `preventDefault` vetoes
             /// THIS event's default action and nothing else in the pass.
             event_type: azul_core::events::EventType,
+            /// Whose event it is: the callback reads the caret of that keyboard.
+            seat_id: u64,
             /// The event's index in `events`: propagation is controlled per
             /// event (the dll's dispatcher does the same).
             event_index: usize,
@@ -2176,6 +2172,7 @@ impl Runner {
                                     node_id,
                                     callback_data,
                                     event_type: event.event_type,
+                                    seat_id: azul_layout::managers::hover::seat_of_event(event),
                                     event_index,
                                 });
                             }
@@ -2199,6 +2196,8 @@ impl Runner {
                             );
                             let focused = if is_transition {
                                 Some(event.target)
+                            } else if is_text_of_a_field(event.event_type) {
+                                Some(lw.listener_of_text(event.target))
                             } else {
                                 focused_node
                             };
@@ -2220,6 +2219,7 @@ impl Runner {
                                         node_id,
                                         callback_data: cb.clone(),
                                         event_type: event.event_type,
+                                        seat_id: azul_layout::managers::hover::seat_of_event(event),
                                         event_index,
                                     });
                                 }
@@ -2250,6 +2250,10 @@ impl Runner {
                                                 node_id,
                                                 callback_data: cb.clone(),
                                                 event_type: event.event_type,
+                                                seat_id:
+                                                    azul_layout::managers::hover::seat_of_event(
+                                                        event,
+                                                    ),
                                                 event_index,
                                             });
                                         }
@@ -2275,6 +2279,10 @@ impl Runner {
                                                 node_id,
                                                 callback_data: cb.clone(),
                                                 event_type: event.event_type,
+                                                seat_id:
+                                                    azul_layout::managers::hover::seat_of_event(
+                                                        event,
+                                                    ),
                                                 event_index,
                                             });
                                         }
@@ -2301,6 +2309,7 @@ impl Runner {
                                         node_id,
                                         callback_data: cb.clone(),
                                         event_type: event.event_type,
+                                        seat_id: azul_layout::managers::hover::seat_of_event(event),
                                         event_index,
                                     });
                                 }
@@ -2363,6 +2372,7 @@ impl Runner {
 
             let (changes, update) = {
                 let lw = &mut self.layout_window;
+                lw.text_edit_manager.heard_seat = planned.seat_id;
                 lw.invoke_single_callback_at(
                     hit_node,
                     &mut callback,
@@ -2405,10 +2415,17 @@ impl Runner {
             }
         }
 
+        let is_answering = events
+            .iter()
+            .any(|event| is_text_of_a_field(event.event_type));
+        let edits = &mut self.layout_window.text_edit_manager;
+        edits.heard_seat = azul_core::window::PRIMARY_POINTER_SEAT;
+        let was_answering = core::mem::replace(&mut edits.is_answering, is_answering);
         let mut changes_result = ProcessEventResult::DoNothing;
         for change in &all_changes {
             changes_result = changes_result.max(self.apply_user_change(change));
         }
+        self.layout_window.text_edit_manager.is_answering = was_answering;
 
         let merged_update = all_updates
             .iter()
@@ -4885,8 +4902,7 @@ impl Runner {
                     // owe the host its Input dispatch (drained at pass tail).
                     self.layout_window
                         .text_edit_manager
-                        .pending_edit_notifications
-                        .push(*target);
+                        .owe_edit_notice(*target, azul_core::window::PRIMARY_POINTER_SEAT);
                     (r, false)
                 } else {
                     (ProcessEventResult::DoNothing, false)

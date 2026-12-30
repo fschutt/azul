@@ -3194,6 +3194,7 @@ mod autotest_generated {
             EventData::TextInput(TextInputEventData {
                 inserted_text: text.clone(),
                 old_text: String::new(),
+                seat_id: crate::window::PRIMARY_POINTER_SEAT,
             }),
         );
         let newer = SyntheticEvent::new(
@@ -3204,6 +3205,7 @@ mod autotest_generated {
             EventData::TextInput(TextInputEventData {
                 inserted_text: text.clone(),
                 old_text: text.clone(),
+                seat_id: crate::window::PRIMARY_POINTER_SEAT,
             }),
         );
         let out = deduplicate_synthetic_events(vec![ev, newer]);
