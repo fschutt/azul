@@ -58,7 +58,8 @@ pub(crate) struct LockPaid {
 /// A drive's price lock, as the dialog knows it. A renewal under a lock pays that ladder
 /// version's price in the earlier checkout's currency, or today's when lower (PRICES.md): the
 /// price is the token server's, and the app can say it only for the months this computer paid
-/// for the lock. Any other number it could show - today's list price - is not what is charged.
+/// for the lock, or once the token server has said it. Any other number it could show - today's
+/// list price - is not what is charged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LockSeen {
     pub paid: Option<LockPaid>,

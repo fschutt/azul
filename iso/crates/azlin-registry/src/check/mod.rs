@@ -18,8 +18,9 @@ pub mod rights;
 pub mod rows;
 
 pub use account::{access, takes, AccountSays};
-pub use asked::{About, Asker, Known, May, Places, Reach, Whether, Who, Yes};
+pub use asked::{About, Asker, Known, May, Part, Places, Reach, Whether, Who, Yes};
 pub use rights::may;
+pub use rights::shares::{link_of, link_ref};
 pub use rows::{NoRow, Which};
 
 #[cfg(test)]
