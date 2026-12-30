@@ -265,8 +265,8 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
-| `link_revoke` | `Manage` | or whoever made the link |
-| `link_list` | `Read` | a manager sees all, everybody else their own |
+| `link_revoke` | `Own` | then `Manage` for each link by itself, or whoever made it |
+| `link_list` | `Read` | `Own` when it asks for all links, and then each link is looked up by itself; a manager sees all, everybody else their own |
 | `link_resolve` | `Anybody` | - |
 | `link_login` | `Anybody` | - |
 | `grant_set` | `Signed` | - |
@@ -274,7 +274,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `request_create` | `Signed` | - |
 | `request_upload` | `Drop` | - |
 | `request_revoke` | `Signed` | - |
-| `inbox_list` | `Change` | - |
+| `inbox_list` | `Change` | `Own` when it asks for all requests, and then the space of each request is looked up by itself |
 | `team_log_append` | `Signed` | `Joining` for the first entry of an account and for whoever accepts an invitation, `Recovering` for a way back |
 | `team_log_get` | `Member` | or `Recovering` |
 | `entitlement_put` | `Service` | the payments service |
