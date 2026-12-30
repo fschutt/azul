@@ -156,8 +156,6 @@ fn host_report(machine: &Machine, around: &Around) -> Outcome<HostReport> {
         ram_mb: megabytes(&machine.memory),
         disk_free_mb: megabytes(&machine.free),
         ipv4: if let Seen::Known(address) = machine.address { address.to_string() } else { String::new() },
-        missing: Vec::new(),
-        packages: None,
         listening,
         installed: match machine.program {
             Program::Is(version) => Some(version.to_string()),

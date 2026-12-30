@@ -22,7 +22,6 @@
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
 //! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
 //! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
-//! | [`upgrade_run`] | the upgrade itself: look, pause port 25, copy, replace, start, compare with the baseline, and go back by itself when it fails |
 //! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
 //! | [`advanced`] | the Advanced page: rows, Copy all, the zone-file text, Check now, the reverse name |
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
@@ -38,14 +37,14 @@
 //! | [`mail_relay_probe`] | "Test the relay": a look from the server (connect, greeting, protection, login) without sending mail, and what a reply of the relay means |
 //! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
 //! | [`server_key`] | which key of the storage the mail server has, and the rights that such a key needs |
-//! | [`server_files`] | the program that copies the mail to the drive, and its units |
-//! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`server_files`] | the program that copies the mail to the drive, and how the app gets it for a server |
+//! | [`stalwart_plan`] | what a set-up of Stalwart is told, its steps, and the look at a computer before the first one |
 //! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
 //! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
 //! | [`mail_setup`] | the set-up of the mail server by orders, step by step, and the look at one that runs |
 //! | [`mail_upgrade`] | the upgrade of the mail server: the app begins it and looks how far it is, and the server does it |
 //! | [`mail_setup_fake`] | a mail server that is not there, for the sample run and the tests |
-//! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
+//! | [`stalwart_ssh`] | the look at a computer that takes no orders yet |
 //! | [`access`] | who can still get in where: the look at every system, the plan, the jobs that take access away and what is still open, the log |
 //! | [`account`] | the account of the login: one signing key pair of the default suite, the private half in the key store, the public half in `account.json` |
 //! | [`account_passkey`] | the account's key sealed to a passkey's PRF output: the key store of the web build |
@@ -176,7 +175,6 @@ pub mod provider_ovh;
 pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
-mod mail_admin;
 pub mod mail_relay;
 pub mod mail_relay_probe;
 pub mod mail_settings;
@@ -236,15 +234,12 @@ pub mod stalwart_files;
 pub mod stalwart_flow;
 pub mod stalwart_holes;
 pub mod stalwart_plan;
-mod stalwart_postmaster;
-mod stalwart_doors;
 pub mod stalwart_ssh;
 pub mod team;
 pub mod team_file;
 pub mod timing;
 pub mod test_mail;
 pub mod upgrade;
-pub mod upgrade_run;
 pub mod vm;
 pub mod wants;
 pub mod words;
@@ -280,8 +275,6 @@ mod key_store_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
-mod mailbox_secret_tests;
-#[cfg(test)]
 mod mail_settings_tests;
 #[cfg(test)]
 mod policy_tests;
@@ -304,10 +297,6 @@ mod ssh_keys_pq_test;
 #[cfg(test)]
 mod ssh_tests;
 #[cfg(test)]
-mod stalwart_apply_tests;
-#[cfg(test)]
-mod stalwart_check_tests;
-#[cfg(test)]
 mod signer_client_tests;
 #[cfg(test)]
 mod stalwart_flow_storage_tests;
@@ -315,8 +304,6 @@ mod stalwart_flow_storage_tests;
 mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
-#[cfg(test)]
-mod stalwart_unit_tests;
 #[cfg(test)]
 mod upgrade_tests;
 #[cfg(test)]

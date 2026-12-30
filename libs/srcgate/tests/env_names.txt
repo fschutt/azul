@@ -270,4 +270,3 @@
 4 libs/together-ui/src/program.rs
 1 libs/trust/src/lib.rs
 1 libs/trust/src/testing.rs
-3 libs/workspace-core/src/server_files.rs

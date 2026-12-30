@@ -20,14 +20,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     download::{fetch, sha256_of, Fetched},
     server_orders::program::Version,
-    stalwart_plan::sh_quote,
     words::{Outcome, Words},
 };
 
 /// The name of the program.
 pub static PROGRAM: &str = "azdrive";
-/// The folder of the files the program reads: owner root, mode 0755 (each file has its own owner).
-pub static ETC_DIR: &str = "/etc/azlin";
 /// The user of the deliver side: sees the plain mail, holds the Stalwart passwords.
 pub static DELIVER_USER: &str = "azlin-deliver";
 /// The largest program. An order takes no more.
@@ -134,38 +131,4 @@ pub struct DropKey {
     pub key_id: String,
     /// The public bundle, in base64 (1600 bytes for suite 5).
     pub public: String,
-}
-
-/// The path of the file that holds the password of `address` (the `Mailbox` step writes it).
-#[must_use]
-pub fn mailbox_secret_path(address: &str) -> String {
-    format!("{ETC_DIR}/mailboxes/{address}.secret")
-}
-
-/// Whether `address` may be written into a path and a script: one `@`, letters, digits and
-/// `. _ % + -`, at most 254 bytes.
-fn safe_address(address: &str) -> bool {
-    let mut parts = address.split('@');
-    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else { return false };
-    !local.is_empty()
-        && !domain.is_empty()
-        && address.len() <= 254
-        && address.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-' | b'@'))
-        && !address.contains("..")
-        && !local.starts_with('.')
-}
-
-/// The lines that put the mailbox password (the shell variable `PASSWORD`) into its file for
-/// the deliver side: owner `azlin-deliver`, mode 0600, no newline. They do nothing when that user
-/// is not there yet (the `Deliver` step has not run: nothing reads the file). `None` when `address`
-/// is not safe to write into a script.
-#[must_use]
-pub fn mailbox_secret_snippet(address: &str) -> Option<String> {
-    if !safe_address(address) {
-        return None;
-    }
-    let path = sh_quote(&mailbox_secret_path(address));
-    Some(format!(
-        "if id -u {DELIVER_USER} >/dev/null 2>&1; then\n  $SUDO install -d -m 0755 -o root -g root {ETC_DIR}\n  $SUDO install -d -m 0711 -o root -g root {ETC_DIR}/mailboxes\n  printf '%s' \"$PASSWORD\" | $SUDO install -m 0600 -o {DELIVER_USER} -g {DELIVER_USER} /dev/stdin {path}\nfi\n"
-    ))
 }
