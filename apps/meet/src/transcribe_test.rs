@@ -151,6 +151,51 @@ fn an_earlier_transcript_of_another_meeting_or_over_lines_in_hand_is_not_taken()
     assert_eq!(empty.lines(), 0);
 }
 
+/// The file is written whole: whoever called back at once had the transcript of the call before overwritten by the first new line.
+#[test]
+fn whoever_is_back_before_the_text_is_let_go_keeps_it() {
+    let mut t = Transcription::new();
+    t.meeting = "room-1".to_string();
+    t.zero_unix_ms = 1;
+    t.take_said(&said("Ana", "first call", 1, 0, 100));
+    t.leave();
+    // the file did not have the last line yet when it was read
+    t.resume("room-1", "");
+    t.take_unsaved();
+    t.pump();
+    t.take_said(&said("Ana", "second call", 5_000, 0, 100));
+    let text = t.take_unsaved().expect("a line was added");
+    assert_eq!(lines_of(&text).iter().map(|line| line["text"].clone()).collect::<Vec<_>>(), ["first call", "second call"]);
+}
+
+/// The same loss, when the text of another call was still in hand while this one's file was read.
+#[test]
+fn the_text_of_a_call_before_does_not_cost_this_one_its_earlier_transcript() {
+    const EARLIER: &str = "{\"t0_us\":0,\"t1_us\":9000000,\"speaker\":\"Ben\",\"text\":\"last week\"}\n";
+    let left_room_1 = || {
+        let mut t = Transcription::new();
+        t.meeting = "room-1".to_string();
+        t.zero_unix_ms = 1;
+        t.take_said(&said("Ana", "hello there", 1, 0, 100));
+        t.leave();
+        t.resume("room-2", EARLIER);
+        assert_eq!((t.meeting(), t.lines()), ("room-1", 1), "the first text is not written yet");
+        t.take_unsaved();
+        t
+    };
+    let mut waited = left_room_1();
+    waited.pump();
+    let mut at_once = left_room_1();
+    at_once.start("room-2", 50);
+    at_once.stop();
+    for t in [&mut waited, &mut at_once] {
+        assert_eq!((t.meeting(), t.lines()), ("room-2", 1));
+        t.take_said(&said("Ana", "today", 50, 0, 100));
+        let text = t.take_unsaved().expect("a line was added");
+        assert!(text.starts_with(EARLIER) && text.contains("today") && !text.contains("hello there"), "{text}");
+    }
+}
+
 #[test]
 fn a_full_file_stops_the_lines_and_says_so_once() {
     let mut t = Transcription::new();

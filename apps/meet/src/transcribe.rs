@@ -128,6 +128,8 @@ pub(crate) struct Transcription {
     offset_us: u64,
     /// The meeting `text` belongs to (the folder of `transcript.jsonl`); empty before the first start.
     meeting: String,
+    /// What the file of the call that goes on holds, by its meeting, while `text` is still the text of the call before.
+    earlier: Option<(String, String)>,
     /// The call is over: what is left to finish is finished, then the state of the call is let go.
     left: bool,
     /// What the peers last heard of this device's consent.
@@ -170,6 +172,7 @@ impl Transcription {
             zero_unix_ms: 0,
             offset_us: 0,
             meeting: String::new(),
+            earlier: None,
             left: false,
             told: false,
             polled_at: 0,
@@ -295,6 +298,7 @@ impl Transcription {
             }
             self.reset_text();
             self.meeting = meeting.to_string();
+            self.resume_earlier();
         }
         self.left = false;
         if self.zero_unix_ms == 0 {
@@ -335,6 +339,7 @@ impl Transcription {
         self.consent.set_me(false);
         self.told = false;
         self.left = true;
+        self.earlier = None;
         self.phase = Phase::Idle;
     }
 
@@ -348,10 +353,20 @@ impl Transcription {
         self.offset_us = 0;
     }
 
-    /// The transcript an earlier visit to `meeting` left: new lines follow it, in time too. Nothing when lines of this visit are
-    /// in hand already or the meeting is another.
+    /// The transcript an earlier visit to `meeting` left (empty: none): new lines follow it, in time too. Lines of `meeting` that are in
+    /// hand already are the newer ones and stay. While the text of another meeting is in hand, this one waits for its turn. The file is
+    /// written whole, so a text that is forgotten here is gone from the disk with the next line.
     pub(crate) fn resume(&mut self, meeting: &str, existing: &str) {
-        if !self.text.is_empty() || existing.trim().is_empty() || (!self.meeting.is_empty() && self.meeting != meeting) {
+        if self.meeting == meeting && !self.text.is_empty() {
+            // Back in the call that was left a moment ago: its text is not let go.
+            self.left = false;
+            return;
+        }
+        if existing.trim().is_empty() {
+            return;
+        }
+        if !self.text.is_empty() || (!self.meeting.is_empty() && self.meeting != meeting) {
+            self.earlier = Some((meeting.to_string(), existing.to_string()));
             return;
         }
         let (lines, _) = parse_transcript(existing, &Limits { transcript_lines: usize::MAX, transcript_chars: usize::MAX, ..self.limits });
@@ -362,6 +377,13 @@ impl Transcription {
         self.text = existing.to_string();
         if !self.text.ends_with('\n') {
             self.text.push('\n');
+        }
+    }
+
+    /// The text of the call before is gone: what the file of this one holds takes its place.
+    fn resume_earlier(&mut self) {
+        if let Some((meeting, text)) = self.earlier.take() {
+            self.resume(&meeting, &text);
         }
     }
 
@@ -518,6 +540,7 @@ impl Transcription {
             self.reset_text();
             self.meeting.clear();
             self.left = false;
+            self.resume_earlier();
         }
         changed
     }
@@ -883,9 +906,7 @@ pub(crate) fn flush(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
 
 /// The transcript an earlier visit left has been read: new lines follow it.
 pub(crate) fn earlier_read(s: &mut MeetState, meeting: &str, transcript: Option<&str>) {
-    if let Some(text) = transcript {
-        s.transcription.resume(meeting, text);
-    }
+    s.transcription.resume(meeting, transcript.unwrap_or_default());
 }
 
 // ==== The window's callbacks ====
